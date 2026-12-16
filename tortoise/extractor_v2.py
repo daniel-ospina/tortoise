@@ -2354,7 +2354,7 @@ except Exception:
 #: read. A missing one degrades the whole sentence rather than raising: this runs
 #: at IMPORT (it builds ``OUTPUT_CONTRACT``), so a ``KeyError`` here would take
 #: out every importer of this module over a prompt sentence.
-_NARROWED_MEANINGS = ("dependsOn", "serves", "access")
+_NARROWED_MEANINGS = ("dependsOn", "serves", "access", "realises", "produces")
 
 
 def _relation_narrowing_sentence() -> str:
@@ -2373,6 +2373,13 @@ def _relation_narrowing_sentence() -> str:
         return ""
     values = "|".join(sorted(getattr(_pack_registry, "RELATION_QUALIFIER_VALUES", ()) or ()))
     required = sorted(getattr(_pack_registry, "RELATION_QUALIFIER_REQUIRED", ()) or ())
+    rules = getattr(_pack_registry, "RELATION_DIRECTION_RULES", None) or {}
+    realises_endpoints = rules.get("realises")
+    produces_endpoints = rules.get("produces")
+    realises_rule = (f" — endpoints: {realises_endpoints}"
+                     if realises_endpoints else "")
+    produces_rule = (f" — endpoints: {produces_endpoints}"
+                     if produces_endpoints else "")
     qualifier_note = ""
     if values and required:
         qualifier_note = (
@@ -2385,8 +2392,10 @@ def _relation_narrowing_sentence() -> str:
         "\nRELATION CHOICE — pick the meaning by its own definition, not by "
         "what sounds closest (#15642):\n"
         f"  dependsOn = {gloss['dependsOn']}\n"
-        f"  serves = {gloss['serves']}\n"
-        f"  access = {gloss['access']}{qualifier_note}"
+        f"  serves = {gloss['serves']}{(' — endpoints: ' + rules['serves']) if rules.get('serves') else ''}\n"
+        f"  access = {gloss['access']}{(' — endpoints: ' + rules['access']) if rules.get('access') else ''}{qualifier_note}"
+        f"  realises = {gloss['realises']}{realises_rule}\n"
+        f"  produces = {gloss['produces']}{produces_rule}\n"
     )
 
 
@@ -14048,6 +14057,23 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                 f"({src!r}, {dst!r}, {predicate!r}) — dropped")
             dropped += 1
             continue
+        # #15674 (owner decision 2026-12-10): `uses` is an alias/synonym of
+        # `access(read)` at BOTH doors. Normalised BEFORE the declared-
+        # vocabulary gate below: `uses` is not a declared relation verb, so an
+        # alias block placed after that gate was unreachable and dropped every
+        # `uses` as invented (#15674 review P1). `semantics: uses` folds too.
+        _raw_semantics = item.get("semantics")
+        _sem_uses = (isinstance(_raw_semantics, str)
+                     and _raw_semantics.strip().casefold() == "uses")
+        _stated_predicate = predicate
+        _uses_alias = predicate.casefold() == "uses" or _sem_uses
+        if _uses_alias:
+            predicate = "access"
+            # A WRONG-TYPED semantics value is preserved for the warning arm
+            # below (`semantics is <type>, not a string — ignored`) instead of
+            # being silently rewritten to "access" (#15674 review P3).
+            if _raw_semantics is None or isinstance(_raw_semantics, str):
+                _raw_semantics = "access"
         r_src = _resolve_relation_endpoint(src, exact, folded)
         _src_store = None
         if r_src is None:
@@ -14163,6 +14189,11 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # from the RECORD and the relation is kept — the same accounting rule the
         # `semantics` arm below uses (that verb is still the story's assertion).
         qualifier = item.get("qualifier")
+        if _uses_alias and (
+            qualifier is None
+            or (isinstance(qualifier, str) and not qualifier.strip())
+        ):
+            qualifier = "read"
         # ⛔ THE SUBJECT IS THE MEANING, not the verb (#15737 review P2). This
         # arm asked about `predicate` while `plan_relation_edges` asks about the
         # record's declared MEANING — two legs of ONE rule answering different
@@ -14171,7 +14202,7 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         # qualifier STRIPPED here and was then REFUSED one line later for
         # lacking the qualifier it had emitted: the relation vanished between
         # the two arms, and neither warning named the real cause.
-        _declared_meaning = item.get("semantics")
+        _declared_meaning = _raw_semantics
         if isinstance(_declared_meaning, str):
             _declared_meaning = _declared_meaning.strip()
         _qual_subject = qualifier_subject(_declared_meaning, predicate)
@@ -14190,6 +14221,10 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                      if _src_store is not None else kind_by_name.get(r_src, ""))
         _dst_kind = (str(_dst_store.get("kind") or "").strip()
                      if _dst_store is not None else kind_by_name.get(r_dst, ""))
+        # #15674: remember the STORY's endpoint order before orientation — the
+        # inverse-spelling guard at the write leg needs the stated order, not
+        # the re-oriented names this door emits.
+        _pre_orient_src, _pre_orient_dst = r_src, r_dst
         if _src_kind and _dst_kind:
             _orient_done = False
             _abstain_ownership = (
@@ -14199,7 +14234,8 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             if (not _abstain_ownership and _declared_pairs is not None
                     and _declared_orientation is not None):
                 _orient = _declared_orientation(
-                    predicate, _src_kind, _dst_kind, _declared_pairs)
+                    predicate, _src_kind, _dst_kind, _declared_pairs,
+                    semantics=_declared_meaning)
                 if _orient is not None:
                     r_src, r_dst = r_dst, r_src
                     _src_kind, _dst_kind = _dst_kind, _src_kind
@@ -14244,6 +14280,11 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         key = (r_src, r_dst, predicate.casefold(), _qual_value or "")
         if key in seen:
             _prev_rel = kept[seen[key]]
+            if _uses_alias and "stated_predicate" not in _prev_rel:
+                # Keep the story's own verb on the surviving record whichever
+                # order `uses` / explicit `access(read)` were listed in
+                # (#15674 review P3).
+                _prev_rel["stated_predicate"] = _stated_predicate
             if ("semantics" not in _prev_rel
                     and isinstance(_declared_meaning, str)
                     and _declared_meaning):
@@ -14267,9 +14308,17 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                     "endpoint is ambiguous until the write leg carries kind"
                 )
         rel = {"src": r_src, "dst": r_dst, "predicate": predicate}
+        if (r_src, r_dst) != (_pre_orient_src, _pre_orient_dst):
+            rel["stated_src"] = _pre_orient_src
+            rel["stated_dst"] = _pre_orient_dst
+        if _uses_alias:
+            # Carry the story's own verb to the planner, so the receipt's
+            # `stated_predicate` is `uses` rather than the normalised `access`
+            # (#15674 review P3).
+            rel["stated_predicate"] = _stated_predicate
         if _qual_value is not None:
             rel["qualifier"] = _qual_value
-        semantics = item.get("semantics")
+        semantics = _raw_semantics
         if semantics is not None and not isinstance(semantics, str):
             # The optional field's wrong TYPE failed silently, while its
             # out-of-vocabulary STRING case is named — same accounting rule.

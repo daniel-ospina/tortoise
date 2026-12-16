@@ -158,6 +158,23 @@ def test_role_scope_graph_lock_visibility_and_feeds(sense_making_client, monkeyp
         json={"from_id": secret_init, "to_id": goal},
     )
     assert cand_denied.status_code == 404
+    # Write routes fail closed on the same visibility seam
+    assert client.patch(f"/v1/sense-making/entities/{secret_init}", json={"name": "Nope"}).status_code == 404
+    assert client.post(
+        "/v1/relations/link",
+        json={"from_id": secret_init, "to_id": goal, "predicate": "addresses"},
+    ).status_code == 404
+
+    # allowed_ids restriction applies to writes as well as reads
+    class _AllowedOnly:
+        allowed_ids = frozenset({public_init})
+
+        def allows_node(self, eid: str) -> bool:
+            return True
+
+    monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: _AllowedOnly())
+    assert client.patch(f"/v1/sense-making/entities/{goal}", json={"name": "Denied"}).status_code == 404
+    assert client.patch(f"/v1/sense-making/entities/{public_init}", json={"name": "Allowed"}).status_code == 200
 
     # 6. Indicator feeds works gracefully when Supabase disabled and merges connected when enabled
     monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: None)
@@ -201,13 +218,18 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     sdk_closed_during_suggest = {"closed": False}
     orig_suggest = __import__("tortoise.relation_candidates", fromlist=["suggest_relation"]).suggest_relation
 
-    import tortoise.relation_candidates as rc
+    import tortoise.sense_making_routes as smr
+
+    suggest_calls = {"n": 0}
 
     def _spy_suggest(*a, **kw):
+        suggest_calls["n"] += 1
+        # Suggestion must run only AFTER the SDK was closed
+        assert sdk_closed_during_suggest["closed"] is True
         # Verify suggest_relation executes synchronously in worker thread
         return orig_suggest(*a, transport=lambda _p: {"model": "jev", "answers": {"rel_rel0": {"type": "choice", "choice": "addresses"}}}, **kw)
 
-    monkeypatch.setattr(rc, "suggest_relation", _spy_suggest)
+    monkeypatch.setattr(smr, "suggest_relation", _spy_suggest)
     orig_close = TortoiseSDK.close
 
     def _spy_close(self):
@@ -221,8 +243,19 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     )
     assert cand_resp.status_code == 200, cand_resp.text
     assert sdk_closed_during_suggest["closed"] is True
+    assert suggest_calls["n"] == 1
 
     # 2. Link draft_init -> goal, promote draft -> live, inline PATCH rename
+    bad_draft = client.post(
+        "/v1/relations/link",
+        json={"draft_source": {"layer": "bogus", "title": "Nope"}, "to_id": goal, "predicate": "addresses"},
+    )
+    assert bad_draft.status_code == 422, bad_draft.text
+    bad_param = client.post(
+        "/v1/relations/link",
+        json={"from_id": draft_init, "to_id": goal, "predicate": "hasPart", "weight": 0.5},
+    )
+    assert bad_param.status_code == 422, bad_param.text
     lnk = client.post(
         "/v1/relations/link",
         json={"from_id": draft_init, "to_id": goal, "predicate": "addresses", "direction": "->"},
@@ -271,6 +304,12 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"comparator": "<", "threshold": 0.0, "goal_id": goal, "indicator_id": ind_id},
     )
     assert upd_tgt.status_code == 200, upd_tgt.text
+    goal_after = client.get(f"/v1/sense-making/goals/{goal}")
+    assert goal_after.status_code == 200
+    gv = goal_after.json()
+    assert gv["measurement_status"] == "unmet"
+    tgt_view = gv["indicators"][0]["targets"][0]
+    assert tgt_view["comparator"] == "<" and tgt_view["threshold"] == 0.0
 
     # 4. Lazy mitigation promotion on direct edge: creates operator, neutralizes direct edge (direction='-'), adjusts
     mit_r = client.post(
@@ -367,6 +406,47 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"reason": "bad", "charge": "increase", "magnitude": "decisive"},
     )
     assert bad_mit.status_code == 422
+    # Invalid charge is a 422, not an uncaught ValueError/500
+    bad_charge = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": claim,
+            "target_id": opt_a,
+            "mechanism": "IMPL",
+            "reason": "Bad charge",
+            "charge": "bogus",
+            "magnitude": "slight",
+        },
+    )
+    assert bad_charge.status_code == 422, bad_charge.text
+    both_spellings = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": claim,
+            "target_id": opt_a,
+            "mechanism": "IMPL",
+            "reason": "Both spellings",
+            "charge": "decrease",
+            "magnitude": "slight",
+            "strength": 0.3,
+        },
+    )
+    assert both_spellings.status_code == 422, both_spellings.text
+    # Blocked Point promotion is 422, never a 200 success
+    from operator import methodcaller
+
+    sdk_chk2 = seed_sdk()
+    try:
+        methodcaller(
+            "query",
+            "CREATE (p:Point {id:'pt_archived_block', content:'Archived claim', "
+            "pointKind:'statement', status:'archived', is_operator:false})",
+        )(sdk_chk2._get_proj().g)
+    finally:
+        sdk_chk2.close()
+    blocked_prom = client.post("/v1/sense-making/entities/pt_archived_block/promote", json={})
+    assert blocked_prom.status_code == 422, blocked_prom.text
+    assert "PROMOTE_BLOCKED" in blocked_prom.text
 
     # Valid annotator adjust on operator succeeds
     ann_r = client.post(
@@ -374,6 +454,15 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"bias": 0.0, "precision": 0.8},
     )
     assert ann_r.status_code == 200, ann_r.text
+    sdk_chk_ann = seed_sdk()
+    try:
+        ann_rows = sdk_chk_ann._get_proj().g.ro_query(
+            "MATCH (op:Point {id:$id}) RETURN op.annotator_bias, op.annotator_precision",
+            params={"id": op_id},
+        ).result_set
+        assert ann_rows and ann_rows[0][0] == 0.0 and ann_rows[0][1] == 0.8
+    finally:
+        sdk_chk_ann.close()
 
     # 5. Decision select & promote-option -> addresses goal + preserves selectedIn
     sel_r = client.post(f"/v1/decisions/{dec_id}/select", json={"option_id": opt_a})
@@ -405,6 +494,11 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
 
     del_op = client.request("DELETE", f"/v1/operators/{op_id}")
     assert del_op.status_code == 200, del_op.text
+    sdk_chk_del = seed_sdk()
+    try:
+        assert not (sdk_chk_del.get_entity(op_id) or {}).get("id")
+    finally:
+        sdk_chk_del.close()
 
     ret_goal = client.post(f"/v1/sense-making/entities/{goal}/retract", json={})
     assert ret_goal.status_code == 200, ret_goal.text
@@ -558,3 +652,54 @@ def test_create_standalone_goal_and_terminal_retract(sense_making_client):
     assert ret_goal.json()["goal_state"] == "abandoned"
     promote_terminal = client.post(f"/v1/sense-making/entities/{gid}/promote", json={})
     assert promote_terminal.status_code == 422
+
+
+def test_draft_source_and_diary_layers_create_through_link_endpoint(sense_making_client):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Draft target goal", objectKind="core:goal")["node"]["id"]
+    finally:
+        sdk.close()
+
+    src = client.post(
+        "/v1/relations/link",
+        json={
+            "draft_source": {"layer": "source", "kind": "postmortem", "title": "Draft postmortem"},
+            "to_id": goal,
+            "predicate": "related",
+        },
+    )
+    assert src.status_code == 200, src.text
+    diary = client.post(
+        "/v1/relations/link",
+        json={
+            "draft_source": {"layer": "diary", "title": "Draft entry", "authoredBy": "agent"},
+            "to_id": goal,
+            "predicate": "related",
+        },
+    )
+    assert diary.status_code == 200, diary.text
+    missing_author = client.post(
+        "/v1/relations/link",
+        json={"draft_source": {"layer": "diary", "title": "No author"}, "to_id": goal, "predicate": "related"},
+    )
+    assert missing_author.status_code == 422, missing_author.text
+
+    sdk_chk = seed_sdk()
+    try:
+        src_rows = sdk_chk._get_proj().g.ro_query(
+            "MATCH (n) WHERE n.id = $id RETURN labels(n), properties(n)",
+            params={"id": src.json()["from_id"]},
+        ).result_set
+        assert src_rows and "Source" in src_rows[0][0]
+        assert src_rows[0][1].get("documentKind") == "postmortem"
+        diary_rows = sdk_chk._get_proj().g.ro_query(
+            "MATCH (n) WHERE n.id = $id RETURN labels(n), properties(n)",
+            params={"id": diary.json()["from_id"]},
+        ).result_set
+        assert diary_rows and "Point" in diary_rows[0][0]
+        assert diary_rows[0][1].get("pointKind") == "diary" and diary_rows[0][1].get("status") == "draft"
+    finally:
+        sdk_chk.close()

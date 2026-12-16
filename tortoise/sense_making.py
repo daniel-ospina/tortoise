@@ -91,6 +91,23 @@ _SKOS_EXCLUDED_RELS: tuple[str, ...] = (
 )
 _SKOS_REL_CYPHER = ", ".join(f"'{r}'" for r in _SKOS_EXCLUDED_RELS)
 
+# Direct/operatorized epistemic argument predicates accepted by
+# ``decision_argument_graph``. Structural relations (``addresses``,
+# ``measuredBy``, ``hasTarget``, ``hasPart``, ``dependsOn`` ...) are stored as
+# direct ``IMPL`` edges too; they are ontology links, not support/refute
+# evidence, so they must never be priced into an option's argument signal.
+_ARGUMENT_PREDICATES: frozenset[str] = frozenset(
+    {
+        "IMPL",
+        "NAND",
+        "coherence",
+        "supports",
+        "refutes",
+        "mutuallySupportive",
+        "mutuallyExclusive",
+    }
+)
+
 _SEARCH_LAYER_ORDER: tuple[str, ...] = ("Object", "Subject", "Event", "Point")
 _NON_OPERATOR_CLAUSE = (
     "coalesce(n.is_operator, false) = false AND n.op_type IS NULL"
@@ -396,15 +413,15 @@ def _ro_resolve_batch(
     registry: Any = None,
     visibility: ReadVisibilityPolicy | None = None,
 ) -> dict[str, dict[str, Any]]:
-    wanted = [eid for eid in dict.fromkeys(entity_ids) if _admit_node(visibility, eid)]
-    if not wanted:
+    requested = [eid for eid in dict.fromkeys(entity_ids) if isinstance(eid, str) and eid]
+    if not requested:
         return {}
     out: dict[str, dict[str, Any]] = {}
-    missing = set(wanted)
+    pending = set(requested)
     for label in ("Object", "Point", "Subject", "Event", "Source"):
-        if not missing:
+        if not pending:
             break
-        batch = sorted(missing)
+        batch = sorted(pending)
         if label == "Event":
             where = "n.id IN $ids OR n.eventId IN $ids"
         elif label == "Source":
@@ -417,14 +434,27 @@ def _ro_resolve_batch(
             "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n)",
             params={"ids": batch},
         ).result_set
-        for eid, lbls, raw_props in rows:
-            if not eid or eid not in missing:
-                continue
+        for _eid, lbls, raw_props in rows:
             props_dict = dict(raw_props or {})
             if is_operator_node(props_dict):
                 continue
-            out[eid] = _project_node(props_dict, list(lbls or [label]), registry=registry)
-            missing.discard(eid)
+            canonical = _entity_id_of(props_dict)
+            if not canonical or not _admit_node(visibility, canonical):
+                continue
+            matched = [
+                req
+                for req in batch
+                if props_dict.get("id") == req
+                or props_dict.get("eventId") == req
+                or props_dict.get("url") == req
+            ]
+            if not matched:
+                continue
+            node = _project_node(props_dict, list(lbls or [label]), registry=registry)
+            for key in {canonical, *matched}:
+                out.setdefault(key, node)
+            pending.difference_update(matched)
+            pending.discard(canonical)
     return out
 
 
@@ -439,6 +469,10 @@ def _edge_display_label(
         return "Contradicts"
     if mechanism == "NAND" and verb not in ("mitigated_by",):
         return "Refutes"
+    if verb == "IMPL":
+        return "Mutually supportive" if direction == "<->" else "Supports"
+    if verb == "NAND":
+        return "Contradicts" if direction == "<->" else "Refutes"
     if verb == "supports" and direction == "<->":
         return "Mutually supportive"
     key = (verb, direction)
@@ -552,7 +586,13 @@ def _edge_signal_label(
     """Weighted epistemic signal label (NEVER raw +2/-1 counts)."""
     if mechanism == "related":
         return "Related", 0.0
-    base = float(src_belief) if isinstance(src_belief, (int, float)) else 0.5
+    if not isinstance(src_belief, (int, float)):
+        # EP-state honesty: an unmeasured/absent source has no belief to
+        # weigh. Never fabricate the neutral 0.5 as a support/refute weight.
+        if mechanism == "coherence":
+            return "Necessary condition", 0.0
+        return "Unmeasured", 0.0
+    base = float(src_belief)
     mod_factor = 1.0
     if mitigations:
         import math
@@ -1176,6 +1216,8 @@ def _cascade_children_step(
             continue
         if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
             continue
+        if pred not in structural_in and pred != "coherence":
+            continue
         if direction == "-":
             continue
         raw_edges.append({
@@ -1284,40 +1326,66 @@ def _fetch_parent_contexts(
     parents: list[dict[str, Any]] = []
     seen = {root_id} | set(exclude_ids or ())
     frontier = [root_id]
+    structural_out, structural_in = _allowed_cascade_predicates(registry)
     for _depth in range(3):
         next_frontier: list[str] = []
         for nid in frontier:
-            rows = g.ro_query(
-                "MATCH (c)-[r:addresses]->(p) "
-                "WHERE (c.id = $nid OR c.eventId = $nid) AND coalesce(r.direction, '->') <> '-' "
-                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p) "
-                "UNION ALL "
-                "MATCH (c)-[r:IMPL]->(p) "
+            candidates: list[tuple[Any, Any, Any]] = []
+            # 1. Mirror ``_cascade_children_step`` step 1 (operator-mediated link
+            #    where nid is the input-0 child and the operator points at a parent).
+            op_rows = g.ro_query(
+                "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) "
                 "WHERE (c.id = $nid OR c.eventId = $nid) "
-                "AND r.label IN ['addresses', 'supports'] AND coalesce(r.direction, '->') <> '-' "
-                "AND coalesce(p.is_operator, false) = false "
-                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p) "
-                "UNION ALL "
-                "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r:IMPL]->(p) "
-                "WHERE (c.id = $nid OR c.eventId = $nid) "
-                "AND coalesce(op.label, r.label, '') IN ['addresses', 'supports', 'IMPL'] "
                 "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                 "AND coalesce(op.direction, r.direction, '->') <> '-' "
                 "AND coalesce(r.idx, 1) >= 1 AND c <> p "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p) "
-                "UNION ALL "
-                "MATCH (p)-[r:hasPart|decomposesInto]->(c) "
-                "WHERE (c.id = $nid OR c.eventId = $nid) "
-                "AND coalesce(r.direction, '->') <> '-' "
-                "AND coalesce(p.is_operator, false) = false "
-                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p)",
+                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
+                "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred",
                 params={"nid": nid},
             ).result_set
-            for pid, plbls, pprops in rows:
+            for pid, plbls, pprops, pred in op_rows:
+                if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
+                    continue
+                if pred not in structural_in and pred != "coherence":
+                    continue
+                candidates.append((pid, plbls, pprops))
+            # 2. Mirror step 2: direct/IMPL incoming child->parent (structural_in).
+            in_rows = g.ro_query(
+                "MATCH (c)-[r]->(p) "
+                "WHERE (c.id = $nid OR c.eventId = $nid) "
+                "AND coalesce(c.is_operator, false) = false "
+                f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+                "AND coalesce(r.direction, '->') <> '-' "
+                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
+                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
+                "       coalesce(r.label, type(r)) AS pred",
+                params={"nid": nid},
+            ).result_set
+            for pid, plbls, pprops, pred in in_rows:
+                if pred in ("measuredBy", "hasTarget", "consideredIn", "selectedIn"):
+                    continue
+                if pred not in structural_in:
+                    continue
+                candidates.append((pid, plbls, pprops))
+            # 3. Mirror step 3 walked upward: parent --structural_out--> child.
+            out_rows = g.ro_query(
+                "MATCH (p)-[r]->(c) "
+                "WHERE (c.id = $nid OR c.eventId = $nid) "
+                "AND coalesce(p.is_operator, false) = false "
+                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
+                "AND coalesce(r.direction, '->') <> '-' "
+                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
+                "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred",
+                params={"nid": nid},
+            ).result_set
+            for pid, plbls, pprops, rtype, pred in out_rows:
+                if rtype == "INPUT":
+                    continue
+                if pred not in structural_out:
+                    continue
+                candidates.append((pid, plbls, pprops))
+            for pid, plbls, pprops in candidates:
                 if not pid or pid in seen or not _admit_node(visibility, pid):
                     continue
                 props = dict(pprops or {})
@@ -1370,7 +1438,7 @@ def _collect_related_decisions(
         if not names_a_decision(props.get("eventKind")):
             continue
         seen.add(did)
-        sel_cnt = selected_count(g, did)
+        sel_cnt = _visible_selected_count(g, did, visibility)
         decisions.append({
             "decision_id": did,
             "title": props.get("name") or did,
@@ -1451,9 +1519,12 @@ def goal_cascade_projection(
                 continue
             if not include_drafts and cnode["is_draft"]:
                 continue
+            step_source_belief = (
+                parent_belief if step["from_id"] == cur_id else cnode["belief"]
+            )
             sig_label, w_score = _edge_signal_label(
                 mechanism=step["mechanism"],
-                src_belief=cnode["belief"] if cnode["belief"] is not None else parent_belief,
+                src_belief=step_source_belief,
                 mitigations=step["mitigations"],
             )
             ekey = (step["from_id"], step["to_id"], step["predicate"], step["operator_id"])
@@ -1592,7 +1663,7 @@ def list_sense_making_decisions(
         if not include_closed and finished:
             continue
         seen.add(did)
-        sel_cnt = selected_count(g, did)
+        sel_cnt = _visible_selected_count(g, did, visibility)
         out.append({
             "decision_id": did,
             "title": props.get("name") or did,
@@ -1606,6 +1677,18 @@ def list_sense_making_decisions(
         if len(out) >= cap:
             break
     return {"decisions": out, "count": len(out)}
+
+
+def _visible_selected_count(g: Any, decision_id: str, visibility: ReadVisibilityPolicy | None) -> int:
+    if visibility is None:
+        return selected_count(g, decision_id)
+    rows = g.ro_query(
+        "MATCH (s)-[:selectedIn]->(e:Event) "
+        "WHERE e.id = $id OR e.eventId = $id "
+        "RETURN DISTINCT coalesce(s.id, s.eventId, s.url) AS sid",
+        params={"id": decision_id},
+    ).result_set
+    return sum(1 for r in rows if r and r[0] and _admit_node(visibility, r[0]))
 
 
 def _weighted_option_signal(opt_id: str, edges: Sequence[Mapping[str, Any]]) -> str:
@@ -1710,6 +1793,8 @@ def decision_argument_graph(
                 continue
             if pred in _SKOS_EXCLUDED_RELS or direction == "-":
                 continue
+            if pred not in _ARGUMENT_PREDICATES:
+                continue
             raw_edge_records.append({
                 "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
                 "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
@@ -1736,6 +1821,8 @@ def decision_argument_graph(
         ).result_set
         for sid, slbls, sprops, tid, tlbls, tprops, mech, pred, direction in dir_rows:
             if not _admit_edge(visibility, sid, tid) or direction == "-":
+                continue
+            if pred not in _ARGUMENT_PREDICATES:
                 continue
             raw_edge_records.append({
                 "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
@@ -1888,13 +1975,14 @@ def decision_argument_graph(
             "signal_label": _weighted_option_signal(oid, edges),
         })
 
+    visible_selected = [oid for oid in roles_res["selected"] if _admit_node(visibility, oid)]
     return {
         "decision": {
             **dec_node,
             "decision_id": resolved_did,
             "is_finished": is_decision_finished(d_props.get("endedAt")),
-            "is_concluded": is_decision_concluded(d_props.get("endedAt"), len(roles_res["selected"])),
-            "selected": [oid for oid in roles_res["selected"] if _admit_node(visibility, oid)],
+            "is_concluded": is_decision_concluded(d_props.get("endedAt"), len(visible_selected)),
+            "selected": visible_selected,
         },
         "options": options,
         "nodes": list(arg_nodes_by_id.values()),
@@ -2039,11 +2127,35 @@ def entity_history_and_sources(
                 org_id, gid = tenant
                 conn = event_record.open_record_for_read()
                 try:
-                    ev = event_record.record_latest_for_node(
-                        conn, org_id=org_id, graph_id=gid, type_="ConfidenceChanged", node_id=eid, scan=cap * 20
-                    )
-                    if ev:
-                        confidence_history.append(ev)
+                    events: list[dict[str, Any]] = []
+                    scan_left = max(cap * 20, cap)
+                    after_seq = -1
+                    max_page = int(getattr(event_record, "MAX_PAGE", 500) or 500)
+                    while scan_left > 0 and len(events) < cap:
+                        page = event_record.record_rows(
+                            conn,
+                            org_id=org_id,
+                            graph_id=gid,
+                            after_seq=after_seq,
+                            types=("ConfidenceChanged",),
+                            limit=max(1, min(max_page, scan_left)),
+                        )
+                        if not page:
+                            break
+                        for row in page:
+                            payload = row.get("payload")
+                            if isinstance(payload, Mapping) and payload.get("id") == eid:
+                                events.append(row)
+                                if len(events) >= cap:
+                                    break
+                        last_seq = int(page[-1].get("seq") or 0)
+                        if last_seq <= after_seq:
+                            break
+                        after_seq = last_seq
+                        scan_left -= len(page)
+                    confidence_history = sorted(
+                        events, key=lambda r: int(r.get("seq") or 0), reverse=True
+                    )[:cap]
                 finally:
                     conn.close()
             else:

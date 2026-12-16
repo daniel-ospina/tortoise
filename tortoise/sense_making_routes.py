@@ -26,6 +26,8 @@ from .relation_guards import declared_write_plan
 from .sense_making import (
     ReadVisibilityPolicy,
     SenseMakingNotFoundError,
+    _admit_node,
+    _entity_id_of,
     _ro_resolve_entity,
     _safe_registry,
     build_workspace_url,
@@ -165,15 +167,92 @@ def _http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="Sense-making operation failed")
 
 
+def _resolve_admitted_entity(
+    g: Any,
+    visibility: ReadVisibilityPolicy | None,
+    entity_id: str,
+    *,
+    label: str = "Entity",
+) -> tuple[str, tuple[list[str], dict[str, Any]]]:
+    """Resolve canonical id and fail closed through the visibility seam.
+
+    Write routes must admit the CANONICAL id (never a path alias) through
+    ``_admit_node`` so ``allowed_ids`` restrictions apply exactly as on reads.
+    """
+    resolved = _ro_resolve_entity(g, entity_id)
+    if resolved is None:
+        raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
+    canonical = _entity_id_of(resolved[1]) or entity_id
+    if not _admit_node(visibility, canonical):
+        raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
+    return canonical, resolved
+
+
+def _prepare_draft_entity(spec: Mapping[str, Any], role_name: str) -> tuple[str, str, dict[str, Any]]:
+    """Validate a draft-entity spec into ``(layer, title, create_kwargs)``."""
+    dlayer = str(spec.get("layer") or "Object").lower()
+    dkind = str(spec.get("kind") or "")
+    dtitle = str(spec.get("title") or spec.get("name") or spec.get("url") or "")
+    if not dtitle:
+        raise ValueError(f"{role_name} title is required")
+    kw: dict[str, Any] = {"status": "draft"}
+    if dlayer == "point":
+        kw["pointKind"] = dkind or "statement"
+    elif dlayer == "subject":
+        kw["subjectKind"] = dkind or "team"
+    elif dlayer == "event":
+        kw["eventKind"] = dkind or "decision"
+    elif dlayer in ("document", "source"):
+        # A document IS a :Source (ONTOLOGY D10); create_entity's arm is `document`.
+        kw["documentKind"] = dkind or "document"
+        dlayer = "document"
+    elif dlayer == "diary":
+        authored_by = spec.get("authoredBy") or spec.get("authored_by")
+        if not authored_by:
+            raise ValueError(f"{role_name} diary requires authoredBy")
+        kw["authoredBy"] = str(authored_by)
+    elif dlayer == "object":
+        kw["objectKind"] = dkind or "core:WorkItem"
+    else:
+        raise ValueError(f"{role_name} unsupported layer: {dlayer!r}")
+    return dlayer, dtitle, kw
+
+
+def _create_draft_entity(sdk: Any, prepared: tuple[str, str, dict[str, Any]]) -> str:
+    dlayer, dtitle, kw = prepared
+    return sdk.create_entity(dlayer, dtitle, **kw)["node"]["id"]
+
+
+async def _data_sdk_for_route(scoped_org: dict, *, op: str):
+    ha = _ha()
+    try:
+        return await ha._data_sdk_offloaded(scoped_org, attach_projection=True)
+    except HTTPException:
+        raise
+    except ha._ProjectionOpenError as exc:
+        logger.exception("projection open failed for %s", op)
+        raise ha._graph_unavailable(exc) from exc
+
+
 async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
     ha = _ha()
-    sdk = await ha._data_sdk_offloaded(scoped_org, attach_projection=True)
+    sdk = await _data_sdk_for_route(scoped_org, op=op)
+    started = False
+
+    def _call_and_close():
+        nonlocal started
+        started = True
+        try:
+            return fn(sdk)
+        finally:
+            sdk.close()
+
     try:
-        return await ha._read_offload(lambda: fn(sdk), op=op)
+        return await ha._read_offload(_call_and_close, op=op)
     except Exception as exc:
+        if not started:
+            await asyncio.to_thread(sdk.close)
         raise _http_error(exc) from exc
-    finally:
-        await asyncio.to_thread(sdk.close)
 
 
 async def _run_write[T](
@@ -186,25 +265,36 @@ async def _run_write[T](
     approved_kinds: list[str] | None = None,
 ) -> T:
     ha = _ha()
-    sdk = await ha._data_sdk_offloaded(scoped_org, attach_projection=True)
+    sdk = await _data_sdk_for_route(scoped_org, op=op)
     try:
         if check_limit:
             await ha._check_org_limit_off_loop(scoped_org, "points", op=f"{op}.limit", sdk=sdk)
         for kind in approved_kinds or ():
             if kind:
                 await ha._require_approved_kind(sdk, kind, door=op)
+    except Exception as exc:
+        await asyncio.to_thread(sdk.close)
+        raise _http_error(exc) from exc
 
-        def _exec():
+    started = False
+
+    def _exec_and_close():
+        nonlocal started
+        started = True
+        try:
             res, nodes_written, rtype, rid, detail = fn(sdk)
             ha._record_write_op(scoped_org, nodes_written=nodes_written)
             dirty = list(getattr(sdk, "_dirty_roots", ()) or ())
             return res, rtype, rid, detail, dirty
+        finally:
+            sdk.close()
 
-        result, res_type, res_id, detail, dirty_roots = await ha._graph_offload(_exec, op=op)
+    try:
+        result, res_type, res_id, detail, dirty_roots = await ha._graph_offload(_exec_and_close, op=op)
     except Exception as exc:
+        if not started:
+            await asyncio.to_thread(sdk.close)
         raise _http_error(exc) from exc
-    finally:
-        await asyncio.to_thread(sdk.close)
 
     if dirty_roots:
         dream_ns = scoped_org.get("graph_namespace") if scoped_org.get("graph_id") else None
@@ -625,10 +715,16 @@ async def post_relations_link(
         org, "write", "relations.link", graph_id=req.graph_id or graph_id
     )
     pred = (req.predicate or "").strip()
+    if not pred:
+        raise HTTPException(status_code=422, detail="predicate is required")
     refusal = bare_edge_refusal(pred)
     if refusal is not None:
         raise HTTPException(status_code=422, detail=refusal)
 
+    if not req.from_id and not isinstance(req.draft_source, Mapping):
+        raise HTTPException(status_code=422, detail="Source entity id or draft_source is required")
+    if not req.to_id and not isinstance(req.draft_target, Mapping):
+        raise HTTPException(status_code=422, detail="Target entity id or draft_target is required")
     need_draft_src = not req.from_id and isinstance(req.draft_source, Mapping)
     need_draft_dst = not req.to_id and isinstance(req.draft_target, Mapping)
     approved_kinds: list[str] = []
@@ -637,101 +733,146 @@ async def post_relations_link(
     if need_draft_dst and req.draft_target.get("kind"):
         approved_kinds.append(str(req.draft_target["kind"]))
 
-    def _create_draft_entity(sdk: Any, spec: Mapping[str, Any], role_name: str) -> str:
-        dlayer = str(spec.get("layer") or "Object").lower()
-        dkind = str(spec.get("kind") or "")
-        dtitle = str(spec.get("title") or spec.get("name") or spec.get("url") or "")
-        if not dtitle:
-            raise ValueError(f"{role_name} title is required")
-        kw: dict[str, Any] = {"status": "draft"}
-        if dlayer == "point":
-            kw["pointKind"] = dkind or "statement"
-        elif dlayer == "subject":
-            kw["subjectKind"] = dkind or "team"
-        elif dlayer == "event":
-            kw["eventKind"] = dkind or "decision"
-        elif dlayer in ("document", "source", "diary"):
-            if dkind:
-                kw["documentKind" if dlayer == "document" else "sourceType"] = dkind
-        else:
-            dlayer = "object"
-            kw["objectKind"] = dkind or "core:WorkItem"
-        return sdk.create_entity(dlayer, dtitle, **kw)["node"]["id"]
+    plan = declared_write_plan(pred)
+    plan_paths = tuple(plan.get("paths") or ()) if plan else ()
+    plan_mechs = tuple(plan.get("mechanisms") or ()) if plan else ()
+    is_structural = pred in _STRUCTURAL_PREDICATES or ("structural" in plan_paths and not req.operator)
+
+    # Never accept parameters the selected writer cannot record.
+    if pred == "coherence":
+        if req.confidence is not None or req.weight is not None:
+            raise HTTPException(status_code=422, detail="Coherence relations do not accept confidence or weight.")
+    elif is_structural and not req.operator:
+        if req.label is not None or req.confidence is not None or req.weight is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Structural relations do not accept label, confidence, or weight.",
+            )
+        if req.direction not in (None, "->"):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Structural relation {pred!r} has a fixed direction; {req.direction!r} is not supported.",
+            )
+    elif pred in ("mutuallySupportive", "mutuallyExclusive"):
+        if req.confidence is not None or req.weight is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Epistemic support/refute relations do not accept confidence or weight.",
+            )
+        if req.direction not in (None, "<->"):
+            raise HTTPException(status_code=422, detail=f"{pred!r} is bidirectional; direction must be '<->'.")
+    elif pred in ("supports", "refutes"):
+        if req.confidence is not None or req.weight is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Epistemic support/refute relations do not accept confidence or weight.",
+            )
+    elif req.operator and (req.confidence is not None or req.weight is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="Operator-mediated relations do not accept confidence or weight.",
+        )
 
     def _do(sdk):
+        g = sdk._get_proj().g
         from_id = req.from_id
         to_id = req.to_id
+        if not need_draft_src:
+            if not from_id:
+                raise ValueError("Both source and target entity ids are required")
+            from_id, _ = _resolve_admitted_entity(g, visibility, from_id, label="Endpoint entity")
+        if not need_draft_dst:
+            if not to_id:
+                raise ValueError("Both source and target entity ids are required")
+            to_id, _ = _resolve_admitted_entity(g, visibility, to_id, label="Endpoint entity")
+
+        # Validate both draft specs BEFORE creating either node, so a refused
+        # second draft cannot leave the first one committed.
+        prepared_src = _prepare_draft_entity(req.draft_source, "draft_source") if need_draft_src else None
+        prepared_dst = _prepare_draft_entity(req.draft_target, "draft_target") if need_draft_dst else None
+
+        created_ids: list[str] = []
         created_nodes = 0
-        if need_draft_src and isinstance(req.draft_source, Mapping):
-            from_id = _create_draft_entity(sdk, req.draft_source, "draft_source")
-            created_nodes += 1
-        if need_draft_dst and isinstance(req.draft_target, Mapping):
-            to_id = _create_draft_entity(sdk, req.draft_target, "draft_target")
-            created_nodes += 1
+        try:
+            if prepared_src is not None:
+                from_id = _create_draft_entity(sdk, prepared_src)
+                created_ids.append(from_id)
+                created_nodes += 1
+            if prepared_dst is not None:
+                to_id = _create_draft_entity(sdk, prepared_dst)
+                created_ids.append(to_id)
+                created_nodes += 1
 
-        if not from_id or not to_id:
-            raise ValueError("Both source and target entity ids are required")
-        if visibility is not None and (not visibility.allows_node(from_id) or not visibility.allows_node(to_id)):
-            raise SenseMakingNotFoundError("Endpoint entity not found")
+            if not from_id or not to_id:
+                raise ValueError("Both source and target entity ids are required")
 
-        plan = declared_write_plan(pred)
-        plan_paths = tuple(plan.get("paths") or ()) if plan else ()
-        plan_mechs = tuple(plan.get("mechanisms") or ()) if plan else ()
-        is_structural = pred in _STRUCTURAL_PREDICATES or ("structural" in plan_paths and not req.operator)
-
-        if pred == "coherence":
-            res = sdk._create_operator("coherence", from_id, [to_id], direction=req.direction or "->")
-            op_id = res.get("id")
-        elif is_structural and not req.operator:
-            res = sdk.link_entities(pred, from_id, to_id, direction=None)
-            op_id = None
-        elif pred == "mutuallySupportive":
-            res = sdk.link_entities("supports", from_id, to_id, operator=True, direction="<->")
-            op_id = res.get("id")
-        elif pred == "mutuallyExclusive":
-            res = sdk.link_entities("refutes", from_id, to_id, operator=True, direction="<->")
-            op_id = res.get("id")
-        elif pred in ("supports", "refutes"):
-            res = sdk.link_entities(
-                pred,
-                from_id,
-                to_id,
-                operator=True,
-                direction=req.direction or "->",
-            )
-            op_id = res.get("id")
-        elif req.operator:
-            op_mech = plan_mechs[0] if plan_mechs else "IMPL"
-            if pred in ("NAND", "refutes"):
-                op_mech = "NAND"
-            elif pred in ("IMPL", "supports", "addresses", "measuredBy", "hasTarget"):
-                op_mech = "IMPL"
-            if op_mech == "coherence":
-                res = sdk._create_operator("coherence", from_id, [to_id], direction=req.direction or "->")
-            else:
+            if pred == "coherence":
+                res = sdk._create_operator(
+                    "coherence", from_id, [to_id], label=req.label, direction=req.direction or "->"
+                )
+                op_id = res.get("id")
+            elif is_structural and not req.operator:
+                res = sdk.link_entities(pred, from_id, to_id, direction=None)
+                op_id = None
+            elif pred in ("mutuallySupportive", "mutuallyExclusive"):
                 res = sdk.link_entities(
-                    op_mech,
+                    pred, from_id, to_id, operator=True, label=req.label or pred, direction="<->"
+                )
+                op_id = res.get("id")
+            elif pred in ("supports", "refutes"):
+                res = sdk.link_entities(
+                    pred,
                     from_id,
                     to_id,
                     operator=True,
-                    label=None if pred in ("IMPL", "NAND") and not req.label else (req.label or pred),
+                    label=req.label or pred,
                     direction=req.direction or "->",
                 )
-            op_id = res.get("id")
-        else:
-            extra: dict[str, Any] = {}
-            if req.confidence is not None:
-                extra["confidence"] = req.confidence
-            if req.weight is not None:
-                extra["weight"] = req.weight
-            res = sdk.link_entities(
-                pred,
-                from_id,
-                to_id,
-                direction=req.direction or "->",
-                **extra,
-            )
-            op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
+                op_id = res.get("id")
+            elif req.operator:
+                op_mech = plan_mechs[0] if plan_mechs else "IMPL"
+                if pred in ("NAND", "refutes"):
+                    op_mech = "NAND"
+                elif pred in ("IMPL", "supports", "addresses", "measuredBy", "hasTarget"):
+                    op_mech = "IMPL"
+                if op_mech == "coherence":
+                    res = sdk._create_operator(
+                        "coherence", from_id, [to_id], label=req.label, direction=req.direction or "->"
+                    )
+                else:
+                    res = sdk.link_entities(
+                        op_mech,
+                        from_id,
+                        to_id,
+                        operator=True,
+                        label=None if pred in ("IMPL", "NAND") and not req.label else (req.label or pred),
+                        direction=req.direction or "->",
+                    )
+                op_id = res.get("id")
+            else:
+                extra: dict[str, Any] = {}
+                if req.confidence is not None:
+                    extra["confidence"] = req.confidence
+                if req.weight is not None:
+                    extra["weight"] = req.weight
+                if req.label is not None:
+                    extra["label"] = req.label
+                res = sdk.link_entities(
+                    pred,
+                    from_id,
+                    to_id,
+                    direction=req.direction,
+                    **extra,
+                )
+                op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
+        except Exception:
+            # A refused relation write must not leave orphan draft node(s) behind.
+            for cid in created_ids:
+                try:
+                    sdk.delete_knowledge(cid)
+                except Exception:
+                    logger.warning("failed to roll back orphan draft entity %s", cid)
+            raise
 
         payload = {
             "from_id": from_id,
@@ -740,14 +881,15 @@ async def post_relations_link(
             "operator_id": op_id,
             "result": res,
         }
-        return payload, created_nodes, "relation", op_id or f"{from_id}->{to_id}", {"predicate": pred}
+        nodes_written = created_nodes + (1 if op_id else 0)
+        return payload, nodes_written, "relation", op_id or f"{from_id}->{to_id}", {"predicate": pred}
 
     return await _run_write(
         request,
         scoped_org,
         _do,
         op="sense_making.relation_link",
-        check_limit=need_draft_src or need_draft_dst,
+        check_limit=True,
         approved_kinds=approved_kinds,
     )
 
@@ -772,18 +914,12 @@ async def post_goal_target(
         approved.append(req.indicator_kind)
 
     def _do(sdk):
-        if visibility is not None and not visibility.allows_node(goal_id):
-            raise SenseMakingNotFoundError(f"Goal not found: {goal_id!r}")
-        if _ro_resolve_entity(sdk._get_proj().g, goal_id) is None:
-            raise SenseMakingNotFoundError(f"Goal not found: {goal_id!r}")
+        g = sdk._get_proj().g
+        goal_cid, _ = _resolve_admitted_entity(g, visibility, goal_id, label="Goal")
 
         created_nodes = 0
         if req.indicator_id:
-            ind_id = req.indicator_id
-            if visibility is not None and not visibility.allows_node(ind_id):
-                raise SenseMakingNotFoundError(f"Indicator not found: {ind_id!r}")
-            if _ro_resolve_entity(sdk._get_proj().g, ind_id) is None:
-                raise SenseMakingNotFoundError(f"Indicator not found: {ind_id!r}")
+            ind_id, _ = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
             ind_props: dict[str, Any] = {}
             if req.source_type is not None:
                 ind_props["sourceType"] = req.source_type
@@ -801,7 +937,7 @@ async def post_goal_target(
             ind_id = sdk.create_entity("object", ind_name, **ind_kw)["node"]["id"]
             created_nodes += 1
 
-        sdk.link_entities("measuredBy", goal_id, ind_id, direction="->")
+        sdk.link_entities("measuredBy", goal_cid, ind_id, direction="->")
 
         tgt_name = (req.target_name or "").strip() or f"Target {comp} {req.threshold}"
         tgt_id = sdk.create_entity(
@@ -815,13 +951,13 @@ async def post_goal_target(
         created_nodes += 1
         sdk.link_entities("hasTarget", ind_id, tgt_id, direction="->")
 
-        derived_invalidation.invalidate_stale(sdk, goal_id=goal_id, indicator_id=ind_id, target_id=tgt_id)
+        derived_invalidation.invalidate_stale(sdk, goal_id=goal_cid, indicator_id=ind_id, target_id=tgt_id)
         readings = goal_judgement.latest_readings(sdk, ind_id, limit=1)
         judgement = None
         if readings:
             judgement = goal_judgement.judge_and_record(
                 sdk,
-                goal_id=goal_id,
+                goal_id=goal_cid,
                 indicator_id=ind_id,
                 target=goal_judgement.Target(
                     target_id=tgt_id,
@@ -830,19 +966,20 @@ async def post_goal_target(
                     dwell=req.dwell,
                 ),
             )
-        goal_view = goal_cascade_projection(sdk, goal_id, visibility=visibility)
+        goal_view = goal_cascade_projection(sdk, goal_cid, visibility=visibility)
+        nodes_written = created_nodes + (1 if judgement and judgement.get("written") else 0)
         return (
             {
-                "goal_id": goal_id,
+                "goal_id": goal_cid,
                 "indicator_id": ind_id,
                 "target_id": tgt_id,
                 "judgement": judgement,
                 "goal": goal_view,
             },
-            created_nodes,
+            nodes_written,
             "target",
             tgt_id,
-            {"goal_id": goal_id, "indicator_id": ind_id},
+            {"goal_id": goal_cid, "indicator_id": ind_id},
         )
 
     return await _run_write(
@@ -878,81 +1015,101 @@ async def patch_sense_making_entity(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        if visibility is not None and not visibility.allows_node(entity_id):
-            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
-        resolved = _ro_resolve_entity(g, entity_id)
-        if resolved is None:
-            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
+        canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
         labels_list, orig_props = resolved
         if "Point" in labels_list and "name" in updates and "content" not in updates:
             updates_for_sdk = {**updates}
             updates_for_sdk["content"] = updates_for_sdk.pop("name")
         else:
-            updates_for_sdk = updates
+            updates_for_sdk = dict(updates)
 
-        sdk.update_knowledge(entity_id, **updates_for_sdk)
+        sdk.update_knowledge(canonical_id, **updates_for_sdk)
 
         # Target edits trigger stale invalidation and re-judgement when goal/indicator pair is known
         target_touched = any(k in updates_for_sdk for k in ("comparator", "threshold", "dwell"))
         judgement = None
+        nodes_written = 0
         if target_touched:
-            goal_id = req.goal_id
-            ind_id = req.indicator_id
-            if not (goal_id and ind_id):
+            explicit_goal: str | None = None
+            explicit_ind: str | None = None
+            if req.goal_id:
+                explicit_goal, _ = _resolve_admitted_entity(g, visibility, req.goal_id, label="Goal")
+            if req.indicator_id:
+                explicit_ind, _ = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
+            pairs: list[tuple[str | None, str | None]] = []
+            if explicit_goal and explicit_ind:
+                pairs.append((explicit_goal, explicit_ind))
+            else:
                 rows = g.ro_query(
-                    "MATCH (g)-[:measuredBy|IMPL]->(ind)-[:hasTarget|IMPL]->(t {id:$tid}) "
-                    "WHERE coalesce(g.is_operator, false) = false "
+                    "MATCH (g)-[rm]->(ind)-[rt]->(t {id:$tid}) "
+                    "WHERE (type(rm) = 'measuredBy' OR (type(rm) = 'IMPL' AND rm.label = 'measuredBy')) "
+                    "AND (type(rt) = 'hasTarget' OR (type(rt) = 'IMPL' AND rt.label = 'hasTarget')) "
+                    "AND coalesce(g.is_operator, false) = false "
                     "AND coalesce(ind.is_operator, false) = false "
                     "AND coalesce(g.status, 'live') <> 'archived' "
-                    "RETURN coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) LIMIT 1",
-                    params={"tid": entity_id},
+                    "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId)",
+                    params={"tid": canonical_id},
                 ).result_set
-                if rows:
-                    goal_id = goal_id or rows[0][0]
-                    ind_id = ind_id or rows[0][1]
-            derived_invalidation.invalidate_stale(sdk, goal_id=goal_id, indicator_id=ind_id, target_id=entity_id)
-            if goal_id and ind_id:
-                comp_val = str(updates_for_sdk.get("comparator") or orig_props.get("comparator") or "<=")
-                thr_val = float(
-                    updates_for_sdk.get("threshold")
-                    if "threshold" in updates_for_sdk
-                    else orig_props.get("threshold", 0.0)
+                for row_goal, row_ind in rows:
+                    gid = explicit_goal or (row_goal if row_goal and _admit_node(visibility, row_goal) else None)
+                    iid = explicit_ind or (row_ind if row_ind and _admit_node(visibility, row_ind) else None)
+                    if (gid or iid) and (gid, iid) not in pairs:
+                        pairs.append((gid, iid))
+                if not pairs and (explicit_goal or explicit_ind):
+                    pairs.append((explicit_goal, explicit_ind))
+            comp_val = str(updates_for_sdk.get("comparator") or orig_props.get("comparator") or "<=")
+            thr_val = float(
+                updates_for_sdk.get("threshold")
+                if "threshold" in updates_for_sdk
+                else orig_props.get("threshold", 0.0)
+            )
+            dwell_val = int(
+                updates_for_sdk.get("dwell")
+                if "dwell" in updates_for_sdk
+                else orig_props.get("dwell", 1)
+            )
+            if not pairs:
+                derived_invalidation.invalidate_stale(
+                    sdk, goal_id=explicit_goal, indicator_id=explicit_ind, target_id=canonical_id
                 )
-                dwell_val = int(
-                    updates_for_sdk.get("dwell")
-                    if "dwell" in updates_for_sdk
-                    else orig_props.get("dwell", 1)
+            for pair_goal, pair_ind in pairs:
+                derived_invalidation.invalidate_stale(
+                    sdk, goal_id=pair_goal, indicator_id=pair_ind, target_id=canonical_id
                 )
-                readings = goal_judgement.latest_readings(sdk, ind_id, limit=1)
-                if readings:
-                    judgement = goal_judgement.judge_and_record(
-                        sdk,
-                        goal_id=goal_id,
-                        indicator_id=ind_id,
-                        target=goal_judgement.Target(
-                            target_id=entity_id,
-                            comparator=goal_judgement.canonical_comparator(comp_val),
-                            threshold=thr_val,
-                            dwell=dwell_val,
-                        ),
-                    )
+                if pair_goal and pair_ind:
+                    readings = goal_judgement.latest_readings(sdk, pair_ind, limit=1)
+                    if readings:
+                        result = goal_judgement.judge_and_record(
+                            sdk,
+                            goal_id=pair_goal,
+                            indicator_id=pair_ind,
+                            target=goal_judgement.Target(
+                                target_id=canonical_id,
+                                comparator=goal_judgement.canonical_comparator(comp_val),
+                                threshold=thr_val,
+                                dwell=dwell_val,
+                            ),
+                        )
+                        nodes_written += 1 if result.get("written") else 0
+                        if judgement is None:
+                            judgement = result
 
-        hist = entity_history_and_sources(sdk, entity_id, limit=5, visibility=visibility)
+        hist = entity_history_and_sources(sdk, canonical_id, limit=5, visibility=visibility)
         return (
             {
                 "entity": hist["entity"],
                 "judgement": judgement,
                 "workspace_url": build_workspace_url(
-                    "entity", entity_id, graph_id=scoped_org.get("graph_id"), hosted=True
+                    "entity", canonical_id, graph_id=scoped_org.get("graph_id"), hosted=True
                 ),
             },
-            0,
+            nodes_written,
             "entity",
-            entity_id,
+            canonical_id,
             {"fields": sorted(updates_for_sdk.keys())},
         )
 
-    return await _run_write(request, scoped_org, _do, op="sense_making.entity_patch")
+    return await _run_write(request, scoped_org, _do, op="sense_making.entity_patch", check_limit=True)
 
 
 @router.post("/sense-making/entities/{entity_id}/promote")
@@ -968,23 +1125,23 @@ async def post_promote_entity(
     )
 
     def _do(sdk):
-        if visibility is not None and not visibility.allows_node(entity_id):
-            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
-        resolved = _ro_resolve_entity(sdk._get_proj().g, entity_id)
-        if resolved is None:
-            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
+        g = sdk._get_proj().g
+        canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
         labels_list, _props = resolved
         if "Point" in labels_list:
-            res = sdk._promote_point(entity_id)
+            res = sdk._promote_point(canonical_id)
+            if res.get("blocked"):
+                status_code = 409 if res.get("reason") == "batch_quarantined" else 422
+                raise HTTPException(status_code=status_code, detail={"error_code": "PROMOTE_BLOCKED", **res})
             status_val = res.get("status", "live")
         else:
-            res = sdk.update_knowledge(entity_id, status="live")
+            res = sdk.update_knowledge(canonical_id, status="live")
             status_val = "live"
         return (
-            {"entity_id": entity_id, "status": status_val, "result": res},
+            {"entity_id": canonical_id, "status": status_val, "result": res},
             0,
             "entity",
-            entity_id,
+            canonical_id,
             None,
         )
 
@@ -1004,11 +1161,8 @@ async def post_retract_entity(
     )
 
     def _do(sdk):
-        if visibility is not None and not visibility.allows_node(entity_id):
-            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
-        resolved = _ro_resolve_entity(sdk._get_proj().g, entity_id)
-        if resolved is None:
-            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
+        g = sdk._get_proj().g
+        canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
         labels_list, props = resolved
         raw_kind = str(props.get("objectKind") or props.get("subjectKind") or props.get("pointKind") or "")
         reg = _safe_registry()
@@ -1025,31 +1179,35 @@ async def post_retract_entity(
 
         if is_goal_obj:
             # #13035 atomic goal coherence: archive & mark abandoned in one call
-            sdk.update_knowledge(entity_id, status="archived", goalState="abandoned")
+            sdk.update_knowledge(canonical_id, status="archived", goalState="abandoned")
+            derived_invalidation.invalidate_stale(sdk, goal_id=canonical_id)
             return (
-                {"entity_id": entity_id, "status": "archived", "goal_state": "abandoned"},
+                {"entity_id": canonical_id, "status": "archived", "goal_state": "abandoned"},
                 0,
                 "goal",
-                entity_id,
+                canonical_id,
                 {"reason": req.reason if req else None},
             )
         if "Point" in labels_list:
             now_iso = datetime.now(UTC).isoformat()
-            sdk.update_knowledge(entity_id, valid_until=now_iso)
+            sdk.update_knowledge(canonical_id, valid_until=now_iso)
             return (
-                {"entity_id": entity_id, "status": "retracted", "valid_until": now_iso},
+                {"entity_id": canonical_id, "status": "retracted", "valid_until": now_iso},
                 0,
                 "point",
-                entity_id,
+                canonical_id,
                 {"reason": req.reason if req else None},
             )
 
-        sdk.update_knowledge(entity_id, status="archived")
+        sdk.update_knowledge(canonical_id, status="archived")
+        derived_invalidation.invalidate_stale(
+            sdk, goal_id=canonical_id, indicator_id=canonical_id, target_id=canonical_id
+        )
         return (
-            {"entity_id": entity_id, "status": "archived", "goal_state": None},
+            {"entity_id": canonical_id, "status": "archived", "goal_state": None},
             0,
             "entity",
-            entity_id,
+            canonical_id,
             {"reason": req.reason if req else None},
         )
 
@@ -1068,7 +1226,7 @@ async def delete_operator_endpoint(
     )
 
     def _do(sdk):
-        if visibility is not None and not visibility.allows_node(operator_id):
+        if not _admit_node(visibility, operator_id):
             raise SenseMakingNotFoundError(f"Operator not found: {operator_id!r}")
         rows = sdk._get_proj().g.ro_query(
             "MATCH (op:Point {id:$id}) WHERE coalesce(op.is_operator, false) = true RETURN op.id LIMIT 1",
@@ -1111,9 +1269,11 @@ async def post_operator_adjust(
             raise HTTPException(status_code=422, detail="Mitigation reason must be non-empty.")
 
     def _do(sdk):
-        if visibility is not None and not visibility.allows_node(operator_id):
+        if not _admit_node(visibility, operator_id):
             raise SenseMakingNotFoundError(f"Operator not found: {operator_id!r}")
+        nodes_written = 0
         if has_mit:
+            had_mitigation = bool(sdk._probe_existing_mitigation(sdk._get_proj(), operator_id))
             res = sdk._mitigate_operator(
                 operator_id,
                 str(req.reason).strip(),
@@ -1121,6 +1281,7 @@ async def post_operator_adjust(
                 magnitude=req.magnitude,
                 credibility=req.credibility,
             )
+            nodes_written = 0 if had_mitigation else 1
         else:
             point = sdk._get_point(operator_id)
             if not point or not point.get("id"):
@@ -1150,9 +1311,9 @@ async def post_operator_adjust(
                 consistency=resolved_terms["consistency"],
                 directness=resolved_terms["directness"],
             )
-        return {"operator_id": operator_id, "result": res}, 0, "operator", operator_id, None
+        return {"operator_id": operator_id, "result": res}, nodes_written, "operator", operator_id, None
 
-    return await _run_write(request, scoped_org, _do, op="sense_making.operator_adjust")
+    return await _run_write(request, scoped_org, _do, op="sense_making.operator_adjust", check_limit=True)
 
 
 @router.post("/relations/mitigate")
@@ -1168,18 +1329,30 @@ async def post_relations_mitigate(
     reason_clean = (req.reason or "").strip()
     if not reason_clean:
         raise HTTPException(status_code=422, detail="Mitigation reason must be non-empty.")
+    if req.label is not None:
+        label_refusal = bare_edge_refusal(req.label)
+        if label_refusal is not None:
+            raise HTTPException(status_code=422, detail=label_refusal)
     if req.charge == "increase" and req.magnitude == "decisive":
         raise HTTPException(
             status_code=422,
             detail="Combining increase charge with decisive magnitude is not permitted on MITIGATION_MODULATOR_LADDER.",
         )
-    if req.magnitude is not None:
-        if req.magnitude not in MITIGATION_MODULATOR_LADDER:
-            raise HTTPException(status_code=422, detail=f"Invalid magnitude: {req.magnitude!r}")
-        charge_val = req.charge or "decrease"
-        mitigation_multiplier(charge_val, req.magnitude)
     if req.charge is not None and req.charge not in ("decrease", "increase"):
         raise HTTPException(status_code=422, detail=f"Invalid charge: {req.charge!r}")
+    if req.magnitude is not None and req.magnitude not in MITIGATION_MODULATOR_LADDER:
+        raise HTTPException(status_code=422, detail=f"Invalid magnitude: {req.magnitude!r}")
+    if req.strength is not None and (req.charge is not None or req.magnitude is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="Supply either strength or charge/magnitude, not both.",
+        )
+    if req.magnitude is not None:
+        charge_val = req.charge or "decrease"
+        try:
+            mitigation_multiplier(charge_val, req.magnitude)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     if req.strength is not None and not (0.0 <= req.strength <= 1.0):
         raise HTTPException(status_code=422, detail="strength must be in [0, 1]")
     if req.credibility is not None:
@@ -1196,12 +1369,8 @@ async def post_relations_mitigate(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        if visibility is not None and (
-            not visibility.allows_node(req.source_id) or not visibility.allows_node(req.target_id)
-        ):
-            raise SenseMakingNotFoundError("Endpoint entity not found")
-        if _ro_resolve_entity(g, req.source_id) is None or _ro_resolve_entity(g, req.target_id) is None:
-            raise SenseMakingNotFoundError("Source or target entity not found")
+        source_id, _ = _resolve_admitted_entity(g, visibility, req.source_id, label="Source entity")
+        target_id, _ = _resolve_admitted_entity(g, visibility, req.target_id, label="Target entity")
 
         # 1. Inspect existing direct edge first so we never conjure a phantom `direction='-'` edge
         active_direct_rows = g.ro_query(
@@ -1210,21 +1379,22 @@ async def post_relations_mitigate(
             "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
             "AND coalesce(r.direction, '->') <> '-' "
             "RETURN coalesce(r.direction, '->') LIMIT 1",
-            params={"sid": req.source_id, "tid": req.target_id},
+            params={"sid": source_id, "tid": target_id},
         ).result_set
         orig_dir = str(active_direct_rows[0][0]) if active_direct_rows else "->"
-        if active_direct_rows:
-            sdk.link_entities(req.mechanism, req.source_id, req.target_id, operator=False, direction="-")
 
-        # 2. Resolve or mint the carrying operator preserving direction via create_kwargs
+        # 2. Resolve or mint the carrying operator preserving direction via create_kwargs.
+        # With no explicit label, reuse an existing single-pair operator on the
+        # triple regardless of the label it was filed under (never mint a twin).
         op_id, reused, err = decide_wiring.resolve_or_create_operator(
             sdk,
             sdk._get_proj(),
             req.mechanism,
-            req.source_id,
-            req.target_id,
+            source_id,
+            target_id,
             req.label,
             {},
+            any_label=req.label is None,
             create_kwargs={"direction": orig_dir},
         )
         if not op_id:
@@ -1238,22 +1408,43 @@ async def post_relations_mitigate(
             mit_kw["credibility"] = req.credibility
         if req.strength is not None:
             mit_kw["strength"] = req.strength
-        mit = sdk._mitigate_operator(
-            op_id,
-            reason_clean,
-            **mit_kw,
-        )
+        had_mitigation = bool(sdk._probe_existing_mitigation(sdk._get_proj(), op_id))
+        new_node_ids: list[str] = []
+        if not reused:
+            new_node_ids.append(op_id)
+        try:
+            mit = sdk._mitigate_operator(
+                op_id,
+                reason_clean,
+                **mit_kw,
+            )
+            mit_id = mit.get("id") if isinstance(mit, Mapping) else None
+            if not had_mitigation and mit_id:
+                new_node_ids.append(str(mit_id))
+            # 3. Only after operator + mitigation succeed neutralize the superseded
+            #    direct edge — a refused mitigation must not destroy the original edge.
+            if active_direct_rows:
+                sdk.link_entities(req.mechanism, source_id, target_id, operator=False, direction="-")
+        except Exception:
+            for nid in reversed(new_node_ids):
+                try:
+                    sdk.delete_knowledge(nid)
+                except Exception:
+                    logger.warning("failed to roll back newly minted node %s", nid)
+            raise
         created_flag = not bool(reused)
+        nodes_written = (0 if reused else 1) + (0 if had_mitigation else 1)
         return (
             {
                 "operator_id": op_id,
                 "operator_created": created_flag,
                 "mitigation": mit,
+                "note": err,
             },
-            1 if created_flag else 0,
+            nodes_written,
             "operator",
             op_id,
-            {"source_id": req.source_id, "target_id": req.target_id},
+            {"source_id": source_id, "target_id": target_id},
         )
 
     return await _run_write(request, scoped_org, _do, op="sense_making.relations_mitigate", check_limit=True)
@@ -1273,31 +1464,24 @@ async def post_decision_select(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        if visibility is not None and (
-            not visibility.allows_node(decision_id) or not visibility.allows_node(req.option_id)
-        ):
-            raise SenseMakingNotFoundError("Decision or option not found")
-        dec_res = _ro_resolve_entity(g, decision_id)
-        if dec_res is None:
-            raise SenseMakingNotFoundError(f"Decision not found: {decision_id!r}")
+        resolved_did, dec_res = _resolve_admitted_entity(g, visibility, decision_id, label="Decision")
         lbls, props = dec_res
         if "Event" not in lbls or not decision_lifecycle.names_a_decision(props.get("eventKind")):
             raise ValueError(f"Entity {decision_id!r} is not a decision event")
-        if _ro_resolve_entity(g, req.option_id) is None:
-            raise SenseMakingNotFoundError(f"Option not found: {req.option_id!r}")
+        resolved_option_id, _ = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
 
-        res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, req.option_id, decision_id)
+        res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, resolved_option_id, resolved_did)
         return (
             {
-                "decision_id": decision_id,
-                "option_id": req.option_id,
+                "decision_id": resolved_did,
+                "option_id": resolved_option_id,
                 "predicate": decide_wiring.SELECTION_PREDICATE,
                 "result": res,
             },
             0,
             "decision",
-            decision_id,
-            {"option_id": req.option_id},
+            resolved_did,
+            {"option_id": resolved_option_id},
         )
 
     return await _run_write(request, scoped_org, _do, op="sense_making.decision_select")
@@ -1317,53 +1501,43 @@ async def post_promote_decision_option(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        if visibility is not None and (
-            not visibility.allows_node(decision_id) or not visibility.allows_node(req.option_id)
-        ):
-            raise SenseMakingNotFoundError("Decision or option not found")
-        dec_res = _ro_resolve_entity(g, decision_id)
-        if dec_res is None:
-            raise SenseMakingNotFoundError(f"Decision not found: {decision_id!r}")
+        resolved_did, dec_res = _resolve_admitted_entity(g, visibility, decision_id, label="Decision")
         d_lbls, d_props = dec_res
         if "Event" not in d_lbls or not decision_lifecycle.names_a_decision(d_props.get("eventKind")):
             raise ValueError(f"Entity {decision_id!r} is not a decision event")
 
-        opt_res = _ro_resolve_entity(g, req.option_id)
-        if opt_res is None:
-            raise SenseMakingNotFoundError(f"Option not found: {req.option_id!r}")
+        option_id, opt_res = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
         opt_lbls, opt_props = opt_res
 
+        goal_id = None
         if req.goal_id:
-            if visibility is not None and not visibility.allows_node(req.goal_id):
-                raise SenseMakingNotFoundError(f"Goal not found: {req.goal_id!r}")
-            if _ro_resolve_entity(g, req.goal_id) is None:
-                raise SenseMakingNotFoundError(f"Goal not found: {req.goal_id!r}")
+            goal_id, _ = _resolve_admitted_entity(g, visibility, req.goal_id, label="Goal")
 
         created_nodes = 0
         if "Object" in opt_lbls:
-            initiative_id = req.option_id
+            initiative_id = option_id
             upd: dict[str, Any] = {"status": "live"}
             if req.title:
                 upd["name"] = req.title.strip()
             sdk.update_knowledge(initiative_id, **upd)
-            sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, decision_id)
+            sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
         else:
             init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
             initiative_id = sdk.create_entity("object", init_title, objectKind=req.kind)["node"]["id"]
             created_nodes += 1
-            sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, decision_id)
-            sdk.link_entities("related", initiative_id, req.option_id)
+            sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
+            sdk.link_entities("related", initiative_id, option_id)
 
-        if req.goal_id:
-            sdk.link_entities("addresses", initiative_id, req.goal_id, direction="->")
+        if goal_id:
+            sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
 
-        target_route_kind: Literal["goal", "entity"] = "goal" if req.goal_id else "entity"
-        target_route_id = req.goal_id or initiative_id
+        target_route_kind: Literal["goal", "entity"] = "goal" if goal_id else "entity"
+        target_route_id = goal_id or initiative_id
         return (
             {
                 "initiative_id": initiative_id,
-                "decision_id": decision_id,
-                "goal_id": req.goal_id,
+                "decision_id": resolved_did,
+                "goal_id": goal_id,
                 "workspace_url": build_workspace_url(
                     target_route_kind, target_route_id, graph_id=scoped_org.get("graph_id"), hosted=True
                 ),
@@ -1371,7 +1545,7 @@ async def post_promote_decision_option(
             created_nodes,
             "initiative",
             initiative_id,
-            {"decision_id": decision_id, "goal_id": req.goal_id},
+            {"decision_id": resolved_did, "goal_id": goal_id},
         )
 
     return await _run_write(

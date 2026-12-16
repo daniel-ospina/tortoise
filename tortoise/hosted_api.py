@@ -2977,6 +2977,8 @@ def _capture_intake_status_sync(org: dict, session_id: str) -> dict | None:
     accepted. A lost conversation and a mistyped id were indistinguishable on
     the only surface the caller had.
     """
+    from tortoise.hosted_errors import sanitize_hosted_intake_reason
+
     sdk = None
     try:
         sdk = _data_sdk(org)
@@ -2991,7 +2993,11 @@ def _capture_intake_status_sync(org: dict, session_id: str) -> dict | None:
             "attempts": item.attempts,
             "rearms": item.rearms,
             "failed_at": item.failed_at,
-            "last_error": item.last_error,
+            # ⛔ THE 202's `status_url` IS A TENANT-FACING SURFACE (#14707 review
+            # F1): scrub a raw exception message (a staged path, a graph id, a
+            # driver string) at this boundary — the drain stores a CURATED CLASS,
+            # and this rescues a legacy row written before that.
+            "last_error": sanitize_hosted_intake_reason(item.last_error),
             # ⛔ WHICH STORE HOLDS THE BODY, named on the wire: a reader can see
             # that the accepted turn is a staged file and NOT graph state.
             "body": {
@@ -3009,11 +3015,21 @@ async def _capture_intake_status(org: dict, session_id: str) -> dict | None:
     """Read the tenant's queue for one session. Never raises: an unreadable
     store must not turn the session 404 into a 500."""
     try:
-        return await _graph_offload(
+        out = await _graph_offload(
             functools.partial(_capture_intake_status_sync, org, session_id),
             op="capture_intake.status")
     except Exception:  # noqa: BLE001, RUF100 - status is best-effort by contract
         return None
+    if out is None:
+        return None
+    # ⛔ The public boundary is HERE too (#14707 review F1): scrub the reason on
+    # the way out of EVERY reader, so a legacy row or a test-injected status
+    # cannot publish raw exception text on the 202's `status_url`.
+    from tortoise.hosted_errors import sanitize_hosted_intake_reason
+
+    clean = dict(out)
+    clean["last_error"] = sanitize_hosted_intake_reason(out.get("last_error"))
+    return clean
 
 
 def _capture_intake_fault_is_a_condition(exc: BaseException) -> bool:
@@ -3521,6 +3537,54 @@ def _capture_incomplete_receipt(verb: object) -> _CaptureIncomplete | None:
         f"extraction did not complete (status={status!r}, errors={len(errors)})")
 
 
+_INTAKE_SAFE_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+#: Curated classes for the status-coded refusals whose `detail` carries no code.
+_CAPTURE_INTAKE_STATUS_CODES: dict[int, str] = {
+    400: "turn_cap_exceeded",
+    402: "quota_exceeded",
+    409: "conflict",
+    422: "invalid_transcript",
+    429: "rate_limited",
+}
+
+
+def _capture_intake_failure_class(exc: BaseException) -> tuple[str, int | None]:
+    """The (curated code, HTTP status) of a drain fault — NEVER its text (#14707 review F1).
+
+    The published `/health` fields and the row's `last_error` are a CLASS, not the
+    exception sentence: a raw message carries a staged filesystem path, a graph
+    id, quota figures or a driver/provider string, and BOTH surfaces are public
+    (an unauthenticated `/health`, the 202's tenant-facing `status_url`). The
+    full text stays in the drain's own warning log line.
+    """
+    if isinstance(exc, _CaptureIncomplete):
+        return "partial_extraction", None
+    raw_status = getattr(exc, "status_code", None)
+    status: int | None
+    try:
+        status = int(raw_status) if raw_status is not None else None
+    except (TypeError, ValueError):
+        status = None
+    if status is not None:
+        detail = getattr(exc, "detail", None)
+        code = detail.get("code") if isinstance(detail, dict) else None
+        if isinstance(code, str) and _INTAKE_SAFE_CODE_RE.match(code):
+            return code, status
+        if status == 409 and _is_capture_in_flight_refusal(detail):
+            return _CAPTURE_SESSION_IN_FLIGHT_CODE, status
+        return (_CAPTURE_INTAKE_STATUS_CODES.get(status, f"http_{status}"),
+                status)
+    if isinstance(exc, _StagedBodyUnavailable):
+        return "staged_body_unavailable", None
+    if isinstance(exc, _IntakeStoreUnavailable):
+        return "intake_store_unavailable", None
+    return "internal_fault", None
+
+
+def _capture_intake_failure_reason(code: str, status: int | None) -> str:
+    return code if status is None else f"{code} ({status})"
+
+
 async def _capture_intake_settle_sync(org: dict, item, exc: BaseException) -> str:
     """Settle a failed pass by FAULT CLASS (#14707 review P1/P2).
 
@@ -3531,10 +3595,10 @@ async def _capture_intake_settle_sync(org: dict, item, exc: BaseException) -> st
     condition set is closed). Never raises: the item's own record is at stake and
     a raise here would also skip this function's own reporting.
     """
+    code, status = _capture_intake_failure_class(exc)
+    reason = _capture_intake_failure_reason(code, status)
     if _capture_intake_fault_is_a_condition(exc):
-        return await _capture_intake_defer_sync(
-            org, item, f"{type(exc).__name__}: {exc}"[:800])
-    status = getattr(exc, "status_code", None)
+        return await _capture_intake_defer_sync(org, item, reason)
     # ⛔ A 5xx IS A FAULT, NOT A VERDICT ABOUT THE ITEM (#14707 review P1).
     # This function's docstring, `_capture_intake_fault_is_a_condition`'s and
     # `CaptureIntake.fail`'s all state that the 5xx family charges an attempt —
@@ -3547,8 +3611,8 @@ async def _capture_intake_settle_sync(org: dict, item, exc: BaseException) -> st
     # about the item or the entry (402/409/400/422) → `park`, visible at once.
     if status is None or status >= 500:
         return await _capture_intake_fail_sync(org, item, exc)
-    return await _capture_intake_park_sync(org, item,
-                                          f"{type(exc).__name__}: {exc}"[:800])
+    return await _capture_intake_park_sync(
+        org, item, reason, failure_code=code, failure_status=status)
 
 
 def _capture_intake_reclaim_sync(org: dict) -> int:
@@ -3640,11 +3704,13 @@ async def _capture_intake_fail_sync(org: dict, item, exc: BaseException) -> str:
     unclassifiable arm, where the only honest bound is the attempt count.
     """
     sdk = None
+    code, status = _capture_intake_failure_class(exc)
+    reason = _capture_intake_failure_reason(code, status)
     try:
         sdk = await asyncio.to_thread(_capture_intake_open_sdk, org)
         return await asyncio.to_thread(
             lambda: _capture_intake_for_proj(sdk._get_proj()).fail(
-                item, f"{type(exc).__name__}: {exc}"[:800]))
+                item, reason, failure_code=code, failure_status=status))
     except Exception:  # noqa: BLE001, RUF100 - a failed settle must not mask the fault
         _logger.exception("capture intake item %s could not be settled",
                           item.item_id)
@@ -3681,13 +3747,17 @@ async def _capture_intake_defer_sync(org: dict, item, error: str,
                 sdk.close()
 
 
-async def _capture_intake_park_sync(org: dict, item, error: str) -> str:
+async def _capture_intake_park_sync(org: dict, item, error: str, *,
+                                    failure_code: str | None = None,
+                                    failure_status: int | None = None) -> str:
     """Park a PERMANENT refusal as a visible `failed` row. Never raises."""
     sdk = None
     try:
         sdk = await asyncio.to_thread(_capture_intake_open_sdk, org)
         return await asyncio.to_thread(
-            lambda: _capture_intake_for_proj(sdk._get_proj()).park(item, error))
+            lambda: _capture_intake_for_proj(sdk._get_proj()).park(
+                item, error, failure_code=failure_code,
+                failure_status=failure_status))
     except Exception:  # noqa: BLE001, RUF100 - a failed settle must not mask the fault
         _logger.exception("capture intake item %s could not be parked",
                           item.item_id)
@@ -10578,7 +10648,8 @@ def _capture_health() -> dict:
                            "deferred": None, "enrolled": None,
                            "rearm_failures": None,
                            "last_failure_at": None,
-                           "last_failure_reason": None},
+                           "last_failure_code": None,
+                           "last_failure_status": None},
                 "error": str(exc)[:200]}
     refusing = last is not None and (time.time() - last) <= _CAPTURE_REFUSAL_WINDOW_S
     # ── #14342: the INTAKE counters ────────────────────────────────────────
@@ -10599,9 +10670,15 @@ def _capture_health() -> dict:
         # listable, actionable row" while `rows()`/`stats()` had no production
         # caller, `/health` published counters only, and no route listed a
         # parked item — so the state existed and nobody could see it. It is now
-        # readable three ways: this counter, `last_failure_reason` below (WHY the
-        # last one parked), and the per-session `status_url` the 202 handed out
+        # readable three ways: this counter, `last_failure_code`/`last_failure_status`
+        # below (WHY the last one parked, by CLASS only), and the per-session
+        # `status_url` the 202 handed out
         # (`_capture_intake_status_sync` reports a parked row instead of 404).
+        # ⛔ The WHY is a curated CLASS + HTTP status, NEVER the raw exception
+        # text (#14707 review F1): `/health` is unauthenticated and this object
+        # is process-wide across tenants, so `last_failure_reason` published a
+        # staged path / graph id / quota payload from whichever tenant failed
+        # last. The full text stays in the drain's server-side log line.
         "failed": _ic.failed,
         # ⛔ And the counter that proves parking is not terminal: a parked item
         # this process put BACK in the queue after its backoff. `failed` without
@@ -10624,7 +10701,8 @@ def _capture_health() -> dict:
         "last_failure_at": (
             None if _ic.last_failure_at is None
             else datetime.fromtimestamp(_ic.last_failure_at, UTC).isoformat()),
-        "last_failure_reason": _ic.last_failure_reason,
+        "last_failure_code": _ic.last_failure_code,
+        "last_failure_status": _ic.last_failure_status,
     }
     return {
         "in_flight": in_flight,
@@ -33347,6 +33425,14 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
         # for a turn we have accepted and hold.
         queued = await _capture_intake_status(org, session_id)
         if queued is not None:
+            # ⛔ THE REASON ON THIS SURFACE IS SANITIZED (#14707 review F1): the
+            # status read already scrubs it, and this keeps the route safe even
+            # if a future caller hands it an unsanitized payload.
+            from tortoise.hosted_errors import sanitize_hosted_intake_reason
+
+            queued = {**queued,
+                      "last_error": sanitize_hosted_intake_reason(
+                          queued.get("last_error"))}
             # ⛔ A PARKED ROW IS REPORTED AS PARKED, WITH ITS REASON (#14707
             # review P1-b). This address is what the 202 handed the caller, so it
             # is the one place a parked turn must be legible — answering
