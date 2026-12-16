@@ -2090,26 +2090,37 @@ def has_cache_fold_denial() -> bool:
     return _ACTIVE_DENIAL_SCOPE.get() is not None or _CACHE_FOLD_DENIED.get() is not None
 
 
+_SCOPE_UNSET = object()
+
+
 @contextlib.contextmanager
-def cache_fold_denial_scope():
+def cache_fold_denial_scope(denial=_SCOPE_UNSET):
     """Bind the current write's :class:`CacheFoldDenial` across a multi-step door (#16385).
 
-    Consumes ``_CACHE_FOLD_DENIED`` once on entry (preserving consume-once at
-    the door boundary) and exposes that same verdict to every sub-write inside
-    the block via :func:`cache_fold_denial`. Nested scopes inherit the active
-    verdict without re-consuming or clearing it prematurely. On exit (including
-    exceptions), resets ``_ACTIVE_DENIAL_SCOPE`` and clears ``_CACHE_FOLD_DENIED``
-    so no verdict can leak past the door.
+    With no argument (default), consumes ``_CACHE_FOLD_DENIED`` once on entry
+    (preserving consume-once at the door boundary) and exposes that same verdict
+    to every sub-write inside the block via :func:`cache_fold_denial`. When an
+    explicit *denial* (``CacheFoldDenial`` or ``None``) is supplied — e.g. a
+    verdict returned as data across a thread-pool boundary from
+    ``_check_org_limit_off_loop`` — binds that verdict directly into
+    ``_ACTIVE_DENIAL_SCOPE`` for the worker thread. Nested scopes inherit an
+    already-active verdict without re-consuming or clearing it prematurely. On
+    exit (including exceptions), resets ``_ACTIVE_DENIAL_SCOPE`` and clears
+    ``_CACHE_FOLD_DENIED`` so no verdict can leak past the door.
     """
     existing = _ACTIVE_DENIAL_SCOPE.get()
-    if existing is not None:
+    if existing is not None and denial is _SCOPE_UNSET:
         yield existing
         return
-    denial = _CACHE_FOLD_DENIED.get()
-    _CACHE_FOLD_DENIED.set(None)
-    token = _ACTIVE_DENIAL_SCOPE.set(denial)
+    if denial is _SCOPE_UNSET:
+        bound = _CACHE_FOLD_DENIED.get()
+        _CACHE_FOLD_DENIED.set(None)
+    else:
+        bound = denial
+        _CACHE_FOLD_DENIED.set(None)
+    token = _ACTIVE_DENIAL_SCOPE.set(bound)
     try:
-        yield denial
+        yield bound
     finally:
         _ACTIVE_DENIAL_SCOPE.reset(token)
         _CACHE_FOLD_DENIED.set(None)

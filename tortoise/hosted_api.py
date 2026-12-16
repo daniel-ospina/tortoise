@@ -16569,7 +16569,8 @@ async def create_object(body: CreateObjectRequest, request: Request,
     # off-loop twin takes the same `sdk=` and forwards it to the count (a second
     # `_check_org_limit` beside it would count twice and open two 402 paths).
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the kind must not widen the graph's own approval set. #9572: only a
     # NAMED kind is checked — an absent one is not a kind, and the fold supplies
     # the ``'other'`` default ON CREATE. #9572 review P2: BLANK is not a kind
@@ -16580,6 +16581,9 @@ async def create_object(body: CreateObjectRequest, request: Request,
     _okind = named_kind(body.objectKind)
     if _okind is not None:
         await _require_approved_kind(sdk, _okind, door="create_object")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         props = {}
         if body.status:
@@ -16601,7 +16605,19 @@ async def create_object(body: CreateObjectRequest, request: Request,
         # worker thread so THIS pinned call cannot freeze the single event loop
         # while it runs. Same asyncio.to_thread pattern as /v1/search;
         # response and error semantics are unchanged.
-        node = await asyncio.to_thread(sdk._create_object, body.name, **props)
+        # #16385: thread the off-loop cache-fold verdict into the worker as data
+        # so the record-first writer skips FalkorDB on over-cap and fails closed
+        # with QuotaExceededError on journal-less deployments.
+        def _write_object() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_object(body.name, **props)
+
+        node = await asyncio.to_thread(_write_object)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_object failed")
@@ -16645,21 +16661,35 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     # writes (`_check_org_limit`'s `sdk:` doc) — and the ONE gate is the
     # off-loop twin, forwarding that same `sdk=` to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the same input constraint as /v1/objects, on the subject door
     # (#9572: only a NAMED kind — see CreateObjectRequest; BLANK is not a kind,
     # per ``kind_fallbacks.named_kind``).
     _skind = named_kind(body.subjectKind)
     if _skind is not None:
         await _require_approved_kind(sdk, _skind, door="create_subject")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sync FalkorDB I/O — off-loaded off the event loop (see
         # create_object above for the pattern and rationale). #9572: forward the
         # kind ONLY when the caller named one, so a bare re-create cannot reset
         # a stored kind to the default.
+        # #16385: thread the off-loop cache-fold verdict into the worker as data.
         _kind = ({"subjectKind": _skind} if _skind is not None else {})
-        node = await asyncio.to_thread(
-            sdk._create_subject, body.name, **_kind)
+
+        def _write_subject() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_subject(body.name, **_kind)
+
+        node = await asyncio.to_thread(_write_subject)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_subject failed")
@@ -16690,7 +16720,15 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    # #16385: plain POST /v1/points is record-first (`PointAdded`); when
+    # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
+    # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
+    _point_truth_carried = not bool(body.about_object)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
         # I/O — both run in ONE worker thread (a single hand-off keeps the
@@ -16719,13 +16757,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # not clear; `update_knowledge` does.
             if body.goalState is not None:
                 _author_props["goalState"] = body.goalState
-            out = sdk._create_point(
-                content=body.content,
-                kind=body.kind,
-                tags=body.tags,
-                dedup=body.dedup,
-                **_author_props,
-            )
+            with cache_fold_denial_scope(cache_fold):
+                out = sdk._create_point(
+                    content=body.content,
+                    kind=body.kind,
+                    tags=body.tags,
+                    dedup=body.dedup,
+                    **_author_props,
+                )
             if body.about_object:
                 # #1643: ID-based edge (never the name-resolution path, which
                 # mints Subject stubs on miss — #334 class).
@@ -16742,6 +16781,11 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         result = await asyncio.to_thread(_write_point)
     except HTTPException:
         raise
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_point failed")
@@ -16770,24 +16814,25 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `_DREAM_DRAIN_GRAPHS`.)
     # (`_data_sdk` refuses the falsy-namespace org first with 403
     # GRAPH_NOT_FOUND, so that shape is latent rather than live.)
-    _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
-    _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
-                   # graph-bound key → ITS custom graph; org-wide/session →
-                   # the org-keyed drain, which opens the org's DEFAULT graph
-                   # — i.e. the same graph THIS request used, historical or
-                   # promoted
-                   graph_namespace=_dream_ns,
-                   # #9188: the record's tenant for the SAME graph, resolved
-                   # once from THIS request's credential. Nothing else in the
-                   # drain knows it (`_open_sdk` opens a namespace, not a
-                   # tenant), and an armed lane otherwise refuses every
-                   # dream-emitted record `no_tenant`.
-                   record_tenant=_dream_record_tenant(org, _dream_ns),
-                   # #10452 review P2: …and the GRAPH that tenant names, from
-                   # the SAME credential and the same instant, so the drain
-                   # cannot open a different one. I/O-FREE: this is the
-                   # resolver `_data_sdk` opened with on this very request.
-                   default_graph_name=_default_graph_name(org))
+    if cache_fold is None:
+        _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
+        _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
+                       # graph-bound key → ITS custom graph; org-wide/session →
+                       # the org-keyed drain, which opens the org's DEFAULT graph
+                       # — i.e. the same graph THIS request used, historical or
+                       # promoted
+                       graph_namespace=_dream_ns,
+                       # #9188: the record's tenant for the SAME graph, resolved
+                       # once from THIS request's credential. Nothing else in the
+                       # drain knows it (`_open_sdk` opens a namespace, not a
+                       # tenant), and an armed lane otherwise refuses every
+                       # dream-emitted record `no_tenant`.
+                       record_tenant=_dream_record_tenant(org, _dream_ns),
+                       # #10452 review P2: …and the GRAPH that tenant names, from
+                       # the SAME credential and the same instant, so the drain
+                       # cannot open a different one. I/O-FREE: this is the
+                       # resolver `_data_sdk` opened with on this very request.
+                       default_graph_name=_default_graph_name(org))
     # Log audit event
     await _async_audit(
         request, org["org_id"], "point_create",

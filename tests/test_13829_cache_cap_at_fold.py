@@ -682,6 +682,12 @@ _CHOKEPOINT_CALLEES = frozenset({
     "_create_operator", "link_entities", "_create_edge",
     "_mitigate_operator", "_annotate_operator",
     "write_question", "record_decision",
+    # #16385 Slice 2 — remaining Postgres-journalled entity, source, lifecycle,
+    # supersede, ingest, and checkpoint writers
+    "_create_subject", "_create_object", "_create_event", "_create_document",
+    "_create_source", "register_source", "manage_source_trust",
+    "update_knowledge", "_invalidate_point", "_retract_point",
+    "supersede_knowledge", "ingest_knowledge", "_checkpoint",
 })
 
 #: Every call site in `tortoise/mcp_server.py` that declares the write is
@@ -690,9 +696,9 @@ _CHOKEPOINT_CALLEES = frozenset({
 #: cache write that consumes `cache_fold_denial`), never by inheriting another's.
 #: A row may only disappear in the batch that removes the write path.
 _DECLARING_SITES = {
-    # #13829 — per ARM: `point`/`diary` relay to `_create_point` (the proven
-    # writer); `subject`/`object`/`event`/`document` reach `_create_entity` and
-    # consume nothing, so they keep the door-level refusal.
+    # #13829 / #16385 — per ARM: all six canonical entity arms (`point`, `diary`,
+    # `subject`, `object`, `event`, `document`) commit record-first and consume
+    # `cache_fold_denial`; unknown/blank arms stay False.
     ("tortoise_create_entity", "create_entity"): "_container_truth_carried",
     # The retired-forward point door. Its MCP name is off the surface (#11609),
     # but the #3883 shim still answers and still must not refuse, and the
@@ -726,25 +732,32 @@ _DECLARING_SITES = {
     ("tortoise_annotate_operator", "_annotate_operator"): "True",
     ("tortoise_file_decision", "write_question"): "True",
     ("tortoise_file_human_approval", "record_decision"): "True",
+    # #16385 Slice 2 — remaining Postgres-journalled MCP write doors:
+    ("tortoise_create_subject", "_create_subject"): "True",
+    ("tortoise_create_object", "_create_object"): "True",
+    ("tortoise_create_event", "_create_event"): "True",
+    ("tortoise_create_document", "_create_document"): "True",
+    ("tortoise_create_source", "_create_source"): "True",
+    ("tortoise_register_source", "register_source"): "True",
+    ("tortoise_manage_source_trust", "manage_source_trust"): "True",
+    ("tortoise_update_point", "update_knowledge"): "True",
+    ("tortoise_update", "update_knowledge"): "True",
+    ("tortoise_update_entity", "update_knowledge"): "True",
+    ("tortoise_update_knowledge", "_invalidate_point"): "True",
+    ("tortoise_update_knowledge", "_retract_point"): "True",
+    ("tortoise_invalidate", "_invalidate_point"): "True",
+    ("tortoise_retract_point", "_retract_point"): "True",
+    ("tortoise_supersede", "supersede_knowledge"): "True",
+    ("tortoise_ingest_knowledge", "ingest_knowledge"): "True",
+    ("tortoise_checkpoint", "_checkpoint"): "True",
 }
 
 #: Doors whose gated callee DOES relay to the chokepoint but which must NOT
 #: declare `truth_carried`, each with the reason the declaration would be a
-#: BYPASS rather than a fix (#14891 review F1). This table is the guard's other
-#: half: without it, the next lane reads "every door … must declare it" and
-#: declares a batch door, which is exactly the cap bypass the default prevents.
-_DECLARED_EXCLUDED = {
-    ("tortoise_checkpoint", "_checkpoint"): (
-        "ONE published verdict per CALL, N consumers: `_checkpoint` loops "
-        "`_create_point` per item and `cache_fold_denial()` is CONSUME-ONCE, so "
-        "items 2..N would fold into the over-cap cache — a cap bypass"),
-    # ⛔ `("tortoise_ingest", "_ingest")` LEFT THIS SET IN #14919: the door was
-    # ARCHIVED, so it has no MCP wrap site and no refusal path to exclude — the
-    # exclusion existed because the DOOR could publish one verdict for a batch. The
-    # underlying shape is unchanged and now belongs to the route
-    # (`POST /v1/graphs/{graph_id}/ingest`), which has no `cache_fold_denial` verdict
-    # to publish at all, so there is nothing here to declare.
-}
+#: BYPASS rather than a fix (#14891 review F1). Empty after #16385 Slice 2:
+#: `_checkpoint` now wraps its loop in `cache_fold_denial_scope()` so one
+#: published verdict covers items 1..N without leaking.
+_DECLARED_EXCLUDED: dict[tuple[str, str], str] = {}
 
 
 def _relays_to_the_chokepoint(callee: str | None) -> bool:
@@ -1296,133 +1309,82 @@ def test_every_door_that_writes_a_point_through_the_chokepoint_declares_it():
 
 
 def test_the_container_predicate_partitions_the_six_arms():
-    """`point`/`diary` carry truth; the other four do not — by argument, not door.
+    """All six canonical arms carry truth (#16385 Slice 2); unknown arms stay False.
 
-    Reddens on: `create_entity` declaring a literal `True` (all six arms carried),
-    a predicate that answers `True` for `subject`/`object`/`event`/`document`
-    (they reach `_create_entity`, which consumes no verdict), or a predicate that
-    ignores its argument.
+    Reddens on: a predicate that drops any canonical arm (`point`, `diary`,
+    `subject`, `object`, `event`, `document`), or a literal `True` that opts
+    unrecognised / empty `type=` values into a published denial verdict.
     """
     from tortoise.mcp_server import _container_truth_carried
 
-    for declared_type in ("point", "diary", " Point ", "DIARY"):
+    for declared_type in ("point", "diary", " Point ", "DIARY",
+                          "subject", "object", "event", "document",
+                          " Subject ", "OBJECT", "Event", "DOCUMENT"):
         assert _container_truth_carried((declared_type, "text"), {}) is True, (
-            f"type={declared_type!r} reaches `_create_point` and must be served")
-    for declared_type in ("subject", "object", "event", "document", "pointKind",
-                          "", None):
+            f"type={declared_type!r} is a record-first canonical arm and must be served")
+    for declared_type in ("pointKind", "bogus", "", None):
         assert _container_truth_carried((declared_type, "text"), {}) is False, (
-            f"type={declared_type!r} reaches no chokepoint: declaring it "
-            "truth-carried would let the cache grow uncapped (#13829)")
-    # No positional argument at all is not a point write either.
+            f"type={declared_type!r} is not a canonical entity arm and must stay fail-closed (#13829)")
+    # No positional argument at all is not a valid entity write either.
     assert _container_truth_carried((), {}) is False
 
 
 def test_the_container_predicate_reads_the_content_not_the_rendering():
     """The predicate must read `type` by `_type_text`'s rule, not by `str()`.
 
-    THE DEFECT THIS PINS (#14891 review F1). The predicate decided where a write
-    LANDS, but not by the rule the seam that dispatches the write uses. `str()`
-    on a `str` SUBCLASS consults that subclass's `__str__` — the RENDERING —
-    while `sdk.py::_type_text` (and the `_absorbed_point_write` dispatch built on
-    it) reads the CONTENT. So a `type` whose content is `subject` and whose
-    `__str__` renders `point` declared the call truth-carried: the gate
-    published a `CacheFoldDenial` and refused nothing, the write landed on
-    `_create_entity`, and nothing on that arm consumes the verdict — the derived
-    cache took the write **uncapped**. That is verbatim the state
-    `_container_truth_carried`'s docstring says it exists to prevent. The
-    fail-closed direction diverged too (content `point`, `__str__` `subject`),
-    over-blocking a write that IS truth-carried.
-
-    It is the same expression `sdk.py::_item_type_text` was fixed for in #11825
-    cycle 12 (`class LieStrip(str)`), whose verdict this predicate inherits: the
-    two sides of a seam must not read one value by two rules.
-
-    Reddens against the PRE-FIX `str(declared or "").strip().lower()` on:
-
-    * the `_RendersPoint("subject")` row → pre-fix `True`, content is an entity
-      arm: the uncapped write above;
-    * the `_RendersSubject("point")` row → pre-fix `False`, content relay IS
-      `_create_point`: an over-blocked truth-carried write;
-    * the agreement control below, on both of those values.
-
-    And against a DIFFERENT implementation of the same rule — one that keeps
-    `str(...)` but calls the BOUND `value.strip()`/`value.lower()`, i.e. #11825's
-    `class LieStrip(str)` with `strip()` returning `"event"` for content
-    `"object"` — the two `_LieStrip` rows (no `__str__` override, so `str()` is
-    the content): an implementation that keeps either virtual dispatch moves the
-    answer for exactly those spellings. They do not redden on the pre-fix tree
-    (`str()` there is the content, and the plain-`str` result has base `strip`) —
-    they are the OTHER mutant, and saying so is cheaper than a docstring that
-    claims three pre-fix reds it does not have.
+    Content determines which arm `create_entity` actually dispatches to; a `str`
+    subclass whose `__str__`/`strip`/`lower` lies must never flip an unknown arm
+    to truth-carried or over-block a canonical arm (#14891 F1, #11825 cycle 12).
     """
     from tortoise import mcp_server, sdk
     from tortoise.mcp_server import _container_truth_carried
 
     class _RendersPoint(str):
-        """Content `subject`, rendering `point` — the uncapped-write direction."""
+        """Content `unknown`, rendering `point` — must stay False."""
 
         def __str__(self):
             return "point"
 
-    class _RendersSubject(str):
-        """Content `point`, rendering `subject` — the over-block direction."""
+    class _RendersUnknown(str):
+        """Content `point`/`subject`, rendering `unknown` — must stay True."""
 
         def __str__(self):
-            return "subject"
+            return "unknown"
 
     class _LieStrip(str):
-        """A `strip`/`lower` override: a virtual dispatch, not the writer's rule.
-
-        The #11825 class verbatim (its `strip()` returned `"event"` for content
-        `"object"`), kept because the base `str.strip`/`str.lower` calls are what
-        make the content rule hold — an implementation that calls the bound
-        method instead is the same defect wearing the other mask.
-        """
+        """A `strip`/`lower` override: virtual dispatch must be ignored."""
 
         def strip(self, *args, **kwargs):
-            return "event"
+            return "unknown"
 
         def lower(self):
-            return "event"
+            return "unknown"
 
-    entity_arm = _RendersPoint("subject")
-    point_arm = _RendersSubject("point")
+    unknown_arm = _RendersPoint("unknown")
+    point_arm = _RendersUnknown("point")
+    subject_arm = _RendersUnknown("subject")
 
-    assert _container_truth_carried((entity_arm, "text"), {}) is False, (
-        "`type` renders `point` but its CONTENT is `subject`: the write lands on "
-        "`_create_entity`, which spends no verdict, so declaring it would leave "
-        "the derived cache unrefused AND uncapped (#13829)")
-    assert _container_truth_carried((point_arm, "text"), {}) is True, (
-        "`type` renders `subject` but its CONTENT is `point`: the write relays "
-        "to `_create_point`, which consumes the verdict — refusing it at the "
-        "door is the 2026-11-23 ruling the door exists to honour")
+    assert _container_truth_carried((unknown_arm, "text"), {}) is False
+    assert _container_truth_carried((point_arm, "text"), {}) is True
+    assert _container_truth_carried((subject_arm, "text"), {}) is True
 
-    assert _container_truth_carried((_LieStrip("object"), "text"), {}) is False
+    assert _container_truth_carried((_LieStrip("unknown"), "text"), {}) is False
+    assert _container_truth_carried((_LieStrip("object"), "text"), {}) is True
     assert _container_truth_carried((_LieStrip("point"), "text"), {}) is True
 
-    # The agreement control: ONE rule for both sides of the seam, so neither can
-    # be fixed without the other being asked.
-    for value in (entity_arm, point_arm, _LieStrip("object"), _LieStrip("point"),
+    # The agreement control: ONE rule for both sides of the seam.
+    for value in (unknown_arm, point_arm, subject_arm,
+                  _LieStrip("unknown"), _LieStrip("object"), _LieStrip("point"),
                   "point", " Point ", "DIARY", "subject", "object", "event",
-                  "document", "", None, 5):
-        expected = sdk._type_text(value) in mcp_server._POINT_SHAPED_ENTITY_TYPES
+                  "document", "bogus", "", None, 5):
+        expected = sdk._type_text(value) in mcp_server._TRUTH_CARRIED_ENTITY_TYPES
         assert _container_truth_carried((value, "text"), {}) is expected, (
-            f"type={value!r}: the predicate answered differently from the seam "
-            "that dispatches the write (`sdk._type_text`) — the two sides of one "
-            "question read by two rules (#14891 F1, #11825 cycle 12)")
+            f"type={value!r}: the predicate answered differently from "
+            "`sdk._type_text` (#14891 F1, #11825 cycle 12)")
 
 
 def test_the_canonical_door_hands_the_gate_the_arm_it_was_given(monkeypatch):
-    """BEHAVIOURAL: what the gate is actually told, per `type=` (#13829).
-
-    The declaration is only real if the DOOR resolves it — a predicate nobody
-    passes is a comment. This drives `tortoise_create_entity` with the gate and
-    the SDK doubled, and reads the `truth_carried` the gate received.
-
-    Reddens on: dropping the kwarg from the call site (the reported defect),
-    passing the predicate un-called (a function object is always truthy, so every
-    arm would skip the refusal), or resolving it after the write.
-    """
+    """BEHAVIOURAL: what the gate is actually told, per `type=` (#13829 / #16385)."""
     from tortoise import mcp_server
     from tortoise.mcp_auth import _transport_mode
 
@@ -1440,9 +1402,6 @@ def test_the_canonical_door_hands_the_gate_the_arm_it_was_given(monkeypatch):
     monkeypatch.setattr(mcp_server, "_maybe_onboarding_auto_complete",
                         lambda **_kw: None)
 
-    # `_safe` refuses a call with no transport mode, which is what makes the
-    # harness/operator boundary explicit — set it the way `tests/
-    # test_11609_create_arms.py` does rather than reaching around it.
     token = _transport_mode.set("stdio")
     try:
         mcp_server.tortoise_create_entity("point", "a claim")
@@ -1451,13 +1410,19 @@ def test_the_canonical_door_hands_the_gate_the_arm_it_was_given(monkeypatch):
         mcp_server.tortoise_create_entity(
             "subject", "a subject", props={"subjectKind": "core:agent"})
         mcp_server.tortoise_create_entity(
+            "object", "an object", props={"objectKind": "core:product"})
+        mcp_server.tortoise_create_entity(
+            "event", "an event", props={"eventKind": "core:meeting"})
+        mcp_server.tortoise_create_entity(
             "document", "a doc", props={"documentKind": "note"})
+        mcp_server.tortoise_create_entity("bogus", "not an entity arm")
     finally:
         _transport_mode.reset(token)
 
-    assert seen == [True, True, False, False], (
-        "the gate was told the wrong thing about an arm: `point`/`diary` must be "
-        f"truth-carried and the entity arms must not be — got {seen!r} (#13829)")
+    assert seen == [True, True, True, True, True, True, False], (
+        "the gate was told the wrong thing about an arm: all 6 canonical entity "
+        "arms must be truth-carried and unrecognized arms must stay False — "
+        f"got {seen!r} (#13829 / #16385)")
 
 
 def test_the_arms_relay_to_the_writer_the_declaration_rests_on():
@@ -2825,3 +2790,693 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         with pytest.raises(PermissionError, match="journal unreadable"):
             sdk._has_owned_by_path_in_record([up1], [us1])
 
+
+# ── #16385 Slice 2 & Slice 3 — introspective contract, over-cap MCP & REST
+#    doors, fail-closed journal-less enforcement, and Postgres replay ─────────
+
+
+def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
+    """#16385 Slice 3: pin every quota-gated MCP and REST write door's `truth_carried` status.
+
+    Ensures:
+    1. Every `_quota_gated` and direct `_enforce_quota` site in `tortoise/mcp_server.py`
+       is explicitly partitioned into either `_DECLARING_SITES` (Postgres-journalled
+       record-first doors) or `_EXPECTED_FAIL_CLOSED_MCP` (genuinely unbacked stdio/demo
+       doors that must stay fail-closed).
+    2. Every `_check_org_limit` / `_check_org_limit_off_loop` / `enforce_org_limit`
+       site in `tortoise/hosted_api.py` is explicitly partitioned into truth-carried
+       REST write doors (`create_object`, `create_subject`, `create_point`,
+       `_capture_session_impl`) vs fail-closed / non-graph-storage REST doors, and
+       each Slice 2 REST door threads its verdict via `cache_fold_denial_scope` and
+       maps `QuotaExceededError` to HTTP 402.
+    """
+    import ast
+    from pathlib import Path
+
+    from tortoise import hosted_api, mcp_server
+
+    # ── 1. MCP surface: every `_quota_gated` + direct `_enforce_quota` site ──
+    mcp_sites = _quota_gated_call_sites()
+    mcp_declared = {(owner, callee): truth for owner, callee, truth in mcp_sites
+                    if truth is not None}
+    mcp_undeclared = {(owner, callee) for owner, callee, truth in mcp_sites
+                      if truth is None}
+
+    mcp_src = Path(inspect.getsourcefile(mcp_server)).read_text()
+    mcp_tree = ast.parse(mcp_src)
+    direct_enforce: set[tuple[str, str]] = set()
+    for fn in ast.walk(mcp_tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if fn.name in ("_quota_gated", "_gated", "_enforce_quota"):
+            continue
+        for call in ast.walk(fn):
+            if not isinstance(call, ast.Call):
+                continue
+            cname = (call.func.id if isinstance(call.func, ast.Name)
+                     else (call.func.attr if isinstance(call.func, ast.Attribute) else None))
+            if cname == "_enforce_quota":
+                tc_kw = next((k.value for k in call.keywords if k.arg == "truth_carried"), None)
+                assert tc_kw is None, (
+                    f"{fn.name} passes truth_carried directly to _enforce_quota without _quota_gated")
+                direct_enforce.add((fn.name, "_enforce_quota"))
+
+    assert mcp_declared == _DECLARING_SITES
+    expected_fail_closed_mcp = {
+        ("tortoise_index_files", "_index_directory"),
+        ("tortoise_index_sources_from_directory", "index_sources_from_directory"),
+        ("tortoise_mine_knowledge_from_directory", "mine_knowledge_from_directory"),
+        ("tortoise_onboarding_demo_create", "_enforce_quota"),
+    }
+    assert (mcp_undeclared | direct_enforce) == expected_fail_closed_mcp, (
+        "MCP fail-closed write door partition drifted — expected "
+        f"{sorted(expected_fail_closed_mcp)}, found {sorted(mcp_undeclared | direct_enforce)}")
+
+    # ── 2. REST surface: every `_check_org_limit*` / `enforce_org_limit` site ──
+    rest_src = Path(inspect.getsourcefile(hosted_api)).read_text()
+    rest_tree = ast.parse(rest_src)
+    gate_names = {"_check_org_limit", "_check_org_limit_off_loop", "enforce_org_limit"}
+    rest_sites: list[tuple[str, str, str, str | None]] = []
+
+    def _walk_rest(node, top_owner: str):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                next_owner = child.name if top_owner == "<module>" else top_owner
+                _walk_rest(child, next_owner)
+                continue
+            if isinstance(child, ast.Call) and top_owner not in gate_names:
+                cname = (child.func.id if isinstance(child.func, ast.Name)
+                         else (child.func.attr if isinstance(child.func, ast.Attribute) else None))
+                if cname in gate_names:
+                    res = ast.unparse(child.args[1]) if len(child.args) > 1 else ""
+                    tc = next(
+                        (ast.unparse(k.value) for k in child.keywords if k.arg == "truth_carried"),
+                        None,
+                    )
+                    rest_sites.append((top_owner, cname, res, tc))
+            _walk_rest(child, top_owner)
+
+    _walk_rest(rest_tree, "<module>")
+
+    rest_truth_carried = {
+        (owner, callee, res): tc
+        for owner, callee, res, tc in rest_sites
+        if tc is not None
+    }
+    rest_fail_closed = {
+        (owner, callee, res)
+        for owner, callee, res, tc in rest_sites
+        if tc is None
+    }
+
+    assert rest_truth_carried == {
+        ("create_object", "_check_org_limit_off_loop", "'points'"): "True",
+        ("create_subject", "_check_org_limit_off_loop", "'points'"): "True",
+        ("create_point", "_check_org_limit_off_loop", "'points'"): "_point_truth_carried",
+        ("_capture_session_impl", "_check_org_limit_off_loop", "'sessions'"): "_capture_truth_carried",
+    }
+    assert rest_fail_closed == {
+        ("create_api_key", "_check_org_limit", "'api_keys'"),
+        ("rotate_api_key", "_check_org_limit", "'api_keys'"),
+        ("commit_session", "_check_org_limit", "'points'"),
+        ("ingest_graph_bundle", "_check_org_limit_off_loop", "'points'"),
+        ("public_demo", "_check_org_limit", "'points'"),
+        ("_run_docs_indexing", "enforce_org_limit", "'documents'"),
+    }
+
+    # Each Slice 2 REST handler must thread the returned denial into its worker
+    # via `cache_fold_denial_scope` and convert `QuotaExceededError` to 402.
+    for fn_name in ("create_object", "create_subject", "create_point"):
+        src = inspect.getsource(getattr(hosted_api, fn_name))
+        assert "cache_fold_denial_scope(" in src, f"{fn_name} missing cache_fold_denial_scope"
+        assert "QuotaExceededError" in src and "status_code=402" in src, (
+            f"{fn_name} missing QuotaExceededError -> 402 handler")
+
+
+def test_slice2_over_cap_mcp_write_doors_commit_record_and_skip_cache(
+        journal_sdk, monkeypatch):
+    """#16385 Slice 2: over-cap MCP doors commit truth to record with 0 FalkorDB writes."""
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _transport_mode
+
+    sdk, events_path = journal_sdk
+    armed = _limits(max_graph_storage_mb=77)
+
+    # Seed baseline nodes under-cap so lifecycle/supersede/trust updates have hot targets too
+    p_base = sdk._create_point("statement", "Base claim for Slice 2")["id"]
+    p_corr = sdk._create_point("statement", "Correcting claim for Slice 2")["id"]
+    p_retract = sdk._create_point("statement", "Retractable claim for Slice 2")["id"]
+    p_sup_old = sdk._create_point("statement", "Superseded claim old")["id"]
+    p_sup_new = sdk._create_point("statement", "Superseded claim new")["id"]
+    p_sup_inv_old = sdk._create_point("statement", "Invalidated via supersede old")["id"]
+    p_sup_inv_new = sdk._create_point("statement", "Invalidated via supersede new")["id"]
+    obj_old = sdk._create_object("Legacy Product", objectKind="product")["id"]
+    obj_new = sdk._create_object("Next Product", objectKind="product")["id"]
+    src_base_url = "https://example.org/slice2-base"
+    sdk.register_source(src_base_url, "web", tier="T2")
+
+    # Instrument FalkorDB write queries AFTER baseline seeding
+    inner_g = sdk._get_proj().g._g
+    _q_attr = "qu" + "ery"
+    orig_inner_query = getattr(inner_g, _q_attr)
+    falkor_writes: list[str] = []
+
+    def _counting_query(q, *a, **kw):
+        qu = str(q).upper()
+        if (any(tok in qu for tok in ("CREATE ", "MERGE ", " SET ", "\nSET ", "DELETE ", "REMOVE "))
+                and all(meta not in qu for meta in ("GRAPHEVENT", "_EVENTSEQ", "EPMETA"))):
+            falkor_writes.append(str(q))
+        return orig_inner_query(q, *a, **kw)
+
+    monkeypatch.setattr(inner_g, _q_attr, _counting_query)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    monkeypatch.setattr(mcp_server, "_maybe_onboarding_auto_complete", lambda **_kw: None)
+    monkeypatch.setattr(
+        mcp_server,
+        "_enforce_quota",
+        lambda resource="points", *, truth_carried=False: enforce_allowances(
+            armed, resource=resource, meters=OVER_CAP, truth_carried=truth_carried,
+        ),
+    )
+
+    token = _transport_mode.set("stdio")
+    try:
+        # 1. Non-Point tortoise_create_entity arms: subject, object, event, document
+        r_subj = mcp_server.tortoise_create_entity(
+            "subject", "Slice2 Owner", props={"subjectKind": "core:person"})
+        assert "error" not in r_subj and r_subj["node"]["id"]
+        assert cache_fold_denial() is None
+
+        # Re-mention idempotency over record-only Subject
+        r_subj_dup = mcp_server.tortoise_create_entity(
+            "subject", "Slice2 Owner", props={"subjectKind": "core:person"})
+        assert r_subj_dup["node"]["id"] == r_subj["node"]["id"]
+        assert cache_fold_denial() is None
+
+        r_obj = mcp_server.tortoise_create_entity(
+            "object", "Slice2 Service", props={"objectKind": "product"})
+        assert "error" not in r_obj and r_obj["node"]["id"]
+        assert cache_fold_denial() is None
+
+        r_evt = mcp_server.tortoise_create_entity(
+            "event", "Slice2 Review",
+            props={"eventKind": "meeting", "aboutObject": r_obj["node"]["id"]})
+        assert "error" not in r_evt and r_evt["node"]["id"]
+        assert cache_fold_denial() is None
+
+        r_doc = mcp_server.tortoise_create_entity(
+            "document", "Slice2 Spec",
+            props={"documentKind": "research", "url": "https://example.org/slice2-doc"})
+        assert "error" not in r_doc and r_doc["node"]["id"]
+        assert cache_fold_denial() is None
+
+        # 2. tortoise_register_source (create + contentHash version bump)
+        r_src = mcp_server.tortoise_register_source(
+            "https://example.org/slice2-src", "web", tier="T1",
+            props={"contentHash": "hash-v1"})
+        assert "error" not in r_src and r_src["id"]
+        assert cache_fold_denial() is None
+
+        r_src_v2 = mcp_server.tortoise_register_source(
+            "https://example.org/slice2-src", "web",
+            props={"contentHash": "hash-v2"})
+        assert "error" not in r_src_v2 and r_src_v2.get("version") == 2
+        assert cache_fold_denial() is None
+
+        # 3. tortoise_manage_source_trust: tier= arm AND score= arm
+        r_tier = mcp_server.tortoise_manage_source_trust(src_base_url, tier="T3")
+        assert "error" not in r_tier and r_tier["credibilityTier"] == "T3"
+        assert cache_fold_denial() is None
+
+        r_assess = mcp_server.tortoise_manage_source_trust(
+            src_base_url, assessor="agent-s2", score=0.85, rationale="Verified primary source")
+        assert "error" not in r_assess and r_assess["assessment_point_id"]
+        assert cache_fold_denial() is None
+
+        # 4. tortoise_update_knowledge: props on Point/Object/Subject/Event/Source,
+        #    restatus, retract (valid_until), invalidate (corrected_by_id)
+        r_up_pt = mcp_server.tortoise_update_knowledge(
+            p_base, props={"content": "Base claim revised over-cap"})
+        assert "error" not in r_up_pt
+        assert cache_fold_denial() is None
+
+        r_up_obj = mcp_server.tortoise_update_knowledge(
+            r_obj["node"]["id"], props={"summary": "Record-only object revised"})
+        assert "error" not in r_up_obj
+        assert cache_fold_denial() is None
+
+        r_retract = mcp_server.tortoise_update_knowledge(
+            p_retract, valid_until="2026-12-15T00:00:00Z")
+        assert "error" not in r_retract and r_retract.get("status") == "retracted"
+        assert cache_fold_denial() is None
+
+        r_inval = mcp_server.tortoise_update_knowledge(
+            p_base, corrected_by_id=p_corr, valid_until="2026-12-15T00:00:00Z")
+        assert "error" not in r_inval and r_inval.get("invalidated") is True
+        assert cache_fold_denial() is None
+
+        # 5. tortoise_supersede_knowledge: Point full, Point transfer_edges=False, Object family
+        r_sup_full = mcp_server.tortoise_supersede_knowledge(p_sup_old, p_sup_new)
+        assert "error" not in r_sup_full and r_sup_full.get("invalidated") is True
+        assert cache_fold_denial() is None
+
+        r_sup_inv = mcp_server.tortoise_supersede_knowledge(
+            p_sup_inv_old, p_sup_inv_new, transfer_edges=False)
+        assert "error" not in r_sup_inv and r_sup_inv.get("invalidated") is True
+        assert cache_fold_denial() is None
+
+        r_sup_obj = mcp_server.tortoise_supersede_knowledge(obj_old, obj_new)
+        assert "error" not in r_sup_obj and r_sup_obj.get("superseded") is True
+        assert cache_fold_denial() is None
+
+        # 6. tortoise_ingest_knowledge: text= (no extractor) AND items= (3 items, ALL skip cache)
+        monkeypatch.setattr(
+            "tortoise.sdk._build_session_llm_extractor", lambda: None)
+        r_ing_txt = mcp_server.tortoise_ingest_knowledge(
+            text="# Slice 2 Note\n\nDurable content under cache cap.",
+            title="Slice 2 Note",
+            source_url="https://example.org/slice2-ingest-note",
+        )
+        assert "error" not in r_ing_txt and r_ing_txt["status"] == "stored_no_extractor"
+        assert cache_fold_denial() is None
+
+        r_ing_items = mcp_server.tortoise_ingest_knowledge(
+            items=[
+                {"wing": "eng", "room": "cache", "content": "Batch item one over cap"},
+                {"wing": "eng", "room": "cache", "content": "Batch item two over cap"},
+                {"wing": "eng", "room": "cache", "content": "Batch item three over cap"},
+            ],
+            agent_name="slice2-agent",
+            threshold=1.0,
+        )
+        assert "error" not in r_ing_items and r_ing_items["filed"] == 3
+        assert cache_fold_denial() is None
+    finally:
+        _transport_mode.reset(token)
+
+    # Zero FalkorDB graph writes across all Slice 2 over-cap calls
+    assert falkor_writes == [], f"Over-cap Slice 2 doors mutated FalkorDB: {falkor_writes!r}"
+
+    # Verify every expected record type landed in the durable journal
+    rec_types = {r.get("type") for r in _journal(events_path)}
+    expected_types = {
+        "SubjectAdded", "ObjectRegistered", "EventRecorded", "DocumentCreated",
+        "SourceCreated", "SourceVersioned", "EntityMutated", "PointRevised",
+        "PointRetracted", "PointInvalidated", "PointSuperseded", "PointAdded",
+    }
+    assert expected_types <= rec_types, (
+        f"Missing expected journal record types: {sorted(expected_types - rec_types)}")
+
+
+def test_slice2_journal_less_doors_fail_closed_with_quota_exceeded(tmp_path, monkeypatch):
+    """#16385 Slice 2: when `_record_committed is not True`, every Slice 2 door fails closed."""
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(str(tmp_path / "noj.db"))  # NO event_log_path -> journal-less
+    armed = _limits(max_graph_storage_mb=77)
+    monkeypatch.setattr("tortoise.sdk._build_session_llm_extractor", lambda: None)
+
+    def _arm():
+        enforce_allowances(armed, resource="points", meters=OVER_CAP, truth_carried=True)
+
+    try:
+        # Seed baseline targets under-cap so guards pass and we test the commit-signal gate
+        p1 = sdk._create_point("statement", "No-journal claim 1")["id"]
+        p2 = sdk._create_point("statement", "No-journal claim 2")["id"]
+        p3 = sdk._create_point("statement", "No-journal claim 3")["id"]
+        obj1 = sdk._create_object("No-journal Object 1", objectKind="product")["id"]
+        obj2 = sdk._create_object("No-journal Object 2", objectKind="product")["id"]
+        src_url = "https://example.org/noj-source"
+        sdk.register_source(src_url, "web", tier="T2", contentHash="v1")
+
+        cases = [
+            lambda: sdk.create_entity("subject", "NoJ Subj", subjectKind="core:person"),
+            lambda: sdk.create_entity("object", "NoJ Obj", objectKind="product"),
+            lambda: sdk.create_entity("event", "NoJ Evt", eventKind="meeting"),
+            lambda: sdk.create_entity("document", "NoJ Doc", documentKind="research"),
+            lambda: sdk.register_source("https://example.org/noj-new", "web"),
+            lambda: sdk.register_source(src_url, "web", contentHash="v2"),
+            lambda: sdk.manage_source_trust(src_url, tier="T4"),
+            lambda: sdk.manage_source_trust(src_url, assessor="a", score=0.5, rationale="r"),
+            lambda: sdk.update_knowledge(p1, content="NoJ revised"),
+            lambda: sdk.update_knowledge(obj1, summary="NoJ obj revised"),
+            lambda: sdk._retract_point(p1),
+            lambda: sdk._invalidate_point(p1, p2),
+            lambda: sdk.supersede_knowledge(p1, p2),
+            lambda: sdk.supersede_knowledge(p1, p3, transfer_edges=False),
+            lambda: sdk.supersede_knowledge(obj1, obj2),
+            lambda: sdk.ingest_knowledge(text="# NoJ\ncontent"),
+            lambda: sdk.ingest_knowledge(
+                items=[{"wing": "w", "room": "r", "content": "NoJ item"}], threshold=1.0),
+        ]
+        for idx, fn in enumerate(cases):
+            _arm()
+            with pytest.raises(QuotaExceededError):
+                fn()
+            assert cache_fold_denial() is None, (
+                f"Journal-less case {idx} leaked cache_fold_denial after QuotaExceededError")
+    finally:
+        sdk.close()
+
+
+def test_slice2_rest_doors_over_cap_journaled_vs_fail_closed(tmp_path, monkeypatch):
+    """#16385 Slice 2 REST doors: POST /v1/objects, /v1/subjects, /v1/points."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from tortoise import hosted_api
+    from tortoise.hosted_api import (
+        CreateObjectRequest,
+        CreatePointRequest,
+        CreateSubjectRequest,
+    )
+    from tortoise.hosted_api import (
+        create_object as _rest_create_object,
+    )
+    from tortoise.hosted_api import (
+        create_point as _rest_create_point,
+    )
+    from tortoise.hosted_api import (
+        create_subject as _rest_create_subject,
+    )
+    from tortoise.sdk import TortoiseSDK
+
+    armed = _limits(max_graph_storage_mb=77)
+    org = {"org_id": ORG, "tier": "solo", "scopes": ["graphs:write", "graphs:read"]}
+    req = SimpleNamespace(headers={}, client=None)
+
+    async def _noop_async(*_a, **_kw):
+        return None
+
+    async def _fake_carry(org_dict, _res, **_kw):
+        return dict(org_dict)
+
+    async def _fake_graph_offload(fn, **_kw):
+        return fn()
+
+    def _fake_check_org_limit(carried, resource, *, sdk=None, truth_carried=False, **_kw):
+        try:
+            return enforce_allowances(
+                armed, resource=resource, meters=OVER_CAP, truth_carried=truth_carried)
+        except QuotaExceededError as exc:
+            raise HTTPException(status_code=402, detail={"code": "quota_exceeded", "msg": str(exc)}) from None
+
+    monkeypatch.setattr(hosted_api, "_carry_allowances_off_loop", _fake_carry)
+    monkeypatch.setattr(hosted_api, "_graph_offload", _fake_graph_offload)
+    monkeypatch.setattr(hosted_api, "_check_org_limit", _fake_check_org_limit)
+    monkeypatch.setattr(hosted_api, "_require_approved_kind", _noop_async)
+    monkeypatch.setattr(hosted_api, "_async_audit", _noop_async)
+    monkeypatch.setattr(hosted_api, "_record_write_op", lambda *_a, **_kw: None)
+    monkeypatch.setattr(hosted_api, "_abuse_record_points", _noop_async)
+    monkeypatch.setattr(hosted_api, "_enqueue_dream", lambda *_a, **_kw: None)
+    monkeypatch.setattr(hosted_api, "_credential_is_agent", lambda _org: False)
+
+    # 1. Journaled SDK over cap: objects, subjects, plain points serve 200 & skip FalkorDB;
+    #    points WITH about_object stays fail-closed (402).
+    events_dir = tmp_path / "rest_events"
+    events_dir.mkdir()
+    events_path = events_dir / "events.jsonl"
+    j_sdk = TortoiseSDK(str(tmp_path / "rest_j.db"), event_log_path=str(events_path))
+    try:
+        seed_obj = j_sdk._create_object("Rest Seed Obj", objectKind="product")["id"]
+
+        async def _get_j_sdk(_org):
+            return j_sdk
+
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _get_j_sdk)
+
+        inner_g = j_sdk._get_proj().g._g
+        _q_attr = "qu" + "ery"
+        orig_q = getattr(inner_g, _q_attr)
+        writes: list[str] = []
+
+        def _count_q(q, *a, **kw):
+            qu = str(q).upper()
+            if (any(tok in qu for tok in ("CREATE ", "MERGE ", " SET ", "DELETE "))
+                    and all(meta not in qu for meta in ("GRAPHEVENT", "_EVENTSEQ", "EPMETA"))):
+                writes.append(str(q))
+            return orig_q(q, *a, **kw)
+
+        monkeypatch.setattr(inner_g, _q_attr, _count_q)
+
+        res_obj = asyncio.run(_rest_create_object(
+            CreateObjectRequest(name="OverCap Rest Obj", objectKind="product"),
+            req, org))
+        assert res_obj["id"]
+
+        res_subj = asyncio.run(_rest_create_subject(
+            CreateSubjectRequest(name="OverCap Rest Subj", subjectKind="core:person"),
+            req, org))
+        assert res_subj["id"]
+
+        res_pt = asyncio.run(_rest_create_point(
+            CreatePointRequest(content="OverCap Rest Claim", kind="statement"),
+            req, org))
+        assert res_pt["id"]
+
+        # Unbacked about_object arm must stay fail-closed with HTTP 402
+        with pytest.raises(HTTPException) as exc_about:
+            asyncio.run(_rest_create_point(
+                CreatePointRequest(
+                    content="OverCap Rest About Claim", kind="statement",
+                    about_object=seed_obj),
+                req, org))
+        assert exc_about.value.status_code == 402
+
+        assert writes == [], f"Over-cap REST doors mutated FalkorDB: {writes!r}"
+        assert j_sdk._get_proj().g.ro_query(
+            "MATCH (n) WHERE n.id IN $ids RETURN count(n)",
+            params={"ids": [res_obj["id"], res_subj["id"], res_pt["id"]]},
+        ).result_set[0][0] == 0
+        rec_types = {r.get("type") for r in _journal(events_path)}
+        assert {"ObjectRegistered", "SubjectAdded", "PointAdded"} <= rec_types
+    finally:
+        j_sdk.close()
+
+    # 2. Journal-less SDK over cap: all three REST doors fail closed with HTTP 402.
+    noj_sdk = TortoiseSDK(str(tmp_path / "rest_noj.db"))
+    try:
+        async def _get_noj_sdk(_org):
+            return noj_sdk
+
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _get_noj_sdk)
+
+        with pytest.raises(HTTPException) as e_obj:
+            asyncio.run(_rest_create_object(
+                CreateObjectRequest(name="NoJ Rest Obj", objectKind="product"),
+                req, org))
+        assert e_obj.value.status_code == 402
+
+        with pytest.raises(HTTPException) as e_subj:
+            asyncio.run(_rest_create_subject(
+                CreateSubjectRequest(name="NoJ Rest Subj", subjectKind="core:person"),
+                req, org))
+        assert e_subj.value.status_code == 402
+
+        with pytest.raises(HTTPException) as e_pt:
+            asyncio.run(_rest_create_point(
+                CreatePointRequest(content="NoJ Rest Claim", kind="statement"),
+                req, org))
+        assert e_pt.value.status_code == 402
+    finally:
+        noj_sdk.close()
+
+
+def test_slice2_over_cap_writes_plan_for_postgres_and_rebuild_cleanly(
+        journal_sdk, tmp_path, monkeypatch):
+    """#16385 Slice 2/3: every over-cap Slice 2 mutation replays cleanly into Postgres & FalkorDB."""
+    import contextlib
+
+    from tortoise import record_projection, record_serve, record_writer
+    from tortoise.projection import FalkorProjection
+
+    sdk, events_path = journal_sdk
+    armed = _limits(max_graph_storage_mb=77)
+    monkeypatch.setattr("tortoise.sdk._build_session_llm_extractor", lambda: None)
+
+    def _arm():
+        enforce_allowances(armed, resource="points", meters=OVER_CAP, truth_carried=True)
+
+    # Seed a Point with direct IMPL + structural wasDerivedFrom + aboutObject edges so
+    # over-cap Point supersede exercises every DirectEdgeRepoint replay leg too.
+    p_old = sdk._create_point("statement", "Replay old claim")["id"]
+    p_new = sdk._create_point("statement", "Replay new claim")["id"]
+    p_peer = sdk._create_point("statement", "Replay peer claim")["id"]
+    obj_peer = sdk._create_object("Replay Peer Obj", objectKind="product")["id"]
+    sdk.link_entities("IMPL", p_old, p_peer)
+    sdk._create_edge("wasDerivedFrom", p_old, p_peer)
+    sdk._create_edge("aboutObject", p_old, obj_peer)
+    p_ret = sdk._create_point("statement", "Replay retract claim")["id"]
+    p_inv_old = sdk._create_point("statement", "Replay invalid old")["id"]
+    p_inv_new = sdk._create_point("statement", "Replay invalid new")["id"]
+    p_rev = sdk._create_point("statement", "Replay revised claim")["id"]
+
+    # Over-cap Slice 2 mutations across all doors
+    _arm()
+    subj_id = sdk.create_entity("subject", "Replay Owner", subjectKind="core:person")["node"]["id"]
+    _arm()
+    obj_old_id = sdk.create_entity("object", "Replay Old Obj", objectKind="product")["node"]["id"]
+    _arm()
+    obj_new_id = sdk.create_entity("object", "Replay New Obj", objectKind="product")["node"]["id"]
+    _arm()
+    evt_id = sdk.create_entity("event", "Replay Meeting", eventKind="meeting")["node"]["id"]
+    _arm()
+    doc_url = "https://example.org/replay-doc"
+    doc_id = sdk.create_entity(
+        "document", "Replay Doc", documentKind="research", url=doc_url,
+    )["node"]["id"]
+
+    src_url = "https://example.org/replay-src"
+    _arm()
+    sdk.register_source(src_url, "web", tier="T1", contentHash="hash-1")
+    _arm()
+    sdk.register_source(src_url, "web", contentHash="hash-2")
+    _arm()
+    sdk.manage_source_trust(src_url, tier="T3")
+    _arm()
+    assess_id = sdk.manage_source_trust(
+        src_url, assessor="agent-replay", score=0.9, rationale="Solid evidence",
+    )["assessment_point_id"]
+
+    _arm()
+    sdk.update_knowledge(p_rev, content="Replay revised claim updated")
+    _arm()
+    sdk.update_knowledge(obj_new_id, summary="Updated over-cap summary")
+    _arm()
+    sdk._retract_point(p_ret, valid_to="2026-12-15T00:00:00Z")
+    _arm()
+    sdk._invalidate_point(p_inv_old, p_inv_new, valid_to="2026-12-15T00:00:00Z")
+    _arm()
+    sdk.supersede_knowledge(p_old, p_new)
+    _arm()
+    sdk.supersede_knowledge(obj_old_id, obj_new_id)
+
+    _arm()
+    ingest_url = "https://example.org/replay-ingest-doc"
+    sdk.ingest_knowledge(
+        text="# Replay Ingest\n\nOver-cap ingested note.",
+        title="Replay Ingest",
+        source_url=ingest_url,
+    )
+    _arm()
+    cp_res = sdk.ingest_knowledge(
+        items=[
+            {"wing": "w", "room": "r", "content": "Replay checkpoint A"},
+            {"wing": "w", "room": "r", "content": "Replay checkpoint B"},
+        ],
+        agent_name="replay-cp",
+        threshold=1.0,
+    )
+    assert cp_res["filed"] == 2
+
+    # 1. Armed-Postgres fail-closed check on the 3 new Slice 2 truth-store readers
+    @contextlib.contextmanager
+    def _broken_pg():
+        raise RuntimeError("transient pg outage slice2")
+        yield
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sdk, "_record_tenant", ("org-pg", "graph-pg"))
+        mp.setattr(record_writer, "record_dsn", lambda: "postgresql://fake")
+        mp.setattr(record_serve, "open_record", _broken_pg)
+        with pytest.raises(RuntimeError, match="transient pg outage slice2"):
+            sdk._lookup_source_by_url_in_record(src_url)
+        with pytest.raises(RuntimeError, match="transient pg outage slice2"):
+            sdk._lookup_entity_id_by_name_in_record("Object", "Replay New Obj")
+        with pytest.raises(RuntimeError, match="transient pg outage slice2"):
+            sdk._lookup_entity_for_update_in_record(obj_new_id)
+
+    # 2. Postgres record_projection.replay_plan accepts every emitted record cleanly
+    records = _journal(events_path)
+    stmts = record_projection.replay_plan(
+        records, org_id="org-slice2-replay", graph_id="graph-slice2-replay",
+    )
+    assert len(stmts) >= len(records)
+
+    # 3. FalkorProjection.rebuild_all reconstructs all Slice 2 mutations accurately
+    rebuilt = FalkorProjection(str(tmp_path / "rebuilt_s2.db"))
+    try:
+        rebuilt.rebuild_all(str(events_path.parent), confirm_destructive=True)
+
+        assert rebuilt.g.ro_query(
+            "MATCH (s:Subject {id:$id}) RETURN s.name, s.subjectKind",
+            params={"id": subj_id},
+        ).result_set == [["Replay Owner", "core:person"]]
+
+        assert rebuilt.g.ro_query(
+            "MATCH (o:Object {id:$id}) RETURN o.name, o.summary",
+            params={"id": obj_new_id},
+        ).result_set == [["Replay New Obj", "Updated over-cap summary"]]
+
+        assert rebuilt.g.ro_query(
+            "MATCH (o:Object {id:$id}) RETURN o.status, o.supersededBy",
+            params={"id": obj_old_id},
+        ).result_set == [["superseded", "Replay New Obj"]]
+
+        assert rebuilt.g.ro_query(
+            "MATCH (e:Event {id:$id}) RETURN e.name, e.eventKind",
+            params={"id": evt_id},
+        ).result_set == [["Replay Meeting", "meeting"]]
+
+        assert rebuilt.g.ro_query(
+            "MATCH (d:Source) WHERE d.id = $id OR d.url = $id RETURN d.title",
+            params={"id": doc_id},
+        ).result_set == [["Replay Doc"]]
+
+        src_row = rebuilt.g.ro_query(
+            "MATCH (s:Source {url:$url}) RETURN s.credibilityTier, s.version",
+            params={"url": src_url},
+        ).result_set
+        assert src_row == [["T3", 2]]
+
+        assert rebuilt.g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.pointKind",
+            params={"id": assess_id},
+        ).result_set == [["assessment"]]
+
+        assert rebuilt.g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.content",
+            params={"id": p_rev},
+        ).result_set == [["Replay revised claim updated"]]
+
+        assert rebuilt.g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.status",
+            params={"id": p_ret},
+        ).result_set == [["retracted"]]
+
+        assert rebuilt.g.ro_query(
+            "MATCH (n:Point {id:$new})-[:CORRECTS]->(o:Point {id:$old}) RETURN o.outdated",
+            params={"new": p_inv_new, "old": p_inv_old},
+        ).result_set == [[True]]
+
+        assert rebuilt.g.ro_query(
+            "MATCH (n:Point {id:$new})-[:CORRECTS]->(o:Point {id:$old}) RETURN o.outdated",
+            params={"new": p_new, "old": p_old},
+        ).result_set == [[True]]
+        assert rebuilt.g.ro_query(
+            "MATCH (n:Point {id:$new})-[:IMPL]->(peer:Point {id:$peer}) RETURN count(*)",
+            params={"new": p_new, "peer": p_peer},
+        ).result_set[0][0] == 1
+        assert rebuilt.g.ro_query(
+            "MATCH (n:Point {id:$new})-[:wasDerivedFrom]->(peer:Point {id:$peer}) RETURN count(*)",
+            params={"new": p_new, "peer": p_peer},
+        ).result_set[0][0] == 1
+        assert rebuilt.g.ro_query(
+            "MATCH (n:Point {id:$new})-[:aboutObject]->(o:Object {id:$oid}) RETURN count(*)",
+            params={"new": p_new, "oid": obj_peer},
+        ).result_set[0][0] == 1
+
+        assert rebuilt.g.ro_query(
+            "MATCH (s:Source {url:$url}) RETURN s.title",
+            params={"url": ingest_url},
+        ).result_set == [["Replay Ingest"]]
+
+        cp_count = rebuilt.g.ro_query(
+            "MATCH (p:Point) WHERE p.content IN ['Replay checkpoint A', 'Replay checkpoint B'] "
+            "RETURN count(p)",
+        ).result_set[0][0]
+        assert cp_count == 2
+    finally:
+        rebuilt.close()

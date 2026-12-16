@@ -371,10 +371,8 @@ _NO_JOURNAL = {
     # `test_the_inventories_hold_no_stale_entry` reds on. A door that no longer
     # exists has no lane to name.
     "_ingest",   # #12901: the door moved to the private spelling
-    # ⛔ #12948 renamed the public `set_source_tier` to `_set_source_tier` (the container
-    # `manage_source_trust` is the door now), so the entry moves with the rename for the
-    # same measured reason as `_assess_source` above.
-    "_set_source_tier",
+    # #16385 Slice 2: `_set_source_tier` moved out of _NO_JOURNAL — it now emits
+    # `EntityMutated` record-first and opens `_live_write_scope("set_source_tier")`.
 }
 
 #: A statement the enumerator cannot PROVE read-only, in a function that appends
