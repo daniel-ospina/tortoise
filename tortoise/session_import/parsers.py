@@ -647,7 +647,7 @@ def _unwrap_antigravity_user_request(text: str) -> str:
         bodies = _ANTIGRAVITY_USER_REQUEST_BODY_RE.findall(text)
         if bodies:
             return "\n\n".join(b.strip() for b in bodies if b.strip()).strip()
-    return text
+    return text.strip()
 
 
 def _antigravity_content_truncated(rec: dict) -> bool:
@@ -735,11 +735,13 @@ def parse_antigravity(path: str | Path) -> list[dict]:
     ``_walk_codex_records`` documents.
 
     #16033 fidelity: the hook payload names the COMPACT ``transcript.jsonl``,
-    whose long fields are clipped and named in ``truncated_fields``. When a
-    readable, non-empty sibling ``transcript_full.jsonl`` exists it is read
-    first (full text, no truncation notice — even if the compact file is
-    missing or unreadable); if reading the full sibling fails (unreadable or
-    invalid UTF-8) a warning is logged and parsing falls back to the compact
+    whose long fields are clipped and named in ``truncated_fields``. The named
+    path is validated readable first — a missing or unreadable named file is a
+    named failure even when a full sibling exists. When the named path is
+    ``transcript.jsonl`` and a readable, non-empty sibling
+    ``transcript_full.jsonl`` exists, the sibling is parsed first (full text,
+    no truncation notice); if reading the sibling fails (unreadable or invalid
+    UTF-8) a warning is logged and parsing falls back to the named compact
     file, where any kept turn whose content was truncated is filed with an
     explicit notice and a warning — never silently as if complete.
 
@@ -747,6 +749,7 @@ def parse_antigravity(path: str | Path) -> list[dict]:
     parse failure with the file named — never a silently empty session.
     """
     p = Path(path)
+    lines = _antigravity_read_lines(p)
     if p.name == "transcript.jsonl":
         full = p.with_name("transcript_full.jsonl")
         try:
@@ -768,8 +771,7 @@ def parse_antigravity(path: str | Path) -> list[dict]:
                     full_lines, full, surface_truncation=False)
                 if full_turns:
                     return full_turns
-    return _antigravity_turns(
-        _antigravity_read_lines(p), p, surface_truncation=True)
+    return _antigravity_turns(lines, p, surface_truncation=True)
 
 
 def _antigravity_role_content(rec: dict) -> tuple[str | None, object]:

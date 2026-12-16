@@ -1240,6 +1240,10 @@ def test_the_parser_unwraps_the_user_request_envelope(tmp_path):
                         "<ADDITIONAL_METADATA>env</ADDITIONAL_METADATA>"
                         "<USER_SETTINGS_CHANGE>theme</USER_SETTINGS_CHANGE>"}),
         json.dumps({"type": "USER_INPUT",
+                    "content":
+                        "<ADDITIONAL_METADATA>env</ADDITIONAL_METADATA>\n"
+                        "  <USER_SETTINGS_CHANGE>theme</USER_SETTINGS_CHANGE>"}),
+        json.dumps({"type": "USER_INPUT",
                     "content": "explain the literal <USER_REQUEST> tag please"}),
         json.dumps({"type": "PLANNER_RESPONSE",
                     "content": "Here is the plan."}),
@@ -1256,9 +1260,9 @@ def test_the_parser_prefers_the_full_sibling_transcript(tmp_path, caplog):
     """#16033: the hook payload names the COMPACT `transcript.jsonl`, whose
     long content is clipped and flagged in `truncated_fields`. When a readable
     sibling `transcript_full.jsonl` exists it is read first — full text, no
-    truncation notice — even if compact `transcript.jsonl` is missing. If
-    `transcript_full.jsonl` is unreadable or invalid UTF-8, a warning naming it
-    is logged and parsing falls back cleanly to compact `transcript.jsonl`.
+    truncation notice. If `transcript_full.jsonl` is unreadable or invalid
+    UTF-8, a warning naming it is logged and parsing falls back cleanly to
+    compact `transcript.jsonl`.
     """
     compact = tmp_path / "transcript.jsonl"
     full = tmp_path / "transcript_full.jsonl"
@@ -1276,11 +1280,12 @@ def test_the_parser_prefers_the_full_sibling_transcript(tmp_path, caplog):
         {"role": "user", "content": "the complete user prompt"},
     ]
 
-    # Missing compact `transcript.jsonl` is rescued by readable `transcript_full.jsonl`.
+    # A missing named compact `transcript.jsonl` is STILL a named failure,
+    # even while the readable `transcript_full.jsonl` sibling exists.
     compact.unlink()
-    assert parse_antigravity(compact) == [
-        {"role": "user", "content": "the complete user prompt"},
-    ]
+    with pytest.raises(ValueError) as excinfo:
+        parse_antigravity(compact)
+    assert "cannot read session file" in str(excinfo.value)
 
     # Corrupt (invalid UTF-8) `transcript_full.jsonl` warns and falls back to compact.
     compact.write_text(compact_text, encoding="utf-8")
