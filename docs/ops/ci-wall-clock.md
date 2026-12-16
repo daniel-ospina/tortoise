@@ -832,15 +832,18 @@ the fast band at 16 shards (4 waves × ~15.46 m ≈ 61.8 m), so it does not beco
 guard measures that band, not the per-leg share**: `slow_wall_projection()` takes the job's
 `max-parallel` and reports `waves x (max leg + setup)` — `7.24 m` max leg + `2.0 m` setup →
 **`18.47 m`** at cap 3 over 6 legs from the committed `durations` map (at #16443's 5-leg
-predecessor it read `8.59 m` per leg → `17.19 m`; the 2026-11-23 sweep had packed that 5-leg
-shape up to `8.59 m` from `8.18 m` at the 2026-11-16 head, and the 6-leg re-pack spreads the same
-43.31 m pool to `7.20–7.24 m` per leg; the `slow_wall_projection` instrument recomputes it) — and
+predecessor (`origin/main`) the `43.31 m` pool projected `8.67 m` max leg → `10.67 m`/wave
+(`21.34 m` capped at cap 3, over the 10 m per-leg / 20 m capped targets, forcing the 6-leg
+re-pack); the 2026-11-23 sweep's separate `32.93 m` 5-leg map read `6.59 m` max leg → `8.59 m` per
+wave → `17.19 m` (up from `8.18 m` → `16.36 m` at the 2026-11-16 head); the 6-leg re-pack spreads
+the `43.31 m` pool to `7.20–7.24 m` legs → `9.24 m`/wave → `18.47 m` capped at cap 3; the
+`slow_wall_projection` instrument recomputes it) — and
 `SLOW_LEG_CAPPED_WALL_TARGET_MIN` (20 m) holds it. That constant is a documented departure from the 10 m
 per-leg guideline: a guard that stopped at the per-leg share stayed GREEN while the job's wall was
 double it, which is the false PASS a per-leg-share guard would let through — so the cap is a
 committed number that `tests/test_ci_selection.py::test_slow_shards_are_duration_packed_and_meet_the_wall_target`
 compares the projection against, not a number any test gets to opine. The fast
-matrix's band is pinned at `ceil(16/4)` = **4** waves at `fast_shards: 16`, cap 4 (at #11576's 12 shards / cap 3 it was `ceil(12/3)` = 4; `ceil(10/3)` = 4 at 10 shards and `ceil(9/3)` = 3 at 9) — exactly the 2–4 wave band invariant 1
+matrix's band is pinned at `ceil(16/4)` = **4** waves at `fast_shards: 16`, cap 4 (at the 12-shard shape / cap 3 — #14899 raised S 11 → 12 — it was `ceil(12/3)` = 4; `ceil(10/3)` = 4 at 10 shards and `ceil(9/3)` = 3 at 9) — exactly the 2–4 wave band invariant 1
 protects, so the pin stays GREEN; the accounted regression's one extra wave was relative to the earlier
 9-shard shape (`ceil(9/3)` = 3), not added by the 16-shard re-pack (still `ceil(16/4)` = 4). That matters for
 the arithmetic below: the `+17.9 m p50 / +23.2 m max` band delta was simulated on the 3-wave shape,
