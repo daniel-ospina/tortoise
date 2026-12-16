@@ -391,9 +391,9 @@ _CLOSING_KEYWORD = (
 _PR_CLOSING_ISSUE_RE = re.compile(
     r"\b" + _CLOSING_KEYWORD + r"\s*:?\s*"
     r"(?:"
-    r"(?<![A-Za-z0-9/])#(\d+)"                             # same-repo #N
-    r"|([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)"             # owner/repo#N
-    r"|https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)(?![0-9])"
+    r"(?<![A-Za-z0-9/])#(\d{1,18})(?![0-9])"                # same-repo #N
+    r"|([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d{1,18})(?![0-9])"  # owner/repo#N
+    r"|https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d{1,18})(?![0-9])"
     r")",
     re.IGNORECASE,
 )
@@ -416,8 +416,10 @@ def _strip_markdown_code(text: str) -> str:
       or indented code nested inside a blockquote is detected;
     - inline code spans — a run of ``n`` backticks closes at the next run of
       EXACTLY ``n`` backticks on the SAME line (never crossing a newline); the
-      span is replaced by a single space, and a stray/unclosed backtick run
-      stays literal.
+      span is replaced by a ``;`` (a non-whitespace, non-word separator, so a
+      keyword and a reference adjacent to the same span — ``Fixes `x` #1`` —
+      cannot collapse into a match), and a stray/unclosed backtick run stays
+      literal.
 
     CRLF bodies are normalized to ``\n`` first, so a ``\r`` on a fenced
     line can neither break the closing-fence match nor be swallowed by the
@@ -454,7 +456,7 @@ def _strip_markdown_code(text: str) -> str:
                 else:
                     k += 1
             if close_start is not None:
-                out.append(" ")
+                out.append(";")
                 i = close_start + run
             else:
                 # Stray/unclosed backticks remain literal.
@@ -620,9 +622,13 @@ def pr_closing_issue_ids(pr: dict, repo: str) -> list[str]:
             target_repo, num = m.group(2), m.group(3)
         else:
             target_repo, num = m.group(4), m.group(5)
-        oid = f"github-issue-{target_repo}-{int(num)}"
-        if oid not in seen:
-            seen.add(oid)
+        n = int(num)
+        if n <= 0:
+            continue
+        oid = f"github-issue-{target_repo}-{n}"
+        key = oid.lower()
+        if key not in seen:
+            seen.add(key)
             ids.append(oid)
     return ids
 
