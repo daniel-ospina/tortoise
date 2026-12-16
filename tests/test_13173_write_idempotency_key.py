@@ -716,6 +716,31 @@ def test_mcp_scalar_link_entities_keyed_replay(mcp_sdk, monkeypatch):
     assert len(calls) == 1
 
 
+def test_mcp_link_entities_key_is_scoped_to_its_arm(mcp_sdk, monkeypatch):
+    """An operator-arm key reused on the scalar arm must not replay the
+    operator's result (the arms are different operations)."""
+    sdk = mcp_sdk
+    a = mcp.tortoise_create_point("statement", "arm premise A")
+    b = mcp.tortoise_create_point("statement", "arm premise B")
+    op = mcp.tortoise_link_entities(
+        "IMPL", a["id"], b["id"], operator=True, idempotency_key="k-arm")
+    assert "error" not in op, op
+    original = sdk.link_entities
+    calls: list[int] = []
+
+    def _spy(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sdk, "link_entities", _spy)
+    edge = mcp.tortoise_link_entities(
+        "related", a["id"], b["id"], idempotency_key="k-arm")
+    assert "error" not in edge, edge
+    assert len(calls) == 1, (
+        "an operator-arm idempotency key replayed the operator result on the "
+        "scalar arm instead of executing the scalar write")
+
+
 def test_mcp_inflight_conflict_uses_retryable_code(mcp_sdk, tmp_path,
                                                   monkeypatch):
     from tortoise import write_idempotency as wi
@@ -961,4 +986,11 @@ def test_write_retry_safety_marks_keyed_writes_safe_only_with_explicit_key():
     assert mcp._write_retry_safety(
         "tortoise_link_entities",
         {"relation": "IMPL", "from_id": "a", "idempotency_key": "   "},
+    ) is False
+    # An invalid/oversized key is refused by the handler before any write, so
+    # it must not be advertised retry-safe as a keyed write.
+    assert mcp._write_retry_safety(
+        "tortoise_create_point",
+        {"kind": "statement", "content": "x", "dedup": False,
+         "idempotency_key": "k" * 256},
     ) is False

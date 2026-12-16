@@ -18762,11 +18762,18 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                     # Point is committed; record PARTIAL with the pending edge
                     # metadata so exactly one retry finishes the edge, confirms,
                     # and runs the once-only post-write bookkeeping.
-                    with contextlib.suppress(ValueError, KeyError):
+                    try:
                         _idem_store.mark_pending(
                             _idem_fp, stored,
                             {"about_object": body.about_object},
                             owner=owner)
+                    except Exception as exc:
+                        # Fail-closed but loud: the Point is committed, so the
+                        # claim stays CLAIMED (a later retry refuses rather than
+                        # re-writes); never swallow this silently.
+                        _logger.error(
+                            "write-idempotency PARTIAL record could not be "
+                            "recorded for %s: %s", _idem_fp[:12], exc)
                     raise
             _idem_store.confirm(_idem_fp, stored, owner=owner)
             return stored, cache_fold, list(sdk._dirty_roots)

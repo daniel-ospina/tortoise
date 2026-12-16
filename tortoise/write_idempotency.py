@@ -5,20 +5,27 @@ Owner-approved 2026-12-16 (`daniel-ospina/tortoise#13173`,
 ``idempotency_key`` so a client whose request was refused or lost at the
 transport wait bound can replay it without minting a second Point or Operator.
 
-This module reuses the two contracts the issue named:
-
-* ``demand.idempotency_fingerprint`` — the stored identity is a SHA-256 of the
-  server-built scoped key, never the client's raw string, so nothing in the
-  ledger (or a log line) reveals or replays the key; and
-* ``identity_hold``'s claim → confirm lifecycle (``pending``/``claimed``/
-  ``resolved``, append-only last-line-wins log) — a key is claimed before the
-  write, bound to the created result ONLY on success, and released on failure
-  so a retry after a real error can still write.
+This module reuses ``demand.idempotency_fingerprint`` for the stored identity
+(a SHA-256 of the server-built scoped key, never the client's raw string, so
+nothing in the ledger or a log line reveals or replays the key). It owns its
+own ``WriteIdempotencyStore`` — it does NOT import ``identity_hold`` — but
+models its claim → confirm lifecycle on ``identity_hold``'s
+(``pending``/``claimed``/``resolved``, append-only last-line-wins log): a key
+is claimed before the write, bound to the created result ONLY on success, and
+released on failure so a retry after a real error can still write.
 
 Scope is per ``(org_id, graph_id, operation, idempotency_key)``. An unkeyed
 call (``idempotency_key=None`` / blank) NEVER touches the ledger and keeps 100%
 of the pre-existing behaviour — in particular distinct unkeyed operators are
 never folded together (`docs/architecture/CHOICE-SETS.md` §6.2).
+
+⚠️ CONTRACT LIMITATION (payload binding): the fingerprint covers
+``(org_id, graph_id, operation, idempotency_key)`` and NOT the request body or
+arguments. Reusing one key for a DIFFERENT request replays the first result
+verbatim (the key identifies the write attempt, not its payload) — it does not
+refuse, so clients must not reuse a key for a different payload. An operation
+names its arm (e.g. ``mcp.tortoise_link_entities.operator`` vs ``.edge``) so
+the same key cannot replay across arms.
 
 Concurrency contract:
 * a replay of a RESOLVED key returns the stored result verbatim;
@@ -31,18 +38,27 @@ Concurrency contract:
 * if the holder neither resolves nor releases within the wait window, the
   second request raises :class:`IdempotencyInFlight` (refused safely — nothing
   is minted);
-* a claim left by a dead process is reclaimed when older than
-  :data:`WRITE_IDEMPOTENCY_STALE_CLAIM_S`, and a stale claimant's late
-  confirm/release is refused by its per-claim ownership token (it can never
-  erase or overwrite the reclaiming holder's result).
+* a COMPLETION claim (``phase == "complete"``, finishing a PARTIAL record's
+  secondary write) left by a dead process is reclaimed when older than
+  :data:`WRITE_IDEMPOTENCY_STALE_CLAIM_S`;
+* a PRIMARY claim (``phase == "write"``) left by a dead process is NOT
+  re-executed: the graph write may already have committed, so re-running it
+  could mint a duplicate. A retry past the stale window raises
+  :class:`IdempotencyAmbiguous` (fail closed) instead of minting again; the
+  key stays ambiguous until the record expires after
+  :data:`WRITE_IDEMPOTENCY_TTL_S` (the same retention window as a RESOLVED
+  key), and a stale claimant's late confirm/release is refused by its
+  per-claim ownership token (it can never erase or overwrite the reclaiming
+  holder's result).
 
 The durable store is an append-only JSONL log with a companion ``flock`` lock
 file: same-process callers share one instance/lock, and cross-process callers
 serialize claim/confirm/release through the file lock and re-read the log
 before deciding. Records carry only the fingerprint, state, owner token and
-result — never the raw key. Resolved records expire after
-:data:`WRITE_IDEMPOTENCY_TTL_S`, and the log is compacted when pruning drops
-records (including during a long-lived process).
+result — never the raw key. Every record — RESOLVED, PARTIAL and CLAIMED —
+expires after :data:`WRITE_IDEMPOTENCY_TTL_S` so an abandoned claim cannot
+grow the JSONL forever; the log is compacted when pruning drops records
+(including during a long-lived process).
 """
 from __future__ import annotations
 
@@ -383,16 +399,21 @@ class WriteIdempotencyStore:
 
     @staticmethod
     def _is_expired(rec: dict[str, Any], now: float) -> bool:
-        if rec.get("state") != _STATE_RESOLVED:
-            return False
+        state = rec.get("state")
+        if state == _STATE_RESOLVED:
+            stamp_key = "resolved_at"
+        elif state == _STATE_PARTIAL:
+            stamp_key = "partial_at"
+        else:
+            stamp_key = "claimed_at"
         try:
-            resolved_at = float(rec.get("resolved_at"))
+            stamp = float(rec.get(stamp_key))
         except (TypeError, ValueError):
             return True
-        return (now - resolved_at) >= WRITE_IDEMPOTENCY_TTL_S
+        return (now - stamp) >= WRITE_IDEMPOTENCY_TTL_S
 
     def _prune_locked(self, now: float) -> bool:
-        """Drop expired/over-cap RESOLVED records; never evict a CLAIMED one."""
+        """Drop records past the TTL (any state), plus over-cap RESOLVED ones."""
         changed = False
         for fp, rec in list(self._records.items()):
             if self._is_expired(rec, now):

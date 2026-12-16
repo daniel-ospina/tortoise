@@ -5185,6 +5185,15 @@ def _run_idempotent_write(operation: str, idempotency_key: str, sdk,
             "retryable": True,
             "retry_after": _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
         })
+    except ValueError as exc:
+        # confirm()/mark_pending() refuse a claim that is no longer owned
+        # (stale reclaim) with ValueError; never let that escape the handler's
+        # structured-dict contract.
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_AMBIGUOUS,
+            "retryable": False,
+        })
 
 
 def _arguments_carry_idempotency_key(name: str, arguments) -> bool:
@@ -5199,6 +5208,13 @@ def _arguments_carry_idempotency_key(name: str, arguments) -> bool:
         return False
     value = arguments.get("idempotency_key")
     if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        if not _normalize_idempotency_key(value):
+            return False
+    except (TypeError, ValueError):
+        # An invalid/oversized key is refused by the handler before any write,
+        # so the call is not a keyed write whose repeat is replay-safe.
         return False
     fn = globals().get(name)
     if fn is None:
@@ -8856,7 +8872,8 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
         if not _idem_key:
             return _write_operator()
         return _run_idempotent_write(
-            "mcp.tortoise_link_entities", _idem_key, sdk, _write_operator)
+            "mcp.tortoise_link_entities.operator", _idem_key, sdk,
+            _write_operator)
 
     # ── The single-target arm: the SDK's own dispatch ──────────────────────
     # ⛔ QUOTA-GATED LIKE THE OPERATOR ARM ABOVE (#11609 P7 review, P1). The door
@@ -8898,7 +8915,7 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
     if not _idem_key:
         return _write_scalar()
     return _run_idempotent_write(
-        "mcp.tortoise_link_entities", _idem_key, sdk, _write_scalar)
+        "mcp.tortoise_link_entities.edge", _idem_key, sdk, _write_scalar)
 
 
 def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict:

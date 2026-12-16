@@ -2148,7 +2148,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_link_entities
-  served_from: tortoise/mcp_server.py:e570442981639e8f
+  served_from: tortoise/mcp_server.py:c1f222821605457b
   served_attributes: cec0dbea7d3e0037
   family: graph
   family_rank: 2
