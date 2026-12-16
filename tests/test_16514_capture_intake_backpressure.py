@@ -127,27 +127,32 @@ def intake(monkeypatch: pytest.MonkeyPatch, tmp_path):
 def test_rearm_failed_is_bounded_and_ordered_in_the_memory_store():
     store = ci.MemoryIntakeStore()
     now = 1_800_100_000.0
-    old = now - ci.CAPTURE_INTAKE_REARM_AFTER_S - 10
-    # Deliberately inserted out of order, including a failed_at tie.
+    old = now - ci.CAPTURE_INTAKE_REARM_AFTER_S - 100
+    # Deliberately inserted out of order, with ci_1 before ci_0 on a
+    # failed_at tie so a missing item_id tie-break picks the wrong row.
     rows = [
-        _item("ci_3", old + 2),
-        _item("ci_2", old + 1),
-        _item("ci_1", old + 1),
-        _item("ci_0", old),
-        _item("ci_4", old + 3),
+        _item("ci_1", old + 10),
+        _item("ci_0", old + 10),
+        _item("ci_2", old),
+        _item("ci_3", old + 5),
     ]
     for row in rows:
         store.put(row)
     assert ci.CAPTURE_INTAKE_REARM_BATCH == 16
     assert store.rearm_failed(now, limit=3) == 3
     queued = sorted(r.item_id for r in store.rows(state="queued"))
-    assert queued == ["ci_0", "ci_1", "ci_2"], (
+    assert queued == ["ci_0", "ci_2", "ci_3"], (
         "the batch must take the oldest failed_at first and tie-break on "
         f"item_id (got {queued})")
-    assert len(store.rows(state="failed")) == 2
+    assert sorted(r.item_id for r in store.rows(state="failed")) == ["ci_1"]
 
-    # limit=None preserves the old unbounded behaviour.
-    assert store.rearm_failed(now) == 2
+    # limit=None preserves the old unbounded behaviour even past the batch.
+    store = ci.MemoryIntakeStore()
+    for i in range(20):
+        store.put(_item(f"ci_{i:02d}", old + i))
+    assert store.rearm_failed(now) == 20, (
+        "limit=None must re-arm every eligible row, not cap at the batch")
+    assert len(store.rows(state="queued")) == 20
     assert store.rows(state="failed") == []
 
 
@@ -177,7 +182,9 @@ def test_rearm_failed_graph_cypher_orders_and_limits_only_when_asked():
 def test_capture_intake_rearm_passes_limit_through():
     store = ci.MemoryIntakeStore()
     now = 1_800_100_000.0
-    cutoff = now - ci.CAPTURE_INTAKE_REARM_AFTER_S - 1
+    cutoff = now - ci.CAPTURE_INTAKE_REARM_AFTER_S - 100
+    # All five rows are eligible, so an unbounded rearm returns 5 — the
+    # limit=2 assertion is only discriminating because of that.
     for i in range(5):
         store.put(_item(f"ci_{i}", cutoff + i))
     counters = ci.IntakeCounters()
@@ -187,6 +194,34 @@ def test_capture_intake_rearm_passes_limit_through():
     assert counters.rearmed == 2
     assert len(store.rows(state="queued")) == 2
     assert len(store.rows(state="failed")) == 3
+
+
+def test_rearm_sync_passes_the_batch_limit_to_the_queue(monkeypatch):
+    """Pin the production wiring `_capture_intake_rearm_sync` -> rearm(limit)."""
+    seen: list[int | None] = []
+
+    class _Proj:
+        pass
+
+    class _Sdk:
+        def _get_proj(self):
+            return _Proj()
+
+        def close(self) -> None:
+            return None
+
+    class _Q:
+        def rearm(self, limit=None):
+            seen.append(limit)
+            return 0
+
+    monkeypatch.setattr(ha, "_capture_intake_open_sdk",
+                        lambda org: _Sdk())
+    monkeypatch.setattr(ha, "_capture_intake_for_proj",
+                        lambda proj: _Q())
+    assert ha._capture_intake_rearm_sync(_org()) == 0
+    assert seen == [ci.CAPTURE_INTAKE_REARM_BATCH], (
+        "the drain's rearm must pass the bounded batch limit")
 
 
 # ── 2. org-wide cooldown ──────────────────────────────────────────────────
@@ -239,8 +274,11 @@ def test_402_org_cooldown_short_circuits_drain_and_success_clears_it(
     assert claim_calls == [], (
         "a cooled-down tenant must be skipped before claiming/opening the store")
 
-    # The cooldown expires and a successful capture clears it.
-    ha._CAPTURE_INTAKE_ORG_COOLDOWN[key] = time.monotonic() - 1.0
+    # A successful capture on the request path clears the tenant's cooldown
+    # while it is still active (the request path does not check the cooldown).
+    direct_key = ha._capture_intake_tenant_key(
+        _org(), ha._data_graph_name(_org()))
+    ha._CAPTURE_INTAKE_ORG_COOLDOWN[direct_key] = time.monotonic() + 60.0
     processed: list[str] = []
 
     async def _fine(body, request, org, slot=None, state=None,
@@ -250,15 +288,33 @@ def test_402_org_cooldown_short_circuits_drain_and_success_clears_it(
         return {}
 
     monkeypatch.setattr(ha, "_capture_session_impl", _fine)
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+    asyncio.run(ha.capture_session(_body(99), None, _org()))
+    assert processed == ["s99"]
+    assert direct_key not in ha._CAPTURE_INTAKE_ORG_COOLDOWN, (
+        "a successful capture must clear the active tenant cooldown")
+
+    # The expired drain cooldown is popped and the parked backlog resumes.
+    ha._CAPTURE_INTAKE_ORG_COOLDOWN[key] = time.monotonic() - 1.0
+    processed.clear()
     asyncio.run(ha._capture_intake_drain(_org(), None, key))
     assert len(processed) == n - 1, "after the cooldown the backlog resumes"
     remaining = store.rows()
     assert len(remaining) == 1 and remaining[0].state == "failed", (
         "the one parked row stays visible until its own backoff re-arms it; "
         "no other row may remain")
-    assert key not in ha._CAPTURE_INTAKE_ORG_COOLDOWN, (
-        "a successful capture must clear the tenant cooldown")
+    assert key not in ha._CAPTURE_INTAKE_ORG_COOLDOWN
     assert counters.completed == n - 1
+
+
+def test_an_expired_cooldown_is_popped_by_the_predicate():
+    key = "org_1:None"
+    ha._CAPTURE_INTAKE_ORG_COOLDOWN[key] = time.monotonic() - 1.0
+    try:
+        assert ha._capture_intake_in_cooldown(key) is False
+        assert key not in ha._CAPTURE_INTAKE_ORG_COOLDOWN
+    finally:
+        ha._CAPTURE_INTAKE_ORG_COOLDOWN.pop(key, None)
 
 
 def test_cooldown_is_not_cleared_by_an_unrelated_rearm(
