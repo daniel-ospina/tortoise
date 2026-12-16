@@ -927,7 +927,7 @@ report_effective_switches()
 
 # #15905 Slice 1: detect the self-hoster's BYO-LLM provider and state it in one
 # structured line (selected provider + model, or an actionable hint). NOT fired
-# at module import: detection is bounded NETWORK I/O (up to 4 probes × 1.5 s),
+# at module import: detection is bounded NETWORK I/O (one 1.5 s probe),
 # so an importer / `importlib.reload` must not pay it or emit the boot line —
 # it runs once at daemon startup in `_lifespan` (off the event loop). The
 # signal never fails boot and never logs a secret value.
@@ -1017,8 +1017,8 @@ async def _lifespan(app: FastAPI):
     # #15905 Slice 1: the BYO-LLM boot signal, run once per daemon START rather
     # than at module import (bounded network probes — an importer or reload must
     # not pay them). A BACKGROUND task on a worker thread: the probes (up to
-    # 4 × 1.5 s) must not delay the bind, and fail-open — the daemon serves even
-    # when no provider is found.
+    # ONE bounded 1.5 s probe) must not delay the bind, and fail-open — the
+    # daemon serves even when no provider is found.
     from tortoise.selfhost_llm import emit_byo_llm_signal
 
     byo_llm_task = asyncio.get_running_loop().create_task(

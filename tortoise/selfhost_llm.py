@@ -227,5 +227,10 @@ def emit_byo_llm_signal(env: dict | None = None) -> dict:
                    "still boots and serves.")
         _logger.warning("selfhost BYO-LLM detection failed: %s", exc)
     print(f"tortoise selfhost: {message}", file=sys.stderr)
-    _logger.info("selfhost %s", message)
+    # WARNING, not INFO: nothing sets a level for `tortoise.*` (uvicorn
+    # configures only its own loggers) and the root default is WARNING, so an
+    # INFO record would be dropped — the sibling boot signals
+    # (`emit_off_box_backup_signal`, `report_effective_switches`) use WARNING
+    # for the same reason.
+    _logger.warning("selfhost %s", message)
     return result
