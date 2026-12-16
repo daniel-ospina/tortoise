@@ -158,6 +158,23 @@ def test_role_scope_graph_lock_visibility_and_feeds(sense_making_client, monkeyp
         json={"from_id": secret_init, "to_id": goal},
     )
     assert cand_denied.status_code == 404
+    # Write routes fail closed on the same visibility seam
+    assert client.patch(f"/v1/sense-making/entities/{secret_init}", json={"name": "Nope"}).status_code == 404
+    assert client.post(
+        "/v1/relations/link",
+        json={"from_id": secret_init, "to_id": goal, "predicate": "addresses"},
+    ).status_code == 404
+
+    # allowed_ids restriction applies to writes as well as reads
+    class _AllowedOnly:
+        allowed_ids = frozenset({public_init})
+
+        def allows_node(self, eid: str) -> bool:
+            return True
+
+    monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: _AllowedOnly())
+    assert client.patch(f"/v1/sense-making/entities/{goal}", json={"name": "Denied"}).status_code == 404
+    assert client.patch(f"/v1/sense-making/entities/{public_init}", json={"name": "Allowed"}).status_code == 200
 
     # 6. Indicator feeds works gracefully when Supabase disabled and merges connected when enabled
     monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: None)
@@ -204,6 +221,8 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     import tortoise.relation_candidates as rc
 
     def _spy_suggest(*a, **kw):
+        # Suggestion must run only AFTER the SDK was closed
+        assert sdk_closed_during_suggest["closed"] is True
         # Verify suggest_relation executes synchronously in worker thread
         return orig_suggest(*a, transport=lambda _p: {"model": "jev", "answers": {"rel_rel0": {"type": "choice", "choice": "addresses"}}}, **kw)
 
@@ -223,6 +242,11 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     assert sdk_closed_during_suggest["closed"] is True
 
     # 2. Link draft_init -> goal, promote draft -> live, inline PATCH rename
+    bad_draft = client.post(
+        "/v1/relations/link",
+        json={"draft_source": {"layer": "bogus", "title": "Nope"}, "to_id": goal, "predicate": "addresses"},
+    )
+    assert bad_draft.status_code == 422, bad_draft.text
     lnk = client.post(
         "/v1/relations/link",
         json={"from_id": draft_init, "to_id": goal, "predicate": "addresses", "direction": "->"},
@@ -367,6 +391,47 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"reason": "bad", "charge": "increase", "magnitude": "decisive"},
     )
     assert bad_mit.status_code == 422
+    # Invalid charge is a 422, not an uncaught ValueError/500
+    bad_charge = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": claim,
+            "target_id": opt_a,
+            "mechanism": "IMPL",
+            "reason": "Bad charge",
+            "charge": "bogus",
+            "magnitude": "slight",
+        },
+    )
+    assert bad_charge.status_code == 422, bad_charge.text
+    both_spellings = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": claim,
+            "target_id": opt_a,
+            "mechanism": "IMPL",
+            "reason": "Both spellings",
+            "charge": "decrease",
+            "magnitude": "slight",
+            "strength": 0.3,
+        },
+    )
+    assert both_spellings.status_code == 422, both_spellings.text
+    # Blocked Point promotion is 422, never a 200 success
+    from operator import methodcaller
+
+    sdk_chk2 = seed_sdk()
+    try:
+        methodcaller(
+            "query",
+            "CREATE (p:Point {id:'pt_archived_block', content:'Archived claim', "
+            "pointKind:'statement', status:'archived', is_operator:false})",
+        )(sdk_chk2._get_proj().g)
+    finally:
+        sdk_chk2.close()
+    blocked_prom = client.post("/v1/sense-making/entities/pt_archived_block/promote", json={})
+    assert blocked_prom.status_code == 422, blocked_prom.text
+    assert "PROMOTE_BLOCKED" in blocked_prom.text
 
     # Valid annotator adjust on operator succeeds
     ann_r = client.post(
@@ -558,3 +623,20 @@ def test_create_standalone_goal_and_terminal_retract(sense_making_client):
     assert ret_goal.json()["goal_state"] == "abandoned"
     promote_terminal = client.post(f"/v1/sense-making/entities/{gid}/promote", json={})
     assert promote_terminal.status_code == 422
+
+
+def test_prepare_draft_entity_layers_map_to_canonical_create_arms():
+    from tortoise.sense_making_routes import _prepare_draft_entity
+
+    assert _prepare_draft_entity(
+        {"layer": "source", "kind": "postmortem", "title": "Postmortem"},
+        "draft_source",
+    ) == ("document", "Postmortem", {"status": "draft", "documentKind": "postmortem"})
+    assert _prepare_draft_entity(
+        {"layer": "diary", "title": "Entry", "authoredBy": "agent"},
+        "draft_source",
+    ) == ("diary", "Entry", {"status": "draft", "authoredBy": "agent"})
+    with pytest.raises(ValueError):
+        _prepare_draft_entity({"layer": "diary", "title": "Entry"}, "draft_source")
+    with pytest.raises(ValueError):
+        _prepare_draft_entity({"layer": "bogus", "title": "Nope"}, "draft_source")

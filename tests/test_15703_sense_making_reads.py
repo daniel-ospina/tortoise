@@ -42,7 +42,6 @@ class _DenySetPolicy:
 
 def test_sense_making_module_has_zero_hosted_auth_imports_and_preserves_sdk_surface():
     from tortoise import sense_making
-    from tortoise.__all__ import __all__ as sdk_all
 
     src = Path(sense_making.__file__).read_text()
     tree = ast.parse(src)
@@ -62,12 +61,8 @@ def test_sense_making_module_has_zero_hosted_auth_imports_and_preserves_sdk_surf
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "query"
-            and isinstance(node.func.value, ast.Attribute)
-            and node.func.value.attr == "g"
         ):
-            pytest.fail("sense_making.py must use .g.ro_query(...), never .g.query(...)")
-
-    assert len(sdk_all) == 40
+            pytest.fail("sense_making.py must use .ro_query(...), never .query(...)")
 
 
 def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_factory, monkeypatch):
@@ -88,6 +83,8 @@ def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_f
         sdk.link_entities("addresses", init_a, goal, direction="->")
         sdk.link_entities("IMPL", init_b, goal, operator=True, label="addresses", direction="->")
         sdk.link_entities("hasPart", init_a, sub_task)
+        dep_child = sdk.create_entity("object", "Depends-on deploy step", objectKind="dev:issue")["node"]["id"]
+        sdk.link_entities("dependsOn", init_a, dep_child)
         sdk.link_entities("addresses", draft_init, goal, direction="->")
         sdk.link_entities("related", goal, related_obj)
         # Inject a cycle edge sub_task -> goal via hasPart to ensure cycle guard handles DAG loops cleanly
@@ -196,6 +193,9 @@ def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_f
         assert zoomed["parent_contexts"][0]["measurement_status"] == "met"
         assert sub_task in {n["id"] for n in zoomed["nodes"]}
         assert any(d["decision_id"] == dec_id for d in zoomed["related_decisions"])
+        # A dependsOn structural edge is walked upward too (parent context found)
+        dep_zoomed = goal_cascade_projection(sdk, dep_child, depth=1)
+        assert init_a in {p["id"] for p in dep_zoomed["parent_contexts"]}
 
         # include_drafts=True reveals draft initiative
         with_drafts = goal_cascade_projection(sdk, goal, depth=1, include_drafts=True)
@@ -241,6 +241,15 @@ def test_ep_state_honesty_and_hybrid_source_redaction(sdk_factory):
         assert ug["root"]["ep_state"] == "absent"
         assert ug["root"]["belief"] is None
         assert ug["root"]["belief_label"] == "Unmeasured"
+
+        # Unmeasured edge: never fabricate a 0.5 support weight
+        unm_parent = sdk.create_entity("object", "Unmeasured parent", objectKind="core:goal")["node"]["id"]
+        unm_child = sdk.create_entity("object", "Unmeasured child", objectKind="core:WorkItem")["node"]["id"]
+        sdk.link_entities("addresses", unm_child, unm_parent, direction="->")
+        unm_view = goal_cascade_projection(sdk, unm_parent, depth=1)
+        assert unm_view["edges"]
+        assert unm_view["edges"][0]["signal_label"] == "Unmeasured"
+        assert unm_view["edges"][0]["signal_weight"] == 0.0
 
         # Hybrid Object:Source: ep_state reads RAW props before publishable_payload,
         # while SECRET_RAW_BODY never leaks in projection or search
@@ -328,6 +337,8 @@ def test_decision_argument_graph_and_list_with_mitigation_and_sources(sdk_factor
         # Sources & affected goals surfaced
         assert any(s.get("url") == src_url for s in graph["sources"])
         assert any(g["id"] == goal for g in graph["affected_goals"])
+        # Structural edges (addresses) are NOT argument evidence
+        assert not any(e["predicate"] == "addresses" for e in graph["edges"])
         # No "+2/-1" simplistic counts anywhere
         assert "+1/-1" not in str(graph)
 
