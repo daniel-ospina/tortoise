@@ -704,24 +704,43 @@ def _is_episodic_session_ref(
     return _is_session_uri_like(v)
 
 
+_EPISODIC_SESSION_ALIAS_PROPS = ("urlAliases", "url_aliases")
+
+#: URI-bearing fields that can carry a session ref. Mirrors
+#: `_add_session_uri_fields` on the STRIP side: a surviving Event payload or
+#: Source alias naming an excluded session must lose it, while a document URL
+#: (`_is_episodic_session_ref` is False for it) survives.
+_EPISODIC_SESSION_URI_PROPS = (
+    "url",
+    "uri",
+    "canonicalUrl",
+    "canonical_url",
+    "sourceKey",
+    "source_key",
+    "source",
+)
+
+_EPISODIC_SESSION_URI_OR_ALIAS_PROPS = (
+    *_EPISODIC_SESSION_URI_PROPS, *_EPISODIC_SESSION_ALIAS_PROPS
+)
+
+
 def _transit_entry_is_episodic_session(
     entry: Any, excluded_refs: set[str], kept_refs: set[str]
 ) -> bool:
     if isinstance(entry, str):
         return _is_episodic_session_ref(entry, excluded_refs, kept_refs)
     if isinstance(entry, Mapping):
-        for key in (
-            "url", "uri", "source", "sourceKey", "source_key",
-            "id", "ref", "sessionId", "session_id",
-        ):
-            if key in entry and _is_episodic_session_ref(
-                entry[key], excluded_refs, kept_refs
+        # BOTH keys and values: a mapping keyed by the session URI
+        # (`extractedFrom: {"session:<id>": "sha"}`) leaks the id as a key.
+        for k, v in entry.items():
+            if isinstance(k, str) and _is_episodic_session_ref(
+                k, excluded_refs, kept_refs
             ):
                 return True
-        return any(
-            _is_episodic_session_ref(v, excluded_refs, kept_refs)
-            for v in entry.values()
-        )
+            if _is_episodic_session_ref(v, excluded_refs, kept_refs):
+                return True
+        return False
     if isinstance(entry, (list, tuple)):
         if not entry:
             return False
@@ -729,6 +748,46 @@ def _transit_entry_is_episodic_session(
             entry[0], excluded_refs, kept_refs
         )
     return False
+
+
+def _scrub_nested(
+    value: Any, excluded_refs: set[str], kept_refs: set[str]
+) -> None:
+    """Recurse through containers the way `_iter_strings` COLLECTS.
+
+    A list-of-lists-of-dicts or a tuple-nested dict would otherwise escape
+    the scrub (the collector walks all of them).
+    """
+    if isinstance(value, dict):
+        _strip_episodic_session_provenance(value, excluded_refs, kept_refs)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _scrub_nested(item, excluded_refs, kept_refs)
+
+
+def _drop_episodic_session_values(
+    props: dict[str, Any], key: str,
+    excluded_refs: set[str], kept_refs: set[str],
+) -> None:
+    """Drop a scalar session ref, or filter a container of them."""
+    if key not in props:
+        return
+    val = props[key]
+    if isinstance(val, (list, tuple, set)):
+        kept_values = [
+            x for x in val
+            if not _is_episodic_session_ref(x, excluded_refs, kept_refs)
+        ]
+        if not kept_values:
+            props.pop(key, None)
+        elif isinstance(val, tuple):
+            props[key] = tuple(kept_values)
+        elif isinstance(val, set):
+            props[key] = set(kept_values)
+        else:
+            props[key] = kept_values
+    elif _is_episodic_session_ref(val, excluded_refs, kept_refs):
+        props.pop(key, None)
 
 
 def _strip_episodic_session_provenance(
@@ -739,17 +798,14 @@ def _strip_episodic_session_provenance(
     """Remove episodic-session provenance from a surviving node/edge's props.
 
     Identity props (``sessionId``/``source_session``) are dropped when they
-    name an excluded episodic session. List-valued ref properties
+    name an excluded episodic session, as are session-scheme URI fields
+    (``url``/``urlAliases``/...). List-valued ref properties
     (``extractedFrom``, ``extractedFromAll``, ``sourceVersionTransit``) and
     the scalar ``provenanceSource`` pointer are FILTERED rather than dropped
     wholesale so ordinary non-session citations survive; the key is removed
     only when nothing remains.
     """
     for key in list(props.keys()):
-        if key in _EPISODIC_SESSION_IDENTITY_PROPS:
-            if _is_episodic_session_ref(props[key], excluded_refs, kept_refs):
-                props.pop(key, None)
-            continue
         if key in _EPISODIC_SESSION_REF_PROPS:
             val = props[key]
             if isinstance(val, list):
@@ -761,6 +817,8 @@ def _strip_episodic_session_provenance(
                 ]
                 if filtered:
                     props[key] = filtered
+                    for entry in filtered:
+                        _scrub_nested(entry, excluded_refs, kept_refs)
                 else:
                     props.pop(key, None)
             elif isinstance(val, tuple):
@@ -772,24 +830,27 @@ def _strip_episodic_session_provenance(
                 )
                 if filtered_tuple:
                     props[key] = filtered_tuple
+                    for entry in filtered_tuple:
+                        _scrub_nested(entry, excluded_refs, kept_refs)
                 else:
                     props.pop(key, None)
             elif _transit_entry_is_episodic_session(
                 val, excluded_refs, kept_refs
             ):
                 props.pop(key, None)
+            else:
+                _scrub_nested(val, excluded_refs, kept_refs)
             continue
-        # Depth-independent: a nested mapping (an event `payload`) or a list of
-        # mappings carries the same identity props.
-        val = props[key]
-        if isinstance(val, dict):
-            _strip_episodic_session_provenance(val, excluded_refs, kept_refs)
-        elif isinstance(val, list) and any(isinstance(x, dict) for x in val):
-            for item in val:
-                if isinstance(item, dict):
-                    _strip_episodic_session_provenance(
-                        item, excluded_refs, kept_refs
-                    )
+        if key in _EPISODIC_SESSION_IDENTITY_PROPS or (
+            key in _EPISODIC_SESSION_URI_OR_ALIAS_PROPS
+        ):
+            _drop_episodic_session_values(
+                props, key, excluded_refs, kept_refs
+            )
+            continue
+        # Depth-independent: a nested mapping (an event `payload`) or a tuple /
+        # list of mappings carries the same identity props.
+        _scrub_nested(props[key], excluded_refs, kept_refs)
 
 
 def normalize_snapshot(

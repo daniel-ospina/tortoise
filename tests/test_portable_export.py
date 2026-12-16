@@ -1329,6 +1329,46 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                     "source_session": "sess-orphan-1",
                 },
             },
+            {
+                # A surviving document Source whose urlAliases names the excluded
+                # session must lose just that alias.
+                "dump_id": 15,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-alias-doc",
+                    "url": "https://example.org/alias-doc",
+                    "sourceKind": "document",
+                    "status": "live",
+                    "urlAliases": [
+                        f"session:{session_id}",
+                        "https://example.org/alias-other",
+                    ],
+                },
+            },
+            {
+                # A surviving Event's nested payload names the excluded session
+                # only in a session-scheme `url`.
+                "dump_id": 16,
+                "labels": ["Event"],
+                "props": {
+                    "id": "ev-payload-url",
+                    "type": "SourceCreated",
+                    "payload": {"url": f"session:{session_id}"},
+                },
+            },
+            {
+                # A Mapping-keyed ref prop and a nested list-of-lists payload.
+                "dump_id": 17,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-map-ref",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "content": "Mapping-keyed provenance",
+                    "extractedFrom": {f"session:{session_id}": "sha"},
+                    "note": {"rows": [[{"sessionId": session_id}]]},
+                },
+            },
         ],
         "edges": [
             {
@@ -1379,6 +1419,19 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
     assert durable_ref["provenanceSource"] == "docs/spec.md"
     assert durable_ref["sessionId"] == "sess-durable-1"
     assert durable_ref["extractedFrom"] == "session:sess-durable-1"
+    alias = next(
+        n for n in dump["nodes"] if n["props"].get("id") == "src-alias-doc"
+    )["props"]
+    assert alias["urlAliases"] == ["https://example.org/alias-other"]
+    ev_payload = next(
+        n for n in dump["nodes"] if n["props"].get("id") == "ev-payload-url"
+    )["props"]
+    assert "url" not in ev_payload["payload"]
+    map_ref = next(
+        n for n in dump["nodes"] if n["props"].get("id") == "pt-map-ref"
+    )["props"]
+    assert "extractedFrom" not in map_ref
+    assert map_ref["note"] == {"rows": [[{}]]}
 
     # `redact=False` still hands back fresh containers: the scrub must not
     # mutate the caller's nested snapshot in place.
