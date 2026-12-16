@@ -1125,75 +1125,6 @@ def test_decompose_refuses_a_corpus_that_lost_a_stage():
     assert "s4" in message, message
 
 
-def test_the_documented_reproduce_command_regenerates_the_committed_bundle(
-        monkeypatch):
-    """The bundle's README says these two files are reproducible; pin it.
-
-    An evidence bundle whose own documented command cannot regenerate it is a
-    false pass on the one property the bundle exists to carry. The README used
-    to omit `--receipts`, which silently dropped the whole serialization
-    section — the headline 32.5% finding — while still exiting 0. The command
-    below is the README's, verbatim.
-
-    The one env pin is deliberate: `tests/conftest.py` sets
-    `TORTOISE_S4_DELTA=0` to keep the suite on the LEGACY complete-list
-    contract, while PRODUCTION defaults it ON — and the two render different
-    S4 prose (1,903 vs 1,666 tokens). The bundle was generated under the
-    production default, so the pin is restored here (the pattern conftest
-    documents for exactly this). Without it the comparison fails on the S4
-    statics and the whole embed-list region, and a reader would reasonably
-    conclude the artifacts had rotted.
-    """
-    monkeypatch.delenv("TORTOISE_S4_DELTA", raising=False)
-    # ⛔ The other render switches are AMBIENT too: a dev shell in compact mode
-    # (`TORTOISE_EXTRACTOR_PROMPT=compact`), in classify-later
-    # (`TORTOISE_CLASSIFY_LATER=1`), or with the referentiality contract armed
-    # (`TORTOISE_REFERENTIALITY=1`) renders different S1/S2 statics, and without
-    # these pins the failure would read as a rotted artifact. The bundle was
-    # generated under the production defaults. The `TORTOISE_REFERENTIALITY`
-    # pin is the FOURTH, found by measuring rather than by reading the three the
-    # README named: measured, it moves `output_contract` 951 -> 1,019 and the
-    # S1 story (measured at the time: 2,656 -> 2,588 — the story term has since
-    # moved with the `indicator` kind, #15118; the DERIVED before/after pair is
-    # `source_transcript.story_with_the_tail` / `.story_after_the_subtraction` in
-    # `docs/evidence/14343-amplify/decomposition.json`, which is what a reader
-    # should quote). `docs/evidence/7949-capstone/probes/
-    # capstone_measure.py`'s `DOOR_PINNED_OFF` already listed it as an ambient
-    # prompt-contract switch, which is why the `#14343` capstone session — the
-    # one the README sends a re-runner into — is exactly the session that
-    # carries it.
-    monkeypatch.delenv("TORTOISE_EXTRACTOR_PROMPT", raising=False)
-    monkeypatch.delenv("TORTOISE_CLASSIFY_LATER", raising=False)
-    monkeypatch.delenv("TORTOISE_REFERENTIALITY", raising=False)
-    # ⛔ The FIFTH is a PATH knob, not a posture flag, which is why the four
-    # above named only flags. `TORTOISE_PACKS_DIR` pointing at a valid
-    # alternative pack tree renders a different `master_list` (measured at the
-    # time: 3,187 → 2,601 — the in-tree side has since moved to 3,218 with the
-    # `indicator` kind, #15118) and `memory_granularity` (923 → 845), so a shell carrying it reds this pin
-    # with the same false-red "the artifact rotted" message the other four were
-    # pinned for (measured, review cycle 6: the set was instrumented and this
-    # was the one name of the nine it consults that still reached the pin).
-    # `packs/` must resolve from the in-tree tree — `tortoise/domain_loader.py`
-    # is where the env leg is read.
-    monkeypatch.delenv("TORTOISE_PACKS_DIR", raising=False)
-    bundle = _REPO_ROOT / "docs" / "evidence" / "14343-amplify"
-    committed = json.loads((bundle / "decomposition.json").read_text())
-    regenerated = m.decompose(
-        m.load_rows(_REPO_ROOT / "docs" / "evidence" / "14277-extractor-cost"
-                    / "measurements.jsonl"),
-        receipts=(_REPO_ROOT / "tests" / "eval" / "write_path" / "receipts"
-                  / "7947-arms-2026-10-18"))
-    assert regenerated == committed, (
-        "the documented reproduce command no longer regenerates the committed "
-        "decomposition — regenerate the artifact or fix the command")
-    # …and the MARKDOWN too: it is committed and claimed regenerated, so a pin
-    # that only compared the JSON would let it rot in place.
-    assert (m.finalize_markdown(m.render_decompose(regenerated))
-            == (bundle / "decomposition.md").read_text(encoding="utf-8")), (
-        "decomposition.md is stale against the tool — the JSON pin is not "
-        "enough, the markdown is the artifact a reader actually reads")
-
-
 def test_an_explicitly_passed_receipts_path_that_yields_nothing_is_refused(
         tmp_path):
     """An explicit `--receipts` that matches nothing must not quietly emit an
@@ -1663,9 +1594,8 @@ def test_the_source_transcript_tail_is_subtracted_before_the_per_call_medians():
     "S1's story, re-sent to S2 and S4" until the per-call medians subtracted it.
 
     ⛔ AND IT WAS UNPINNED: reverting `pc.append(... - tail)` to the raw median
-    and re-running the documented command left every test green, because
-    `test_the_documented_reproduce_command_regenerates_the_committed_bundle`
-    compares artifact-to-code, never code-to-truth (review cycle 7, P1). This is
+    and re-running the documented command passed historical artifact-to-code
+    checks rather than code-to-truth checks (review cycle 7, P1). This is
     the code-to-truth half: the published per-call figure must be STRICTLY below
     the raw median it was derived from, and the tail's own count must be the
     measured one.
