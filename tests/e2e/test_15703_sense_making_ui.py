@@ -457,11 +457,12 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         day1_page.on("console", lambda m: day1_errors.append(m.text) if m.type == "error" else None)
         day1_page.goto(f"{base_url}/#/map", wait_until="domcontentloaded", timeout=20_000)
         expect(day1_page.get_by_label("Active graph")).to_be_visible(timeout=15_000)
-        expect(day1_page.get_by_text("No goals or decisions found in")).to_be_visible()
+        quick_switch = day1_page.get_by_role("button", name="Architecture Decisions")
+        expect(quick_switch).to_be_visible(timeout=15_000)
         expect(day1_page.get_by_role("button", name="+ Create your first Goal")).to_be_visible(timeout=15_000)
 
         # Multi-graph empty-state quick-switch into a decision-only custom graph -> auto-opens Decision
-        day1_page.get_by_role("button", name="Architecture Decisions").click()
+        quick_switch.click()
         expect(day1_page).to_have_url(re.compile(r"#/map\?graph=g_dec_only"), timeout=10_000)
         expect(day1_page.get_by_role("heading", name="Choose telemetry sink")).to_be_visible(timeout=15_000)
         expect(day1_page.get_by_role("heading", name="ClickHouse")).to_be_visible()

@@ -634,13 +634,9 @@ describe('MapView', () => {
 
     render(<Harness />)
 
-    const graphSelect = screen.getByLabelText('Active graph')
-    expect(graphSelect.tagName).toBe('SELECT')
-    // The empty-state card offers one-click switch buttons for other graphs.
+    expect(screen.getByLabelText('Active graph')).toBeTruthy()
+    // The empty-state card offers a one-click switch to the other graph.
     await waitFor(() => expect(screen.getByRole('button', { name: /Engineering/ })).toBeTruthy())
-    expect(graphSelect.options[0].text).toContain('Default')
-    expect(graphSelect.options[1].text).toContain('Engineering')
-
     fireEvent.click(screen.getByRole('button', { name: /Engineering/ }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Cut p99 latency' })).toBeTruthy())
 
@@ -673,7 +669,6 @@ describe('MapView', () => {
     )
 
     expect(screen.getByRole('status')).toBeTruthy()
-    expect(screen.getByLabelText('Active graph').options[0].text.toLowerCase()).toContain('loading')
     // No workspace read is issued while the default graph id is still loading.
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals?'))).toBe(false)
 

@@ -343,11 +343,13 @@ export function MapView({
   // A different org or graph also means different workspace lists — clear the
   // previous graph's goals/decisions so its options are not selectable while
   // the new graph is loading (picking one would request a foreign id under
-  // the new graph and 404).
+  // the new graph and 404), and drop graph-scoped errors from the old one.
   useEffect(() => {
     setGoals([])
     setDecisions([])
     setFeeds(null)
+    setActionError('')
+    setUnavailableError('')
   }, [orgId, resolvedGraphId])
 
   function syncRoute(nextKind, nextId, nextGraph = resolvedGraphId) {
@@ -364,6 +366,18 @@ export function MapView({
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     setMode('goal')
+    // Clear the previous graph's data/errors synchronously so the next paint
+    // never shows its empty state/selectors/canvas (or error banner) under the
+    // newly selected graph's name.
+    setGoals([])
+    setDecisions([])
+    setFeeds(null)
+    setCascade(null)
+    setDecisionGraph(null)
+    setHistoryState({ data: null, loading: false, error: '' })
+    setActionError('')
+    setUnavailableError('')
+    setLoading(true)
     syncRoute('index', null, nextGraphId)
   }
 
