@@ -1984,6 +1984,95 @@ def test_closed_stderr_on_advisory_stamp_exits_zero(tmp_path):
     assert updated.index("House rules: keep this before.") < updated.index("<!-- tortoise:start -->")
     assert updated.index("<!-- tortoise:end -->") < updated.index("House rules: keep this after.")
 
+    # The split-guard aborts (`exit 9`/`10` in the awk cut, #16312) are only
+    # reachable if `AGENTS.md` changes between the marker scan and the cut. A
+    # one-shot `sed` shim mutates the file when the installer normalises the
+    # `*/window` file, i.e. right before the split `awk`.
+    REAL_SED = shutil.which("sed")
+    assert REAL_SED
+    shim_dir = tmp_path / "sed-shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "sed"
+    shim.write_text(
+        "#!/bin/sh\n"
+        "for a in \"$@\"; do\n"
+        "  case \"$a\" in\n"
+        "    */window)\n"
+        "      if [ -f \"$MUTATE_MARKER\" ]; then\n"
+        "        rm -f \"$MUTATE_MARKER\"\n"
+        "        if [ \"$MUTATE_MODE\" = start ]; then\n"
+        "          \"$REAL_SED\" 's/<!-- tortoise:start -->/<!-- moved:start -->/' \"$TARGET_AGENTS\" > \"$MUTATED_COPY\"\n"
+        "        else\n"
+        "          \"$REAL_SED\" 's/<!-- tortoise:end -->/<!-- moved:end -->/' \"$TARGET_AGENTS\" > \"$MUTATED_COPY\"\n"
+        "        fi\n"
+        "        cp \"$MUTATED_COPY\" \"$TARGET_AGENTS\"\n"
+        "      fi\n"
+        "      ;;\n"
+        "  esac\n"
+        "done\n"
+        "exec \"$REAL_SED\" \"$@\"\n",
+        encoding="utf-8")
+    shim.chmod(0o755)
+    stale_agents = (
+        "House rules: keep this before.\n\n"
+        "<!-- tortoise:start -->\n"
+        "<!-- tortoise:block v0 -->\n"
+        "stale block body\n"
+        "<!-- tortoise:end -->\n\n"
+        "House rules: keep this after.\n")
+    marker = tmp_path / "mutate-marker"
+
+    def _run_split_abort(mode: str, *, closed_stderr: bool) -> subprocess.CompletedProcess:
+        agents.write_text(stale_agents, encoding="utf-8")
+        mutated_copy = tmp_path / f"mutated-agents-{mode}-{'closed' if closed_stderr else 'open'}.md"
+        marker.touch()
+        env = _base_env(j, extra={
+            "MUTATE_MARKER": str(marker),
+            "MUTATE_MODE": mode,
+            "TARGET_AGENTS": str(agents),
+            "MUTATED_COPY": str(mutated_copy),
+            "REAL_SED": REAL_SED,
+        })
+        env["PATH"] = f"{shim_dir}{os.pathsep}{env['PATH']}"
+        kwargs = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.DEVNULL,
+            "text": True,
+            "timeout": 60,
+            "start_new_session": True,
+        }
+        if closed_stderr:
+            kwargs["preexec_fn"] = _close_stderr
+        else:
+            kwargs["stderr"] = subprocess.PIPE
+        res_split = subprocess.run(
+            ["bash", "-s", "--", "--harness", "codex"],
+            input=SCRIPT_BYTES.decode("utf-8"),
+            cwd=str(j["project"]),
+            env=env,
+            **kwargs)
+        assert not marker.exists(), "sed shim did not fire before the split awk"
+        assert mutated_copy.exists(), "sed shim did not write the mutated copy"
+        assert agents.read_text(encoding="utf-8") == mutated_copy.read_text(encoding="utf-8")
+        return res_split
+
+    # (a) start marker moved: exit 9 -> diagnostic names the start marker.
+    res_start = _run_split_abort("start", closed_stderr=False)
+    assert res_start.returncode == 3, res_start.stdout
+    assert "the start marker moved while it was being rewritten" in res_start.stderr
+    assert "could not split the file around the block" in res_start.stderr
+
+    # (b) end marker moved: exit 10 -> diagnostic names the end marker only.
+    res_end = _run_split_abort("end", closed_stderr=False)
+    assert res_end.returncode == 3, res_end.stdout
+    assert "the end marker moved while it was being rewritten" in res_end.stderr
+    assert "could not split the file around the block" in res_end.stderr
+    assert "the start marker moved" not in res_end.stderr
+
+    # (c) closed stderr: the guard must still exit 3 without aborting on fd 2.
+    res_closed = _run_split_abort("start", closed_stderr=True)
+    assert res_closed.returncode == 3, res_closed.stdout
+
 
 # 23) A Ctrl-C at the consent prompt exits 130 without caching the acceptance.
 def test_pty_sigint_exits_130_without_caching_consent(tmp_path):
