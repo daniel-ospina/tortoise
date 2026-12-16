@@ -66295,24 +66295,18 @@ class TortoiseSDK:
                 if (event_type != "SourceCreated"
                         and "tags" in props
                         and isinstance(_ce_tags_for_sync, (list, tuple))):
-                    tag_entity_label = "Source" if label == "Document" else label
-                    tag_entity_id = id_val
-                    _ce_prior_cids: set[str] = set()
-                    if label == "Document":
-                        _doc_url_cand = props.get("url") or id_val
-                        _existing_src = self._lookup_source_by_url_in_record(_doc_url_cand)
-                        if isinstance(_existing_src, dict) and _existing_src.get("id"):
-                            tag_entity_id = _existing_src["id"]
-                            _ce_prior_cids = self._read_prior_tag_cids(
-                                proj, "Source", tag_entity_id,
-                            )
+                    # #16498 review advisory: `label` is already normalized to
+                    # "Source" for a DocumentCreated (see the `label ==
+                    # "Document"` block above), so there is no Document arm
+                    # here. A freshly created entity has no prior TAGGED rows;
+                    # the live arm's `resolve_source` resolves the same id.
                     _ce_denied_sync = self._plan_entity_tag_sync(
                         _ce_tags_for_sync,
                         concept_map=_ce_concept_map,
-                        prior_cids=_ce_prior_cids,
+                        prior_cids=(),
                     )
                     self._emit_entity_tag_edge_events(
-                        tag_entity_label, tag_entity_id, _ce_denied_sync,
+                        label, id_val, _ce_denied_sync,
                     )
                 self._mark_cache_skipped_write()
                 _logger.warning(
