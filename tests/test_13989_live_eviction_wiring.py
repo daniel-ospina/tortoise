@@ -1081,6 +1081,67 @@ def test_a_genuine_plateau_still_stops_and_never_empties_the_graph():
     assert graph.node_count == 250, graph.node_count
 
 
+def test_a_large_batch_still_waits_for_the_two_pass_floor():
+    """⛔ `PLATEAU_STALL_PASSES=2` is a FLOOR even when one pass alone removes
+    more than the 732-node quantization threshold: a single flat reading after
+    a huge batch is not yet evidence of a plateau (async GC lag can hold the
+    meter for one pass).
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(3000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _flat() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=0.0, measure=_flat, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=800, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
+    assert report.passes == 2, report.as_dict()   # NOT pass 1
+    assert report.removed == 1600, report.as_dict()
+
+
+def test_a_held_all_flat_pass_neither_resets_nor_advances_the_stalled_streak():
+    """⛔ A held-all pass on a flat meter is NEUTRAL: between two stalled
+    deleting passes it must keep the floor unsatisfied on pass 1 and unreset
+    before the final deleting pass — firing the plateau on pass 3, neither
+    pass 2 (an advancing neutral pass) nor pass 4 (a resetting one).
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(3000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _flat() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    calls = {"n": 0}
+
+    def _hold_second_pass(c) -> bool:
+        index = calls["n"]
+        calls["n"] += 1
+        return not (800 <= index < 1600)
+
+    report = make_room(
+        graph, target_mb=0.0, measure=_flat, record_probe=_hold_second_pass,
+        folded=_fold_of(*nodes), batch=800, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
+    assert report.passes == 3, report.as_dict()
+    assert report.removed == 1600, report.as_dict()
+
+
 def test_eviction_requires_verified_partial_before_losing_a_point(monkeypatch):
     """Inject transport failures and competing declarations on a disposable graph."""
     from types import SimpleNamespace
