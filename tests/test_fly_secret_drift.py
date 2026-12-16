@@ -4799,9 +4799,10 @@ def test_vm_block_declares_the_four_core_shape():
         "the box runs 4 cores (#13665, measured); a versioned 2 is the revert "
         "that made the hand-resize not survive a deploy"
     )
-    assert shape["memory_mb"] == 4096, (
-        "memory_mb is pinned separately: the file's history is OOM "
-        "crash-loops at 2 GB (#545), so a reduction is a real regression"
+    assert shape["memory_mb"] == 8192, (
+        "memory_mb is pinned separately: #16154 raised the hosted API from "
+        "4096 to 8192 MB (8 GB) for memory containment after repeated OOM "
+        "exits (#13722); a reduction is a real regression"
     )
 
 
