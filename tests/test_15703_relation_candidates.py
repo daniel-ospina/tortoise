@@ -324,3 +324,42 @@ def test_draft_target_lowercase_layers_normalize_to_canonical_layers(sdk_factory
         assert res["to"]["layer"] == "Point"
     finally:
         sdk.close()
+
+
+def test_ambiguous_declared_plan_is_not_offered_as_writable(sdk_factory, monkeypatch):
+    """A predicate with an ambiguous declaration must not be offered.
+
+    ``declared_write_plan`` returns ``PLAN_AMBIGUOUS`` (no paths, several
+    mechanisms/meanings) when one verb is declared more than one way. Offering
+    it would guess a mechanism and write path from declaration order.
+    """
+    sdk = sdk_factory()
+    try:
+        import tortoise.relation_candidates as rc
+        from tortoise.relation_guards import PLAN_AMBIGUOUS, declared_write_plan as real_plan
+
+        tranche = sdk.create_entity("object", "Ambiguous tranche", objectKind="venture:tranche")["node"]["id"]
+        cond = sdk.create_entity("object", "Ambiguous condition", objectKind="venture:condition")["node"]["id"]
+
+        # Baseline: the declared `gatedBy` verb IS offered for tranche -> condition.
+        base = rc.legal_relation_candidates(sdk, tranche, cond)
+        assert "gatedBy" in base["legal_ids"]
+
+        def _ambiguous_gated_by(predicate):
+            real = real_plan(predicate)
+            if predicate == "gatedBy":
+                return {
+                    "state": PLAN_AMBIGUOUS,
+                    "predicate": "gatedBy",
+                    "mechanisms": ["IMPL", "NAND"],
+                    "meanings": ["dependsOn", "addresses"],
+                    "paths": [],
+                    "pairs": real["pairs"] if real else [],
+                }
+            return real
+
+        monkeypatch.setattr(rc, "declared_write_plan", _ambiguous_gated_by)
+        res = rc.legal_relation_candidates(sdk, tranche, cond)
+        assert "gatedBy" not in res["legal_ids"]
+    finally:
+        sdk.close()

@@ -15,7 +15,12 @@ from . import llm_choice, s2_decision_seam
 from .decision_lifecycle import names_a_decision
 from .live import _terminal_excluded, direction_flows
 from .pack_registry import CORE_ALIASED_KINDS, bare_edge_refusal
-from .relation_guards import declared_write_plan, orient_declared_pair, relation_pair_verdict
+from .relation_guards import (
+    PLAN_AMBIGUOUS,
+    declared_write_plan,
+    orient_declared_pair,
+    relation_pair_verdict,
+)
 from .relation_write import RELATION_DIRECT, RELATION_STRUCTURAL, _direction_for
 from .sense_making import (
     ReadVisibilityPolicy,
@@ -528,6 +533,12 @@ def legal_relation_candidates(
             continue
         plan = declared_write_plan(pred)
         if plan is None:
+            continue
+        if plan.get("state") == PLAN_AMBIGUOUS:
+            # An ambiguous declaration (multiple mechanisms or meanings) cannot
+            # be offered as ONE writable choice — picking the first declaration
+            # row would be a declaration-order guess. Skip it rather than offer
+            # a path no single declaration licenses.
             continue
 
         matched_forward = False

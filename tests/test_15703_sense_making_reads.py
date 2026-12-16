@@ -642,5 +642,30 @@ def test_argument_graph_honours_flow_direction_for_signal(sdk_factory):
         assert rev_edge["signal_weight"] < 0.7
         # ...and the flow target is the claim, so the option is NOT credited
         assert rev["options"][0]["signal_label"] == "No direct evidence yet"
+
+        # A reversed edge whose FLOW SOURCE (the option) is measured carries a
+        # non-zero signal weight, so the crediting rule is what the label tests:
+        # the stored `to_id` is the flow SOURCE and must NOT be credited; only
+        # the flow target (the stored `from_id`) receives the signal.
+        dec_rev_m = sdk.create_entity("event", "Reversed measured decision", eventKind="decision")["node"]["id"]
+        opt_rev_m = sdk.create_entity("object", "Reversed measured option", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_rev_m, dec_rev_m)
+        sdk.link_entities("supports", claim, opt_rev_m, operator=True, direction="<-")
+        sdk.check_confidence(recompute=True)
+        # Set the option's belief AFTER the EP pass so recompute cannot reset it:
+        # the reversed edge's flow source is this option, so its signal weight is
+        # now the option's own belief rather than an unmeasured 0.0.
+        _write_cypher(
+            sdk,
+            "MATCH (o:Object {id:$id}) SET o.confidence=$c",
+            {"id": opt_rev_m, "c": 0.9},
+        )
+
+        rev_m = decision_argument_graph(sdk, dec_rev_m)
+        rev_m_edge = next(e for e in rev_m["edges"] if e["mechanism"] == "IMPL")
+        # Non-vacuity: the edge really carries weight >= 0.7, so a stored-`to_id`
+        # crediting rule would have labelled the option "Strong support".
+        assert rev_m_edge["signal_weight"] >= 0.7
+        assert rev_m["options"][0]["signal_label"] == "No direct evidence yet"
     finally:
         sdk.close()
