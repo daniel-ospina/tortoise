@@ -2367,36 +2367,49 @@ class RecordWriter:
                         "record embedding not derived (%s): %s",
                         won.skipped, record.get("type"))
             seeded_cache_key = ""
-            if conn is None and self.connect is None:
-                # Seeding shares the record transaction (#15783). If provisioning
-                # cannot start (e.g. a handle without a cursor), still run replay
-                # so an invalid plan can report plan_refused. A database error
-                # during seeding can abort this transaction. Subsequent SQL then
-                # fails and the caller sees write_failed.
-                # The seed is idempotent and retried on the NEXT write when it
-                # fails. `defer_seed_mark` defaults to `True` because
-                # `RecordWriter.write` returns any opened connection uncommitted
-                # to its caller: the live door (and any committing caller) marks
-                # `_SEEDED_RECORD_TENANTS` only after `connection.commit()`
-                # succeeds so a rolled-back transaction retries seeding on the
-                # next write. Pass `defer_seed_mark=False` only when the caller
-                # guarantees the seed transaction commits or manages marking.
-                from .skos_type_seeder import ensure_record_type_schemes_seeded
+            # Seeding shares the record transaction (#15783). If provisioning
+            # cannot start (e.g. a handle without a cursor), still run replay
+            # so an invalid plan can report plan_refused. A database error
+            # during seeding can abort this transaction. Subsequent SQL then
+            # fails and the caller sees write_failed.
+            #
+            # #16502: seeding now runs for EVERY way a target reaches the seam
+            # — default connect, a custom ``connect`` hook AND an explicit
+            # caller-owned ``conn`` — so explicit-conn / custom-connect Postgres
+            # callers never leave a tenant unseeded. An explicit ``conn`` is the
+            # caller's transaction, so its mark is ALWAYS deferred: if the
+            # caller rolls back, the next write must seed again instead of
+            # finding a poisoned `_SEEDED_RECORD_TENANTS` entry.
+            from .skos_type_seeder import (
+                _SeedConnectionUnsupported,
+                ensure_record_type_schemes_seeded,
+            )
 
-                try:
-                    ensure_record_type_schemes_seeded(
-                        target, org_id=org_id, graph_id=graph_id, cache_key=dsn,
-                        defer_mark=defer_seed_mark,
-                    )
-                    seeded_cache_key = dsn
-                except Exception as seed_exc:
-                    # Provisioning is best-effort; the write below is what this call is FOR.
-                    _logger.warning(
-                        "SKOS Type Scheme seeding did not run for %s/%s (%s: %s) "
-                        "— the record write proceeds, and the vocabulary is "
-                        "retried on the next write",
-                        org_id, graph_id, type(seed_exc).__name__, seed_exc,
-                    )
+            seed_cache_key = dsn
+            effective_defer_mark = True if conn is not None else defer_seed_mark
+            try:
+                ensure_record_type_schemes_seeded(
+                    target, org_id=org_id, graph_id=graph_id,
+                    cache_key=seed_cache_key,
+                    defer_mark=effective_defer_mark,
+                )
+                seeded_cache_key = seed_cache_key
+            except _SeedConnectionUnsupported as seed_exc:
+                # A generic stub/double (a unit-test fake) has no Postgres
+                # driver identity; provisioning is best-effort, so the write
+                # below (and the replay) proceeds untouched.
+                _logger.debug(
+                    "SKOS Type Scheme seeding skipped for %s/%s: %s",
+                    org_id, graph_id, seed_exc,
+                )
+            except Exception as seed_exc:
+                # Provisioning is best-effort; the write below is what this call is FOR.
+                _logger.warning(
+                    "SKOS Type Scheme seeding did not run for %s/%s (%s: %s) "
+                    "— the record write proceeds, and the vocabulary is "
+                    "retried on the next write",
+                    org_id, graph_id, type(seed_exc).__name__, seed_exc,
+                )
             report = record_projection.replay(
                 records, target, org_id=org_id, graph_id=graph_id,
                 start_seq=first_seq, position=position, allocate=allocate,
@@ -3706,6 +3719,25 @@ def provision_graph_record(*, org_id: str, graph_id: str,
             return {"provisioned": False, "reason": "commit_failed"}
         # The graph IS cut over now, so any earlier observation of it is stale.
         clear_uncut_graph(org_id, graph_id)
+        # #16502: seed SKOS Type Schemes for any quiet graph of this org that
+        # has not been seeded yet (a graph that is only read/never written has
+        # no first live write to trigger seeding). Best-effort: provisioning
+        # has already committed, so a seeding failure is logged and never
+        # undoes the cut-over.
+        try:
+            from .skos_type_seeder import seed_quiet_record_tenants
+
+            seed_quiet_record_tenants(connection, org_id=org_id)
+            connection.commit()
+        except Exception as seed_exc:
+            with contextlib.suppress(Exception):
+                connection.rollback()
+            _logger.warning(
+                "quiet SKOS Type Scheme seeding did not run for org %s (%s: %s) "
+                "— the graph provision still landed; seeding retries on the "
+                "next write or provisioning pass",
+                org_id, type(seed_exc).__name__, _bounded_cause(seed_exc),
+            )
         return {
             "provisioned": True,
             "graph_id": graph_id,
