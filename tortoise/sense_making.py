@@ -597,14 +597,45 @@ def _filter_why_block(
             pruned = True
     out["support_chain"] = filtered_sup
 
+    visible_nand_ids: set[str] | None = None
+    if isinstance(out.get("conflicts"), Mapping):
+        cdict = dict(out["conflicts"])
+        raw_nands = list(cdict.get("nands") or ())
+        filtered_nands = [
+            n
+            for n in raw_nands
+            if n.get("point_id") and _admit_node(visibility, n.get("point_id"))
+        ]
+        if len(filtered_nands) != len(raw_nands):
+            pruned = True
+        visible_nand_ids = {
+            str(n["point_id"]) for n in filtered_nands if n.get("point_id")
+        }
+        contested = bool(cdict.get("contested"))
+        if pruned and (not filtered_nands or (sup_list and not out["support_chain"])):
+            contested = False
+        cdict["nands"] = filtered_nands
+        cdict["contested"] = contested
+        if not filtered_nands and not contested:
+            out.pop("conflicts", None)
+        else:
+            out["conflicts"] = cdict
+
     if "nands" in out:
         nands = list(out.get("nands") or ())
-        filtered_nands = [n for n in nands if _admit_node(visibility, n.get("point_id"))]
+        filtered_nands = [
+            n
+            for n in nands
+            if n.get("point_id") and _admit_node(visibility, n.get("point_id"))
+        ]
         if len(filtered_nands) != len(nands):
             pruned = True
         out["nands"] = filtered_nands
-        out["conflicts"] = bool(out["support_chain"] and filtered_nands)
+        visible_nand_ids = (visible_nand_ids or set()) | {
+            str(n["point_id"]) for n in filtered_nands if n.get("point_id")
+        }
 
+    visible_tradeoff_ids: set[str] | None = None
     if "tradeoffs" in out:
         trs = list(out.get("tradeoffs") or ())
         filtered_trs = [
@@ -615,6 +646,9 @@ def _filter_why_block(
         if len(filtered_trs) != len(trs):
             pruned = True
         out["tradeoffs"] = filtered_trs
+        visible_tradeoff_ids = {
+            str(t["point_id"]) for t in filtered_trs if t.get("point_id")
+        }
 
     if isinstance(out.get("supersession"), Mapping):
         sup = dict(out["supersession"])
@@ -638,17 +672,36 @@ def _filter_why_block(
             tid = (a.get("target") or {}).get("point_id") if isinstance(a.get("target"), Mapping) else None
             if (
                 _admit_node(visibility, jid)
-                and _admit_node(visibility, iid)
-                and _admit_node(visibility, rid)
-                and _admit_node(visibility, tid)
+                and (not iid or _admit_node(visibility, iid))
+                and (not rid or _admit_node(visibility, rid))
+                and (not tid or _admit_node(visibility, tid))
             ):
                 filtered_ass.append(a)
             else:
                 pruned = True
         out["assessment"] = filtered_ass
 
-    if pruned and "dig_deeper" in out:
-        out["dig_deeper"] = []
+    if isinstance(out.get("dig_deeper"), list):
+        filtered_dig = []
+        for hint in out["dig_deeper"]:
+            if not isinstance(hint, Mapping):
+                continue
+            d_target = hint.get("target")
+            if d_target and not _admit_node(visibility, d_target):
+                continue
+            d_kind = hint.get("kind")
+            if d_kind == "nand" and (
+                visible_nand_ids is not None and d_target not in visible_nand_ids
+            ):
+                continue
+            if d_kind == "alt" and (
+                visible_tradeoff_ids is not None and d_target not in visible_tradeoff_ids
+            ):
+                continue
+            if d_kind == "sup" and pruned and sup_list and not out["support_chain"]:
+                continue
+            filtered_dig.append(hint)
+        out["dig_deeper"] = filtered_dig
     return out
 
 

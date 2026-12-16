@@ -446,3 +446,81 @@ def test_read_visibility_policy_omits_denied_items_and_fails_closed(sdk_factory)
         assert "Necessary condition" in coh_edges[0]["signal_label"]
     finally:
         sdk.close()
+
+
+def test_why_block_redacts_materialized_nands_and_preserves_readingless_assessment(sdk_factory):
+    from tortoise.sense_making import _filter_why_block, goal_cascade_projection
+
+    class _DenyPolicy:
+        allowed_ids = None
+
+        def __init__(self, denied: set[str]):
+            self._denied = denied
+
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id not in self._denied
+
+    sdk = sdk_factory()
+    try:
+        goal_id = sdk.create_entity("object", "Zero-downtime releases", objectKind="core:goal")["node"]["id"]
+
+        sup_id = _seed_calibrated_point(sdk, "Automated rollback completes in 10s", alpha=9.0, beta=1.0)
+        hid_nand_id = _seed_calibrated_point(sdk, "Shared DB schema breaks rollback", alpha=8.0, beta=2.0)
+        sdk.link_entities("supports", sup_id, goal_id, operator=True, direction="->")
+        sdk.link_entities("refutes", hid_nand_id, goal_id, operator=True, direction="->")
+
+        # 1. Baseline unfiltered: why block carries materialized conflicts["nands"] with hid_nand_id
+        full_proj = goal_cascade_projection(sdk, goal_id, depth=1)
+        full_why = full_proj["root"]["why"]
+        assert isinstance(full_why.get("conflicts"), dict)
+        assert any(n.get("point_id") == hid_nand_id for n in (full_why["conflicts"].get("nands") or ()))
+
+        # 2. Filtered via ReadVisibilityPolicy denying hid_nand_id: materialized conflicts.nands & dig_deeper omit it
+        vis_deny_nand = _DenyPolicy({hid_nand_id})
+        filtered_proj = goal_cascade_projection(sdk, goal_id, depth=1, visibility=vis_deny_nand)
+        filtered_why = filtered_proj["root"]["why"]
+        assert hid_nand_id not in str(filtered_why)
+        if "conflicts" in filtered_why:
+            assert isinstance(filtered_why["conflicts"], dict)
+            assert filtered_why["conflicts"].get("nands") == []
+        for hint in filtered_why.get("dig_deeper") or ():
+            assert hint.get("target") != hid_nand_id
+
+        # 3. Direct canonical why block check: readingless unknown assessment (reading=None, target=None)
+        # survives allow-all visibility, while denied indicator/reading/target or materialized nands are pruned.
+        synthetic_why = {
+            "support_chain": [{"point_id": sup_id, "label": "Rollback fast"}],
+            "conflicts": {"contested": True, "nands": [{"point_id": hid_nand_id, "label": "Hidden NAND"}]},
+            "dig_deeper": [
+                {"kind": "nand", "target": hid_nand_id, "label": "Inspect conflict"},
+                {"kind": "sup", "target": goal_id, "label": "Inspect support"},
+            ],
+            "assessment": [
+                {
+                    "judgement_id": "jdg-open",
+                    "indicator_id": "ind-open",
+                    "reading": None,
+                    "target": None,
+                    "state": "unknown",
+                },
+                {
+                    "judgement_id": "jdg-hidden-reading",
+                    "indicator_id": "ind-open",
+                    "reading": {"point_id": "read-hidden"},
+                    "target": None,
+                    "state": "met",
+                },
+            ],
+        }
+        allow_all = _DenyPolicy(set())
+        preserved = _filter_why_block(synthetic_why, goal_id, allow_all)
+        assert len(preserved["assessment"]) == 2
+        assert isinstance(preserved["conflicts"], dict)
+
+        partial_vis = _DenyPolicy({hid_nand_id, "read-hidden"})
+        redacted = _filter_why_block(synthetic_why, goal_id, partial_vis)
+        assert "conflicts" not in redacted
+        assert [a["judgement_id"] for a in redacted["assessment"]] == ["jdg-open"]
+        assert all(h.get("target") != hid_nand_id for h in redacted["dig_deeper"])
+    finally:
+        sdk.close()
