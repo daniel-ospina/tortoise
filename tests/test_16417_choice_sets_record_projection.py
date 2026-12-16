@@ -10,7 +10,7 @@ time with `UnknownJournalRecordType` (`plan_refused`).
 The test drives REAL live writes through the SDK, takes the journal records the
 SDK actually emitted, replays them through `RecordWriter.write(...,
 allocate=True)` and `record_projection.replay_plan(..., allocate=True)`, and
-folds the persisted `public.journal_event` rows back through
+folds the persisted record payloads back through
 `choice_sets.fold_journal` to prove the projection is faithful.
 
 Runnable:
@@ -185,7 +185,7 @@ def test_choice_set_and_operator_writes_replay_without_unknown_types(tmp_path):
     assert "INSERT INTO public.journal_event" in allocation[0].sql
 
     # No choice-set record produces a layer-table statement: membership lives
-    # in public.journal_event only.
+    # in :GraphEvent rows (`public.graph_event`), not a record layer table.
     for choice_set_type in cs.JOURNAL_TYPES:
         sample = next(r for r in records if r["type"] == choice_set_type)
         assert rp.mutations_for(sample, org_id="org_16417",
