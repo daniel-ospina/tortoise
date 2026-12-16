@@ -90,6 +90,7 @@ from tortoise.state_intent import (
 from tortoise.live import is_terminal_status as _is_terminal_status  # noqa: F401  (archived-handler dependency)  # #12502/#13034
 from tortoise.write_idempotency import (
     WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S as _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
+    IdempotencyAmbiguous as _IdempotencyAmbiguous,
     IdempotencyInFlight as _IdempotencyInFlight,
     IdempotencyStoreUnavailable as _IdempotencyStoreUnavailable,
     execute_idempotent as _execute_idempotent,
@@ -4858,6 +4859,8 @@ ERR_IDEMPOTENCY_IN_FLIGHT = -32010
 # The idempotency ledger's cross-process lock could not be established (fail
 # closed) — retryable, never a successful unkeyed fallback.
 ERR_IDEMPOTENCY_STORE_UNAVAILABLE = -32011
+# A stale primary claim has an unknown commit outcome — NOT retryable blindly.
+ERR_IDEMPOTENCY_AMBIGUOUS = -32012
 
 
 # #1486 (code-review P1): server-managed node properties tenant props must
@@ -5132,6 +5135,15 @@ def _idempotency_scope(sdk) -> tuple[str, str]:
     return str(org_id), graph_id
 
 
+def _trim_idempotent_mcp_result(result):
+    """Drop bulky derived fields (e.g. the 384-float embedding) from a cached
+    replay result so the ledger stays small; the keyed call and its replay both
+    return the trimmed result."""
+    if isinstance(result, dict) and isinstance(result.get("embedding"), list):
+        return {k: v for k, v in result.items() if k != "embedding"}
+    return result
+
+
 def _run_idempotent_write(operation: str, idempotency_key: str, sdk,
                           write_fn):
     """Run an MCP write under an explicit idempotency key (#13173 Step 2).
@@ -5151,7 +5163,14 @@ def _run_idempotent_write(operation: str, idempotency_key: str, sdk,
             idempotency_key=idempotency_key,
             write_fn=write_fn,
             should_cache=lambda result: not isinstance(result, _SafeError),
+            cache_transform=_trim_idempotent_mcp_result,
         )
+    except _IdempotencyAmbiguous as exc:
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_AMBIGUOUS,
+            "retryable": False,
+        })
     except _IdempotencyInFlight as exc:
         return _SafeError({
             "error": str(exc),

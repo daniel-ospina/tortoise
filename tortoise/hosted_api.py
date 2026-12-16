@@ -18486,6 +18486,21 @@ def _point_response_payload(result: dict) -> dict:
     }
 
 
+def _idempotent_point_result(result: dict) -> dict:
+    """The compact result persisted for keyed /v1/points replay.
+
+    Drops bulky derived fields (the SDK result carries a 384-float embedding)
+    while keeping every field the response projection and pending-edge
+    completion need.
+    """
+    return {
+        "id": result["id"],
+        "content": result.get("content", ""),
+        "pointKind": result.get("pointKind", result.get("kind", "")),
+        "createdAt": result.get("createdAt", result.get("created_at", "")),
+    }
+
+
 @app.post("/v1/points", response_model=PointResponse)
 async def create_point(body: CreatePointRequest, request: Request, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Create a Point in the org's graph."""
@@ -18493,6 +18508,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     from tortoise.allowance_gate import cache_fold_denial_scope
     from tortoise.quota import QuotaExceededError, quota_refusal_payload
     from tortoise.write_idempotency import (
+        IdempotencyAmbiguous,
         IdempotencyInFlight,
         IdempotencyStoreUnavailable,
         fingerprint_for_write,
@@ -18553,6 +18569,22 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             return _point_response_payload(_stored)
     _idem_pending = None
     _idem_owner = ""
+    _event_loop = asyncio.get_running_loop()
+
+    def _schedule_release(owner: str) -> None:
+        """Off-loop a best-effort ledger release (never block the event loop)."""
+        try:
+            fut = _event_loop.run_in_executor(
+                None, _idem_store.release, _idem_fp, owner)
+        except RuntimeError:
+            return
+
+        def _consume(f):
+            with contextlib.suppress(Exception):
+                f.result()
+
+        fut.add_done_callback(_consume)
+
     if _idem_key:
         # Acquire the claim BEFORE the quota gate so a resolved/pending key is
         # never refused by a full org, and a fresh write holds its claim across
@@ -18571,12 +18603,18 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 except Exception:
                     return
                 if state == "acquired":
-                    _idem_store.release(_idem_fp, str(payload))
+                    _schedule_release(str(payload))
                 elif state == "acquired_pending":
                     own, _res, _pend = payload
-                    _idem_store.release(_idem_fp, str(own))
+                    _schedule_release(str(own))
             _acquire_task.add_done_callback(_release_late)
             raise
+        except IdempotencyAmbiguous as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "idempotency_key_ambiguous",
+                        "message": str(exc)},
+            ) from None
         except IdempotencyInFlight:
             raise HTTPException(
                 status_code=409,
@@ -18611,9 +18649,12 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 org, "points", sdk=sdk, truth_carried=_point_truth_carried)
         else:
             cache_fold = None
-    except BaseException:
+    except BaseException as exc:
         if _idem_owner:
-            _idem_store.release(_idem_fp, _idem_owner)
+            if isinstance(exc, asyncio.CancelledError):
+                _schedule_release(_idem_owner)
+            else:
+                await asyncio.to_thread(_idem_store.release, _idem_fp, _idem_owner)
         raise
 
     try:
@@ -18713,6 +18754,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             except BaseException:
                 _idem_store.release(_idem_fp, owner)
                 raise
+            stored = _idempotent_point_result(out)
             if body.about_object:
                 try:
                     _create_about_edge(out)
@@ -18722,12 +18764,12 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                     # and runs the once-only post-write bookkeeping.
                     with contextlib.suppress(ValueError, KeyError):
                         _idem_store.mark_pending(
-                            _idem_fp, out,
+                            _idem_fp, stored,
                             {"about_object": body.about_object},
                             owner=owner)
                     raise
-            _idem_store.confirm(_idem_fp, out, owner=owner)
-            return out, cache_fold, list(sdk._dirty_roots)
+            _idem_store.confirm(_idem_fp, stored, owner=owner)
+            return stored, cache_fold, list(sdk._dirty_roots)
 
         _write_task = asyncio.ensure_future(
             asyncio.to_thread(_write_with_idem))
@@ -18743,10 +18785,9 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                     _write_state["v"] = "cancelled"
             if _not_started:
                 if _idem_pending is not None:
-                    own = str(_idem_pending[0])
-                    _idem_store.release(_idem_fp, own)
+                    _schedule_release(str(_idem_pending[0]))
                 elif _idem_owner:
-                    _idem_store.release(_idem_fp, _idem_owner)
+                    _schedule_release(_idem_owner)
                 _write_task.cancel()
             else:
                 def _consume_write_error(t):
@@ -18755,6 +18796,12 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                             t.exception()
                 _write_task.add_done_callback(_consume_write_error)
             raise
+    except IdempotencyAmbiguous as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "idempotency_key_ambiguous",
+                    "message": str(exc)},
+        ) from None
     except IdempotencyInFlight:
         raise HTTPException(
             status_code=409,

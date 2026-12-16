@@ -300,6 +300,7 @@ async def create_point(
 ):
     """Create a Point in the self-host graph (registry: POST /v1/points)."""
     from tortoise.write_idempotency import (
+        IdempotencyAmbiguous,
         IdempotencyInFlight,
         IdempotencyStoreUnavailable,
         fingerprint_for_write,
@@ -381,11 +382,23 @@ async def create_point(
         except BaseException:
             _idem_store.release(_idem_fp, owner)
             raise
-        _idem_store.confirm(_idem_fp, out, owner=owner)
-        return out
+        stored = {
+            "id": out["id"],
+            "content": out.get("content", ""),
+            "pointKind": out.get("pointKind", out.get("kind", "")),
+            "createdAt": out.get("createdAt", out.get("created_at", "")),
+        }
+        _idem_store.confirm(_idem_fp, stored, owner=owner)
+        return stored
 
     try:
         result = await asyncio.to_thread(_write_keyed)
+    except IdempotencyAmbiguous as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "idempotency_key_ambiguous",
+                    "message": str(exc)},
+        ) from None
     except IdempotencyInFlight:
         raise HTTPException(
             status_code=409,

@@ -562,16 +562,27 @@ def test_torn_ledger_tail_is_repaired_before_new_claim(tmp_path):
     ledger.confirm(fp, {"id": "ok"}, owner=owner)
 
 
-def test_release_compacts_ledger_tombstones(tmp_path):
+def test_release_appends_tombstone_and_compacts_at_threshold(tmp_path,
+                                                           monkeypatch):
+    from tortoise import write_idempotency as wi
+
+    monkeypatch.setattr(wi, "WRITE_IDEMPOTENCY_COMPACT_TOMBSTONES", 2)
     ledger = open_store(tmp_path / "idem")
-    fp = fingerprint_for_write(
-        org_id="org-1", graph_id="graph-1", operation="op",
-        idempotency_key="released-key")
-    state, owner = ledger.acquire(fp)
-    assert state == "acquired"
-    assert fp in ledger.path.read_text(encoding="utf-8")
-    assert ledger.release(fp, owner) is True
-    assert fp not in ledger.path.read_text(encoding="utf-8")
+    fps = []
+    for i in range(2):
+        fp = fingerprint_for_write(
+            org_id="org-1", graph_id="graph-1", operation="op",
+            idempotency_key=f"released-{i}")
+        fps.append(fp)
+        state, owner = ledger.acquire(fp)
+        assert state == "acquired"
+        assert ledger.release(fp, owner) is True
+        if i == 0:
+            text = ledger.path.read_text(encoding="utf-8")
+            assert fp in text and '"released"' in text
+    text = ledger.path.read_text(encoding="utf-8")
+    assert all(fp not in text for fp in fps), (
+        "threshold compaction did not remove released tombstones")
 
 
 def test_expired_resolved_records_are_compacted_from_disk(tmp_path, monkeypatch):
@@ -595,31 +606,49 @@ def test_expired_resolved_records_are_compacted_from_disk(tmp_path, monkeypatch)
         "expired record stayed in the on-disk ledger after runtime pruning")
 
 
-def test_stale_claim_owner_cannot_confirm_or_release_new_holder(tmp_path,
-                                                             monkeypatch):
+def test_stale_primary_claim_refuses_instead_of_minting_duplicate(tmp_path):
     from tortoise import write_idempotency as wi
+    from tortoise.write_idempotency import IdempotencyAmbiguous
 
     ledger = open_store(tmp_path / "idem")
     fp = fingerprint_for_write(
         org_id="org-1", graph_id="graph-1", operation="op",
         idempotency_key="stale-key")
-    state, old_owner = ledger.acquire(fp)
+    state, _old_owner = ledger.acquire(fp)
     assert state == "acquired"
-    # Simulate the claim ageing past the stale window, then a second holder
-    # reclaiming it and resolving.
+    # Simulate the process dying after a possibly-committed primary write.
     rec = ledger.get(fp)
     rec["claimed_at"] = time.time() - wi.WRITE_IDEMPOTENCY_STALE_CLAIM_S - 1
     ledger._records[fp] = rec
-    state, new_owner = ledger.acquire(fp)
+    with pytest.raises(IdempotencyAmbiguous):
+        ledger.acquire(fp)
+
+
+def test_stale_completion_claim_is_reclaimed_safely(tmp_path):
+    from tortoise import write_idempotency as wi
+
+    ledger = open_store(tmp_path / "idem")
+    fp = fingerprint_for_write(
+        org_id="org-1", graph_id="graph-1", operation="op",
+        idempotency_key="stale-complete-key")
+    state, owner = ledger.acquire(fp)
     assert state == "acquired"
-    ledger.confirm(fp, {"id": "new-id"}, owner=new_owner)
-    # The stale holder's late release/confirm must be refused and must not
-    # erase or overwrite the live result.
-    assert ledger.release(fp, old_owner) is False
-    with pytest.raises(ValueError):
-        ledger.confirm(fp, {"id": "old-id"}, owner=old_owner)
+    ledger.mark_pending(fp, {"id": "p-1"}, {"about_object": "o-1"},
+                        owner=owner)
+    state, payload = ledger.acquire(fp)
+    assert state == "acquired_pending"
+    _owner2, _res, _pend = payload
+    # A stale COMPLETION claim (primary result already stored) is auto-resumed.
+    rec = ledger.get(fp)
+    rec["claimed_at"] = time.time() - wi.WRITE_IDEMPOTENCY_STALE_CLAIM_S - 1
+    ledger._records[fp] = rec
+    state, payload = ledger.acquire(fp)
+    assert state == "acquired_pending"
+    owner3, result, pending = payload
+    assert result == {"id": "p-1"} and pending == {"about_object": "o-1"}
+    ledger.confirm(fp, {"id": "p-1"}, owner=owner3)
     ok, stored = ledger.lookup_resolved(fp)
-    assert ok is True and stored == {"id": "new-id"}
+    assert ok is True and stored == {"id": "p-1"}
 
 
 def test_two_local_sdks_with_different_dbs_do_not_share_a_key(mcp_sdk,
@@ -874,6 +903,36 @@ def test_mcp_504_wait_bound_refusal_then_keyed_replay(
         assert _point_count(sdk) == 1, "MCP 504 replay minted a duplicate Point"
     finally:
         mcp._pending_mcp_wait_bound.clear()
+
+
+def test_quota_refused_keyed_write_releases_claim_and_is_retryable(
+        hosted_client, monkeypatch):
+    from fastapi import HTTPException
+
+    client, _db_path = hosted_client
+    import tortoise.hosted_api as ha
+    calls: list[int] = []
+    original = ha._check_org_limit_off_loop
+
+    async def _quota(org, resource, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise HTTPException(status_code=402, detail="at quota")
+        return await original(org, resource, **kwargs)
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _quota)
+    payload = {"content": "quota keyed point", "dedup": False,
+               "idempotency_key": "quota-refusal-key"}
+    r1 = client.post("/v1/points", json=payload)
+    assert r1.status_code == 402, r1.text
+    r2 = client.post("/v1/points", json=payload)
+    assert r2.status_code == 200, r2.text
+    assert len(calls) == 2, "the quota-refused claim was not released for retry"
+    sdk = ha._make_sdk(namespace="team-001")
+    try:
+        assert _point_count(sdk) == 1
+    finally:
+        sdk.close()
 
 
 # ── (f) wait-bound retry safety for keyed writes ─────────────────────────

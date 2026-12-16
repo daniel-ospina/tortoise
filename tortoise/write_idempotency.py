@@ -63,10 +63,12 @@ from tortoise.demand import idempotency_fingerprint as _demand_fingerprint
 
 __all__ = [
     "IDEMPOTENCY_KEY_MAX_LEN",
+    "WRITE_IDEMPOTENCY_COMPACT_TOMBSTONES",
     "WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S",
     "WRITE_IDEMPOTENCY_MAX_RECORDS",
     "WRITE_IDEMPOTENCY_STALE_CLAIM_S",
     "WRITE_IDEMPOTENCY_TTL_S",
+    "IdempotencyAmbiguous",
     "IdempotencyInFlight",
     "IdempotencyStoreUnavailable",
     "WriteIdempotencyStore",
@@ -97,6 +99,10 @@ WRITE_IDEMPOTENCY_TTL_S = 86400.0
 #: records are evicted past this bound (CLAIMED records are never evicted).
 WRITE_IDEMPOTENCY_MAX_RECORDS = 10_000
 
+#: Released tombstones before a rewrite compacts them (avoids rewriting the
+#: whole ledger on every failed/aborted keyed write).
+WRITE_IDEMPOTENCY_COMPACT_TOMBSTONES = 64
+
 _STATE_CLAIMED = "claimed"
 _STATE_PARTIAL = "partial"
 _STATE_RESOLVED = "resolved"
@@ -105,6 +111,15 @@ _STATE_RELEASED = "released"
 
 class IdempotencyInFlight(RuntimeError):
     """The same key is currently being written by a peer and did not settle."""
+
+
+class IdempotencyAmbiguous(RuntimeError):
+    """A stale primary write claim has an unknown commit outcome.
+
+    Re-claiming it could mint a duplicate of a write that committed before the
+    process died, so the key refuses instead of retrying blindly. Only a
+    stale COMPLETION claim (primary result already stored) is auto-resumed.
+    """
 
 
 class IdempotencyStoreUnavailable(RuntimeError):
@@ -220,6 +235,7 @@ class WriteIdempotencyStore:
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._records: dict[str, dict[str, Any]] = {}
+        self._tombstones = 0
         self._disk_sig: tuple[int, int] | None = None
         with self._process_lock():
             self._disk_sig = self._stat_sig()
@@ -242,9 +258,9 @@ class WriteIdempotencyStore:
         """Cross-process exclusion around log reads/mutations (POSIX flock)."""
         try:
             import fcntl
-        except ImportError:  # pragma: no cover - non-POSIX fallback
-            yield
-            return
+        except ImportError as exc:  # pragma: no cover - non-POSIX
+            raise IdempotencyStoreUnavailable(
+                "idempotency ledger cross-process lock unavailable on this platform") from exc
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             fd = os.open(str(self._lock_path),
@@ -274,6 +290,7 @@ class WriteIdempotencyStore:
     def _load_records_locked(self) -> bool:
         """Read the log into memory; returns True if non-current lines existed."""
         dropped = False
+        released_seen = 0
         records: dict[str, dict[str, Any]] = {}
         try:
             raw = self.path.read_text(encoding="utf-8")
@@ -298,10 +315,12 @@ class WriteIdempotencyStore:
                 continue
             if rec.get("state") == _STATE_RELEASED:
                 records.pop(fp, None)
+                released_seen += 1
                 dropped = True
             else:
                 records[fp] = rec
         self._records = records
+        self._tombstones = released_seen
         return dropped
 
     def _rewrite_locked(self, *, strict: bool = False) -> None:
@@ -317,6 +336,7 @@ class WriteIdempotencyStore:
                 fh.flush()
             os.replace(tmp, self.path)
             self._disk_sig = self._stat_sig()
+            self._tombstones = 0
         except OSError as exc:
             if strict:
                 raise IdempotencyStoreUnavailable(
@@ -390,16 +410,18 @@ class WriteIdempotencyStore:
         return changed
 
     def _set_locked(self, fp: str, rec: dict[str, Any], *,
-                    strict: bool = False) -> None:
+                    strict: bool = False,
+                    keep_on_error: bool = False) -> None:
         previous = self._records.get(fp)
         self._records[fp] = rec
         try:
             self._append_locked(rec, strict=strict)
         except BaseException:
-            if previous is None:
-                self._records.pop(fp, None)
-            else:
-                self._records[fp] = previous
+            if not keep_on_error:
+                if previous is None:
+                    self._records.pop(fp, None)
+                else:
+                    self._records[fp] = previous
             raise
         self._condition.notify_all()
 
@@ -467,10 +489,15 @@ class WriteIdempotencyStore:
                         except (TypeError, ValueError):
                             age = WRITE_IDEMPOTENCY_STALE_CLAIM_S
                         if age >= WRITE_IDEMPOTENCY_STALE_CLAIM_S:
-                            # The holder is gone (or the claim predates timestamps):
-                            # reclaim rather than leave the key wedged forever. The
-                            # owner token makes the stale holder's late settlement a
-                            # no-op (see confirm/release).
+                            # A stale COMPLETION claim (the primary result is
+                            # already recorded) is safe to resume. A stale
+                            # PRIMARY claim has an unknown commit outcome: do NOT
+                            # hand out a fresh write claim (that could mint a
+                            # duplicate of a write that committed before death).
+                            if rec.get("phase") != "complete":
+                                raise IdempotencyAmbiguous(
+                                    "a previous attempt for this idempotency_key has an "
+                                    "unknown commit outcome; reconcile before reusing the key")
                             token = secrets.token_hex(12)
                             new_rec = {
                                 **rec,
@@ -478,13 +505,11 @@ class WriteIdempotencyStore:
                                 "claimed_at": time.time(),
                             }
                             self._set_locked(fingerprint, new_rec, strict=True)
-                            if rec.get("phase") == "complete":
-                                return ("acquired_pending", (
-                                    token,
-                                    copy.deepcopy(rec.get("result")),
-                                    copy.deepcopy(rec.get("pending")),
-                                ))
-                            return ("acquired", token)
+                            return ("acquired_pending", (
+                                token,
+                                copy.deepcopy(rec.get("result")),
+                                copy.deepcopy(rec.get("pending")),
+                            ))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise IdempotencyInFlight(
@@ -516,7 +541,7 @@ class WriteIdempotencyStore:
                 "result": result,
                 "pending": pending,
                 "partial_at": time.time(),
-            })
+            }, strict=True, keep_on_error=True)
 
     def confirm(self, fingerprint: str, result: Any, *,
                 owner: str | None = None) -> None:
@@ -551,7 +576,7 @@ class WriteIdempotencyStore:
                 "state": _STATE_RESOLVED,
                 "result": result,
                 "resolved_at": time.time(),
-            })
+            }, strict=True, keep_on_error=True)
 
     def release(self, fingerprint: str, owner: str | None = None) -> bool:
         """Return a CLAIMED key after a write that produced nothing.
@@ -578,13 +603,14 @@ class WriteIdempotencyStore:
                 })
             else:
                 self._records.pop(fingerprint, None)
-                # Rewrite away the claimed line rather than leaving a released
-                # tombstone that grows the log forever in a long-lived process.
-                try:
-                    self._rewrite_locked(strict=True)
-                except IdempotencyStoreUnavailable:
-                    self._append_locked({"fingerprint": fingerprint,
-                                         "state": _STATE_RELEASED})
+                # Append a released tombstone (cheap); compact only when the
+                # tombstone count crosses a threshold so a failure path does not
+                # rewrite a large ledger on every request.
+                self._append_locked({"fingerprint": fingerprint,
+                                     "state": _STATE_RELEASED})
+                self._tombstones += 1
+                if self._tombstones >= WRITE_IDEMPOTENCY_COMPACT_TOMBSTONES:
+                    self._rewrite_locked()
                 self._condition.notify_all()
             return True
 
@@ -621,6 +647,7 @@ def execute_idempotent(
     idempotency_key: str | None,
     write_fn: Callable[[], Any],
     should_cache: Callable[[Any], bool] | None = None,
+    cache_transform: Callable[[Any], Any] | None = None,
     complete_pending: Callable[[Any, Any], Any] | None = None,
     store: WriteIdempotencyStore | None = None,
 ) -> Any:
@@ -661,6 +688,8 @@ def execute_idempotent(
     except BaseException:
         ledger.release(fp, owner)
         raise
+    if cache_transform is not None:
+        result = cache_transform(result)
     if should_cache is not None and not should_cache(result):
         ledger.release(fp, owner)
         return result
