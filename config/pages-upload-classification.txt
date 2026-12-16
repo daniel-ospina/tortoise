@@ -28,6 +28,7 @@
 # Format: <public|excluded> <name>
 public _headers
 public _redirects
+public .well-known
 public 404.html
 public assets
 # The icon trio and the shared link-preview image (PR #11318). `favicon.ico` is the
@@ -58,9 +59,15 @@ public faq.html
 public functions
 public index.html
 public license.html
+# Agent-native discovery endpoints (#15902): explicitly staged at the site root
+# (setup.md is allowlisted via `--include='/setup.md'` ahead of `--exclude='*.md'`
+# in deploy-pages.yml so internal repo docs stay excluded).
+public llms.txt
+public llms-full.txt
 public logo.png
 public privacy.html
 public product.html
+public setup.md
 # The niche product page (#13645). Served at the COMPANY ROOT
 # (`premiselabs.co/tortoise-for-product-teams`) by Pages' pretty-URL resolution
 # of this asset — NOT under `/tortoise` (see `_middleware.ts`'s `ROOT_PAGE`).

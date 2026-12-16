@@ -1,0 +1,142 @@
+# Set Up Tortoise in Your Agent Harness
+
+> Follow these instructions to connect your coding or AI agent **harness** to Tortoise over MCP.
+
+## Security Rules (Read First)
+
+1. **Never pass secrets through the LLM.** Never ask the user to paste an API key, password, or third-party OAuth token into chat.
+2. **Prefer OAuth 2.1 when the harness supports it.** Hand the user the browser sign-in flow so no static API key is created or handled.
+3. **Password-manager-first for keyed harnesses.** When a harness requires `TORTOISE_API_KEY`, ask the user to create a key in the dashboard (`https://app.premiselabs.co`), store it in their password manager (e.g. 1Password) or preferred secret store, and expose it to the harness as `TORTOISE_API_KEY` (for example via secret-store environment injection). Do **not** append raw keys to `~/.zshrc`/`~/.bashrc` unless the user explicitly asks, and never write literal keys into committed project files (`.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json`).
+4. **Browser handoff for third-party sources.** To connect external sources (such as GitHub), send the user to `https://app.premiselabs.co` to authorize in their browser.
+5. **Keep MCP-only separate from optional local installs.** Connecting over hosted MCP installs **zero** local CLIs, skills, or capture hooks. Only install the local CLI (`tortoise-graph`), skills, or session-capture hooks if the user explicitly opts in.
+
+## Canonical Endpoints
+
+- **Hosted MCP URL:** `https://api.premiselabs.co/mcp` (Streamable HTTP; use `"type": "http"` in configs that require a transport type — never `"streamable-http"`)
+- **OAuth 2.1 Discovery:** `https://api.premiselabs.co/.well-known/oauth-protected-resource/mcp` and `https://api.premiselabs.co/.well-known/oauth-authorization-server/mcp`
+- **Dashboard (sign-in, organizations, API keys, connectors):** `https://app.premiselabs.co`
+- **Machine-readable discovery:** `https://premiselabs.co/.well-known/mcp.json`
+
+## 1. Identify Your Harness & Connect (MCP-Only Default)
+
+Pick the section for the **harness** you are running in.
+
+### Antigravity (App, IDE, CLI — OAuth-First)
+
+Antigravity connects over OAuth 2.1 + PKCE with **no API key, no local CLI, and no hooks required**.
+
+Add `mcpServers.tortoise` to the global config at `~/.gemini/config/mcp_config.json` (merge into existing JSON; do not overwrite other servers):
+
+```json
+{
+  "mcpServers": {
+    "tortoise": {
+      "url": "https://api.premiselabs.co/mcp"
+    }
+  }
+}
+```
+
+Or in Antigravity CLI:
+
+```bash
+agy mcp add --type http tortoise https://api.premiselabs.co/mcp
+```
+
+Then ask the user to restart Antigravity (or start a new conversation) and complete OAuth in **Customizations -> Installed -> MCP Servers -> Authenticate** (or `/mcp` in Antigravity CLI): sign in to Tortoise, pick their Organization, and click **Authorize** (Antigravity may prompt to paste the authorization code back into Antigravity).
+
+Note: Antigravity lazy-loads MCP tools by default; invoke them via `call_mcp_tool` with `ServerName: "tortoise"`.
+
+### Claude Code
+
+- **Recommended (plugin — OAuth MCP + skills + opt-in capture hooks):**
+  ```bash
+  claude plugin marketplace add daniel-ospina/tortoise
+  claude plugin install tortoise@premise-labs
+  ```
+  (Or inside Claude Code: `/plugin marketplace add daniel-ospina/tortoise` then `/plugin install tortoise@premise-labs`. Session capture stays OFF unless the user also installs the CLI and sets `TORTOISE_CAPTURE=1`.)
+
+- **MCP-only (no plugin, OAuth automatic):**
+  ```bash
+  claude mcp add --transport http tortoise https://api.premiselabs.co/mcp
+  ```
+  If the user prefers a static API key instead of OAuth, have them supply `TORTOISE_API_KEY` from their password manager / secret store and use `--header 'Authorization: Bearer ${TORTOISE_API_KEY}'` (single-quoted when using `--scope project` so the literal key is never written into `.mcp.json`).
+
+Tell the user when to restart Claude Code (or run `/mcp` to authenticate/approve).
+
+### Codex (CLI & Desktop)
+
+Ask the user to store their key in their password manager / secret store and launch Codex with `TORTOISE_API_KEY` injected into the environment, then register the server:
+
+```bash
+codex mcp add tortoise --url https://api.premiselabs.co/mcp --bearer-token-env-var TORTOISE_API_KEY
+```
+
+For Codex Desktop (no terminal), add an `[mcp_servers.tortoise]` block to `~/.codex/config.toml` referencing `bearer_token_env_var = "TORTOISE_API_KEY"`. Ask the user to start a fresh Codex session and check `codex mcp list`.
+
+### Cursor
+
+Create or merge `.cursor/mcp.json` (project scope, safe to commit — never put a literal key in this file):
+
+```json
+{
+  "mcpServers": {
+    "tortoise": {
+      "url": "https://api.premiselabs.co/mcp"
+    }
+  }
+}
+```
+
+Cursor discovers OAuth 2.1 automatically. If using an API key instead, add `"headers": { "Authorization": "Bearer ${env:TORTOISE_API_KEY}" }` and have the user inject `TORTOISE_API_KEY` via their password manager / secret store. Ask the user to restart Cursor.
+
+### Pi & Hermes
+
+- **Hermes (OAuth-first):** `tortoise install hermes` writes `mcp_servers.tortoise` with `auth: oauth` into `$HERMES_HOME/config.yaml` (no API key needed).
+- **Pi (credential-free bridge):** `tortoise onboard --harness pi` registers `python3 -m tortoise.mcp_bridge`, which reads `TORTOISE_API_KEY` from the launching environment (e.g. via the user's password manager / secret store) without writing any key into `mcp.json`.
+
+### Claude Desktop, Claude Web & ChatGPT (Teach-Human OAuth)
+
+These harnesses have no local filesystem or shell. Guide the human to add a custom MCP server / connector in the client UI:
+
+- **Name:** `Tortoise`
+- **Server URL:** `https://api.premiselabs.co/mcp`
+- **Authentication:** `OAuth`
+
+Have the human sign in at the browser window, select their Organization, and click **Authorize**. Never request or paste an API key or Bearer header for these connectors.
+
+## 2. Verify the Connection
+
+After restarting the harness and completing OAuth (or injecting `TORTOISE_API_KEY`), verify with the registered MCP tools:
+
+1. Call `tortoise_graph_overview(section="health")` (or `tortoise_check_connection`) to confirm reachability and check the active Organization / graph.
+2. Optionally confirm write access by filing a first memory: `tortoise_create_entity(type="point", name="my first memory")`.
+
+## 3. Optional Local Add-Ons (Opt-In Only)
+
+Only run these if the user explicitly asks for local skills, CLI tooling, or session capture:
+
+- **Reusable skills** (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`):
+  ```bash
+  curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <claude|codex|cursor|pi|hermes|antigravity>
+  ```
+- **Local CLI & opt-in capture hooks:** Install `uv tool install tortoise-graph`. Capture stays OFF until the user explicitly sets `TORTOISE_CAPTURE=1` in the harness launch environment.
+
+## 4. Self-Hosted Option (Docker Compose)
+
+To run Tortoise on your own machine or server (multi-writer daemon + FalkorDB sidecar):
+
+```bash
+git clone https://github.com/daniel-ospina/tortoise.git && cd tortoise
+docker compose up -d
+```
+
+Point any harness above at `http://localhost:8000/mcp` instead of `https://api.premiselabs.co/mcp`. Full self-hosted guide: `https://github.com/daniel-ospina/tortoise/blob/main/docs/quickstart-selfhosted.md`.
+
+## More Resources
+
+- Full stateful onboarding flow: `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md`
+- Concise agent overview: `https://premiselabs.co/llms.txt`
+- Full tool & ontology reference: `https://premiselabs.co/llms-full.txt`
+- Machine-readable MCP discovery: `https://premiselabs.co/.well-known/mcp.json`
+- Docs: `https://premiselabs.co/tortoise/docs`

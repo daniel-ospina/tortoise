@@ -51,3 +51,26 @@
 /skills/*.skill
   Content-Type: application/octet-stream
   Content-Disposition: attachment
+
+# Agent-native discovery endpoints (#15902): machine- and agent-readable plain
+# text, Markdown, and JSON metadata with permissive read-only CORS so browser-
+# and CLI-hosted coding agents can fetch them cross-origin.
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=300
+
+/llms-full.txt
+  Content-Type: text/plain; charset=utf-8
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=300
+
+/setup.md
+  Content-Type: text/markdown; charset=utf-8
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=300
+
+/.well-known/mcp.json
+  Content-Type: application/json; charset=utf-8
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=300
