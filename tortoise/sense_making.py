@@ -631,7 +631,13 @@ def _filter_why_block(
         pid = item.get("point_id")
         op_id = item.get("operator_id")
         if pid and _admit_edge(visibility, pid, target_id, operator_id=op_id):
-            filtered_sup.append(item)
+            kept = dict(item)
+            # The mitigation text rides the operator entry with no mitigation
+            # node id to admit, so a policy-active block drops the text rather
+            # than leaking a denied mitigation's reason.
+            if kept.get("mitigation") is not None:
+                kept["mitigation"] = None
+            filtered_sup.append(kept)
         else:
             pruned = True
     out["support_chain"] = filtered_sup
@@ -677,11 +683,13 @@ def _filter_why_block(
     visible_tradeoff_ids: set[str] | None = None
     if "tradeoffs" in out:
         trs = list(out.get("tradeoffs") or ())
-        filtered_trs = [
-            t
-            for t in trs
-            if _admit_edge(visibility, target_id, t.get("point_id"), operator_id=t.get("operator_id"))
-        ]
+        filtered_trs = []
+        for t in trs:
+            if _admit_edge(visibility, target_id, t.get("point_id"), operator_id=t.get("operator_id")):
+                kept = dict(t)
+                if kept.get("mitigation") is not None:
+                    kept["mitigation"] = None
+                filtered_trs.append(kept)
         if len(filtered_trs) != len(trs):
             pruned = True
         out["tradeoffs"] = filtered_trs
@@ -1736,7 +1744,10 @@ def decision_argument_graph(
     ranking_unavailable = False
     ranking_error: str | None = None
     try:
-        ranking = sdk._rank_options(resolved_did)
+        if visibility is None:
+            ranking = sdk._rank_options(resolved_did)
+        else:
+            ranking = sdk._rank_options(resolved_did, visibility=visibility)
     except (ValueError, UnaddressableClaimError, CalibrationError) as exc:
         ranking_unavailable = True
         ranking_error = str(exc)
@@ -1947,7 +1958,6 @@ def decision_argument_graph(
                 seen_goals.add(gid)
                 affected_goals.append(gnode)
 
-    basis_factors = int(((ranking or {}).get("basis") or {}).get("factors") or 0)
     options: list[dict[str, Any]] = []
     for row in ranked_rows:
         oid = row["option_id"]
@@ -1955,7 +1965,13 @@ def decision_argument_graph(
             continue
         meta = opt_meta[oid]
         conf = row.get("confidence")
-        if ranking_unavailable or conf is None or (basis_factors == 0 and meta["ep_state"] == "absent"):
+        basis_node = (row.get("basis") or {}).get("node") if isinstance(row.get("basis"), Mapping) else None
+        if (
+            ranking_unavailable
+            or conf is None
+            or meta["ep_state"] != "measured"
+            or basis_node == "scenario-committed"
+        ):
             ep_st = meta["ep_state"]
             conf_val = meta["belief"]
             b_label = meta["belief_label"]

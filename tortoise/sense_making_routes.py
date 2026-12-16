@@ -991,55 +991,74 @@ async def post_goal_target(
         goal_cid, _ = _resolve_admitted_entity(g, visibility, goal_id, label="Goal")
 
         created_nodes = 0
-        if req.indicator_id:
-            ind_id, _ = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
-            ind_props: dict[str, Any] = {}
-            if req.source_type is not None:
-                ind_props["sourceType"] = req.source_type
-            if req.feed_slug is not None:
-                ind_props["feedSlug"] = req.feed_slug
-            if ind_props:
-                sdk.update_knowledge(ind_id, **ind_props)
-        else:
-            ind_name = (req.indicator_name or "").strip() or "Goal indicator"
-            ind_kw: dict[str, Any] = {"objectKind": req.indicator_kind}
-            if req.source_type is not None:
-                ind_kw["sourceType"] = req.source_type
-            if req.feed_slug is not None:
-                ind_kw["feedSlug"] = req.feed_slug
-            ind_id = sdk.create_entity("object", ind_name, **ind_kw)["node"]["id"]
+        created_ids: list[str] = []
+        ind_id: str | None = None
+        ind_snapshot: dict[str, Any] = {}
+        try:
+            if req.indicator_id:
+                ind_id, ind_res = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
+                ind_props: dict[str, Any] = {}
+                if req.source_type is not None:
+                    ind_props["sourceType"] = req.source_type
+                if req.feed_slug is not None:
+                    ind_props["feedSlug"] = req.feed_slug
+                if ind_props:
+                    ind_snapshot = {k: ind_res[1].get(k) for k in ind_props}
+                    sdk.update_knowledge(ind_id, **ind_props)
+            else:
+                ind_name = (req.indicator_name or "").strip() or "Goal indicator"
+                ind_kw: dict[str, Any] = {"objectKind": req.indicator_kind}
+                if req.source_type is not None:
+                    ind_kw["sourceType"] = req.source_type
+                if req.feed_slug is not None:
+                    ind_kw["feedSlug"] = req.feed_slug
+                ind_id = sdk.create_entity("object", ind_name, **ind_kw)["node"]["id"]
+                created_ids.append(ind_id)
+                created_nodes += 1
+
+            sdk.link_entities("measuredBy", goal_cid, ind_id, direction="->")
+
+            tgt_name = (req.target_name or "").strip() or f"Target {comp} {req.threshold}"
+            tgt_id = sdk.create_entity(
+                "object",
+                tgt_name,
+                objectKind="core:target",
+                comparator=comp,
+                threshold=req.threshold,
+                dwell=req.dwell,
+            )["node"]["id"]
+            created_ids.append(tgt_id)
             created_nodes += 1
+            sdk.link_entities("hasTarget", ind_id, tgt_id, direction="->")
 
-        sdk.link_entities("measuredBy", goal_cid, ind_id, direction="->")
-
-        tgt_name = (req.target_name or "").strip() or f"Target {comp} {req.threshold}"
-        tgt_id = sdk.create_entity(
-            "object",
-            tgt_name,
-            objectKind="core:target",
-            comparator=comp,
-            threshold=req.threshold,
-            dwell=req.dwell,
-        )["node"]["id"]
-        created_nodes += 1
-        sdk.link_entities("hasTarget", ind_id, tgt_id, direction="->")
-
-        derived_invalidation.invalidate_stale(sdk, goal_id=goal_cid, indicator_id=ind_id, target_id=tgt_id)
-        readings = goal_judgement.latest_readings(sdk, ind_id, limit=1)
-        judgement = None
-        if readings:
-            judgement = goal_judgement.judge_and_record(
-                sdk,
-                goal_id=goal_cid,
-                indicator_id=ind_id,
-                target=goal_judgement.Target(
-                    target_id=tgt_id,
-                    comparator=comp,
-                    threshold=req.threshold,
-                    dwell=req.dwell,
-                ),
-            )
-        goal_view = goal_cascade_projection(sdk, goal_cid, visibility=visibility)
+            derived_invalidation.invalidate_stale(sdk, goal_id=goal_cid, indicator_id=ind_id, target_id=tgt_id)
+            readings = goal_judgement.latest_readings(sdk, ind_id, limit=1)
+            judgement = None
+            if readings:
+                judgement = goal_judgement.judge_and_record(
+                    sdk,
+                    goal_id=goal_cid,
+                    indicator_id=ind_id,
+                    target=goal_judgement.Target(
+                        target_id=tgt_id,
+                        comparator=comp,
+                        threshold=req.threshold,
+                        dwell=req.dwell,
+                    ),
+                )
+            goal_view = goal_cascade_projection(sdk, goal_cid, visibility=visibility)
+        except Exception:
+            for cid in reversed(created_ids):
+                try:
+                    sdk.delete_knowledge(cid)
+                except Exception:
+                    logger.warning("failed to roll back created target/indicator %s", cid)
+            if ind_id and ind_snapshot:
+                try:
+                    sdk.update_knowledge(ind_id, **ind_snapshot)
+                except Exception:
+                    logger.warning("failed to restore indicator props for %s", ind_id)
+            raise
         nodes_written = created_nodes + _judgement_nodes_written(judgement)
         return (
             {
@@ -1618,6 +1637,7 @@ async def post_promote_decision_option(
         created_nodes = 0
         created_initiative_id: str | None = None
         original_status: str | None = None
+        original_name: str | None = opt_props.get("name")
         try:
             if "Object" in opt_lbls:
                 initiative_id = option_id
@@ -1626,16 +1646,18 @@ async def post_promote_decision_option(
                 if req.title:
                     upd["name"] = req.title.strip()
                 sdk.update_knowledge(initiative_id, **upd)
+                if goal_id:
+                    sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
                 link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
             else:
                 init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
                 initiative_id = sdk.create_entity("object", init_title, objectKind=req.kind)["node"]["id"]
                 created_initiative_id = initiative_id
                 created_nodes += 1
-                link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
                 sdk.link_entities("related", initiative_id, option_id)
-            if goal_id:
-                sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
+                if goal_id:
+                    sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
+                link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
         except Exception:
             if created_initiative_id:
                 try:
@@ -1644,9 +1666,12 @@ async def post_promote_decision_option(
                     logger.warning("failed to roll back initiative %s", created_initiative_id)
             elif original_status is not None:
                 try:
-                    sdk.update_knowledge(option_id, status=original_status)
+                    restore: dict[str, Any] = {"status": original_status}
+                    if req.title and original_name is not None:
+                        restore["name"] = original_name
+                    sdk.update_knowledge(option_id, **restore)
                 except Exception:
-                    logger.warning("failed to restore option status for %s", option_id)
+                    logger.warning("failed to restore option fields for %s", option_id)
             raise
 
         close_written = 0
