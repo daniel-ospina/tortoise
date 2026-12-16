@@ -2530,13 +2530,13 @@ def _reserve_capture_slot(session_key: str | None = None) -> _CaptureSlot:
 # staged bodies (which is what makes a graph REBUILD non-lossy, and closes
 # `#14712`). State this rather than imply a global worker that does not exist.
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    CAPTURE_INTAKE_REARM_AFTER_S as _CAPTURE_INTAKE_REARM_AFTER_S,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     CaptureIntake as _CaptureIntakeQueue,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     GraphIntakeStore as _GraphIntakeStore,
-)
-from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
-    CAPTURE_INTAKE_REARM_AFTER_S as _CAPTURE_INTAKE_REARM_AFTER_S,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     IntakeCounters as _IntakeCounters,
@@ -2737,7 +2737,17 @@ def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
     """
     name = org.get(_INTAKE_GRAPH_NAME_KEY)
     if name:
-        return _make_sdk(graph_name=str(name))
+        sdk = _make_sdk(graph_name=str(name))
+        # ⛔ THE RECOVERED TENANT BINDS THE RECORD TENANT TOO (#14707 review P1).
+        # `_make_sdk` alone leaves the SDK with NO record tenant, so on an armed
+        # hosted box every write a drain makes is refused `no_tenant`: the turn
+        # lands in FalkorDB and never in the Postgres system of record — the
+        # half-write STORAGE-ARCHITECTURE §2.0 forbids. The ids it binds from are
+        # the ACCEPTING REQUEST's own resolution, carried in the envelope
+        # (`graph_id`, `default_graph_id`) — never a credential, and never a
+        # second resolver running without one.
+        _bind_record_tenant(sdk, org)
+        return sdk
     return _data_sdk(org)
 
 
@@ -2759,7 +2769,15 @@ def _capture_intake_accept_sync(org: dict, payload: dict):
             org_id=org.get("org_id") or "unknown",
             graph=_data_graph_name(org),
             session_id=str(payload.get("session_id") or ""),
-            payload=payload)
+            payload=payload,
+            # ⛔ THE RESOLVED TENANCY TRAVELS TO THE ENVELOPE (#14707 review P1):
+            # a background sweep has no credential, so the graph ids this
+            # request's tenancy resolver answered are the only way its drain can
+            # bind the same record tenant, key the 409 on the same graph, and
+            # read that graph's recording override. Ids, not credentials.
+            graph_id=(str(org["graph_id"]) if org.get("graph_id") else None),
+            default_graph_id=(str(org["default_graph_id"])
+                              if org.get("default_graph_id") else None))
     except Exception as exc:  # noqa: BLE001, RUF100 - ONE fault class for the caller
         raise _IntakeStoreUnavailable(
             f"capture intake store unavailable: {type(exc).__name__}: {exc}"
@@ -2824,11 +2842,12 @@ def _capture_intake_ack(body, org: dict, acceptance,
     return JSONResponse(status_code=202, content=verb)
 
 
-async def _capture_accept_into_intake(body, request, org: dict) -> JSONResponse:
+async def _capture_accept_into_intake(body, request, org: dict,
+                                      resolved_session_id: str | None = None) -> JSONResponse:
     """Accept an over-capacity capture: durable row first, then the 202."""
     from tortoise.ids import mint_session_id
 
-    session_id = body.session_id or mint_session_id()
+    session_id = resolved_session_id or body.session_id or mint_session_id()
     payload = body.model_dump(mode="json")
     payload["session_id"] = session_id
     try:
@@ -2874,13 +2893,28 @@ async def _capture_accept_into_intake(body, request, org: dict) -> JSONResponse:
     return _capture_intake_ack(body, org, acceptance, session_id)
 
 
-def _capture_intake_note_tenant(org: dict, graph: str | None) -> str:
+def _capture_intake_note_tenant(org: dict, graph: str | None, *,
+                                keep_existing: bool = False) -> str:
     """Record that this process has SERVED a tenant (an `org_id` set insert).
 
     Called on the capture request path, so it must stay allocation-cheap: no
     I/O, no graph handle. The sweep is what turns the registry into drains.
+
+    ⛔ `keep_existing` IS THE ENROL PASS'S CALL (#14707 review P1). A request's
+    org dict carries the credential-derived tenancy the drain must keep; a
+    background sweep has no credential and synthesises a dict from the
+    envelope. Letting the sweep unconditional-write meant it REPLACED the real
+    request dict for every tenant that still had a staged body older than the
+    600 s grace — i.e. on exactly the saturated tenants this feature exists for.
+    So the sweep never overwrites an entry that is already registered (it still
+    bumps the generation, so an in-flight drain cannot evict a tenant that just
+    gained a row).
     """
     key = f"{org.get('org_id')}:{graph}"
+    if keep_existing and key in _CAPTURE_INTAKE_TENANTS:
+        _CAPTURE_INTAKE_GENERATION[key] = (
+            _CAPTURE_INTAKE_GENERATION.get(key, 0) + 1)
+        return key
     _CAPTURE_INTAKE_TENANTS[key] = (org, graph)
     _CAPTURE_INTAKE_GENERATION[key] = _CAPTURE_INTAKE_GENERATION.get(key, 0) + 1
     return key
@@ -3048,6 +3082,40 @@ async def _capture_intake_sweep(interval: float) -> None:
                 _logger.exception("capture intake sweep: kick failed for %s", key)
 
 
+def _capture_intake_recovered_org(org_id: str, graph: str | None,
+                                  tenancy: dict) -> dict:
+    """The tenant dict a background drain runs with when NO request is resident.
+
+    ⛔ WHAT IT MUST CARRY (#14707 review P1). The accepting request resolved the
+    tenancy (the graph it opened, that graph's control-plane id, and — for an
+    org-wide credential — the org default graph's id); a background sweep has no
+    credential to resolve against. A dict of only `{org_id, _intake_graph_name}`
+    made every drain:
+
+    * OPEN the right graph but write NO record — `_make_sdk` without
+      `_bind_record_tenant` leaves a hosted write refused `no_tenant`, so the
+      turn landed in FalkorDB and not in the Postgres system of record
+      (STORAGE-ARCHITECTURE §2.0);
+    * key the same-session 409 on `org_{id}` — `_data_graph_name`'s org-wide arm
+      for a `graph_id`-less dict — instead of the graph the row lives in, so
+      `_CAPTURE_SESSIONS` was armed on the wrong graph (#3129 window reopened);
+    * read the DEFAULT graph's `session_recording` override instead of the custom
+      graph's (`_graph_recording_override` keys on `graph_id`), so a per-graph
+      recording-off was bypassed on a drain.
+
+    The ids come from the staged envelope — the accepting request's own answer —
+    and are graph ids, never a credential.
+    """
+    recovered: dict = {"org_id": org_id, _INTAKE_GRAPH_NAME_KEY: graph}
+    if graph:
+        recovered["graph_namespace"] = graph
+    for field in ("graph_id", "default_graph_id"):
+        value = tenancy.get(field)
+        if value:
+            recovered[field] = value
+    return recovered
+
+
 def _capture_intake_enrol_sync() -> int:
     """Rebuild missing queue rows from the staged bodies on this volume.
 
@@ -3057,31 +3125,86 @@ def _capture_intake_enrol_sync() -> int:
     is `MERGE … ON CREATE SET`, so a body whose row still exists is a no-op and a
     live row's state, attempts and backoff are never reset.
 
+    ⛔ **A BODY THAT ALREADY HAS A ROW COSTS ONE HEADER READ AND NOTHING ELSE
+    (#14707 review P2).** The pass reads the tenant's existing item ids ONCE
+    (`IntakeStore.item_ids`) and skips those bodies BEFORE hashing them, BEFORE
+    spending the `limit` budget on them, and WITHOUT counting them in
+    `/health.intake.enrolled`. Before this, every 60 s pass SHA-256'd up to 256
+    already-indexed full bodies, re-issued a MERGE no-op for each, called them
+    "re-enrolled", and spent the whole budget on the oldest parked bodies so an
+    ORPHAN past `limit` was never reached. An unreadable index enrols NOTHING
+    for that tenant this pass and retries on the next one.
+
     ⛔ The tenant is resolved from the BODY, not from a request: there is no
     credential in scope in a background sweep, and the envelope carries the
-    `org_id` and the graph NAME that the accepting request already resolved and
-    asserted. The SDK is therefore opened by GRAPH NAME (`_make_sdk(graph_name=…)`,
-    the explicit seam `_data_sdk`'s graph-bound branch uses), with the org-wide
-    fallback for a legacy envelope that carries no name.
+    `org_id`, the graph NAME and the resolved graph ids that the accepting
+    request already resolved and asserted. The SDK is therefore opened by GRAPH
+    NAME (`_make_sdk(graph_name=…)`, the explicit seam `_data_sdk`'s graph-bound
+    branch uses), with the org-wide fallback for a legacy envelope that carries
+    no name; the recovered tenant dict is what keeps the record binding, the
+    session key and the recording override on that same graph
+    (`_capture_intake_recovered_org`).
     """
     root = _capture_intake_stage_root()
     if not root:
         return 0
     grouped: dict[tuple[str, str | None], list[dict]] = {}
+    tenancy: dict[tuple[str, str | None], dict[str, str]] = {}
 
     def _bucket(row: dict) -> None:
         key = (str(row["org_id"]), row.get("graph"))
         grouped.setdefault(key, []).append(row)
 
+    known_cache: dict[tuple[str, str | None], set[str] | None] = {}
+
+    def _known_ids(org_id: str, graph: str | None) -> set[str] | None:
+        """The item ids this tenant's index already holds, or None if unreadable.
+
+        ONE read per tenant per pass. `None` is the fail-closed answer: an
+        unreadable index enrols nothing this pass rather than re-hashing and
+        re-MERGEing bodies it cannot see (#14707 review P2).
+        """
+        key = (org_id, graph)
+        if key in known_cache:
+            return known_cache[key]
+        sdk = None
+        ids: set[str] | None
+        try:
+            sdk = (_make_sdk(graph_name=graph) if graph
+                   else _data_sdk({"org_id": org_id}))
+            ids = _GraphIntakeStore(_graph_query_seam(sdk._get_proj())).item_ids()
+        except Exception:  # noqa: BLE001, RUF100 - retried on the next pass
+            _logger.exception(
+                "capture intake enrolment: could not read the index for %s "
+                "(graph %r) — this pass enrols nothing for it", org_id, graph)
+            ids = None
+        finally:
+            if sdk is not None:
+                with contextlib.suppress(Exception):
+                    sdk.close()
+        known_cache[key] = ids
+        return ids
+
     # One share of the pass's budget per tenant would need a tenant list we do
     # not have; the limit is global and the ordering is oldest-first, so a
-    # backlog drains oldest-mtime-first over successive passes.
+    # backlog drains oldest-mtime-first over successive passes — and only NEW
+    # bodies count against it.
     enrolled = _enrol_staged_bodies(
         root, _bucket, now=time.time(),
         grace_s=_CAPTURE_INTAKE_ENROL_GRACE_S,
-        limit=_CAPTURE_INTAKE_ENROL_LIMIT)
+        limit=_CAPTURE_INTAKE_ENROL_LIMIT,
+        existing_ids=_known_ids)
     if not enrolled:
         return 0
+    for meta in enrolled:
+        key = (str(meta.get("org_id") or ""),
+               (str(meta["graph"]) if meta.get("graph") is not None
+                else None))
+        box = tenancy.setdefault(key, {})
+        for field in ("graph_id", "default_graph_id"):
+            value = meta.get(field)
+            if value and field not in box:
+                box[field] = str(value)
     total = 0
     for (org_id, graph), rows in grouped.items():
         sdk = None
@@ -3102,10 +3225,14 @@ def _capture_intake_enrol_sync() -> int:
                 with contextlib.suppress(Exception):
                     sdk.close()
         # The tenant now HAS rows, so admit it to the drain registry even though
-        # it never made a request to this process.
+        # it never made a request to this process — WITHOUT replacing a real
+        # request org dict that is already registered for it (that dict carries
+        # the credential-derived tenancy; see `_capture_intake_note_tenant`).
         _CAPTURE_INTAKE_COUNTERS.enrolled += len(rows)
         _capture_intake_note_tenant(
-            {"org_id": org_id, _INTAKE_GRAPH_NAME_KEY: graph}, graph)
+            _capture_intake_recovered_org(org_id, graph,
+                                          tenancy.get((org_id, graph), {})),
+            graph, keep_existing=True)
     if total:
         _logger.info(
             "capture intake enrolment: %s staged bodies re-enrolled into the "
@@ -26217,8 +26344,10 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
             # per turn, at the door).
             with contextlib.suppress(_CaptureEntryGatesSatisfied):
                 await _capture_session_impl(body, request, org, slot=None,  # type: ignore[arg-type]
+                                            state={"resolved_session_id": _resolved_session_id},
                                             gate_only=True)
-            return await _capture_accept_into_intake(body, request, org)
+            return await _capture_accept_into_intake(
+                body, request, org, resolved_session_id=_resolved_session_id)
         # #3129: the impl records whether an ATTEMPT started and whether it
         # FINALIZED (recorded its outcome). If the request is cancelled between
         # the two, the Session would be left at `capture_ok=NULL`, which the
