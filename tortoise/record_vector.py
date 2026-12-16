@@ -1808,7 +1808,8 @@ def _rows_as_dicts(cur: Any) -> list[dict[str, Any]]:
 
 
 def _folded_terminal_keys(conn: Any, cur: Any, scope: _Scope, entity_type: str,
-                          excluded_statuses: tuple | None,
+                          excluded_statuses: tuple | None, *,
+                          folded_props: dict[str, dict] | None = None,
                           ) -> tuple[list[str], int] | None:
     """The keys this label's RECORD fold calls TERMINAL, and how much it has.
 
@@ -1959,6 +1960,10 @@ def _folded_terminal_keys(conn: Any, cur: Any, scope: _Scope, entity_type: str,
     keys: list[str] = []
     available = 0
     for node in folded:
+        # Lexical hydration needs the same status the fold just computed.
+        # Retain references only for this read, never the vector payloads.
+        if folded_props is not None:
+            folded_props[node.key] = node.props
         if excluded:
             status = node.props.get("status")
             if isinstance(status, str) and status in excluded:
@@ -2979,8 +2984,9 @@ def vector_search(
         # the ARM's, and it counts one share to leave behind for the graph
         # branch, so a folded label divides by four and a column-filtered one by
         # three; not a flat "two statements").
-        conn = (open_record(record_dsn) if timeout_ms is None
-                else open_record(record_dsn,
+        snapshot = {"consistent_read": True} if folded else {}
+        conn = (open_record(record_dsn, **snapshot) if timeout_ms is None
+                else open_record(record_dsn, **snapshot,
                                  statement_timeout_ms=record_statement_ms(
                                      timeout_ms, statements)))
     except Exception as e:  # noqa: BLE001, RUF100 — every failure is "the record did not answer"

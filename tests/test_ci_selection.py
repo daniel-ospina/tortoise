@@ -15288,6 +15288,8 @@ ROWED_BY_THIS_FOLD = (
     "test_15783_skos_type_schemes.py",
     # #15782 (#15705 Phase 2) — SKOS Topic Concepts across 5 layers, resolver & Dream consolidation.
     "test_15782_skos_topic_concepts.py",
+    # #15784 (#15705 Phase 4) — Unified SKOS pack manifests, read cutover & ONTOLOGY sync.
+    "test_15784_pack_manifests_skos.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,
@@ -15621,6 +15623,12 @@ ROWED_BY_THIS_FOLD = (
     # `DEFAULT_FAST_WEIGHT` — a file a PR adds cannot carry a junit reading yet
     # (`#3400/#4348`).
     "test_mcp_surface_eval.py",
+    # #16382 — the fix-python-runpath.py DT_RUNPATH healer. A file this PR ADDS,
+    # registered on `core` with its `durations:` row in the same commit. Listed
+    # here because the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file
+    # nobody lists is invisible to it and a dropped `durations:` row would be
+    # silent.
+    "test_fix_python_runpath.py",
 )
 
 

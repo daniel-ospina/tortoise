@@ -985,10 +985,16 @@ class _FakeGraph:
     def __init__(self, *, resident: int = 10_000) -> None:
         self.queries: list[tuple[str, object]] = []
         self.resident = resident
+        self.marker: dict = {}
 
     def query(self, statement, params=None, **kwargs):
         self.queries.append((statement, params))
         flat = " ".join(statement.split())
+        if "MERGE (n:Meta" in flat:
+            self.marker = dict(params["props"])
+            return _Rows([])
+        if ":Meta" in flat and "DETACH DELETE" not in flat:
+            return _Rows([[self.marker.get("coverage"), self.marker.get("hot_keys")]])
         if "count(n)" in flat:
             return _Rows([[3]])
         if "RETURN id(n) LIMIT 1" in flat:

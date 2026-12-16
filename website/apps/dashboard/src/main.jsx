@@ -5494,16 +5494,15 @@ function claimIntentInFlight() {
       // the reveal: shown once, in memory only (#1082/A13).
       try {
         const body = await response.json()
-        if (body && body.api_key && body.org_name) {
-          // #4370: the org + its key are already COMMITTED server-side, so the
-          // envelope still resolves the org — but the plaintext leg is read
-          // through the SHARED predicate. A presence check accepted a truthy
-          // non-string (`42`, `{}`, `[]`) or a blank string, which reached
-          // `welcomeKey` verbatim: it was embedded in the connect snippet and
-          // `welcomeKey.startsWith(...)` threw `TypeError: …startsWith is not a
-          // function` in the row-truth effect and the revoke prefix-clear. An
-          // unrevealable value resolves to '' so the connect step re-gates on
-          // the durable ROWS instead of embedding a non-key.
+        // #8225: gate on `org_name`, the field that proves the org committed,
+        // NOT on the plaintext leg. Gating on `api_key` reported a committed
+        // org as "could not create your organization" whenever the key was
+        // falsy (`''`, `null`, `undefined`, `0`, `false`). The key leg is read
+        // through the SHARED predicate so every non-revealable shape (truthy
+        // non-string/blank per #4370, and falsy) resolves to '' — the org
+        // still advances, and the connect step re-gates on the durable ROWS
+        // instead of embedding a non-key or throwing on `welcomeKey.startsWith`.
+        if (body && body.org_name) {
           return { api_key: revealablePlaintext(body.api_key), org_name: body.org_name, graph_name: body.graph_name || '' }
         }
       } catch { /* unreadable body — fall through to the error card */ }

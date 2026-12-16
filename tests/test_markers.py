@@ -96,6 +96,15 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # `test_namespace_literals_guard_passing_or_routed` on the `test-slow (a)` shard
     # (`test_14919_rest_ingest.py:556: namespace="registry"`).
     "test_14919_rest_ingest.py": {"registry": "prod-coupled"},
+    # #16154: the authenticated HTTP/MCP/REST test builds a real embedded
+    # registry (`TortoiseSDK(db_path=db_path, namespace="registry")`) because
+    # `hosted_api.get_current_org` resolves API keys through
+    # `_make_sdk(namespace="registry")`; the literal IS the namespace PROD code
+    # resolves, so a `test_*` rename would mint keys the resolver never reads.
+    # The db_path is `tmp_path`-bound, closing the shared-graph hazard by the
+    # per-path redirect, not a rename. Without this row the literal reds
+    # `test_namespace_literals_guard_passing_or_routed` on `test-slow (a)`.
+    "test_16154_empty_issue_lookup.py": {"registry": "prod-coupled"},
     # #10015 row 28: the account-read fixtures build a REAL embedded registry
     # (`TortoiseSDK(db_path=..., namespace="registry")`) because the behaviour
     # under test is `quota.resolve_org_limits`' REGISTRY resolution — the

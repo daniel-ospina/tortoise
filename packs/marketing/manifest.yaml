@@ -1,3 +1,6 @@
+# Unified SKOS Concept Manifest — Marketing (`marketing`)
+# Migrated from legacy objectKinds/subclassOf/equivalentTo/kindDefs to ontology.concepts (#15784)
+
 namespace: marketing
 name: Marketing
 version: 0.2.0
@@ -5,52 +8,89 @@ tier: free
 description: Marketing concepts — campaigns, content, channels, audiences, keywords
 ontology:
   extends: core
-  objectKinds:
-  - campaign
-  - content
-  - channel
-  - audience
-  - keyword
-  - competitorContent
-  subclassOf:
-    content: WorkItem
-  pointKinds:
-  - contentPerformance
-  documentKinds:
-  # `contentBrief` is a DOCUMENT (a `:Source`), never a claim (#7848, ONTOLOGY
-  # §4.4): it was declared on both axes, which is untestable. Points *derived*
-  # from the brief link to it via `extractedFrom`.
-  - contentBrief
-  - contentCalendar
-  - performanceReport
-  - brandGuide
-  kindDefs:
-    campaign:
-      description: A coordinated marketing effort that produces content for an audience
+  concepts:
+  - slug: marketing:campaign
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Campaign
+    definition: A coordinated marketing effort that produces content for an audience
+    broader:
+    - core:Project
+    behavior:
       nearMisses:
       - content
-    content:
-      description: A piece of marketing material (post, article, video) produced by
-        a campaign
+  - slug: marketing:content
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Content
+    definition: A piece of marketing material (post, article, video) produced by a campaign
+    broader:
+    - core:WorkItem
+    behavior:
       nearMisses:
       - competitorContent
-    channel:
-      description: The distribution surface through which content reaches an audience
+  - slug: marketing:channel
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Channel
+    definition: The distribution surface through which content reaches an audience
+    broader:
+    - core:Object
+    behavior:
       nearMisses:
       - audience
-    audience:
-      description: The group of people a campaign targets
+  - slug: marketing:audience
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Audience
+    definition: The group of people a campaign targets
+    scopeNote: Target audience segment in core:objectTypes; related to product-strategy:customerSegment.
+    broader:
+    - core:Object
+    related:
+    - product-strategy:customerSegment
+    behavior:
       nearMisses:
       - customerSegment
-  chains:
-  - id: campaignToChannel
-    name: Campaign-to-Channel Chain
-    description: How marketing campaigns produce content distributed via channels
-    steps:
-    - campaign
-    - content
-    - channel
-    enforcement: warn
+  - slug: marketing:keyword
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Keyword
+    broader:
+    - core:Object
+  - slug: marketing:competitorContent
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Competitor Content
+    broader:
+    - core:Object
+  - slug: marketing:contentBrief
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Content Brief
+    broader:
+    - core:brief
+  - slug: marketing:contentCalendar
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Content Calendar
+    broader: []
+  - slug: marketing:performanceReport
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Performance Report
+    broader: []
+  - slug: marketing:brandGuide
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Brand Guide
+    broader: []
+  - slug: marketing:contentPerformance
+    scheme: core:pointTypes
+    schemeRole: kind
+    prefLabel: Content Performance
+    broader:
+    - core:Point
   relations:
   - predicate: contains
     mechanism: IMPL
@@ -76,14 +116,20 @@ ontology:
   hierarchies:
   - path: Campaign → Content
     type: hasPart
-  memory_granularity: 'Durable: campaign strategy — which campaigns/channels/audiences
-    are being pursued and why, the positioning decisions, the reasoning, the actual
-    content pieces (they ARE the product), and the metric snapshots showing whether
-    a strategy is working. Ephemeral: publishing mechanics, scheduling logistics.'
+  chains:
+  - id: campaignToChannel
+    name: Campaign-to-Channel Chain
+    description: How marketing campaigns produce content distributed via channels
+    steps:
+    - campaign
+    - content
+    - channel
+    enforcement: warn
+  memory_granularity: 'Durable: campaign strategy — which campaigns/channels/audiences are being pursued
+    and why, the positioning decisions, the reasoning, the actual content pieces (they ARE the product),
+    and the metric snapshots showing whether a strategy is working. Ephemeral: publishing mechanics, scheduling
+    logistics.'
 connectors: []
 tools: []
-# #2781: bare `nearMisses` targets (`customerSegment`) belong to
-# `product-strategy` — declared so an absent pack is reported instead of
-# isolating `marketing` for a reference that is not its own defect.
 depends_on:
 - product-strategy

@@ -235,6 +235,23 @@ def test_an_explicit_override_publishes_and_never_beats_a_private_declaration(
             "docs/notes/declared-private.md",
             "---\naudience: private\n---\n# public-repo-ok: someone tried it\n",
         ),
+        # An anchor's plain scalar followed by ANOTHER key with a nested line: only the
+        # CONTIGUOUS continuation belongs to the anchor, so `&a confidential` stays a hard
+        # declaration and the alias key cannot be downgraded to a marker-liftable UNKNOWN
+        # (#16309 review).
+        _write(
+            repo,
+            "docs/notes/anchor-scalar-sibling-key.md",
+            "---\nx: &a confidential\nnotes:\n  tags: [docs]\n*a: true\n---\n"
+            "# public-repo-ok: harmless\n",
+        ),
+        # A TAB-indented declaration is a hard private declaration, not a marker-liftable
+        # UNKNOWN: `origin/main` refused it hard (#16309 review).
+        _write(
+            repo,
+            "docs/notes/tab-indented-declaration.md",
+            "---\n\tconfidential: true\n---\n# public-repo-ok: harmless\n",
+        ),
         # A binary named for a private class with NO marker: the path rule still applies.
         _write_bytes(
             repo,
@@ -540,6 +557,1253 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
     assert code == 1, out
     assert "── docs/notes/inline-private-marked.md" in out
     assert guard.OVERRIDE_MARKER not in _refusal_for(out, "docs/notes/inline-private-marked.md")
+
+
+def test_the_remaining_valid_yaml_private_spellings_are_refused(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every valid YAML spelling of a private declaration must be refused (#15936).
+
+    Each case is a document whose frontmatter says it is private to a real YAML parser
+    (`yaml.safe_load` sees `confidential: true`) while the subset parser saw nothing and
+    published it to the public repo. The honest controls pin the other direction: a merge
+    key whose anchor carries no guard key still publishes, so the arm refuses declarations
+    rather than every YAML feature it does not fully parse."""
+    refused = [
+        _write(repo, "docs/notes/block-escaped-key.md", '---\n"\\u0063onfidential": true\n---\n'),
+        # A TAB in the leading whitespace is invalid YAML indentation, and skipping the
+        # line published a declaration that `origin/main` read and refused (#16309 review).
+        _write(repo, "docs/notes/tab-indented-key.md", "---\n\tconfidential: true\n---\n"),
+        # A node-property anchor whose node is on its OWN line owns same-indent
+        # continuation lines (`x:` then `  &a confidential` then `  extra`); the alias key
+        # is `confidential extra`, so `*a: false` does not overwrite the declaration.
+        _write(
+            repo,
+            "docs/notes/own-line-anchor-continued-scalar.md",
+            "---\nconfidential: true\nx:\n  &a confidential\n  extra\n*a: false\n---\n",
+        ),
+        # A SPACE before a flow mapping colon does not make the quoted key a plain scalar:
+        # the quoted VALUE opens as a flow scalar and its `}` must not close the collection.
+        _write(
+            repo,
+            "docs/notes/flow-space-before-colon-quoted-value.md",
+            '---\n{"x" :"a } b",\n "confidential": true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-brace.md",
+            '---\n{# comment\n  "confidential": true\n}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-bracket.md",
+            "---\n[# comment\n  confidential: true\n]\n---\n",
+        ),
+        # The `}` inside a comment must not close the flow collection — this is the case
+        # that discriminates `_flow_depth`'s comment arm (without it line 2 is skipped).
+        _write(
+            repo,
+            "docs/notes/flow-hash-closing-brace-in-comment.md",
+            "---\n{tags: x,# comment }\n  confidential: true}\n---\n",
+        ),
+        # A comment after a VALUE (whitespace-preceded `#`) is a comment too.
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-value.md",
+            "---\n{a: 1 # }\n, confidential: true\n}\n---\n",
+        ),
+        # A flow comment immediately after a CLOSING delimiter also runs to EOL.
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-close.md",
+            "---\n{a: [1]# }\n, confidential: true}\n---\n",
+        ),
+        # A multi-line quoted flow VALUE: the quote state must carry across lines, or the
+        # `}` in the continuation closes the collection and hides the key (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-multiline-quoted-value.md",
+            '---\n{note: "x\n  }",\n  confidential: true}\n---\n',
+        ),
+        # A quoted flow KEY under an explicit/node-property context: the quote still opens.
+        _write(
+            repo,
+            "docs/notes/flow-quoted-key-explicit.md",
+            '---\n{? "x}": 1,\nconfidential: true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-quoted-key-tagged.md",
+            '---\n{!!str "x}": 1,\nconfidential: true}\n---\n',
+        ),
+        # A quoted flow key joined by a YAML escaped line break is still `confidential`.
+        _write(
+            repo,
+            "docs/notes/flow-quoted-key-escaped-linebreak.md",
+            '---\n{? "conf\\\n  idential": true}\n---\n',
+        ),
+        _write(repo, "docs/notes/flow-explicit-nospace.md", "---\n{?confidential: true}\n---\n"),
+        _write(
+            repo, "docs/notes/block-indent-indicator.md", "---\nconfidential: |2\n   true\n---\n"
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-key.md",
+            "---\nbase: &b\n  confidential: true\n<<: *b\n---\n",
+        ),
+        # A merge SEQUENCE may mix an alias with an inline mapping; every entry merges.
+        _write(
+            repo,
+            "docs/notes/merge-key-sequence-mixed.md",
+            "---\nbase: &b\n  tags: [docs]\n<<: [*b, {confidential: true}]\n---\n",
+        ),
+        # A merge anchor that is a BLOCK SEQUENCE of mappings lifts its items' keys to the
+        # top level too — both a one-key item and a multi-key item (#15936 review).
+        _write(
+            repo,
+            "docs/notes/merge-key-block-sequence.md",
+            "---\nbase: &b\n  - confidential: true\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-key-block-sequence-multikey.md",
+            "---\nbase: &b\n  - tags: [docs]\n    confidential: true\n<<: *b\n---\n",
+        ),
+        # An INDENTLESS block sequence under the anchor (`-` at the key's own column).
+        _write(
+            repo,
+            "docs/notes/merge-key-indentless-sequence.md",
+            "---\nbase: &b\n- confidential: true\n<<: *b\n---\n",
+        ),
+        # Duplicate `<<:` merge keys are last-wins in YAML; first-wins published this.
+        _write(
+            repo,
+            "docs/notes/merge-duplicate-last-wins.md",
+            "---\na: &a\n  confidential: false\nb: &b\n  confidential: true\n<<: *a\n<<: *b\n---\n",
+        ),
+        # A merge SEQUENCE is the reverse: earlier entries override later ones.
+        _write(
+            repo,
+            "docs/notes/merge-sequence-first-wins.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n<<: [*a, *b]\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-first-wins.md",
+            "---\nbase: &b\n  - confidential: true\n  - confidential: false\n<<: *b\n---\n",
+        ),
+        # An INDENTLESS block sequence is a mapping value at the key's own column.
+        _write(
+            repo,
+            "docs/notes/merge-indentless-sequence.md",
+            "---\nbase: &b\n- confidential: true\n<<: *b\n---\n",
+        ),
+        # A `#` straight after the flow explicit-key `?` is a comment.
+        _write(repo, "docs/notes/flow-question-hash.md", "---\n{?#\n confidential: true}\n---\n"),
+        # A DECORATED `---` line is a document start, not the end of the block.
+        _write(
+            repo,
+            "docs/notes/decorated-doc-marker-in-block.md",
+            "---\n--- &r\nconfidential: true\n---\n",
+        ),
+        # A block scalar's content is text, not YAML: no anchors live inside it, and an
+        # anchor whose node IS a block scalar is not reducible.
+        _write(
+            repo,
+            "docs/notes/anchor-block-scalar.md",
+            "---\nx: &a |-\n  confidential\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-scalar.md",
+            "---\nnotes: |\n  fake: &a public\nx: &a confidential\n*a: true\n---\n",
+        ),
+        # A duplicate anchor name: the alias resolves to the MOST RECENT node.
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-last-wins.md",
+            "---\nx: &a public\ny: &a confidential\n*a: true\n---\n",
+        ),
+        # A block-scalar header whose KEY contains a colon still hides its content.
+        _write(
+            repo,
+            "docs/notes/anchor-colon-key-scalar.md",
+            '---\nz: &a confidential\n"k: v": |\n  fake: &a public\n*a: true\n---\n',
+        ),
+        # An apostrophe inside a PLAIN block key is not a quote span.
+        _write(
+            repo,
+            "docs/notes/anchor-apostrophe-key-scalar.md",
+            "---\nx: &a confidential\nit's: |\n  fake: &a public\n*a: true\n---\n",
+        ),
+        # An alias/merge resolves to the most recent anchor BEFORE it, not a later one.
+        _write(
+            repo,
+            "docs/notes/anchor-alias-before-later-duplicate.md",
+            "---\nx: &a confidential\n*a: true\ny: &a public\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-before-later-duplicate.md",
+            "---\nbase: &b\n  confidential: true\n<<: *b\nother: &b\n  tags: [docs]\n---\n",
+        ),
+        # A merge sequence item that is a bare alias (`- *c`) still merges.
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias.md",
+            "---\ninner: &c\n  confidential: true\nouter: &d\n  - *c\n<<: *d\n---\n",
+        ),
+        # The YAML merge TAG, not just the literal `<<` key, is a merge key.
+        _write(
+            repo,
+            "docs/notes/merge-tag-short.md",
+            "---\nbase: &b\n  confidential: true\n!!merge x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-uri.md",
+            "---\nbase: &b\n  confidential: true\n!<tag:yaml.org,2002:merge> x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-handle.md",
+            "%TAG !m! tag:yaml.org,2002:\n---\nbase: &b\n  confidential: true\n!m!merge x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-primary-handle.md",
+            "%TAG ! tag:yaml.org,2002:\n---\nbase: &b\n  confidential: true\n!merge x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-uri-escaped.md",
+            "---\nbase: &b\n  confidential: true\n!<tag:yaml.org,2002:merg%65> x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-handle-split-prefix.md",
+            "%TAG !m! tag:yaml.org,2002:merg\n---\nbase: &b\n  confidential: true\n"
+            "!m!e x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-handle-inside-anchor.md",
+            "%TAG !m! tag:yaml.org,2002:\n---\nbase: &b\n  confidential: true\n"
+            "outer: &o\n  !m!merge x: *b\n<<: *o\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/tag-uri-key.md",
+            "---\n!<tag:yaml.org,2002:str> confidential: true\n---\n",
+        ),
+        # A quote character directly after a CLOSED quoted scalar is a comment boundary.
+        _write(
+            repo,
+            "docs/notes/flow-quote-after-closed-quote.md",
+            '---\n{"x": "y"# }\n, confidential: true}\n---\n',
+        ),
+        # Single-quoted flow scalars double `''` is a literal quote, not a terminator.
+        _write(
+            repo,
+            "docs/notes/flow-single-quote-doubled.md",
+            "---\n{note: 'it''s}'\n, confidential: true}\n---\n",
+        ),
+        # A merge key inside an anchored FLOW mapping (`&b {<<: *c}`) still merges.
+        _write(
+            repo,
+            "docs/notes/flow-merge-anchor.md",
+            "---\nc: &c\n  confidential: true\nb: &b {<<: *c}\n!!merge confidential: *b\n---\n",
+        ),
+        # The merge key inside the flow may carry `?` / node properties, or a merge value
+        # that is a nested sequence (`[{...}, *c]`) whose later alias must still resolve.
+        _write(
+            repo,
+            "docs/notes/flow-merge-explicit-key.md",
+            "---\nc: &c\n  confidential: true\nb: &b {? <<: *c}\n!!merge confidential: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-nested-sequence.md",
+            "---\nc: &c\n  confidential: true\nb: &b {<<: [{tags: x}, *c]}\n!!merge confidential: *b\n---\n",
+        ),
+        # A `#` after a plain-scalar colon (`a:#x`) is NOT a comment separator.
+        _write(
+            repo,
+            "docs/notes/flow-colon-hash-plain-key.md",
+            "---\n{a:#x, confidential: true\n}\n---\n",
+        ),
+        # A merge-tagged key whose KEY contains a quoted colon still splits at its separator.
+        _write(
+            repo,
+            "docs/notes/flow-merge-tagged-quoted-key.md",
+            '---\nc: &c {confidential: true}\nb: &b {!!merge "x: y": *c}\n'
+            "!!merge confidential: *b\n---\n",
+        ),
+        # A multi-line anchored flow sequence cannot be dropped as an unfinished scalar.
+        _write(
+            repo,
+            "docs/notes/anchor-multiline-flow-sequence.md",
+            "---\nc: &c {confidential: true}\nb: &b [\n  *c,\n  {tags: [x]}\n]\n"
+            "!!merge confidential: *b\n---\n",
+        ),
+        # `!<` inside a plain scalar is not a verbatim tag opener swallowing entries.
+        _write(
+            repo,
+            "docs/notes/flow-plain-scalar-bang-tag.md",
+            "---\nc: &c {confidential: true}\nb: &b {note: x!<y, <<: *c, other: z>}\n"
+            "!!merge confidential: *b\n---\n",
+        ),
+        # A block-sequence alias item with a trailing comment still resolves.
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias-comment.md",
+            "---\nc: &c\n  confidential: true\nb: &b\n  - *c # comment\n!!merge confidential: *b\n---\n",
+        ),
+        # An apostrophe in a plain flow scalar does not swallow the following merge entry.
+        _write(
+            repo,
+            "docs/notes/flow-merge-plain-apostrophe.md",
+            "---\nc: &c\n  confidential: true\nb: &b {note: it's fine, <<: *c}\n<<: *b\n---\n",
+        ),
+        # Aliases in comments / nested non-merge keys must not be applied as merged nodes.
+        _write(
+            repo,
+            "docs/notes/flow-merge-alias-in-comment.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n"
+            "c: &c\n  {<<: *a # ref *b\n  }\n<<: *c\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-alias-in-nested-key.md",
+            "---\nc: &c {confidential: false}\na: &a {confidential: true}\n"
+            "b: &b {<<: *a, <<: {z: *c}}\n<<: *b\n---\n",
+        ),
+        # A blank/comment line after a bare alias item still resolves that item.
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias-blank.md",
+            "---\nc: &c\n  confidential: true\nd: &d\n  - *c\n\n<<: *d\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias-comment-line.md",
+            "---\nc: &c\n  confidential: true\nd: &d\n  - *c\n  # note\n<<: *d\n---\n",
+        ),
+        # Duplicate merge keys in a flow mapping are LAST-key-wins (unlike sequence order).
+        _write(
+            repo,
+            "docs/notes/flow-merge-duplicate-keys.md",
+            "---\na: &a\n  confidential: false\nb: &b\n  confidential: true\n"
+            "<<: {<<: *a, <<: *b}\n---\n",
+        ),
+        # Nested merge fallback must also respect the merge's position in the root block.
+        _write(
+            repo,
+            "docs/notes/merge-nested-before-later-duplicate.md",
+            "---\nbase: &b\n  confidential: true\n<<: {<<: *b}\nother: &b\n  tags: [docs]\n---\n",
+        ),
+        _write(repo, "docs/notes/alias-key.md", "---\nx: &a confidential\n*a: true\n---\n"),
+        # A PLAIN scalar anchor that CONTINUES on the next line: yaml folds it into
+        # `confidential extra`, so `*a: false` does NOT overwrite `confidential: true`.
+        # Reading the node as the bare first line resolved the alias key to `confidential`
+        # and its `false` overwrote the declaration (#16309 review).
+        _write(
+            repo,
+            "docs/notes/alias-key-continued-plain-scalar.md",
+            "---\nconfidential: true\nx: &a confidential\n  extra\n*a: false\n---\n",
+        ),
+        # The escape-decoded twin of the alias key, and of a quoted block VALUE.
+        _write(
+            repo,
+            "docs/notes/alias-key-escaped.md",
+            '---\nx: &a "conf\\u0069dential"\n*a: true\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/quoted-value-escaped.md",
+            '---\naudience: "priv\\u0061te"\n---\n',
+        ),
+        # The escaped line CONTINUATION twin of a double-quoted value, and the
+        # ALIAS-as-KEY anchor written across a line break (#15936 review).
+        _write(
+            repo,
+            "docs/notes/quoted-value-continued.md",
+            '---\naudience: "priv\\\n  ate"\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/quoted-block-value-column0-continued.md",
+            '---\naudience:\n  "priv\\\nate"\n---\n',
+        ),
+        # A SINGLE-quoted scalar continued on the next line folds to one scalar too.
+        _write(
+            repo,
+            "docs/notes/single-quoted-value-continued.md",
+            "---\naudience: '\n  private'\n---\n",
+        ),
+        # A document-start fence may carry a comment, a node property, a flow mapping or the
+        # root mapping on its own line, and comments may precede it (#15936 review).
+        _write(repo, "docs/notes/fence-comment.md", "--- # header\nconfidential: true\n---\n"),
+        _write(repo, "docs/notes/fence-anchor.md", "--- &b\nconfidential: true\n---\n"),
+        _write(repo, "docs/notes/fence-flow.md", "--- {audience: private}\n---\n"),
+        _write(
+            repo, "docs/notes/fence-leading-comment.md", "# header\n---\nconfidential: true\n---\n"
+        ),
+        # A merge value carrying a NODE PROPERTY (tag/anchor) is the same merge key.
+        _write(
+            repo,
+            "docs/notes/merge-node-property.md",
+            "---\n<<: !!map {confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tagged-sequence.md",
+            "---\nbase: &b\n  tags: [docs]\n<<: !!seq [*b, {audience: private}]\n---\n",
+        ),
+        # An ALIAS used as a KEY inside a flow collection is the flow twin of `*a: true`.
+        _write(repo, "docs/notes/flow-alias-key.md", "---\n{x: &a confidential, *a: true}\n---\n"),
+        # A document marker inside a block scalar is CONTENT — only column 0 ends the block.
+        _write(
+            repo,
+            "docs/notes/indented-fence-in-block.md",
+            "---\ntitle: |\n  a\n  ---\nconfidential: true\n---\n",
+        ),
+        # A uniformly-indented block whose `---` KEY is at column 2 is a plain scalar, not
+        # a document marker, after common-indent normalisation (#15936 review).
+        _write(
+            repo,
+            "docs/notes/indented-fence-key.md",
+            "---\n  ---\n  confidential: true\n---\n",
+        ),
+        # A DECORATED fence (`--- &r`, `--- !!map`) is column-0 rest, not content: it must
+        # not defeat the common-indent normalisation of the block below it (#15936 review).
+        _write(
+            repo,
+            "docs/notes/decorated-fence-indented-anchor.md",
+            "--- &r\n  confidential: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/decorated-fence-indented-tag.md",
+            "--- !!map\n  audience: private\n---\n",
+        ),
+        # A multi-line QUOTED scalar is text, not mapping lines: a fake `&a` inside it must
+        # not shadow the real anchor a merge key resolves (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-quoted-scalar.md",
+            '---\na: &a\n  confidential: true\nnotes:\n  "line one\n'
+            '  fake: &a {tags: [docs]}\n  end"\n<<: *a\n---\n',
+        ),
+        # A single-quoted key with `''` doubling and an inner colon is one key, not a split
+        # at the inner colon — its block-scalar content must stay hidden (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-quote-doubling-key.md",
+            "---\na: &a\n  confidential: true\n'it''s: x': |\n"
+            "  fake: &a {tags: [docs]}\n<<: *a\n---\n",
+        ),
+        # A quote INSIDE a plain scalar neither opens a quoted span nor makes a `#` after a
+        # colon a comment: both treat the guard key that follows as text (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-hash-after-plain-quote.md",
+            '---\n{\nx: foo"bar":#b,\nconfidential: true\n}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-colon-in-plain-quote.md",
+            '---\n{\na: foo:"bar\n, confidential: true\n, b: x"y\n}\n---\n',
+        ),
+        # A scalar span opened on a sequence item or a standalone block-scalar header is
+        # still TEXT: a fake anchor inside it must not shadow the real `&a` (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-seq-block-scalar.md",
+            "---\nx: &a confidential\nbase:\n  - |\n    fake: &a public\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-next-line-scalar.md",
+            "---\nreal: &a\n  confidential: true\nnotes:\n  |\n    fake: &a\n"
+            "      tags: [x]\n<<: *a\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-seq-quoted.md",
+            '---\nx: &a confidential\nbase:\n  - "text\n    fake: &a public"\n*a: true\n---\n',
+        ),
+        # An INDENTLESS merge sequence and a tag-only line before a sequence item are still
+        # the merged mapping (#15936 review).
+        _write(
+            repo,
+            "docs/notes/merge-indentless-sequence-direct.md",
+            "---\n<<:\n- confidential: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-only-sequence.md",
+            "---\nbase: &b\n  !!seq\n  - confidential: true\n<<: *b\n---\n",
+        ),
+        # A standalone node-property line is not a structural line: the indented block below
+        # it is still the document's root mapping (#15936 review).
+        _write(
+            repo,
+            "docs/notes/node-property-line-indented-root.md",
+            "---\n!!map\n  confidential: true\n---\n",
+        ),
+        # A trailing COMMENT on a block-scalar header is ordinary YAML (#15936 review).
+        _write(
+            repo,
+            "docs/notes/block-scalar-commented-header.md",
+            "---\nconfidential: | # note\n  true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-commented-scalar.md",
+            "---\nreal: &a confidential\nnotes: | # c\n  fake: &a {tags: [docs]}\n*a: true\n---\n",
+        ),
+        # A mapping nested in a merged node's flow sequence carries its merge key.
+        _write(
+            repo,
+            "docs/notes/merge-flow-sequence-mapping.md",
+            "---\nc: &c\n  confidential: true\nb: &b\n  [{<<: *c}]\n<<: *b\n---\n",
+        ),
+        # An INDENTED merge block sequence is the merge value too.
+        _write(
+            repo,
+            "docs/notes/merge-indented-block-sequence.md",
+            "---\n<<:\n  - confidential: true\n---\n",
+        ),
+        # A flow-sequence merge node written on the FOLLOWING lines is merged as well.
+        _write(
+            repo,
+            "docs/notes/merge-indented-flow-sequence.md",
+            "---\nc: &c\n  confidential: true\n<<:\n  [*c]\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-anchor-nextline-flow-sequence.md",
+            "---\nc: &c\n  confidential: true\nb: &b\n  [*c]\n<<: *b\n---\n",
+        ),
+        # A `%TAG !!` override remaps the secondary handle, so `!!e` is the merge tag.
+        _write(
+            repo,
+            "docs/notes/tag-override-merge.md",
+            "%TAG !! tag:yaml.org,2002:merg\n---\nbase: &b\n  confidential: true\n!!e x: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/tag-override-merge-flow.md",
+            "%TAG !! tag:yaml.org,2002:merg\n---\nc: &c\n  confidential: true\n"
+            "b: &b {!!e x: *c}\n<<: *b\n---\n",
+        ),
+        # A comment before or between flow entries must not hide the merge key (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/merge-flow-comment-before-key.md",
+            "---\nc: &c\n  confidential: true\nb: &b {# comment\n  <<: *c}\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-flow-comment-after-comma.md",
+            "---\nc: &c\n  confidential: true\nb: &b {tags: y, # tail\n  <<: *c}\n<<: *b\n---\n",
+        ),
+        # An anchor before a MAPPING ENTRY binds the KEY scalar `*k: true` writes.
+        _write(
+            repo,
+            "docs/notes/anchor-on-key.md",
+            "---\n&k confidential: false\n*k: true\n---\n",
+        ),
+        # The bare non-specific `!` tag on a `<<` key (quoted or not) still resolves to the
+        # YAML merge key, and `%TAG !` does not remap the bare `!` (#15936 review).
+        _write(
+            repo,
+            "docs/notes/merge-nonspecific-tag-flow.md",
+            "---\nc: &c\n  confidential: true\n<<: {! <<: *c}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-nonspecific-tag-quoted-key.md",
+            '---\nc: &c\n  confidential: true\n! "<<": *c\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-primary-tag-override.md",
+            "%TAG ! tag:yaml.org,2002:str\n---\nc: &c\n  confidential: true\n! <<: *c\n---\n",
+        ),
+        # An anchored block-scalar header with a trailing comment, and a comment between a
+        # quoted flow key and its explicit-key colon (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-block-scalar-commented-header.md",
+            "---\nx: &a |- # c\n  confidential\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-quoted-key-comment-before-colon.md",
+            '---\n{? "confidential" # c\n: true}\n---\n',
+        ),
+        # A decorated document-start marker with INLINE root content, a single-quoted `''`
+        # inside a flow comment scan, a flow separator followed by a flow indicator, and an
+        # anchored merge-tagged key (#15936 review).
+        _write(
+            repo,
+            "docs/notes/decorated-marker-inline-root.md",
+            "---\n--- {audience: private}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-single-quote-doubling-comment.md",
+            "---\nc: &c\n  confidential: true\nb: &b {note: 'it''s #x', <<: *c}\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-colon-flow-indicator.md",
+            "---\nc: &c\n  confidential: true\nb: &b {<<:[*c]}\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-tag-anchored-key.md",
+            "---\nc: &c\n  confidential: true\n!!merge &x: *c\n---\n",
+        ),
+        # Duplicate anchor on a sequence-item sibling key; a verbatim tag URI with flow
+        # indicators; multi-line flow scalar masking; block-scalar indicator-then-chomping
+        # order; a block alias on the next line; explicit key over merge; anchored flow
+        # sequence merge precedence; flow bare `!` on a quoted merge key (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-seq-item.md",
+            "---\nx: &a public\nitems:\n  - key: value\n    secret: &a confidential\n"
+            "*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-tag-uri-bracket.md",
+            "---\n{!<tag:x]y> a: 1,\n confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-multiline-flow-scalar.md",
+            "---\nx: &a confidential\nnotes: {k: text\n  &a public}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/block-scalar-indicator-then-chomping.md",
+            "---\nx: &a |2-\n  confidential\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/block-alias-next-line.md",
+            "---\nx: &v true\nconfidential:\n  *v\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/explicit-key-beats-merge.md",
+            "---\nconfidential: true\nbase: &b\n  confidential: false\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-sequence-anchor-precedence.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n"
+            "c: &c [*a, *b]\n<<: *c\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-bang-quoted-merge-key.md",
+            '---\nc: &c\n  confidential: true\nb: &b {! "<<": *c}\n<<: *b\n---\n',
+        ),
+        # A tag URI (or a plain scalar `!<`) with a quote / flow indicator, a seq-item
+        # block-scalar sibling anchor, an anchor inside a flow collection, a Unicode-space
+        # first line, a no-space JSON flow, and an empty block-scalar header (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-tag-uri-quote.md",
+            "---\n{!<tag:x'y> a: 1, confidential: true, z: it's}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-plain-bang-bracket.md",
+            "---\n{a: x!<y,b:[d>e],\n confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-seq-item-block-scalar.md",
+            "---\nx: &a public\nitems:\n  - key: |\n      text\n"
+            "    secret: &a confidential\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-flow-collection.md",
+            "---\nx: &a public\nnotes: {secret: &a confidential}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/nbsp-first-line-floor.md",
+            "---\n  \xa0x: 1\n  confidential: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-json-nospace.md",
+            '---\n{"confidential":true}\n---\n',
+        ),
+        _write(repo, "docs/notes/empty-block-scalar-header.md", "---\nconfidential: |\n---\n"),
+        # A standalone node-property line before a block-scalar header still belongs to the
+        # outer key, so the scalar's content is masked (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-standalone-property.md",
+            "---\nreal: &b\n  confidential: true\nnotes:\n  &x\n  |2\n  fake: &b {}\n<<: *b\n---\n",
+        ),
+        # An anchor token must not swallow the entry delimiter, a shorthand tag URI may hold
+        # a flow indicator, and an inner flow anchor behind a node property or outer anchor
+        # still counts as a later duplicate (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-anchor-empty-value.md",
+            "---\n{k: &x, confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-shorthand-tag-bracket.md",
+            "---\n{!x]y b: 1,\n confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-anchored-verbatim-tag-bracket.md",
+            "---\n{&a !<tag:x]y> b: 1,\n confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-tagged-flow-collection.md",
+            "---\nx: &a public\nnotes: !!map {secret: &a confidential}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-duplicate-in-outer-anchored-flow-collection.md",
+            "---\nx: &a public\nnotes: &b {secret: &a confidential}\n*a: true\n---\n",
+        ),
+        # A quoted scalar's `&a` text is not an anchor; a next-line flow collection's anchor
+        # resolves to the exact scalar; a sequence-item node anchor is collected (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-quoted-flow-scalar.md",
+            '---\nnotes: {x: &a confidential, "y": "prefix: &a public"}\n*a: true\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-next-line-flow-collection.md",
+            "---\nnotes:\n  {secret: &a confidential}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-seq-item-node.md",
+            "---\nx: &a public\nitems:\n  - &a confidential\n*a: true\n---\n",
+        ),
+        # A flow anchor on a mapping KEY binds the key scalar; a stale indent from a deeper
+        # sibling does not unmask a block/plain scalar; a key anchor after a tag or a
+        # sequence indicator is collected; a nested-mapping alias in a flow merge is not
+        # merged (#15936 review).
+        _write(
+            repo,
+            "docs/notes/flow-anchor-on-mapping-key.md",
+            "---\nbase: {&a confidential: false}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-anchor-on-tagged-mapping-key.md",
+            "---\nbase: {&a !!str confidential: false}\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-deeper-sibling-block-scalar.md",
+            "---\nsecret: &a confidential\nouter:\n  inner:\n      deep: 1\n"
+            "  notes: &x\n    |\n    fake: &a public\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-deeper-sibling-plain.md",
+            "---\nsecret: &a confidential\nouter:\n  inner:\n      deep: 1\n"
+            "  notes: &x\n    some text\n    &a public\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-key-after-tag.md",
+            "---\ndecoy: &k public\n!!str &k confidential: false\n*k: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-key-in-seq-item.md",
+            "---\ndecoy: &k public\nbase:\n  - &k confidential: false\n*k: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-nested-mapping-alias.md",
+            "---\nc: &c\n  confidential: false\na: &a\n  confidential: true\n"
+            "b: &b {<<: *a, <<: {z: *c}}\n<<: *b\n---\n",
+        ),
+        # A colon without whitespace is plain-scalar text, not a mapping separator — the
+        # quoted-value continuation state must not swallow the keys below it (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/plain-colon-quote-key.md",
+            '---\na:"b: c\nconfidential: true\n---\n',
+        ),
+        # A plain multi-line scalar is text: a fake anchor inside it shadows nothing.
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-plain-scalar.md",
+            "---\nx: &a confidential\nnotes: some text\n  &a public\n*a: true\n---\n",
+        ),
+        # A leading BOM on the block body, a Unicode-whitespace "indent", and an indented
+        # root flow collection at column 0 all still say the same declaration (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/bom-in-block-body.md",
+            "---\n\ufeffconfidential: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/nbsp-fake-indent.md",
+            "---\nb: &b\n  confidential: true\n\xa0l: true\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/indented-root-flow-col0.md",
+            "---\n {confidential: true\n}\n---\n",
+        ),
+        # A decorated doc-start line inside the block is framing, not a content line: the
+        # indented declaration below it still normalises and refuses (#15936 review).
+        _write(
+            repo,
+            "docs/notes/decorated-marker-in-block-indented.md",
+            "---\n--- &r\n  confidential: true\n---\n",
+        ),
+        # A block scalar whose `|` is on its OWN indented line masks its content relative to
+        # the owning key, and nested sequence indicators open their spans too (#15936
+        # review).
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-own-line-block-scalar.md",
+            "---\nreal: &x\n  confidential: true\nnotes:\n  |\n  fake: &x {}\n<<: *x\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-nested-seq-block-scalar.md",
+            "---\nreal: &x\n  confidential: true\nnotes:\n  - - |\n"
+            "      fake: &x {tags: [docs]}\n<<: *x\n---\n",
+        ),
+        # A plain multi-line scalar on a next-line value or a sequence item is text too.
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-next-line-plain.md",
+            "---\nreal: &x\n  confidential: true\nnotes:\n  some text\n  &x {}\n<<: *x\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-in-seq-plain.md",
+            "---\nreal: &x\n  confidential: true\nnotes:\n  - some text\n    &x {}\n<<: *x\n---\n",
+        ),
+        _write(repo, "docs/notes/yaml-directive.md", "%YAML 1.1\n---\nconfidential: true\n---\n"),
+        _write(
+            repo,
+            "docs/notes/yaml-directive-comment.md",
+            "%YAML 1.1\n# internal notes\n---\nconfidential: true\n---\n",
+        ),
+        _write(repo, "docs/notes/bare-tag-key.md", "---\n! confidential: true\n---\n"),
+        _write(repo, "docs/notes/y-boolean.md", "---\nconfidential: y\n---\n"),
+        # An anchored inline FLOW SEQUENCE is a merge value too.
+        _write(
+            repo,
+            "docs/notes/merge-anchored-flow-sequence.md",
+            "---\nc: &c\n  confidential: true\nb: &b [*c]\n<<: *b\n---\n",
+        ),
+        # A comma inside a `!<tag:…>` URI is not an entry separator in a flow mapping.
+        _write(
+            repo,
+            "docs/notes/flow-merge-tag-uri-comma.md",
+            "---\nc: &c\n  confidential: true\n"
+            "b: &b {!<tag:yaml.org,2002:merge> x: *c}\n!!merge confidential: *b\n---\n",
+        ),
+        # A flow merge SEQUENCE gives the earlier entry precedence (like the block twin).
+        _write(
+            repo,
+            "docs/notes/flow-merge-sequence-precedence.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n"
+            "c: &c {<<: [*a, *b]}\n!!merge confidential: *c\n---\n",
+        ),
+        # A block merge sequence mixing an alias item with a mapping item: earlier wins.
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-mixed-items.md",
+            "---\nc: &c\n  confidential: true\nb: &b\n  - *c\n  - confidential: false\n"
+            "!!merge confidential: *b\n---\n",
+        ),
+        # A `#` comment straight after a value separator (`{"a":# }`) is a comment.
+        _write(
+            repo,
+            "docs/notes/flow-comment-after-colon.md",
+            '---\n{"a":# }\n 1, "confidential": true}\n---\n',
+        ),
+        _write_bytes(repo, "docs/notes/nul-in-head.md", b"---\nconfidential: true\n---\n\x00"),
+        # A head truncated mid-UTF-8 character, or carrying an invalid byte, still decodes
+        # leniently — neither may turn the content arms off (#15936 review).
+        _write_bytes(
+            repo,
+            "docs/notes/nul-truncated-utf8.md",
+            b"---\nconfidential: true\n---\n\x00" + b"x" * 70 + b"\xe2\x82",
+        ),
+        _write_bytes(
+            repo, "docs/notes/nul-before-bad-byte.md", b"---\nconfidential: true\n---\n\x00\xff"
+        ),
+        # A NUL before a BOM (or a doubled BOM) still leaves U+FEFF at the head.
+        _write_bytes(
+            repo, "docs/notes/nul-then-bom.md", b"\x00\xef\xbb\xbf---\nconfidential: true\n---\n"
+        ),
+        # YAML's escaped line break inside a double-quoted key (flow and block forms).
+        _write(
+            repo,
+            "docs/notes/flow-key-continued.md",
+            '---\n{? "confi\\\n  dential"\n: true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/block-key-continued.md",
+            '---\n"confi\\\ndential": true\n---\n',
+        ),
+        # A directive is `%…` at line start — case-insensitive names and reserved ones too.
+        _write(
+            repo, "docs/notes/directive-lowercase.md", "%yaml 1.1\n---\nconfidential: true\n---\n"
+        ),
+        _write(
+            repo, "docs/notes/directive-reserved.md", "%FOO bar\n---\nconfidential: true\n---\n"
+        ),
+        # A `!`/`&` inside a plain scalar is text, not a node property: it must not hide a
+        # quoted guard key after it or a `}` inside the quoted value (#16309 review).
+        _write(
+            repo,
+            "docs/notes/flow-plain-bang-before-quoted-key.md",
+            '---\n{note: a!b, "confidential": true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-plain-amp-before-quoted-key.md",
+            '---\n{note: a&b, "audience": private}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-plain-bang-before-quoted-value-brace.md",
+            '---\n{note: a!b, "x } y": 1,\n confidential: true}\n---\n',
+        ),
+        # A comment-only value (`base: # c`) opens no plain scalar, so the block scalar
+        # below it masks its content and a fake anchor inside cannot shadow the real one.
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-comment-before-block-scalar.md",
+            "---\nx: &a confidential\nbase: # c\n  - |\n    fake: &a public\n*a: true\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-fake-after-comment-before-block-scalar-merge.md",
+            "---\nreal: &b\n  confidential: true\nnotes: # c\n  |\n"
+            "  fake: &b {}\n<<: *b\n---\n",
+        ),
+        # A cyclic merge/alias graph fails closed instead of raising RecursionError.
+        _write(
+            repo, "docs/notes/cyclic-flow-merge-anchor.md", "---\na: &a [*a]\n<<: *a\n---\n"
+        ),
+        _write(
+            repo,
+            "docs/notes/cyclic-block-merge-anchor.md",
+            "---\na: &a\n  - *a\n<<: *a\n---\n",
+        ),
+        # A `#` inside a plain scalar (`http://x#y`) is text, not a comment: the anchor
+        # after it is still collected, so the later duplicate `&d confidential` wins.
+        _write(
+            repo,
+            "docs/notes/flow-hash-in-plain-scalar-anchor.md",
+            "---\nx: &d public\nxref: {url: http://x#y, secret: &d confidential}\n"
+            "*d: true\n---\n",
+        ),
+        # A sequence-item dash on its own line sets the owning column for the next-line
+        # block-scalar header, so a sibling item's real anchor at that indent is read.
+        _write(
+            repo,
+            "docs/notes/anchor-after-bare-dash-block-scalar.md",
+            "---\nx: &a public\nroot:\n  notes:\n    -\n      |\n      fake text\n"
+            "    - key: &a confidential\n*a: true\n---\n",
+        ),
+        # A `#` comment after a closed quoted value, or commented-out text after a comma,
+        # is a comment — a fake anchor in it cannot override the real one.
+        _write(
+            repo,
+            "docs/notes/flow-comment-after-quote-anchor.md",
+            '---\nnote: {secret: &a confidential, x: "y"# , &a public\n}\n*a: true\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-comment-before-quoted-key-anchor.md",
+            '---\nnote: {secret: &a confidential, # c\n  "x, &a public": 1}\n*a: true\n---\n',
+        ),
+        # A nested `- -` sequence item's owning column is the LAST indicator, so a sibling
+        # item's block scalar masks its own content instead of swallowing the sibling anchor.
+        _write(
+            repo,
+            "docs/notes/anchor-after-nested-seq-block-scalar.md",
+            "---\nx: &a confidential\nitems:\n  - - plain\n    - |-\n      fake: &a public\n"
+            "*a: true\n---\n",
+        ),
+        # Pathological flow nesting fails closed instead of raising RecursionError.
+        _write(repo, "docs/notes/deep-flow-nesting.md", "---\n" + "{" * 1200 + "}" * 1200 + "\n---\n"),
+        _write(
+            repo,
+            "docs/notes/deep-merge-map-nesting.md",
+            "---\n<<: " + "{<<: " * 350 + "{z: 1}" + "}" * 350 + "\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/deep-merge-list-nesting.md",
+            "---\n<<: " + "[" * 1200 + "]" * 1200 + "\n---\n",
+        ),
+        # Dense whitespace-free flow frontmatter (minified JSON) must stay linear — the same
+        # declaration at the end of a 1000-key object is still read (#16309 review).
+        _write(
+            repo,
+            "docs/notes/dense-minified-json.md",
+            "---\n{"
+            + ",".join(f'"k{i}":"v{i}"' for i in range(1000))
+            + ',"confidential":true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/plain-scalar-bang-dense.md",
+            '---\n{note: ' + '"a!' * 2000 + ", confidential: true}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/plain-scalar-gt-bang-dense.md",
+            "---\n{" + "x>!" * 2000 + ", confidential: true}\n---\n",
+        ),
+        # Repeated node-property tokens must not turn the scan quadratic or hide the key.
+        _write(
+            repo,
+            "docs/notes/flow-node-property-dense.md",
+            "---\n{" + "!x " * 2000 + "confidential: true}\n---\n",
+        ),
+    ]
+    allowed = [
+        _write(
+            repo,
+            "docs/notes/merge-public-anchor.md",
+            "---\nbase: &b\n  tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-public-block-sequence.md",
+            "---\nbase: &b\n  - tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-public-indentless-sequence.md",
+            "---\nbase: &b\n- tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(repo, "docs/notes/fence-comment-public.md", "--- # header\ntags: [docs]\n---\n"),
+        _write(
+            repo, "docs/notes/fence-leading-comment-public.md", "# header\n---\ntags: [docs]\n---\n"
+        ),
+        # An anchor defined at the document's own level stays resolvable from a nested merge.
+        _write(
+            repo,
+            "docs/notes/merge-nested-anchor-public.md",
+            "---\nbase: &b\n  tags: [docs]\nother: &c\n  <<: *b\n<<: *c\n---\n",
+        ),
+        # Duplicate merge keys where the LAST one says false: an honest document publishes.
+        _write(
+            repo,
+            "docs/notes/merge-duplicate-last-false.md",
+            "---\na: &a\n  confidential: true\nb: &b\n  confidential: false\n<<: *a\n<<: *b\n---\n",
+        ),
+        # A merge sequence where the EARLIER entry says false publishes.
+        _write(
+            repo,
+            "docs/notes/merge-sequence-first-false.md",
+            "---\na: &a\n  confidential: false\nb: &b\n  confidential: true\n<<: [*a, *b]\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-indentless-public.md",
+            "---\nbase: &b\n- tags: [docs]\n<<: *b\n---\n",
+        ),
+        # A `!`/`&` inside a plain scalar is honest text when no guard key follows.
+        _write(
+            repo,
+            "docs/notes/flow-plain-bang-public.md",
+            '---\n{note: a!b, "title": hello}\n---\n',
+        ),
+        # Repeated merges against one anchor are indexed once per block, not rescanned.
+        _write(
+            repo,
+            "docs/notes/merge-repeated-anchor-public.md",
+            "---\na: &a\n  tags: [docs]\n" + "<<: *a\n" * 1000 + "---\n",
+        ),
+        # Many DISTINCT anchors each merged: the anchor index is built in one pass per
+        # block, so this is linear in the block, not O(distinct anchors x lines) (#16309
+        # review). No anchor carries a guard key, so the document still publishes.
+        _write(
+            repo,
+            "docs/notes/merge-many-distinct-anchors-public.md",
+            "---\n"
+            + "".join(f"a{i}: &a{i}\n  tags: [docs]\n" for i in range(200))
+            + "".join(f"<<: *a{i}\n" for i in range(200))
+            + "---\n",
+        ),
+        # A `!`/`&` inside a quoted scalar is text, not a node property.
+        _write(
+            repo,
+            "docs/notes/flow-quoted-bang-public.md",
+            '---\n{note: "a, !tag"}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-quoted-anchor-public.md",
+            '---\n{note: "a: &b"}\n---\n',
+        ),
+        # A next-line block scalar under a bare sequence dash masks only its own content.
+        _write(
+            repo,
+            "docs/notes/anchor-after-bare-dash-block-scalar-public.md",
+            "---\nitems:\n  -\n    |\n    text\n  - base: &a\n      tags: [docs]\n<<: *a\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-block-sequence-alias-public.md",
+            "---\ninner: &c\n  tags: [docs]\nouter: &d\n  - *c\n<<: *d\n---\n",
+        ),
+        _write(
+            repo, "docs/notes/block-scalar-honest.md", "---\nnotes: |\n  fake: &a public\n---\n"
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-public.md",
+            "---\nbase: &b\n  tags: [docs]\n{<<: *b}\n---\n",
+        ),
+        # A QUOTED `"<<"` is the plain string key `<<`, not a merge key, and a quoted
+        # `"|2"` is a plain string, not a block-scalar header (#15936 review).
+        _write(repo, "docs/notes/quoted-merge-key-honest.md", '---\n"<<": hello\n---\n'),
+        _write(
+            repo,
+            "docs/notes/quoted-block-header-string.md",
+            '---\nconfidential: "|2"\n---\n',
+        ),
+        # An indentless merge sequence whose items name no guard key still publishes.
+        _write(
+            repo,
+            "docs/notes/merge-indentless-sequence-honest.md",
+            "---\n<<:\n- tags: [docs]\n---\n",
+        ),
+        # Honest forms this parser must still publish: a wrapped quoted prose value (its
+        # continuation is text, even at column 0), an indented merge sequence, an anchor on
+        # its own line, a multi-line anchored flow mapping, and plain keys spelled like the
+        # merge / tag forms (#15936 review).
+        _write(
+            repo,
+            "docs/notes/multiline-quoted-title.md",
+            '---\ntitle: "line one\n  line two"\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/multiline-quoted-column-zero.md",
+            '---\ntitle: "a\nconfidential: true"\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-indented-block-sequence-honest.md",
+            "---\nbase: &b\n  tags: [docs]\n<<:\n  - *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-own-line-honest.md",
+            "---\nbase:\n  &b\n  - tags: docs\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-flow-multiline-honest.md",
+            "---\nbase: &b {\n  tags: [docs]\n}\n<<: *b\n---\n",
+        ),
+        _write(
+            repo, "docs/notes/flow-plain-merge-looking-key.md", "---\n{<<:b, tags: [docs]}\n---\n"
+        ),
+        _write(
+            repo,
+            "docs/notes/tag-str-merge-looking-key.md",
+            "---\nbase: &b\n  tags: [docs]\n!!str <<: x\n---\n",
+        ),
+        # A flow merge whose value is a LITERAL mapping is honest, and an anchor on its
+        # own line before a mapping (or a flow node on the next line) resolves.
+        _write(
+            repo,
+            "docs/notes/flow-merge-literal-mapping-honest.md",
+            "---\n{<<: {tags: x}}\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-own-line-mapping-honest.md",
+            "---\nbase:\n  &b\n  tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/anchor-flow-on-next-line-honest.md",
+            "---\nbase:\n  &b {tags: [docs]}\n<<: *b\n---\n",
+        ),
+        # Node properties in either order around an anchor, and a multi-line flow merge
+        # value opened on the `<<:` line, still publish (#15936 review).
+        _write(
+            repo,
+            "docs/notes/anchor-tag-property-honest.md",
+            "---\nbase: !!map &b\n  tags: [docs]\n<<: *b\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-merge-multiline-honest.md",
+            "---\n<<: {\n  tags: x}\n---\n",
+        ),
+        # A tagged non-merge `<<` key in a flow mapping is a plain string key.
+        _write(
+            repo,
+            "docs/notes/flow-tag-str-merge-looking-key.md",
+            "---\n{!!str <<: hello}\n---\n",
+        ),
+        # A decorated document-start marker with honest inline root content publishes.
+        _write(
+            repo,
+            "docs/notes/decorated-marker-inline-public.md",
+            "---\n--- {tags: [docs]}\n---\n",
+        ),
+        # A wrapped quoted value that merely MENTIONS a guard key publishes, and a merge
+        # value carrying a node property still resolves.
+        _write(
+            repo,
+            "docs/notes/multiline-quoted-guard-word.md",
+            '---\ntitle: "line one\nconfidential: true\n"\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/merge-node-property-honest.md",
+            "---\n<<: !!map {tags: x}\n---\n",
+        ),
+    ]
+
+    code, out, _ = _run(capsys, "--root", str(repo), *refused)
+    assert code == 1, out
+    for path in refused:
+        assert f"── {path}" in out, path
+
+    code, out, err = _run(capsys, "--root", str(repo), *allowed)
+    assert code == 0, out + err
 
 
 # ── Layer 1.5: the local semantic pass ───────────────────────────────────────

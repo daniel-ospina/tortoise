@@ -353,7 +353,7 @@ def _document_writers_in_source(text: str, filename: str) -> dict[str, str]:
             and child.id in module_consts
         ]
         src = " ".join(parts)
-        if "MERGE (s:Source" in src and "documentKind" in src:
+        if "MERGE (s:Source" in src and "s.documentKind" in src:
             writers[f"{filename}::{node.name}"] = src
     return writers
 

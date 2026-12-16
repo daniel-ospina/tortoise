@@ -55,13 +55,7 @@ CYPHER = "MATCH (n {v: $v}) RETURN n"
 
 
 class _EmptyResult:
-    """The vendor ``QueryResult`` shape with no rows.
-
-    A real ``falkordb`` handle answers a ``RETURN`` with a result object; the
-    projection's Point edge fold reads the node's final ``tags`` through
-    ``.result_set`` (#2897), so a fake that returns a bare forwarded-verb
-    sentinel is no longer a faithful stand-in for that one read.
-    """
+    """Replay reads graph rows, including tags and explicit type assignments."""
 
     def __init__(self) -> None:
         self.result_set: list = []
@@ -70,21 +64,16 @@ class _EmptyResult:
 class _FakeHandle:
     """Stand-in for a graph handle: records EVERY verb that reaches the wire."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, result: object = "SENTINEL-REACHED-HANDLE") -> None:
         self.calls: list[tuple] = []
+        self.result = result
 
     def _record(self, verb: str, *args, **kwargs):
         self.calls.append((verb, args, kwargs))
-        return "SENTINEL-REACHED-HANDLE"
+        return self.result
 
     def query(self, q, params=None, timeout=None):
-        sentinel = self._record("query", q, params, timeout)
-        # #2897: the tag-sync fold issues this one indexed RETURN and reads
-        # ``.result_set`` off it; answer with an empty result (no tags) so the
-        # fold is a no-op and every other assertion keeps the sentinel.
-        if "RETURN n.tags" in q:
-            return _EmptyResult()
-        return sentinel
+        return self._record("query", q, params, timeout)
 
     def ro_query(self, q, params=None, timeout=None):
         return self._record("ro_query", q, params, timeout)
@@ -844,7 +833,7 @@ def test_the_journal_write_path_tolerates_an_unholdable_number():
     (``proj.g.query``) is still refused. Removing the exemption from ``apply``
     reds the first half; a refusal that leaks into the journal path reds it too.
     """
-    handle = _FakeHandle()
+    handle = _FakeHandle(result=_EmptyResult())
     proj = object.__new__(FalkorProjection)
     proj.g = _GuardedGraph(handle, proj)
     proj._skip_guard = False
@@ -854,7 +843,13 @@ def test_the_journal_write_path_tolerates_an_unholdable_number():
         "type": "PointAdded",
         "point": {"id": "p1", "content": "hello", "confidence": OUT_OF_DOMAIN},
     })
-    assert handle.calls, "the journal write path must reach the handle (#5011)"
+    # A double can equal 2**70 while bypassing the integer range check.
+    assert any(
+        isinstance(value, int) and value == OUT_OF_DOMAIN
+        for _, args, _ in handle.calls
+        for arg in args if isinstance(arg, dict)
+        for value in arg.values()
+    ), "the journaled integer must reach the handle (#5011)"
     live, live_handle = _guarded()
     with pytest.raises(UnrepresentableNumberError):
         live.query(CYPHER, {"v": OUT_OF_DOMAIN})

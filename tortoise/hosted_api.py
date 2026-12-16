@@ -5482,21 +5482,28 @@ async def _dispatch_webhooks(org_id: str, graph_namespace: str | None = None,
 # owes a delivery right now, and dispatch only the graphs that do.
 #
 # COST (the indicator this had to be measured against). Per pass: ONE
-# `list_graphs()` + ONE `MATCH (m:GraphEventMeta) RETURN max(m.last_seq)` + ONE
-# `MATCH (s:ContextSubscription) WHERE <due> AND <behind> RETURN count(s)` per
-# EXISTING tenant graph, plus one SDK open ONLY for the graphs that answered
-# yes. A no-subscription graph therefore costs two node/label reads that create
-# NO node and NO index (`webhook_delivery.due_subscription_count` takes a raw
-# graph handle for exactly this reason — see its docstring), and a tenant that
-# has never registered a webhook never gets an SDK, a projection, a journal bind
-# or an embedder warm-up from this path at all.
+# `list_graphs()` + per EXISTING tenant graph ONE time-only
+# `MATCH (s:ContextSubscription) WHERE <due> RETURN count(s)` (the #16399
+# early-out) — and ONLY for a graph with something temporally due,
+# `MATCH (m:GraphEventMeta) RETURN max(m.last_seq)` (the head) plus the
+# two-clause `WHERE <due> AND <behind> RETURN count(s)`; plus one SDK open ONLY
+# for the graphs that answered yes. A no-subscription graph therefore costs ONE
+# label read (no head read at all) that creates NO node and NO index
+# (`webhook_delivery.due_subscription_count` takes a raw graph handle for
+# exactly this reason — see its docstring), and a tenant that has never
+# registered a webhook never gets an SDK, a projection, a journal bind or an
+# embedder warm-up from this path at all.
 #
-# ⚠️ ONE CONDITIONAL THIRD READ. A graph whose `:GraphEventMeta.last_seq` is
+# ⚠️ ONE CONDITIONAL EXTRA READ. A graph whose `:GraphEventMeta.last_seq` is
 # ABSENT or not a trustworthy position (a non-number — including a numeric
 # string, which `event_store.next_seq` refuses to coerce — a negative, a
-# `bool`, or a non-integral float) makes the head fall back to
-# `MATCH (e:GraphEvent) RETURN max(e.seq)` — the label aggregate the steady path
-# deliberately avoids — so a broken graph pays a scan per pass, and it keeps
+# `bool`, or a non-integral float) makes the head fall back — on the `graph` /
+# `mirror` rungs — to `MATCH (e:GraphEvent) RETURN max(e.seq)`, the label
+# aggregate the steady path deliberately avoids; on the record-reading rungs
+# (`record_read` / `record_only`) it is `_record_head_seq(tenant, graph)`
+# instead, which never scans `:GraphEvent` and can RAISE (#16399 — the
+# time-only early-out above skips that read when nothing is due). So a broken
+# graph pays a scan per pass, and it keeps
 # paying it, and the counter does not become trustworthy on its own:
 # `next_seq` REFUSES a non-number, a `bool`, a negative and one at/above
 # `event_store.MAX_SEQ`, and leaves them unchanged; only a non-integral float is
@@ -16569,7 +16576,8 @@ async def create_object(body: CreateObjectRequest, request: Request,
     # off-loop twin takes the same `sdk=` and forwards it to the count (a second
     # `_check_org_limit` beside it would count twice and open two 402 paths).
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the kind must not widen the graph's own approval set. #9572: only a
     # NAMED kind is checked — an absent one is not a kind, and the fold supplies
     # the ``'other'`` default ON CREATE. #9572 review P2: BLANK is not a kind
@@ -16580,6 +16588,9 @@ async def create_object(body: CreateObjectRequest, request: Request,
     _okind = named_kind(body.objectKind)
     if _okind is not None:
         await _require_approved_kind(sdk, _okind, door="create_object")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         props = {}
         if body.status:
@@ -16601,7 +16612,19 @@ async def create_object(body: CreateObjectRequest, request: Request,
         # worker thread so THIS pinned call cannot freeze the single event loop
         # while it runs. Same asyncio.to_thread pattern as /v1/search;
         # response and error semantics are unchanged.
-        node = await asyncio.to_thread(sdk._create_object, body.name, **props)
+        # #16385: thread the off-loop cache-fold verdict into the worker as data
+        # so the record-first writer skips FalkorDB on over-cap and fails closed
+        # with QuotaExceededError on journal-less deployments.
+        def _write_object() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_object(body.name, **props)
+
+        node = await asyncio.to_thread(_write_object)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_object failed")
@@ -16645,21 +16668,35 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     # writes (`_check_org_limit`'s `sdk:` doc) — and the ONE gate is the
     # off-loop twin, forwarding that same `sdk=` to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the same input constraint as /v1/objects, on the subject door
     # (#9572: only a NAMED kind — see CreateObjectRequest; BLANK is not a kind,
     # per ``kind_fallbacks.named_kind``).
     _skind = named_kind(body.subjectKind)
     if _skind is not None:
         await _require_approved_kind(sdk, _skind, door="create_subject")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sync FalkorDB I/O — off-loaded off the event loop (see
         # create_object above for the pattern and rationale). #9572: forward the
         # kind ONLY when the caller named one, so a bare re-create cannot reset
         # a stored kind to the default.
+        # #16385: thread the off-loop cache-fold verdict into the worker as data.
         _kind = ({"subjectKind": _skind} if _skind is not None else {})
-        node = await asyncio.to_thread(
-            sdk._create_subject, body.name, **_kind)
+
+        def _write_subject() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_subject(body.name, **_kind)
+
+        node = await asyncio.to_thread(_write_subject)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_subject failed")
@@ -16690,7 +16727,15 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    # #16385: plain POST /v1/points is record-first (`PointAdded`); when
+    # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
+    # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
+    _point_truth_carried = not bool(body.about_object)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
         # I/O — both run in ONE worker thread (a single hand-off keeps the
@@ -16719,13 +16764,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # not clear; `update_knowledge` does.
             if body.goalState is not None:
                 _author_props["goalState"] = body.goalState
-            out = sdk._create_point(
-                content=body.content,
-                kind=body.kind,
-                tags=body.tags,
-                dedup=body.dedup,
-                **_author_props,
-            )
+            with cache_fold_denial_scope(cache_fold):
+                out = sdk._create_point(
+                    content=body.content,
+                    kind=body.kind,
+                    tags=body.tags,
+                    dedup=body.dedup,
+                    **_author_props,
+                )
             if body.about_object:
                 # #1643: ID-based edge (never the name-resolution path, which
                 # mints Subject stubs on miss — #334 class).
@@ -16742,6 +16788,11 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         result = await asyncio.to_thread(_write_point)
     except HTTPException:
         raise
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_point failed")
@@ -16770,24 +16821,25 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `_DREAM_DRAIN_GRAPHS`.)
     # (`_data_sdk` refuses the falsy-namespace org first with 403
     # GRAPH_NOT_FOUND, so that shape is latent rather than live.)
-    _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
-    _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
-                   # graph-bound key → ITS custom graph; org-wide/session →
-                   # the org-keyed drain, which opens the org's DEFAULT graph
-                   # — i.e. the same graph THIS request used, historical or
-                   # promoted
-                   graph_namespace=_dream_ns,
-                   # #9188: the record's tenant for the SAME graph, resolved
-                   # once from THIS request's credential. Nothing else in the
-                   # drain knows it (`_open_sdk` opens a namespace, not a
-                   # tenant), and an armed lane otherwise refuses every
-                   # dream-emitted record `no_tenant`.
-                   record_tenant=_dream_record_tenant(org, _dream_ns),
-                   # #10452 review P2: …and the GRAPH that tenant names, from
-                   # the SAME credential and the same instant, so the drain
-                   # cannot open a different one. I/O-FREE: this is the
-                   # resolver `_data_sdk` opened with on this very request.
-                   default_graph_name=_default_graph_name(org))
+    if cache_fold is None:
+        _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
+        _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
+                       # graph-bound key → ITS custom graph; org-wide/session →
+                       # the org-keyed drain, which opens the org's DEFAULT graph
+                       # — i.e. the same graph THIS request used, historical or
+                       # promoted
+                       graph_namespace=_dream_ns,
+                       # #9188: the record's tenant for the SAME graph, resolved
+                       # once from THIS request's credential. Nothing else in the
+                       # drain knows it (`_open_sdk` opens a namespace, not a
+                       # tenant), and an armed lane otherwise refuses every
+                       # dream-emitted record `no_tenant`.
+                       record_tenant=_dream_record_tenant(org, _dream_ns),
+                       # #10452 review P2: …and the GRAPH that tenant names, from
+                       # the SAME credential and the same instant, so the drain
+                       # cannot open a different one. I/O-FREE: this is the
+                       # resolver `_data_sdk` opened with on this very request.
+                       default_graph_name=_default_graph_name(org))
     # Log audit event
     await _async_audit(
         request, org["org_id"], "point_create",
@@ -16920,13 +16972,29 @@ async def list_points(
     # governs what is delivered, so the route's ``le=1000`` stays the caller's
     # ceiling and no cap VALUE changes here (only its marking).
     params: dict = {"limit": limit + 1}
-    if kind:
-        conditions.append("n.pointKind = $kind")
-        params["kind"] = kind
     def _fetch_rows() -> list:
         proj = sdk._get_proj()
         q_conditions = list(conditions)
         q_params = dict(params)
+        if kind:
+            _expanded = sdk._read_filter_kinds(kind)
+            _kcids = sdk._resolve_filter_kind_concept_ids(
+                proj, kind, entity_type="point",
+            )
+            if len(_expanded) == 1:
+                if _kcids:
+                    q_conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                    q_params["kcids"] = _kcids
+                else:
+                    q_conditions.append("n.pointKind = $kind")
+                q_params["kind"] = _expanded[0]
+            else:
+                if _kcids:
+                    q_conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
+                    q_params["kcids"] = _kcids
+                else:
+                    q_conditions.append("n.pointKind IN $kinds")
+                q_params["kinds"] = _expanded
         if tag:
             # Query via TAGGED edges to SKOS Topic :Concepts with downward
             # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
@@ -25045,7 +25113,9 @@ _SWEEP_EVENT_DELETE_CYPHER = (
     "WITH count(s) AS present "
     "WHERE present = 0 "
     "MATCH (e:Event) WHERE e.eventId = $eid DETACH DELETE e "
-    "RETURN count(e)"
+    "WITH e, e.eventId AS eid "
+    "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DELETE pin "
+    "RETURN count(DISTINCT e)"
 )
 
 
@@ -27197,7 +27267,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                         "WITH count(s) AS present "
                         "WHERE present = 0 "
                         "MATCH (p:Point) WHERE p.id IN $ids DETACH DELETE p "
-                        "RETURN count(p)",
+                        # A nonempty sweep journals the full set below, including
+                        # record-only turns. The guard must also gate their pins.
+                        "WITH count(p) AS removed WHERE removed > 0 "
+                        "UNWIND $ids AS pid "
+                        "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + pid}) DELETE pin "
+                        "RETURN coalesce(max(removed), 0)",
                         params={"sid": session_id, "ids": point_ids},
                     )
                     # #7951: journal the sweep ONLY when the guarded delete
@@ -27266,7 +27341,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     "WITH count(s) AS present "
                     "WHERE present = 0 "
                     "MATCH (src:Source {url:$url}) DETACH DELETE src "
-                    "RETURN count(src)",
+                    "WITH src, coalesce(src.id, src.url) AS srcId "
+                    "OPTIONAL MATCH (pin:Meta {key:'skos:Source:' + srcId}) DELETE pin "
+                    "RETURN count(DISTINCT src)",
                     params={"sid": session_id, "url": f"session:{session_id}"},
                 )
                 source_removed = bool(
@@ -33259,7 +33336,8 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    never deletes the issue/entity it referenced).
         deleted_point_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
-            "DETACH DELETE p RETURN p.id",
+            "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + p.id}) "
+            "DETACH DELETE p, pin RETURN DISTINCT p.id",
             params={"sid": session_id},
         ).result_set
         # #7951: journal each removed Point FROM THE DELETE'S OWN RESULT
@@ -33323,16 +33401,23 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
             _named = {r[0] for r in deleted_point_rows if r and r[0]}
             _record_turn_ids = _record_session_turn_ids(session_id,
                                                         _record_tenant)
-            for _tid in _record_turn_ids or ():
-                if _tid in _named:
-                    continue
-                _named.add(_tid)
-                sdk._journal_entity_mutation("Point", _tid, "delete")
+            # A record-only turn can retain an explicit type after eviction.
+            # End it only on this hard delete, using the tenant's own turn IDs.
+            _record_only = [tid for tid in dict.fromkeys(_record_turn_ids or ())
+                            if tid not in _named]
+            if _record_only:
+                proj.g.query(
+                    "UNWIND $ids AS tid MATCH (pin:Meta {key:'skos:Point:' + tid}) DELETE pin",
+                    params={"ids": _record_only},
+                )
+                for _tid in _record_only:
+                    sdk._journal_entity_mutation("Point", _tid, "delete")
 
         # 4) the sessionCaptured provenance Event(s) by the collected ids.
         if event_ids:
             proj.g.query(
-                "MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e",
+                "UNWIND $ids AS eid OPTIONAL MATCH (e:Event {eventId:eid}) "
+                "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DETACH DELETE e, pin",
                 params={"ids": event_ids},
             )
             # #7951: journal each removed Event (fold keys on `eventId`).
@@ -33340,10 +33425,7 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
                 sdk._journal_entity_mutation("Event", _eid, "delete")
 
         # 5) the agentSession Source stub (url = session:{id}) + the Session.
-        proj.g.query(
-            "MATCH (src:Source {url:$url}) DETACH DELETE src",
-            params={"url": url},
-        )
+        proj._delete_typed_entity("Source", "url", url, delete_missing=True)
         proj.g.query(
             "MATCH (s:Session {id:$sid}) DETACH DELETE s",
             params={"sid": session_id},
@@ -40690,7 +40772,7 @@ def _filter_tortoise_export_snapshot(
     live_only: bool = False,
     exclude_episodic: bool = False,
 ) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, int]]:
-    from tortoise.export_formats import _is_episodic_node, _is_non_live_node
+    from tortoise.export_formats import _is_episodic_node, _is_non_live_node, _is_type_pin
 
     #: One accumulator for the whole export, so the count the caller is told is the
     #: number of credential spans this response actually rewrote (see
@@ -40699,14 +40781,19 @@ def _filter_tortoise_export_snapshot(
     redaction_counts: dict[str, int] = {}
 
     def _keep_node(labels: list[str], props: dict) -> bool:
+        if (live_only or exclude_episodic) and _is_type_pin(labels, props):
+            return False
         if live_only and _is_non_live_node(props):
             return False
         return not (exclude_episodic and _is_episodic_node(labels, props))
 
-    kept_points = [
-        _redact_export_value(p, counts=redaction_counts) for p in points
-        if _keep_node(["Point"], p)
-    ]
+    kept_points = []
+    excluded_ids: set[str] = set()
+    for point in points:
+        if _keep_node(["Point"], point):
+            kept_points.append(_redact_export_value(point, counts=redaction_counts))
+        elif point.get("id"):
+            excluded_ids.add(str(point["id"]))
     kept_entities = [
         _redact_export_value(e, counts=redaction_counts) for e in entities
         if _keep_node(list(e.get("labels") or []), e)
@@ -40720,10 +40807,24 @@ def _filter_tortoise_export_snapshot(
     # `format=jsonld`/`turtle` kept the non-episodic ones — one endpoint, two
     # answers. `live_only` had the symmetric gap (no non-live test on events at all),
     # and `_keep_node` already applies both.
-    kept_events = [
-        _redact_export_value(ev, counts=redaction_counts) for ev in events
-        if _keep_node(["Event"], ev)
-    ]
+    # Revisions carry edited content and assignments without repeating the
+    # original kind. The feed may be newest first and the owner already cold.
+    if exclude_episodic:
+        for ev in events:
+            payload = ev.get("payload")
+            if (str(ev.get("type")).startswith("Point") and isinstance(payload, dict)
+                    and payload.get("id") and _is_episodic_node(["Event"], ev)):
+                excluded_ids.add(str(payload["id"]))
+    kept_events = []
+    for ev in events:
+        if not _keep_node(["Event"], ev):
+            continue
+        payload = ev.get("payload")
+        if (excluded_ids and str(ev.get("type")).startswith("Point") and isinstance(payload, dict)
+                and any(str(payload[k]) in excluded_ids for k in ("id", "new_id", "corrected_by")
+                        if payload.get(k))):
+            continue
+        kept_events.append(_redact_export_value(ev, counts=redaction_counts))
 
     kept_ids: set[str] = set()
     for p in kept_points:

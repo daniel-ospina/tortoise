@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -137,7 +138,9 @@ def test_l3_outcomes_schema_scripted_smoke_and_fail_closed_pi():
     # Fail-closed `--transport pi` with stripped PATH -> non-zero exit + complete=False
     pi_fail = subprocess.run(
         [sys.executable, str(EVAL_DIR / "l3_outcomes.py"), "--transport", "pi", "--limit-per-stratum", "1", "--rollouts", "1", "--json"],
-        env={"PATH": "", "PYTHONPATH": str(REPO_ROOT)},
+        # Actions Python needs its shared library even when pi is absent.
+        env={"PATH": "", "PYTHONPATH": str(REPO_ROOT),
+             **{k: os.environ[k] for k in ("LD_LIBRARY_PATH",) if k in os.environ}},
         capture_output=True, text=True, timeout=30,
     )
     assert pi_fail.returncode != 0
@@ -354,7 +357,9 @@ def test_e1_coordination_shared_graph_archetypes_and_fail_closed_pi():
     # Fail-closed `--transport pi`: stripped PATH -> non-zero exit + complete=False
     pi_fail = subprocess.run(
         [sys.executable, str(EVAL_DIR / "e1_coordination.py"), "--transport", "pi", "--json"],
-        env={"PATH": "", "PYTHONPATH": str(REPO_ROOT)},
+        # Actions Python needs its shared library even when pi is absent.
+        env={"PATH": "", "PYTHONPATH": str(REPO_ROOT),
+             **{k: os.environ[k] for k in ("LD_LIBRARY_PATH",) if k in os.environ}},
         capture_output=True, text=True, timeout=30,
     )
     assert pi_fail.returncode != 0

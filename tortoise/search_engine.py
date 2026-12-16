@@ -1835,7 +1835,8 @@ def aggregate_currency(links: Iterable[tuple[str, str]]) -> str:
     return "unknown"
 
 
-def read_currency_links(graph, point_ids: Iterable[str]) -> dict[str, list[dict]]:
+def read_currency_links(graph, point_ids: Iterable[str], *,
+                        snapshots: dict[str, tuple] | None = None) -> dict[str, list[dict]]:
     """#5581 — the ``(remembered, current)`` pair behind every ``extractedFrom``
     link of every requested Point, as one query.
 
@@ -1875,11 +1876,11 @@ def read_currency_links(graph, point_ids: Iterable[str]) -> dict[str, list[dict]
     rows = graph.query(
         "MATCH (n:Point)-[ef:extractedFrom]->(s:Source) "
         "WHERE n.id IN $ids "
-        "RETURN n.id, s.url, ef.sourceVersion, s.contentHash",
+        + _decoration_return("n.id, s.url, ef.sourceVersion, s.contentHash", snapshots),
         params={"ids": ids},
     ).result_set
     out: dict[str, list[dict]] = {}
-    for pid, url, remembered, current in rows:
+    for pid, url, remembered, current in _decoration_rows(rows, snapshots):
         recorded = version_operand(remembered)
         now = version_operand(current)
         out.setdefault(pid, []).append({
@@ -3317,8 +3318,7 @@ def run_fts_query(
     # it does not weaken any status/kind predicate — `record_lexical` applies the
     # same `#689` and D10 cages in SQL — and it never turns a retrieval
     # accelerator into a 500: an unarmed, unreachable or declining record falls
-    # through to the graph branch below, which is byte-identical to the pre-#15597
-    # path.
+    # through to the graph branch below with the remaining read budget.
     # ⚠️ READ THAT WITH THE PLACEMENT (#15597 review round 3): on an ARMED store
     # `graph_text_index` has RETIRED the graph's fulltext indexes, so this
     # fall-through is a PROJECTION-LAG path, not a safety net. A record outage
@@ -3336,6 +3336,11 @@ def run_fts_query(
     # RRF discards leg scores, so a fused read is unaffected; the single-leg arm
     # compares a caller's `threshold` against it, and a floor above 0 was already
     # inert against the graph's scale. Declared, not hidden.
+    from .graph_text_index import enabled as graph_fts_enabled
+
+    _reserve_graph = pg_text is not None and graph_fts_enabled()
+    _started = time.monotonic() if pg_text is not None else 0.0
+
     def _record_primary() -> list[tuple[str, float]] | None:
         """The RECORD's lexical page, or ``None`` when it could not answer.
 
@@ -3354,17 +3359,41 @@ def run_fts_query(
         _why = getattr(pg_text, "residency_reason", None)
         _why_from = getattr(pg_text, "residency_source", None)
         _why_read = getattr(pg_text, "residency_declaration_read", None)
+        verifying = False
         try:
-            rows = pg_text(entity_type, query, int(limit), excluded_statuses,
-                           keep_numeric=keep_numeric,
-                           expansion_terms=expansion_terms)
+            if _reserve_graph:
+                # #15546: statement_timeout cannot bound connection setup or
+                # the whole transaction. Leave a third of the shared deadline
+                # for graph FTS. Only the tenant-bound read may outlive this
+                # wait. The worker never writes to the trace or uses the graph.
+                pending: dict = {}
+                with _leg_executor(1, pending) as pool:
+                    future = pool.submit(pg_text, entity_type, query, int(limit),
+                                         excluded_statuses, keep_numeric=keep_numeric,
+                                         expansion_terms=expansion_terms)
+                    pending[future] = "record_text"
+                    wait_ms = remaining_read_ms(_started, timeout_ms * 2 // 3)
+                    rows = future.result(timeout=wait_ms / 1000)
+            else:
+                rows = pg_text(entity_type, query, int(limit), excluded_statuses,
+                               keep_numeric=keep_numeric,
+                               expansion_terms=expansion_terms)
+            # A completed record read can nominate rows whose kind has
+            # since changed in the graph. Check those on the calling
+            # thread, never in the record worker that may outlive us.
+            verify = getattr(pg_text, "verify_residents", None)
+            if rows and verify is not None:
+                verifying = True
+                rows = verify(rows, remaining_read_ms(_started, timeout_ms))
         except Exception as e:  # noqa: BLE001, RUF100 — the graph may still answer
             logger.info(
                 "record lexical leg did not answer (%s: %s) — falling back to "
                 "the graph", type(e).__name__, e)
             if leg_trace is not None:
                 leg_trace.append(_trace_entry(
-                    "fts", ran=True, degraded=False,
+                    # A failed resident check leaves actual matches unresolved,
+                    # even with residency reporting off and a healthy fallback.
+                    "fts", ran=True, degraded=verifying,
                     reason="record_text_declined", count=0,
                     declined=True, provenance="record_lexical", residency=_why,
                     residency_source=_why_from,
@@ -3384,6 +3413,8 @@ def run_fts_query(
     if _primary:
         _record(ran=True, degraded=False, reason="ok", count=len(_primary))
         return _primary
+    if _reserve_graph:
+        timeout_ms = remaining_read_ms(_started, timeout_ms)
 
     if not _breaker_allow("fts"):
         logger.warning("FTS circuit breaker OPEN — skipping FTS strategy")
@@ -5322,6 +5353,8 @@ def run_structural_query(
     excluded_statuses: tuple | None = None,
     leg_trace: list[dict] | None = None,
     context: str | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
 ) -> list[tuple[str, float]]:
     """Run structural/kind query via range indexes.
 
@@ -5412,7 +5445,22 @@ def run_structural_query(
         params = {}
         if entity_type == "operator":
             conditions.append("n.is_operator = true")
-        if kind:
+        if kinds or kind_concept_ids:
+            kcid_field = "genreConceptId" if entity_type == "document" else "kindConceptId"
+            kind_clauses: list[str] = []
+            if kinds:
+                kind_list = list(kinds)
+                if len(kind_list) == 1:
+                    kind_clauses.append(f"n.{kind_field} = $kind")
+                    params["kind"] = kind_list[0]
+                else:
+                    kind_clauses.append(f"n.{kind_field} IN $kinds")
+                    params["kinds"] = kind_list
+            if kind_concept_ids:
+                kind_clauses.append(f"n.{kcid_field} IN $kcids")
+                params["kcids"] = list(kind_concept_ids)
+            conditions.append("(" + " OR ".join(kind_clauses) + ")" if len(kind_clauses) > 1 else kind_clauses[0])
+        elif kind:
             conditions.append(f"n.{kind_field} = $kind")
             params["kind"] = kind
 
@@ -5798,10 +5846,11 @@ def _leg_executor(max_workers: int, futures: dict):
     ⚠️ DECLARED RESIDUAL: these are non-daemon ``ThreadPoolExecutor`` threads,
     and ``concurrent.futures`` joins them at interpreter exit. Pre-change the
     request thread had already waited them out, so a SIGTERM found none; now a
-    graceful shutdown can wait out **one straggler per leg still running at the
-    deadline — up to three**, since the pool is ``max_workers=3`` and all three
+    graceful shutdown can wait out **one straggler per worker still running at the
+    deadline**. The outer pool is ``max_workers=3`` and all three
     legs (fts, vector, structural) are submitted together and can all be
-    outstanding when ``as_completed`` raises. ``hosted_api.py`` records this
+    outstanding when ``as_completed`` raises. With graph fallback enabled the FTS
+    leg can also leave a single record read outstanding (#15546). ``hosted_api.py`` records this
     class for the offload pools (*"ThreadPoolExecutor workers can delay
     interpreter exit by up to ~85 s"*).
 
@@ -5887,7 +5936,8 @@ def degradation_chain(
     entity_type: str = "point",
     limit: int = 20,
     is_embedded: bool = True,
-    expanded_kinds=None,  # accepted for SDK compat; kind expansion is post-retrieval (sdk.py)
+    expanded_kinds=None,  # forwarded to structural only when explicitly non-None (#15784)
+    kind_concept_ids: Sequence[str] | None = None,
     elevated_timeout_ms: int | None = None,
     vector_index_api: str | None = None,
     excluded_statuses: tuple | None = None,
@@ -6091,12 +6141,17 @@ def degradation_chain(
             )] = "vector"
 
         if strategies.get("structural"):
+            _struct_kwargs = _runner_kwargs("structural")
+            if expanded_kinds is not None:
+                _struct_kwargs["kinds"] = tuple(expanded_kinds)
+            if kind_concept_ids is not None:
+                _struct_kwargs["kind_concept_ids"] = tuple(kind_concept_ids)
             futures[executor.submit(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
                     run_structural_query)), graph, kind,
                 entity_type=entity_type, limit=limit,
                 timeout_ms=runner_timeout, excluded_statuses=excluded_statuses,
-                **_runner_kwargs("structural"),
+                **_struct_kwargs,
             )] = "structural"
 
         # Collect results with 500ms total timeout across all strategies.
@@ -6887,7 +6942,47 @@ def _beta_mean(alpha: float, beta: float) -> float:
     return alpha / s if s > 0 else 0.5
 
 
-def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
+_POINT_IDENTITY = "[id(n), n.status, n.outdated, n.isClosed, n.pipelineSlot, n.claimClass]"
+
+
+def _point_signal_return(columns: str, snapshots: dict[str, tuple] | None) -> str:
+    """Pack a search page into one row before RESULTSET_SIZE can clip siblings."""
+    if not snapshots:
+        return "RETURN " + columns
+    return ("RETURN count(n), collect([" + columns + ", "
+            f"{_POINT_IDENTITY}, "
+            "n.content, n.pointKind])")
+
+
+def _selected_point_rows(rows: list, snapshots: dict[str, tuple] | None) -> list:
+    if not snapshots:
+        return rows
+    # A missing aggregate is a failed read. An empty batch proves absence.
+    ((count, batch),) = rows
+    if not isinstance(batch, list) or len(batch) != count:
+        raise ValueError("Incomplete Point signal lookup")
+    # Include the body and lifecycle in case the physical node ID was reused.
+    return [row for row in batch
+            if row[0] not in snapshots or tuple(row[-3:]) == snapshots[row[0]]]
+
+
+def _decoration_return(columns: str, snapshots: dict[str, tuple] | None) -> str:
+    # A Point can have many edges. Return its identity and body once,
+    # then unfold only the selected physical node's decorations.
+    if not snapshots:
+        return "RETURN " + columns
+    return (f"WITH n, collect([{columns}]) AS decorations "
+            + _point_signal_return("n.id, decorations", snapshots))
+
+
+def _decoration_rows(rows: list, snapshots: dict[str, tuple] | None) -> list:
+    if not snapshots:
+        return rows
+    return [row for group in _selected_point_rows(rows, snapshots) for row in group[1]]
+
+
+def annotate_ep_batch(graph, point_ids: list[str], *,
+                      snapshots: dict[str, tuple] | None = None) -> dict[str, EpBreakdown]:
     """Fetch EP confidence breakdown for a batch of Point IDs.
 
     #7927 KNOWN DIVERGENCE, deliberate: this read is ``:Point``-anchored (the
@@ -6980,7 +7075,7 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
             "WITH n, count(r) AS impl_count "
             "OPTIONAL MATCH (n)<-[r2:NAND]-(:Point) "
             "WITH n, impl_count, count(r2) AS nand_count "
-            "RETURN n.id, impl_count, nand_count, "
+            "WITH n, impl_count, nand_count, "
             "  CASE WHEN impl_count + nand_count > 0 "
             "    THEN toFloat(nand_count) / (impl_count + nand_count) "
             "    ELSE 0.0 "
@@ -6991,8 +7086,11 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
             # `update_point` sets it too. baseline_set plumbs the prior-only
             # distinction to Python.
             f"  {ep_measured_cypher('n')} AS has_ep, "
-            "  n.status, coalesce(n.outdated, false), "
-            f"  {ep_baseline_cypher('n')} AS baseline_set, "
+            f"  {ep_baseline_cypher('n')} AS baseline_set "
+        )
+        columns = (
+            "n.id, impl_count, nand_count, contention, alpha, beta, has_ep, "
+            "n.status, coalesce(n.outdated, false), baseline_set, "
             # #11702: the RAW presence columns ride the tail (10/11/12) so the
             # state is derived from what is PERSISTED, not from the coalesced
             # 1.0 defaults above — `coalesce(n.posterior_alpha, …, 1.0)`
@@ -7012,6 +7110,7 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
             # under the len guards that tolerate the pre-#14796 row shape.
             "  coalesce(n.isClosed, false), n.pipelineSlot "
         )
+        cypher += _point_signal_return(columns, snapshots)
         rows = graph.query(cypher, params={"ids": point_ids}).result_set
 
         breakdowns: dict[str, EpBreakdown] = {}
@@ -7025,7 +7124,7 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
         # (measured on `sdk.recall_state`).
         _f = numeric_operand
 
-        for row in rows:
+        for row in _selected_point_rows(rows, snapshots):
             pid, impl, nand, contention = row[0], int(row[1]), int(row[2]), float(row[3])
             alpha_num, beta_num = _f(row[4]), _f(row[5])
             alpha = alpha_num if alpha_num is not None else 1.0
@@ -7151,7 +7250,7 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
         # the ABSENT contract: no belief ⇒ confidence_mean None, ep_state
         # 'absent', has_ep False — #11702; this used to report 0.5).
         for pid in point_ids:
-            if pid not in breakdowns:
+            if pid not in breakdowns and not (snapshots and pid in snapshots):
                 breakdowns[pid] = EpBreakdown(
                     confidence_mean=None,
                     ep_state=EP_STATE_ABSENT,
@@ -7718,6 +7817,8 @@ def get_relationships_bounded(
     raw_cap: int = 3000,
     per_op_cap: int = 10,
     expand_top_k: int = 14,
+    *,
+    snapshots: dict[str, tuple] | None = None,
 ) -> dict[str, list[dict]]:
     """Bounded, state-centric relationship decoration (#1353, D1-D14).
 
@@ -7801,15 +7902,16 @@ def get_relationships_bounded(
             "WITH n "
             "MATCH (n)-[r:IMPL|NAND|hasPart]-(op:Point {is_operator:true}) "
             f"WHERE {_exclude_status_clause('op')} "
-            "RETURN n.id, type(r) AS et, r.idx AS n_idx, op.id AS op_id, "
+            "WITH n, type(r) AS et, r.idx AS n_idx, op.id AS op_id, "
             "  op.op_type AS mechanism, coalesce(op.label, '') AS predicate, "
-            "  op.createdAt AS op_created",
+            "  op.createdAt AS op_created "
+            + _decoration_return("n.id, et, n_idx, op_id, mechanism, predicate, op_created", snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set
         point_ops: dict[str, list[tuple]] = {pid: [] for pid in point_ids}
         op_ids: set[str] = set()
-        for row in rows:
+        for row in _decoration_rows(rows, snapshots):
             pid = row[0]
             point_ops[pid].append((row[1], row[2], row[3], row[4] or "IMPL", row[5], row[6]))
             op_ids.add(row[3])
@@ -7824,8 +7926,8 @@ def get_relationships_bounded(
             "MATCH (n:Point) WHERE n.id IN $ids "
             "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
             "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
-            "RETURN n.id, old.id, old.status, old.createdAt, "
-            "  new.id, new.status, new.createdAt",
+            + _decoration_return("n.id, old.id, old.status, old.createdAt, "
+                                 "new.id, new.status, new.createdAt", snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set)
@@ -8009,7 +8111,7 @@ def get_relationships_bounded(
         # ⛔ A member that RAISES still lands in this function's ``except``
         # (``result()`` re-raises on the consuming thread), so the whole-batch
         # RESET + ``decoration_error`` labelling (#6971) is unchanged.
-        for row in _wave.result("corrects"):
+        for row in _decoration_rows(_wave.result("corrects"), snapshots):
             pid = row[0]
             old_id, old_status, old_created = row[1], row[2], row[3]
             new_id, new_status, new_created = row[4], row[5], row[6]
@@ -8424,7 +8526,8 @@ def subject_binding_available(graph) -> bool:
         return True
 
 
-def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
+def fetch_point_epistemic_state(graph, point_ids: list[str], *,
+                                snapshots: dict[str, tuple] | None = None) -> dict[str, dict]:
     """Fetch promoted epistemic state for a batch of Points (#1353 D8/D10).
 
     Returns {pid: {status, outdated, isClosed, pipelineSlot, superseded_by,
@@ -8467,7 +8570,7 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
 
     out: dict[str, dict] = {}
     try:
-        rows = graph.query(
+        match = (
             "MATCH (n:Point) WHERE n.id IN $ids "
             "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
             # #1417: provenance hop via the point's eventId property (the
@@ -8479,7 +8582,9 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
             "OPTIONAL MATCH (ev)-[:aboutSubject]->(es:Subject) "
             "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
             "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
-            "RETURN n.id, n.status, "
+        )
+        columns = (
+            "n.id, n.status, "
             "  n.validFrom, n.validTo, n.expiredAt, "
             "  old.id, old.content, old.createdAt, "
             "  new.id, new.status, new.content, new.createdAt, "
@@ -8526,12 +8631,15 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
             # being the newer addition, takes 24/25 with its reader moved to
             # match. This ordering is WRITTEN here, not inherited from either
             # side.
-            "  coalesce(n.isClosed, false), n.pipelineSlot",
+            "  coalesce(n.isClosed, false), n.pipelineSlot"
+        )
+        rows = graph.query(
+            match + _decoration_return(columns, snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set
 
-        for row in rows:
+        for row in _decoration_rows(rows, snapshots):
             pid = row[0]
             st = out.setdefault(pid, {
                 "status": row[1] or "",

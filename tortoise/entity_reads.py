@@ -254,8 +254,45 @@ def list_layer(
         # `kind_other_layer` advisory, and none of those calls raises or
         # rewrites), and a count of its calls is a property of the door and the
         # spelling, so no number for it is quoted here.
-        conditions.append(f"n.{kind_prop} IN $kinds")
-        params = {"kinds": kind_equivalents(kind)}
+        from tortoise.kind_layers import NIL_KINDS
+
+        kinds = kind_equivalents(kind)
+        kcids: list[str] = []
+        if kind not in NIL_KINDS:
+            from tortoise.concept_cache import ConceptCache
+            from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+            _cc = None
+            try:
+                _loaded_cc = ConceptCache.snapshot_for_projection(proj)
+                if getattr(_loaded_cc, "_concepts", None):
+                    _cc = _loaded_cc
+            except Exception:
+                _cc = None
+            _table_map = {
+                "Subject": "subject",
+                "Object": "object",
+                "Event": "event",
+                "Source": "document" if kind_prop == "documentKind" else "source",
+            }
+            _cid = resolve_kind_concept_id(
+                kind,
+                table=_table_map.get(label),
+                concept_cache=_cc,
+                fallback_to_other=False,
+            )
+            if _cid:
+                if _cc is not None and _cid in _cc._concepts:
+                    kcids = sorted(_cc.read_filter_concepts(_cid) or (_cid,))
+                else:
+                    kcids = [_cid]
+        kcid_prop = "genreConceptId" if kind_prop == "documentKind" else "kindConceptId"
+        if kcids:
+            conditions.append(f"(n.{kind_prop} IN $kinds OR n.{kcid_prop} IN $kcids)")
+            params = {"kinds": kinds, "kcids": kcids}
+        else:
+            conditions.append(f"n.{kind_prop} IN $kinds")
+            params = {"kinds": kinds}
     where = " AND ".join(conditions)
 
     # ⛔ `ro_query` (GRAPH.RO_QUERY), never `query`, on every read in this module.
