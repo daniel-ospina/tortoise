@@ -4377,6 +4377,15 @@ class _EntityHandlers:
         # fold would faithfully replay an edge the ontology does not have.
         if (rel, src_label, tgt_label) not in self._ENTITY_LINKED_TRIPLES:
             return _malformed("not a permitted ONTOLOGY §3.2 triple")
+        # #16552 review P2: `op="unlink"` is the retraction half of the
+        # record. A body edit that moves a PR's closing keyword deletes the
+        # stale edge live and journals this record, so replay must DELETE the
+        # same concrete edge instead of MERGEing it back (the stale link would
+        # otherwise be resurrected from the older create record). Unknown op
+        # values are malformed — never silently treated as a link.
+        op = ev.get("op")
+        if op is not None and op not in ("link", "unlink"):
+            return _malformed("unknown/non-string op")
         # #1370: the binding confidence is OPTIONAL on the record. It is SET
         # only when present, mirroring the live writer's conditional SET — so
         # a later no-confidence EntityLinked for the same edge cannot clear a
@@ -4386,6 +4395,15 @@ class _EntityHandlers:
         # out-of-[0,1] values all become None — no SET, no FalkorDB parameter
         # rejection (a raise here would abort rebuild_all AFTER the wipe).
         from tortoise.session_link import coerce_confidence
+        if op == "unlink":
+            r = self.g.query(
+                f"MATCH (s:{src_label} {{id:$sid}})-[e:{rel}]->"
+                f"(t:{tgt_label} {{id:$tid}}) "
+                "DELETE e RETURN count(*)",
+                params={"sid": sid, "tid": tid},
+            )
+            n = int(r.result_set[0][0]) if r.result_set else 0
+            return (1, "ok") if n else (0, "absent")
         conf = coerce_confidence(ev.get("confidence"))
         if conf is None:
             r = self.g.query(

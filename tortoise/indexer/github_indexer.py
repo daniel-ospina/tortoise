@@ -1902,7 +1902,8 @@ class GitHubIndexer:
     def _project_pr(self, sdk, proj, repo: str, pr: dict) -> dict:
         ev = github_map.pr_to_event(pr, repo)
         if ev is None:
-            return {"events_minted": 0, "event_id": None, "closing_ids": []}
+            return {"events_minted": 0, "event_id": None, "closing_ids": [],
+                    "stale_closing_ids": []}
         # PR events share one deterministic id — the MERGE updates the node
         # in place (state changes keep it current), but the count must be
         # honest: events_minted counts GENUINE mints only (P2, PR #1792).
@@ -1927,16 +1928,29 @@ class GitHubIndexer:
         closing_changed = exists and (prev_closing != closing_ids)
         sdk._apply_and_journal(
             proj, ev, journal=bool(minted or closing_changed))
+        # #16552 review P2: a body edit can REMOVE or MOVE a closing keyword
+        # (`Closes #100` → `Closes #101`). Collect the stale targets so
+        # ``_project_items`` retracts their ``aboutObject`` edges through
+        # ``session_link.unlink_entity`` — otherwise the persisted
+        # ``closingIssueIds`` and the outgoing edges contradict each other,
+        # live and after ``rebuild_all``. Case-insensitive comparison matches
+        # the resolution rule used by the link pass.
+        closing_lower = {cid.lower() for cid in closing_ids}
+        stale_closing_ids = (
+            [oid for oid in prev_closing
+             if str(oid).lower() not in closing_lower]
+            if closing_changed else [])
         # #1843 (Slice 1b): the PR's closing-keyword targets become
         # ``(Event)-[:aboutObject]->(Object)`` edges in ``_project_items``'s
         # deferred post-walk pass (the stream is walked ``updated_at`` DESC,
         # so a PR projected before the issue Object it references has no
         # target yet). This method only COLLECTS the closing ids; same-walk
         # resolution runs in ``_project_items``, and cross-walk/cross-repo
-        # backfill is tracked in #16543. ZERO new Cypher query sites: the
-        # only queries are ``session_link.link_entity``'s own probe + MERGE.
+        # backfill is tracked in #16543. ZERO new Cypher query sites here: the
+        # only queries are ``session_link``'s own probes/MERGE/DELETE.
         return {"events_minted": minted, "event_id": ev["eventId"],
-                "closing_ids": closing_ids}
+                "closing_ids": closing_ids,
+                "stale_closing_ids": stale_closing_ids}
 
     # ── Backfill (T1-P1 + T2-P3) ────────────────────────────────────
 
@@ -2150,6 +2164,10 @@ class GitHubIndexer:
         # walk (quota-cut prefix included) means the same-walk issue Objects
         # exist by the time the links run.
         pending_pr_links: list[tuple[str, list[str]]] = []
+        # #16552 review P2: closing-keyword targets a body edit REMOVED/MOVED
+        # — their stale ``aboutObject`` edges are retracted in the post-walk
+        # pass (resolved case-insensitively against the same batched lookup).
+        pending_pr_unlinks: list[tuple[str, list[str]]] = []
         # #16543: the Object ids projected by THIS walk, and the (Event, Object)
         # pairs already linked — the reverse reconciliation pass links PR Events
         # whose ``closingIssueIds`` name an Object projected in THIS walk (a PR
@@ -2178,6 +2196,10 @@ class GitHubIndexer:
                 if pr_result["closing_ids"]:
                     pending_pr_links.append(
                         (pr_result["event_id"], pr_result["closing_ids"]))
+                if pr_result.get("stale_closing_ids"):
+                    pending_pr_unlinks.append(
+                        (pr_result["event_id"],
+                         pr_result["stale_closing_ids"]))
             else:
                 # #16224: open a non-folded-event collector so a lifecycle
                 # write the projection REFUSES (an `ambiguous-entity-name` /
@@ -2240,6 +2262,10 @@ class GitHubIndexer:
         # passes, each ONE batched resolution query + the ``link_entity``
         # probe/MERGE per unseen pair:
         #
+        #    RETRACTION (#16552 P2): resolve any stale closing id a body edit
+        #    removed/moved against the same Objects, and DELETE its edge
+        #    (``unlink_entity`` journals an ``op="unlink"`` EntityLinked record
+        #    so ``rebuild_all`` reproduces the removal).
         # 1. FORWARD (same-walk): resolve every collected closing id against
         #    the graph's ``pm:issue`` Objects in ONE query, then link. This
         #    subsumes the old per-oid ``link_entity`` + ``oid.lower()`` retry
@@ -2260,9 +2286,22 @@ class GitHubIndexer:
                 proj, "Event", pr_eid, target_oid, edge_type="aboutObject",
                 target_label="Object", sdk=sdk)
 
-        if pending_pr_links:
-            lids = sorted({oid.lower()
-                           for _, oids in pending_pr_links for oid in oids})
+        unlinked_pairs: set[tuple[str, str]] = set()
+
+        def _unlink_once(pr_eid: str, target_oid: str) -> None:
+            pair = (pr_eid, target_oid)
+            if pair in unlinked_pairs:
+                return
+            unlinked_pairs.add(pair)
+            session_link.unlink_entity(
+                proj, "Event", pr_eid, target_oid, edge_type="aboutObject",
+                target_label="Object", sdk=sdk)
+
+        if pending_pr_links or pending_pr_unlinks:
+            lids = sorted(
+                {oid.lower() for _, oids in pending_pr_links for oid in oids}
+                | {oid.lower() for _, oids in pending_pr_unlinks
+                   for oid in oids})
             rows = proj.g.query(
                 "MATCH (o:Object) WHERE o.objectKind = 'pm:issue' "
                 "AND toLower(o.id) IN $lids RETURN o.id",
@@ -2275,6 +2314,14 @@ class GitHubIndexer:
                 by_lower.setdefault(soid.lower(), []).append(soid)
             for key in by_lower:
                 by_lower[key] = sorted(set(by_lower[key]))
+            # Retractions first (so the journal orders the stale unlink before
+            # any freshly-created link), then the forward link pass.
+            for pr_eid, oids in pending_pr_unlinks:
+                for oid in oids:
+                    targets = ([oid] if oid in exact_oids
+                                else by_lower.get(oid.lower(), []))
+                    for target_oid in targets:
+                        _unlink_once(pr_eid, target_oid)
             for pr_eid, oids in pending_pr_links:
                 for oid in oids:
                     targets = ([oid] if oid in exact_oids

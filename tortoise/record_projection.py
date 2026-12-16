@@ -5682,6 +5682,39 @@ def _relation_upsert_statement(
     )]
 
 
+def _entity_unlink_statement(
+    org_id: str,
+    graph_id: str,
+    payload: Mapping[str, Any],
+) -> Statement:
+    """Remove the concrete relation row an ``EntityLinked op="unlink"`` names.
+
+    #16552 review P2 — the record-route half of the retraction: ``EntityLinked``
+    normally UPSERTs, but an ``op="unlink"`` record must DELETE the row (and
+    must not re-insert it). Endpoints are resolved through
+    ``_endpoint_resolution`` exactly like the upsert, so an absent endpoint is a
+    constrained no-op (the fold's ``absent`` verdict) rather than a phantom key.
+    """
+    rel_type, src_label, src, tgt_label, tgt, idx = _relation_coordinates(
+        RelationUpsert(), payload)
+    src_select, src_params = _endpoint_resolution(
+        org_id, graph_id, src_label, src, "src")
+    tgt_select, tgt_params = _endpoint_resolution(
+        org_id, graph_id, tgt_label, tgt, "tgt")
+    return Statement(
+        f"DELETE FROM public.relation USING {src_select}, {tgt_select} "
+        "WHERE public.relation.org_id = %s AND public.relation.graph_id = %s "
+        "AND public.relation.rel_type = %s "
+        "AND public.relation.src_label = %s "
+        "AND public.relation.src_key = src.node_key "
+        "AND public.relation.tgt_label = %s "
+        "AND public.relation.tgt_key = tgt.node_key "
+        "AND public.relation.idx = %s",
+        (org_id, graph_id, rel_type, src_label, tgt_label, idx,
+         *src_params, *tgt_params),
+    )
+
+
 def _relation_delete_statement(
     org_id: str,
     graph_id: str,
@@ -8621,6 +8654,10 @@ def _declared_mutations(
     if isinstance(effect, SkosMutation):
         return _skos_mutation_statements(org_id, graph_id, effect.action, record, columns, source_position)
     if isinstance(effect, RelationUpsert):
+        if record_type == "EntityLinked" and record.get("op") == "unlink":
+            # #16552 review P2: the retraction half of EntityLinked — DELETE
+            # the concrete row instead of upserting the edge back.
+            return [_entity_unlink_statement(org_id, graph_id, record)]
         if record.get("delete_only") is True:
             # #2489/#7969: a `delete_only` descriptor is the graph's pass-2b
             # delete of a resurrected phantom edge. An UPSERT here re-created

@@ -308,6 +308,32 @@ ENTITY_LINKED_TRIPLES = frozenset({
 })
 
 
+def _validate_entity_link(edge_type: str, source_label: str,
+                          target_label: str, fn_name: str) -> None:
+    """Validate the frozen about* vocabulary + ONTOLOGY §3.2 triple.
+
+    Shared by ``link_entity`` and ``unlink_entity`` so the live writer and its
+    retraction cannot drift about which predicates/labels/triples are legal.
+    """
+    if edge_type not in ENTITY_LINKED_RELS:
+        raise ValueError(
+            f"{fn_name}: edge_type {edge_type!r} is not a known about* "
+            f"predicate ({sorted(ENTITY_LINKED_RELS)})")
+    if source_label not in ENTITY_LINKED_LABELS:
+        raise ValueError(
+            f"{fn_name}: source_label {source_label!r} is not a known "
+            f"entity label ({sorted(ENTITY_LINKED_LABELS)})")
+    if target_label not in ENTITY_LINKED_LABELS:
+        raise ValueError(
+            f"{fn_name}: target_label {target_label!r} is not a known "
+            f"entity label ({sorted(ENTITY_LINKED_LABELS)})")
+    if (edge_type, source_label, target_label) not in ENTITY_LINKED_TRIPLES:
+        raise ValueError(
+            f"{fn_name}: ({source_label})-[:{edge_type}]->({target_label}) "
+            "is not a permitted ONTOLOGY §3.2 combination "
+            f"({sorted(ENTITY_LINKED_TRIPLES)})")
+
+
 def link_entity(proj, source_label: str, source_id: str, target_id: str,
                 edge_type: str = "aboutObject", target_label: str = "Object",
                 sdk=None, confidence: float | None = None) -> int:
@@ -339,23 +365,7 @@ def link_entity(proj, source_label: str, source_id: str, target_id: str,
     check would admit ``(Session)-[:aboutSubject]->(Subject)``, which the
     table forbids.
     """
-    if edge_type not in ENTITY_LINKED_RELS:
-        raise ValueError(
-            f"link_entity: edge_type {edge_type!r} is not a known about* "
-            f"predicate ({sorted(ENTITY_LINKED_RELS)})")
-    if source_label not in ENTITY_LINKED_LABELS:
-        raise ValueError(
-            f"link_entity: source_label {source_label!r} is not a known "
-            f"entity label ({sorted(ENTITY_LINKED_LABELS)})")
-    if target_label not in ENTITY_LINKED_LABELS:
-        raise ValueError(
-            f"link_entity: target_label {target_label!r} is not a known "
-            f"entity label ({sorted(ENTITY_LINKED_LABELS)})")
-    if (edge_type, source_label, target_label) not in ENTITY_LINKED_TRIPLES:
-        raise ValueError(
-            f"link_entity: ({source_label})-[:{edge_type}]->({target_label}) "
-            "is not a permitted ONTOLOGY §3.2 combination "
-            f"({sorted(ENTITY_LINKED_TRIPLES)})")
+    _validate_entity_link(edge_type, source_label, target_label, "link_entity")
     # #1370/#3722: fail-closed, SHARED coercion. A bool/NaN/±inf/overflow/
     # out-of-range value becomes None, so it is never bound as a Cypher param
     # and never enters the journaled record.
@@ -395,9 +405,40 @@ def link_entity(proj, source_label: str, source_id: str, target_id: str,
     return 1
 
 
+def unlink_entity(proj, source_label: str, source_id: str, target_id: str,
+                  edge_type: str = "aboutObject",
+                  target_label: str = "Object", sdk=None) -> int:
+    """Remove ONE ``about*`` edge from (source) to (target); returns 1 when
+    an edge was DELETED (0 when none existed or an endpoint is absent).
+
+    #16552 review P2: ``link_entity`` is create-only, so a body edit that
+    moves a PR's closing keyword (``Closes #100`` → ``Closes #101``) left the
+    stale ``(Event)-[:aboutObject]->(Object #100)`` edge live AND journaled as
+    an ``EntityLinked`` record that ``rebuild_all`` re-created. This is the
+    retraction half: DELETE the concrete edge, and when one was actually
+    removed emit an ``EntityLinked`` record carrying ``op="unlink"`` so the
+    replay fold reproduces the removal instead of resurrecting the link.
+    """
+    _validate_entity_link(
+        edge_type, source_label, target_label, "unlink_entity")
+    rows = proj.g.query(
+        f"MATCH (s:{source_label} {{id:$sid}})-[r:{edge_type}]->"
+        f"(t:{target_label} {{id:$tid}}) DELETE r RETURN count(*)",
+        params={"sid": source_id, "tid": target_id},
+    ).result_set
+    deleted = int(rows[0][0]) if rows and rows[0] else 0
+    if not deleted:
+        return 0
+    emit_entity_linked(
+        sdk, source_label=source_label, source_id=source_id,
+        target_id=target_id, target_label=target_label, edge_type=edge_type,
+        op="unlink")
+    return 1
+
+
 def emit_entity_linked(sdk, *, source_label: str, source_id: str,
                        target_id: str, target_label: str, edge_type: str,
-                       confidence: Any = None) -> None:
+                       confidence: Any = None, op: str | None = None) -> None:
     """Emit the JSONL-only ``EntityLinked`` record (the durable carrier the
     rebuild fold consumes). Best-effort: ``_emit_event`` never raises and a
     journal-less SDK no-ops.
@@ -418,7 +459,11 @@ def emit_entity_linked(sdk, *, source_label: str, source_id: str,
             # #1370: the binding confidence rides the SAME journaled record —
             # the fold re-SETs it, so live == rebuild. Absent for the legacy
             # (un-confidenced) producers.
-            **({} if conf is None else {"confidence": conf}))
+            **({} if conf is None else {"confidence": conf}),
+            # #16552 P2: `op="unlink"` is the retraction half — the fold
+            # DELETEs the edge instead of MERGEing it. Absent on normal links
+            # (legacy shape unchanged).
+            **({} if op is None else {"op": op}))
     except Exception:  # noqa: BLE001, RUF100 — journaling is best-effort
         _logger.warning(
             "session_link: EntityLinked journal emit failed for "

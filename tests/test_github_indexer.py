@@ -3304,6 +3304,11 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
             proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
             eid=pid40) == ["github-issue-acme/repo1-101"]
         assert _edge(pid40, "github-issue-acme/repo1-101") == 1
+        # #16552 review P2: the MOVED-AWAY target's edge must be gone live too
+        # (the persisted closingIssueIds and outgoing aboutObject edges must
+        # not contradict each other), and the retraction must be journaled so
+        # rebuild_all does not resurrect it from the old EntityLinked record.
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 0
         journal_before = len(_jdoor_journal(events))
         stats_unchanged = _run(_indexer(MockGitHubTransport(issues=[pr_edit2])),
                                sdk)
@@ -3349,6 +3354,20 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
             proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
             eid=pid40) == ["github-issue-acme/repo1-101"]
         assert _edge(pid40, "github-issue-acme/repo1-101") == 1
+        # #16552 review P2: the stale #100 link is NOT resurrected by replay.
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 0
+        # ... and clearing every closing keyword retracts the remaining edge
+        # too (the `prev_closing and not closing_ids` clearing arm).
+        pr_cleared = gh_pr(40)
+        pr_cleared["body"] = "No closing keyword here\n"
+        stats_cleared = _run(
+            _indexer(MockGitHubTransport(issues=[pr_cleared])), sdk)
+        assert stats_cleared["events_minted"] == 0
+        assert _edge(pid40, "github-issue-acme/repo1-101") == 0
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 0
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
+            eid=pid40) in ([], None)
         assert _jdoor_one(proj, "MATCH (p:Point) RETURN count(p)") == 0
     finally:
         sdk.close()
