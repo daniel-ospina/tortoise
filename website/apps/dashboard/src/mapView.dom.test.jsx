@@ -200,6 +200,76 @@ describe('MapView', () => {
     expect(screen.queryByRole('heading', { name: 'Visible Goal' })).toBeNull()
   })
 
+  test('treats an absent capabilities signal as read-only, never assuming write access', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Visible Goal', kind_label: 'Goal' }] })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [] })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Visible Goal', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          measurement_status: 'unmeasured',
+          indicators: [],
+          targets: [],
+          nodes: [],
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-1"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Visible Goal' })).toBeTruthy())
+    // Unknown capability is not write access: the write controls stay hidden.
+    expect(screen.getByText(/Read-only view/i)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull()
+  })
+
+  test('a failed initial load shows the error banner without the Day-1 empty panel', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ detail: 'Backend unavailable' }, 500)
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ detail: 'Backend unavailable' }, 500)
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-1"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
+    expect(screen.queryByText(/\+ Create your first Goal/i)).toBeNull()
+  })
+
   test('requests include_drafts so draft children render and can be published', async () => {
     let promoted = false
     const fetchMock = vi.fn(async (url, init = {}) => {

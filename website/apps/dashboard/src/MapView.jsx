@@ -37,7 +37,10 @@ export function MapView({
   const [feeds, setFeeds] = useState(null)
   const [cascade, setCascade] = useState(null)
   const [decisionGraph, setDecisionGraph] = useState(null)
-  const [canWrite, setCanWrite] = useState(true)
+  // Capabilities arrive with the first workspace read; default to read-only so a
+  // viewer never sees write controls flash before the server answers (#15703).
+  const [canWrite, setCanWrite] = useState(false)
+  const [loadedOnce, setLoadedOnce] = useState(false)
   const [loading, setLoading] = useState(false)
   const [unavailableError, setUnavailableError] = useState('')
   const [actionError, setActionError] = useState('')
@@ -176,7 +179,10 @@ export function MapView({
       if (loadSeqRef.current !== seq) return
       setActionError(err?.message || 'Could not load knowledge map.')
     } finally {
-      if (loadSeqRef.current === seq) setLoading(false)
+      if (loadSeqRef.current === seq) {
+        setLoading(false)
+        setLoadedOnce(true)
+      }
     }
   }, [api, orgId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
 
@@ -187,6 +193,12 @@ export function MapView({
     setHistoryState({ data: null, loading: false, error: '' })
     reloadWorkspace()
   }, [reloadWorkspace])
+
+  // A different org or graph means different capabilities — do not carry the
+  // previous role's write permission across until the new read answers.
+  useEffect(() => {
+    setCanWrite(false)
+  }, [orgId, graphId])
 
   function syncRoute(nextKind, nextId, nextGraph = graphId) {
     if (typeof onNavigateHash !== 'function') return
@@ -268,7 +280,10 @@ export function MapView({
     }
   }
 
-  const isEmptyGraph = !loading && goals.length === 0 && decisions.length === 0 && !unavailableError
+  // The Day-1 CTA belongs only to a SUCCESSFUL empty read: not before the first
+  // load, not while loading, and not beside an error banner.
+  const isEmptyGraph =
+    loadedOnce && !loading && goals.length === 0 && decisions.length === 0 && !unavailableError && !actionError
 
   return (
     <section className="sm-root" aria-label="Knowledge Map">
