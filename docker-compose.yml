@@ -95,7 +95,7 @@ services:
         local_target = local_host in ("", "localhost", "127.0.0.1", "falkordb")
         if not pw and local_target:
             pw = os.environ.get("FALKORDB_PASSWORD", "").strip()
-        if not pw:
+        if not pw and local_target:
             uri = os.environ.get("ADOPT_DB_URI", "")
             try:
                 parsed = urlsplit(uri)

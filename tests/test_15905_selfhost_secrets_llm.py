@@ -130,14 +130,14 @@ class TestSignalNeverLeaksSecrets:
 class TestInitSecretsProgram:
     """The compose init-secrets service's OWN program, executed for real."""
 
-    def _run(self, secrets_dir, env_overrides):
+    def _run(self, secrets_dir, env_overrides, preamble=""):
         compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
         program = compose["services"]["init-secrets"]["command"][0]
         env = {"PATH": os.environ.get("PATH", ""),
                "SECRETS_DIR": str(secrets_dir),
                **env_overrides}
-        return subprocess.run([sys.executable, "-c", program], env=env,
-                              capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-c", preamble + program],
+                              env=env, capture_output=True, text=True)
 
     def test_generates_private_secrets_idempotently(self, tmp_path):
         r = self._run(tmp_path, {})
@@ -148,13 +148,44 @@ class TestInitSecretsProgram:
         # the URI form is the percent-encoded password the daemon decodes back
         assert (tmp_path / "falkordb_password_uri").read_text().strip() == quote(pw, safe="")
         assert (tmp_path / "tortoise_api_key").read_text().strip()
-        # created private from the first syscall (umask), not after a chmod
+        # final modes are private (the transient window before write_secret's
+        # chmod is closed by the program's os.umask — asserted separately)
         assert pw_file.stat().st_mode & 0o777 == 0o600
         assert tmp_path.stat().st_mode & 0o777 == 0o700
         # idempotent: a re-run never rotates existing secrets
         r2 = self._run(tmp_path, {"FALKORDB_PASSWORD": "rotated"})
         assert r2.returncode == 0, r2.stderr
         assert pw_file.read_text().strip() == pw
+
+    def test_umask_is_set_before_any_secret_is_written(self, tmp_path):
+        # the program chmods AFTER write_text, so the only thing closing the
+        # transient world-readable window is os.umask(0o077) at the top; the
+        # final-mode assertions above cannot see a deleted umask call.
+        preamble = (
+            "import os\n"
+            "_real_umask = os.umask\n"
+            "def _record_umask(v):\n"
+            "    open(os.environ['UMASK_LOG'], 'w').write(str(v))\n"
+            "    return _real_umask(v)\n"
+            "os.umask = _record_umask\n"
+        )
+        log = tmp_path / "umask.log"
+        r = self._run(tmp_path / "secrets", {"UMASK_LOG": str(log)},
+                      preamble=preamble)
+        assert r.returncode == 0, r.stderr
+        assert log.read_text().strip() == str(0o077)
+
+    def test_external_falkordb_host_never_adopts_a_stale_local_uri(
+            self, tmp_path):
+        # a non-local FALKORDB_HOST means the operator points at an external
+        # DB; a stale local docker:// URI must not become the sidecar's password
+        r = self._run(tmp_path, {
+            "FALKORDB_HOST": "db.example.com",
+            "ADOPT_DB_URI": "docker://:legacy@localhost:6379/tortoise"})
+        assert r.returncode == 0, r.stderr
+        pw = (tmp_path / "falkordb_password").read_text().strip()
+        assert pw != "legacy"
+        assert len(pw) >= 32
 
     def test_adopts_a_percent_encoded_uri_password(self, tmp_path):
         r = self._run(tmp_path, {
