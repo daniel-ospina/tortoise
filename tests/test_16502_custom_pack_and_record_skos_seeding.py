@@ -535,12 +535,55 @@ def test_record_writer_seeds_explicit_conn_custom_connect_rollback_retry_and_dri
     )
     assert third.seed_cache_key == dsn
     assert replay_calls[-1] == (ORG, custom_graph)
-    assert (dsn, ORG, custom_graph) in seeder._SEEDED_RECORD_TENANTS
+    # Writer-owned connect= is committed by write_live_record, so write()
+    # itself must NOT cache the tenant as seeded before a successful commit.
+    assert (dsn, ORG, custom_graph) not in seeder._SEEDED_RECORD_TENANTS
+
+    # A write failure AFTER seeding (record_projection.replay raises) must not
+    # leave the tenant marked seeded: the writer parks the rolled-back handle.
+    orig_replay = rw.record_projection.replay
+    monkeypatch.setattr(
+        rw.record_projection, "replay",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("replay boom")),
+    )
+    with pytest.raises(rw.RecordWriteError):
+        custom.write(
+            [RECORD], org_id=ORG, graph_id=custom_graph,
+            position=False, defer_seed_mark=False,
+        )
+    assert (dsn, ORG, custom_graph) not in seeder._SEEDED_RECORD_TENANTS
+    calls_after_failure = len(replay_calls)
+
+    # After a successful commit (simulated by write_live_record's mark), the
+    # cached tenant skips re-seeding.
+    monkeypatch.setattr(rw.record_projection, "replay", orig_replay)
+    seeder.mark_record_type_schemes_seeded(
+        org_id=ORG, graph_id=custom_graph, cache_key=third.seed_cache_key,
+    )
     custom.write(
         [RECORD], org_id=ORG, graph_id=custom_graph,
         position=False, defer_seed_mark=False,
     )
-    assert len(replay_calls) == 3
+    assert len(replay_calls) == calls_after_failure
+
+
+def test_driver_identity_classifies_mocks_and_raising_info() -> None:
+    import unittest.mock
+
+    assert seeder._has_driver_identity(unittest.mock.MagicMock()) is False
+
+    class _RaisingInfo:
+        __module__ = "vendor.driver"
+
+        @property
+        def info(self):
+            raise RuntimeError("info unavailable")
+
+        def cursor(self):  # pragma: no cover - shape only
+            raise AssertionError
+
+    instance = _RaisingInfo()
+    assert seeder._has_driver_identity(instance) is True
 
 
 def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
@@ -894,3 +937,35 @@ def test_rebuild_reseeds_uploaded_tenant_pack_skos(tmp_path) -> None:
         assert rows == [[agreement_id]]
     finally:
         sdk2.close()
+
+
+def test_rebuild_aborts_before_wipe_when_config_capture_fails(
+        tmp_path, monkeypatch) -> None:
+    from tortoise import projection as projection_mod
+    from tortoise.log import EventLog
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "graph.db"),
+        event_log_path=str(events_dir / "events.jsonl"),
+    )
+    try:
+        upsert_tenant_manifest(sdk, MANIFEST)
+        proj = sdk._get_proj()
+        monkeypatch.setattr(
+            projection_mod, "_capture_config_snapshot",
+            lambda _g: (_ for _ in ()).throw(RuntimeError("capture failed")),
+        )
+        with pytest.raises(RuntimeError, match="refusing the destructive wipe"):
+            proj.rebuild(
+                EventLog(str(events_dir / "events.jsonl")),
+                confirm_destructive=True,
+            )
+        rows = proj.g.query(
+            "MATCH (m:PackManifest {namespace: $ns}) RETURN m.namespace",
+            params={"ns": "tenant-ops"},
+        ).result_set
+        assert rows == [["tenant-ops"]]
+    finally:
+        sdk.close()

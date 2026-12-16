@@ -1383,6 +1383,11 @@ class _SeedConnectionUnsupported(RuntimeError):
 
 
 def _has_driver_identity(conn: Any) -> bool:
+    module = getattr(type(conn), "__module__", "") or ""
+    # A Mock/MagicMock auto-creates a non-None `.info`, so reject unittest.mock
+    # BEFORE any attribute probe or it is misread as a real driver.
+    if module == "unittest.mock" or module.startswith("unittest.mock."):
+        return False
     try:
         if getattr(conn, "info", None) is not None:
             return True
@@ -1407,10 +1412,9 @@ def _has_driver_identity(conn: Any) -> bool:
     # seed statements inside a plan-equality test). An unrecognised production
     # wrapper/driver is seeded; if it cannot answer the statements the failure
     # is surfaced as a warning, not silently swallowed as "not a driver".
-    module = getattr(type(conn), "__module__", "") or ""
     return not (
-        module in ("tests", "unittest.mock")
-        or module.startswith(("tests.", "test_", "tests_", "unittest.mock"))
+        module == "tests"
+        or module.startswith(("tests.", "test_", "tests_"))
     )
 
 _BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (

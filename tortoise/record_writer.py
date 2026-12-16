@@ -2386,7 +2386,15 @@ class RecordWriter:
             )
 
             seed_cache_key = dsn
-            effective_defer_mark = True if conn is not None else defer_seed_mark
+            # Defer the cache mark whenever the connection's transaction is
+            # not committed by THIS call: an injected conn is the caller's,
+            # and a writer-owned connection is committed by write_live_record
+            # AFTER this returns (which marks on success via seed_cache_key).
+            # Marking early left a rolled-back/failed seed cached as seeded.
+            effective_defer_mark = (
+                True if (conn is not None or opened is not None)
+                else defer_seed_mark
+            )
             try:
                 ensure_record_type_schemes_seeded(
                     target, org_id=org_id, graph_id=graph_id,
