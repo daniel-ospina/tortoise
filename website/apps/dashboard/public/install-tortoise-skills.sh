@@ -204,7 +204,7 @@ sha_string() {
 }
 file_digest() {
   if [ -n "$SHA_TOOL" ]; then sha256_of "$1" 2>/dev/null || return 1
-  else cksum < "$1" | awk '{print $1}'; fi
+  else cksum < "$1" | awk '{print $1}' 2>/dev/null; fi
 }
 mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null || true; }
 nlink_of() { stat -c '%h' "$1" 2>/dev/null || stat -f '%l' "$1" 2>/dev/null || echo 1; }
@@ -393,7 +393,7 @@ validate_payload_file() { # file skill
       if ($0 ~ /^description:/) { val = $0; sub(/^description:/, "", val); gsub(/[ \t]/, "", val); if (val != "") hasdesc = 1 }
     }
     closed && $0 ~ /[^ \t]/ { hasbody = 1 }
-    END { exit ((!bad && closed && names == 1 && !badname && hasdesc && hasbody) ? 0 : 1) }' "$1"
+    END { exit ((!bad && closed && names == 1 && !badname && hasdesc && hasbody) ? 0 : 1) }' "$1" 2>/dev/null
 }
 declaration_of() { # file -> sorted tools; rc 0 found, 1 none, 2 ambiguous/malformed
   awk '
@@ -431,7 +431,7 @@ declaration_of() { # file -> sorted tools; rc 0 found, 1 none, 2 ambiguous/malfo
         out = out (i > 1 ? " " : "") tok[i]
       }
       printf "%s", out
-    }' "$1"
+    }' "$1" 2>/dev/null
 }
 tools_subset() { # new existing
   local _tok
@@ -557,7 +557,7 @@ merge_skill_file() {
         printf "preserved-trailer: %d line(s)\n", fepi > rpt
       }
     }
-  ' "$1" "$2"
+  ' "$1" "$2" 2>/dev/null
 }
 # ── Recoverable delivery (#16312) ──────────────────────────────────────────
 PENDING_MARKER="$DEST/.tortoise-skills.pending"
