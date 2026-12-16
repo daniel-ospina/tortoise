@@ -824,10 +824,10 @@ fail invariant 2.
 
 **The accepted regression has two components, and only the run-level number judges it.** The slow
 matrix gained its second wave at #6744 (`ceil(5/3)` = 2); at #16443's 6 legs it is `ceil(6/3)` = 2:
-one wave of the slow-leg wall is 9.24 m on the
+one wave of the slow-leg wall is 9.2367 m on the
 committed map's PROJECTION (`slow_wall_projection()`'s 7.24 m max leg + 2.0 m setup — ⛔ not the
 measured p50, which the row above puts at 8.9 m; a projection is not a measurement and this file does
-not conflate them), so its capped band is 2 × 9.24 m = 18.47 m, still narrower than
+not conflate them), so its capped band is 2 × 9.2367 m ≈ 18.47 m, still narrower than
 the fast band at 16 shards (4 waves × ~15.46 m ≈ 61.8 m), so it does not become the run's widest leg. **The wall
 guard measures that band, not the per-leg share**: `slow_wall_projection()` takes the job's
 `max-parallel` and reports `waves x (max leg + setup)` — `7.24 m` max leg + `2.0 m` setup →
@@ -836,7 +836,7 @@ predecessor (`origin/main`) the `43.31 m` pool projected `8.67 m` max leg → `1
 (`21.34 m` capped at cap 3, over the 10 m per-leg / 20 m capped targets, forcing the 6-leg
 re-pack); the 2026-11-23 sweep's separate `32.93 m` 5-leg map read `6.59 m` max leg → `8.59 m` per
 wave → `17.19 m` (up from `8.18 m` → `16.36 m` at the 2026-11-16 head); the 6-leg re-pack spreads
-the `43.31 m` pool to `7.20–7.24 m` legs → `9.24 m`/wave → `18.47 m` capped at cap 3; the
+the `43.31 m` pool to `7.20–7.24 m` legs → `9.2367 m`/wave → `18.47 m` capped at cap 3; the
 `slow_wall_projection` instrument recomputes it) — and
 `SLOW_LEG_CAPPED_WALL_TARGET_MIN` (20 m) holds it. That constant is a documented departure from the 10 m
 per-leg guideline: a guard that stopped at the per-leg share stayed GREEN while the job's wall was
@@ -954,11 +954,11 @@ a shard's wall grows, the accepted regression grows with it, because each added 
 shard wall: recompute `waves × wall` for each capped matrix (at the shipped 16 / 6 / 3 × 4 / 3 / 2:
 fast `4 × 15.46 m ≈ 61.8 m` (`ceil(16/4)` = 4 waves at `fast_shards: 16`, worst shard ~927.5 s —
 read it off the band pin below, not the 3-wave reading `ceil(9/3)` an earlier 9-shard shape gave),
-slow `2 × 9.24 m ≈ 18.47 m` (the `7.24 m` max leg + `2.0 m` setup allowance; take the product on
+slow `2 × 9.2367 m ≈ 18.47 m` (the `7.2367 m` max leg + `2.0 m` setup allowance; take the product on
 the HIGHER-PRECISION leg, not a 2-dp one — the same ROUNDED-SUM trap the
 trio clause above forbids; the pin
 recomputes both halves from the map),
-carve-out `2 × 9.73 m ≈ 19.46 m` (`ceil(3/2)` = 2 waves)) and compare each against that same
+carve-out `2 × 9.7267 m ≈ 19.45 m` (`ceil(3/2)` = 2 waves)) and compare each against that same
 matrix's uncapped band before trusting the +17.9 m figure above.
 
 ⛔ **Re-measuring the pool is a cap decision, and the suite GRADES the decision you make.** The arm
