@@ -705,8 +705,8 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
     hook's own parent dir — `<repo>/.agents` for a workspace install,
     `~/.gemini/config` for a global one — so a global seam probes
     `--scope global` (no `--dir`) and a workspace seam probes
-    `--scope workspace --dir <repo>/.agents` (the W-7 opaque id is derived
-    server-side from that root, never a raw path over the wire).
+    `--scope workspace --dir <repo>/.agents` (the CLI derives the opaque W-7
+    id locally from that root; only the id crosses the wire).
 
     Mutation: print the probe's output or a diagnostic (or go back to printing
     NOTHING and rely on the client tolerating an empty stdout) — the first
@@ -1592,7 +1592,7 @@ def test_the_workspace_readers_resolve_the_same_root_the_installer_wrote(tmp_pat
     assert (ws_root / "hooks.json").is_file()
 
 
-def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
+def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
         tmp_path, monkeypatch):
     """#16076 (Slice 2b): the probe now CARRIES its scope, so a workspace
     toggle no longer suppresses `off` (#16054) and no longer claims a

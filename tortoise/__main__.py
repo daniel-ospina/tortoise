@@ -12308,7 +12308,8 @@ def _cmd_session_probe(args, api_key: str, api_url: str) -> int:
     # #16076 (Slice 2b): the hook carries its scope, and a workspace probe adds
     # the OPAQUE W-7 ``ws_<16-hex>`` id (derived from the resolved seam root)
     # — never a raw path. A legacy caller (no `--scope`) sends the original
-    # two-field body and keeps the legacy global behaviour.
+    # one-field body (`{"harness": harness}`) and keeps the legacy global
+    # behaviour.
     if scope is not None:
         payload["scope"] = scope
         if scope == "workspace":
