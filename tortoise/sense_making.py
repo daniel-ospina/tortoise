@@ -2295,7 +2295,35 @@ def entity_history_and_sources(
             else:
                 confidence_history_unavailable = True
         else:
-            confidence_history_unavailable = True
+            get_log = getattr(sdk, "_get_event_log", None)
+            log = get_log() if callable(get_log) else None
+            if log is None:
+                confidence_history_unavailable = True
+            else:
+                import json
+                from collections import deque
+
+                recent: deque[dict[str, Any]] = deque(maxlen=cap)
+                try:
+                    for raw in log.mention_lines(str(eid).encode("utf-8")):
+                        try:
+                            rec = json.loads(raw.decode("utf-8", errors="replace"))
+                        except Exception:
+                            continue
+                        if not isinstance(rec, Mapping):
+                            continue
+                        if rec.get("type") != "ConfidenceChanged" or rec.get("id") != eid:
+                            continue
+                        payload = {k: v for k, v in rec.items() if k != "type"}
+                        recent.append({
+                            "type": "ConfidenceChanged",
+                            "event_id": rec.get("event_id"),
+                            "ts": rec.get("ts"),
+                            "payload": payload,
+                        })
+                    confidence_history.extend(reversed(recent))
+                except FileNotFoundError:
+                    confidence_history_unavailable = True
     except Exception:
         confidence_history_unavailable = True
 

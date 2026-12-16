@@ -23161,7 +23161,7 @@ class FalkorProjection(
             f"properties(n) AS props, labels(n) AS labels LIMIT 1"
             for label, prop in branches
         )
-        rows = self.g.query(union_q, params={"id": id_val}).result_set
+        rows = self.g.ro_query(union_q, params={"id": id_val}).result_set
         seen: set[str] = set()
         out: list[dict] = []
         for row in rows:

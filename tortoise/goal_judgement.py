@@ -1913,6 +1913,7 @@ def record_judgement(
     subject: str | None = None,
     strength: float = DEFAULT_STRENGTH,
     evaluated_at: str | None = None,
+    admit_node: Callable[[object], bool] | None = None,
 ) -> dict:
     """Write the judgement as a claim and let the engine take it from there.
 
@@ -1997,6 +1998,17 @@ def record_judgement(
             "could never hold one judgement per target."
         )
 
+    def _visible_latest() -> dict | None:
+        found = latest_judgement(sdk, goal_id=goal_id,
+                                 indicator_id=indicator_id,
+                                 target_id=target.target_id)
+        if found is None or admit_node is None:
+            return found
+        pid = found.get("id")
+        if not (isinstance(pid, str) and pid and admit_node(pid)):
+            return None
+        return found
+
     if judgement.state == "unknown":
         # ⛔ A MISSING READING IS NOT A STATE CHANGE. It mints no claim, retires
         # nothing and touches no cache: the last real measurement is still the
@@ -2012,9 +2024,7 @@ def record_judgement(
             # ONLY the live read: a caller-supplied `previous_point_id` may name a
             # claim that is already terminal, and echoing it as "the judgement's
             # point" would report a dead claim as the current state.
-            "point_id": (latest_judgement(sdk, goal_id=goal_id,
-                                          indicator_id=indicator_id,
-                                          target_id=target.target_id) or {}).get("id"),
+            "point_id": (_visible_latest() or {}).get("id"),
             "operator_id": None,
             "superseded_id": None,
             "goalState": None,
@@ -2030,9 +2040,30 @@ def record_judgement(
     # `met` and overwrote the cache to contradict it — a state change that never
     # got recorded, reachable through the seam and a plain TOCTOU under
     # concurrency.
-    prior_point = latest_judgement(sdk, goal_id=goal_id,
-                                   indicator_id=indicator_id,
-                                   target_id=target.target_id)
+    raw_prior = latest_judgement(sdk, goal_id=goal_id,
+                                 indicator_id=indicator_id,
+                                 target_id=target.target_id)
+    prior_point = raw_prior
+    hidden_prior = False
+    if raw_prior is not None and admit_node is not None:
+        raw_pid = raw_prior.get("id")
+        if not (isinstance(raw_pid, str) and raw_pid and admit_node(raw_pid)):
+            prior_point = None
+            hidden_prior = True
+    if previous_point_id is not None and admit_node is not None and not admit_node(previous_point_id):
+        previous_point_id = None
+        hidden_prior = True
+    if hidden_prior and previous_point_id is None:
+        return {
+            "written": False,
+            "point_id": None,
+            "operator_id": None,
+            "extraOperators": [],
+            "superseded_id": None,
+            "goalState": None,
+            "judgement": {"state": judgement.state, "reason": judgement.reason},
+            "prior": None,
+        }
     if previous_point_id is None:
         previous_point_id = (prior_point or {}).get("id")
     # ⛔ THE SCOPE IS ASSERTED ON THE RESOLVED ID, WHICHEVER BRANCH PRODUCED IT.

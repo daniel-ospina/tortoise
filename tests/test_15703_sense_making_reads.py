@@ -66,6 +66,23 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
         goal = sdk.create_entity("object", "Read-only Goal", objectKind="core:goal")["node"]["id"]
         init = sdk.create_entity("object", "Read-only Initiative", objectKind="core:Project")["node"]["id"]
         sdk.link_entities("addresses", init, goal, direction="->")
+        ind = sdk.create_entity("object", "Read-only Indicator", objectKind="dev:doraMetric")["node"]["id"]
+        tgt = sdk.create_entity(
+            "object", "Read-only Target", objectKind="core:target",
+            comparator="<=", threshold=5.0, dwell=1,
+        )["node"]["id"]
+        sdk.link_entities("measuredBy", goal, ind, direction="->")
+        sdk.link_entities("hasTarget", ind, tgt, direction="->")
+        sdk.create_entity(
+            "event", "Read-only reading", eventKind="measurement",
+            aboutObject=ind, value=1.0, unit="%", startedAt="2026-12-15T10:00:00Z",
+        )
+        judge_and_record(
+            sdk,
+            goal_id=goal,
+            indicator_id=ind,
+            target=Target(target_id=tgt, comparator="<=", threshold=5.0, dwell=1),
+        )
         dec = sdk.create_entity("event", "Read-only Decision", eventKind="decision")["node"]["id"]
         opt = sdk.create_entity("object", "Read-only Option", objectKind="core:Project")["node"]["id"]
         sdk.link_entities("consideredIn", opt, dec)
@@ -87,7 +104,10 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
 
         monkeypatch.setattr(_GuardedGraph, "query", _forbid_query)
         monkeypatch.setattr(_GuardedGraph, "ro_query", _guarded_ro)
-        assert goal_cascade_projection(sdk, goal)["root"]["id"] == goal
+        proj = goal_cascade_projection(sdk, goal)
+        assert proj["root"]["id"] == goal
+        assert len(proj["indicators"]) == 1
+        assert proj["indicators"][0]["readings"], "indicator readings must survive read-only door"
         assert decision_argument_graph(sdk, dec)["decision"]["id"] == dec
         assert any(i["id"] == goal for i in search_entities(sdk, "Read-only Goal")["items"])
         assert entity_history_and_sources(sdk, claim)["entity"]["id"] == claim
@@ -397,7 +417,7 @@ def test_decision_argument_graph_and_list_with_mitigation_and_sources(sdk_factor
         sdk.close()
 
 
-def test_entity_history_and_sources_and_workspace_url(sdk_factory, monkeypatch):
+def test_entity_history_and_sources_and_workspace_url(sdk_factory, monkeypatch, tmp_path):
     sdk = sdk_factory()
     try:
         from tortoise.sense_making import build_workspace_url, entity_history_and_sources
@@ -414,6 +434,22 @@ def test_entity_history_and_sources_and_workspace_url(sdk_factory, monkeypatch):
         assert any(s.get("url") == "https://metrics.example.com/bench" for s in hist["sources"])
         assert len(hist["revisions"]) >= 2
         assert hist["confidence_history_unavailable"] is True
+
+        # When a JSONL journal is configured, ConfidenceChanged rows are served.
+        from tortoise.log import EventLog
+
+        journal = EventLog(tmp_path / "events.jsonl")
+        journal.append({
+            "event_id": "evt-cc-1",
+            "ts": "2026-12-15T10:00:00Z",
+            "type": "ConfidenceChanged",
+            "id": p2,
+            "confidence": 0.85,
+        })
+        monkeypatch.setattr(sdk, "_get_event_log", lambda: journal)
+        hist_j = entity_history_and_sources(sdk, p2)
+        assert hist_j["confidence_history_unavailable"] is False
+        assert [e["event_id"] for e in hist_j["confidence_history"]] == ["evt-cc-1"]
 
         # build_workspace_url hosted vs self-host vs explicit override
         monkeypatch.delenv("TORTOISE_DASHBOARD_URL", raising=False)

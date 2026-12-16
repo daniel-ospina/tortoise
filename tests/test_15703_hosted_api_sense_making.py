@@ -102,6 +102,9 @@ def test_role_scope_graph_lock_visibility_and_feeds(sense_making_client, monkeyp
         public_init = sdk.create_entity("object", "Public initiative", objectKind="core:Project")["node"]["id"]
         sdk.link_entities("addresses", secret_init, goal, direction="->")
         sdk.link_entities("addresses", public_init, goal, direction="->")
+        op_src = sdk.create_entity("point", "Operator source", status="live")["node"]["id"]
+        op_dst = sdk.create_entity("point", "Operator denied endpoint", status="live")["node"]["id"]
+        op_id = sdk._create_operator("IMPL", op_src, [op_dst], direction="->")["id"]
     finally:
         sdk.close()
 
@@ -145,7 +148,7 @@ def test_role_scope_graph_lock_visibility_and_feeds(sense_making_client, monkeyp
 
     class _DenyOne:
         def allows_node(self, eid: str) -> bool:
-            return eid != secret_init
+            return eid not in {secret_init, op_dst}
 
     monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: _DenyOne())
     filtered = client.get(f"/v1/sense-making/goals/{goal}").json()
@@ -163,6 +166,11 @@ def test_role_scope_graph_lock_visibility_and_feeds(sense_making_client, monkeyp
     assert client.post(
         "/v1/relations/link",
         json={"from_id": secret_init, "to_id": goal, "predicate": "addresses"},
+    ).status_code == 404
+    assert client.request("DELETE", f"/v1/operators/{op_id}").status_code == 404
+    assert client.post(
+        f"/v1/operators/{op_id}/adjust",
+        json={"reason": "denied endpoint", "charge": "decrease", "magnitude": "moderate"},
     ).status_code == 404
 
     # allowed_ids restriction applies to writes as well as reads
@@ -293,6 +301,22 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     assert tgt_r.status_code == 200, tgt_r.text
     tgt_body = tgt_r.json()
     assert tgt_body["goal"]["measurement_status"] == "met"
+
+    # Default target names stay unique when two targets share comparator/threshold
+    for _ in range(2):
+        default_tgt = client.post(
+            f"/v1/sense-making/goals/{goal}/targets",
+            json={"indicator_id": ind_id, "comparator": "<=", "threshold": 1.0, "dwell": 1},
+        )
+        assert default_tgt.status_code == 200, default_tgt.text
+
+    # Lowercase mechanism token normalizes to NAND instead of silently becoming IMPL
+    lower_nand = client.post(
+        "/v1/relations/link",
+        json={"from_id": claim, "to_id": opt_b, "predicate": "nand", "operator": True, "direction": "->"},
+    )
+    assert lower_nand.status_code == 200, lower_nand.text
+    assert lower_nand.json()["predicate"] == "NAND"
 
     # Invalid comparator -> 422 (never 500)
     bad_tgt = client.post(
@@ -862,6 +886,7 @@ def test_relations_link_refuses_decision_edges_on_non_decisions(sense_making_cli
         assert resp.status_code == 422, (predicate, resp.text)
 
 
+
 def test_goal_create_refuses_a_folded_name_collision_without_mutating_the_holder(sense_making_client):
     """A name held by a folded spelling must 409 BEFORE any write lands on it."""
     client, org_state, seed_sdk = sense_making_client
@@ -904,3 +929,64 @@ def test_goal_target_defaults_are_goal_scoped(sense_making_client):
             json={"comparator": "<=", "threshold": 5.0, "dwell": 1},
         )
         assert resp.status_code == 200, (gid, resp.text)
+
+
+def test_patch_target_does_not_mutate_a_visibility_denied_judgement(sense_making_client, monkeypatch):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    from tortoise import goal_judgement as gj
+
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Denied prior goal", objectKind="core:goal")["node"]["id"]
+        ind = sdk.create_entity("object", "Denied prior indicator", objectKind="dev:doraMetric")["node"]["id"]
+        tgt = sdk.create_entity(
+            "object", "Denied prior target", objectKind="core:target",
+            comparator="<=", threshold=1.0, dwell=1,
+        )["node"]["id"]
+        sdk.link_entities("measuredBy", goal, ind, direction="->")
+        sdk.link_entities("hasTarget", ind, tgt, direction="->")
+        sdk.create_entity(
+            "event", "Denied prior reading", eventKind="measurement",
+            aboutObject=ind, value=0.0, unit="count", startedAt="2026-12-15T10:00:00Z",
+        )["node"]["id"]
+        prior = gj.record_judgement(
+            sdk,
+            goal_id=goal,
+            indicator_id=ind,
+            target=gj.Target(target_id=tgt, comparator="<=", threshold=1.0, dwell=1),
+            judgement=gj.compare(
+                gj.latest_readings(sdk, ind, limit=10),
+                gj.Target(target_id=tgt, comparator="<=", threshold=1.0, dwell=1),
+                previous_state="unknown",
+            ),
+        )
+        prior_id = prior["point_id"]
+        assert prior_id
+        before = dict(sdk._get_point(prior_id) or {})
+    finally:
+        sdk.close()
+
+    import tortoise.sense_making_routes as smr
+
+    class _DenyPrior:
+        def allows_node(self, eid: str) -> bool:
+            return eid != prior_id
+
+    monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: _DenyPrior())
+    patch = client.patch(
+        f"/v1/sense-making/entities/{tgt}",
+        json={"comparator": "<", "threshold": 0.0, "goal_id": goal, "indicator_id": ind},
+    )
+    assert patch.status_code == 200, patch.text
+
+    sdk2 = seed_sdk()
+    try:
+        after = dict(sdk2._get_point(prior_id) or {})
+        assert after.get("status") == before.get("status") == "live"
+        assert after.get("judgementState") == before.get("judgementState")
+        assert after.get("validUntil") == before.get("validUntil")
+        live = gj.live_judgements(sdk2, goal_id=goal, indicator_id=ind, target_id=tgt)
+        assert [j["id"] for j in live] == [prior_id]
+    finally:
+        sdk2.close()

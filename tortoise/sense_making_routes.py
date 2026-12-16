@@ -168,6 +168,12 @@ def _http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="Sense-making operation failed")
 
 
+def _visibility_admitter(visibility: ReadVisibilityPolicy | None) -> Callable[[object], bool] | None:
+    if visibility is None:
+        return None
+    return lambda eid: _admit_node(visibility, eid)
+
+
 def _resolve_admitted_entity(
     g: Any,
     visibility: ReadVisibilityPolicy | None,
@@ -484,6 +490,7 @@ def _judge_and_record_visible(
         judgement=judgement,
         target=target,
         indicator_id=indicator_id,
+        admit_node=_visibility_admitter(visibility),
     )
     result["judged"] = {
         "state": judgement.state,
@@ -1065,7 +1072,9 @@ async def post_relations_link(
     if not raw_pred:
         raise HTTPException(status_code=422, detail="predicate is required")
     pred = canonical_predicate(raw_pred) or raw_pred
-    if pred not in ("IMPL", "NAND", "coherence", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
+    if pred.strip().lower() in ("impl", "nand"):
+        pred = pred.strip().upper()
+    elif pred not in ("IMPL", "NAND", "coherence", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
         pred = {
             "SUPPORTS": "supports",
             "REFUTES": "refutes",
@@ -1382,7 +1391,16 @@ async def post_goal_target(
         try:
             # Create/validate the target first: a duplicate-name refusal must not
             # leave a measuredBy edge or indicator behind.
-            tgt_name = (req.target_name or "").strip() or f"Target {comp} {req.threshold} · {goal_label}"
+            tgt_name = (req.target_name or "").strip()
+            if not tgt_name:
+                base_name = f"Target {comp} {req.threshold} · {goal_label}"
+                from .entity_identity import _live_holders_same_entity
+
+                tgt_name = base_name
+                suffix = 2
+                while _live_holders_same_entity(g, "Object", tgt_name)[0]:
+                    tgt_name = f"{base_name} ({suffix})"
+                    suffix += 1
             tgt_id = _create_object_or_conflict(
                 sdk,
                 tgt_name,
@@ -1424,7 +1442,10 @@ async def post_goal_target(
             res_has_target = sdk.link_entities("hasTarget", ind_id, tgt_id, direction="->")
             created_has_target_edge = bool(isinstance(res_has_target, Mapping) and res_has_target.get("created"))
 
-            derived_invalidation.invalidate_stale(sdk, goal_id=goal_cid, indicator_id=ind_id, target_id=tgt_id)
+            derived_invalidation.invalidate_stale(
+                sdk, goal_id=goal_cid, indicator_id=ind_id, target_id=tgt_id,
+                admit_node=_visibility_admitter(visibility),
+            )
             target_obj = goal_judgement.Target(
                 target_id=tgt_id,
                 comparator=comp,
@@ -1614,11 +1635,13 @@ async def patch_sense_making_entity(
                 )
                 if not pairs:
                     derived_invalidation.invalidate_stale(
-                        sdk, goal_id=explicit_goal, indicator_id=explicit_ind, target_id=canonical_id
+                        sdk, goal_id=explicit_goal, indicator_id=explicit_ind, target_id=canonical_id,
+                        admit_node=_visibility_admitter(visibility),
                     )
                 for pair_goal, pair_ind in pairs:
                     derived_invalidation.invalidate_stale(
-                        sdk, goal_id=pair_goal, indicator_id=pair_ind, target_id=canonical_id
+                        sdk, goal_id=pair_goal, indicator_id=pair_ind, target_id=canonical_id,
+                        admit_node=_visibility_admitter(visibility),
                     )
                     if pair_goal and pair_ind:
                         target_obj = goal_judgement.Target(
@@ -1738,7 +1761,9 @@ async def post_retract_entity(
         if is_goal_obj:
             # #13035 atomic goal coherence: archive & mark abandoned in one call
             sdk.update_knowledge(canonical_id, status="archived", goalState="abandoned")
-            derived_invalidation.invalidate_stale(sdk, goal_id=canonical_id)
+            derived_invalidation.invalidate_stale(
+                sdk, goal_id=canonical_id, admit_node=_visibility_admitter(visibility)
+            )
             return (
                 {"entity_id": canonical_id, "status": "archived", "goal_state": "abandoned"},
                 0,
@@ -1763,7 +1788,9 @@ async def post_retract_entity(
         # instead so an archived indicator/target retires the derived state it
         # was part of.
         for dimension in ("goal_id", "indicator_id", "target_id"):
-            derived_invalidation.invalidate_stale(sdk, **{dimension: canonical_id})
+            derived_invalidation.invalidate_stale(
+                sdk, admit_node=_visibility_admitter(visibility), **{dimension: canonical_id}
+            )
         return (
             {"entity_id": canonical_id, "status": "archived", "goal_state": None},
             0,
@@ -1773,6 +1800,25 @@ async def post_retract_entity(
         )
 
     return await _run_write(request, scoped_org, _do, op="sense_making.entity_retract")
+
+
+def _assert_operator_endpoints_visible(
+    g: Any, visibility: ReadVisibilityPolicy | None, operator_id: str
+) -> None:
+    """Fail closed when an operator touches a denied endpoint or mitigation."""
+    if visibility is None:
+        return
+    rows = g.ro_query(
+        "MATCH (n)-[r]-(op:Point {id:$id}) "
+        "WHERE type(r) IN ['INPUT','IMPL','NAND','coherence','composedOf',"
+        "'decomposesInto','contains','wraps','mitigated_by'] "
+        "RETURN DISTINCT coalesce(n.id, n.eventId, n.url) AS nid",
+        params={"id": operator_id},
+    ).result_set
+    for row in rows:
+        nid = row[0] if row else None
+        if nid and not _admit_node(visibility, str(nid)):
+            raise SenseMakingNotFoundError("Operator endpoint not accessible")
 
 
 @router.api_route("/operators/{operator_id}", methods=["DELETE"])
@@ -1795,6 +1841,7 @@ async def delete_operator_endpoint(
         ).result_set
         if not rows:
             raise SenseMakingNotFoundError(f"Operator not found: {operator_id!r}")
+        _assert_operator_endpoints_visible(sdk._get_proj().g, visibility, operator_id)
         deleted = bool(sdk._delete(operator_id))
         return {"operator_id": operator_id, "deleted": deleted}, 0, "operator", operator_id, None
 
@@ -1832,6 +1879,7 @@ async def post_operator_adjust(
     def _do(sdk):
         if not _admit_node(visibility, operator_id):
             raise SenseMakingNotFoundError(f"Operator not found: {operator_id!r}")
+        _assert_operator_endpoints_visible(sdk._get_proj().g, visibility, operator_id)
         nodes_written = 0
         if has_mit:
             had_mitigation = bool(sdk._probe_existing_mitigation(sdk._get_proj(), operator_id))
