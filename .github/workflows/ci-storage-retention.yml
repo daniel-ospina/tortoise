@@ -38,20 +38,20 @@ on:
     #
     # ⛔ THE BUDGET IS 1,000 REQUESTS/HOUR PER REPOSITORY, which is `GITHUB_TOKEN`'s
     # documented limit (5,000/hour is a PAT figure, and this job deliberately uses the repo
-    # token). That is why `--max-deletes` is 400 and not the whole hour: 400 x 2 ticks ≈
-    # 800 requests/hour ≈ 80 % of the bucket, leaving the rest for every other job in the
-    # repo that draws on `github.token`. ⛔ That 800 counts RUN deletions only: a tick also
-    # issues the cache arm's paced DELETEs (ceiling `total − keep_min`, 207 on the measured
-    # tree) plus ~40 listing reads, so the pass CEILING is ~650 requests/tick ≈ 1,300/hour —
-    # over the bucket. It is not reachable in the measured state (`would evict=1`), and
-    # `--max-seconds` now bounds a tick under the job timeout, but the numbers here are a
-    # run-deletion budget and must not be read as the pass's whole cost. At ~19k runs/day the backlog drains in ~12 days —
-    # slower than a PAT would, and STATED rather than assumed. A `user`-scoped PAT secret
-    # would raise the budget 5x and cut that to ~2 days; it is an owner decision (the same
-    # credential also unlocks the billing line-item split #15851 still cannot read).
+    # token). That is why `--max-deletes` is 300 and not the whole hour: 300 x 2 ticks ≈
+    # 600 run deletes/hour + ~40 listing reads ≈ 650 requests/hour ≈ 65 % of the bucket,
+    # leaving ~35 % headroom for every other job in the repo that draws on `github.token`.
+    # ⛔ The ~650 counts RUN deletions plus listings only: a tick also issues the cache arm's
+    # paced DELETEs (ceiling `total − keep_min`, 207 on the measured tree), which is not
+    # reachable in the measured state (`would evict=1`). `--max-seconds` bounds a tick under
+    # the job timeout, and the numbers here are a run-deletion budget, not the pass's whole
+    # cost. At ~14.4k runs/day the backlog drains in ~16 days — slower than a PAT would, and
+    # STATED rather than assumed. A `user`-scoped PAT secret would raise the budget 5x and
+    # cut that to ~2 days; it is an owner decision (the same credential also unlocks the
+    # billing line-item split #15851 still cannot read).
     #
-    # The pass is paced at the documented >=1 s between mutations, so a CLEAN pass of 400
-    # is ~7 min. ⛔ That is the non-retried class only: a rate-limit 403/429 or a 5xx is
+    # The pass is paced at the documented >=1 s between mutations, so a CLEAN pass of 300
+    # is ~5 min. ⛔ That is the non-retried class only: a rate-limit 403/429 or a 5xx is
     # retried, so one counted attempt costs several requests plus backoff and the pass can
     # outrun `timeout-minutes: 30` — and a run KILLED at the timeout writes no report at
     # all, losing every counter. The tool therefore carries a wall-clock bound
@@ -66,9 +66,9 @@ on:
         type: boolean
         default: true
       max_deletes:
-        description: "Per-run cap on run deletions. The repo token allows 1,000 requests/hour per repository; 400 x 2 ticks keeps ~80% utilisation so other jobs on github.token are not starved."
+        description: "Per-run cap on run deletions. The repo token allows 1,000 requests/hour per repository; 300 x 2 ticks ≈ 650 requests/hour keeps ~35% headroom so other jobs on github.token are not starved."
         required: false
-        default: "400"
+        default: "300"
       run_keep_days:
         description: "Keep runs newer than this many days."
         required: false
@@ -112,7 +112,7 @@ jobs:
           # dispatch obeys its own input.
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
           KEEP_DAYS: ${{ inputs.run_keep_days || '7' }}
-          MAX_DELETES: ${{ inputs.max_deletes || '400' }}
+          MAX_DELETES: ${{ inputs.max_deletes || '300' }}
         # ⛔ `|| rc=$?` then an explicit branch: a bare `|| true` would make a REFUSED
         # sweep (exit 3 — the API would not let us look) read as a clean one, which is the
         # fail-open this repo keeps rediscovering. Exit 3 is a warning ONLY because the
@@ -140,6 +140,44 @@ jobs:
             head -40 prune-report.err >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
+          # Surface failure/refusal details in the JOB LOG, not only the step summary:
+          # `gh api .../logs` is where an operator looks first, and the summary alone left
+          # the job log with only an exit code and zero HTTP status or error text.
+          if [ "$rc" -ne 0 ]; then
+            if [ -s prune-report.err ]; then
+              echo "--- prune stderr ---" >&2
+              head -40 prune-report.err >&2
+            fi
+            if [ -s prune-report.json ]; then
+              python3 - <<'PY' >&2
+          import json, pathlib
+          raw = pathlib.Path("prune-report.json").read_text(errors="replace")
+          try:
+              report = json.loads(raw)
+          except Exception as exc:
+              print(f"--- prune report (unparseable: {exc}) ---")
+              for line in raw.splitlines()[:40]:
+                  print(line)
+              raise SystemExit(0)
+          for scope in ("runs", "caches", "packages"):
+              body = report.get(scope) or {}
+              if not isinstance(body, dict):
+                  continue
+              print(f"[{scope}] deleted={body.get('deleted')} evicted={body.get('evicted')} "
+                    f"failures={body.get('failure_count')} truncated={body.get('truncated')} "
+                    f"rate_limited={body.get('rate_limited')}")
+              for failure in (body.get("failures") or [])[:5]:
+                  if isinstance(failure, dict):
+                      ident = failure.get("run") or failure.get("key") or failure.get("version")
+                      if failure.get("package"):
+                          ident = f"{failure['package']}:{ident}"
+                      print(f"  FAILED {scope} {ident}: HTTP {failure.get('status')}: "
+                            f"{failure.get('message')}")
+          for scope, message in (report.get("unmeasured") or {}).items():
+              print(f"  UNMEASURED {scope}: {message}")
+          PY
+            fi
+          fi
           # ⛔ THE ARMS ARE THE TOOL'S CONTRACT, and they were inverted here once: `3` is
           # UNMEASURED (a refusal to look — warn), `2` is argparse's USAGE code (a bad
           # flag — RED, because greening it is how a renamed flag becomes a drain that
@@ -165,19 +203,28 @@ jobs:
           runs = report.get("runs") or {}
           caches = report.get("caches") or {}
           print(f"runs deleted={runs.get('deleted')} examined={runs.get('examined')} "
-                f"cutoff={runs.get('cutoff')} truncated={runs.get('truncated')}")
+                f"cutoff={runs.get('cutoff')} truncated={runs.get('truncated')} "
+                f"rate_limited={runs.get('rate_limited')}")
           print(f"cache usage={caches.get('usage_bytes')} after={caches.get('projected_bytes')} "
-                f"evicted={caches.get('evicted')}")
-          # ⛔ `deadline_hit` FIRST. `truncated` alone makes this say "run cap reached", and
-          # an operator diagnosing a non-converging drain then raises `--max-deletes` —
-          # spending more of the repo token's 1,000 req/h bucket — when the binding limit is
-          # TIME. The two causes need different remedies, so they need different messages.
-          if runs.get("deadline_hit"):
+                f"evicted={caches.get('evicted')} rate_limited={caches.get('rate_limited')}")
+          # ⛔ `rate_limited` and `deadline_hit` FIRST. `truncated` alone makes this say
+          # "run cap reached", and an operator diagnosing a non-converging drain then raises
+          # `--max-deletes` — spending more of the repo token's 1,000 req/h bucket — when the
+          # binding limit is TIME or the rate-limit bucket. The causes need different
+          # remedies, so they need different messages.
+          if runs.get("rate_limited"):
+              print(f"::notice::the RATE LIMIT ended the drain ({runs.get('rate_limit_detail')}) "
+                    f"after {runs.get('deleted')} completed deletion(s) — the next tick "
+                    "continues; do NOT raise --max-deletes")
+          elif runs.get("deadline_hit"):
               print("::notice::the CLOCK bound ended the drain (--max-seconds) — the next "
                     "tick continues; do NOT raise --max-deletes")
           elif runs.get("truncated"):
               print("::notice::run cap reached — the next tick continues the drain")
-          if caches.get("deadline_hit") or caches.get("under_target") is None:
+          if caches.get("rate_limited"):
+              print(f"::notice::the cache arm hit the RATE LIMIT ({caches.get('rate_limit_detail')}) "
+                    f"after {caches.get('evicted')} eviction(s) — the next tick continues")
+          elif caches.get("deadline_hit") or caches.get("under_target") is None:
               print("::warning::the cache arm was NOT MEASURED this pass (the clock ended "
                     "the drain before it ran) — this is not 'under target'")
           elif not caches.get("under_target") and (caches.get("projected_bytes") or 0) > (caches.get("target_bytes") or 0):
