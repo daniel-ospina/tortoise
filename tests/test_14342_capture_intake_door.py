@@ -748,12 +748,22 @@ def test_a_restart_with_a_surviving_index_re_admits_the_tenant(
                          "graph": "org_9", "session_id": "s1",
                          "state": "queued"}}
     wrote: list[dict] = []
+    reads: list[str] = []
 
     class _Proj:
         name = "org_9"
 
     class _Store:
+        # ⛔ THE CONSTRUCTOR IS LOAD-BEARING (#14707 review): `_known_ids` builds
+        # this as `_GraphIntakeStore(_graph_query_seam(proj))`, so a fake without
+        # `__init__(self, proj)` raises `TypeError` on construction — the pass
+        # then takes the UNREADABLE-index arm (`known is None`) and skips the
+        # body there, and this test would go green over the wrong path.
+        def __init__(self, proj):
+            self.proj = proj
+
         def item_ids(self) -> set[str]:
+            reads.append("item_ids")
             return set(indexed)
 
         def put_row(self, row):
@@ -781,6 +791,10 @@ def test_a_restart_with_a_surviving_index_re_admits_the_tenant(
     assert "org_9:org_9" in ha._CAPTURE_INTAKE_TENANTS, (
         "a restart with a surviving index admitted no tenant — the sweep has "
         "nothing to drain, so the stranded queue waits for new traffic")
+    assert reads, (
+        "the index was never READ — `_known_ids` failed to construct the store, "
+        "so the body was skipped through the unreadable-index arm and this test "
+        "graded nothing about the already-indexed path")
 
 
 def test_the_status_address_reports_a_parked_row_with_its_reason(
