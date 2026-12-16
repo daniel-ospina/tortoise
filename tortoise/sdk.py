@@ -40509,20 +40509,21 @@ class TortoiseSDK:
                     "message": f"ingest: {section}[{index}] {_svk} is "
                                f"server-managed and cannot be set on bundle items",
                 })
-        # #16527: `sourceObjectId` is a server-managed connector replay
-        # coordinate; refuse it at Phase 1 (zero mutation) rather than letting
-        # the source/point/entity writer raise after earlier items committed.
-        # Check the nested `event` map the Event fold unwraps as well, using the
-        # same rendered-key reader the writer uses (so a str-subclass key cannot
-        # hide it).
-        if (_item_prop_at_depth(item, "sourceObjectId", _door_depth)[0]
-                or _item_nested_event_declares(
-                    item, "sourceObjectId", _door_depth)):
-            violations.append({
-                "section": section, "index": index,
-                "message": f"ingest: {section}[{index}] sourceObjectId is "
-                           f"server-managed and cannot be set on bundle items",
-            })
+        # #16527: the connector replay coordinates (`sourceObjectId` and its
+        # #16224 sibling `targetObjectId`) are server-managed; refuse them at
+        # Phase 1 (zero mutation) rather than letting the source/point/entity
+        # writer raise after earlier items committed. Check the nested `event`
+        # map the Event fold unwraps as well, using the same rendered-key reader
+        # the writer uses (so a str-subclass key cannot hide it).
+        for _coord in ("sourceObjectId", "targetObjectId"):
+            if (_item_prop_at_depth(item, _coord, _door_depth)[0]
+                    or _item_nested_event_declares(
+                        item, _coord, _door_depth)):
+                violations.append({
+                    "section": section, "index": index,
+                    "message": f"ingest: {section}[{index}] {_coord} is "
+                               f"server-managed and cannot be set on bundle items",
+                })
         # #10010 review P2: `evidence_fold` is the dedup FOLD's own RECORD flag.
         # `_sanitize_props` hard-rejects it on presence (it is a server-minted
         # journal fact — a caller-set value is a live/replay parity break and a

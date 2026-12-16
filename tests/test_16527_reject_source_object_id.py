@@ -80,9 +80,11 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
         with pytest.raises(ValueError, match="sourceObjectId"):
             _sanitize_props({spoof("sourceObjectId"): "github-issue-acme/repo1-7"})
     for nested_key in ("event", _SneakyKey("event"), _EqKey("event")):
-        with pytest.raises(ValueError, match="sourceObjectId"):
-            _sanitize_props({nested_key: {
-                "sourceObjectId": "github-issue-acme/repo1-7"}})
+        for coord in ("sourceObjectId", "targetObjectId"):
+            for coord_key in (coord, _SneakyKey(coord), _EqKey(coord)):
+                with pytest.raises(ValueError, match=coord):
+                    _sanitize_props({nested_key: {
+                        coord_key: "github-issue-acme/repo1-7"}})
 
     # ── MCP boundary: set membership + str-subclass spoofing + write doors ──
     assert _reject_server_managed_props(
@@ -91,8 +93,10 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
         assert _reject_server_managed_props(
             {spoof("sourceObjectId"): "github-issue-acme/repo1-7"})
     for nested_key in ("event", _SneakyKey("event"), _EqKey("event")):
-        assert _reject_server_managed_props(
-            {nested_key: {"sourceObjectId": "github-issue-acme/repo1-7"}})
+        for coord in ("sourceObjectId", "targetObjectId"):
+            for coord_key in (coord, _SneakyKey(coord), _EqKey(coord)):
+                assert _reject_server_managed_props(
+                    {nested_key: {coord_key: "github-issue-acme/repo1-7"}})
 
     from tortoise import mcp_server as mcp
     for result in (
@@ -156,6 +160,11 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             sdk.register_source(
                 "https://example.test/source", "document",
                 sourceObjectId="github-issue-acme/repo1-1")
+        with pytest.raises(ValueError, match="sourceObjectId"):
+            sdk.register_source(
+                "https://example.test/source", "document",
+                **{_SneakyKey("sourceObjectId"):
+                   "github-issue-acme/repo1-1"})
         with pytest.raises(BundleValidationError, match="sourceObjectId"):
             sdk._ingest({"points": [{
                 "content": "forged bundle point",
@@ -166,6 +175,12 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                 "type": "event", "name": "E", "eventKind": "x",
                 "event": {"id": "e",
                           "sourceObjectId": "github-issue-acme/repo1-1"},
+            }]})
+        with pytest.raises(BundleValidationError, match="targetObjectId"):
+            sdk._ingest({"points": [{"content": "ok"}], "entities": [{
+                "type": "event", "name": "E", "eventKind": "x",
+                "event": {"id": "e",
+                          "targetObjectId": "github-issue-acme/repo1-1"},
             }]})
 
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
