@@ -8,15 +8,16 @@ self-host serving (#15905) can reuse the router cleanly.
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
 import logging
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping, TypeVar
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from . import decision_lifecycle, decide_wiring, derived_invalidation, goal_judgement
+from . import decide_wiring, decision_lifecycle, derived_invalidation, goal_judgement
 from .demand import demand_tile_inventory
 from .exceptions import CalibrationError, UnaddressableClaimError
 from .pack_registry import bare_edge_refusal
@@ -39,7 +40,6 @@ from .weights import ANNOTATION_TERM_NEUTRAL, MITIGATION_MODULATOR_LADDER, mitig
 
 logger = logging.getLogger(__name__)
 
-T = TypeVar("T")
 
 router = APIRouter(prefix="/v1", tags=["sense-making"])
 
@@ -165,7 +165,7 @@ def _http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="Sense-making operation failed")
 
 
-async def _run_read(scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
+async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
     ha = _ha()
     sdk = await ha._data_sdk_offloaded(scoped_org, attach_projection=True)
     try:
@@ -176,7 +176,7 @@ async def _run_read(scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
         await asyncio.to_thread(sdk.close)
 
 
-async def _run_write(
+async def _run_write[T](
     request: Request,
     scoped_org: dict,
     fn: Callable[[Any], tuple[T, int, str | None, str | None, dict[str, Any] | None]],
@@ -550,7 +550,7 @@ async def post_relation_candidates(
             )
             cands["suggested_id"] = sug.get("suggested_id")
             cands["degraded_reason"] = sug.get("degraded_reason")
-        except asyncio.TimeoutError:
+        except TimeoutError:
             cands["suggested_id"] = None
             cands["degraded_reason"] = "timeout"
         except Exception as exc:

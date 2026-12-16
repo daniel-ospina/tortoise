@@ -25,18 +25,20 @@ from __future__ import annotations
 import logging
 import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import quote
 
+from .decide_wiring import participation_roles
 from .decision_lifecycle import (
     _KIND_PREFILTER as _DECISION_KIND_PREFILTER,
+)
+from .decision_lifecycle import (
     is_decision_concluded,
     is_decision_finished,
     names_a_decision,
     selected_count,
 )
-from .decide_wiring import participation_roles
 from .domain_loader import _get_registry
 from .exceptions import CalibrationError, UnaddressableClaimError
 from .goal_judgement import (
@@ -59,7 +61,6 @@ from .projection.entities import publishable_payload
 from .search_engine import (
     EP_STATE_ABSENT,
     EP_STATE_BASELINE,
-    EP_STATE_MEASURED,
     belief_value,
     ep_state,
     ep_state_resolve,
@@ -167,9 +168,7 @@ def _admit_edge(
 ) -> bool:
     if not (_admit_node(visibility, src_id) and _admit_node(visibility, dst_id)):
         return False
-    if operator_id is not None and not _admit_node(visibility, operator_id):
-        return False
-    return True
+    return operator_id is None or _admit_node(visibility, operator_id)
 
 
 def _safe_registry():
@@ -339,7 +338,7 @@ def _project_node(
     return {
         "id": eid,
         "layer": layer,
-        "labels": [l for l in labels if l in EPISTEMIC_LABELS or l == "Source"],
+        "labels": [lbl for lbl in labels if lbl in EPISTEMIC_LABELS or lbl == "Source"],
         "kind": raw_kind,
         "kind_label": _kind_display_label(raw_kind, labels, registry=registry),
         "title": str(title),
