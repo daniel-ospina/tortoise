@@ -2753,8 +2753,8 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # change feed's record home, NOT a node table — it carries no graph property
     # mapped to a column — so a placement decision here would be an empty map that
     # asserts nothing. `source_edit_binding` (#16378) joins them for the same
-    # reason: it is the anonymous-retry owner binding, NOT a node table — it
-    # carries no graph property mapped to a column. None of these
+    # reason: it is the Source anonymous-retry owner binding, NOT a node table —
+    # it carries no graph property mapped to a column. None of these
     # is the axis this pin exists for — the readers must agree on every table the
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
@@ -2782,16 +2782,20 @@ def test_the_two_schema_readers_agree_on_every_record_table():
 
 
 def test_every_table_is_tenant_scoped_and_rls_enabled():
-    """S7: team_id/org_id on every row, RLS as the boundary."""
-    for p in MIGRATIONS:
+    """S7: team_id/org_id on every row, RLS as the boundary.
+
+    Reads every record migration (including non-node tables such as
+    `session_narrative`, `record_cursor`, `graph_event`, `concept_scheme`,
+    `concept`, and `source_edit_binding`) rather than the node-table `MIGRATIONS`
+    tuple, so a record table cannot arrive with a missing read/service_role
+    policy just by living in its own migration.
+    """
+    for p in sorted(_MIGRATIONS_DIR.glob("*_record_*.sql")):
         text = p.read_text(encoding="utf-8")
         for t in re.findall(r"CREATE TABLE IF NOT EXISTS public\.(\w+)", text):
             assert f"ALTER TABLE public.{t} ENABLE ROW LEVEL SECURITY;" in text, t
-            # D9 exercises the private replay table's writer-only policy.
-            # Other record tables also expose a tenant-scoped reader.
-            if t != "source_edit_binding":
-                assert f"CREATE POLICY {t}_read_org ON public.{t}" in text, t
-                assert f"CREATE POLICY {t}_service_role_all ON public.{t}" in text, t
+            assert f"CREATE POLICY {t}_read_org ON public.{t}" in text, t
+            assert f"CREATE POLICY {t}_service_role_all ON public.{t}" in text, t
 
 
 def test_mutation_adding_a_derived_column_fails():

@@ -85,22 +85,19 @@ reason differs per row:
 Measured on `8767b1c8b` (`origin/main`, 2026-10-21). Every claim below was read in the tree or run;
 the runs and their output are in **§G**.
 
-### A1. The record schema — **EXISTS, 14 tables + 3 views**, and it is the artifact §17.5 pins
+### A1. The record schema — **EXISTS, 15 tables + 3 views**, and it is the artifact §17.5 pins
 
-> **⚖️ Re-derived 2026-10-22 (#9555), re-cut 2026-11-16 (#12894), re-cut again for #13094, and updated for #15781.** The
+> **⚖️ Re-derived 2026-10-22 (#9555), re-cut 2026-11-16 (#12894), re-cut again for #13094, and updated for #15781 and #16378.** The
 > `Measured on 8767b1c8b` stamp above scopes the measurements; the census in this heading and the
-> row set below were re-read at this head, which is why the count is **14**: the eleventh row
+> row set below were re-read at this head, which is why the count is **15**: the eleventh row
 > (`record_cursor`) sits after `session_narrative`, the twelfth (`graph_event`, #13094's
-> change-feed record home) after that, and rows thirteen and fourteen (`concept_scheme`, `concept`, #15781's SKOS foundation) after that. Both halves
-> are now pinned against the migrations on disk — `tests/test_record_schema_placement.py`,
-> `::test_the_prerequisites_a1_census_matches_the_record_migrations` — so neither the count nor a
-> missing row can go stale silently again (the same defect the `docs/00_index.md` pin catches one
-> artefact over).
+> change-feed record home) after that, rows thirteen and fourteen (`concept_scheme`, `concept`, #15781's SKOS foundation) after that, and the fifteenth (`source_edit_binding`, #16378's Source anonymous-retry binding) after that. The census pin that used to guard this heading and row set was retired with the rest of the doc-reading tests (AGENTS.md — measuring the artifact is not measuring the product); keep the heading and row set in step with `supabase/migrations/` when a record table lands.
 
 | table / view | file:line | layer |
 |---|---|---|
 | `node_identity` | `supabase/migrations/20261012000001_record_event_stream.sql:52` | the `(label, key)` FK parent |
 | `journal_event` | `…01_record_event_stream.sql:81` | 1 — event stream (append-only) |
+| `source_edit_binding` | `supabase/migrations/20261216020000_record_source_edit_binding.sql:9` | — **NOT a node table** (#16378): Source anonymous-retry owner binding. Keyed `(org_id, graph_id, edit_key)` with a composite FK into `public.graphs`; RLS forced with the standard record-table tenancy posture (`_read_org`, `_service_role_all`, `_app_tenant`), `GRANT SELECT, INSERT` to `tortoise_record_app`, no UPDATE/DELETE |
 | `source` | `…01_record_event_stream.sql:144` | 1 — event stream |
 | `event` | `…01_record_event_stream.sql:217` | 1 — event stream |
 | `session` | `…01_record_event_stream.sql:275` | 1 — event stream |

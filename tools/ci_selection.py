@@ -3061,37 +3061,26 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # old version, and the only detector (`--check`, or the
              # byte-for-byte pin) asleep on the one diff that moved it.
              "tools/gen_placement_table.py",
-             # #9555 / #9638 review P3: the SECOND document the same pin now
-             # reads. `test_record_schema_placement.py::
-             # test_the_prerequisites_a1_census_matches_the_record_migrations`
-             # pins `08-hosted-prerequisites.md` §A1 — the epic's own "what
-             # EXISTS" ledger — against the migrations on disk. That path is
-             # under `docs/` (a NON_PYTHON_PREFIXES entry) and matches no
-             # SOURCE_PATTERNS row, so without this entry a §A1-only edit took
-             # the docs-only early return and selected NO surface: the census
-             # could be left claiming nine tables on the PR that creates the
-             # tenth, with the pin that exists to catch it never running — the
-             # #1349/#3332/#3616 silent-drop class, and the exact shape of the
-             # defect it pins. Pinned by
+             # The epic's "what EXISTS" ledger, `08-hosted-prerequisites.md`.
+             # The §A1 census pin that originally motivated this entry was
+             # retired with the doc-reading tests (AGENTS.md — measuring the
+             # artifact is not measuring the product), but live pins in
+             # `tests/test_record_schema_placement.py` still read this file
+             # (§A1/§A8/§R8), so a docs-only edit must select `core` too. That
+             # path is under `docs/` (a NON_PYTHON_PREFIXES entry) and matches
+             # no SOURCE_PATTERNS row. Pinned by
              # tests/test_ci_selection.py::test_record_schema_pin_runs_on_migration_or_doc_change.
              "docs/epics/2026-10-10-7879-postgres-record/08-hosted-prerequisites.md",
-             # #9638 review P1: the THIRD document a record pin now reads, and
-             # the one whose absence made the PR's own newest commit
-             # (`e92a78099`, "the routing index's census, and the pin that keeps
-             # it true") unpinnable. `test_record_schema_placement.py::
-             # test_the_routing_index_census_matches_the_record_migrations`
-             # reads `docs/00_index.md`'s #7879 row for its census
-             # ("N record tables + M procedural views")
-             # AND for its negative ("no narrative/raw-text table"). That path
+             # The routing index `docs/00_index.md`, whose #7879 row routes readers
+             # into the epic ledger and is read by live pins in
+             # `tests/test_record_schema_placement.py` (the armed-state claim and
+             # the retired-sentence guard). The census pin that first motivated
+             # this entry was retired with the other doc-reading tests. That path
              # is under `docs/` (a NON_PYTHON_PREFIXES entry) and matches no
              # SOURCE_PATTERNS row, so an index-only edit filtered to
-             # `changed == []` and took the docs-only early return: the census
-             # could go stale again — exactly the drift the commit exists to
-             # catch — with the pin that guards it never selected. The
-             # `core` registration cannot fix this on its own: a surface's
-             # test_files only run when that surface is ALREADY selected.
-             # Same #1349/#3332/#3616 silent-drop class as the two entries
-             # above. Pinned by
+             # `changed == []` would take the docs-only early return. The `core`
+             # registration cannot fix this on its own: a surface's test_files
+             # only run when that surface is ALREADY selected. Pinned by
              # tests/test_ci_selection.py::test_record_schema_pin_runs_on_migration_or_doc_change.
              "docs/00_index.md",
              # #10704 review P2: the census doc those pins READ. Every claim

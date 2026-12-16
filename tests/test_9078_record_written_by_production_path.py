@@ -505,7 +505,7 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # #16191: replay every phase of the SKOS type upgrade in file order.
     *((path, None) for path in RECORD_MIGRATION_FILES
       if "_record_skos_" in path.name and path.name > "20261212000010_record_skos_concept_foundation.sql"),
-    # #16378 — `public.source_edit_binding` (Source/Session anonymous retry
+    # #16378 — `public.source_edit_binding` (Source anonymous retry
     # binding). Re-apply safe by construction: `CREATE TABLE/INDEX IF NOT
     # EXISTS`, idempotent `ENABLE/FORCE ROW LEVEL SECURITY`, `REVOKE`/`GRANT`,
     # and `DROP POLICY IF EXISTS` + `CREATE POLICY`. `creates`-conditional

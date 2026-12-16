@@ -5085,29 +5085,18 @@ def test_record_schema_pin_runs_on_migration_or_doc_change():
         # docs-only edit must select `core` too. Measured on the pre-fix head:
         # `_sel([<this path>])` -> surfaces=[], full=False, both readers ABSENT.
         "docs/epics/2026-10-10-7879-postgres-record/02-identity-and-placement.md",
-        # #9638 review P3: the SECOND document the same pin reads, and the one
-        # the P3 finding was about — `08-hosted-prerequisites.md` §A1 states the
-        # record's table census ("EXISTS, N tables + M views") and an exhaustive
-        # row set, and it is the epic's own "what EXISTS, without re-deriving
-        # it" ledger. Measured on the pre-fix head: `_sel([<this path>])` ->
-        # surfaces=[], full=False, both readers ABSENT — so the §A1 edit that
-        # left the census at nine tables ran no guard at all. Both halves of the
-        # pin (the heading and the row set) live in this file, so it must select
-        # `core` on its own.
+        # The epic's "what EXISTS" ledger, `08-hosted-prerequisites.md`. The
+        # §A1 census pin that originally motivated this entry was retired with
+        # the doc-reading tests (AGENTS.md), but live pins in
+        # `tests/test_record_schema_placement.py` still read this file, so a
+        # docs-only edit must select `core` on its own.
         "docs/epics/2026-10-10-7879-postgres-record/08-hosted-prerequisites.md",
-        # #9638 review P1 (second round): the THIRD document a record pin reads,
-        # and the one that made this PR's own newest commit (`e92a78099`, "the
-        # routing index's census, and the pin that keeps it true") unpinnable.
-        # `test_the_routing_index_census_matches_the_record_migrations` reads
-        # `docs/00_index.md`'s #7879 row for both its census ("N record tables +
-        # M procedural views") and its negative ("no narrative/raw-text table").
-        # Without its own CORE_ALSO entry an index-only edit filtered to
-        # `changed == []`, took the docs-only early return and selected NO
-        # surface — so the census could go stale again with the pin that guards
-        # it never selected. A `core` registration alone cannot fix that: a
-        # surface's test_files only run when the surface is ALREADY selected.
-        # Measured on the pre-fix head: `_sel(["docs/00_index.md"])` ->
-        # surfaces=[], full=False, test_record_schema_placement.py ABSENT.
+        # The routing index `docs/00_index.md`: its #7879 row is read by live
+        # pins in `tests/test_record_schema_placement.py` (armed-state claim and
+        # retired-sentence guard). The census pin that first motivated this
+        # entry was retired with the other doc-reading tests. Without its own
+        # CORE_ALSO entry an index-only edit filtered to `changed == []` would
+        # take the docs-only early return and select NO surface.
         "docs/00_index.md",
         # #9881 / PR #9948 review P2: the FORWARD migration that RE-DECLARES the
         # Object/Subject key contract (`node_identity.key_property` plus both
