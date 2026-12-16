@@ -1816,6 +1816,11 @@ class _Collector:
         #: while any query waits, so an arriving query preempts between chunks.
         self._write_queue: collections.deque[_WriteTicket] = collections.deque()
         self._wakeup = threading.Condition(self._lock)
+        #: True while a write chunk's backing call is executing on the collector
+        #: thread; lets a write-lever swap close the OLD backing once idle
+        #: without joining a live collector forever.
+        self._write_in_flight = False
+        self._write_boot_in_flight = False
         self._thread: threading.Thread | None = None
         self._stop = False
         #: Set by :meth:`stop` and NEVER cleared. A stopped collector must not be
@@ -1884,6 +1889,15 @@ class _Collector:
             # indefinite park: a wedged collector must not be able to hang a read
             # lane worker, which is the #13528 shape this seam sits under.
             fired_by = resolve_ticket_wait_s(timeout_s)
+            with self._lock:
+                write_boot_in_flight = self._write_boot_in_flight
+            if write_boot_in_flight:
+                # A query may be queued behind a write chunk that is paying an
+                # independent worker boot on the shared collector thread; size
+                # the valve for that phase rather than reporting a false wedge.
+                fired_by = max(
+                    fired_by,
+                    resolve_ticket_wait_s(timeout_s, write_lane=True))
             if not ticket.done.wait(fired_by):
                 # #16154: decide the ordered choice BEFORE removing/declining.
                 # A prior final refusal wins over local waiter expiry, even
@@ -2293,26 +2307,38 @@ class _Collector:
         started = time.monotonic()
         backing: EmbeddingBacking | None = None
         rows: list[list[float]] | None = None
+        booting = write_backing_booting()
+        if booting:
+            with self._wakeup:
+                self._write_boot_in_flight = True
+        with self._wakeup:
+            self._write_in_flight = True
         try:
-            backing = self._write_backing_factory()
-            budget = (resolve_timeout_s() if ticket.timeout_s is None
-                      else ticket.timeout_s)
-            rows = backing.encode(ticket.texts, timeout_s=budget)
-            if rows is not None and len(rows) != len(ticket.texts):
-                raise ValueError(
-                    f"backing returned {len(rows)} row(s) for "
-                    f"{len(ticket.texts)} text(s)")
-        except BaseException as exc:
-            self._note_write_chunk(
-                backing, started, ticket, queue_ms)
-            self._write_stats.note_decline()
-            _note_decline(exc)
-            ticket.error = exc
+            try:
+                backing = self._write_backing_factory()
+                budget = (resolve_timeout_s() if ticket.timeout_s is None
+                          else ticket.timeout_s)
+                rows = backing.encode(ticket.texts, timeout_s=budget)
+                if rows is not None and len(rows) != len(ticket.texts):
+                    raise ValueError(
+                        f"backing returned {len(rows)} row(s) for "
+                        f"{len(ticket.texts)} text(s)")
+            except BaseException as exc:
+                self._note_write_chunk(
+                    backing, started, ticket, queue_ms)
+                self._write_stats.note_decline()
+                _note_decline(exc)
+                ticket.error = exc
+                ticket.done.set()
+                return
+            self._note_write_chunk(backing, started, ticket, queue_ms)
+            ticket.rows = rows
             ticket.done.set()
-            return
-        self._note_write_chunk(backing, started, ticket, queue_ms)
-        ticket.rows = rows
-        ticket.done.set()
+        finally:
+            with self._wakeup:
+                self._write_in_flight = False
+                self._write_boot_in_flight = False
+                self._wakeup.notify_all()
 
     def _note_write_chunk(self, backing: EmbeddingBacking | None,
                           started: float, ticket: _WriteTicket,
@@ -2368,6 +2394,20 @@ class _Collector:
         if thread is not None and thread.is_alive() and \
                 thread is not threading.current_thread():
             thread.join(timeout=bound_s)
+
+    def wait_write_idle(self, timeout_s: float | None = None) -> bool:
+        """Wait until no write chunk is inside its backing call (#16528)."""
+        started = time.perf_counter()
+        with self._wakeup:
+            while self._write_in_flight:
+                if timeout_s is not None:
+                    remaining = timeout_s - (time.perf_counter() - started)
+                    if remaining <= 0.0:
+                        return False
+                    self._wakeup.wait(remaining)
+                else:
+                    self._wakeup.wait()
+            return True
 
     def alive(self) -> bool:
         """Whether the collector thread is still running (an encode is in flight)."""
@@ -2625,6 +2665,36 @@ def active_backing() -> EmbeddingBacking:
     return fresh
 
 
+def _close_replaced_write_backing(backing: EmbeddingBacking | None,
+                                  collector: _Collector | None) -> None:
+    """Close a replaced distinct write backing once no write chunk uses it.
+
+    A live collector is NOT stopped here (it also serves queries), so
+    ``_close_when_idle`` — which joins the collector to termination — would wait
+    its full 65 s timeout and log a false overrun on an idle collector. Wait on
+    the collector's own write-in-flight flag instead.
+    """
+    if backing is None:
+        return
+    if collector is None or not collector.alive():
+        with _swallow_base_exception():
+            backing.close()
+        return
+
+    def _wait_then_close() -> None:
+        if not collector.wait_write_idle(timeout_s=_RETIRE_JOIN_S):
+            _logger.warning(
+                "embed seam: closing a replaced write backing %r after %.1fs — "
+                "a write chunk is still inside its backing call (#16528)",
+                getattr(backing, "name", backing), _RETIRE_JOIN_S)
+        with _swallow_base_exception():
+            backing.close()
+
+    threading.Thread(
+        target=_wait_then_close, name="embed-seam-write-retire",
+        daemon=True).start()
+
+
 def active_write_backing() -> EmbeddingBacking:
     """The backing the write lane uses, constructing it on first use (#16528).
 
@@ -2650,12 +2720,7 @@ def active_write_backing() -> EmbeddingBacking:
                 retired_write, _write_backing = _write_backing, None
                 _write_backing_name = None
             collector = _collector
-        if retired_write is not None:
-            if collector is not None and collector.alive():
-                _close_when_idle(collector, retired_write)
-            else:
-                with _swallow_base_exception():
-                    retired_write.close()
+        _close_replaced_write_backing(retired_write, collector)
         return active_backing()
     retired_write = None
     collector = None
@@ -2666,12 +2731,7 @@ def active_write_backing() -> EmbeddingBacking:
         _write_backing_name = name
         fresh = _write_backing
         collector = _collector
-    if retired_write is not None:
-        if collector is not None and collector.alive():
-            _close_when_idle(collector, retired_write)
-        else:
-            with _swallow_base_exception():
-                retired_write.close()
+    _close_replaced_write_backing(retired_write, collector)
     return fresh
 
 
@@ -2790,28 +2850,43 @@ def encode_query(text: str) -> list[float] | None:
 def _encode_texts_direct_external(
         incoming: list[str], timeout_s: float | None
 ) -> list[list[float]] | None:
-    """#16528 — write-lane external backing over HTTP, off the local ONNX queue."""
-    started = time.perf_counter()
+    """#16528 — write-lane external backing over HTTP, off the local ONNX queue.
+
+    Still honours ``TORTOISE_EMBED_WRITE_CHUNK_SIZE`` (bounded sequential HTTP
+    posts) — only the local collector queue is skipped, because there is no
+    local ONNX pass for a query to wait behind.
+    """
+    budget = resolve_timeout_s() if timeout_s is None else timeout_s
+    chunk_size = resolve_write_chunk_size()
+    out: list[list[float]] = []
     backing: EmbeddingBacking | None = None
     try:
         backing = active_write_backing()
-        budget = resolve_timeout_s() if timeout_s is None else timeout_s
-        rows = backing.encode(incoming, timeout_s=budget)
-        if rows is not None and len(rows) != len(incoming):
-            raise ValueError(
-                f"backing returned {len(rows)} row(s) for "
-                f"{len(incoming)} text(s)")
+        for offset in range(0, len(incoming), chunk_size):
+            chunk = incoming[offset:offset + chunk_size]
+            started = time.perf_counter()
+            try:
+                rows = backing.encode(chunk, timeout_s=budget)
+                if rows is not None and len(rows) != len(chunk):
+                    raise ValueError(
+                        f"backing returned {len(rows)} row(s) for "
+                        f"{len(chunk)} text(s)")
+            except BaseException:
+                _write_stats.note_chunk(
+                    size=len(chunk), queue_ms=0.0,
+                    encode_ms=(time.perf_counter() - started) * 1000.0)
+                raise
+            _write_stats.note_chunk(
+                size=len(chunk), queue_ms=0.0,
+                encode_ms=(time.perf_counter() - started) * 1000.0)
+            if rows is None:
+                return None
+            out.extend(rows)
     except BaseException as exc:
-        _write_stats.note_chunk(
-            size=len(incoming), queue_ms=0.0,
-            encode_ms=(time.perf_counter() - started) * 1000.0)
         _write_stats.note_decline()
         _note_decline(exc)
         raise
-    _write_stats.note_chunk(
-        size=len(incoming), queue_ms=0.0,
-        encode_ms=(time.perf_counter() - started) * 1000.0)
-    return rows
+    return out
 
 
 def encode_texts(texts: Sequence[str], *,

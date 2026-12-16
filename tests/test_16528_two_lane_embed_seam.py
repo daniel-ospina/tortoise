@@ -338,6 +338,7 @@ def test_independent_external_write_backing_bypasses_local_onnx(
     monkeypatch.setenv(embed_seam.ENV_EXTERNAL_MODEL, "fallback-model")
     with _EmbedServer() as server:
         monkeypatch.setenv(embed_seam.ENV_WRITE_EXTERNAL_URL, server.url)
+        monkeypatch.setenv(embed_seam.ENV_WRITE_CHUNK_SIZE, "1")
         query_out: dict = {}
 
         def _query():
@@ -356,12 +357,14 @@ def test_independent_external_write_backing_bypasses_local_onnx(
             assert rows == [[9.0, 8.0], [9.0, 8.0]]
             assert model.calls == [["q"]], (
                 "the write path fell back to the local model instead of HTTP")
-            assert len(server.requests) == 1
-            authorization, body = server.requests[0]
-            # Write-specific URL with query-level token/model fallback.
-            assert authorization == "Bearer fallback-token"
-            assert body["model"] == "fallback-model"
-            assert body["texts"] == ["a", "b"]
+            # Bounded chunking still applies to the direct HTTP lane.
+            assert len(server.requests) == 2
+            for authorization, body in server.requests:
+                # Write-specific URL with query-level token/model fallback.
+                assert authorization == "Bearer fallback-token"
+                assert body["model"] == "fallback-model"
+            assert [body["texts"] for _, body in server.requests] == [
+                ["a"], ["b"]]
             assert reader.is_alive(), (
                 "the external write waited for the blocked local query encode")
         finally:
@@ -372,7 +375,8 @@ def test_independent_external_write_backing_bypasses_local_onnx(
         lane = embed_seam.seam_status()["write_lane"]
         assert lane["backing"] == embed_seam.BACKING_EXTERNAL
         assert lane["independent"] is True
-        assert lane["chunks"] == 1
+        assert lane["chunks"] == 2
+        assert lane["chunk_sizes"]["max"] == 1.0
     embed_seam.reset_seam()
 
 
