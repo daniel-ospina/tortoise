@@ -4355,7 +4355,7 @@ surfaces:
   - test_16461_batched_scenario_overlay.py
   - test_16472_rank_options_fast_path.py
   - test_16499_skos_restore_retype_rebuild_parity.py
-  - test_16514_capture_intake_backpressure.py
+  - test_16503_skos_consistency_and_reconcile.py
   # #16501: the hosted `format=tortoise` export reads nodes/SKOS/edges from the
   # Postgres record on a record-reading rung (`tortoise/hosted_api.py`).
   - test_16501_hosted_tortoise_export_record.py
