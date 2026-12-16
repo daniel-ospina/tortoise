@@ -8570,8 +8570,9 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
     relation that is neither `wasDerivedFrom`, an epistemic relation needing a
     carrying operator, nor `references` + `entity_label`.
 
-    Relation (predicate): performs, produces, uses, memberOf, ownedBy, managedBy,
-    about*, related, dependsOn, etc. Operator-less by default — lazy promotion
+    Relation (predicate): performs, produces, uses (an ALIAS of `access(read)`,
+    stored as `access`), memberOf, ownedBy, managedBy, about*, related,
+    dependsOn, etc. `access` itself is refused here (see below). Operator-less by default — lazy promotion
     via operator_action(action='mitigate') when mitigation becomes needed.
     Returns {edge, created, nudges} — plus `relation_declaration` and
     `warnings[]` when the installed packs declare no relation FOR THAT PREDICATE

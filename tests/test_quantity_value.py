@@ -1632,10 +1632,17 @@ def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
         revise_api.emit_belief("EntityMutated", id=revise_new,
                                label="Source", op="revise",
                                state={"unit": None})
+    with pytest.raises(QuantityValueError):
+        revise_api.emit_belief("EntityMutated", id="src-revise",
+                               label="Source", op="revise",
+                               state={"unit": None})
+    from tortoise.api import _journal_entity_value_state
+    id_state = _journal_entity_value_state(
+        EventLog(str(revise_log)), "src-revise", "Source")
+    assert id_state is not None and id_state["quantityMinor"] == 25
     EventLog(str(revise_log)).append({
         "type": "SourceCreated", "id": "src-reused-b", "url": revise_url,
         **quantity_props(11, unit="orgs")})
-    from tortoise.api import _journal_entity_value_state
     reused_state = _journal_entity_value_state(
         EventLog(str(revise_log)), revise_utm, "Source")
     assert reused_state is not None and reused_state["quantityMinor"] == 11
@@ -2193,6 +2200,7 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             self._row = None
             if "FROM public.source" not in sql:
                 return None
+            assert self._params[:2] == ("team-pg", "graph-pg"), self._params
             import re
             cols = re.findall(r"(\w+)\s*=\s*ANY\(%s\)", sql)
             cands = self._params[2:]
@@ -2240,10 +2248,10 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             row = lookup_sdk._lookup_nodes_by_label_in_record(
                 [_q], labels=("Source",))
             assert row[("Source", _q)]["quantityMinor"] == 15
-        lsu_pg = lookup_sdk._lookup_source_by_url_in_record(pg_src_canon)
-        assert lsu_pg is not None and lsu_pg["quantityMinor"] == 15
-        with pytest.raises(QuantityValueError):
-            lookup_sdk.update_knowledge(pg_src_canon, unit=None)
+            lsu_pg = lookup_sdk._lookup_source_by_url_in_record(_q)
+            assert lsu_pg is not None and lsu_pg["quantityMinor"] == 15
+            with pytest.raises(QuantityValueError):
+                lookup_sdk.update_knowledge(_q, unit=None)
 
     try:
         def _append(rec):
@@ -2348,7 +2356,7 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         mutate_new_url = "https://x.example/iso-b-renamed"
         _append({"type": "EntityMutated", "id": canon_b, "label": "Source",
                  "op": "revise", "state": {"url": mutate_new_url}})
-        for _q in (mutate_new_url, normalize_source_url(mutate_new_url)):
+        for _q in (sid_b, mutate_new_url, normalize_source_url(mutate_new_url)):
             row = lookup_sdk._lookup_nodes_by_label_in_record(
                 [_q], labels=("Source",))
             assert row[("Source", _q)]["quantityMinor"] == 8

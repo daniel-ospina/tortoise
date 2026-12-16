@@ -453,7 +453,7 @@ class TestFileHumanApproval:
         # was passed to create_edge, whose target OR-set is id|eventId only, so
         # the edge was silently not wired (the defect this path fixes).
         uses = sdk._get_proj().g.query(
-            "MATCH (e:Event {eventId:$e})-[:uses]->(o:Object {name:'artifact-x'}) "
+            "MATCH (e:Event {eventId:$e})-[:access]->(o:Object {name:'artifact-x'}) "
             "RETURN o.id", params={"e": result["event_id"]}).result_set
         assert uses and uses[0][0] == obj["id"]
 
@@ -469,7 +469,7 @@ class TestFileHumanApproval:
         assert result["event_id"]
         # the document Source (id == url) is the `uses` target by its id
         uses = sdk._get_proj().g.query(
-            "MATCH (e:Event {eventId:$e})-[:uses]->(n) RETURN n.id",
+            "MATCH (e:Event {eventId:$e})-[:access]->(n) RETURN n.id",
             params={"e": result["event_id"]}).result_set
         assert uses and uses[0][0] == doc["id"]
 

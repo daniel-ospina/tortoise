@@ -20457,6 +20457,11 @@ class FalkorProjection(
                         "rebuild: malformed DirectEdgeCreated event skipped "
                         "(event_id=%s)", ev.get("event_id"))
                     return
+                if etype == "uses":
+                    # #15674: legacy `uses` records replay as the canonical
+                    # alias target `access`, so a rebuilt graph does not carry
+                    # a second edge type beside the one new writes produce.
+                    etype = "access"
                 validate_rel_type(etype)
                 if src == tgt:
                     # Phantom self-edge: never re-create (E2E-11.6 no-self

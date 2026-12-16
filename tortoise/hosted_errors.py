@@ -263,6 +263,55 @@ def has_internal_error_markers(
                 or _EXCEPTION_NAME_RE.search(value))
 
 
+#: The customer-safe sentence a hosted intake-status read falls back to when a
+#: stored reason is not one of the curated shapes (a legacy raw row, or a row
+#: written before the drain recorded CLASSES). The full text is in the server log.
+_HOSTED_INTAKE_REASON_FALLBACK = (
+    "capture processing failed — details are in the server log")
+
+#: The curated class shape the drain records: ``code`` or ``code (status)``.
+#: ⛔ ALLOWLIST, not a denylist (#14707 review F1/F3): a punctuation-free raw
+#: message (e.g. "recording off for graph g_7") passes any character-shape
+#: filter, so only shapes OUR writers produce are published and everything else
+#: is the generic sentence.
+_CURATED_INTAKE_REASON_RE = re.compile(
+    r"^[a-z][a-z0-9_]{0,63}( \([0-9]{3}\))?$")
+#: Fixed sentences written by our OWN non-fault writers (claim reclaim, slot
+#: wait) — no exception text, so safe to publish verbatim.
+_SAFE_INTAKE_REASON_SENTENCES = frozenset({
+    "previous drain stopped before this item finished (claim reclaimed)",
+})
+_SLOT_WAIT_REASON_RE = re.compile(
+    r"^no capture slot after [0-9]+ waits \([0-9.]+s each\)$")
+
+
+def sanitize_hosted_intake_reason(raw: object) -> str | None:
+    """The PUBLIC form of an intake row's ``last_error`` (#14707 review F1).
+
+    ``GET /v1/sessions/{id}`` is the 202's advertised ``status_url`` and
+    ``/health`` is unauthenticated, so neither may carry a raw exception
+    message: the drain's own faults name a staged filesystem path, a graph id or
+    a driver/provider message (#16026). The drain now records a curated CLASS
+    (``code (status)``); this boundary publishes an ALLOWLISTED shape only — a
+    curated class, one of our own fixed sentences, or the fallback — so a
+    legacy/raw row is replaced rather than passed through.
+    """
+    if raw is None:
+        return None
+    try:
+        text = raw if isinstance(raw, str) else str(raw)
+    except Exception:  # noqa: BLE001, RUF100 — hostile __str__ is not our failure
+        return _HOSTED_INTAKE_REASON_FALLBACK
+    if not text:
+        return text
+    if (text == _HOSTED_INTAKE_REASON_FALLBACK
+            or text in _SAFE_INTAKE_REASON_SENTENCES
+            or _CURATED_INTAKE_REASON_RE.match(text)
+            or _SLOT_WAIT_REASON_RE.match(text)):
+        return text[:200]
+    return _HOSTED_INTAKE_REASON_FALLBACK
+
+
 # ── hosted capture: errors, warnings, the dashboard sub-line ─────────────────
 
 

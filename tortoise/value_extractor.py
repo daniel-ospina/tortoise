@@ -649,7 +649,16 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         # `core:goal` (the INTENDED end) and `core:indicator` (the MEASURE).
         "core:outcome": "An outcome — the REALISED end state: what actually "
                         "changed and why, as distinct from the goal it was "
-                        "intended to reach and the indicator that measures it",
+                        "intended to reach and the indicator that measures it. "
+                        "An outcome may match a goal or diverge widely from it "
+                        "(it can be positive or negative). When a pre-stated "
+                        "goal is reached, update its status (goalState: met) "
+                        "AND record the outcome as the realised result, linked "
+                        "to the goal or Event that brought it about when "
+                        "applicable — a goal's status alone is not a substitute "
+                        "for an outcome. Output is the direct thing produced "
+                        "(carried by the `produces` edge), distinct from the "
+                        "realised outcome",
         # #14936 (owner ruling 2026-12-12): the operational directive/invariant.
         # The gloss names the contrast with `core:standard` because that is the
         # confusion the kind was promoted to settle (a standard is a formalized

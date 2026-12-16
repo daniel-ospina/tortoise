@@ -4320,6 +4320,7 @@ surfaces:
   - test_public_repo_hygiene.py
   core:
   - test_15664_kind_identity.py
+  - test_15674_relation_rules.py
   - test_16154_empty_issue_lookup.py
   - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
