@@ -432,8 +432,13 @@ def test_imported_source_revision_normalizes_snake_kind_alias(tmp_path) -> None:
 
     live = _graph(tmp_path, "source_alias_live")
     try:
-        for event in events:
-            live.apply(deepcopy(event))
+        live.apply(deepcopy(events[0]))
+        # Seed a stale snake property on the node so the revision must clear it,
+        # not merely avoid writing it.
+        live.g.query(
+            "MATCH (s:Source {id:'src_16207'}) SET s.source_kind='stale'"
+        )
+        live.apply(deepcopy(events[1]))
         rows = live.g.query(
             "MATCH (s:Source {id:'src_16207'}) RETURN properties(s)"
         ).result_set

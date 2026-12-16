@@ -29745,8 +29745,14 @@ class TortoiseSDK:
                         [id], labels=("Point",)).get(id)
                     _base_pt = dict(_rec_pt[1]) if _rec_pt is not None else {"id": id}
                     _base_pt.setdefault("id", id)
-                return _with_end_receipt(
-                    {**_base_pt, **emit_props}, _end_receipt)
+                _receipt_pt = {**_base_pt, **emit_props}
+                # #16207: the null alias entries dropped from emit_props still
+                # cleared the stale snake property in the live `SET` map —
+                # drop them from the served point too.
+                for _ak, _av in props.items():
+                    if _av is None and _ak in kind_alias_spellings():
+                        _receipt_pt.pop(_ak, None)
+                return _with_end_receipt(_receipt_pt, _end_receipt)
 
         # #7405: the property writes below ride the bounded write retry —
         # `update_point` is the SDK's most common mutation door
