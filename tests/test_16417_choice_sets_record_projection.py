@@ -254,7 +254,7 @@ def test_choice_set_and_operator_writes_replay_without_unknown_types(tmp_path):
         cs.JournalRow(seq=seq, event_id=f"e{seq}", type=event_type,
                       payload=json.loads(payload))
         for seq, (event_type, payload) in enumerate(
-            zip(executed_types, executed_payloads), start=1)
+            zip(executed_types, executed_payloads, strict=True), start=1)
         if event_type in cs.JOURNAL_TYPES
     ]
     folded = cs.fold_journal(persisted_rows)

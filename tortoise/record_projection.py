@@ -896,8 +896,9 @@ JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
     "EntityTagged",
     "EntityUntagged",
     # Choice-set journal (#15195 / #16417) — `docs/architecture/CHOICE-SETS.md`
-    # §6.4. The set is not an operator: membership lives in `public.journal_event`
-    # itself (folded directly by `choice_sets._journal_rows_from_record`), while
+    # §6.4. The set is not an operator: membership lives in `:GraphEvent` rows
+    # (`public.graph_event`), folded directly by
+    # `choice_sets._journal_rows_from_record`, while
     # the carrier `hasMember` edges project via `DirectEdgeCreated` and the pair
     # operators via `OperatorAdded`.
     "SetCreated",
@@ -2108,7 +2109,7 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     ),
     # ── Choice-set journal (#15195 / #16417) ─────────────────────────────────
     # `docs/architecture/CHOICE-SETS.md` §6.4: membership lives in the journal
-    # itself, read directly from `public.journal_event` by
+    # itself, read directly from `public.graph_event` by
     # `choice_sets._journal_rows_from_record`, with no separate Postgres layer
     # table. The carrier `hasMember` edges project via `DirectEdgeCreated` and
     # the pair operators via `OperatorAdded`. Declaring all three here as
@@ -2120,7 +2121,7 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
             "#15195/#16417 — `docs/architecture/CHOICE-SETS.md` §6.4: a set has "
             "no record layer row of its own. Its identity (`source`/`word`/"
             "`charge`) is the journal row itself, folded directly from "
-            "`public.journal_event` by `choice_sets._journal_rows_from_record`; "
+            "`public.graph_event` by `choice_sets._journal_rows_from_record`; "
             "the carrier `hasMember` edges project via `DirectEdgeCreated` and "
             "the pair operators via `OperatorAdded`. Declared rather than "
             "skipped so Interface A stays total (#5285)."
@@ -2131,7 +2132,7 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
             "#15195/#16417 — `docs/architecture/CHOICE-SETS.md` §6.4: the "
             "membership record (member + its operator-ids snapshot) IS the "
             "journal row, consumed directly by `choice_sets.fold_journal` from "
-            "`public.journal_event`; the carrier `hasMember` edge and pair "
+            "`public.graph_event`; the carrier `hasMember` edge and pair "
             "operators are projected by `DirectEdgeCreated` / `OperatorAdded`. "
             "No layer row is written here, so the record's mutation is none — "
             "declared rather than skipped so Interface A stays total (#5285)."
@@ -2143,7 +2144,7 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
             "`MemberRetired` ends membership in the journal fold (the bare "
             "`hasMember` edge survives, and the set's pair operators are "
             "removed by their own delete records). Membership state is read "
-            "directly from `public.journal_event`, so there is no separate "
+            "directly from `public.graph_event`, so there is no separate "
             "record layer row; declared rather than skipped so Interface A "
             "stays total (#5285)."
         ),
