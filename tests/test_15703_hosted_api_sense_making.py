@@ -808,3 +808,36 @@ def test_retracting_non_goal_object_retires_derived_judgements(sense_making_clie
         assert goal_judgement.live_judgements(sdk, indicator_id=ind_id) == []
     finally:
         sdk.close()
+
+
+def test_promote_option_rolls_back_option_fields_on_failure(sense_making_client, monkeypatch):
+    """A failed promote must not leave an existing option renamed / marked live."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        dec = sdk.create_entity("event", "Failed promote decision", eventKind="decision")["node"]["id"]
+        opt = sdk.create_entity("object", "Original option name", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt, dec)
+    finally:
+        sdk.close()
+
+    import tortoise.sense_making_routes as smr
+
+    monkeypatch.setattr(smr.decide_wiring, "SELECTION_PREDICATE", "not_a_declared_relation")
+    resp = client.post(
+        f"/v1/decisions/{dec}/promote-option",
+        json={"option_id": opt, "title": "Renamed by failed promote"},
+    )
+    assert resp.status_code in (422, 500), resp.text
+
+    sdk_chk = seed_sdk()
+    try:
+        rows = sdk_chk._get_proj().g.ro_query(
+            "MATCH (n) WHERE n.id=$id RETURN properties(n)", params={"id": opt}
+        ).result_set
+        props = rows[0][0]
+        assert props.get("name") == "Original option name"
+        assert props.get("status") is None
+    finally:
+        sdk_chk.close()

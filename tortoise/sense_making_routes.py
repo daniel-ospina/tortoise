@@ -1858,11 +1858,13 @@ async def post_promote_decision_option(
         created_initiative_id: str | None = None
         original_status: str | None = None
         original_name: str | None = opt_props.get("name")
+        touched_option = False
         created_goal_edge = False
         try:
             if "Object" in opt_lbls:
                 initiative_id = option_id
                 original_status = opt_props.get("status")
+                touched_option = True
                 upd: dict[str, Any] = {"status": "live"}
                 if req.title:
                     upd["name"] = req.title.strip()
@@ -1898,11 +1900,14 @@ async def post_promote_decision_option(
                     sdk.delete_knowledge(created_initiative_id)
                 except Exception:
                     logger.warning("failed to roll back initiative %s", created_initiative_id)
-            elif original_status is not None:
+            elif touched_option:
+                # An existing option is restored even when it carried no `status`
+                # property: `None` DELETES the property, so a normal Object goes
+                # back to having none rather than keeping the promote's `live`.
                 try:
                     restore: dict[str, Any] = {"status": original_status}
                     if req.title:
-                        restore["name"] = original_name or ""
+                        restore["name"] = original_name
                     sdk.update_knowledge(option_id, **restore)
                 except Exception:
                     logger.warning("failed to restore option fields for %s", option_id)
