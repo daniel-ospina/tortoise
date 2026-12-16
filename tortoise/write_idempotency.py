@@ -68,6 +68,7 @@ __all__ = [
     "WRITE_IDEMPOTENCY_STALE_CLAIM_S",
     "WRITE_IDEMPOTENCY_TTL_S",
     "IdempotencyInFlight",
+    "IdempotencyStoreUnavailable",
     "WriteIdempotencyStore",
     "execute_idempotent",
     "fingerprint_for_write",
@@ -104,6 +105,14 @@ _STATE_RELEASED = "released"
 
 class IdempotencyInFlight(RuntimeError):
     """The same key is currently being written by a peer and did not settle."""
+
+
+class IdempotencyStoreUnavailable(RuntimeError):
+    """The ledger's cross-process lock could not be established.
+
+    Fail-closed: an unlocked ledger must never be mutated, because two
+    processes could both read "no record" and both mint for one key.
+    """
 
 
 def normalize_idempotency_key(value: Any) -> str:
@@ -240,11 +249,11 @@ class WriteIdempotencyStore:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             fd = os.open(str(self._lock_path),
                          os.O_CREAT | os.O_RDWR, 0o600)
-        except OSError:
-            yield
-            return
-        try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise IdempotencyStoreUnavailable(
+                f"idempotency ledger lock unavailable: {exc}") from exc
+        try:
             yield
         finally:
             with contextlib.suppress(OSError):
@@ -571,11 +580,15 @@ def execute_idempotent(
     idempotency_key: str | None,
     write_fn: Callable[[], Any],
     should_cache: Callable[[Any], bool] | None = None,
+    complete_pending: Callable[[Any, Any], Any] | None = None,
     store: WriteIdempotencyStore | None = None,
 ) -> Any:
     """Run ``write_fn`` under an optional idempotency key.
 
-    Unkeyed calls are a direct pass-through — no claim, no store touch.
+    Unkeyed calls are a direct pass-through — no claim, no store touch. A
+    PARTIAL record is completed by exactly one caller through
+    ``complete_pending(result, pending)``; when that callback is not supplied
+    the claim is released and a RuntimeError is raised (never a second write).
     """
     key = normalize_idempotency_key(idempotency_key)
     if not key:
@@ -587,6 +600,20 @@ def execute_idempotent(
     state, payload = ledger.acquire(fp)
     if state == _STATE_RESOLVED:
         return payload
+    if state == "acquired_pending":
+        owner, partial_result, pending = payload
+        owner = str(owner)
+        if complete_pending is None:
+            ledger.release(fp, owner)
+            raise RuntimeError(
+                "idempotency record is PARTIAL but no complete_pending handler was supplied")
+        try:
+            result = complete_pending(partial_result, pending)
+        except BaseException:
+            ledger.release(fp, owner)
+            raise
+        ledger.confirm(fp, result, owner=owner)
+        return result
     owner = str(payload)
     try:
         result = write_fn()

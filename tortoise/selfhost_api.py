@@ -301,6 +301,7 @@ async def create_point(
     """Create a Point in the self-host graph (registry: POST /v1/points)."""
     from tortoise.write_idempotency import (
         IdempotencyInFlight,
+        IdempotencyStoreUnavailable,
         fingerprint_for_write,
         graph_identity_for_sdk,
         normalize_idempotency_key,
@@ -348,9 +349,16 @@ async def create_point(
         graph_id=graph_identity_for_sdk(sdk),
         operation="rest.selfhost.create_point",
         idempotency_key=_idem_key)
-    _idem_store = await asyncio.to_thread(_open_write_idem_store)
-    _replayed, _stored = await asyncio.to_thread(
-        _idem_store.lookup_resolved, _idem_fp)
+    try:
+        _idem_store = await asyncio.to_thread(_open_write_idem_store)
+        _replayed, _stored = await asyncio.to_thread(
+            _idem_store.lookup_resolved, _idem_fp)
+    except IdempotencyStoreUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "idempotency_store_unavailable",
+                    "message": "idempotency ledger unavailable — retry shortly"},
+        ) from None
     if _replayed:
         return _point_out(_stored)
 
@@ -360,6 +368,13 @@ async def create_point(
         state, payload = _idem_store.acquire(_idem_fp)
         if state == "resolved":
             return payload
+        if state == "acquired_pending":
+            # This door never creates a pending secondary write; refuse its own
+            # claim cleanly instead of stringifying the tuple into an owner.
+            owner, _partial_result, _pending = payload
+            _idem_store.release(_idem_fp, str(owner))
+            raise RuntimeError(
+                "selfhost create_point has no pending completion step")
         owner = str(payload)
         try:
             out = _create_point_local()
@@ -375,6 +390,12 @@ async def create_point(
         raise HTTPException(
             status_code=409,
             detail="another request with this idempotency_key is still in flight",
+        ) from None
+    except IdempotencyStoreUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "idempotency_store_unavailable",
+                    "message": "idempotency ledger unavailable — retry shortly"},
         ) from None
     except Exception:  # noqa: BLE001, RUF100
         _logger.exception("selfhost create_point failed")

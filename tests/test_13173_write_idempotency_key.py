@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import pathlib
 import threading
 import time
 from unittest import mock
@@ -371,7 +372,7 @@ def test_hosted_rest_about_edge_failure_keeps_key_bound_to_point(
     dream_calls: list[int] = []
     write_op_calls: list[int] = []
     monkeypatch.setattr(ha, "_enqueue_dream",
-                        lambda *a, **k: dream_calls.append(1))
+                        lambda *a, **k: dream_calls.append(list(a[1])))
     monkeypatch.setattr(ha, "_record_write_op",
                         lambda *a, **k: write_op_calls.append(1))
 
@@ -401,6 +402,8 @@ def test_hosted_rest_about_edge_failure_keeps_key_bound_to_point(
         "the retry must finish the pending edge once, then replay without re-writing")
     assert len(dream_calls) == 1, (
         "once-only post-write bookkeeping did not run exactly once")
+    assert dream_calls[0], "pending-edge completion enqueued a dream with no dirty roots"
+    assert r2.json()["id"] in dream_calls[0]
     assert len(write_op_calls) == 1
 
     sdk = ha._make_sdk(namespace="team-001")
@@ -425,6 +428,11 @@ def test_selfhost_rest_create_point_honors_idempotency_key(monkeypatch, tmp_path
     _selfhost_api._SELFHOST_KEEPALIVE.clear()
     importlib.reload(selfhost)
     with TestClient(selfhost.app) as tc:
+        # An unkeyed request must not touch the ledger at all.
+        r0 = tc.post("/v1/points", json={
+            "content": "selfhost unkeyed", "dedup": False})
+        assert r0.status_code == 200, r0.text
+        assert not (tmp_path / "idem" / "write-idempotency.jsonl").exists()
         r1 = tc.post("/v1/points", json={
             "content": "selfhost keyed", "dedup": False,
             "idempotency_key": "sh-key"})
@@ -601,6 +609,157 @@ def test_two_local_sdks_with_different_dbs_do_not_share_a_key(mcp_sdk,
         assert _point_count(sdk_b) == 1
     finally:
         sdk_b.close()
+
+
+def test_unkeyed_rest_request_does_not_touch_ledger(hosted_client, tmp_path):
+    client, _db_path = hosted_client
+    r = client.post("/v1/points", json={
+        "content": "unkeyed ledger check", "dedup": False})
+    assert r.status_code == 200, r.text
+    assert not (tmp_path / "idem" / "write-idempotency.jsonl").exists()
+
+
+def test_oversized_idempotency_key_is_refused_by_rest(hosted_client):
+    client, _db_path = hosted_client
+    r = client.post("/v1/points", json={
+        "content": "too long", "idempotency_key": "k" * 256})
+    assert r.status_code == 422, r.text
+
+
+def test_oversized_idempotency_key_is_refused_by_mcp(mcp_sdk):
+    res = mcp.tortoise_create_point(
+        "statement", "too long", idempotency_key="k" * 256)
+    assert "error" in res, res
+
+
+def test_mcp_scalar_link_entities_keyed_replay(mcp_sdk, monkeypatch):
+    sdk = mcp_sdk
+    a = mcp.tortoise_create_point("statement", "scalar premise A")
+    b = mcp.tortoise_create_point("statement", "scalar premise B")
+    original = sdk.link_entities
+    calls: list[int] = []
+
+    def _spy(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sdk, "link_entities", _spy)
+    r1 = mcp.tortoise_link_entities(
+        "related", a["id"], b["id"], idempotency_key="k-scalar")
+    r2 = mcp.tortoise_link_entities(
+        "related", a["id"], b["id"], idempotency_key="k-scalar")
+    assert "error" not in r1, r1
+    assert "error" not in r2, r2
+    assert r1 == r2
+    assert len(calls) == 1
+
+
+def test_mcp_inflight_conflict_uses_retryable_code(mcp_sdk, tmp_path,
+                                                  monkeypatch):
+    from tortoise import write_idempotency as wi
+    from tortoise.write_idempotency import graph_identity_for_sdk
+
+    sdk = mcp_sdk
+    ledger = open_store(tmp_path / "idem")
+    fp = fingerprint_for_write(
+        org_id="base", graph_id=graph_identity_for_sdk(sdk),
+        operation="mcp.tortoise_create_point",
+        idempotency_key="busy-key")
+    state, owner = ledger.acquire(fp)
+    assert state == "acquired"
+    monkeypatch.setattr(wi, "WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S", 0.05)
+    try:
+        res = mcp.tortoise_create_point(
+            "statement", "busy point", idempotency_key="busy-key")
+        assert res.get("code") == mcp.ERR_IDEMPOTENCY_IN_FLIGHT, res
+        assert res.get("retryable") is True
+    finally:
+        ledger.release(fp, owner)
+
+
+def test_pending_edge_completion_bypasses_quota_gate(hosted_client,
+                                                     monkeypatch):
+    from fastapi import HTTPException
+
+    from tortoise.projection import FalkorProjection
+
+    client, _db_path = hosted_client
+    import tortoise.hosted_api as ha
+    quota_calls: list[int] = []
+    original_check = ha._check_org_limit
+
+    def _quota(org, resource, *, slot_credit=0, sdk=None,
+               truth_carried=False):
+        quota_calls.append(1)
+        if len(quota_calls) > 1:
+            raise HTTPException(status_code=402, detail="at quota")
+        return original_check(org, resource, slot_credit=slot_credit,
+                              sdk=sdk, truth_carried=truth_carried)
+
+    monkeypatch.setattr(ha, "_check_org_limit", _quota)
+    edge_calls: list[int] = []
+
+    def _flaky_edge(self, *args, **kwargs):
+        edge_calls.append(1)
+        if len(edge_calls) == 1:
+            raise RuntimeError("synthetic edge failure")
+        return True
+
+    monkeypatch.setattr(FalkorProjection, "create_about_edge", _flaky_edge)
+    r1 = client.post("/v1/points", json={
+        "content": "quota pending point", "dedup": False,
+        "about_object": "obj-missing", "idempotency_key": "quota-key"})
+    assert r1.status_code == 500, r1.text
+    r2 = client.post("/v1/points", json={
+        "content": "quota pending point", "dedup": False,
+        "about_object": "obj-missing", "idempotency_key": "quota-key"})
+    assert r2.status_code == 200, r2.text
+    assert len(quota_calls) == 1, (
+        "a pending-edge completion retry re-ran the quota gate")
+    assert len(edge_calls) == 2
+
+
+def test_cross_process_restart_replay_reads_disk_ledger(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    base = tmp_path / "idem"
+    marker = tmp_path / "second-process-wrote"
+    ledger = open_store(base)
+    first = execute_idempotent(
+        org_id="org-1", graph_id="graph-1", operation="op",
+        idempotency_key="restart-key",
+        write_fn=lambda: {"id": "first-result"}, store=ledger)
+    assert first == {"id": "first-result"}
+
+    code = f"""import json
+from tortoise.write_idempotency import execute_idempotent, open_store
+marker = {str(marker)!r}
+ledger = open_store()
+
+def write():
+    open(marker, 'w').write('1')
+    return {{'id': 'second-result'}}
+
+r = execute_idempotent(org_id='org-1', graph_id='graph-1',
+                       operation='op', idempotency_key='restart-key',
+                       write_fn=write, store=ledger)
+print(json.dumps(r))
+"""
+    env = dict(os.environ)
+    env.pop("TORTOISE_API_KEY", None)
+    env.pop("TORTOISE_MCP_API_KEY", None)
+    env["TORTOISE_WRITE_IDEMPOTENCY_DIR"] = str(base)
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(pathlib.Path(__file__).resolve().parent.parent),
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert json.loads(proc.stdout.strip().splitlines()[-1]) == {"id": "first-result"}
+    assert not marker.exists(), "a restart process re-ran a resolved keyed write"
 
 
 # ── (f) wait-bound retry safety for keyed writes ─────────────────────────
