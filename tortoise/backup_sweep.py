@@ -1829,6 +1829,7 @@ def _sweep_graph_list(source, org_id: str, *,
         "namespace": default_name, "graph_name": default_name,
     }]
     matched_default = False
+    seen_namespaces = {default_name}
     for r in rows:
         if r.get("kind") == "default" and not supabase:
             # Registry lane: the default :Graph node is a MARKER (its gid is the
@@ -1838,16 +1839,24 @@ def _sweep_graph_list(source, org_id: str, *,
         ns = r.get("namespace")
         real_gid = r.get("stable_id") or (None if gid == "default" else gid)
         row_gid = real_gid or gid
+        row_kind = r.get("kind", "custom")
+        # A default-sentinel row with no stable id must never reuse the
+        # synthesized default's graph_id in an error row: it would overwrite
+        # graph_results["default"] in the sweep loop.
+        invalid_gid = (
+            f"invalid_default_{len(graphs)}"
+            if gid == "default" and real_gid is None
+            else (row_gid or f"custom_{len(graphs)}"))
         if not gid or not ns:
-            # A custom Graph row missing id/namespace cannot be dumped or
-            # keyed — fail that graph closed (visible per-graph error), the
-            # sweep never guesses a namespace.
+            # A Graph row missing id/namespace cannot be dumped or keyed — fail
+            # that graph closed (visible per-graph error), the sweep never
+            # guesses a namespace.
             graphs.append({
-                "graph_id": row_gid or f"custom_{len(graphs)}",
-                "kind": r.get("kind", "custom"),
+                "graph_id": invalid_gid,
+                "kind": row_kind,
                 "namespace": "", "graph_name": "", "_invalid": True,
                 "_invalid_reason": (
-                    "custom Graph row missing id/namespace — cannot dump"),
+                    f"{row_kind} Graph row missing id/namespace — cannot dump"),
             })
             continue
         # #15138: the row's namespace must be a NAME, not a graph ID. An id-shaped
@@ -1872,14 +1881,14 @@ def _sweep_graph_list(source, org_id: str, *,
                 "never a guessed name)",
                 org_id, row_gid, ns, exc)
             graphs.append({
-                "graph_id": row_gid, "kind": r.get("kind", "custom"),
+                "graph_id": invalid_gid, "kind": row_kind,
                 "namespace": "", "graph_name": "", "_invalid": True,
                 # ⛔ The ROW DEFECT is the reason, not a missing column: this arm
                 # fires on a namespace that is PRESENT and wrong (an id, or a name
                 # embedding another graph's id). Reporting it as "missing" sends
                 # the operator to re-provision a row that exists (#15138 review).
                 "_invalid_reason": (
-                    "custom Graph row has a namespace that is not a storage "
+                    f"{row_kind} Graph row has a namespace that is not a storage "
                     "name (a graph ID, or a name embedding a different graph's "
                     "ID) — repair the row, do not re-provision it"),
             })
@@ -1887,11 +1896,11 @@ def _sweep_graph_list(source, org_id: str, *,
         if gid == "default" and real_gid is None and ns != default_name:
             # A Supabase default row with no stable row id whose namespace no
             # longer matches the default pointer is a torn read — emitting it
-            # would carry graph_id="default" beside the synthesized default and
+            # would share graph_id="default" with the synthesized default and
             # collide on the graph_results key. Fail it closed.
             graphs.append({
-                "graph_id": f"invalid_default_{len(graphs)}",
-                "kind": r.get("kind", "default"),
+                "graph_id": invalid_gid,
+                "kind": row_kind,
                 "namespace": "", "graph_name": "", "_invalid": True,
                 "_invalid_reason": (
                     "default Graph row has no stable row id and its namespace "
@@ -1899,31 +1908,33 @@ def _sweep_graph_list(source, org_id: str, *,
                     "colliding with the synthesized default"),
             })
             continue
-        if ns == default_name:
-            if not matched_default:
-                # #16405: the default pointer aliases ONE row's namespace (either
-                # a cleanly promoted kind='default' row or a promoted custom row
-                # whose organizations.graph_name moved ahead of kind) — the
-                # synthesized default above already emits it, so skip it ONCE and
-                # record the alias so `resolve_active_graph` still resolves the
-                # row's real id to the default surface (#2376).
-                matched_default = True
-                if row_gid and row_gid != "default":
-                    graphs[0].setdefault("alias_ids", []).append(row_gid)
-                continue
-            # ⛔ A SECOND row claiming the default pointer's namespace is a row
-            # defect (fail closed): emit it as ``_invalid`` so EVERY caller
-            # refuses — ``_active_graph_names`` raises and ``_record_org_storage``
-            # fails the aggregate instead of metering the same graph twice.
+        if ns == default_name and not matched_default:
+            # #16405: the default pointer aliases ONE row's namespace (either a
+            # cleanly promoted kind='default' row or a promoted custom row whose
+            # organizations.graph_name moved ahead of kind) — the synthesized
+            # default above already emits it, so skip it ONCE and record the
+            # alias so `resolve_active_graph` still resolves the row's real id
+            # to the default surface (#2376).
+            matched_default = True
+            if row_gid and row_gid != "default":
+                graphs[0].setdefault("alias_ids", []).append(row_gid)
+            continue
+        if ns in seen_namespaces:
+            # ⛔ A SECOND row claiming an already-emitted namespace (the default
+            # pointer or any non-default graph) is a row defect (fail closed):
+            # emit it as ``_invalid`` so EVERY caller refuses —
+            # ``_active_graph_names`` raises and ``_record_org_storage`` fails
+            # the aggregate instead of metering/dumping the same graph twice.
             graphs.append({
-                "graph_id": row_gid,
-                "kind": r.get("kind", "custom"),
+                "graph_id": invalid_gid,
+                "kind": row_kind,
                 "namespace": "", "graph_name": "", "_invalid": True,
                 "_invalid_reason": (
                     "Duplicate active graph namespace — another active row "
-                    "already claims the default pointer; repair the duplicate row"),
+                    "already claims this namespace; repair the duplicate row"),
             })
             continue
+        seen_namespaces.add(ns)
         graphs.append({
             # A distinct-namespace row is a non-default graph; its object key is
             # its REAL row id (stable_id on the Supabase default row, or gid

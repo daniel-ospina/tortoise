@@ -359,3 +359,21 @@ def test_cleanly_promoted_twice_drifted_and_pre_graphs_fallback_shapes():
     torn_bad = [x for x in torn if x.get("_invalid")]
     assert len(torn_bad) == 1 and torn_bad[0]["namespace"] == ""
     assert len({x["graph_id"] for x in torn}) == len(torn)  # no graph_id collision
+
+    # Locator-refusal shape with no stable id must also avoid the default key.
+    bad_ns = _sweep_graph_list(_supabase_source(), ORG, active_rows=[
+        {"graph_id": "default", "kind": "default",
+         "namespace": f"org_{ORG}_g_deadbeefcafebabe"}])
+    assert len({x["graph_id"] for x in bad_ns}) == len(bad_ns)
+    assert any(x.get("_invalid") and "default Graph row" in x["_invalid_reason"]
+               for x in bad_ns)
+
+    # Two distinct rows claiming a NON-default namespace also fail closed.
+    dup_nondefault = _SupabaseSource(
+        org_graph_name=PROMOTED_NS,
+        default_rows=[row(LEGACY_GID, LEGACY_NS, "default")],
+        custom_rows=[row(SIB1_GID, LEGACY_NS), row(PROMOTED_GID, PROMOTED_NS)])
+    nd_rows = _sweep_graph_list(dup_nondefault, ORG)
+    nd_bad = [x for x in nd_rows if x.get("_invalid")]
+    assert len(nd_bad) == 1 and nd_bad[0]["graph_id"] == SIB1_GID
+    assert "Duplicate active graph namespace" in nd_bad[0]["_invalid_reason"]
