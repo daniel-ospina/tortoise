@@ -1387,7 +1387,9 @@ def _has_driver_identity(conn: Any) -> bool:
         if getattr(conn, "info", None) is not None:
             return True
     except Exception:  # noqa: BLE001, RUF100
-        return False
+        # A raising `.info` is not evidence of a test double; fall through to
+        # the remaining checks / module test below.
+        pass
     # A pool/proxy wrapper may not forward `.info`; follow the common wrapped
     # handle attributes before refusing, so a legitimate wrapper is not
     # silently skipped as if it were a unit-test double.
@@ -1407,7 +1409,8 @@ def _has_driver_identity(conn: Any) -> bool:
     # is surfaced as a warning, not silently swallowed as "not a driver".
     module = getattr(type(conn), "__module__", "") or ""
     return not (
-        module == "tests" or module.startswith(("tests.", "test_", "tests_"))
+        module in ("tests", "unittest.mock")
+        or module.startswith(("tests.", "test_", "tests_", "unittest.mock"))
     )
 
 _BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (

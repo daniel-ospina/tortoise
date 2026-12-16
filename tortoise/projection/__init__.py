@@ -15427,11 +15427,13 @@ class FalkorProjection(
         try:
             config_snapshot = _capture_config_snapshot(self.g)
         except Exception as e:
-            logger.warning(
-                "rebuild: config snapshot capture failed (%s: %s) — uploaded "
-                "tenant-pack manifests will NOT be restored",
-                type(e).__name__, e,
-            )
+            # Mirror rebuild_all's pre-wipe capture gate: a failed read must
+            # NEVER proceed to the destructive wipe and lose :PackManifest
+            # (and its tenant SKOS) irrecoverably.
+            raise RuntimeError(
+                "rebuild: config snapshot capture failed — refusing the "
+                f"destructive wipe ({type(e).__name__}: {e})"
+            ) from e
         self._wipe_all_nodes(confirm_destructive=confirm_destructive,
                              operation="rebuild")
         # #3664: this engine feeds ``apply()`` ONE record at a time, so an

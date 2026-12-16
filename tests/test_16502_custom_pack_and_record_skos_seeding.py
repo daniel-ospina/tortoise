@@ -370,15 +370,18 @@ def test_custom_manifest_record_guards_caller_conn_unarmed_and_no_cache_poisonin
         assert not seeder._SEEDED_RECORD_TENANTS
         assert (ORG, GRAPH) in replayed
 
-        # Even if replay fails on caller-owned record_conn, do NOT roll back.
+        # Even if replay fails on caller-owned record_conn, do NOT roll back;
+        # the error PROPAGATES so the caller knows its transaction is aborted.
         failing_conn = _FakeConn(driver_identity=True)
         monkeypatch.setattr(
             live_write, "replay_seed_events",
             lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")),
         )
-        upsert_tenant_manifest(
-            sdk, MANIFEST, record_conn=failing_conn, record_tenant=(ORG, GRAPH),
-        )
+        with pytest.raises(RuntimeError, match="boom"):
+            upsert_tenant_manifest(
+                sdk, MANIFEST, record_conn=failing_conn,
+                record_tenant=(ORG, GRAPH),
+            )
         assert failing_conn.commits == 0
         assert failing_conn.rollbacks == 0
         assert not seeder._SEEDED_RECORD_TENANTS
@@ -416,6 +419,22 @@ def test_custom_manifest_record_guards_caller_conn_unarmed_and_no_cache_poisonin
         upsert_tenant_manifest(sdk, MANIFEST)
         assert driver_conn.commits == 1
         assert ("postgresql://record.test/db", ORG, GRAPH) in seeder._SEEDED_RECORD_TENANTS
+
+        # 6. Caller-owned conn: a CORE-seed failure also propagates (it may
+        #    have aborted the caller's transaction) instead of being swallowed.
+        monkeypatch.setattr(seeder, "_SEEDED_RECORD_TENANTS", set())
+        monkeypatch.setattr(
+            seeder, "seed_type_schemes_to_store",
+            lambda **kw: (_ for _ in ()).throw(RuntimeError("core-boom")),
+        )
+        core_fail_conn = _FakeConn(driver_identity=True)
+        with pytest.raises(RuntimeError, match="core-boom"):
+            upsert_tenant_manifest(
+                sdk, MANIFEST, record_conn=core_fail_conn,
+                record_tenant=(ORG, GRAPH),
+            )
+        assert core_fail_conn.commits == 0
+        assert core_fail_conn.rollbacks == 0
     finally:
         sdk.close()
 
@@ -615,9 +634,10 @@ def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
         lambda connection, **kw: (
             connection.trace.append(("QUIET_SEED", kw))
             or quiet_calls.append(kw)
-            or {"graphs": 1}
+            or {"graphs": 1, "seeded": [(ORG, GRAPH)]}
         ),
     )
+    monkeypatch.setattr(seeder, "_SEEDED_RECORD_TENANTS", set())
     provision_conn = _FakeConn(driver_identity=True)
 
     def _fake_provision(conn, *, org_id, graph_id, enumerated_floor=None):
@@ -632,6 +652,10 @@ def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
     assert result["provisioned"] is True
     assert quiet_calls == [{"org_id": ORG}]
     assert provision_conn.commits == 2
+    # Quiet-seeded pairs are marked seeded only after the second commit.
+    assert (
+        "postgresql://record.test/db", ORG, GRAPH,
+    ) in seeder._SEEDED_RECORD_TENANTS
     timeout_indices = [
         i for i, entry in enumerate(provision_conn.trace)
         if entry[0] == "SQL" and "statement_timeout" in str(entry[1])
