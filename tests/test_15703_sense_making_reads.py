@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 from operator import methodcaller
 from pathlib import Path
+
 import pytest
 
 from tortoise.goal_judgement import Target, judge_and_record
@@ -40,8 +41,8 @@ class _DenySetPolicy:
 
 
 def test_sense_making_module_has_zero_hosted_auth_imports_and_preserves_sdk_surface():
-    from tortoise.__all__ import __all__ as sdk_all
     from tortoise import sense_making
+    from tortoise.__all__ import __all__ as sdk_all
 
     src = Path(sense_making.__file__).read_text()
     tree = ast.parse(src)
@@ -57,9 +58,14 @@ def test_sense_making_module_has_zero_hosted_auth_imports_and_preserves_sdk_surf
 
     # Every direct Cypher call in sense_making.py must use ro_query, never query().
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr == "query" and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "g":
-                pytest.fail("sense_making.py must use .g.ro_query(...), never .g.query(...)")
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "query"
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == "g"
+        ):
+            pytest.fail("sense_making.py must use .g.ro_query(...), never .g.query(...)")
 
     assert len(sdk_all) == 40
 
