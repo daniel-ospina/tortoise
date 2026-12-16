@@ -905,6 +905,8 @@ relations:
     nearMisses: [related]
 ```
 
+> **`mechanism` on a pack relation is its CARRIAGE.** A pack relation with `fromKind`/`toKind` must name `IMPL` or `NAND`, because an operator-less direct edge carries its mechanism as its edge type (`IMPL`/`NAND` only). `semantics: hasPart` and `dependsOn` are priced as `coherence` when written as an operator, while the pack declaration still spells the carriable `IMPL`.
+
 #### The goal-measurement spine (`measuredBy` / `hasTarget`) — declared, never free text
 
 A goal's measurement surface is three core kinds and two **declared** predicates. The kinds are `goal`, `indicator` (§5) and `target`; the predicates are declared as pack relation declarations, because a predicate that is only prose is a label a lane invents.
