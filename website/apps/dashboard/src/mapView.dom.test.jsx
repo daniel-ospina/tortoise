@@ -701,4 +701,50 @@ describe('MapView', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Active graph').value).toBe('g_reg_default'))
   })
+
+  test('reconciles a registry-mode default graph id before the first workspace read (no double-fetch)', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Visible Goal', kind_label: 'Goal' }], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Visible Goal', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          measurement_status: 'unmeasured',
+          indicators: [],
+          targets: [],
+          nodes: [],
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-reg"
+        graphs={[{ graph_id: 'g_reg_default', name: 'Primary Graph', kind: 'default' }]}
+        graphsStatus="ok"
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Visible Goal' })).toBeTruthy())
+    expect(screen.getByLabelText('Active graph').value).toBe('g_reg_default')
+    const goalListCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/sense-making/goals?'))
+    expect(goalListCalls).toHaveLength(1)
+    expect(String(goalListCalls[0][0])).toContain('graph_id=g_reg_default')
+  })
 })

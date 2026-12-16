@@ -7226,6 +7226,8 @@ function claimIntentInFlight() {
     // new team's header.
     setKeyModalCapNotice('')
     const prevOrgId = currentOrgId
+    const prevMapRoute = mapRoute
+    const prevMapHash = window.location.hash
     const tok = sessionTokenRef.current
     if (!tok) return // Round-3: guard BEFORE wiping state — logout→apikey
                      // login must not blank the dashboard on a stale pick
@@ -7446,6 +7448,12 @@ function claimIntentInFlight() {
         if (prevOrgId) {
           setCurrentOrgId(prevOrgId)
           orgIdRef.current = prevOrgId
+          // A failed switch restores the PREVIOUS team — restore its map route
+          // and hash too, or a deep link cleared at the switch top is lost.
+          setMapRoute(prevMapRoute)
+          if (tab === 'map' && prevMapHash && window.location.hash !== prevMapHash) {
+            window.history.replaceState({ tab: 'map' }, '', prevMapHash)
+          }
           // #14686 (review finding, P2): the switch-top reset is NOT enough here.
           // The failed Organization's feed read is fired at the switch top and
           // runs CONCURRENTLY with the `refreshTeam` call that is about to fail,

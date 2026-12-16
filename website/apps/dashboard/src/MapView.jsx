@@ -85,31 +85,40 @@ export function MapView({
   const autoSelectedTargetRef = useRef(null)
   const lastSyncedHashRef = useRef(null)
 
-  const activeGraphObj = useMemo(
-    () => orderedGraphs.find((g) => g.graph_id === graphId) || null,
-    [orderedGraphs, graphId],
-  )
-  const activeGraphName = activeGraphObj
-    ? graphLabel(activeGraphObj)
-    : (graphId === 'default' ? 'Default graph' : graphId)
-  const otherGraphs = useMemo(
-    () => orderedGraphs.filter((g) => g.graph_id !== graphId),
-    [orderedGraphs, graphId],
-  )
-
-  useEffect(() => {
+  // Registry mode assigns the default graph a generated `g_…` id rather than
+  // the literal 'default'. Resolve it BEFORE any workspace read so a mount does
+  // not fetch once with 'default' and then again after the reconcile sets the
+  // state — the effective id is what the api/reload deps key on.
+  const resolvedGraphId = useMemo(() => {
     if (
       graphId === 'default' &&
       orderedGraphs.length > 0 &&
       !orderedGraphs.some((g) => g.graph_id === 'default')
     ) {
       const defaultRow = orderedGraphs.find(isDefaultGraphRow) || orderedGraphs[0]
-      if (defaultRow?.graph_id && defaultRow.graph_id !== graphId) {
-        autoSelectedTargetRef.current = null
-        setGraphId(defaultRow.graph_id)
-      }
+      if (defaultRow?.graph_id) return defaultRow.graph_id
     }
+    return graphId
   }, [orderedGraphs, graphId])
+
+  const activeGraphObj = useMemo(
+    () => orderedGraphs.find((g) => g.graph_id === resolvedGraphId) || null,
+    [orderedGraphs, resolvedGraphId],
+  )
+  const activeGraphName = activeGraphObj
+    ? graphLabel(activeGraphObj)
+    : (resolvedGraphId === 'default' ? 'Default graph' : resolvedGraphId)
+  const otherGraphs = useMemo(
+    () => orderedGraphs.filter((g) => g.graph_id !== resolvedGraphId),
+    [orderedGraphs, resolvedGraphId],
+  )
+
+  useEffect(() => {
+    if (resolvedGraphId !== graphId) {
+      autoSelectedTargetRef.current = null
+      setGraphId(resolvedGraphId)
+    }
+  }, [resolvedGraphId, graphId])
 
   useEffect(() => {
     historySeqRef.current += 1
@@ -118,7 +127,7 @@ export function MapView({
         ? { data: null, loading: false, error: '' }
         : prev
     ))
-  }, [graphId])
+  }, [resolvedGraphId])
 
   useEffect(() => {
     if (!connectState || connectState.targetEdge) {
@@ -166,8 +175,8 @@ export function MapView({
   }, [initialKind, initialId, initialGraphId])
 
   const api = useMemo(
-    () => createWorkspaceApi({ orgId, graphId, fetchImpl }),
-    [orgId, graphId, fetchImpl],
+    () => createWorkspaceApi({ orgId, graphId: resolvedGraphId, fetchImpl }),
+    [orgId, resolvedGraphId, fetchImpl],
   )
 
   const reloadWorkspace = useCallback(async () => {
@@ -186,7 +195,7 @@ export function MapView({
           setCanWrite(dGraph.capabilities.can_write)
         }
         if (autoSelected) {
-          autoSelectedTargetRef.current = targetKey(orgId, graphId, 'decision', null, targetDid, null)
+          autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'decision', null, targetDid, null)
           setMode('decision')
           setSelectedDecisionId(targetDid)
           setSelectedGoalId(null)
@@ -213,7 +222,7 @@ export function MapView({
           setCanWrite(cRes.capabilities.can_write)
         }
         if (autoSelected) {
-          autoSelectedTargetRef.current = targetKey(orgId, graphId, 'goal', targetGid, null, null)
+          autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'goal', targetGid, null, null)
           setMode('goal')
           setSelectedGoalId(targetGid)
           setSelectedDecisionId(null)
@@ -302,10 +311,10 @@ export function MapView({
         setLoadedOnce(true)
       }
     }
-  }, [api, orgId, graphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
+  }, [api, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
 
   useEffect(() => {
-    const currentKey = targetKey(orgId, graphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId)
+    const currentKey = targetKey(orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId)
     if (autoSelectedTargetRef.current && autoSelectedTargetRef.current === currentKey) {
       autoSelectedTargetRef.current = null
       return
@@ -316,15 +325,15 @@ export function MapView({
     setPickModeActive(false)
     setHistoryState({ data: null, loading: false, error: '' })
     reloadWorkspace()
-  }, [reloadWorkspace, orgId, graphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
+  }, [reloadWorkspace, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
 
   // A different org or graph means different capabilities — do not carry the
   // previous role's write permission across until the new read answers.
   useEffect(() => {
     setCanWrite(false)
-  }, [orgId, graphId])
+  }, [orgId, resolvedGraphId])
 
-  function syncRoute(nextKind, nextId, nextGraph = graphId) {
+  function syncRoute(nextKind, nextId, nextGraph = resolvedGraphId) {
     if (typeof onNavigateHash !== 'function') return
     const nextHash = buildMapHash({ kind: nextKind, id: nextId, graphId: nextGraph })
     lastSyncedHashRef.current = nextHash
@@ -392,7 +401,7 @@ export function MapView({
   async function handleCopyShareLink() {
     const activeKind = mode === 'decision' ? 'decision' : (mode === 'entity' ? 'entity' : (cascade ? 'goal' : 'index'))
     const activeId = mode === 'decision' ? selectedDecisionId : (mode === 'entity' ? selectedEntityId : selectedGoalId)
-    const hash = buildMapHash({ kind: activeKind, id: activeId, graphId })
+    const hash = buildMapHash({ kind: activeKind, id: activeId, graphId: resolvedGraphId })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
     const fullUrl =
       typeof window !== 'undefined'
@@ -508,18 +517,18 @@ export function MapView({
             <select
               className="sm-select sm-select-graph"
               aria-label="Active graph"
-              value={graphId}
+              value={resolvedGraphId}
               onChange={(e) => handleSelectGraph(e.target.value)}
             >
               {orderedGraphs.length === 0 && (
-                <option value={graphId}>
+                <option value={resolvedGraphId}>
                   {graphsStatus === 'loading'
                     ? 'Loading graphs…'
-                    : (graphId === 'default' ? 'Default graph' : graphId)}
+                    : (resolvedGraphId === 'default' ? 'Default graph' : resolvedGraphId)}
                 </option>
               )}
-              {orderedGraphs.length > 0 && !orderedGraphs.some((g) => g.graph_id === graphId) && (
-                <option value={graphId}>{graphId}</option>
+              {orderedGraphs.length > 0 && !orderedGraphs.some((g) => g.graph_id === resolvedGraphId) && (
+                <option value={resolvedGraphId}>{resolvedGraphId}</option>
               )}
               {orderedGraphs.map((g) => (
                 <option key={g.graph_id} value={g.graph_id}>
