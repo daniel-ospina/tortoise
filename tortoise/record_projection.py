@@ -452,6 +452,13 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `*_record_*.sql` glob ships it, so an unlisted file is invisible to
     # `tests/test_9231_record_migrations_trigger.py`'s reverse direction.
     "20261216020000_record_source_edit_binding.sql",
+    # #16378 Slice 2 — Session anonymous retry durability (Option C-2):
+    # `public.session_delivery_binding` binds each SessionRecorded /
+    # SessionDeleted delivery to its session and deterministic decision so a
+    # retry cannot revive a deleted Session or mutate its replacement. It
+    # contributes no COLUMN the projection reads; it is listed for the registry
+    # reason this tuple's header states.
+    "20261217000000_record_session_delivery_binding.sql",
     # #16472 — the batch lifecycle read's index seek. Four partial
     # `journal_event` indexes (the id-coordinate arm, the object-name arm, and
     # the two `about_entities` spellings) so `_LIFECYCLE_EVENTS_FOR_BATCH_SQL`
@@ -584,6 +591,7 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     "node_identity",
     "journal_event",
     "source_edit_binding",
+    "session_delivery_binding",
     "source",
     "event",
     "session",
@@ -5221,7 +5229,13 @@ def _patch_statement(
     if bound is not None:
         predicate = f"node_key = {bound.sql}"
         params.extend(bound.params)
-        param_columns.extend(("node_key",) if len(bound.params) == 1 else ("org_id", "graph_id", "edit_key"))
+        # A bound predicate can be a literal transaction-local GUC
+        # (`current_setting(...)`, zero parameters) — extending three names
+        # over zero parameters misaligned `param_columns` with `params`.
+        if len(bound.params) == 1:
+            param_columns.append("node_key")
+        elif bound.params:
+            param_columns.extend(("org_id", "graph_id", "edit_key"))
     elif node.table == "source":
         target, values = _render_value(_source_mutation_target(org_id, graph_id, key))
         predicate = f"node_key = {target}"

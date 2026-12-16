@@ -2761,6 +2761,7 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     assert set(real) - set(independent) <= {
         "session_narrative", "record_cursor", "graph_event",
         "concept_scheme", "concept", "source_edit_binding",
+        "session_delivery_binding",
     }, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):
