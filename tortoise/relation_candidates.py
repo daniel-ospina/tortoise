@@ -236,6 +236,8 @@ def _existing_pair_state(
                 continue
             inputs_by_op.setdefault(oid, {})[xid] = idx
         for oid, otype, odir in op_rows:
+            if str(otype) not in ("IMPL", "NAND", "coherence"):
+                continue
             slots = inputs_by_op.get(oid) or {}
             if from_id not in slots or to_id not in slots:
                 continue

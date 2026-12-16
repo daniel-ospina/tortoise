@@ -258,17 +258,26 @@ def _judgement_nodes_written(result: Any) -> int:
     return 2 if result.get("operator_id") else 1
 
 
-def _existing_mitigation_terms(sdk: Any, operator_id: str) -> dict[str, Any]:
+def _active_mitigation_id(sdk: Any, operator_id: str) -> str | None:
     try:
         rows = sdk._probe_existing_mitigation(sdk._get_proj(), operator_id)
     except Exception:
-        return {}
+        return None
     if not rows:
-        return {}
+        return None
     first = rows[0]
     mid = first[0] if isinstance(first, (list, tuple)) and first else None
-    if not isinstance(mid, str) or not mid:
+    return mid if isinstance(mid, str) and mid else None
+
+
+def _existing_mitigation_terms(
+    sdk: Any, operator_id: str, *, visibility: ReadVisibilityPolicy | None = None
+) -> dict[str, Any]:
+    mid = _active_mitigation_id(sdk, operator_id)
+    if not mid:
         return {}
+    if not _admit_node(visibility, mid):
+        raise SenseMakingNotFoundError("Mitigation not accessible")
     point: Any = None
     try:
         point = sdk._get_point(mid)
@@ -291,6 +300,119 @@ def _existing_mitigation_terms(sdk: Any, operator_id: str) -> dict[str, Any]:
     if point.get("mitigation_strength") is not None:
         return {"strength": point["mitigation_strength"]}
     return {}
+
+
+def _filter_nudges_result(result: Any, visibility: ReadVisibilityPolicy | None) -> Any:
+    if visibility is None or not isinstance(result, Mapping):
+        return result
+    nudges = result.get("nudges")
+    if not isinstance(nudges, list):
+        return result
+    filtered = []
+    for nudge in nudges:
+        if not isinstance(nudge, Mapping):
+            filtered.append(nudge)
+            continue
+        cand = nudge.get("candidate") if isinstance(nudge.get("candidate"), Mapping) else nudge
+        denied = False
+        for key in ("id", "point_id", "operator_id"):
+            val = cand.get(key) or nudge.get(key)
+            if isinstance(val, str) and val and not _admit_node(visibility, val):
+                denied = True
+                break
+        if not denied:
+            filtered.append(nudge)
+    return {**result, "nudges": filtered}
+
+
+def _strip_denied_ids(value: Any, visibility: ReadVisibilityPolicy | None) -> Any:
+    if visibility is None:
+        return value
+    id_keys = {
+        "id",
+        "point_id",
+        "operator_id",
+        "reading_id",
+        "readingId",
+        "goalId",
+        "indicatorId",
+        "targetId",
+        "judgementId",
+        "superseded_id",
+        "mitigation_id",
+    }
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if isinstance(v, str) and k in id_keys and v and not _admit_node(visibility, v):
+                continue
+            out[k] = _strip_denied_ids(v, visibility)
+        return out
+    if isinstance(value, list):
+        return [_strip_denied_ids(v, visibility) for v in value]
+    return value
+
+
+def _visible_judgement_exists(sdk: Any, indicator_id: str, target: Any, visibility: ReadVisibilityPolicy | None) -> bool:
+    boundary = goal_judgement.definition_boundary(sdk, indicator_id)
+    if boundary is goal_judgement.BOUNDARY_UNREADABLE:
+        return False
+    raw = goal_judgement.latest_readings(
+        sdk, indicator_id, limit=max(100, target.dwell), since=boundary
+    )
+    return any(not r.reading_id or _admit_node(visibility, r.reading_id) for r in raw)
+
+
+def _judge_and_record_visible(
+    sdk: Any,
+    *,
+    goal_id: str,
+    indicator_id: str,
+    target: Any,
+    visibility: ReadVisibilityPolicy | None,
+) -> dict[str, Any] | None:
+    if visibility is None:
+        return goal_judgement.judge_and_record(
+            sdk, goal_id=goal_id, indicator_id=indicator_id, target=target
+        )
+    boundary = goal_judgement.definition_boundary(sdk, indicator_id)
+    previous = goal_judgement.latest_judgement(
+        sdk, goal_id=goal_id, indicator_id=indicator_id, target_id=target.target_id
+    )
+    prev_state = (previous or {}).get("judgementState") or "unknown"
+    if prev_state not in goal_judgement.JUDGEMENT_STATES:
+        prev_state = "unknown"
+    if boundary is goal_judgement.BOUNDARY_UNREADABLE:
+        judgement = goal_judgement.Judgement(
+            state="unknown",
+            reason="boundary-unreadable",
+            target=target,
+            previous_state=prev_state,
+        )
+    else:
+        raw = goal_judgement.latest_readings(
+            sdk, indicator_id, limit=max(100, target.dwell), since=boundary
+        )
+        visible = [r for r in raw if not r.reading_id or _admit_node(visibility, r.reading_id)]
+        if not visible:
+            return None
+        judgement = goal_judgement.compare(visible, target, previous_state=prev_state)
+    result = goal_judgement.record_judgement(
+        sdk,
+        goal_id=goal_id,
+        judgement=judgement,
+        target=target,
+        indicator_id=indicator_id,
+    )
+    result["judged"] = {
+        "state": judgement.state,
+        "reason": judgement.reason,
+        "comparison": judgement.comparison,
+        "dwellSatisfied": judgement.dwell_satisfied,
+        "value": judgement.reading.value if judgement.reading else None,
+        "readingId": judgement.reading.reading_id if judgement.reading else None,
+    }
+    return result
 
 
 def _create_object_or_conflict(
@@ -888,6 +1010,35 @@ async def post_relations_link(
     else:
         declared_resolved_direction = resolved_direction
 
+    if req.label and not (is_structural and not req.operator):
+        if pred == "coherence":
+            expected_mech = "coherence"
+        elif pred in ("supports", "mutuallySupportive"):
+            expected_mech = "IMPL"
+        elif pred in ("refutes", "mutuallyExclusive"):
+            expected_mech = "NAND"
+        elif plan_mechs:
+            expected_mech = plan_mechs[0]
+        else:
+            expected_mech = {"IMPL": "IMPL", "NAND": "NAND"}.get(pred)
+        label_canon = canonical_predicate(req.label) or req.label
+        label_plan = declared_write_plan(label_canon)
+        label_mechs = tuple(label_plan.get("mechanisms") or ()) if label_plan else ()
+        label_mech = label_mechs[0] if label_mechs else {
+            "supports": "IMPL",
+            "mutuallysupportive": "IMPL",
+            "refutes": "NAND",
+            "mutuallyexclusive": "NAND",
+            "impl": "IMPL",
+            "nand": "NAND",
+            "coherence": "coherence",
+        }.get(str(req.label).strip().lower())
+        if expected_mech and label_mech and label_mech != expected_mech:
+            raise HTTPException(
+                status_code=422,
+                detail=f"label {req.label!r} conflicts with mechanism {expected_mech} of {pred!r}.",
+            )
+
     # Never accept parameters the selected writer cannot record. These predicates
     # are always operator-mediated, so an explicit operator=False is refused
     # rather than silently overruled by the writer.
@@ -942,24 +1093,6 @@ async def post_relations_link(
                 status_code=422,
                 detail=f"{pred!r} requires a directed one-way direction ('->' or '<-'), got {resolved_direction!r}.",
             )
-        if req.label:
-            label_canon = canonical_predicate(req.label) or req.label
-            label_plan = declared_write_plan(label_canon)
-            label_mechs = tuple(label_plan.get("mechanisms") or ()) if label_plan else ()
-            label_mech = label_mechs[0] if label_mechs else {
-                "supports": "IMPL",
-                "mutuallysupportive": "IMPL",
-                "refutes": "NAND",
-                "mutuallyexclusive": "NAND",
-                "impl": "IMPL",
-                "nand": "NAND",
-            }.get(str(req.label).strip().lower())
-            expected_mech = "NAND" if pred == "refutes" else "IMPL"
-            if label_mech and label_mech != expected_mech:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"label {req.label!r} conflicts with mechanism {expected_mech} of {pred!r}.",
-                )
     elif req.operator and (req.confidence is not None or req.weight is not None):
         raise HTTPException(
             status_code=422,
@@ -1082,7 +1215,7 @@ async def post_relations_link(
             "to_id": to_id,
             "predicate": pred,
             "operator_id": op_id,
-            "result": res,
+            "result": _filter_nudges_result(res, visibility),
         }
         close_written = 0
         if isinstance(res, Mapping):
@@ -1181,19 +1314,24 @@ async def post_goal_target(
             created_has_target_edge = bool(isinstance(res_has_target, Mapping) and res_has_target.get("created"))
 
             derived_invalidation.invalidate_stale(sdk, goal_id=goal_cid, indicator_id=ind_id, target_id=tgt_id)
-            readings = goal_judgement.latest_readings(sdk, ind_id, limit=1)
+            target_obj = goal_judgement.Target(
+                target_id=tgt_id,
+                comparator=comp,
+                threshold=req.threshold,
+                dwell=req.dwell,
+            )
+            if visibility is None:
+                has_readings = bool(goal_judgement.latest_readings(sdk, ind_id, limit=1))
+            else:
+                has_readings = _visible_judgement_exists(sdk, ind_id, target_obj, visibility)
             judgement = None
-            if readings:
-                judgement = goal_judgement.judge_and_record(
+            if has_readings:
+                judgement = _judge_and_record_visible(
                     sdk,
                     goal_id=goal_cid,
                     indicator_id=ind_id,
-                    target=goal_judgement.Target(
-                        target_id=tgt_id,
-                        comparator=comp,
-                        threshold=req.threshold,
-                        dwell=req.dwell,
-                    ),
+                    target=target_obj,
+                    visibility=visibility,
                 )
             goal_view = goal_cascade_projection(sdk, goal_cid, visibility=visibility)
         except Exception:
@@ -1224,7 +1362,7 @@ async def post_goal_target(
                 "goal_id": goal_cid,
                 "indicator_id": ind_id,
                 "target_id": tgt_id,
-                "judgement": judgement,
+                "judgement": _strip_denied_ids(judgement, visibility),
                 "goal": goal_view,
             },
             nodes_written,
@@ -1363,28 +1501,34 @@ async def patch_sense_making_entity(
                     sdk, goal_id=pair_goal, indicator_id=pair_ind, target_id=canonical_id
                 )
                 if pair_goal and pair_ind:
-                    readings = goal_judgement.latest_readings(sdk, pair_ind, limit=1)
-                    if readings:
-                        result = goal_judgement.judge_and_record(
+                    target_obj = goal_judgement.Target(
+                        target_id=canonical_id,
+                        comparator=goal_judgement.canonical_comparator(comp_val),
+                        threshold=thr_val,
+                        dwell=dwell_val,
+                    )
+                    if visibility is None:
+                        has_readings = bool(goal_judgement.latest_readings(sdk, pair_ind, limit=1))
+                    else:
+                        has_readings = _visible_judgement_exists(sdk, pair_ind, target_obj, visibility)
+                    if has_readings:
+                        result = _judge_and_record_visible(
                             sdk,
                             goal_id=pair_goal,
                             indicator_id=pair_ind,
-                            target=goal_judgement.Target(
-                                target_id=canonical_id,
-                                comparator=goal_judgement.canonical_comparator(comp_val),
-                                threshold=thr_val,
-                                dwell=dwell_val,
-                            ),
+                            target=target_obj,
+                            visibility=visibility,
                         )
-                        nodes_written += _judgement_nodes_written(result)
-                        if judgement is None:
-                            judgement = result
+                        if result is not None:
+                            nodes_written += _judgement_nodes_written(result)
+                            if judgement is None:
+                                judgement = result
 
         hist = entity_history_and_sources(sdk, canonical_id, limit=5, visibility=visibility)
         return (
             {
                 "entity": hist["entity"],
-                "judgement": judgement,
+                "judgement": _strip_denied_ids(judgement, visibility),
                 "workspace_url": build_workspace_url(
                     "entity", canonical_id, graph_id=scoped_org.get("graph_id"), hosted=True
                 ),
@@ -1563,9 +1707,12 @@ async def post_operator_adjust(
         nodes_written = 0
         if has_mit:
             had_mitigation = bool(sdk._probe_existing_mitigation(sdk._get_proj(), operator_id))
+            mid = _active_mitigation_id(sdk, operator_id)
+            if mid and not _admit_node(visibility, mid):
+                raise SenseMakingNotFoundError("Mitigation not accessible")
             existing_terms: dict[str, Any] = {}
             if req.charge is None or req.magnitude is None:
-                existing_terms = _existing_mitigation_terms(sdk, operator_id)
+                existing_terms = _existing_mitigation_terms(sdk, operator_id, visibility=visibility)
             eff_charge = req.charge if req.charge is not None else existing_terms.get("charge")
             eff_magnitude = req.magnitude if req.magnitude is not None else existing_terms.get("magnitude")
             mit_kw: dict[str, Any] = {"credibility": req.credibility}
@@ -1676,10 +1823,13 @@ async def post_relations_mitigate(
             "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
             "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
             "AND coalesce(r.direction, '->') <> '-' "
-            "RETURN coalesce(r.direction, '->'), r.label LIMIT 1",
+            "RETURN r.direction, r.label LIMIT 1",
             params={"sid": source_id, "tid": target_id},
         ).result_set
-        orig_dir = str(active_direct_rows[0][0]) if active_direct_rows else "->"
+        if active_direct_rows:
+            orig_dir = sdk._canonical_direction(req.mechanism, active_direct_rows[0][0])
+        else:
+            orig_dir = sdk._canonical_direction(req.mechanism, None)
         # The direct edge's own predicate label IS what the read projections key
         # on (`coalesce(op.label, r.label, op.op_type, type(r))`): promoting it
         # without that label turns an `addresses` link into a bare `IMPL`, which
@@ -1715,10 +1865,13 @@ async def post_relations_mitigate(
             mit_kw["credibility"] = req.credibility
         if req.strength is not None:
             mit_kw["strength"] = req.strength
+        mid = _active_mitigation_id(sdk, op_id)
+        if mid and not _admit_node(visibility, mid):
+            raise SenseMakingNotFoundError("Mitigation not accessible")
         if req.charge is None and req.magnitude is None and req.strength is None:
-            mit_kw |= _existing_mitigation_terms(sdk, op_id)
+            mit_kw |= _existing_mitigation_terms(sdk, op_id, visibility=visibility)
         elif req.strength is None and (req.charge is None or req.magnitude is None):
-            existing_terms = _existing_mitigation_terms(sdk, op_id)
+            existing_terms = _existing_mitigation_terms(sdk, op_id, visibility=visibility)
             if req.charge is None and existing_terms.get("charge"):
                 mit_kw["charge"] = existing_terms["charge"]
             if req.magnitude is None and existing_terms.get("magnitude"):
@@ -1808,7 +1961,7 @@ async def post_decision_select(
                 "decision_id": resolved_did,
                 "option_id": resolved_option_id,
                 "predicate": decide_wiring.SELECTION_PREDICATE,
-                "result": res,
+                "result": _filter_nudges_result(res, visibility),
             },
             close_written,
             "decision",

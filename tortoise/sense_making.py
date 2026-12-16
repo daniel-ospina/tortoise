@@ -1249,6 +1249,43 @@ def _cascade_children_step(
             "direction": direction,
         })
 
+    # 1b. Operator-mediated structural OUTGOING links:
+    #     (parent)-[:INPUT {idx:0}]->(op)-[r]->(child) for hasPart/decomposesInto/...
+    op_out_rows = g.ro_query(
+        "MATCH (p)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) "
+        "WHERE (p.id = $pid OR p.eventId = $pid) "
+        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.direction, r.direction, '->') <> '-' "
+        "AND coalesce(r.idx, 1) >= 1 AND p <> c "
+        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
+        "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), properties(c), "
+        "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, "
+        "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+        "       coalesce(op.direction, r.direction, '->') AS dir",
+        params={"pid": parent_id},
+    ).result_set
+    for cid, clbls, cprops, op_id, mech, pred, direction in op_out_rows:
+        if not cid or cid == parent_id or not _admit_edge(visibility, parent_id, cid, operator_id=op_id):
+            continue
+        if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
+            continue
+        if pred not in structural_out:
+            continue
+        if direction == "-":
+            continue
+        raw_edges.append({
+            "child_id": cid,
+            "child_labels": list(clbls or []),
+            "child_props": dict(cprops or {}),
+            "from_id": parent_id,
+            "to_id": cid,
+            "edge_kind": "operator",
+            "operator_id": op_id,
+            "mechanism": mech,
+            "predicate": pred,
+            "direction": direction,
+        })
+
     # 2. Direct / structural incoming links: (child)-[r]->(parent) for addresses / partOf
     dir_in_rows = g.ro_query(
         "MATCH (c)-[r]->(p) "
@@ -1367,6 +1404,26 @@ def _fetch_parent_contexts(
                 if pred not in structural_in and pred != "coherence":
                     continue
                 if not _admit_edge(visibility, nid, pid, operator_id=op_id):
+                    continue
+                candidates.append((pid, plbls, pprops))
+            # 1b. Mirror step 1b upward: parent -[:INPUT {idx:0}]-> op -> nid (structural_out).
+            op_out_rows = g.ro_query(
+                "MATCH (p)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) "
+                "WHERE (c.id = $nid OR c.eventId = $nid) "
+                "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+                "AND coalesce(op.direction, r.direction, '->') <> '-' "
+                "AND coalesce(r.idx, 1) >= 1 AND p <> c "
+                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
+                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
+                "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id",
+                params={"nid": nid},
+            ).result_set
+            for pid, plbls, pprops, pred, op_id in op_out_rows:
+                if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
+                    continue
+                if pred not in structural_out:
+                    continue
+                if not _admit_edge(visibility, pid, nid, operator_id=op_id):
                     continue
                 candidates.append((pid, plbls, pprops))
             # 2. Mirror step 2: direct/IMPL incoming child->parent (structural_in).

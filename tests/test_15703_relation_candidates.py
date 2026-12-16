@@ -21,16 +21,19 @@ def test_relation_candidates_work_when_write_query_is_disabled(sdk_factory, monk
         claim = sdk.create_entity("point", "Oracle claim", status="live")["node"]["id"]
         from tortoise.projection import _GuardedGraph
 
-        orig_ro_query = _GuardedGraph.ro_query
         write_markers = ("CREATE ", "MERGE ", "SET ", "DELETE ", "DETACH ", "REMOVE ")
+        for method_name in ("query", "ro_query"):
+            orig_method = getattr(_GuardedGraph, method_name)
 
-        def _read_only_ro_query(self, cypher, *a, **kw):
-            upper = str(cypher).upper()
-            if any(m in upper for m in write_markers):
-                raise AssertionError(f"relation oracle attempted a write: {cypher[:80]}")
-            return orig_ro_query(self, cypher, *a, **kw)
+            def _guarded(self, cypher, *a, __orig=orig_method, __name=method_name, **kw):
+                upper = str(cypher).upper()
+                if any(m in upper for m in write_markers):
+                    raise AssertionError(
+                        f"relation oracle attempted a write via {__name}: {cypher[:80]}"
+                    )
+                return __orig(self, cypher, *a, **kw)
 
-        monkeypatch.setattr(_GuardedGraph, "ro_query", _read_only_ro_query)
+            monkeypatch.setattr(_GuardedGraph, method_name, _guarded)
         res = legal_relation_candidates(sdk, claim, goal)
         assert res["from"]["id"] == claim
     finally:
