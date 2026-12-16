@@ -973,9 +973,13 @@ class TestDocumentsQuota:
                 f"the genre guard read the graph for writes that carry no "
                 f"genre: {reads}")
             # …and it IS engaged when the key is present (the gate is a gate,
-            # not a disable).
+            # not a disable). The behaviour defended is that the guard reads
+            # the stored kind for the supplied key; the exact number of reads
+            # is an implementation shape (`create_source` checks both before
+            # and under the registration lock, so the same id is read twice),
+            # not a product promise.
             tenant.register_source("doc_g", "document", documentKind="report")
-            assert reads == ["doc_g"], reads
+            assert reads and set(reads) == {"doc_g"}, reads
             assert count_org_usage(tid, "documents", sdk=tenant) == 1
         finally:
             tenant.close()
