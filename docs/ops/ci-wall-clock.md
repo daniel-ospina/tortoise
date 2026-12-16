@@ -258,7 +258,7 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** on
-`origin/main` at `69dcc57e1fa`, worst shard **907.5 s** against the 930.0 s boundary. ⚠️ **UNGRADED since `#14948`**: the arm that compared this restated figure to `--emit-push-matrix` was retired with the documentation-measuring pin family, so re-read the emission before quoting the number — nothing reds when it rots. ⛔ **AT `#15906`'S HEAD (`3e36697367`) THE TERM MOVED — `31 m` → `30 m`, worst shard `907.5 s` → `895.3 s`, 12 shards either way** (re-derived with `--emit-push-matrix` on each tree; against that base the pools differ by exactly the two retired suites); at `#16443`'s head the re-packed 16-shard emission is **31 m** / worst shard **927.5 s**. ⛔ **EVERY FIGURE IN THIS PARAGRAPH IS PINNED TO THE SHA IT WAS MEASURED ON, NEVER TO THE MOVING REF `origin/main`** — `main` takes pool members most days, so a count stated against the ref is false a merge later; `69dcc57e1fa` is #15840's head and the tree these numbers name (this branch's base emits **42 m** at 12 shards). ⛔ **SO THE TRIO, THE x 1.5 AND THE HEADROOM ABOVE ARE THAT BASE'S READING AND ARE DELIBERATELY NOT RE-CUT HERE**: this section's own rule is that they are hand re-added per re-cut, so a reader who wants them at THIS head's term re-derives them with the verb rather than reading a figure restated twice. At `#15840`'s head **THE MERGE DID NOT MOVE
+`origin/main` at `69dcc57e1fa`, worst shard **907.5 s** against the 930.0 s boundary. ⚠️ **UNGRADED since `#14948`**: the arm that compared this restated figure to `--emit-push-matrix` was retired with the documentation-measuring pin family, so re-read the emission before quoting the number — nothing reds when it rots. ⛔ **AT `#15906`'S HEAD (`3e36697367`) THE TERM MOVED — `31 m` → `30 m`, worst shard `907.5 s` → `895.6 s`, 12 shards either way** (re-derived with `--emit-push-matrix` on each tree; against that base the pools differ by the two retired suites, `tests/test_9397_about_edge_properties.py` and `tests/test_substrate_map.py`, less two intermediate additions, `test_15894_kind_oracle_menu.py` and `test_partial_close_guard.py` — net 142.0 s of pool weight removed); at `#16443`'s head the re-packed 16-shard emission is **31 m** / worst shard **927.5 s**. ⛔ **EVERY FIGURE IN THIS PARAGRAPH IS PINNED TO THE SHA IT WAS MEASURED ON, NEVER TO THE MOVING REF `origin/main`** — `main` takes pool members most days, so a count stated against the ref is false a merge later; `69dcc57e1fa` is #15840's head and the tree these numbers name (this branch's base emits **42 m** at 12 shards). ⛔ **SO THE TRIO, THE x 1.5 AND THE HEADROOM ABOVE ARE THAT BASE'S READING AND ARE DELIBERATELY NOT RE-CUT HERE**: this section's own rule is that they are hand re-added per re-cut, so a reader who wants them at THIS head's term re-derives them with the verb rather than reading a figure restated twice. At `#15840`'s head **THE MERGE DID NOT MOVE
 THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.** Measured by packing
 each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
 the control is the same call on that tree, which returned 12 shards / 907.3 s / every row 31 m —
@@ -271,7 +271,7 @@ tree's manifest gives `aa31e7de365b0` **906.0 s on a 1395 pool**, `8173eef975ce`
 `tests/test_15761_tabular_ingest.py`), `e9628dce047` **907.1 s on 1402** (`#15847`'s three
 auto-inject suites) and `898e69bbc2f` **907.3 s on 1403** (`#15808`'s
 `tests/test_14198_hybrid_seam.py`), so BOTH sides read `907.3 s` on THAT base because both were then
-`main`'s document — ⛔ and neither is `#15906`'s head reading, which was `895.3 s` (at `#16443`'s head the 16-shard emission is `927.5 s`).
+`main`'s document — ⛔ and neither is `#15906`'s head reading, which was `895.6 s` (at `#16443`'s head the 16-shard emission is `927.5 s`).
 ⛔ READ THAT CHAIN AS MEASUREMENTS OF NAMED TREES, never as live readings — `main` takes new pool
 members most days, so the figure on any later tree is whatever `--emit-push-matrix` prints THERE, and
 the base this was taken on is `898e69bbc2f`. ⛔ The pre-rebase figure is scoped the same way: the tip
@@ -884,8 +884,9 @@ a fold is the one run this repo deliberately gives extra capacity to:
 `docs/ops/batch-integration.md` mechanism 3 ("CI priority for the fold") gives the fold's matrix
 rows their own runner class, and `tools/ci_selection.py::fast_matrix_include` states that
 exemption's scope in its own words — "A fold gets priority on the nine legs that carry the wall",
-a #6744 comment written at the 9-shard shape (the fast matrix's shards minus the `canary_producer`
-row, which stays on the hosted label for the streak); at #16443's 16 shards that is 15 legs. Those
+a #11602 comment written at the 10-shard shape (the fast matrix's shards minus the `canary_producer`
+row, which stays on the hosted label for the streak; #6744's comment at the 9-shard shape said eight
+legs); at #16443's 16 shards that is 15 legs. Those
 15 are legs this cap bounds, so while the class seam is engaged (it is OFF by
 default: with `CI_FOLD_RUNNER_LABELS` unset every row resolves to its own runner) a fold with
 dedicated capacity for all 15 still runs them **4 at a time** (the fast matrix cap), and its own validation run carries the
