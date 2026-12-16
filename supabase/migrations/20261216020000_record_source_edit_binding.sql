@@ -1,4 +1,4 @@
--- #16378. Source/Session anonymous retry durability (Option C-2).
+-- #16378. Source anonymous retry durability (Option C-2, Part of #16378).
 -- Only metadata in this transaction. No validation scan or backfill.
 SET LOCAL lock_timeout = '500ms';
 SET LOCAL statement_timeout = '3s';
@@ -24,7 +24,26 @@ CREATE INDEX IF NOT EXISTS source_edit_binding_owner_idx
 
 ALTER TABLE public.source_edit_binding ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.source_edit_binding FORCE ROW LEVEL SECURITY;
-REVOKE ALL ON public.source_edit_binding FROM PUBLIC, anon, authenticated, service_role;
+DROP POLICY IF EXISTS source_edit_binding_read_org ON public.source_edit_binding;
+CREATE POLICY source_edit_binding_read_org ON public.source_edit_binding
+    FOR SELECT TO authenticated
+    USING (org_id = current_setting('app.current_org_id', true));
+DROP POLICY IF EXISTS source_edit_binding_service_role_all ON public.source_edit_binding;
+CREATE POLICY source_edit_binding_service_role_all ON public.source_edit_binding
+    FOR ALL TO service_role
+    USING (true) WITH CHECK (true);
+REVOKE ALL ON public.source_edit_binding FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.source_edit_binding TO authenticated;
+GRANT ALL ON public.source_edit_binding TO service_role;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tortoise_record_app') THEN
+        RAISE EXCEPTION 'tortoise_record_app does not exist — apply '
+            '20261025000001_record_tenancy_role_and_guc.sql before this file';
+    END IF;
+END $$;
+
 GRANT SELECT, INSERT ON public.source_edit_binding TO tortoise_record_app;
 DROP POLICY IF EXISTS source_edit_binding_app_tenant ON public.source_edit_binding;
 CREATE POLICY source_edit_binding_app_tenant ON public.source_edit_binding

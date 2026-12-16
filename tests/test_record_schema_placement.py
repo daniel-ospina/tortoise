@@ -2787,11 +2787,8 @@ def test_every_table_is_tenant_scoped_and_rls_enabled():
         text = p.read_text(encoding="utf-8")
         for t in re.findall(r"CREATE TABLE IF NOT EXISTS public\.(\w+)", text):
             assert f"ALTER TABLE public.{t} ENABLE ROW LEVEL SECURITY;" in text, t
-            # D9 exercises the private replay table's writer-only policy.
-            # Other record tables also expose a tenant-scoped reader.
-            if t != "source_edit_binding":
-                assert f"CREATE POLICY {t}_read_org ON public.{t}" in text, t
-                assert f"CREATE POLICY {t}_service_role_all ON public.{t}" in text, t
+            assert f"CREATE POLICY {t}_read_org ON public.{t}" in text, t
+            assert f"CREATE POLICY {t}_service_role_all ON public.{t}" in text, t
 
 
 def test_mutation_adding_a_derived_column_fails():

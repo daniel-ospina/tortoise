@@ -602,7 +602,7 @@ def _mint_source_identity(
     if provenance is not None and not _stub_res:
         # MATCH filtered out the row. Keep the stub's actual classification
         # rather than overwriting its edge with the requested default.
-        _stub_res = g.query(
+        _stub_res = g.ro_query(
             "MATCH (s:Source {id:$id}) RETURN s.kindConceptId",
             params={"id": sid},
         ).result_set

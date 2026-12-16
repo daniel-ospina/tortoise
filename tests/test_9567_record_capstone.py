@@ -1736,8 +1736,10 @@ def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(arm
         "VALUES (%s, %s, %s, %s, %s)"
     )
     with armed.conn.cursor() as cur:
-        # The binding contains private replay metadata. Only the scoped
-        # writer receives access, and it cannot replace a recorded decision.
+        # source_edit_binding enforces RLS on all writes and keeps the
+        # standard record-table reader/service_role posture (authenticated
+        # SELECT only; service_role retains access for pg_dump/pg_restore;
+        # tortoise_record_app is append-only with SELECT+INSERT).
         cur.execute(
             "SELECT relrowsecurity, relforcerowsecurity, "
             "has_table_privilege('tortoise_record_app', oid, 'UPDATE, DELETE, TRUNCATE') "
@@ -1745,11 +1747,17 @@ def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(arm
         )
         assert cur.fetchone() == (True, True, False)
         cur.execute(
-            "SELECT grantee FROM information_schema.table_privileges "
+            "SELECT grantee, privilege_type FROM information_schema.table_privileges "
             "WHERE table_schema='public' AND table_name='source_edit_binding' "
             "AND grantee IN ('PUBLIC','anon','authenticated','service_role')"
         )
-        assert cur.fetchall() == []
+        privs_by_role: dict[str, set[str]] = {}
+        for grantee, privilege_type in cur.fetchall():
+            privs_by_role.setdefault(grantee, set()).add(privilege_type.upper())
+        assert "PUBLIC" not in privs_by_role
+        assert "anon" not in privs_by_role
+        assert privs_by_role.get("authenticated") == {"SELECT"}
+        assert {"SELECT", "INSERT"} <= privs_by_role.get("service_role", set())
         cur.execute(insert_binding, (org_b, graph_b, tag, tag, "foreign"))
 
     conn = _app_conn(armed.dsn)

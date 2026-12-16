@@ -36514,9 +36514,10 @@ class TortoiseSDK:
         :func:`_drop_vector_props` — so a caller of any of them sees the same
         narrower row than before, which is the point. ⚠️ NOT every read in this SDK
         does: the point-by-id read keeps the vector deliberately
-        (read-modify-write needs it) and the hosted ``GET /v1/points`` list route is
-        a separate door with its own wire shape (#15444) — a narrower claim,
-        because the absolute one was false.
+        (read-modify-write needs it). The hosted ``GET /v1/points`` list route is
+        a separate door, and it projects its rows through the same helper
+        (#15444) — the absolute claim is still narrower than "every read",
+        because point-by-id is deliberately exempt.
         """
         mode = (mode or "hybrid").strip().lower()
         if mode not in self.SEARCH_KNOWLEDGE_MODES:
@@ -72631,11 +72632,16 @@ class TortoiseSDK:
         # (`_index_source_merge` calls this per file), so an unconditional
         # lookup would put 2-3 queries on the hottest `:Source` write path and
         # a new pre-write failure mode — for a key nobody supplied.
+        _initial_doc_guard_url: str | None = None
+        _initial_doc_guard_metered = False
         if "documentKind" in ev or "document_kind" in ev:
+            _initial_doc_guard_url = self._resolve_source_url(url)
+            _initial_doc_guard_kinds = self._stored_source_document_kinds(
+                self._get_proj().g, _initial_doc_guard_url)
+            _initial_doc_guard_metered = any(
+                k is not None for k in _initial_doc_guard_kinds)
             _refuse_document_kind_demotion(
-                self._stored_source_document_kinds(
-                    self._get_proj().g, self._resolve_source_url(url)),
-                ev, surface="create_source")
+                _initial_doc_guard_kinds, ev, surface="create_source")
         if is_episodic is not None:
             # #1488: server-managed quota discriminator — explicit param only
             # (mirrors create_point). The props passthrough is rejected above.
@@ -72835,7 +72841,13 @@ class TortoiseSDK:
         # call here without deadlocking.
         with _cache_fold_denial_scope() as _src_denial:
             with self._locked_source(url, registration=True) as source:
-                result = self._create_source_locked(url, ev, source)
+                result = self._create_source_locked(
+                    url,
+                    ev,
+                    source,
+                    _initial_doc_guard_url=_initial_doc_guard_url,
+                    _initial_doc_guard_metered=_initial_doc_guard_metered,
+                )
             if _src_denial is None:
                 _src_concept_map: dict | None = None
                 _src_tags_for_sync = _source_tags
@@ -73033,7 +73045,15 @@ class TortoiseSDK:
         return (restored, props.get("sourceKind"), props.get("kindConceptId"),
                 props.get("ingestedAt", ingested), prior)
 
-    def _create_source_locked(self, url: str, ev: dict, _resolved_src) -> dict:
+    def _create_source_locked(
+        self,
+        url: str,
+        ev: dict,
+        _resolved_src,
+        *,
+        _initial_doc_guard_url: str | None = None,
+        _initial_doc_guard_metered: bool = False,
+    ) -> dict:
         from tortoise.projection.entities import _CONNECTOR_SOURCE_KINDS, _EntityHandlers
         from tortoise.record_projection import snake
         from tortoise.source_identity import mint_source_id
@@ -73145,7 +73165,16 @@ class TortoiseSDK:
             ev["url"] = _resolved_src.url
         # The initial document guard may have seen a miss or a reference
         # stub. Check the recovered registration under the same lock.
-        if "documentKind" in ev or "document_kind" in ev:
+        if (
+            ("documentKind" in ev or "document_kind" in ev)
+            and _resolved_src.exists
+            and (
+                not _initial_doc_guard_metered
+                or _resolved_src.url != _initial_doc_guard_url
+                or prior_id != _resolved_src.id
+                or previous_record is not None
+            )
+        ):
             _refuse_document_kind_demotion(
                 self._stored_source_document_kinds(self._get_proj().g, _resolved_src.url),
                 ev, surface="create_source")

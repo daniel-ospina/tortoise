@@ -4311,6 +4311,7 @@ surfaces:
   - test_16155_issue_insight_repo_objects.py
   - test_16405_sweep_graph_dedup.py
   - test_business_mapping_extractor.py
+  - test_ci_cache_restore_bounds_14515.py
   - test_fix_python_runpath.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
   # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier

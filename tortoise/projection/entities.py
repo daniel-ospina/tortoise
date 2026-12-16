@@ -6683,8 +6683,7 @@ class _EntityHandlers:
             # contract — a node that already carries an authoritative
             # `sourceKind` (a stub, a connector Source, a session Source)
             # keeps it, and a partial re-write cannot change it.
-            "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
-            "    s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
+            + _SOURCE_KIND_UPDATE +
             # #5422: the document :Source's version anchor (ONTOLOGY §4.6 —
             # the hash names a version, identity is `url`). Gated so a write
             # that CARRIES no hash ($ch IS NULL) or an EMPTY one ($ch = '' —
