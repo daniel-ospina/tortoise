@@ -57,6 +57,18 @@ IDLE_WAIT_S = 0.5
 #: ``embed_seam.reset_seam``).
 _REPAIR_HINT_LATCH: set[str] = set()
 _REPAIR_HINT_LOCK = threading.Lock()
+_FORK_LOCK = threading.Lock()
+
+
+def _reset_locks_after_fork() -> None:
+    """Replace inherited module locks in a forked child (may be held elsewhere)."""
+    global _REPAIR_HINT_LOCK, _FORK_LOCK
+    _REPAIR_HINT_LOCK = threading.Lock()
+    _FORK_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
+    os.register_at_fork(after_in_child=_reset_locks_after_fork)
 
 
 def reset_repair_hint() -> None:
@@ -67,7 +79,7 @@ def reset_repair_hint() -> None:
 
 def _note_repair_hint(label: str, reason: str) -> None:
     """Log ONE repair hint naming the shipped recovery tools."""
-    key = label
+    key = f"{label}:{reason}"
     with _REPAIR_HINT_LOCK:
         if key in _REPAIR_HINT_LATCH:
             return
@@ -118,6 +130,7 @@ class WriteEmbedQueue:
         self._thread: threading.Thread | None = None
         self._stopping = False
         self._closed = False
+        self._drain_requested = True
         self._atexit_installed = False
         self._enqueued = 0
         self._completed = 0
@@ -149,9 +162,10 @@ class WriteEmbedQueue:
             self._record_decline(
                 item,
                 f"queue_start_failed: {type(exc).__name__}: {exc}",
-                count_dropped=True)
+                error=True)
             return False
         declined: str | None = None
+        unstartable = False
         with self._cond:
             unstartable = self._stopping or self._closed
             if unstartable or len(self._pending) >= self.max_queue:
@@ -161,7 +175,8 @@ class WriteEmbedQueue:
                 self._enqueued += 1
                 self._cond.notify()
         if declined is not None:
-            self._record_decline(item, declined, count_dropped=True)
+            self._record_decline(item, declined, error=unstartable,
+                                 count_dropped=not unstartable)
             return False
         return True
 
@@ -215,33 +230,36 @@ class WriteEmbedQueue:
              timeout: float = DEFAULT_DRAIN_S) -> bool:
         """Stop the consumer, optionally draining first. Returns consumer-gone."""
         self._ensure_not_inherited()
+        deadline = time.monotonic() + timeout
         with self._cond:
             self._closed = True
+            self._drain_requested = drain
         if drain:
-            self._quietly(lambda: self.wait_for_drain(timeout))
+            self._quietly(
+                lambda: self.wait_for_drain(max(0.0, deadline - time.monotonic())))
         with self._cond:
             self._stopping = True
             thread = self._thread
             self._cond.notify_all()
+        remaining = max(0.0, deadline - time.monotonic())
         if (thread is not None and thread.is_alive()
                 and thread is not threading.current_thread()):
-            thread.join(timeout)
+            thread.join(remaining)
         gone = thread is None or not thread.is_alive()
-        if not gone:
-            # Keep the live consumer reference: a replacement would be a second
-            # consumer on the same deque.
-            return False
         abandoned: list[PendingWriteEmbed] = []
         with self._cond:
-            if self._thread is not None and self._thread.is_alive():
-                return False
-            self._thread = None
+            if gone:
+                self._thread = None
             while self._pending:
                 abandoned.append(self._pending.popleft())
+        # A timed-out drain or a non-draining stop never loses items silently:
+        # every item we did not encode is declined with the repair hint.
         for item in abandoned:
             self._record_decline(
-                item, "queue_stopped_before_encode", count_dropped=True)
-        return True
+                item, "queue_stopped_before_encode", error=True)
+        # A live consumer must keep its reference: a replacement would be a
+        # second consumer on the same deque.
+        return gone
 
     def _ensure_started(self) -> None:
         self._ensure_not_inherited()
@@ -275,6 +293,8 @@ class WriteEmbedQueue:
                     if self._stopping:
                         return
                     continue
+                if self._stopping and not self._drain_requested:
+                    return
                 item = self._pending.popleft()
                 self._inflight = item
                 self._cond.notify_all()
@@ -329,10 +349,21 @@ class WriteEmbedQueue:
             elif count_dropped:
                 self._dropped_full += 1
             self._last_error = reason[:400]
-        self._run_decline(item, reason)
+        if error and item.label in ("subject", "object"):
+            # #13417: the DERIVED-embed-decline channel stays truthful when the
+            # deferred worker is the one that fails.
+            with contextlib.suppress(Exception):
+                from .embeddings import _note_embed_skip, _note_vectorless_write
 
-    def _run_decline(self, item: PendingWriteEmbed, reason: str) -> None:
-        _note_repair_hint(item.label, reason)
+                _note_embed_skip(1)
+                _note_vectorless_write("graph_fold", "async_write_embed_queue")
+        self._run_decline(
+            item, reason, hint=(error or item.on_decline is not None))
+
+    def _run_decline(self, item: PendingWriteEmbed, reason: str, *,
+                     hint: bool = True) -> None:
+        if hint:
+            _note_repair_hint(item.label, reason)
         if item.on_decline is not None:
             try:
                 item.on_decline(reason)
@@ -351,21 +382,28 @@ class WriteEmbedQueue:
             if cond is not self._cond or self._cond_pid == os.getpid():
                 continue
             # The child owns a fresh condition, empty queue and zeroed counters:
-            # the parent's threads do not exist here.
-            self._cond = threading.Condition()
-            self._cond_pid = os.getpid()
-            self._pending = collections.deque()
-            self._inflight = None
-            self._thread = None
-            self._stopping = False
-            self._closed = False
-            self._atexit_installed = False
-            self._enqueued = 0
-            self._completed = 0
-            self._dropped_full = 0
-            self._failed = 0
-            self._last_error = None
-            return
+            # the parent's threads do not exist here. `_FORK_LOCK` serialises
+            # two threads of a freshly forked child; it is itself re-created in
+            # the child by `_reset_locks_after_fork` so it cannot be inherited
+            # held.
+            with _FORK_LOCK:
+                if self._cond_pid == os.getpid():
+                    return
+                self._cond = threading.Condition()
+                self._cond_pid = os.getpid()
+                self._pending = collections.deque()
+                self._inflight = None
+                self._thread = None
+                self._stopping = False
+                self._closed = False
+                self._drain_requested = True
+                self._atexit_installed = False
+                self._enqueued = 0
+                self._completed = 0
+                self._dropped_full = 0
+                self._failed = 0
+                self._last_error = None
+                return
 
     def _oldest_pending_locked(self) -> float | None:
         head = self._pending[0] if self._pending else self._inflight
@@ -384,7 +422,10 @@ def _drain_at_exit(instance: WriteEmbedQueue) -> None:
 
 
 def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
-                             vector: Sequence[float]) -> None:
+                             vector: Sequence[float],
+                             expected_name: str | None = None,
+                             expected_title: str | None = None,
+                             scope_reason: str | None = None) -> None:
     """Write a deferred derived vector onto a ``:Subject`` or ``:Object`` node.
 
     The only deferred write this module performs. It goes through the canonical
@@ -393,27 +434,46 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
     cannot silently discard the new value. Any other label is REFUSED — a
     deferred vector may not land on a label this seam's declaration does not
     name.
+
+    Runs inside ``_live_write_scope(scope_reason)`` on the worker thread: the
+    ContextVar the §17.1 handle guard reads is thread-local, so a deferred write
+    declares its own lane rather than arriving unauthorized at ``proj.g``.
+
+    ``expected_name`` / ``expected_title`` are the FRESHNESS guard: the write
+    only lands while the node still carries the text the vector was encoded
+    from, so an in-flight deferred item can never overwrite a newer synchronous
+    vector written for different text (#16529 review).
     """
     if not vector:
         return
+    from .projection import _live_write_scope
     from .vector_write import clear_then_set_prefix, set_embedding_clause
 
     emb = [float(x) for x in vector]
-    params = {"key": key_value, "emb": emb}
+    params: dict[str, Any] = {"key": key_value, "emb": emb}
     if label == "Subject":
-        store.query(
-            "MATCH (n:Subject {id: $key}) "
+        where = ""
+        if expected_name is not None:
+            where = "WHERE coalesce(n.name, '') = $name "
+            params["name"] = expected_name
+        cypher = (
+            "MATCH (n:Subject {id: $key}) " + where
             + clear_then_set_prefix("n", "$emb")
-            + "SET " + set_embedding_clause("n", "$emb"),
-            params=params)
-        return
-    if label == "Object":
-        store.query(
-            "MATCH (n:Object {id: $key}) "
+            + "SET " + set_embedding_clause("n", "$emb"))
+    elif label == "Object":
+        where = ""
+        if expected_name is not None or expected_title is not None:
+            where = ("WHERE coalesce(n.name, '') = $name "
+                     "AND coalesce(n.title, '') = $title ")
+            params["name"] = expected_name or ""
+            params["title"] = expected_title or ""
+        cypher = (
+            "MATCH (n:Object {id: $key}) " + where
             + clear_then_set_prefix("n", "$emb")
-            + "SET " + set_embedding_clause("n", "$emb"),
-            params=params)
-        return
-    raise ValueError(
-        f"apply_deferred_embedding refuses label {label!r}: only Subject/Object "
-        f"are declared (#16529)")
+            + "SET " + set_embedding_clause("n", "$emb"))
+    else:
+        raise ValueError(
+            f"apply_deferred_embedding refuses label {label!r}: only "
+            f"Subject/Object are declared (#16529)")
+    with _live_write_scope(scope_reason or "embed-write-queue"):
+        store.query(cypher, params=params)

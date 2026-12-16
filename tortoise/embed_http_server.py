@@ -299,6 +299,15 @@ class EmbedHttpServer:
             from .embeddings import EMBEDDING_MODEL
 
             model = EMBEDDING_MODEL
+        if token is not None and not token.strip():
+            raise ValueError(
+                "embed_http_server: an explicitly empty Bearer token is refused "
+                "(it would silently disable authentication); unset it to run "
+                "without auth on a loopback bind, or supply a non-empty token")
+        if host not in ("127.0.0.1", "localhost", "::1") and not token:
+            raise ValueError(
+                f"embed_http_server: refusing to bind {host!r} without a Bearer "
+                "token (fail-closed: a non-loopback embed endpoint requires auth)")
         self._state = _State(encoder=encoder, model=model, dim=dim,
                              token=token, max_batch=max_batch)
         self._server = _Server((host, port), _Handler)

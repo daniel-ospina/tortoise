@@ -1834,6 +1834,16 @@ _write_async_queue: Any = None
 _write_async_lock = threading.Lock()
 
 
+def _reinit_write_async_lock_after_fork() -> None:
+    """Recreate the module-level singleton lock in a forked child."""
+    global _write_async_lock
+    _write_async_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
+    os.register_at_fork(after_in_child=_reinit_write_async_lock_after_fork)
+
+
 def _async_queue() -> Any:
     """The process-wide :class:`WriteEmbedQueue`, built on first use."""
     global _write_async_queue
@@ -1879,10 +1889,15 @@ def shutdown_write_async(*, drain: bool = True,
     from .embed_write_queue import DEFAULT_DRAIN_S, reset_repair_hint
 
     with _write_async_lock:
-        queue, _write_async_queue = _write_async_queue, None
+        queue = _write_async_queue
     if queue is not None:
-        queue.stop(drain=drain,
-                   timeout=DEFAULT_DRAIN_S if timeout is None else timeout)
+        gone = queue.stop(
+            drain=drain,
+            timeout=DEFAULT_DRAIN_S if timeout is None else timeout)
+        if gone:
+            with _write_async_lock:
+                if _write_async_queue is queue:
+                    _write_async_queue = None
     reset_repair_hint()
 
 
@@ -3645,6 +3660,10 @@ def reset_seam() -> None:
     _REFUSAL_WARNED.clear()
     with _write_boot_kick_lock:
         _write_boot_kick_running = False
+    # #16529: drain/stop the async write queue BEFORE tearing the backings down,
+    # so queued items still have a live backing and cannot re-resolve one after
+    # reset has cleared the seam.
+    shutdown_write_async(drain=True)
     with _lock:
         collector, _collector = _collector, None
         backing, _backing = _backing, None
@@ -3662,4 +3681,3 @@ def reset_seam() -> None:
     # that could land under an in-flight forward pass while the swap path did not
     # (review F5).
     _retire(_Retired(backing, collector, write_backing))
-    shutdown_write_async(drain=True)

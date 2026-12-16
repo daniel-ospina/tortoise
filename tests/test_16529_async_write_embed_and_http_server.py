@@ -227,6 +227,30 @@ def test_shutdown_drains_accepted_items_before_exiting():
     assert len(done) == 2
 
 
+def test_stop_without_drain_declines_pending_and_is_prompt():
+    gated = _GatedEmbed()
+    q = WriteEmbedQueue(max_queue=4, embed_fn=gated)
+    declines: list[str] = []
+    assert q.submit(["first"], on_vectors=lambda rows: None,
+                    on_decline=declines.append, label="stop-test")
+    assert gated.entered.wait(10.0)
+    assert q.submit(["second"], on_vectors=lambda rows: None,
+                    on_decline=declines.append, label="stop-test")
+    started = time.monotonic()
+    gone = q.stop(drain=False, timeout=0.5)
+    elapsed = time.monotonic() - started
+    assert elapsed < 2.0
+    # The blocked in-flight item keeps the consumer alive, but the pending item
+    # was declined non-silently and the queue is empty.
+    stats = q.stats()
+    assert stats["queued"] == 0
+    assert stats["failed"] >= 1
+    assert any("queue_stopped_before_encode" in d for d in declines), declines
+    gated.release.set()
+    assert _wait_until(lambda: q.stop(drain=False, timeout=2.0))
+    assert gone in (True, False)
+
+
 # ── seam wiring + /health shape ─────────────────────────────────────────────
 
 
@@ -270,9 +294,9 @@ def test_seam_async_queue_status_nested_and_health_keys_unchanged(monkeypatch):
     assert embed_seam.seam_status()["write_lane"]["async_queue"]["enabled"] is False
 
 
-def test_deferred_hook_on_derived_subject_fold(monkeypatch):
+def test_deferred_hook_on_derived_subject_and_object_folds(monkeypatch):
     """TORTOISE_EMBED_WRITE_ASYNC=1 defers the derived encode to the queue and
-    lands the vector via apply_deferred_embedding; sync path is not called."""
+    lands the vector AFTER the fold's MERGE; the sync path is not called."""
     from tortoise.projection import entities
 
     class _Store:
@@ -322,17 +346,33 @@ def test_deferred_hook_on_derived_subject_fold(monkeypatch):
     proj = _Proj()
     entities._EntityHandlers._upsert_subject(
         proj, {"id": "sub-16529-a", "name": "alice"})
+    entities._EntityHandlers._upsert_object(
+        proj, {"id": "obj-16529-a", "name": "widget", "title": ""})
     assert encode_calls == [], "the inline encode ran despite async armed"
     assert _wait_until(
-        lambda: any("MATCH (n:Subject" in c for c, _ in proj.g.queries)), \
-        proj.g.queries
-    deferred = [(c, p) for c, p in proj.g.queries
-                if "MATCH (n:Subject" in c]
-    assert deferred, proj.g.queries
-    cypher, params = deferred[-1]
-    assert "vecf32($emb)" in cypher
-    assert params["key"] == "sub-16529-a"
-    assert params["emb"] == [1.5, 2.5, 3.5, 4.5]
+        lambda: sum("MATCH (n:Subject" in c or "MATCH (n:Object" in c
+                    for c, _ in proj.g.queries) >= 2,
+        timeout_s=10.0), proj.g.queries
+    subject_queries = [
+        (i, c, p) for i, (c, p) in enumerate(proj.g.queries)
+        if "MATCH (n:Subject" in c]
+    object_queries = [
+        (i, c, p) for i, (c, p) in enumerate(proj.g.queries)
+        if "MATCH (n:Object" in c]
+    merge_subject = next(
+        i for i, (c, _) in enumerate(proj.g.queries) if "MERGE (s:Subject" in c)
+    merge_object = next(
+        i for i, (c, _) in enumerate(proj.g.queries) if "MERGE (o:Object" in c)
+    assert subject_queries and object_queries, proj.g.queries
+    sidx, scypher, sparams = subject_queries[-1]
+    oidx, _, oparams = object_queries[-1]
+    assert sidx > merge_subject, "deferred Subject write raced its MERGE"
+    assert oidx > merge_object, "deferred Object write raced its MERGE"
+    assert "vecf32($emb)" in scypher
+    assert sparams["key"] == "sub-16529-a"
+    assert sparams["emb"] == [1.5, 2.5, 3.5, 4.5]
+    assert "WHERE coalesce(n.name, '') = $name" in scypher
+    assert oparams["key"] == "obj-16529-a"
     embed_seam.shutdown_write_async(drain=True)
 
 
@@ -422,4 +462,21 @@ def test_http_server_fail_closed_arms():
                                              "texts": ["a", "b", "c"]},
                                    token="secret")
         assert status == 413, body
-        assert server.state.snapshot()["errors"] >= 5
+
+        def _raiser(texts):
+            raise RuntimeError("encoder down")
+
+        server.state.encoder = _raiser
+        status, body = _post_embed(server, {"model": "test-model",
+                                             "texts": ["a"]},
+                                   token="secret")
+        assert status == 500, body
+        assert server.state.snapshot()["errors"] == 7
+
+
+def test_http_server_refuses_empty_token_and_open_bind_without_auth():
+    with pytest.raises(ValueError):
+        EmbedHttpServer(encoder=_encoder, model="test-model", token="")
+    with pytest.raises(ValueError):
+        EmbedHttpServer(encoder=_encoder, model="test-model",
+                        host="0.0.0.0", token=None)
