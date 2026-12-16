@@ -505,6 +505,91 @@ ANTI_ROUTINE_EXCLUSION = (
     "only, never for durable substance."
 )
 
+DOCUMENT_EXTRACTION_POLICY = (
+    "DOCUMENT EXTRACTION POLICY (standalone declarative statements are durable "
+    "domain records — NEVER treat declarative business/technical sentences as "
+    "conversational filler NOOPs):\n"
+    "- EXTRACT STANDALONE FACTS & ENTITIES: unlike casual chat, a document "
+    "excerpt records deliberate rules, entities, roles, accounts, products, "
+    "market segments, contracts, programmes, projects, tranches, holdings, "
+    "targets, mandates, incidents, events, claims, and relationships. Do NOT "
+    "return empty output for a declarative statement unless the text is trivial "
+    "small talk or asserts no durable entity, event, claim, or relation.\n"
+    "- SPECIFIC DECLARED KINDS (never emit bare layer labels): always choose "
+    "the most specific declared kind from SUBJECTS, OBJECTS, or PACK KINDS "
+    "in the master list above — including core kinds (`core:role` for job "
+    "titles/offices even when held anonymously, `core:team` for internal groups/"
+    "committees/departments, `core:organization` for companies, `core:standard` "
+    "or `core:rule` for policies/mandates, `core:agreement` for contracts) "
+    "and matching pack kinds in PACK KINDS (for commercial client/customer "
+    "accounts including any owned or managed account, buyer segments, "
+    "programmes, tranches, investments, mandates, allocation targets, or "
+    "technical incidents). NEVER emit `Object`, `Subject`, `Event`, or "
+    "`other` when a declared kind fits (demoted untyped accounts lose their "
+    "relations). NEVER mint entity nodes for pronouns, standalone dates or "
+    "time expressions, evaluative stances, or bare unlabelled percentages/"
+    "amounts.\n"
+    "- CONCISE VERBATIM ENTITY NAMES: name each entity using the concise, "
+    "verbatim noun phrase appearing in the excerpt (preserve leading "
+    "possessives, identifying qualifiers, numbers, or clock timestamps when "
+    "part of the referred noun phrase rather than stripping them, and do NOT "
+    "invent unstated compound labels that fail mention grounding).\n"
+    "- QUANTITATIVE, CONSTRAINT & ARGUMENT POINTS: for statements asserting "
+    "budgets, license/seat/headcount caps, allocation shares, full-time role or "
+    "exclusive capacity commitments, ownership, departure/status facts, mandate "
+    "rules, or recommendations and premise/conclusion/counter-consideration "
+    "arguments (proposals or recommendations belong as `statement` points in "
+    "`points[]`, NEVER as enacted `core:decision` entries in `events[]`), "
+    "emit atomic `statement` entries in `points[]` (with exact numbers and "
+    "verbatim `quote`) in addition to emitting their participating entities in "
+    "`entities[]` — never rewrite a point into meta-commentary that changes "
+    "the asserted claim.\n"
+    "- ARGUMENT ATTACK TYPES: emit `IMPL` for premise→conclusion support; emit "
+    "`NAND` when an attacker directly denies a premise or conclusion, or when "
+    "claims cannot both hold together (mutually exclusive full-time roles for "
+    "one person, conflicting sole/primary holders for an exclusive ownership "
+    "slot, a current status or departure that structurally rules out holding "
+    "active internal ownership/responsibility, actions or holdings violating a "
+    "stated prohibition/mandate, combined pool allocations exceeding 100%, or "
+    "planned additions exceeding a stated headcount/seat/license cap); emit "
+    "`MITIGATES` (with `target_edge` on the supported `IMPL` inference) ONLY "
+    "when the attacker leaves the premise standing while weakening the inference "
+    "step itself. Never mark an additive, merely topically adjacent, "
+    "co-managed/complementary, different-time-period (separate fiscal years, "
+    "quarters, or dates), draft/proposed-vs-approved (unapproved proposal vs "
+    "approved target/policy), distinct-currency/partial-allocation, or "
+    "non-compliance fact as `NAND` or `MITIGATES` (an actor/vendor failing "
+    "to satisfy a requirement or SLA records non-compliance without refuting "
+    "the requirement itself).\n"
+    "- EXPLICIT RELATIONS & ONTOLOGY §3.6 DIRECTION: emit declared core or pack "
+    "relations ONLY when the excerpt explicitly asserts a relationship between "
+    "two emitted entities (never for mere co-mention, discussion, or single-"
+    "entity statements, and do NOT emit `related` merely because people work "
+    "together, collaborate on, or are co-mentioned alongside a service or system). "
+    "Strictly respect declared `src -> dst` order (`ownedBy`/`managedBy`: "
+    "`Entity -> Subject`, NEVER `Subject -> Entity`; containment: "
+    "`container -> part`, preferring any declared pack containment predicate "
+    "instead of adding a duplicate generic `hasPart`)."
+)
+
+
+def _document_extraction_policy(*, core_only: bool = False) -> str:
+    """Return document-mode extraction policy respecting ``core_only`` gating."""
+    if not core_only:
+        return DOCUMENT_EXTRACTION_POLICY
+    return (
+        DOCUMENT_EXTRACTION_POLICY.replace(
+            "SUBJECTS, OBJECTS, or PACK KINDS in the master list above",
+            "SUBJECTS or OBJECTS in the master list above",
+        ).replace(
+            "and matching pack kinds in PACK KINDS (for commercial client/customer "
+            "accounts including any owned or managed account, buyer segments, "
+            "programmes, tranches, investments, mandates, allocation targets, or "
+            "technical incidents)",
+            "and emit `\"unclassified\"` for domain-specific kinds outside core",
+        )
+    )
+
 # #2453 companion (renders with ANTI_ROUTINE_EXCLUSION at the SAME
 # high-weight slot): the master-list carve-out alone was too weak for the
 # value-dense write-path session wp04 (0-2/13 across four runs) — the
@@ -626,8 +711,86 @@ OPERATOR_SEMANTICS_RULE = (
 )
 
 
+def _pack_relations_text(master: dict | None = None) -> str:
+    """Compact summary of pack-declared relation signatures (``srcKind -> dstKind``).
+
+    Scoped to document-mode non-``core_only`` prompts and gated by
+    ``_installed_pack_ns(master)`` (both declaring pack and non-core endpoint
+    namespaces) so tenant-uninstalled packs and ``documentKinds`` stay absent while
+    ``domain_loader._get_registry()`` honors ``_PACKS_DIR``, ``TORTOISE_PACKS_DIR``,
+    and broken-env fallbacks without re-loading manifests per piece. Fail-open ``""``.
+    """
+    try:
+        from tortoise import domain_loader
+        from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS, SEMANTICS_VALUES
+
+        reg = domain_loader._get_registry()
+        if reg is None:
+            return ""
+    except Exception:
+        return ""
+    gate = _installed_pack_ns(master) if isinstance(master, dict) else None
+    doc_kinds_norm: set[str] = set()
+    for dk in CANONICAL_DOCUMENT_KINDS:
+        dk_s = str(dk or "").strip().casefold()
+        if dk_s:
+            doc_kinds_norm.add(dk_s)
+            if ":" not in dk_s:
+                doc_kinds_norm.add(f"core:{dk_s}")
+    for ns_all, pack_all in reg.packs.items():
+        for dk in (getattr(pack_all, "document_kinds", None) or ()):
+            dk_s = str(dk or "").strip()
+            if dk_s:
+                doc_kinds_norm.add(dk_s.casefold())
+                doc_kinds_norm.add(f"{ns_all}:{dk_s}".casefold())
+
+    def _endpoint_allowed(ep: str) -> bool:
+        if gate is None:
+            return True
+        if ":" not in ep:
+            return True
+        ep_ns = ep.split(":", 1)[0]
+        return ep_ns == "core" or f"{ep_ns}:" in gate
+
+    by_pack: dict[str, list[str]] = {}
+    seen: set[tuple[str, str, str, str]] = set()
+    for ns, pack in reg.packs.items():
+        if gate is not None and f"{ns}:" not in gate:
+            continue
+        for row in (getattr(pack, "relations", None) or ()):
+            if not isinstance(row, dict):
+                continue
+            if row.get("declarationOnly"):
+                continue
+            pred = str(row.get("predicate") or "").strip()
+            fk = str(row.get("fromKind") or row.get("from_kind") or "").strip()
+            tk = str(row.get("toKind") or row.get("to_kind") or "").strip()
+            if not (pred and fk and tk):
+                continue
+            if pred in SEMANTICS_VALUES:
+                continue
+            if not (_endpoint_allowed(fk) and _endpoint_allowed(tk)):
+                continue
+            if fk.casefold() in doc_kinds_norm or tk.casefold() in doc_kinds_norm:
+                continue
+            sig = (ns, pred, fk, tk)
+            if sig in seen:
+                continue
+            seen.add(sig)
+            by_pack.setdefault(ns, []).append(f"{pred}({fk}->{tk})")
+    if not by_pack:
+        return ""
+    lines = [
+        "PACK RELATIONS (accepted `predicate(srcKind->dstKind)` signatures in exact src->dst order):"
+    ]
+    for pack in sorted(by_pack):
+        lines.append(f"- {pack}: " + "; ".join(by_pack[pack]))
+    return "\n".join(lines)
+
+
 def _s2s4_rules(master: dict | None = None, *,
-                 core_only: bool = False) -> str:
+                 core_only: bool = False,
+                 extract_mode: str = "session") -> str:
     """The shared rule block inserted at the {anti_routine} slot of the S2
     and S4 mapping prompts: the anti-routine NOOP gate (#2424) paired with
     the value-fidelity rule (#2453) and the operator-structure rule (#2552).
@@ -657,9 +820,27 @@ def _s2s4_rules(master: dict | None = None, *,
     must not reappear here through its value declarations. The pack-HINT
     block is unaffected — a policy hint names no kind.
     """
-    block = (ANTI_ROUTINE_EXCLUSION + "\n\n" + VALUE_FIDELITY_RULE
-             + "\n\n" + OPERATOR_SEMANTICS_RULE
-             + "\n\n" + SHORT_SESSION_FACT_RULE)
+    if extract_mode == "document":
+        value_rule = VALUE_FIDELITY_RULE.replace(
+            "under the ANTI-ROUTINE EXCLUSION above",
+            "under the DOCUMENT EXTRACTION POLICY above",
+        )
+        op_rule = OPERATOR_SEMANTICS_RULE.replace(
+            "the ANTI-ROUTINE gate",
+            "the DOCUMENT EXTRACTION POLICY",
+        )
+        parts = [_document_extraction_policy(core_only=core_only), value_rule, op_rule]
+        pack_rels = "" if core_only else _pack_relations_text(master)
+        if pack_rels:
+            parts.append(pack_rels)
+    else:
+        parts = [
+            ANTI_ROUTINE_EXCLUSION,
+            VALUE_FIDELITY_RULE,
+            OPERATOR_SEMANTICS_RULE,
+            SHORT_SESSION_FACT_RULE,
+        ]
+    block = "\n\n".join(parts)
     values_text = "" if core_only else _pack_values_text(master)
     extras = [t for t in (values_text, _pack_hints_text(master)) if t]
     return "\n\n".join([block, *extras])
@@ -2686,7 +2867,8 @@ def render_s2_prompt(master: dict | None = None, *,
                      session_date: str | None = None,
                      edus: list[dict] | None = None,
                      story: str | None = None,
-                     core_only: bool | None = None) -> str:
+                     core_only: bool | None = None,
+                     extract_mode: str = "session") -> str:
     """The S2 prompt. ``core_only`` (None = env fallback) selects the
     #1695 Task 5 core-only variant (pack vocabulary + chains out of the
     prompt, the "unclassified" sentinel in the contract); the flag-off
@@ -2696,7 +2878,33 @@ def render_s2_prompt(master: dict | None = None, *,
         core_only = _classify_later_enabled()
     transcript = _render_source_transcript(edus)
     tmpl = S2_TMPL_CORE_ONLY if core_only else S2_TMPL
+    if extract_mode == "document":
+        tmpl = (
+            tmpl.replace("Map the S1 STORY", "Map the DOCUMENT EXCERPT")
+            .replace(
+                "from the SOURCE TRANSCRIPT — never paraphrased from the S1\n"
+                "  story, whose wording is not the source",
+                "from the DOCUMENT EXCERPT verbatim",
+            )
+            .replace(
+                "COPIED VERBATIM from the SOURCE\n"
+                "TRANSCRIPT below (not from the S1 story, which is a summary)",
+                "COPIED VERBATIM from the DOCUMENT EXCERPT",
+            )
+            .replace(
+                "`source_turn_id` = the {index}: marker from the SOURCE TRANSCRIPT\n"
+                "that asserted it.",
+                "`source_turn_id` = the {index}: marker in the passage when "
+                "provided, else null.",
+            )
+            .replace(
+                "entities the SOURCE TRANSCRIPT\nactually mentions",
+                "entities the DOCUMENT EXCERPT\nactually mentions",
+            )
+        )
     contract = _prompt_contract(core_only=core_only)
+    if extract_mode == "document":
+        contract = contract.replace("SOURCE TRANSCRIPT", "DOCUMENT EXCERPT")
     chains = "" if core_only else _render_chains(master)
     # The pack-namespace list is DYNAMIC — derived from the INSTALLED packs
     # (master["pack_kinds"] keys), never hardcoded (epistemic-team is not
@@ -2714,7 +2922,8 @@ def render_s2_prompt(master: dict | None = None, *,
                     master, story, core_only=core_only),
                 "pack_namespaces": pack_ns,
                 "chains_text": chains,
-                "anti_routine": _s2s4_rules(master, core_only=core_only),
+                "anti_routine": _s2s4_rules(
+                    master, core_only=core_only, extract_mode=extract_mode),
                 "date_anchor": _date_anchor(
                     session_date, include_emission_rules=True),
                 "output_contract": contract,
@@ -3119,7 +3328,8 @@ def run_s2(model, story: str, master: dict | None = None, *,
            session_date: str | None = None,
            edus: list[dict] | None = None,
            stats: dict | None = None,
-           core_only: bool | None = None) -> dict:
+           core_only: bool | None = None,
+           extract_mode: str = "session") -> dict:
     """S2: story → embed list (draft prompt v1, owner-in-the-loop pending).
 
     Output is bounded at ``_S2_S4_MAX_TOKENS`` (M3 #1524, D2). #2134
@@ -3141,18 +3351,20 @@ def run_s2(model, story: str, master: dict | None = None, *,
     verbose path is unaffected (story only feeds the seed, which is a
     no-op when the shuffle is unset), so the flag-off byte-identity claim
     holds for the default render mode."""
+    user_label = "DOCUMENT EXCERPT" if extract_mode == "document" else "S1 STORY"
     return _complete_parsed(model,
                             render_s2_prompt(master, session_date=session_date,
                                              edus=edus, story=story,
-                                             core_only=core_only),
+                                             core_only=core_only,
+                                             extract_mode=extract_mode),
                             # #10311: the story is the THIRD untrusted region —
                             # in S2 it is the user message, and it was spliced
                             # raw, so an instruction in the session narrative
                             # arrived in the trusted turn. Same envelope, so both
                             # renderers frame session text identically. The
                             # `or` keeps the empty-story message as it was.
-                            _render_untrusted_block("S1 STORY", story)
-                            or f"S1 STORY:\n{story}",
+                            _render_untrusted_block(user_label, story)
+                            or f"{user_label}:\n{story}",
                             max_tokens=_stage_cap(_S2_S4_MAX_TOKENS),
                             stats=stats, seam="s2")
 
@@ -13342,14 +13554,39 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
     # fail-open (keeping is safe, dropping is destructive), so the ambiguity is
     # NAMED here rather than silently carried.
     name_counts: dict[str, int] = {}
+    kind_by_name: dict[str, str] = {}
     for _e in payload_entities:
         if isinstance(_e, dict):
             _n = str(_e.get("name") or "").strip()
             if _n:
                 name_counts[_n] = name_counts.get(_n, 0) + 1
+    for _e in payload_entities:
+        if isinstance(_e, dict):
+            _n = str(_e.get("name") or "").strip()
+            _k = str(_e.get("kind") or "").strip()
+            if _n and _k and name_counts.get(_n, 0) == 1:
+                kind_by_name[_n] = _k
+
+    try:
+        from .relation_guards import declared_relation_pairs
+        from .relation_write import _containment_orientation, _declared_orientation
+
+        _declared_pairs = declared_relation_pairs()
+    except Exception:
+        _declared_pairs = None
+        _declared_orientation = None
+        _containment_orientation = None
+    try:
+        from .relation_write import (
+            _managed_by_orientation,
+            _subject_or_unresolved_ownership_abstain,
+        )
+    except Exception:
+        _managed_by_orientation = None
+        _subject_or_unresolved_ownership_abstain = None
 
     kept: list[dict] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: dict[tuple[str, str, str, str], int] = {}
     dropped = 0
     for i, item in enumerate(candidates):
         if not isinstance(item, dict):
@@ -13517,10 +13754,75 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             warnings.append(
                 f"relations[{i}] {_qual_refusal} — ignored, the relation is "
                 "kept")
+        _src_kind = (str(_src_store.get("kind") or "").strip()
+                     if _src_store is not None else kind_by_name.get(r_src, ""))
+        _dst_kind = (str(_dst_store.get("kind") or "").strip()
+                     if _dst_store is not None else kind_by_name.get(r_dst, ""))
+        if _src_kind and _dst_kind:
+            _orient_done = False
+            _abstain_ownership = (
+                _subject_or_unresolved_ownership_abstain(predicate, _src_kind, _dst_kind)
+                if _subject_or_unresolved_ownership_abstain is not None else False
+            )
+            if (not _abstain_ownership and _declared_pairs is not None
+                    and _declared_orientation is not None):
+                _orient = _declared_orientation(
+                    predicate, _src_kind, _dst_kind, _declared_pairs)
+                if _orient is not None:
+                    r_src, r_dst = r_dst, r_src
+                    _src_kind, _dst_kind = _dst_kind, _src_kind
+                    _orient_done = True
+                    warnings.append(
+                        f"relations[{i}] RE-ORIENTED ({predicate}: "
+                        f"{_src_kind} -> {_dst_kind})")
+            if (not _orient_done and not _abstain_ownership
+                    and _managed_by_orientation is not None):
+                _managed = _managed_by_orientation(
+                    predicate, _src_kind, _dst_kind,
+                    allow_owned=(_declared_pairs is not None),
+                )
+                if _managed is not None:
+                    r_src, r_dst = r_dst, r_src
+                    _src_kind, _dst_kind = _dst_kind, _src_kind
+                    _orient_done = True
+                    warnings.append(
+                        f"relations[{i}] RE-ORIENTED ({predicate}: "
+                        f"{_src_kind} -> {_dst_kind})")
+            _sem_norm = (_declared_meaning.casefold()
+                         if isinstance(_declared_meaning, str) and _declared_meaning
+                         else "")
+            if (not _orient_done and _declared_pairs is not None
+                    and _containment_orientation is not None
+                    and (not _sem_norm or _sem_norm == "haspart")):
+                _contain = _containment_orientation(predicate, _src_kind, _dst_kind)
+                if _contain is not None:
+                    _c_orient, _eff_pred = _contain
+                    _pred_accepted = (
+                        declared is None or _eff_pred.casefold() in folded_declared
+                    )
+                    if _pred_accepted:
+                        predicate = (folded_declared.get(_eff_pred.casefold(), _eff_pred)
+                                     if declared is not None else _eff_pred)
+                        if _c_orient is not None:
+                            r_src, r_dst = r_dst, r_src
+                            _src_kind, _dst_kind = _dst_kind, _src_kind
+                            warnings.append(
+                                f"relations[{i}] RE-ORIENTED ({predicate}: "
+                                f"{_src_kind} -> {_dst_kind})")
         key = (r_src, r_dst, predicate.casefold(), _qual_value or "")
         if key in seen:
+            _prev_rel = kept[seen[key]]
+            if ("semantics" not in _prev_rel
+                    and isinstance(_declared_meaning, str)
+                    and _declared_meaning):
+                _dm_ret = (SEMANTICS_TRANSITION.get(_declared_meaning)
+                           or folded_transition.get(_declared_meaning.casefold()))
+                _dm_cand = _dm_ret if _dm_ret is not None else _declared_meaning
+                _dm_canon = folded_semantics.get(_dm_cand.casefold())
+                if _dm_canon is not None:
+                    _prev_rel["semantics"] = _dm_canon
             continue
-        seen.add(key)
+        seen[key] = len(kept)
         # Named only for a relation that is actually KEPT (after the predicate
         # gate and the duplicate collapse), so "carried" is not claimed for an
         # item this loop drops, nor emitted twice for a collapsed duplicate.
@@ -23063,7 +23365,8 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
                 # logged one contradiction warning per point. Without the block the
                 # quote is still emitted from the piece in the user message, and
                 # `execute_embed` resolves the turn against the real `edus`.
-                stats=stage_stats, core_only=classify_later))
+                stats=stage_stats, core_only=classify_later,
+                extract_mode="document"))
         except Exception as e:  # per-piece failure is non-fatal, like a chunk
             pieces_raised += 1
             pieces_failed += 1

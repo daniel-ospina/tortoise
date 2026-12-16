@@ -1,176 +1,264 @@
+# Unified SKOS Concept Manifest — Development (`dev`)
+# Migrated from legacy objectKinds/subclassOf/equivalentTo/kindDefs to ontology.concepts (#15784)
+
 namespace: dev
 name: Development
 version: 0.3.0
 tier: free
-description: Software development concepts — epics, issues, code, APIs, databases,
-  deployments, and the planning/reliability layer CTOs work with (themes,
-  incidents, PRs, risks, runbooks)
+description: Software development concepts — epics, issues, code, APIs, databases, deployments, and the
+  planning/reliability layer CTOs work with (themes, incidents, PRs, risks, runbooks)
 ontology:
   extends: core
-  objectKinds:
-  - epic
-  - issue
-  - code
-  # `api` stays DECLARED, deliberately (#15643). The concept's KIND is
-  # `product-strategy:interface` (the access-point sense); `api` is a TYPE WORD
-  # for it, whose protocol styles (`openapi | asyncapi | graphql | grpc`,
-  # Backstage's pattern) are documented on that kind. It is NOT a
-  # second kind for the same concept, and the mechanism is that it declares NO
-  # `kindDef`: the S2 PACK KINDS section and the LLM tail menu are compiled from
-  # `kindDefs`, so it is not offered there as a competing label. ⚠️ Measured
-  # residual, not a guarantee: a declared kind WITHOUT a `kindDef` is still
-  # synthesized into the classify-later kNN index, so that leg can assign `api`
-  # while the write gate refuses the label — tracked as #15715. The declaration
-  # itself has to stay either way: a stored `dev:api` row, `code`'s `nearMisses`
-  # target and the `dev:api → dev:database` relation all name it, so removing it
-  # would break those three (and the legacy extractor's pinned kind vocabulary).
-  - api
-  - database
-  - software
-  - infrastructure
-  - doraMetric
-  - theme
-  - pullRequest
-  - bug
-  - incident
-  - risk
-  subclassOf:
-    epic: Project
-    issue: WorkItem
-    pullRequest: WorkItem
-    bug: Problem
-    incident: Problem
-    risk: Problem
-    # #7860 step 1: `indicator` is a CORE Object kind now (ONTOLOGY §5), so this
-    # pack may not declare it — a manifest that DECLARES a core-owned name is
-    # refused and the whole pack is dropped (#2786). The pack keeps its DORA/DRIVE
-    # scoping the way every other pack aligns to core: as a SUBCLASS. `doraMetric`
-    # is the engineering family of indicators, not a second vocabulary for the
-    # general concept.
-    doraMetric: indicator
-  equivalentTo:
-    issue:
-    - pm:issue
-  pointKinds:
-  # `requirement` is NOT a point kind (#7848 owner ruling): it is an Object kind,
-  # declared ONCE by product-strategy. A claim about a requirement is a separate
-  # Point, linked to it — the Object carries the lifecycle/satisfaction state.
-  # `risk` moved to objectKinds for the same reason (#15683, owner ruling
-  # 2026-12-09): it is a thing that is MANAGED, not a belief that is weighed.
-  # Likelihood needs no field — that is the EP confidence the Point layer already
-  # carries. While it was a pointKind it was inert: extraction offers exactly one
-  # point kind (`statement`), so nothing ever emitted or read it.
-  - technicalDebt
-  documentKinds:
-  - architectureDoc
-  - apiSpec
-  - deployRunbook
-  - runbook
-  kindDefs:
-    epic:
-      description: A large body of work decomposed into issues
+  concepts:
+  - slug: dev:epic
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Epic
+    definition: A large body of work decomposed into issues
+    broader:
+    - core:Project
+    behavior:
       nearMisses:
       - issue
       - theme
-    issue:
-      description: A tracked unit of work (≡ pm:issue)
-      synonyms:
-      - ticket
-      - task
+  - slug: dev:issue
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Issue
+    altLabels:
+    - ticket
+    - task
+    definition: A tracked unit of work (≡ pm:issue)
+    scopeNote: Tracked engineering ticket under core:WorkItem; exactMatch with pm:issue.
+    broader:
+    - core:WorkItem
+    exactMatch:
+    - pm:issue
+    behavior:
       nearMisses:
       - code
       - bug
-    theme:
-      description: A strategic investment area that groups epics (e.g. scalability,
-        reliability, developer friction)
-      synonyms:
-      - initiative
-      - strategic theme
-      - workstream
-      - pillar
-      nearMisses:
-      - feature
-      - goal
-      - epic
-    pullRequest:
-      description: A proposed code change with a review lifecycle (GitHub PR / merge
-        request)
-      synonyms:
-      - pr
-      - merge request
-      nearMisses:
-      - issue
-      - code
-    code:
-      description: Source code that implements features
+  - slug: dev:code
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Code
+    definition: Source code that implements features
+    broader:
+    - core:Object
+    behavior:
       nearMisses:
       - api
       - software
       - pullRequest
-    bug:
-      description: A technical defect — code deviates from expected behavior (problem
-        family)
-      synonyms:
-      - defect
-      - fault
+  - slug: dev:api
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Api
+    scopeNote: Concrete technical API endpoint/contract under product-strategy:interface.
+    broader:
+    - product-strategy:interface
+  - slug: dev:database
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Database
+    scopeNote: Data store or database cluster under dev:infrastructure.
+    broader:
+    - dev:infrastructure
+  - slug: dev:software
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Software
+    scopeNote: Deployable code/service artifact under product-strategy:component.
+    broader:
+    - product-strategy:component
+  - slug: dev:infrastructure
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Infrastructure
+    broader:
+    - core:Object
+  - slug: dev:doraMetric
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Dora Metric
+    altLabels:
+    - metric
+    - sli
+    - dora metric
+    definition: A DORA/DRIVE engineering metric — a measured value of system behavior (deploy frequency,
+      change lead time, change fail rate, MTTR, SLO coverage, error budget burn, flaky build rate)
+    broader:
+    - core:indicator
+    behavior:
+      nearMisses:
+      - target
+  - slug: dev:theme
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Theme
+    altLabels:
+    - initiative
+    - strategic theme
+    - workstream
+    - pillar
+    definition: A strategic investment area that groups epics (e.g. scalability, reliability, developer
+      friction)
+    broader:
+    - core:Object
+    behavior:
+      nearMisses:
+      - feature
+      - goal
+      - epic
+  - slug: dev:pullRequest
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Pull Request
+    altLabels:
+    - pr
+    - merge request
+    definition: A proposed code change with a review lifecycle (GitHub PR / merge request)
+    broader:
+    - core:WorkItem
+    behavior:
+      nearMisses:
+      - issue
+      - code
+  - slug: dev:bug
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Bug
+    altLabels:
+    - defect
+    - fault
+    definition: A technical defect — code deviates from expected behavior (problem family)
+    scopeNote: Software defect/regression under core:Problem; use dev:incident for live outages and product-strategy:customerProblem
+      for customer-facing friction.
+    broader:
+    - core:Problem
+    behavior:
       nearMisses:
       - issue
       - incident
-    incident:
-      description: A production problem — service deviates from its SLO/standard (problem
-        family)
-      synonyms:
-      - outage
+  - slug: dev:incident
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Incident
+    altLabels:
+    - outage
+    definition: A production problem — service deviates from its SLO/standard (problem family)
+    scopeNote: Operational outage or service disruption directly under core:Object; link to dev:bug via
+      causes when a defect caused it.
+    broader:
+    - core:Object
+    behavior:
       nearMisses:
       - friction
       - bug
       - deployment
-    risk:
-      description: An identified hazard, before it becomes an incident.
-      synonyms:
-      - threat
-      - hazard
+  - slug: dev:risk
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Risk
+    altLabels:
+    - threat
+    - hazard
+    definition: An identified hazard, before it becomes an incident.
+    scopeNote: Technical or delivery risk directly under core:Object; distinct from realized core:Problem
+      items.
+    broader:
+    - core:Object
+    behavior:
       nearMisses:
       - bug
       - standard
-    doraMetric:
-      description: A DORA/DRIVE engineering metric — a measured value of system
-        behavior (deploy frequency, change lead time, change fail rate, MTTR, SLO
-        coverage, error budget burn, flaky build rate)
-      synonyms:
-      - metric
-      - sli
-      - dora metric
+  - slug: dev:architectureDoc
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Architecture Doc
+    definition: 'Documentation of architecture decisions (link: the artifact such a document describes
+      is product-strategy:component)'
+    broader:
+    - core:spec
+    behavior:
       nearMisses:
-      - target
-    technicalDebt:
-      description: 'A known shortcut that costs future velocity (register item with
-        cost-of-delay framing: velocity tax, incident risk, owner)'
-      nearMisses:
-      - risk
-      - bug
-    runbook:
-      description: Operational instructions for responding to incidents or running a
-        service
-      synonyms:
-      - playbook
-      - sop
+      - component
+  - slug: dev:apiSpec
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Api Spec
+    broader:
+    - core:spec
+  - slug: dev:deployRunbook
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Deploy Runbook
+    broader:
+    - dev:runbook
+  - slug: dev:runbook
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Runbook
+    altLabels:
+    - playbook
+    - sop
+    definition: Operational instructions for responding to incidents or running a service
+    scopeNote: Top-level rootless document genre in core:documentGenres; use dev:deployRunbook for deployment-specific
+      procedures.
+    broader: []
+    behavior:
       nearMisses:
       - deployRunbook
       - handoff
-    architectureDoc:
-      description: 'Documentation of architecture decisions (link: the artifact
-        such a document describes is product-strategy:component)'
+  - slug: dev:prOpened
+    scheme: core:eventTypes
+    schemeRole: kind
+    prefLabel: Pr Opened
+    broader:
+    - core:Event
+  - slug: dev:prReviewed
+    scheme: core:eventTypes
+    schemeRole: kind
+    prefLabel: Pr Reviewed
+    broader:
+    - core:Event
+  - slug: dev:prMerged
+    scheme: core:eventTypes
+    schemeRole: kind
+    prefLabel: Pr Merged
+    broader:
+    - core:Event
+  - slug: dev:prClosed
+    scheme: core:eventTypes
+    schemeRole: kind
+    prefLabel: Pr Closed
+    broader:
+    - core:Event
+  - slug: dev:incidentDeclared
+    scheme: core:eventTypes
+    schemeRole: kind
+    prefLabel: Incident Declared
+    broader:
+    - core:Event
+  - slug: dev:incidentResolved
+    scheme: core:eventTypes
+    schemeRole: kind
+    prefLabel: Incident Resolved
+    broader:
+    - core:Event
+  - slug: dev:technicalDebt
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Technical Debt
+    definition: 'A known shortcut that costs future velocity (register item with cost-of-delay framing:
+      velocity tax, incident risk, owner)'
+    broader:
+    - core:Problem
+    behavior:
       nearMisses:
-      # #15643: this pointed at `product-strategy:architecture`, which no longer
-      # exists. `nearMisses` targets RESOLVE at registry load, and an unresolved
-      # bare target is a TYPO on the declaring pack (both of dev's declared
-      # dependencies are loaded) — so leaving it would isolate the WHOLE `dev`
-      # pack, not just this row. Re-pointed at the successor kind, which is what
-      # the ruling does for every other dangling reference. `architectureDoc`
-      # itself is untouched otherwise: the document-GENRE axis separation already
-      # shipped and is out of scope.
-      - component
+      - risk
+      - bug
+      storeAs: claim
   relations:
   - predicate: decomposesInto
     mechanism: IMPL
@@ -193,9 +281,6 @@ ontology:
     mechanism: IMPL
     semantics: addresses
     fromKind: dev:code
-    # `deployment` is core's EVENT kind (#7848): a deployment HAPPENS at a
-    # moment. The pack does not re-declare it; the relation names it through
-    # the `core:` spelling the resolver accepts.
     toKind: core:deployment
   - predicate: dependsOn
     mechanism: IMPL
@@ -222,43 +307,12 @@ ontology:
     semantics: addresses
     fromKind: dev:pullRequest
     toKind: dev:issue
-  # ── the commitment spine (KIN-2, approved 2026-11-05) ────────────────────
-  # `06-pack-logic-decisions.md` §KIN-2 declared three connections that no
-  # child owned, using ONLY words the canonical document already rules — no
-  # new kinds, no new vocabulary. They are declared here because `dev` owns the
-  # delivery vocabulary (`epic`, `theme` — and `indicator` until #7860 promoted
-  # it to a CORE Object kind, at which point the pack's own scoped kind became
-  # the subclass `doraMetric`) and
-  # already points relations at core kinds (`deploysTo` → `core:deployment`).
-  #
-  # Measured before they existed (`docs/evidence/11083/pack-relation-census.json`,
-  # `dangling`): `goal` is a core Object kind (§5's commitment-state family)
-  # and 0 of the 42 declared connections named it as an endpoint, so the graph
-  # could hold a goal and could not connect it to the work that serves it or
-  # the person who owns it. `dev:indicator` was dangling for the same reason.
-  #
-  # ⚠️ `goal --ownedBy--> Subject` carries `mechanism: IMPL` only because a
-  # new-format relation must declare one (pack_registry._validate). ONTOLOGY §8
-  # gives `ownedBy` NO mechanism (`—`: structural/neutral), so neither spelling
-  # contradicts it. `relation_write_verdict` answers the SET of bound paths —
-  # `("operator", "structural")` for this row, operator FIRST — not a choice:
-  # the PICK is `pack_hierarchy._binding`'s (`_VALID_EDGE_PREDICATES` ⇒ structural)
-  # and `tools/pack_relation_census.py::_relation_row`'s (`"structural" in paths`),
-  # and both resolve this row to the STRUCTURAL path, where the writer stamps
-  # `:ownedBy` as a bare `(:Object)-[:ownedBy]->(:Subject)` edge.
-  # §3.6 makes the target an Entity (Subject | Object); this row names the
-  # Subject half — the accountable owner — and its `->` reads "the subject owns
-  # the goal", which is RACI Accountable, not a stake.
   - predicate: ownedBy
     mechanism: IMPL
     semantics: ownedBy
     fromKind: core:goal
     toKind: Subject
     cardinality: many_to_one
-  # A goal is served by the epics that pursue it and measured by the
-  # indicators that track it. §8 gives `addresses` IMPL and `->`, so an epic
-  # existing is weak evidence the goal is real — the same reading
-  # `dev:fixes` (a PR addresses a bug) already carries.
   - predicate: addresses
     mechanism: IMPL
     semantics: addresses
@@ -271,26 +325,6 @@ ontology:
     fromKind: dev:doraMetric
     toKind: core:goal
     cardinality: many_to_one
-  # ── the goal-measurement spine (#7860 step 1, epic #11934) ───────────────
-  # `measuredBy` and `hasTarget` are DECLARED here so that a goal's measurement
-  # surface is a declaration rather than a free-text label a lane invented — the
-  # failure §3.9 records for `measures`. Two of the three rows hang off the CORE
-  # `goal`, which is why they live beside the commitment spine above: there is no
-  # `packs/core/manifest.yaml`, and `product-strategy` (the pack a non-engineering
-  # goal would use) already declares `depends_on: [dev]`, so every deployment that
-  # can hold a product goal reaches these predicates.
-  #
-  # ⛔ `mechanism: IMPL` is the declaration's CARRIAGE, not a claim that a reading
-  # moves a goal's belief. A `fromKind`/`toKind` relation must name IMPL or NAND
-  # (`pack_registry._validate`) — the same reason the `ownedBy` row above carries
-  # one — so this names the `op_type` a caller would pass, and `addresses` is §8's
-  # WEAKEST IMPL meaning ("aimed at / applies to — scope"): an indicator or target
-  # EXISTING is weak evidence the goal is a real commitment. A READING (a separate
-  # `:Event`, D3) reaches a goal only through the derived judgement (#11822), which
-  # is what keeps D7's neutrality requirement true.
-  #
-  # ⛔ Never `measures` (§3.9: a name a lane invented) and never `targets`
-  # (`product-strategy` already declares product → customerSegment).
   - predicate: measuredBy
     mechanism: IMPL
     semantics: addresses
@@ -309,9 +343,6 @@ ontology:
     nearMisses:
     - related
     - targets
-  # A target is linked to BOTH its goal and its indicator (D4), which is why this
-  # predicate carries two rows: only a reified target allows one indicator to feed
-  # several targets, and some indicators to have none.
   - predicate: hasTarget
     mechanism: IMPL
     semantics: addresses
@@ -335,18 +366,7 @@ ontology:
     - issue
     - code
     enforcement: warn
-  eventKinds:
-  - prOpened
-  - prReviewed
-  - prMerged
-  - prClosed
-  - incidentDeclared
-  - incidentResolved
-  memory_granularity: 'Durable: problem-family reasoning — incident root causes and
-    the chosen vs rejected mitigations; debt items with cost-of-delay framing (velocity
-    tax, incident risk, owner); theme/epic allocation decisions; the delivery flow
-    shape (theme → epic → issue → PR → deployment). Ephemeral: issue/PR numbers, CI
-    status, test counts, commit hashes, tool workarounds, sprint mechanics.'
+  memory_granularity: 'Durable: problem-family reasoning — incident root causes and the chosen vs rejected mitigations; debt items with cost-of-delay framing (velocity tax, incident risk, owner); theme/epic allocation decisions; the delivery flow shape (theme → epic → issue → PR → deployment). Ephemeral: issue/PR numbers, CI status, test counts, commit hashes, tool workarounds, sprint mechanics.'
 extraction:
   active: true
   sourceTypes:
@@ -354,23 +374,9 @@ extraction:
   - document
   enforcement:
     kinds:
-      # incident is an OBJECT kind → index-reachable (extraction retry fires on
-      # incident near-misses; #2030 decision note). `risk` is an OBJECT kind too
-      # since #15683 (2026-12-09), so unlike the old `pointKind` it is now
-      # index-reachable and a `risk: retry` rule would be LIVE config, not the
-      # dead config this comment used to warn about (FIX P keeps point kinds out
-      # of the index — that no longer applies to `risk`). No rule is added here:
-      # the retry policy for risk is a separate decision, and this change moves
-      # the kind axis only.
       incident: retry
 connectors: []
 tools: []
-# #2781: the cross-pack references this manifest actually makes are DECLARED.
-# `equivalentTo: issue -> pm:issue` makes `pm` a real dependency; the bare
-# `nearMisses` targets `feature` / `component` belong to `product-strategy`.
-# A declared dependency is consumed at registry load: when the named pack is
-# absent the reference is reported against THIS pack and the pack still loads —
-# before #2781, dropping `pm` also dropped `dev` and `product-strategy`.
 depends_on:
 - product-strategy
 - pm

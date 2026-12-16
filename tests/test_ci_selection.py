@@ -15288,6 +15288,8 @@ ROWED_BY_THIS_FOLD = (
     "test_15783_skos_type_schemes.py",
     # #15782 (#15705 Phase 2) — SKOS Topic Concepts across 5 layers, resolver & Dream consolidation.
     "test_15782_skos_topic_concepts.py",
+    # #15784 (#15705 Phase 4) — Unified SKOS pack manifests, read cutover & ONTOLOGY sync.
+    "test_15784_pack_manifests_skos.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,
