@@ -1184,9 +1184,10 @@ def due_subscription_count(graph, now: datetime | None = None,
     without it the gate is TRUE for the whole life of every healthy subscription
     (``_mark_delivered`` resets ``next_attempt_at`` to NULL), so every pass paid
     a full ``_make_sdk(graph_name=…)`` + ``_get_proj()`` (journal bind, embedder
-    warm-up) for a dispatcher that then delivered nothing. ``head`` is read once
-    per graph (``event_head_seq``) and may be passed in by a caller that already
-    read it (``dispatch_pending`` does, so the two see ONE head).
+    warm-up) for a dispatcher that then delivered nothing. ``head`` is read
+    once per graph (``event_head_seq``) unless the caller passes it in — and no
+    production caller does today (`_due_subscriptions` / `dispatch_pending`
+    read their own head for the dispatcher, not through this gate).
 
     The head read is SKIPPED when nothing is temporally due (#16399). The gate
     asks the due-by-TIME count FIRST and returns 0 without reading ``$head``
@@ -1209,8 +1210,8 @@ def due_subscription_count(graph, now: datetime | None = None,
     """
     now_iso = _iso(now or _now())
     if head is None:
-        # TWO reads, and the ORDER is the fix (#16399): the due-by-TIME count
-        # runs FIRST, before the head. 0 temporally-due subscriptions means 0
+        # The ORDER is the fix (#16399): the due-by-TIME count runs FIRST,
+        # before the head. 0 temporally-due subscriptions means 0
         # due deliveries for ANY head, so the head read — which RAISES on a
         # counterless `record_only` graph with no resolvable tenant — is
         # skipped when there is nothing to deliver. The fail-closed contract
