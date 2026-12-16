@@ -454,7 +454,7 @@ test('#14958 / #15764: record_off_<h> newer than receipt/probe makes START reach
   assert.equal(captureActionForHarness(isolated, 'codex'), 'off')
 })
 
-test('#16076: install scope derivation, badge labels, and scope-aware stop action/copy', () => {
+test('#16076: install scope derivation, badge labels, and scope-aware action/copy', () => {
   const t1 = '2026-12-15T10:00:00Z'
   const t2 = '2026-12-15T10:30:00Z'
   const tOff = '2026-12-15T11:00:00+00:00'
@@ -564,7 +564,7 @@ test('#16076: install scope derivation, badge labels, and scope-aware stop actio
     'Stop recording Tortoise sessions (global and repo-only): run '
     + '`tortoise record off --harness antigravity` for global and '
     + '`tortoise record off --harness antigravity --scope workspace --dir <repo>` '
-    + 'for each repo-only install. Leave the MCP connection in place.',
+    + 'for the repo-only install. Leave the MCP connection in place.',
   )
   assert.equal(captureActionLabel('on', bothOneScope), CAPTURE_ACTION_START_BOTH)
   assert.equal(
@@ -572,7 +572,7 @@ test('#16076: install scope derivation, badge labels, and scope-aware stop actio
     'Start recording Tortoise sessions (global and repo-only): run '
     + '`tortoise record on --harness antigravity` for global and '
     + '`tortoise record on --harness antigravity --scope workspace --dir <repo>` '
-    + 'for each repo-only install.',
+    + 'for the repo-only install.',
   )
 
   const bothTwo = {

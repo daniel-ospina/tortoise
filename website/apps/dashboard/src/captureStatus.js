@@ -100,7 +100,7 @@ function _repoCopyTail(scope) {
 function _bothCopyTail(scope) {
   return _repoScopePlural(scope)
     ? `for each of the ${scope.workspaceCount} repos`
-    : 'for each repo-only install'
+    : 'for the repo-only install'
 }
 
 //: The visible action sentence for a row, derived from the same mode + optional
@@ -165,7 +165,8 @@ export function captureCopySentence(harness, mode, scope = null) {
 export const CAPTURE_RECORD_LEGEND =
   'Copy hands your agent the command: tortoise record on --harness <harness> '
   + 'starts the recorder on this machine, tortoise record off --harness <harness> '
-  + 'stops it.'
+  + 'stops it. When a row shows an install scope, the copied command follows it '
+  + '(a repo-only install adds --scope workspace --dir <repo>).'
 
 //: Copy control labels. Three states, so a refused clipboard write can never
 //: read as a success (the #2935 contract the product's other copy buttons keep).
