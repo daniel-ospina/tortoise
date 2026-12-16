@@ -18841,7 +18841,9 @@ class TortoiseSDK:
                                 _surl = ev["state"].get("url")
                                 if isinstance(_surl, str) and _surl:
                                     key_to_slot[_surl] = _slot
-                                    key_to_slot[_canon_src(_surl)] = _slot
+                                    _nc = _canon_src(_surl)
+                                    if isinstance(_nc, str) and _nc:
+                                        key_to_slot[_nc] = _slot
                         else:
                             _upd_keys = [
                                 rk for rk, _rprops in replayed.items()
@@ -20630,7 +20632,9 @@ class TortoiseSDK:
                     surl = ev["state"].get("url")
                     if isinstance(surl, str) and surl:
                         key_to_slot[surl] = slot
-                        key_to_slot[normalize_source_url(surl)] = slot
+                        _nc = normalize_source_url(surl)
+                        if isinstance(_nc, str) and _nc:
+                            key_to_slot[_nc] = slot
         lookup_hits = {
             key_to_slot[k] for k in candidates
             if k in key_to_slot}
@@ -66973,8 +66977,11 @@ class TortoiseSDK:
                     self._has_unprojected_jsonl_writes()
                     or _has_pending_cache_fold_denial()
                     or self._pg_record_scope() is not None):
-                _truth_source_props = self._lookup_source_by_url_in_record(
-                    id_val)
+                _truth_source_props = (
+                    self._lookup_nodes_by_label_in_record(
+                        [id_val], labels=("Source",)).get(("Source", id_val))
+                    or self._lookup_source_by_url_in_record(id_val)
+                )
                 if _truth_source_props is not None:
                     _is_source = True
             if _is_source:
@@ -66990,8 +66997,13 @@ class TortoiseSDK:
                     if _truth_source_props is not None:
                         _stored_source_kinds = [
                             *_stored_source_kinds,
-                            _truth_source_props.get("documentKind"),
-                            _truth_source_props.get("document_kind"),
+                            *[
+                                k for k in (
+                                    _truth_source_props.get("documentKind"),
+                                    _truth_source_props.get("document_kind"),
+                                )
+                                if isinstance(k, str) and k
+                            ],
                         ]
                     _refuse_document_kind_demotion(
                         _stored_source_kinds,
@@ -67144,8 +67156,12 @@ class TortoiseSDK:
                     self._has_unprojected_jsonl_writes()
                     or _has_pending_cache_fold_denial()
                     or self._pg_record_scope() is not None)):
-                _is_source = (
-                    self._lookup_source_by_url_in_record(id_val) is not None)
+                _truth_source_props = (
+                    self._lookup_nodes_by_label_in_record(
+                        [id_val], labels=("Source",)).get(("Source", id_val))
+                    or self._lookup_source_by_url_in_record(id_val)
+                )
+                _is_source = _truth_source_props is not None
             if _is_source:
                 raise ValueError(
                     "retired field(s) "

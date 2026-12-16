@@ -1538,9 +1538,9 @@ def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
     partial_sid = "src-partial-iso"
     plog = EventLog(str(partial_log))
     plog.append({"type": "SourceCreated", "id": partial_sid,
-                 "content": "partial"})
+                 "content": "partial", **quantity_props(25, unit="orgs")})
     plog.append({"type": "SourceVersioned", "id": partial_sid,
-                 "url": partial_url, **quantity_props(25, unit="orgs")})
+                 "url": partial_url})
     partial_api = EventAPI(EventLog(str(partial_log)),
                            initiated_by="extractor")
     for _q in (partial_url, partial_url + "?utm_source=1", partial_canon,
@@ -1957,6 +1957,24 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
     finally:
         fs_ce.close()
 
+    fs_ce_ev, j_ce_ev = _fresh("fresh-ce-ev")
+    try:
+        eid = "fresh-direct-reading"
+        EventLog(str(j_ce_ev)).append({
+            "type": "EventRecorded", "id": eid, "eventId": eid,
+            "eventKind": "measurement",
+            **quantity_props(15, unit="orgs")})
+        assert not EventLog(str(j_ce_ev)).has_cache_skipped()
+        _publish_cache_fold_denial()
+        with pytest.raises(ReadingValueImmutableError):
+            fs_ce_ev._create_entity(
+                "Event", eid,
+                {"eventKind": "measurement",
+                 **quantity_props(19, unit="orgs")},
+                "EventRecorded")
+    finally:
+        fs_ce_ev.close()
+
     fs_src, _j_src = _fresh("fresh-src")
     try:
         _publish_cache_fold_denial()
@@ -1985,7 +2003,8 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             "name": "multi", "objectKind": "indicator"})
         EventLog(str(j_ts)).append({
             "type": "SourceCreated", "id": truth_src_id,
-            "url": "https://x.example/truth-src"})
+            "url": "https://x.example/truth-src",
+            "documentKind": "report"})
         _targets = fs_ts._lookup_entity_for_update_in_record(truth_src_id)
         assert {lbl for lbl, _jid, _props in _targets} == {
             "Object", "Source"}
@@ -1995,6 +2014,9 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         _publish_cache_fold_denial()
         with pytest.raises(ValueError, match="on a :Source"):
             fs_ts.update_knowledge(truth_src_id, content="retired body")
+        _publish_cache_fold_denial()
+        with pytest.raises(ValueError):
+            fs_ts._update_entity(truth_src_id, documentKind="transcript")
     finally:
         fs_ts.close()
 
@@ -2165,9 +2187,8 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         url_c = "https://x.example/iso-c"
         canon_c = normalize_source_url(url_c)
         _append({"type": "SourceCreated", "id": sid_c,
-                 "content": "c"})
-        _append({"type": "SourceVersioned", "id": sid_c, "url": url_c,
-                 "quantityMinor": 33})
+                 "content": "c", "quantityMinor": 33})
+        _append({"type": "SourceVersioned", "id": sid_c, "url": url_c})
         for _q in (url_c, canon_c, url_c + "?utm_source=1", sid_c):
             row = lookup_sdk._lookup_nodes_by_label_in_record(
                 [_q], labels=("Source",))

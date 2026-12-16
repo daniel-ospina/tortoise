@@ -352,7 +352,9 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                 surl = patch.get("url")
                 if isinstance(surl, str) and surl:
                     key_to_slot[surl] = slot
-                    key_to_slot[normalize_source_url(surl)] = slot
+                    _nc = normalize_source_url(surl)
+                    if isinstance(_nc, str) and _nc:
+                        key_to_slot[_nc] = slot
         else:
             if rtype in ("ObjectRegistered", "SubjectAdded", "DocumentCreated",
                          "SourceCreated", "SourceVersioned"):
