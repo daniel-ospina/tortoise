@@ -3080,8 +3080,9 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     #     (→ `graph_overview(section="graphs")`) retired FORWARD in #11609 lane P7, the lane
     #     that REGISTERED those destinations; `org_create` left in lane P12 and `ingest` in
     #     #14919, each by ARCHIVE (`archive/mcp-tools/b12-last-three/`, `b13-last-door/`).
-    #     `delete` itself was never a door to retire but the KEPT entry the #9660 ruling
-    #     keeps: it is the container `delete_point`/`delete_entity` retire INTO.
+    #     The KEPT entry is `tortoise_delete_knowledge` — it took the target's own spelling
+    #     in P7 and `tortoise_delete` retired onto it; it is the container
+    #     `delete_point`/`delete_entity` retire INTO.
     #
     # ⛔ THE HELD POPULATION IS TYPED NOWHERE IN THIS BLOCK (#15154). It is the two tables in
     # `tests/test_11609_door_retirement.py`, which are the only place it is GRADED — read the
