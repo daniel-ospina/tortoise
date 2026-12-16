@@ -25,9 +25,9 @@ def test_relation_candidates_module_auth_free_and_ro_query_only():
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                imported.update(alias.name.split("."))
+                imported |= set(alias.name.split("."))
         elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.update(node.module.split("."))
+            imported |= set(node.module.split("."))
     assert not (imported & forbidden)
 
     for node in ast.walk(tree):

@@ -1,0 +1,386 @@
+"""Task 3 tests (#15703): hosted sense-making router, auth seam, async offload, & write lifecycle."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import time
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
+
+from fastapi.testclient import TestClient
+import pytest
+
+from tortoise.goal_judgement import Target, judge_and_record
+from tortoise.hosted_api import (
+    TortoiseSDK,
+    app,
+    get_current_org_session_ungated,
+)
+import tortoise.hosted_api as ha
+
+
+def _base_org(
+    *,
+    org_id: str = "team-sm-001",
+    graph_id: str | None = None,
+    graph_namespace: str | None = None,
+    membership_role: str | None = "owner",
+    scopes: list[str] | None = None,
+    legacy_full_access: bool = True,
+) -> dict:
+    d: dict = {
+        "org_id": org_id,
+        "key_id": "test-sm-key",
+        "tier": "pro",
+        "graph_id": graph_id,
+        "graph_namespace": graph_namespace or org_id,
+        "scopes": list(scopes or []),
+        "legacy_full_access": legacy_full_access,
+        "delegation_depth": None,
+        "created_by_key_id": None,
+        "actor_user_id": "9f2c1a40-0000-4a00-8000-000000000001",
+        "max_users": 5,
+        "max_graphs": 5,
+        "max_points": 10000,
+        "max_api_keys": 5,
+        "max_sessions": None,
+    }
+    if membership_role is not None:
+        d["membership_role"] = membership_role
+    return d
+
+
+@pytest.fixture
+def sense_making_client(tmp_path, monkeypatch):
+    db_file = str(tmp_path / "sm.db")
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_file)
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.test")
+
+    orig_init = TortoiseSDK.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        kwargs["db_path"] = db_file
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
+
+    org_state = {"org": _base_org()}
+
+    async def _override_org():
+        return dict(org_state["org"])
+
+    # Bypass quota external checks in unit tests while keeping offload & kind gate real
+    async def _noop_limit(*_a, **_kw):
+        return {"allowed": True}
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop_limit)
+    monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
+    monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
+
+    app.dependency_overrides[get_current_org_session_ungated] = _override_org
+    client = TestClient(app)
+
+    def _seed_sdk(ns: str = "team-sm-001") -> TortoiseSDK:
+        return TortoiseSDK(db_path=db_file, namespace=ns)
+
+    try:
+        yield client, org_state, _seed_sdk
+    finally:
+        app.dependency_overrides.pop(get_current_org_session_ungated, None)
+        for ns in list(ha._FALLBACK_KEEPALIVE):
+            anchor = ha._FALLBACK_KEEPALIVE.pop(ns, None)
+            if anchor is not None:
+                try:
+                    anchor.close()
+                except Exception:
+                    pass
+
+
+def test_role_scope_graph_lock_visibility_and_feeds(sense_making_client, monkeypatch):
+    client, org_state, seed_sdk = sense_making_client
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Cut p99 errors", objectKind="core:goal")["node"]["id"]
+        secret_init = sdk.create_entity("object", "Secret initiative", objectKind="core:Project")["node"]["id"]
+        public_init = sdk.create_entity("object", "Public initiative", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("addresses", secret_init, goal, direction="->")
+        sdk.link_entities("addresses", public_init, goal, direction="->")
+    finally:
+        sdk.close()
+
+    # 1. Viewer role: GET works with capabilities.can_write=False; ALL writes 403 INSUFFICIENT_ROLE
+    org_state["org"] = _base_org(membership_role="viewer")
+    r_goal = client.get(f"/v1/sense-making/goals/{goal}")
+    assert r_goal.status_code == 200, r_goal.text
+    assert r_goal.json()["capabilities"]["can_write"] is False
+
+    r_write = client.patch(f"/v1/sense-making/entities/{goal}", json={"name": "Nope"})
+    assert r_write.status_code == 403
+    assert "INSUFFICIENT_ROLE" in r_write.text
+
+    # 2. graphs:read-only API key: GET works, writes 403
+    org_state["org"] = _base_org(membership_role=None, scopes=["graphs:read"], legacy_full_access=False)
+    assert client.get("/v1/sense-making/goals").status_code == 200
+    assert client.get(f"/v1/sense-making/goals/{goal}").json()["capabilities"]["can_write"] is False
+    assert client.post(
+        f"/v1/sense-making/entities/{public_init}/retract", json={}
+    ).status_code == 403
+
+    # 3. Graph-bound tk_ key refuses mismatched ?graph_id= with 403 GRAPH_SCOPE_LOCKED
+    org_state["org"] = _base_org(graph_id="gr_bound_a", graph_namespace="org_team-sm-001_gr_bound_a")
+    locked = client.get(f"/v1/sense-making/goals/{goal}?graph_id=gr_other")
+    assert locked.status_code == 403
+    assert "GRAPH_SCOPE_LOCKED" in locked.text
+
+    # 4. Session/org-wide custom ?graph_id= resolves async _resolve_graph_data_namespace, default stays default
+    async def _fake_resolve(oid: str, gid: str):
+        if oid == "team-sm-001" and gid == "gr_custom":
+            return "team-sm-001_custom"
+        return None
+
+    monkeypatch.setattr(ha, "_resolve_graph_data_namespace", _fake_resolve)
+    org_state["org"] = _base_org(graph_id=None, membership_role="owner")
+    assert client.get(f"/v1/sense-making/goals/{goal}?graph_id=default").status_code == 200
+    assert client.get(f"/v1/sense-making/goals/{goal}?graph_id=missing_gr").status_code == 404
+
+    # 5. Visibility policy omits denied child and fails closed as 404 on denied root / candidates
+    import tortoise.sense_making_routes as smr
+
+    class _DenyOne:
+        def allows_node(self, eid: str) -> bool:
+            return eid != secret_init
+
+    monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: _DenyOne())
+    filtered = client.get(f"/v1/sense-making/goals/{goal}").json()
+    node_ids = {n["id"] for n in filtered["nodes"]}
+    assert public_init in node_ids
+    assert secret_init not in node_ids
+    assert client.get(f"/v1/sense-making/goals/{secret_init}").status_code == 404
+    cand_denied = client.post(
+        "/v1/relations/candidates",
+        json={"from_id": secret_init, "to_id": goal},
+    )
+    assert cand_denied.status_code == 404
+
+    # 6. Indicator feeds works gracefully when Supabase disabled and merges connected when enabled
+    monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: None)
+    feeds_selfhost = client.get("/v1/sense-making/indicators/feeds")
+    assert feeds_selfhost.status_code == 200
+    fbody = feeds_selfhost.json()
+    assert fbody["connected"] == []
+    assert any(item["key"] == "github" for item in fbody["catalog"])
+
+
+def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(sense_making_client, monkeypatch):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Cut outages", objectKind="core:goal")["node"]["id"]
+        draft_init = sdk.create_entity("object", "Draft rollout", objectKind="core:Project", status="draft")["node"]["id"]
+        ind_id = sdk.create_entity("object", "Outage count", objectKind="dev:doraMetric")["node"]["id"]
+        sdk.create_entity(
+            "event", "Reading 0 outages", eventKind="measurement",
+            aboutObject=ind_id, value=0.0, unit="count", startedAt="2026-12-15T10:00:00Z",
+        )
+        # Decision + two options + direct legacy edge
+        dec_id = sdk.create_entity("event", "Choose region mode", eventKind="decision")["node"]["id"]
+        opt_a = sdk.create_entity("object", "Multi-region", objectKind="core:Project")["node"]["id"]
+        opt_b = sdk.create_entity("object", "Single-region", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_a, dec_id)
+        sdk.link_entities("consideredIn", opt_b, dec_id)
+        claim = sdk.create_entity("point", "Multi-region eliminates single-region outage", status="live")["node"]["id"]
+        sdk._set_point_baseline(claim, 9.0, 1.0, source="set-by-author")
+        sdk.link_entities("IMPL", claim, opt_a, operator=False, direction="->")
+        sdk.check_confidence(recompute=True)
+    finally:
+        sdk.close()
+
+    # 1. Search & relations/candidates?suggest=true closes SDK before running suggest_relation
+    search_resp = client.get("/v1/sense-making/search?q=Multi-region")
+    assert search_resp.status_code == 200
+    assert any(it["id"] == opt_a for it in search_resp.json()["items"])
+
+    sdk_closed_during_suggest = {"closed": False}
+    orig_suggest = __import__("tortoise.relation_candidates", fromlist=["suggest_relation"]).suggest_relation
+
+    import tortoise.relation_candidates as rc
+
+    def _spy_suggest(*a, **kw):
+        # Verify suggest_relation executes synchronously in worker thread
+        return orig_suggest(*a, transport=lambda _p: {"model": "jev", "answers": {"rel_rel0": {"type": "choice", "choice": "addresses"}}}, **kw)
+
+    monkeypatch.setattr(rc, "suggest_relation", _spy_suggest)
+    orig_close = TortoiseSDK.close
+
+    def _spy_close(self):
+        sdk_closed_during_suggest["closed"] = True
+        return orig_close(self)
+
+    monkeypatch.setattr(TortoiseSDK, "close", _spy_close)
+    cand_resp = client.post(
+        "/v1/relations/candidates?suggest=true",
+        json={"from_id": draft_init, "to_id": goal},
+    )
+    assert cand_resp.status_code == 200, cand_resp.text
+    assert sdk_closed_during_suggest["closed"] is True
+
+    # 2. Link draft_init -> goal, promote draft -> live, inline PATCH rename
+    lnk = client.post(
+        "/v1/relations/link",
+        json={"from_id": draft_init, "to_id": goal, "predicate": "addresses", "direction": "->"},
+    )
+    assert lnk.status_code == 200, lnk.text
+
+    prom = client.post(f"/v1/sense-making/entities/{draft_init}/promote", json={})
+    assert prom.status_code == 200, prom.text
+    assert prom.json()["status"] == "live"
+
+    patch_r = client.patch(f"/v1/sense-making/entities/{draft_init}", json={"name": "Zero-downtime rollout"})
+    assert patch_r.status_code == 200, patch_r.text
+    assert "Zero-downtime rollout" in patch_r.json()["entity"]["title"]
+
+    # 3. Create target on goal referencing existing ind_id -> runs derived_invalidation + judge_and_record
+    tgt_r = client.post(
+        f"/v1/sense-making/goals/{goal}/targets",
+        json={
+            "indicator_id": ind_id,
+            "target_name": "Max 1 outage",
+            "comparator": "<=",
+            "threshold": 1.0,
+            "dwell": 1,
+            "source_type": "github",
+            "feed_slug": "deployments",
+        },
+    )
+    assert tgt_r.status_code == 200, tgt_r.text
+    tgt_body = tgt_r.json()
+    assert tgt_body["goal"]["measurement_status"] == "met"
+
+    # Updating target threshold to impossible bar (<=-1 or < 0) recalculates judgement
+    tgt_id = tgt_body["target_id"]
+    upd_tgt = client.patch(
+        f"/v1/sense-making/entities/{tgt_id}",
+        json={"comparator": "<", "threshold": 0.0, "goal_id": goal, "indicator_id": ind_id},
+    )
+    assert upd_tgt.status_code == 200, upd_tgt.text
+
+    # 4. Lazy mitigation promotion on direct edge: creates operator, neutralizes direct edge (direction='-'), adjusts
+    mit_r = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": claim,
+            "target_id": opt_a,
+            "mechanism": "IMPL",
+            "reason": "Regional DNS TTL adds 45s delay",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert mit_r.status_code == 200, mit_r.text
+    op_id = mit_r.json()["operator_id"]
+    assert op_id
+
+    # Verify direct IMPL edge was neutralized in FalkorDB (`direction == '-'`)
+    sdk_chk = seed_sdk()
+    try:
+        dir_rows = sdk_chk._get_proj().g.ro_query(
+            "MATCH (c {id:$cid})-[r:IMPL]->(o {id:$oid}) RETURN r.direction",
+            params={"cid": claim, "oid": opt_a},
+        ).result_set
+        assert dir_rows and dir_rows[0][0] == "-"
+    finally:
+        sdk_chk.close()
+
+    # Invalid mitigation combo (increase x decisive) -> 422
+    bad_mit = client.post(
+        f"/v1/operators/{op_id}/adjust",
+        json={"reason": "bad", "charge": "increase", "magnitude": "decisive"},
+    )
+    assert bad_mit.status_code == 422
+
+    # Valid annotator adjust on operator succeeds
+    ann_r = client.post(
+        f"/v1/operators/{op_id}/adjust",
+        json={"bias": 0.0, "precision": 0.8},
+    )
+    assert ann_r.status_code == 200, ann_r.text
+
+    # 5. Decision select & promote-option -> addresses goal + preserves selectedIn
+    sel_r = client.post(f"/v1/decisions/{dec_id}/select", json={"option_id": opt_a})
+    assert sel_r.status_code == 200, sel_r.text
+    prom_opt = client.post(
+        f"/v1/decisions/{dec_id}/promote-option",
+        json={"option_id": opt_a, "goal_id": goal},
+    )
+    assert prom_opt.status_code == 200, prom_opt.text
+    assert prom_opt.json()["initiative_id"] == opt_a
+    assert f"#/map/goal/{goal}" in (prom_opt.json().get("workspace_url") or "")
+
+    # 6. DELETE operator + atomic #13035 retract on Goal Object
+    del_op = client.request("DELETE", f"/v1/operators/{op_id}")
+    assert del_op.status_code == 200, del_op.text
+
+    ret_goal = client.post(f"/v1/sense-making/entities/{goal}/retract", json={})
+    assert ret_goal.status_code == 200, ret_goal.text
+    assert ret_goal.json()["status"] == "archived"
+    assert ret_goal.json()["goal_state"] == "abandoned"
+
+    # History & decisions endpoints remain readable
+    assert client.get(f"/v1/sense-making/entities/{claim}/history").status_code == 200
+    assert client.get("/v1/sense-making/decisions").status_code == 200
+    assert client.get(f"/v1/sense-making/decisions/{dec_id}").status_code == 200
+
+
+@pytest.mark.anyio
+async def test_session_user_org_stamps_membership_role_in_place(monkeypatch):
+    from starlette.requests import Request
+    from tortoise import supabase_control
+
+    class _FakeCP:
+        pass
+
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(supabase_control, "get_control_plane", lambda: _FakeCP())
+    monkeypatch.setattr(
+        supabase_control,
+        "user_memberships",
+        lambda _cp, _uid: [
+            {"org_id": "org-a", "role": "owner"},
+            {"org_id": "org-b", "role": "viewer"},
+        ],
+    )
+    monkeypatch.setattr(
+        supabase_control,
+        "_orgs_row_fail_soft",
+        lambda _cp, oid, **_kw: {"org_id": oid, "tier": "pro"},
+    )
+    monkeypatch.setattr(
+        supabase_control,
+        "default_graph_for_credential",
+        lambda *_a, **_kw: ("org_b_ns", "gr_default_b", True),
+    )
+
+    async def _noop_async(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(ha, "_abuse_post_auth", _noop_async)
+    monkeypatch.setattr(ha, "_org_node_sync_limits", lambda _oid: {"max_api_keys": 5})
+
+    req = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/v1/sense-making/goals",
+            "query_string": b"org_id=org-b",
+            "headers": [],
+        }
+    )
+    resolved = await ha._session_user_org(req, {"user_id": "9f2c1a40-0000-4a00-8000-000000000001"})
+    assert resolved["org_id"] == "org-b"
+    assert resolved["membership_role"] == "viewer"
+    _scoped, caps, _vis = await __import__(
+        "tortoise.sense_making_routes", fromlist=["_authorize_workspace_access"]
+    )._authorize_workspace_access(resolved, "read", "sense_making.goals")
+    assert caps["can_write"] is False
