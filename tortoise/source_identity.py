@@ -379,6 +379,8 @@ def _resolve_source(g, url: str) -> SourceKey:
     derived = deterministic_source_id(url)
     if not canonical:
         return SourceKey(id=derived, url=url)
+    from tortoise.allowance_gate import has_cache_fold_denial
+    _cache_denied = has_cache_fold_denial()
     rows = g.query(
         "MATCH (s:Source {canonicalUrl: $cu}) RETURN s.id, s.url "
         "ORDER BY s.url LIMIT 1",
@@ -388,47 +390,50 @@ def _resolve_source(g, url: str) -> SourceKey:
         found_id, found_url = rows[0][0], rows[0][1]
         if found_id:
             return SourceKey(id=found_id, url=found_url, exists=True)
+        if _cache_denied:
+            return SourceKey(id=found_url or derived, url=found_url, exists=True)
         healed = _heal_source_id(g, found_url)
         return SourceKey(id=healed or derived, url=found_url, exists=True)
-    for candidate in ([url, canonical] if canonical != url else [url]):
-        # Section 17.1 LANE (#9206): DERIVED-RECOMPUTE, DECLARED. This is a write
-        # at the projection's write handle, and it appends NO record -- because
-        # the value is not remembered, it is RE-DERIVED: `canonicalUrl` is
-        # `normalize_source_url(url)`, a pure function of the MERGE key, and the
-        # replay lane re-stamps both fields itself when it mints or folds the
-        # Source (`_mint_source_stub` / `_upsert_source`), which is what
-        # `tests/test_source_rematerialisation_5024.py` pins. #15702 slice 2: the
-        # SAME statement stamps a missing canonical `id` with the node's OWN url
-        # -- the value a pre-#15735 record already carries for it -- so adoption
-        # and healing are ONE write, declared once, and both heal arms agree.
-        from tortoise.projection import _derived_recompute_write_scope
-        with _derived_recompute_write_scope(
-                f"source_identity.resolve_source_key:{candidate}"):
-            g.query(
-                "MATCH (s:Source {url: $u}) WHERE s.canonicalUrl IS NULL "
-                "SET s.canonicalUrl = $cu, "
-                "    s.urlAliases = CASE WHEN $u IN coalesce(s.urlAliases, []) "
-                "        THEN s.urlAliases "
-                "        ELSE coalesce(s.urlAliases, []) + [$u] END, "
-                # ⛔ #15735 — the heal value is the node's OWN url, the same one
-                # `_heal_source_id` stamps. An earlier cut used the derivation
-                # here, which gave one identity TWO ids depending on whether its
-                # `canonicalUrl` happened to be set — and live ≠ replay for the
-                # pre-canonical population (measured).
-                "    s.id = coalesce(s.id, $u)",
-                params={"u": candidate, "cu": canonical},
-            )
-    rows = g.query(
-        "MATCH (s:Source {canonicalUrl: $cu}) RETURN s.id, s.url "
-        "ORDER BY s.url LIMIT 1",
-        params={"cu": canonical},
-    ).result_set
-    if rows and rows[0] and rows[0][1]:
-        found_id, found_url = rows[0][0], rows[0][1]
-        if found_id:
-            return SourceKey(id=found_id, url=found_url, exists=True)
-        healed = _heal_source_id(g, found_url)
-        return SourceKey(id=healed or derived, url=found_url, exists=True)
+    if not _cache_denied:
+        for candidate in ([url, canonical] if canonical != url else [url]):
+            # Section 17.1 LANE (#9206): DERIVED-RECOMPUTE, DECLARED. This is a write
+            # at the projection's write handle, and it appends NO record -- because
+            # the value is not remembered, it is RE-DERIVED: `canonicalUrl` is
+            # `normalize_source_url(url)`, a pure function of the MERGE key, and the
+            # replay lane re-stamps both fields itself when it mints or folds the
+            # Source (`_mint_source_stub` / `_upsert_source`), which is what
+            # `tests/test_source_rematerialisation_5024.py` pins. #15702 slice 2: the
+            # SAME statement stamps a missing canonical `id` with the node's OWN url
+            # -- the value a pre-#15735 record already carries for it -- so adoption
+            # and healing are ONE write, declared once, and both heal arms agree.
+            from tortoise.projection import _derived_recompute_write_scope
+            with _derived_recompute_write_scope(
+                    f"source_identity.resolve_source_key:{candidate}"):
+                g.query(
+                    "MATCH (s:Source {url: $u}) WHERE s.canonicalUrl IS NULL "
+                    "SET s.canonicalUrl = $cu, "
+                    "    s.urlAliases = CASE WHEN $u IN coalesce(s.urlAliases, []) "
+                    "        THEN s.urlAliases "
+                    "        ELSE coalesce(s.urlAliases, []) + [$u] END, "
+                    # ⛔ #15735 — the heal value is the node's OWN url, the same one
+                    # `_heal_source_id` stamps. An earlier cut used the derivation
+                    # here, which gave one identity TWO ids depending on whether its
+                    # `canonicalUrl` happened to be set — and live ≠ replay for the
+                    # pre-canonical population (measured).
+                    "    s.id = coalesce(s.id, $u)",
+                    params={"u": candidate, "cu": canonical},
+                )
+        rows = g.query(
+            "MATCH (s:Source {canonicalUrl: $cu}) RETURN s.id, s.url "
+            "ORDER BY s.url LIMIT 1",
+            params={"cu": canonical},
+        ).result_set
+        if rows and rows[0] and rows[0][1]:
+            found_id, found_url = rows[0][0], rows[0][1]
+            if found_id:
+                return SourceKey(id=found_id, url=found_url, exists=True)
+            healed = _heal_source_id(g, found_url)
+            return SourceKey(id=healed or derived, url=found_url, exists=True)
     # ⛔ #15702 slice 2 — the caller may be holding the node's canonical ID
     # rather than its url, and an id addresses the node just as directly: the
     # bundle pipeline resolves a `sources[]` ref to the created record's `id`
