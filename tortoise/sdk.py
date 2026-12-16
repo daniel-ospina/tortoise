@@ -19040,7 +19040,7 @@ class TortoiseSDK:
             org_id, graph_id = pg_scope
             from . import record_serve
 
-            with record_serve.open_record() as conn:
+            with self._open_pg_record() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         "SELECT node_key FROM public.source "
@@ -19070,8 +19070,8 @@ class TortoiseSDK:
         import json as _json
 
         _envelope = {
-            "event_id", "ts", "type", "initiated_by", "projection_version",
-            "actor_user_id", "recorded_by", "_skos_inferred",
+            "event_id", "ts", "recorded_ts", "seq", "type", "initiated_by",
+            "projection_version", "actor_user_id", "recorded_by", "_skos_inferred",
             "previousContentHash", "previousValidTo",
         }
         cand_set = set(candidates)
@@ -19147,15 +19147,17 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            table = "subject" if label == "Subject" else "object"
-            from . import record_serve
-
-            with record_serve.open_record() as conn, conn.cursor() as cur:
+            with self._open_pg_record() as conn, conn.cursor() as cur:
                 cur.execute(
-                    f"SELECT node_key, name, props FROM public.{table} "
-                    "WHERE org_id = %s AND graph_id = %s "
+                    "SELECT node_key, name, props FROM public.subject "
+                    "WHERE %s = 'Subject' AND org_id = %s AND graph_id = %s "
+                    "AND (name = %s OR props->>'canonical_name' = %s) "
+                    "UNION ALL "
+                    "SELECT node_key, name, props FROM public.object "
+                    "WHERE %s = 'Object' AND org_id = %s AND graph_id = %s "
                     "AND (name = %s OR props->>'canonical_name' = %s)",
-                    (org_id, graph_id, name, folded),
+                    (label, org_id, graph_id, name, folded,
+                     label, org_id, graph_id, name, folded),
                 )
                 rows = cur.fetchall()
             live_ids: list[str] = []

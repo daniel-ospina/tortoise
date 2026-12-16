@@ -3319,8 +3319,6 @@ def test_slice2_rest_doors_over_cap_journaled_vs_fail_closed(tmp_path, monkeypat
 def test_slice2_over_cap_writes_plan_for_postgres_and_rebuild_cleanly(
         journal_sdk, tmp_path, monkeypatch):
     """#16385 Slice 2/3: every over-cap Slice 2 mutation replays cleanly into Postgres & FalkorDB."""
-    import contextlib
-
     from tortoise import record_projection, record_serve, record_writer
     from tortoise.projection import FalkorProjection
 
@@ -3403,15 +3401,68 @@ def test_slice2_over_cap_writes_plan_for_postgres_and_rebuild_cleanly(
     )
     assert cp_res["filed"] == 2
 
-    # 1. Armed-Postgres fail-closed check on the 3 new Slice 2 truth-store readers
-    @contextlib.contextmanager
+    # 1. Real non-CM _PooledConnection + hosted MCP ambient tenant (`use_record_tenant`
+    #    with `sdk._record_tenant = None`) + armed-Postgres fail-closed check
+    opened_s2: list = []
+
+    class _CurS2:
+        def __init__(self):
+            self._sql = ""
+            self._params = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._sql = sql
+            self._params = params
+
+        def fetchone(self):
+            return ("pg-src-s2",) if "public.source" in self._sql else None
+
+        def fetchall(self):
+            if "public.object" in self._sql and self._params and self._params[0] == "Object":
+                return [("pg-obj-s2", "Replay New Obj", {"status": "live"})]
+            return []
+
+    class _PooledConn:
+        def __init__(self):
+            self.closed = False
+
+        def cursor(self):
+            return _CurS2()
+
+        def close(self):
+            self.closed = True
+
+    def _open_s2_stub():
+        c = _PooledConn()
+        opened_s2.append(c)
+        return c
+
+    def _read_s2_node(conn, *, org_id, graph_id, label, key):
+        if org_id == "org-mcp-s2" and graph_id == "graph-mcp-s2" and label == "Source":
+            return {"id": key, "url": src_url}
+        return None
+
     def _broken_pg():
         raise RuntimeError("transient pg outage slice2")
-        yield
 
     with monkeypatch.context() as mp:
-        mp.setattr(sdk, "_record_tenant", ("org-pg", "graph-pg"))
+        mp.setattr(sdk, "_record_tenant", None)
         mp.setattr(record_writer, "record_dsn", lambda: "postgresql://fake")
+        mp.setattr(record_serve, "open_record", _open_s2_stub)
+        mp.setattr(record_serve, "read_node", _read_s2_node)
+        with record_writer.use_record_tenant("org-mcp-s2", "graph-mcp-s2"):
+            s_hit = sdk._lookup_source_by_url_in_record(src_url)
+            assert isinstance(s_hit, dict) and s_hit["id"] == "pg-src-s2"
+            assert sdk._lookup_entity_id_by_name_in_record("Object", "Replay New Obj") == "pg-obj-s2"
+        assert len(opened_s2) == 2 and all(c.closed for c in opened_s2)
+
+        mp.setattr(sdk, "_record_tenant", ("org-pg", "graph-pg"))
         mp.setattr(record_serve, "open_record", _broken_pg)
         with pytest.raises(RuntimeError, match="transient pg outage slice2"):
             sdk._lookup_source_by_url_in_record(src_url)
