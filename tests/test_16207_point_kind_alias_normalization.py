@@ -221,7 +221,8 @@ def test_sdk_live_update_normalizes_kind_alias_before_write_and_journal(tmp_path
         # #16207: the journal state carries the alias only as an explicit null
         # clear marker (so a rebuild removes a stale snake property); no raw
         # snake alias VALUE is journaled.
-        assert mutation["state"].get("object_kind") is None
+        assert "object_kind" in mutation["state"]
+        assert mutation["state"]["object_kind"] is None
 
         proj.rebuild_all(str(tmp_path), confirm_destructive=True)
         rebuilt = object_props()
@@ -289,7 +290,8 @@ def test_sdk_snake_kind_update_agrees_with_replay_and_rebuild(
         assert_canonical(proj)
         for record in EventLog(str(log_path)).read_all():
             if record.get("type") == "EntityMutated" and record.get("id") == entity_id:
-                assert (record.get("state") or {}).get(alias) is None, record
+                state = record.get("state") or {}
+                assert alias in state and state[alias] is None, record
             if record.get("type") == "PointRevised":
                 assert alias not in record, record
         proj.rebuild_all(str(case_dir), confirm_destructive=True)
