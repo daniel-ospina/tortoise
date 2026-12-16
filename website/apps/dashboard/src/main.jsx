@@ -7468,6 +7468,12 @@ function claimIntentInFlight() {
           ) {
             setMapRoute(prevMapRoute)
           }
+          // The failed org's loadGraphs may have landed before the revert —
+          // reset the graphs surface exactly as the switch top does so its
+          // rows/ids are not rendered under the restored org.
+          setGraphs([])
+          setGraphsLoaded(false)
+          setGraphsStatus('loading')
           // #14686 (review finding, P2): the switch-top reset is NOT enough here.
           // The failed Organization's feed read is fired at the switch top and
           // runs CONCURRENTLY with the `refreshTeam` call that is about to fail,

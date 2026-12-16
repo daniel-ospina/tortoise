@@ -457,7 +457,10 @@ export function MapView({
 
   const hasSpatialCanvas = (mode === 'goal' && cascade) || (mode === 'decision' && decisionGraph)
   const isLoadingCanvas =
-    (loading || graphsPending) && !hasSpatialCanvas && !unavailableError && !actionError && mode !== 'entity'
+    (graphsPending || (loading && mode !== 'entity')) &&
+    !hasSpatialCanvas &&
+    !unavailableError &&
+    !actionError
   const historyOpen = Boolean(historyState.data || historyState.loading || historyState.error)
 
   const pickMode = useMemo(() => {

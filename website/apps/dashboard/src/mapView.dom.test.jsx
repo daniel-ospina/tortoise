@@ -634,16 +634,14 @@ describe('MapView', () => {
 
     render(<Harness />)
 
-    expect(screen.getByText('Graph')).toBeTruthy()
-    await waitFor(() => expect(screen.getByText(/No goals or decisions found in/i)).toBeTruthy())
-    expect(screen.getByText(/Switch to another graph/i)).toBeTruthy()
-
     const graphSelect = screen.getByLabelText('Active graph')
+    expect(graphSelect.tagName).toBe('SELECT')
+    // The empty-state card offers one-click switch buttons for other graphs.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Engineering/ })).toBeTruthy())
     expect(graphSelect.options[0].text).toContain('Default')
     expect(graphSelect.options[1].text).toContain('Engineering')
 
-    // Click the one-click switch button inside the empty card
-    fireEvent.click(screen.getByRole('button', { name: 'Engineering' }))
+    fireEvent.click(screen.getByRole('button', { name: /Engineering/ }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Cut p99 latency' })).toBeTruthy())
 
     const goalDetailCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/sense-making/goals/g-eng'))
@@ -674,7 +672,7 @@ describe('MapView', () => {
       />,
     )
 
-    expect(screen.getByText(/Loading knowledge map for/i)).toBeTruthy()
+    expect(screen.getByRole('status')).toBeTruthy()
     expect(screen.getByLabelText('Active graph').options[0].text.toLowerCase()).toContain('loading')
     // No workspace read is issued while the default graph id is still loading.
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals?'))).toBe(false)
@@ -690,10 +688,11 @@ describe('MapView', () => {
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals?'))).toBe(true),
     )
-    expect(screen.getByText(/Loading knowledge map for/i)).toBeTruthy()
+    expect(screen.getByRole('status')).toBeTruthy()
 
     releaseGoals()
-    await waitFor(() => expect(screen.getByText(/No goals or decisions found in/i)).toBeTruthy())
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    expect(screen.queryByLabelText('Goal selector')).toBeNull()
 
     rerender(
       <MapView
@@ -705,7 +704,7 @@ describe('MapView', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Retry graphs' }))
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }))
     expect(onRetryGraphs).toHaveBeenCalledTimes(1)
 
     rerender(
