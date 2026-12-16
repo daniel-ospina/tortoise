@@ -565,6 +565,22 @@ def _add_session_uri_fields(
                     _add_episodic_session_ref(refs, item)
 
 
+def _nested_identity_refs(value: Any) -> Iterable[str]:
+    """Session identity strings carried NESTED under an event ``payload`` etc.
+
+    Hosted feed events store `source_session`/`sessionId` inside their nested
+    `payload` (`sdk.py` `PointRevised`), so a top-level-only read misses them.
+    """
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            if k in _EPISODIC_SESSION_IDENTITY_PROPS:
+                yield from _iter_strings(v)
+            yield from _nested_identity_refs(v)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from _nested_identity_refs(item)
+
+
 def _collect_episodic_session_refs(
     raw_nodes: Iterable[Mapping[str, Any]],
 ) -> tuple[set[str], set[str]]:
@@ -576,8 +592,13 @@ def _collect_episodic_session_refs(
     episodic ``:Source`` may be an external document, and a durable Point's
     citation of that URL must survive (``cache_projection`` notes
     ``is_episodic=True`` is stamped on document Sources too).
+
+    An excluded **Session's own** identity outranks a surviving Source that
+    happens to share the id; a *reference* an excluded Point/Event merely
+    carries does NOT delete a kept Session/Source's own identity.
     """
     excluded: set[str] = set()
+    excluded_session_owned: set[str] = set()
     kept: set[str] = set()
     records: list[tuple[set[str], Mapping[str, Any], bool]] = []
     for raw_node in raw_nodes:
@@ -587,15 +608,21 @@ def _collect_episodic_session_refs(
             props = {}
         records.append((set(labels), props, _is_episodic_node(labels, props)))
 
-    # Pass 1: identities owned by excluded episodic nodes.
+    # Pass 1: identities named by excluded episodic nodes. A Session node's
+    # own id/urls are SESSION-OWNED (they outrank a surviving collision); the
+    # same props on an excluded Point/Event are only references.
     for label_set, props, episodic in records:
         if not episodic:
             continue
+        is_session = "Session" in label_set
+        target = excluded_session_owned if is_session else excluded
         for key in _EPISODIC_SESSION_IDENTITY_PROPS:
-            _add_episodic_session_ref(excluded, props.get(key))
-        if "Session" in label_set:
-            _add_episodic_session_ref(excluded, props.get("id"))
-        _add_session_uri_fields(excluded, props)
+            _add_episodic_session_ref(target, props.get(key))
+        for nested in _nested_identity_refs(props):
+            _add_episodic_session_ref(target, nested)
+        if is_session:
+            _add_episodic_session_ref(target, props.get("id"))
+        _add_session_uri_fields(target, props)
 
     # Pass 2: identities owned by surviving non-episodic Sessions/Sources.
     for label_set, props, episodic in records:
@@ -609,8 +636,12 @@ def _collect_episodic_session_refs(
             for key in _EPISODIC_SESSION_IDENTITY_PROPS:
                 _add_episodic_session_ref(kept, props.get(key))
         _add_session_uri_fields(kept, props)
-    # An excluded identity wins if a surviving node happens to share its id.
-    kept -= excluded
+    # An excluded SESSION's own identity wins over a surviving Source that
+    # shares the id; a bare reference carried by an excluded non-Session node
+    # does NOT erase a kept Session/Source's identity.
+    kept -= excluded_session_owned
+    excluded -= kept
+    excluded |= excluded_session_owned
 
     # Pass 3: session-scheme refs on surviving nodes identify episodic sessions
     # unless a kept Session/Source owns that identity.
@@ -688,41 +719,51 @@ def _strip_episodic_session_provenance(
     wholesale so ordinary non-session citations survive; the key is removed
     only when nothing remains.
     """
-    for key in _EPISODIC_SESSION_IDENTITY_PROPS:
-        if key not in props:
+    for key in list(props.keys()):
+        if key in _EPISODIC_SESSION_IDENTITY_PROPS:
+            if _is_episodic_session_ref(props[key], excluded_refs, kept_refs):
+                props.pop(key, None)
             continue
-        if _is_episodic_session_ref(props[key], excluded_refs, kept_refs):
-            props.pop(key, None)
-    for key in _EPISODIC_SESSION_REF_PROPS:
-        if key not in props:
+        if key in _EPISODIC_SESSION_REF_PROPS:
+            val = props[key]
+            if isinstance(val, list):
+                filtered = [
+                    entry for entry in val
+                    if not _transit_entry_is_episodic_session(
+                        entry, excluded_refs, kept_refs
+                    )
+                ]
+                if filtered:
+                    props[key] = filtered
+                else:
+                    props.pop(key, None)
+            elif isinstance(val, tuple):
+                filtered_tuple = tuple(
+                    entry for entry in val
+                    if not _transit_entry_is_episodic_session(
+                        entry, excluded_refs, kept_refs
+                    )
+                )
+                if filtered_tuple:
+                    props[key] = filtered_tuple
+                else:
+                    props.pop(key, None)
+            elif _transit_entry_is_episodic_session(
+                val, excluded_refs, kept_refs
+            ):
+                props.pop(key, None)
             continue
+        # Depth-independent: a nested mapping (an event `payload`) or a list of
+        # mappings carries the same identity props.
         val = props[key]
-        if isinstance(val, list):
-            filtered = [
-                entry for entry in val
-                if not _transit_entry_is_episodic_session(
-                    entry, excluded_refs, kept_refs
-                )
-            ]
-            if filtered:
-                props[key] = filtered
-            else:
-                props.pop(key, None)
-        elif isinstance(val, tuple):
-            filtered_tuple = tuple(
-                entry for entry in val
-                if not _transit_entry_is_episodic_session(
-                    entry, excluded_refs, kept_refs
-                )
-            )
-            if filtered_tuple:
-                props[key] = filtered_tuple
-            else:
-                props.pop(key, None)
-        elif _transit_entry_is_episodic_session(
-            val, excluded_refs, kept_refs
-        ):
-            props.pop(key, None)
+        if isinstance(val, dict):
+            _strip_episodic_session_provenance(val, excluded_refs, kept_refs)
+        elif isinstance(val, list) and any(isinstance(x, dict) for x in val):
+            for item in val:
+                if isinstance(item, dict):
+                    _strip_episodic_session_provenance(
+                        item, excluded_refs, kept_refs
+                    )
 
 
 def normalize_snapshot(

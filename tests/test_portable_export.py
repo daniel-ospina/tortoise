@@ -1261,6 +1261,18 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                     "sessionId": session_id,
                 },
             },
+            {
+                # An excluded episodic non-Session node that merely CARRIES a
+                # kept session's id must not erase that kept session's identity.
+                "dump_id": 9,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-episodic-in-durable",
+                    "pointKind": "turn",
+                    "is_episodic": True,
+                    "sessionId": "sess-durable-1",
+                },
+            },
         ],
         "edges": [
             {
@@ -1303,34 +1315,84 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
         n for n in dump["nodes"] if n["props"].get("id") == "pt-durable-ref"
     )["props"]
     assert durable_ref["provenanceSource"] == "docs/spec.md"
+    assert durable_ref["sessionId"] == "sess-durable-1"
+    assert durable_ref["extractedFrom"] == "session:sess-durable-1"
 
     # The hosted `format=tortoise` filter is the same flag on the same endpoint.
-    h_pts, _h_ents, _h_evs, h_edges, _h_summary = ha_mod._filter_tortoise_export_snapshot(
-        [{
-            "id": "pt-hosted",
-            "content": "Extracted durable claim",
-            "sessionId": session_id,
-            "source_session": session_id,
-            "provenanceSource": f"session:{session_id}",
-            "extractedFrom": [f"session:{session_id}", citation],
-        }],
-        [{
-            "labels": ["Session"],
-            "id": session_id,
-            "is_episodic": True,
-        }],
-        [],
+    h_pts, h_ents, h_evs, h_edges, _h_summary = ha_mod._filter_tortoise_export_snapshot(
+        [
+            {
+                "id": "pt-hosted",
+                "content": "Extracted durable claim",
+                "sessionId": session_id,
+                "source_session": session_id,
+                "provenanceSource": f"session:{session_id}",
+                "extractedFrom": [f"session:{session_id}", citation],
+            },
+            {
+                "id": "pt-hosted-durable",
+                "content": "Durable claim referencing a kept session",
+                "sessionId": "sess-hosted-durable",
+                "extractedFrom": "session:sess-hosted-durable",
+            },
+            {
+                "id": "pt-hosted-payload-ref",
+                "content": "References a session named only in an excluded payload",
+                "sessionId": "sess-payload-only",
+                "source_session": "sess-payload-only",
+            },
+        ],
+        [
+            {"labels": ["Session"], "id": session_id, "is_episodic": True},
+            {"labels": ["Session"], "id": "sess-hosted-durable"},
+            {
+                "labels": ["Source"],
+                "id": "src-hosted-doc",
+                "url": "https://example.org/hosted-doc",
+                "sessionId": "sess-hosted-doc-coord",
+            },
+        ],
+        [
+            {
+                "type": "PointCreated",
+                "eventKind": "turn",
+                "payload": {
+                    "id": "pt-excluded-turn",
+                    "pointKind": "turn",
+                    "sessionId": "sess-payload-only",
+                    "source_session": "sess-payload-only",
+                },
+            },
+            {
+                "type": "PointRevised",
+                "payload": {
+                    "id": "pt-hosted",
+                    "sessionId": session_id,
+                    "source_session": session_id,
+                },
+            },
+        ],
         [{
             "source": "pt-hosted",
-            "target": "pt-hosted",
+            "target": "pt-hosted-durable",
             "type": "TAGGED",
             "properties": {"extractedFrom": [f"session:{session_id}", citation]},
         }],
         exclude_episodic=True,
     )
-    assert session_id not in json.dumps([h_pts, h_edges])
-    assert h_pts[0]["extractedFrom"] == [citation]
+    assert session_id not in json.dumps([h_pts, h_ents, h_evs, h_edges])
+    assert "sess-payload-only" not in json.dumps([h_pts, h_ents, h_evs, h_edges])
+    by_id = {p["id"]: p for p in h_pts}
+    assert by_id["pt-hosted"]["extractedFrom"] == [citation]
+    assert by_id["pt-hosted-durable"]["sessionId"] == "sess-hosted-durable"
+    assert by_id["pt-hosted-durable"]["extractedFrom"] == "session:sess-hosted-durable"
+    assert any(
+        e.get("sessionId") == "sess-hosted-doc-coord" for e in h_ents
+    )
     assert h_edges[0]["properties"]["extractedFrom"] == [citation]
+    surviving_event = next(e for e in h_evs if e.get("type") == "PointRevised")
+    assert "sessionId" not in surviving_event["payload"]
+    assert "source_session" not in surviving_event["payload"]
 
     jld_all = serialize_jsonld(snap, exclude_episodic=False, redact=False)
     assert session_id in jld_all
