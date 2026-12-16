@@ -49,7 +49,7 @@ BEGIN
                     E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
                     ' ', 'g'
                 ), ' '),
-                '(' || cased || ')(' || ignorable || ')*(\u03A3)(?!(' || ignorable || ')*' || cased || ')',
+                '(' || cased || ')(' || ignorable || '*)(\u03A3)(?!(' || ignorable || ')*' || cased || ')',
                 E'\\1\\2\u03C2',
                 'g'
             ),
@@ -65,7 +65,8 @@ BEGIN
        OR public._skos_16497_normalize_tag(E'\u0130') <> E'i\u0307'
        OR public._skos_16497_normalize_tag(E'\u0130\u03A3') <> E'i\u0307\u03C2'
        OR public._skos_16497_normalize_tag(E'\u4E2D\u03A3') <> E'\u4E2D\u03C3'
-       OR public._skos_16497_normalize_tag(E'\u24B6') <> E'\u24D0' THEN
+       OR public._skos_16497_normalize_tag(E'\u24B6') <> E'\u24D0'
+       OR public._skos_16497_normalize_tag(E'A\u0301\u0302\u03A3') <> E'a\u0301\u0302\u03C2' THEN
         RAISE EXCEPTION '20261216235959_record_skos_topics_backfill normalization parity guard failed';
     END IF;
 END $$;

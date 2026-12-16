@@ -3949,7 +3949,7 @@ try {
         ('16497-org', '16497-main', 'pt-post-skos', 'pt-post-skos', 'post-skos',
          '["ML", "Natural Language Processing", "Arbiter Alias"]'::jsonb),
         ('16497-org', '16497-main', 'pt-unicode', 'pt-unicode', 'unicode',
-         '["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ"]'::jsonb),
+         '["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ", "A\u0301\u0302\u03A3"]'::jsonb),
         ('16497-org', '16497-custom', 'pt-custom', 'pt-custom', 'custom', '["Custom Tag"]'::jsonb),
         ('16497-org', '16497-empty', 'pt-empty', 'pt-empty', 'empty', '["", "   "]'::jsonb)
       ON CONFLICT DO NOTHING;
@@ -3970,7 +3970,7 @@ try {
   const pyTags = JSON.parse(execFileSync(
     'python3',
     ['-c', `import json, sys; sys.path.insert(0, sys.argv[1]); from tortoise.ids import deterministic_tag_id, normalize_tag_name; keys = sys.argv[2:]; print(json.dumps({k: {"id": deterministic_tag_id(k), "norm": normalize_tag_name(k)} for k in keys}))`,
-     REPO_ROOT, '  AI\u00a0Safety\t', '\u2003Data\u202fOps\u205f', 'Clean Tag', 'Existing-Topic', 'Custom Tag', 'ΟΣ', 'İstanbul', 'ΟΔΟΣ', 'İΣ', '中Σ', 'Ⓐ'],
+     REPO_ROOT, '  AI\u00a0Safety\t', '\u2003Data\u202fOps\u205f', 'Clean Tag', 'Existing-Topic', 'Custom Tag', 'ΟΣ', 'İstanbul', 'ΟΔΟΣ', 'İΣ', '中Σ', 'Ⓐ', 'A\u0301\u0302\u03A3'],
     { encoding: 'utf8' },
   ));
   const aiId = pyTags['  AI\u00a0Safety\t'].id;
@@ -3984,6 +3984,7 @@ try {
   const istanbulSigmaId = pyTags['İΣ'].id;
   const cjkSigmaId = pyTags['中Σ'].id;
   const circledAId = pyTags['Ⓐ'].id;
+  const multiIgnorableId = pyTags['A\u0301\u0302\u03A3'].id;
 
   const snapshot16497 = async () => ({
     schemes: (await db.query(
@@ -4039,6 +4040,7 @@ try {
     { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: istanbulSigmaId },
     { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: cjkSigmaId },
     { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: circledAId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: multiIgnorableId },
     { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: aiId },
     { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: dataOpsId },
   ].sort((a, b) =>
@@ -4053,7 +4055,7 @@ try {
   if (mainIdentityKeys.includes(greekId)) {
     throw new Error(`backfill minted deterministic Greek Concept ${greekId} despite an existing Python-normalized match`);
   }
-  for (const raw of ['İstanbul', 'ΟΔΟΣ', 'İΣ', '中Σ', 'Ⓐ']) {
+  for (const raw of ['İstanbul', 'ΟΔΟΣ', 'İΣ', '中Σ', 'Ⓐ', 'A\u0301\u0302\u03A3']) {
     const expected = pyTags[raw];
     const row = first16497.concepts.find((r) =>
       r.graph_id === '16497-main' && r.node_key === expected.id);

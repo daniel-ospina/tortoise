@@ -4501,7 +4501,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                     ("pt-reuse", json.dumps(["Existing-Topic", "LEGACY-ML"])),
                     ("pt-alias", json.dumps(["ML", "Natural Language Processing"])),
                     ("pt-post-skos", json.dumps(["ML", "Natural Language Processing", "Arbiter Alias"])),
-                    ("pt-unicode", json.dumps(["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ"])),
+                    ("pt-unicode", json.dumps(["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ", "A\u0301\u0302\u03A3"])),
                 ):
                     cur.execute(
                         "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
@@ -4557,6 +4557,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                 expected_istanbul_sigma = deterministic_tag_id("İΣ")
                 expected_cjk_sigma = deterministic_tag_id("中Σ")
                 expected_circled_a = deterministic_tag_id("Ⓐ")
+                expected_multi_ignorable = deterministic_tag_id("A\u0301\u0302\u03A3")
                 assert deterministic_tag_id("Existing-Topic") not in first[0]
                 assert deterministic_tag_id("ΟΣ") not in first[0]
                 assert set(first[0]) == {c[0] for c in first[1]}
@@ -4568,6 +4569,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                 assert slug_by_id[expected_istanbul_sigma] == "i\u0307ς"
                 assert slug_by_id[expected_cjk_sigma] == "中σ"
                 assert slug_by_id[expected_circled_a] == "ⓐ"
+                assert slug_by_id[expected_multi_ignorable] == "a\u0301\u0302ς"
                 assert first[2] == sorted([
                     ("pt-alias", nlp_pack),
                     ("pt-alias", sup_live),
@@ -4582,6 +4584,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                     ("pt-unicode", expected_istanbul_sigma),
                     ("pt-unicode", expected_cjk_sigma),
                     ("pt-unicode", expected_circled_a),
+                    ("pt-unicode", expected_multi_ignorable),
                     ("pt-ws", expected_ai),
                     ("pt-ws", expected_ops),
                 ])
@@ -4611,6 +4614,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                         ["pt-unicode", expected_istanbul_sigma, "i\u0307ς"],
                         ["pt-unicode", expected_cjk_sigma, "中σ"],
                         ["pt-unicode", expected_circled_a, "ⓐ"],
+                        ["pt-unicode", expected_multi_ignorable, "a\u0301\u0302ς"],
                         ["pt-ws", expected_ai, "ai safety"],
                         ["pt-ws", expected_ops, "data ops"],
                     ])

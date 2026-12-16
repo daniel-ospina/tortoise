@@ -1010,6 +1010,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tmp_path: Pat
     expected_istanbul_sigma = deterministic_tag_id("İΣ")
     expected_cjk_sigma = deterministic_tag_id("中Σ")
     expected_circled_a = deterministic_tag_id("Ⓐ")
+    expected_multi_ignorable = deterministic_tag_id("A\u0301\u0302\u03A3")
 
     pglite_mod = REPO_ROOT / "supabase" / "tests" / "pglite" / "node_modules" / "@electric-sql" / "pglite"
     node_bin = shutil.which("node")
@@ -1075,7 +1076,7 @@ await db.exec(`
     ('o1', 'g1', 'pt-reuse', 'pt-reuse', 'Reuse point', 'statement', 'live', false, 'graph',
      '["Existing-Topic", "LEGACY-ML"]'::jsonb),
     ('o1', 'g1', 'pt-unicode', 'pt-unicode', 'Unicode point', 'statement', 'live', false, 'graph',
-     '["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ"]'::jsonb);
+     '["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ", "A\u0301\u0302\u03A3"]'::jsonb);
 `);
 const backfillSql = readFileSync(join(migDir, backfillName), 'utf8');
 const runBackfill = async () => {
@@ -1123,13 +1124,14 @@ await db.close();
         assert deterministic_tag_id("ΟΣ") not in concept_ids
         assert {expected_ai, expected_ops, expected_clean, existing_ulid, sup_live, sup_old,
                 greek_runtime, expected_istanbul, expected_odos, expected_istanbul_sigma,
-                expected_cjk_sigma, expected_circled_a} == concept_ids
+                expected_cjk_sigma, expected_circled_a, expected_multi_ignorable} == concept_ids
         slug_by_id = {c["id"]: c["slug"] for c in first["concepts"]}
         assert slug_by_id[expected_istanbul] == "i\u0307stanbul"
         assert slug_by_id[expected_odos] == "οδος"
         assert slug_by_id[expected_istanbul_sigma] == "i\u0307ς"
         assert slug_by_id[expected_cjk_sigma] == "中σ"
         assert slug_by_id[expected_circled_a] == "ⓐ"
+        assert slug_by_id[expected_multi_ignorable] == "a\u0301\u0302ς"
 
         tagged_pairs = [(r["src_key"], r["tgt_key"]) for r in first["relations"]]
         assert tagged_pairs == sorted([
@@ -1142,6 +1144,7 @@ await db.close();
             ("pt-unicode", expected_istanbul_sigma),
             ("pt-unicode", expected_cjk_sigma),
             ("pt-unicode", expected_circled_a),
+            ("pt-unicode", expected_multi_ignorable),
             ("pt-ws", expected_ai),
             ("pt-ws", expected_ops),
         ])
@@ -1182,6 +1185,7 @@ await db.close();
             ["pt-unicode", expected_istanbul_sigma, "i\u0307ς"],
             ["pt-unicode", expected_cjk_sigma, "中σ"],
             ["pt-unicode", expected_circled_a, "ⓐ"],
+            ["pt-unicode", expected_multi_ignorable, "a\u0301\u0302ς"],
             ["pt-ws", expected_ai, "ai safety"],
             ["pt-ws", expected_ops, "data ops"],
         ])
