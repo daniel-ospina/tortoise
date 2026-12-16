@@ -468,6 +468,30 @@ def _strip_markdown_code(text: str) -> str:
         lead = line[:len(line) - len(line.lstrip(" \t"))]
         return len(lead.expandtabs(4))
 
+    def _strip_blockquote(line: str) -> tuple[str, int]:
+        """Reveal every leading ``> `` blockquote marker; return (line, depth)."""
+        depth = 0
+        while re.match(r"^ {0,3}> ?", line):
+            line = re.sub(r"^ {0,3}> ?", "", line, count=1)
+            depth += 1
+        return line, depth
+
+    def _consume_fence_body(i: int, fence_char: str, fence_len: int,
+                            allow: int, bq_depth: int) -> int:
+        """Blank lines until the closing fence; return the new index."""
+        while i < n:
+            inner = lines[i]
+            for _ in range(bq_depth):
+                inner = re.sub(r"^ {0,3}> ?", "", inner, count=1)
+            close = re.match(
+                r"^ {0," + str(allow) + r"}" + re.escape(fence_char)
+                + r"{" + str(fence_len) + r",}[ \t]*$", inner)
+            out.append("")
+            i += 1
+            if close:
+                break
+        return i
+
     lines = text.split("\n")
     out: list[str] = []
     i = 0
@@ -482,42 +506,27 @@ def _strip_markdown_code(text: str) -> str:
     in_paragraph = False
     list_content_col: int | None = None
     while i < n:
-        raw = lines[i]
-        # (0) reveal ONE level of blockquote marker so fenced/indented code
-        # nested inside a blockquote is seen by the detectors below.
-        line = re.sub(r"^ {0,3}> ?", "", raw, count=1)
+        line, bq_depth = _strip_blockquote(lines[i])
         # (a) fenced block opener — the indentation allowance widens inside a
         # list item (a fence nested at the item's content column is still a
         # fence; CommonMark allows up to 3 spaces past the content column).
         fence_allow = 3 + (list_content_col or 0)
         fence = re.match(
             r"^ {0," + str(fence_allow) + r"}(`{3,}|~{3,})(.*)$", line)
-        if fence:
+        if fence and (fence.group(1)[0] != "`" or "`" not in fence.group(2)):
             fence_char = fence.group(1)[0]
             fence_len = len(fence.group(1))
-            info = fence.group(2)
-            valid = fence_char != "`" or "`" not in info
-            if valid:
-                fence_lead = re.match(r"^ *", line).group(0)
-                out.append("")
-                i += 1
-                while i < n:
-                    inner = re.sub(r"^ {0,3}> ?", "", lines[i], count=1)
-                    close = re.match(
-                        r"^ {0," + str(fence_allow) + r"}"
-                        + re.escape(fence_char) + r"{" + str(fence_len)
-                        + r",}[ \t]*$", inner)
-                    out.append("")
-                    i += 1
-                    if close:
-                        break
-                # A TOP-LEVEL fence (≤3 leading spaces) ends any open paragraph
-                # AND any list item; a fence indented into the item's content
-                # column is itself the item's content, so the item stays open.
-                in_paragraph = False
-                if len(fence_lead) <= 3:
-                    list_content_col = None
-                continue
+            fence_indent = len(re.match(r"^ *", line).group(0))
+            out.append("")
+            i = _consume_fence_body(i + 1, fence_char, fence_len,
+                                    fence_allow, bq_depth)
+            # A fence SHALLOWER than the item's content column is a top-level
+            # block that ends the list; a fence at/inside the content column
+            # is itself the item's content, so the item stays open.
+            in_paragraph = False
+            if list_content_col is not None and fence_indent < list_content_col:
+                list_content_col = None
+            continue
         # (b) blank line: closes any open paragraph.
         if line.strip() == "":
             out.append("")
@@ -533,7 +542,9 @@ def _strip_markdown_code(text: str) -> str:
             out.append("")
             i += 1
             while i < n:
-                inner = re.sub(r"^ {0,3}> ?", "", lines[i], count=1)
+                inner = lines[i]
+                for _ in range(bq_depth):
+                    inner = re.sub(r"^ {0,3}> ?", "", inner, count=1)
                 if _indent_cols(inner) < code_cols:
                     break
                 out.append("")
@@ -542,24 +553,37 @@ def _strip_markdown_code(text: str) -> str:
             continue
         # (d) content line: strip inline code spans on this line only, then
         # update the block-context state for the NEXT line's classification.
-        out.append(_strip_inline(line))
         lm = re.match(r"^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)", line)
         if lm:
-            # list item — record its content column; the item's own text is
-            # paragraph content.
+            # list item — record its content column (marker width + up to 4
+            # spaces of marker whitespace; a bare marker counts as one).
             ws = lm.group(3)
-            list_content_col = (len(lm.group(1)) + len(lm.group(2))
-                                + (1 if ws else 0))
+            spaces = min(len(ws), 4) if ws else 1
+            list_content_col = len(lm.group(1)) + len(lm.group(2)) + spaces
+            # A fence may open ON the list-marker line (``- ``` ``): the item's
+            # content is a code block starting at the content column.
+            rest = line[len(lm.group(0)):]
+            fm = re.match(r"^(`{3,}|~{3,})(.*)$", rest)
+            if fm and (fm.group(1)[0] != "`" or "`" not in fm.group(2)):
+                out.append("")
+                i = _consume_fence_body(i + 1, fm.group(1)[0], len(fm.group(1)),
+                                        list_content_col + 3, bq_depth)
+                in_paragraph = False
+                continue
+            out.append(_strip_inline(line))
             in_paragraph = True
         elif re.match(r"^ {0,3}#{1,6}(?:[ \t]+|$)", line):
             # ATX heading — a block element, not paragraph text.
+            out.append(_strip_inline(line))
             in_paragraph = False
             list_content_col = None
         elif lead_cols >= 4:
             # lazy paragraph continuation (inside a list item or a paragraph).
+            out.append(_strip_inline(line))
             in_paragraph = True
         else:
             # ordinary paragraph text at the left margin.
+            out.append(_strip_inline(line))
             in_paragraph = True
             list_content_col = None
         i += 1
