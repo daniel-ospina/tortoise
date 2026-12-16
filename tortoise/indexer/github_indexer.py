@@ -1087,7 +1087,7 @@ class GitHubIndexer:
     @staticmethod
     def _event_exists(proj, event_id: str) -> bool:
         """True when an Event node with the eventId already exists."""
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (e:Event {eventId:$eid}) RETURN e.eventId",
             params={"eid": event_id}).result_set
         return bool(rows)
@@ -1153,7 +1153,7 @@ class GitHubIndexer:
         input), so there is no injection surface.
         """
         try:
-            rows = proj.g.query(
+            rows = proj.g.ro_query(
                 f"MATCH (n:{label} {{id:$id}}) RETURN n.id",
                 params={"id": id_val}).result_set
         except Exception:
