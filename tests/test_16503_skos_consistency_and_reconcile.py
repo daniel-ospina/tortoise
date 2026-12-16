@@ -725,3 +725,147 @@ def test_consistency_skos_lifecycle_recovery_tamper_and_sidecar_migration(tmp_pa
         assert c_exact in missing_keys
     finally:
         proj.close()
+
+
+def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
+    """#16503 review findings: journal fold must match live write ordering
+    (final Point kind, EntityMutated kind changes, Point.tags at event time)
+    and duplicate/keyless graph SKOS rows must fail closed, not collapse."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "fold_order")
+
+    c_kind_a = resolve_kind_concept_id("statement", table="point")
+    c_kind_b = resolve_kind_concept_id("vision", table="point")
+    c_obj_a = resolve_kind_concept_id("dev:bug", table="object")
+    c_obj_b = resolve_kind_concept_id("dev:epic", table="object")
+    assert c_kind_a and c_kind_b and c_obj_a and c_obj_b
+
+    c_widget = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "widget")
+    journal_events = [
+        # Point kind set then revised: journal_points holds the FINAL kind (B).
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt-kind",
+                "content": "Kind changes twice",
+                "pointKind": "statement",
+                "status": "live",
+            },
+        },
+        {
+            "type": "EntityKindSet",
+            "entity_label": "Point",
+            "entity_id": "pt-kind",
+            "kind_concept_id": c_kind_a,
+        },
+        {
+            "type": "PointRevised",
+            "id": "pt-kind",
+            "kind_concept_id": c_kind_b,
+        },
+        # Object registered with kind A, then EntityMutated revises to kind B.
+        {
+            "type": "ObjectRegistered",
+            "id": "obj-mut",
+            "name": "Mutable object",
+            "objectKind": "dev:bug",
+        },
+        {
+            "type": "EntityMutated",
+            "label": "Object",
+            "id": "obj-mut",
+            "op": "revise",
+            "state": {"kindConceptId": c_obj_b},
+        },
+        # Tag resolved against the concept state AT THE EVENT: Widget exists,
+        # then is renamed to Gadget afterwards; the earlier TAGGED stays on it.
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Topics",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": c_widget,
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": "widget",
+            "pref_label": "Widget",
+            "origin": "runtime",
+        },
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt-tag",
+                "content": "Tagged while Widget was named Widget",
+                "pointKind": "statement",
+                "status": "live",
+                "tags": ["Widget"],
+            },
+        },
+        {
+            "type": "ConceptUpdated",
+            "id": c_widget,
+            "pref_label": "Gadget",
+        },
+    ]
+
+    try:
+        for ev in journal_events:
+            log.append(ev)
+            proj.apply(ev)
+
+        clean = consistency.check_consistency(log_path, proj)
+        assert clean["ok"] is True, clean
+        assert clean["skos_ok"] is True, clean
+        assert clean["divergent_skos"] == []
+
+        # Duplicate TAGGED edge must NOT collapse into a false PASS.
+        proj.g.query(
+            "MATCH (p:Point {id:'pt-tag'}), (c:Concept {id:$cid}) "
+            "CREATE (p)-[:TAGGED {_dup:true}]->(c)",
+            params={"cid": c_widget},
+        )
+        dup_edge = consistency.check_consistency(log_path, proj)
+        assert dup_edge["ok"] is False
+        assert dup_edge["skos_ok"] is False
+        assert any(
+            d.get("field") == "duplicate" and d.get("kind") == "edge"
+            for d in dup_edge["divergent_skos"]
+        ), dup_edge["divergent_skos"]
+        proj.g.query("MATCH ()-[r:TAGGED {_dup:true}]->() DELETE r")
+
+        # Duplicate Concept node at one id must fail closed too.
+        proj.g.query(
+            "MATCH (s:ConceptScheme {id:$sid}) "
+            "CREATE (c:Concept {id:$cid, schemeId:$sid, slug:'widget', prefLabel:'Gadget', _dup:true})",
+            params={"sid": DEFAULT_TOPIC_SCHEME_ID, "cid": c_widget},
+        )
+        dup_node = consistency.check_consistency(log_path, proj)
+        assert dup_node["ok"] is False
+        assert dup_node["skos_ok"] is False
+        assert any(
+            d.get("field") == "duplicate" and d.get("kind") == "Concept"
+            for d in dup_node["divergent_skos"]
+        ), dup_node["divergent_skos"]
+        proj.g.query("MATCH (c:Concept {_dup:true}) DETACH DELETE c")
+
+        # Keyless Concept node must fail closed, not be silently skipped.
+        proj.g.query("CREATE (c:Concept {prefLabel:'Keyless'})")
+        keyless = consistency.check_consistency(log_path, proj)
+        assert keyless["ok"] is False
+        assert keyless["skos_ok"] is False
+        assert any(
+            d.get("field") == "keyless" and d.get("kind") == "Concept"
+            for d in keyless["divergent_skos"]
+        ), keyless["divergent_skos"]
+        proj.g.query("MATCH (c:Concept {prefLabel:'Keyless'}) DETACH DELETE c")
+    finally:
+        proj.close()

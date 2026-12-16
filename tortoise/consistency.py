@@ -1266,6 +1266,14 @@ def _graph_fingerprint(graph_view: dict,
             out["Concept"] = fp_concepts
         if fp_edges:
             out["SKOS_EDGES"] = fp_edges
+        if skos_view.get("duplicates"):
+            out["SKOS_DUPLICATES"] = sorted(
+                (_canonical_props(d) for d in skos_view["duplicates"]), key=str,
+            )
+        if skos_view.get("keyless"):
+            out["SKOS_KEYLESS"] = sorted(
+                (_canonical_props(d) for d in skos_view["keyless"]), key=str,
+            )
     return out
 
 
@@ -3512,11 +3520,16 @@ def _fold_journal_skos(
     event_id_aliases: dict[str, str] = {}
     source_url_to_id: dict[str, str] = {}
     edge_timeline: list[tuple[int, str, dict, dict]] = []
+    # Points in `journal_points` already carry their FINAL folded kind
+    # (`_fold_journal` applies `PointRevised` and `EntityKindSet` in order), so
+    # an earlier `EntityKindSet` in the raw event list must not overwrite it.
+    final_point_ids: set[str] = set()
 
     if journal_points:
         for pid, pprops in journal_points.items():
             if not isinstance(pid, str) or not pid:
                 continue
+            final_point_ids.add(pid)
             modeled_entities.add(("Point", pid))
             if isinstance(pprops, Mapping):
                 kcid = pprops.get("kindConceptId")
@@ -3653,7 +3666,10 @@ def _fold_journal_skos(
                     if isinstance(raw_kind, str) and raw_kind.strip()
                     else None
                 )
-            if isinstance(kcid, str) and kcid.strip():
+            if (
+                isinstance(kcid, str) and kcid.strip()
+                and not (elbl == "Point" and eid in final_point_ids)
+            ):
                 entity_kind_ids[(elbl, eid)] = kcid
             if elbl == "Source":
                 gcid = tids.get("genre")
@@ -3666,6 +3682,37 @@ def _fold_journal_skos(
                         if isinstance(raw_genre, str) and raw_genre.strip()
                         else None
                     )
+                if isinstance(gcid, str) and gcid.strip():
+                    source_genre_ids[eid] = gcid
+
+        elif t == "EntityMutated":
+            elbl = ev.get("label")
+            op = ev.get("op")
+            eid = ev.get("id")
+            if op == "delete":
+                continue
+            if (
+                not isinstance(elbl, str) or elbl not in SKOS_ENTITY_LABELS
+                or not isinstance(eid, str) or not eid.strip()
+            ):
+                continue
+            if elbl == "Source" and eid in source_url_to_id:
+                eid = source_url_to_id[eid]
+            elif elbl == "Event" and eid in event_id_aliases:
+                eid = event_id_aliases[eid]
+            if _is_suppressed(elbl, eid, seq) or (elbl, eid) not in modeled_entities:
+                continue
+            state = ev.get("state")
+            if not isinstance(state, Mapping):
+                continue
+            kcid = state.get("kindConceptId") or state.get("kind_concept_id")
+            if (
+                isinstance(kcid, str) and kcid.strip()
+                and not (elbl == "Point" and eid in final_point_ids)
+            ):
+                entity_kind_ids[(elbl, eid)] = kcid
+            if elbl == "Source":
+                gcid = state.get("genreConceptId") or state.get("genre_concept_id")
                 if isinstance(gcid, str) and gcid.strip():
                     source_genre_ids[eid] = gcid
 
@@ -3717,9 +3764,11 @@ def _fold_journal_skos(
         ev = _norm(raw)
         t = ev.get("type")
         if t in ("ConceptSchemeUpserted", "ConceptCreated", "ConceptUpdated"):
-            _apply_skos_concept_node_event(ev, schemes, concepts)
+            # Chronological replay (Pass 3) matches the live writer: a tag or
+            # link at seq N resolves against the concepts that exist AT seq N,
+            # not against the journal's final snapshot.
+            edge_timeline.append((seq, "node", raw, ev))
         elif t == "ConceptSuperseded":
-            _apply_skos_concept_node_event(ev, schemes, concepts)
             edge_timeline.append((seq, "supersede", raw, ev))
         elif t == "ConceptLinked":
             edge_timeline.append((seq, "link", raw, ev))
@@ -3728,16 +3777,9 @@ def _fold_journal_skos(
         elif t == "EntityUntagged":
             edge_timeline.append((seq, "untag", raw, ev))
 
-    # Materialize HAS_KIND and HAS_GENRE for surviving modeled entities whose target Concept exists.
-    for (elbl, eid), kcid in entity_kind_ids.items():
-        if (elbl, eid) in modeled_entities and kcid in concepts:
-            edges[skos_edge_key("HAS_KIND", elbl, eid, "Concept", kcid)] = {}
-    for sid, gcid in source_genre_ids.items():
-        if ("Source", sid) in modeled_entities and gcid in concepts:
-            edges[skos_edge_key("HAS_GENRE", "Source", sid, "Concept", gcid)] = {}
-
-    # Pass 3: Replay ConceptLinked, EntityTagged, EntityUntagged, Point.tags, and
-    # ConceptSuperseded repointing in chronological order.
+    # Pass 3: Replay SKOS node definitions, ConceptLinked, EntityTagged,
+    # EntityUntagged, Point.tags, and ConceptSuperseded repointing in
+    # chronological order.
     def _find_topic_concept_for_tag(norm_slug: str, raw_lower: str) -> str | None:
         candidates: list[tuple[int, int, str]] = []
         for cid_cand, c in concepts.items():
@@ -3759,9 +3801,12 @@ def _fold_journal_skos(
         return _resolve_superseded_concept_id(concepts, candidates[0][2])
 
     for seq, kind, raw_ev, ev in sorted(edge_timeline, key=lambda item: item[0]):
-        if kind == "link":
+        if kind == "node":
+            _apply_skos_concept_node_event(ev, schemes, concepts)
+        elif kind == "link":
             _apply_skos_concept_linked(raw_ev, ev, concepts, edges)
         elif kind == "supersede":
+            _apply_skos_concept_node_event(ev, schemes, concepts)
             _apply_skos_superseded_repoint(ev, concepts, edges)
         elif kind == "point_tags":
             pid = ev["id"]
@@ -3879,6 +3924,15 @@ def _fold_journal_skos(
                 continue
             edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", cid), None)
 
+    # Materialize HAS_KIND and HAS_GENRE for surviving modeled entities whose
+    # target Concept exists in the final folded vocabulary.
+    for (elbl, eid), kcid in entity_kind_ids.items():
+        if (elbl, eid) in modeled_entities and kcid in concepts:
+            edges[skos_edge_key("HAS_KIND", elbl, eid, "Concept", kcid)] = {}
+    for sid, gcid in source_genre_ids.items():
+        if ("Source", sid) in modeled_entities and gcid in concepts:
+            edges[skos_edge_key("HAS_GENRE", "Source", sid, "Concept", gcid)] = {}
+
     return {
         "schemes": schemes,
         "concepts": concepts,
@@ -3888,21 +3942,33 @@ def _fold_journal_skos(
 
 
 def _graph_skos_view(projection) -> dict[str, dict[str, dict]]:
-    """Read live SKOS ``:ConceptScheme``, ``:Concept``, and taxonomy edges from *projection* (#16503)."""
+    """Read live SKOS ``:ConceptScheme``, ``:Concept``, and taxonomy edges from *projection* (#16503).
+
+    Duplicate ids/edges and keyless rows are recorded under ``duplicates`` /
+    ``keyless`` rather than silently collapsed (a dict key overwrite would hide
+    an extra graph node or edge and turn the SKOS check into a false PASS).
+    """
     schemes: dict[str, dict] = {}
     concepts: dict[str, dict] = {}
     edges: dict[str, dict] = {}
+    duplicates: list[dict] = []
+    keyless: list[dict] = []
 
     scheme_rows = projection.query(
         "MATCH (s:ConceptScheme) RETURN properties(s)"
     ).result_set or []
     for row in scheme_rows:
         if not row or not isinstance(row[0], Mapping):
+            keyless.append({"kind": "ConceptScheme"})
             continue
         props = canonical_concept_scheme_props(row[0])
         sid = props.get("id")
-        if isinstance(sid, str) and sid:
-            schemes[sid] = props
+        if not (isinstance(sid, str) and sid):
+            keyless.append({"kind": "ConceptScheme"})
+            continue
+        if sid in schemes:
+            duplicates.append({"kind": "ConceptScheme", "id": sid})
+        schemes[sid] = props
 
     scheme_roles = {sid: str(s.get("role") or "topic") for sid, s in schemes.items()}
     concept_rows = projection.query(
@@ -3910,11 +3976,16 @@ def _graph_skos_view(projection) -> dict[str, dict[str, dict]]:
     ).result_set or []
     for row in concept_rows:
         if not row or not isinstance(row[0], Mapping):
+            keyless.append({"kind": "Concept"})
             continue
         props = canonical_concept_props(row[0], scheme_roles=scheme_roles)
         cid = props.get("id")
-        if isinstance(cid, str) and cid:
-            concepts[cid] = props
+        if not (isinstance(cid, str) and cid):
+            keyless.append({"kind": "Concept"})
+            continue
+        if cid in concepts:
+            duplicates.append({"kind": "Concept", "id": cid})
+        concepts[cid] = props
 
     edge_rows = projection.query(
         "MATCH (a)-[r:TAGGED|HAS_KIND|HAS_GENRE|BROADER|RELATED|EXACT_MATCH]->(b:Concept) "
@@ -3923,6 +3994,7 @@ def _graph_skos_view(projection) -> dict[str, dict[str, dict]]:
     ).result_set or []
     for row in edge_rows:
         if not isinstance(row, (list, tuple)) or len(row) < 6:
+            keyless.append({"kind": "edge"})
             continue
         a_labels, a_id, a_event_id, rel_type, r_props, b_id = row[:6]
         if (
@@ -3932,7 +4004,9 @@ def _graph_skos_view(projection) -> dict[str, dict[str, dict]]:
             or not isinstance(b_id, str)
             or not b_id
         ):
+            keyless.append({"kind": "edge"})
             continue
+        emitted = False
         for src_label in a_labels:
             if not isinstance(src_label, str):
                 continue
@@ -3950,12 +4024,23 @@ def _graph_skos_view(projection) -> dict[str, dict[str, dict]]:
             )
             if not src_key:
                 continue
+            emitted = True
             ek = skos_edge_key(rel_type, src_label, src_key, "Concept", b_id)
+            if ek in edges:
+                duplicates.append({"kind": "edge", "key": ek})
             edges[ek] = canonical_skos_edge_props(
                 rel_type, r_props if isinstance(r_props, Mapping) else None,
             )
+        if not emitted:
+            keyless.append({"kind": "edge"})
 
-    return {"schemes": schemes, "concepts": concepts, "edges": edges}
+    return {
+        "schemes": schemes,
+        "concepts": concepts,
+        "edges": edges,
+        "duplicates": duplicates,
+        "keyless": keyless,
+    }
 
 
 def _compare_skos(
@@ -3972,6 +4057,13 @@ def _compare_skos(
         count += 1
         if len(mismatches) < _MAX_DIVERGENT_POINTS:
             mismatches.append(entry)
+
+    for entry in graph_skos.get("keyless") or ():
+        _record({**entry, "field": "keyless",
+                 "expected": "addressable-id", "found": "keyless-in-graph"})
+    for entry in graph_skos.get("duplicates") or ():
+        _record({**entry, "field": "duplicate",
+                 "expected": "unique", "found": "duplicate-in-graph"})
 
     for kind, bucket in (("ConceptScheme", "schemes"), ("Concept", "concepts")):
         j_map = journal_skos.get(bucket, {})
