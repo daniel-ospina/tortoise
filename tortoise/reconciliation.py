@@ -37,6 +37,7 @@ views in hand use :func:`reconcile_views`, which has no such state.
 """
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
@@ -381,3 +382,125 @@ def divergent_key_count(keys: Iterable[str], truth: Mapping[str, Mapping],
         if key not in truth or key not in cache or not _equal_view(truth[key], cache[key]):
             count += 1
     return count
+
+
+def label_digest(view: Mapping[str, Mapping]) -> str:
+    """A deterministic SHA-256 over one label's keyed view (#15905).
+
+    Hashed over the SORTED ``(key, _canonical(props))`` pairs, so two views
+    holding the same nodes hash identically regardless of the order they were
+    scanned in. ``_canonical`` is the comparison's existing normalization (dict
+    keys and set members sorted), so the digest and :func:`reconcile_views`
+    agree about what "same" means — EXCEPT that the digest is EXACT: a
+    stored-form difference (a float32 vector against the record's float64) is a
+    digest mismatch even where the comparison reports form-AGREEMENT. The digest
+    is a fast drift locator, not a second verdict.
+    """
+    canonical = tuple(
+        (str(key), _canonical(view[key])) for key in sorted(view, key=str)
+    )
+    return hashlib.sha256(repr(canonical).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class KindDiff:
+    """One label's divergence, for the kind-by-kind rebuild diff (#15905).
+
+    ``truth_digest``/``cache_digest`` are the deterministic :func:`label_digest`
+    of each side; they differ exactly when the two sides are not byte-identical
+    in canonical form, which locates the drifted label before the counts are
+    read. The counts are :func:`reconcile_views`'s — exact — and ``diff_keys``
+    is the bounded first-N sample of the keys that differ (missing, extra, or
+    value-divergent).
+    """
+
+    label: str
+    truth_count: int
+    cache_count: int
+    truth_digest: str
+    cache_digest: str
+    missing_in_cache: int
+    extra_in_cache: int
+    field_mismatches: int
+    diff_keys: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CompareResult:
+    """The kind-by-kind rebuild diff: one :class:`KindDiff` per label (#15905).
+
+    ``total_divergent`` is the exact divergent-key count across every label (the
+    sum of each label's :func:`reconcile_views` ``divergent``), and ``checked``
+    is the number of keys actually compared. ``is_parity`` is true only when
+    something was compared AND nothing diverged: an empty record and an empty
+    cache agree vacuously and MUST NOT read as parity (the #1382 / #8447 class
+    :meth:`RecordReconcileResult.verdict` refuses with ``unanswerable`` for the
+    same payload). There is no digest-based parity: a digest mismatch on a
+    stored-form difference (vector width) is a byte difference, not a
+    divergence, and only the comparison counts decide parity.
+
+    ``not_hot`` carries the partial-declaration residency misses excluded from
+    the comparison (the same figure :class:`RecordReconcileResult` reports), so
+    the by-kind view cannot hide keys the declaration did not cover.
+    """
+
+    kinds: tuple[KindDiff, ...]
+    total_divergent: int
+    checked: int = 0
+    not_hot: int = 0
+
+    @property
+    def is_parity(self) -> bool:
+        """Clean rebuild parity — fail-closed on zero compared keys."""
+        return self.checked > 0 and self.total_divergent == 0
+
+    def as_dict(self) -> dict:
+        """The machine-readable shape (JSON-safe — tuples become lists)."""
+        return {
+            "total_divergent": self.total_divergent,
+            "checked": self.checked,
+            "not_hot": self.not_hot,
+            "is_parity": self.is_parity,
+            "kinds": [
+                {
+                    "label": k.label,
+                    "truth_count": k.truth_count,
+                    "cache_count": k.cache_count,
+                    "truth_digest": k.truth_digest,
+                    "cache_digest": k.cache_digest,
+                    "missing_in_cache": k.missing_in_cache,
+                    "extra_in_cache": k.extra_in_cache,
+                    "field_mismatches": k.field_mismatches,
+                    "diff_keys": list(k.diff_keys),
+                }
+                for k in self.kinds
+            ],
+        }
+
+    def render(self) -> str:
+        """A per-label operator summary — the diff, one line per kind."""
+        if not self.kinds:
+            return "by-kind: nothing compared"
+        if self.checked == 0:
+            state = "UNANSWERABLE (nothing compared)"
+        else:
+            state = "PARITY" if self.is_parity else "DIVERGENT"
+        lines = [
+            f"by-kind: {state} "
+            f"({self.total_divergent} divergent key(s) across "
+            f"{self.checked} checked key(s), {len(self.kinds)} label(s))"
+        ]
+        if self.not_hot:
+            lines.append(
+                f"  not_hot={self.not_hot} — residency, not divergence")
+        for k in self.kinds:
+            state = "match" if k.truth_digest == k.cache_digest else "DIFFER"
+            lines.append(
+                f"  {k.label}: record={k.truth_count} cache={k.cache_count} "
+                f"digest={state} missing_in_cache={k.missing_in_cache} "
+                f"extra_in_cache={k.extra_in_cache} "
+                f"field_mismatches={k.field_mismatches}"
+            )
+            if k.diff_keys:
+                lines.append(f"    diff_keys={list(k.diff_keys)}")
+        return "\n".join(lines)

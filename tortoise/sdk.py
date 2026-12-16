@@ -57322,6 +57322,7 @@ class TortoiseSDK:
                     f"ended_scope and search as before."
                 )
         from .search_engine import (  # noqa: I001
+            QueryCapExceededError,
             classify_query, degradation_chain, rrf_fusion,
             _POINT_IDENTITY, annotate_ep_batch, get_relationships_bounded,
             fetch_point_epistemic_state, fallback_tfidf,
@@ -57373,7 +57374,9 @@ class TortoiseSDK:
         if entity_type not in ("point", "event", "subject", "document", "object", "operator", "source"):
             raise ValueError(f"entity_type must be 'point', 'event', 'subject', 'document', 'object', 'operator', or 'source', got {entity_type!r}")
         if limit < 1 or limit > 10000:
-            raise ValueError(f"limit must be 1-10000, got {limit}")
+            raise QueryCapExceededError(
+                "limit", 10000, observed=limit,
+                hint="limit must be 1-10000; lower the page size and paginate")
         if not (0.0 <= threshold <= 1.0):
             raise ValueError(f"threshold must be 0.0-1.0, got {threshold}")
         if not (0.0 <= min_confidence <= 1.0):
@@ -62380,8 +62383,12 @@ class TortoiseSDK:
             combine_residency,
         )
 
+        from .search_engine import QueryCapExceededError
+
         if limit < 1 or limit > 10000:
-            raise ValueError(f"limit must be 1-10000, got {limit}")
+            raise QueryCapExceededError(
+                "limit", 10000, observed=limit,
+                hint="limit must be 1-10000; lower the page size and paginate")
         # A JSON `2.0` IS the number two (see `_whole_limit`), and three sites
         # below need a real int: `pool`, `page_limit=limit`, and the served-page
         # `[:limit]` slice. Normalised here, once, for all three.
@@ -62895,13 +62902,16 @@ class TortoiseSDK:
         and sorted after every live gap.
         """
         from .ranking import GapsRanker
+        from .search_engine import QueryCapExceededError
 
         if query is None and kind is None:
             raise ValueError(
                 "recall_gaps needs a topic query (topic scope) or a kind "
                 "(population scan) to define the candidate pool")
         if limit < 1 or limit > 10000:
-            raise ValueError(f"limit must be 1-10000, got {limit}")
+            raise QueryCapExceededError(
+                "limit", 10000, observed=limit,
+                hint="limit must be 1-10000; lower the page size and paginate")
         # Same door gate as `_recall_state`: the `[:limit]` cut below is the same
         # float-as-slice-bound crash, so it shares `_whole_limit`.
         limit = _whole_limit(limit, door="recall_gaps")
