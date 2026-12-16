@@ -21,10 +21,12 @@ from .demand import demand_tile_inventory
 from .exceptions import CalibrationError, UnaddressableClaimError
 from .pack_registry import bare_edge_refusal
 from .relation_candidates import _STRUCTURAL_PREDICATES, legal_relation_candidates, suggest_relation
+from .relation_guards import declared_write_plan
 from .sense_making import (
     ReadVisibilityPolicy,
     SenseMakingNotFoundError,
     _ro_resolve_entity,
+    _safe_registry,
     build_workspace_url,
     decision_argument_graph,
     entity_history_and_sources,
@@ -33,7 +35,7 @@ from .sense_making import (
     list_sense_making_goals,
     search_entities,
 )
-from .weights import MITIGATION_MODULATOR_LADDER
+from .weights import ANNOTATION_TERM_NEUTRAL, MITIGATION_MODULATOR_LADDER, mitigation_multiplier
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +103,11 @@ async def _authorize_workspace_access(
     role = org.get("membership_role")
     role_allows_write = role is None or role in _DATA_WRITE_ROLES
     scopes = list(org.get("scopes") or ())
-    scope_allows_write = bool(org.get("legacy_full_access")) or "graphs:write" in scopes
+    scope_allows_write = (
+        bool(org.get("legacy_full_access"))
+        or (org.get("key_id") is None and bool(org.get("org_id")))
+        or "graphs:write" in scopes
+    )
     can_write = bool(role_allows_write and scope_allows_write)
 
     if action == "write" and not role_allows_write:
@@ -571,48 +577,44 @@ async def post_relations_link(
     if refusal is not None:
         raise HTTPException(status_code=422, detail=refusal)
 
+    need_draft_src = not req.from_id and isinstance(req.draft_source, Mapping)
+    need_draft_dst = not req.to_id and isinstance(req.draft_target, Mapping)
     approved_kinds: list[str] = []
-    for draft in (req.draft_source, req.draft_target):
-        if isinstance(draft, Mapping) and draft.get("kind"):
-            approved_kinds.append(str(draft["kind"]))
+    if need_draft_src and req.draft_source.get("kind"):
+        approved_kinds.append(str(req.draft_source["kind"]))
+    if need_draft_dst and req.draft_target.get("kind"):
+        approved_kinds.append(str(req.draft_target["kind"]))
+
+    def _create_draft_entity(sdk: Any, spec: Mapping[str, Any], role_name: str) -> str:
+        dlayer = str(spec.get("layer") or "Object").lower()
+        dkind = str(spec.get("kind") or "")
+        dtitle = str(spec.get("title") or spec.get("name") or spec.get("url") or "")
+        if not dtitle:
+            raise ValueError(f"{role_name} title is required")
+        kw: dict[str, Any] = {"status": "draft"}
+        if dlayer == "point":
+            kw["pointKind"] = dkind or "statement"
+        elif dlayer == "subject":
+            kw["subjectKind"] = dkind or "team"
+        elif dlayer == "event":
+            kw["eventKind"] = dkind or "decision"
+        elif dlayer in ("document", "source", "diary"):
+            if dkind:
+                kw["documentKind" if dlayer == "document" else "sourceType"] = dkind
+        else:
+            dlayer = "object"
+            kw["objectKind"] = dkind or "core:WorkItem"
+        return sdk.create_entity(dlayer, dtitle, **kw)["node"]["id"]
 
     def _do(sdk):
         from_id = req.from_id
         to_id = req.to_id
         created_nodes = 0
-        if not from_id and isinstance(req.draft_source, Mapping):
-            dlayer = str(req.draft_source.get("layer") or "Object").lower()
-            dkind = str(req.draft_source.get("kind") or "")
-            dtitle = str(req.draft_source.get("title") or req.draft_source.get("name") or "")
-            if not dtitle:
-                raise ValueError("draft_source title is required")
-            kw: dict[str, Any] = {"status": "draft"}
-            if dlayer == "point":
-                kw["pointKind"] = dkind or "statement"
-            elif dlayer == "subject":
-                kw["subjectKind"] = dkind or "team"
-            elif dlayer == "event":
-                kw["eventKind"] = dkind or "decision"
-            else:
-                kw["objectKind"] = dkind or "core:WorkItem"
-            from_id = sdk.create_entity(dlayer, dtitle, **kw)["node"]["id"]
+        if need_draft_src and isinstance(req.draft_source, Mapping):
+            from_id = _create_draft_entity(sdk, req.draft_source, "draft_source")
             created_nodes += 1
-        if not to_id and isinstance(req.draft_target, Mapping):
-            dlayer = str(req.draft_target.get("layer") or "Object").lower()
-            dkind = str(req.draft_target.get("kind") or "")
-            dtitle = str(req.draft_target.get("title") or req.draft_target.get("name") or "")
-            if not dtitle:
-                raise ValueError("draft_target title is required")
-            kw = {"status": "draft"}
-            if dlayer == "point":
-                kw["pointKind"] = dkind or "statement"
-            elif dlayer == "subject":
-                kw["subjectKind"] = dkind or "team"
-            elif dlayer == "event":
-                kw["eventKind"] = dkind or "decision"
-            else:
-                kw["objectKind"] = dkind or "core:WorkItem"
-            to_id = sdk.create_entity(dlayer, dtitle, **kw)["node"]["id"]
+        if need_draft_dst and isinstance(req.draft_target, Mapping):
+            to_id = _create_draft_entity(sdk, req.draft_target, "draft_target")
             created_nodes += 1
 
         if not from_id or not to_id:
@@ -620,10 +622,15 @@ async def post_relations_link(
         if visibility is not None and (not visibility.allows_node(from_id) or not visibility.allows_node(to_id)):
             raise SenseMakingNotFoundError("Endpoint entity not found")
 
+        plan = declared_write_plan(pred)
+        plan_paths = tuple(plan.get("paths") or ()) if plan else ()
+        plan_mechs = tuple(plan.get("mechanisms") or ()) if plan else ()
+        is_structural = pred in _STRUCTURAL_PREDICATES or ("structural" in plan_paths and not req.operator)
+
         if pred == "coherence":
             res = sdk._create_operator("coherence", from_id, [to_id], direction=req.direction or "->")
             op_id = res.get("id")
-        elif pred in _STRUCTURAL_PREDICATES:
+        elif is_structural and not req.operator:
             res = sdk.link_entities(pred, from_id, to_id, direction=None)
             op_id = None
         elif pred == "mutuallySupportive":
@@ -639,30 +646,38 @@ async def post_relations_link(
                 to_id,
                 operator=True,
                 direction=req.direction or "->",
-                confidence=req.confidence,
-                weight=req.weight,
             )
             op_id = res.get("id")
         elif req.operator:
-            res = sdk.link_entities(
-                "IMPL",
-                from_id,
-                to_id,
-                operator=True,
-                label=req.label or pred,
-                direction=req.direction or "->",
-                confidence=req.confidence,
-                weight=req.weight,
-            )
+            op_mech = plan_mechs[0] if plan_mechs else "IMPL"
+            if pred in ("NAND", "refutes"):
+                op_mech = "NAND"
+            elif pred in ("IMPL", "supports", "addresses", "measuredBy", "hasTarget"):
+                op_mech = "IMPL"
+            if op_mech == "coherence":
+                res = sdk._create_operator("coherence", from_id, [to_id], direction=req.direction or "->")
+            else:
+                res = sdk.link_entities(
+                    op_mech,
+                    from_id,
+                    to_id,
+                    operator=True,
+                    label=None if pred in ("IMPL", "NAND") and not req.label else (req.label or pred),
+                    direction=req.direction or "->",
+                )
             op_id = res.get("id")
         else:
+            extra: dict[str, Any] = {}
+            if req.confidence is not None:
+                extra["confidence"] = req.confidence
+            if req.weight is not None:
+                extra["weight"] = req.weight
             res = sdk.link_entities(
                 pred,
                 from_id,
                 to_id,
                 direction=req.direction or "->",
-                confidence=req.confidence,
-                weight=req.weight,
+                **extra,
             )
             op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
 
@@ -680,7 +695,7 @@ async def post_relations_link(
         scoped_org,
         _do,
         op="sense_making.relation_link",
-        check_limit=bool(req.draft_source or req.draft_target),
+        check_limit=need_draft_src or need_draft_dst,
         approved_kinds=approved_kinds,
     )
 
@@ -696,7 +711,10 @@ async def post_goal_target(
     scoped_org, _, visibility = await _authorize_workspace_access(
         org, "write", "sense_making.goal_target", graph_id=req.graph_id or graph_id
     )
-    comp = goal_judgement.canonical_comparator(req.comparator)
+    try:
+        comp = goal_judgement.canonical_comparator(req.comparator)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     approved = ["core:target"]
     if not req.indicator_id and req.indicator_kind:
         approved.append(req.indicator_kind)
@@ -711,6 +729,8 @@ async def post_goal_target(
         if req.indicator_id:
             ind_id = req.indicator_id
             if visibility is not None and not visibility.allows_node(ind_id):
+                raise SenseMakingNotFoundError(f"Indicator not found: {ind_id!r}")
+            if _ro_resolve_entity(sdk._get_proj().g, ind_id) is None:
                 raise SenseMakingNotFoundError(f"Indicator not found: {ind_id!r}")
             ind_props: dict[str, Any] = {}
             if req.source_type is not None:
@@ -797,7 +817,10 @@ async def patch_sense_making_entity(
     raw = req.model_dump(exclude_unset=True)
     updates = {k: v for k, v in raw.items() if k in _PATCH_ALLOWED_FIELDS and v is not None}
     if "comparator" in updates:
-        updates["comparator"] = goal_judgement.canonical_comparator(str(updates["comparator"]))
+        try:
+            updates["comparator"] = goal_judgement.canonical_comparator(str(updates["comparator"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not updates:
         raise HTTPException(status_code=422, detail="No allowlisted fields supplied to update.")
 
@@ -825,8 +848,11 @@ async def patch_sense_making_entity(
             ind_id = req.indicator_id
             if not (goal_id and ind_id):
                 rows = g.ro_query(
-                    "MATCH (g)-[:measuredBy|IMPL*1..2]->(ind)-[:hasTarget|IMPL*1..2]->(t {id:$tid}) "
-                    "RETURN g.id, ind.id LIMIT 1",
+                    "MATCH (g)-[:measuredBy|IMPL]->(ind)-[:hasTarget|IMPL]->(t {id:$tid}) "
+                    "WHERE coalesce(g.is_operator, false) = false "
+                    "AND coalesce(ind.is_operator, false) = false "
+                    "AND coalesce(g.status, 'live') <> 'archived' "
+                    "RETURN coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) LIMIT 1",
                     params={"tid": entity_id},
                 ).result_set
                 if rows:
@@ -933,7 +959,17 @@ async def post_retract_entity(
             raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
         labels_list, props = resolved
         raw_kind = str(props.get("objectKind") or props.get("subjectKind") or props.get("pointKind") or "")
-        is_goal_obj = raw_kind in ("goal", "core:goal") and ("Object" in labels_list or "Subject" in labels_list)
+        reg = _safe_registry()
+        goal_kinds = set(reg.read_filter_kinds("goal")) if reg is not None else {"goal", "core:goal"}
+        has_live_goal_state = props.get("goalState") not in (None, "", "abandoned", "superseded")
+        is_goal_obj = (
+            ("Object" in labels_list or "Subject" in labels_list)
+            and (
+                raw_kind in goal_kinds
+                or f"core:{raw_kind}" in goal_kinds
+                or has_live_goal_state
+            )
+        )
 
         if is_goal_obj:
             # #13035 atomic goal coherence: archive & mark abandoned in one call
@@ -988,7 +1024,7 @@ async def delete_operator_endpoint(
         ).result_set
         if not rows:
             raise SenseMakingNotFoundError(f"Operator not found: {operator_id!r}")
-        deleted = bool(sdk.delete_knowledge(operator_id))
+        deleted = bool(sdk._delete(operator_id))
         return {"operator_id": operator_id, "deleted": deleted}, 0, "operator", operator_id, None
 
     return await _run_write(request, scoped_org, _do, op="sense_making.operator_delete")
@@ -1034,12 +1070,33 @@ async def post_operator_adjust(
                 credibility=req.credibility,
             )
         else:
-            res = sdk.adjust_relationship(
+            point = sdk._get_point(operator_id)
+            if not point or not point.get("id"):
+                rec_op = sdk._lookup_nodes_in_record([operator_id], labels=("Point",)).get(operator_id)
+                if rec_op is not None:
+                    point = rec_op[1]
+            if not point:
+                raise SenseMakingNotFoundError(f"Operator {operator_id!r} not found")
+            if not point.get("id"):
+                raise ValueError(
+                    f"Operator {operator_id!r} could not be read back; refusing partial annotation."
+                )
+            req_vals = {
+                "bias": (req.bias, point.get("annotator_bias")),
+                "precision": (req.precision, point.get("annotator_precision")),
+                "consistency": (req.consistency, point.get("annotator_consistency")),
+                "directness": (req.directness, point.get("annotator_directness")),
+            }
+            resolved_terms = {
+                term: (new_v if new_v is not None else (ANNOTATION_TERM_NEUTRAL if cur_v is None else cur_v))
+                for term, (new_v, cur_v) in req_vals.items()
+            }
+            res = sdk._annotate_operator(
                 operator_id,
-                bias=req.bias,
-                precision=req.precision,
-                consistency=req.consistency,
-                directness=req.directness,
+                bias=resolved_terms["bias"],
+                precision=resolved_terms["precision"],
+                consistency=resolved_terms["consistency"],
+                directness=resolved_terms["directness"],
             )
         return {"operator_id": operator_id, "result": res}, 0, "operator", operator_id, None
 
@@ -1056,11 +1113,23 @@ async def post_relations_mitigate(
     scoped_org, _, visibility = await _authorize_workspace_access(
         org, "write", "relations.mitigate", graph_id=req.graph_id or graph_id
     )
+    reason_clean = (req.reason or "").strip()
+    if not reason_clean:
+        raise HTTPException(status_code=422, detail="Mitigation reason must be non-empty.")
     if req.charge == "increase" and req.magnitude == "decisive":
         raise HTTPException(
             status_code=422,
             detail="Combining increase charge with decisive magnitude is not permitted on MITIGATION_MODULATOR_LADDER.",
         )
+    if req.magnitude is not None:
+        if req.magnitude not in MITIGATION_MODULATOR_LADDER:
+            raise HTTPException(status_code=422, detail=f"Invalid magnitude: {req.magnitude!r}")
+        charge_val = req.charge or "decrease"
+        mitigation_multiplier(charge_val, req.magnitude)
+    if req.charge is not None and req.charge not in ("decrease", "increase"):
+        raise HTTPException(status_code=422, detail=f"Invalid charge: {req.charge!r}")
+    if req.strength is not None and not (0.0 <= req.strength <= 1.0):
+        raise HTTPException(status_code=422, detail="strength must be in [0, 1]")
 
     def _do(sdk):
         g = sdk._get_proj().g
@@ -1071,12 +1140,29 @@ async def post_relations_mitigate(
         if _ro_resolve_entity(g, req.source_id) is None or _ro_resolve_entity(g, req.target_id) is None:
             raise SenseMakingNotFoundError("Source or target entity not found")
 
-        # 1. Neutralize superseded direct edge first so EP replay never double-counts
-        sdk.link_entities(req.mechanism, req.source_id, req.target_id, operator=False, direction="-")
+        # 1. Inspect existing direct edge first so we never conjure a phantom `direction='-'` edge
+        active_direct_rows = g.ro_query(
+            f"MATCH (s)-[r:{req.mechanism}]->(t) "
+            "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
+            "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+            "AND coalesce(r.direction, '->') <> '-' "
+            "RETURN coalesce(r.direction, '->') LIMIT 1",
+            params={"sid": req.source_id, "tid": req.target_id},
+        ).result_set
+        orig_dir = str(active_direct_rows[0][0]) if active_direct_rows else "->"
+        if active_direct_rows:
+            sdk.link_entities(req.mechanism, req.source_id, req.target_id, operator=False, direction="-")
 
-        # 2. Resolve or mint the carrying operator via canonical decide_wiring helper
-        op_id, created, err = decide_wiring.resolve_or_create_operator(
-            sdk, sdk._get_proj(), req.mechanism, req.source_id, req.target_id, req.label, {}
+        # 2. Resolve or mint the carrying operator preserving direction via create_kwargs
+        op_id, reused, err = decide_wiring.resolve_or_create_operator(
+            sdk,
+            sdk._get_proj(),
+            req.mechanism,
+            req.source_id,
+            req.target_id,
+            req.label,
+            {},
+            create_kwargs={"direction": orig_dir},
         )
         if not op_id:
             raise ValueError(err or "Could not resolve or create carrying operator")
@@ -1091,16 +1177,17 @@ async def post_relations_mitigate(
             mit_kw["strength"] = req.strength
         mit = sdk._mitigate_operator(
             op_id,
-            req.reason.strip(),
+            reason_clean,
             **mit_kw,
         )
+        created_flag = not bool(reused)
         return (
             {
                 "operator_id": op_id,
-                "operator_created": created,
+                "operator_created": created_flag,
                 "mitigation": mit,
             },
-            1,
+            1 if created_flag else 0,
             "operator",
             op_id,
             {"source_id": req.source_id, "target_id": req.target_id},
