@@ -84,6 +84,7 @@ export function MapView({
   const historySeqRef = useRef(0)
   const autoSelectedTargetRef = useRef(null)
   const lastSyncedHashRef = useRef(null)
+  const lastRequestedKeyRef = useRef(null)
 
   // Registry mode assigns the default graph a generated `g_…` id rather than
   // the literal 'default'. Resolve it BEFORE any workspace read so a mount does
@@ -187,6 +188,9 @@ export function MapView({
 
   const reloadWorkspace = useCallback(async () => {
     if (!orgId) return
+    lastRequestedKeyRef.current = targetKey(
+      orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId,
+    )
     const seq = ++loadSeqRef.current
     setLoading(true)
     setUnavailableError('')
@@ -202,6 +206,7 @@ export function MapView({
         }
         if (autoSelected) {
           autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'decision', null, targetDid, null)
+          lastRequestedKeyRef.current = autoSelectedTargetRef.current
           setMode('decision')
           setSelectedDecisionId(targetDid)
           setSelectedGoalId(null)
@@ -229,6 +234,7 @@ export function MapView({
         }
         if (autoSelected) {
           autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'goal', targetGid, null, null)
+          lastRequestedKeyRef.current = autoSelectedTargetRef.current
           setMode('goal')
           setSelectedGoalId(targetGid)
           setSelectedDecisionId(null)
@@ -326,6 +332,9 @@ export function MapView({
       autoSelectedTargetRef.current = null
       return
     }
+    // A graphsStatus transition (e.g. a retry finishing) only changes
+    // graphsPending — do not refetch a workspace key that was already read.
+    if (lastRequestedKeyRef.current === currentKey) return
     setCascade(null)
     setDecisionGraph(null)
     setConnectState(null)
@@ -376,6 +385,9 @@ export function MapView({
     setFeeds(null)
     setCascade(null)
     setDecisionGraph(null)
+    setConnectState(null)
+    setPickModeActive(false)
+    setCanWrite(false)
     setHistoryState({ data: null, loading: false, error: '' })
     setActionError('')
     setUnavailableError('')
@@ -471,7 +483,7 @@ export function MapView({
   // The Day-1 CTA belongs only to a SUCCESSFUL empty read: not before the first
   // load, not while loading, and not beside an error banner.
   const isEmptyGraph =
-    loadedOnce && !loading && goals.length === 0 && decisions.length === 0 && !unavailableError && !actionError
+    loadedOnce && !loading && !graphsPending && goals.length === 0 && decisions.length === 0 && !unavailableError && !actionError
 
   const hasSpatialCanvas = (mode === 'goal' && cascade) || (mode === 'decision' && decisionGraph)
   const isLoadingCanvas =
