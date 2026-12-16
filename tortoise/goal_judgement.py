@@ -1072,6 +1072,7 @@ def latest_readings(
     event_kind: str | None = "measurement",
     limit: int = 100,
     since: Any = None,
+    admit_node: Callable[[object], bool] | None = None,
 ) -> list[Reading]:
     """Up to ``limit`` readings recorded about ``indicator_id``, newest first.
 
@@ -1394,6 +1395,8 @@ def latest_readings(
         )
     if since is not None:
         out = [r for r in out if instant_at_or_after(r.started_at, since)]
+    if admit_node is not None:
+        out = [r for r in out if r.reading_id and admit_node(r.reading_id)]
     out.sort(key=_newest_first_key, reverse=True)
     return out[:limit]
 

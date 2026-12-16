@@ -178,6 +178,14 @@ def _admit_node(visibility: ReadVisibilityPolicy | None, entity_id: object) -> b
     return bool(visibility.allows_node(entity_id))
 
 
+def _visibility_admitter_reader(
+    visibility: ReadVisibilityPolicy | None,
+):
+    if visibility is None:
+        return None
+    return lambda eid: _admit_node(visibility, eid)
+
+
 def _admit_edge(
     visibility: ReadVisibilityPolicy | None,
     src_id: object,
@@ -1093,7 +1101,10 @@ def _collect_indicator_surface(
         readings_list: list[dict[str, Any]] = []
         if not boundary_unreadable:
             try:
-                raw_readings = latest_readings(sdk, iid, limit=12, since=boundary)
+                raw_readings = latest_readings(
+                    sdk, iid, limit=12, since=boundary,
+                    admit_node=_visibility_admitter_reader(visibility),
+                )
             except Exception as exc:
                 logger.warning("Failed latest_readings for indicator %s: %s", iid, exc)
                 raw_readings = []
@@ -2280,7 +2291,10 @@ def entity_history_and_sources(
         boundary = definition_boundary(sdk, eid)
         if boundary is not BOUNDARY_UNREADABLE:
             try:
-                raw_r = latest_readings(sdk, eid, limit=cap, since=boundary)
+                raw_r = latest_readings(
+                    sdk, eid, limit=cap, since=boundary,
+                    admit_node=_visibility_admitter_reader(visibility),
+                )
                 readings = [
                     {
                         "reading_id": r.reading_id,

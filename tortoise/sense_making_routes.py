@@ -27,7 +27,7 @@ from . import (
 from .demand import demand_tile_inventory
 from .exceptions import CalibrationError, UnaddressableClaimError
 from .pack_registry import bare_edge_refusal
-from .relation_candidates import _STRUCTURAL_PREDICATES, legal_relation_candidates, suggest_relation
+from .relation_candidates import legal_relation_candidates, suggest_relation
 from .relation_guards import canonical_predicate, declared_write_plan
 from .relation_write import _declared_direction_for, _direction_for
 from .sense_making import (
@@ -474,7 +474,8 @@ def _visible_judgement_exists(sdk: Any, indicator_id: str, target: Any, visibili
     if boundary is goal_judgement.BOUNDARY_UNREADABLE:
         return False
     raw = goal_judgement.latest_readings(
-        sdk, indicator_id, limit=max(100, target.dwell), since=boundary
+        sdk, indicator_id, limit=max(100, target.dwell), since=boundary,
+        admit_node=_visibility_admitter(visibility),
     )
     return any(r.reading_id and _admit_node(visibility, r.reading_id) for r in raw)
 
@@ -510,7 +511,8 @@ def _prepare_visible_judgement(
             previous_state=prev_state,
         )
     raw = goal_judgement.latest_readings(
-        sdk, indicator_id, limit=max(100, target.dwell), since=boundary
+        sdk, indicator_id, limit=max(100, target.dwell), since=boundary,
+        admit_node=_visibility_admitter(visibility),
     )
     visible = [r for r in raw if r.reading_id and _admit_node(visibility, r.reading_id)]
     if not visible:
@@ -1171,12 +1173,14 @@ async def post_relations_link(
     if need_draft_dst and req.draft_target.get("kind"):
         approved_kinds.append(str(req.draft_target["kind"]))
 
+    from .projection.edges import STRUCTURAL_WRITE_PREDICATES
+
     plan = declared_write_plan(pred)
     plan_paths = tuple(plan.get("paths") or ()) if plan else ()
     plan_mechs = tuple(plan.get("mechanisms") or ()) if plan else ()
     plan_meanings = tuple(plan.get("meanings") or ()) if plan else ()
     plan_meaning = plan_meanings[0] if plan_meanings else None
-    is_structural = pred in _STRUCTURAL_PREDICATES or ("structural" in plan_paths and not req.operator)
+    is_structural = pred in STRUCTURAL_WRITE_PREDICATES or "structural" in plan_paths
     declared_direction = _declared_direction_for(pred)
     # The DECLARED direction, independent of what the caller asked for: the
     # structural arm below refuses an explicit direction that disagrees with it,
@@ -1233,7 +1237,7 @@ async def post_relations_link(
             status_code=422,
             detail=f"Relation {pred!r} is operator-mediated; operator=False is not supported.",
         )
-    if req.operator is True and (pred in _STRUCTURAL_PREDICATES or (is_structural and pred not in ("addresses", "measuredBy", "hasTarget"))):
+    if req.operator is True and is_structural and pred not in ("addresses", "measuredBy", "hasTarget"):
         raise HTTPException(
             status_code=422,
             detail=(
@@ -1418,6 +1422,44 @@ async def post_relations_link(
     )
 
 
+def _rollback_target_judgements(
+    sdk: Any, goal_id: str, indicator_id: str | None, target_id: str | None
+) -> None:
+    """Delete any live judgement written for a target being rolled back."""
+    if not target_id:
+        return
+    try:
+        live = goal_judgement.live_judgements(
+            sdk, goal_id=goal_id, indicator_id=indicator_id, target_id=target_id
+        )
+    except Exception as exc:
+        logger.warning("failed to inspect judgements for rollback of %s: %s", target_id, exc)
+        return
+    for item in live:
+        jid = item.get("id")
+        if not jid:
+            continue
+        try:
+            rows = sdk._get_proj().g.ro_query(
+                "MATCH (p:Point {id:$pid})-[:INPUT]->(op:Point)-[:IMPL]->(g) "
+                "WHERE g.id = $gid RETURN op.id",
+                params={"pid": jid, "gid": goal_id},
+            ).result_set
+        except Exception:
+            rows = []
+        for row in rows:
+            oid = row[0] if row else None
+            if oid:
+                try:
+                    sdk.delete_knowledge(str(oid))
+                except Exception as exc:
+                    logger.warning("failed to roll back judgement operator %s: %s", oid, exc)
+        try:
+            sdk.delete_knowledge(str(jid))
+        except Exception as exc:
+            logger.warning("failed to roll back judgement point %s: %s", jid, exc)
+
+
 @router.post("/sense-making/goals/{goal_id}/targets")
 async def post_goal_target(
     goal_id: str,
@@ -1444,6 +1486,7 @@ async def post_goal_target(
         # with the first goal's target and refused a normal second-goal request
         # with advice ("pass its id") the request schema cannot satisfy.
         goal_label = str(goal_res[1].get("name") or goal_cid).strip()
+        goal_state_snapshot = goal_res[1].get("goalState")
 
         created_nodes = 0
         created_ids: list[str] = []
@@ -1527,6 +1570,7 @@ async def post_goal_target(
                 )
             goal_view = goal_cascade_projection(sdk, goal_cid, visibility=visibility)
         except Exception:
+            _rollback_target_judgements(sdk, goal_cid, ind_id, tgt_id)
             if created_has_target_edge and ind_id and tgt_id:
                 try:
                     _link_with_visibility(sdk, visibility, "hasTarget", ind_id, tgt_id, direction="-")
@@ -1547,13 +1591,10 @@ async def post_goal_target(
                     sdk.update_knowledge(ind_id, **ind_snapshot)
                 except Exception:
                     logger.warning("failed to restore indicator props for %s", ind_id)
-            if isinstance(judgement, Mapping) and judgement.get("written"):
-                for jid in (judgement.get("operator_id"), judgement.get("point_id")):
-                    if jid:
-                        try:
-                            sdk.delete_knowledge(str(jid))
-                        except Exception:
-                            logger.warning("failed to roll back judgement node %s", jid)
+            try:
+                sdk.update_knowledge(goal_cid, goalState=goal_state_snapshot)
+            except Exception:
+                logger.warning("failed to restore goalState for %s", goal_cid)
             raise
         nodes_written = created_nodes + _judgement_nodes_written(judgement)
         return (

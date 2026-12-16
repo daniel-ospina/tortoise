@@ -686,3 +686,27 @@ def test_argument_graph_honours_flow_direction_for_signal(sdk_factory):
         assert rev_m["options"][0]["signal_label"] == "No direct evidence yet"
     finally:
         sdk.close()
+
+
+def test_indicator_readings_visibility_filter_does_not_consume_limit(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import goal_cascade_projection
+
+        goal = sdk.create_entity("object", "Reading quota goal", objectKind="core:goal")["node"]["id"]
+        ind = sdk.create_entity("object", "Reading quota indicator", objectKind="dev:doraMetric")["node"]["id"]
+        sdk.link_entities("measuredBy", goal, ind, direction="->")
+        rids = []
+        for i in range(13):
+            rid = sdk.create_entity(
+                "event", f"Reading {i}", eventKind="measurement",
+                aboutObject=ind, value=float(i), unit="%",
+                startedAt=f"2026-12-15T10:{i:02d}:00Z",
+            )["node"]["id"]
+            rids.append(rid)
+        policy = _DenySetPolicy(set(rids[1:]))
+        proj = goal_cascade_projection(sdk, goal, visibility=policy)
+        readings = proj["indicators"][0]["readings"]
+        assert [r["reading_id"] for r in readings] == [rids[0]]
+    finally:
+        sdk.close()

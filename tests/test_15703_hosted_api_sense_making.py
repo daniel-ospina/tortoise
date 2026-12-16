@@ -525,6 +525,28 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         client.post("/v1/relations/link", json={"from_id": feat_id, "to_id": cap_id, "predicate": "realises"}).status_code
         == 200
     )
+    assert client.post(
+        "/v1/relations/link",
+        json={"from_id": feat_id, "to_id": cap_id, "predicate": "realises", "operator": True},
+    ).status_code == 422
+    sdk_struct = seed_sdk()
+    try:
+        src_obj = sdk_struct.create_entity("object", "Reference source", objectKind="core:WorkItem")["node"]["id"]
+        dst_obj = sdk_struct.create_entity("object", "Reference target", objectKind="core:WorkItem")["node"]["id"]
+        src_pt = sdk_struct.create_entity("point", "Derived source", status="live")["node"]["id"]
+        dst_pt = sdk_struct.create_entity("point", "Derived target", status="live")["node"]["id"]
+    finally:
+        sdk_struct.close()
+    for pred, from_id, to_id in (
+        ("references", src_obj, dst_obj),
+        ("authoredBy", src_obj, dst_obj),
+        ("wasDerivedFrom", src_pt, dst_pt),
+    ):
+        link_r = client.post(
+            "/v1/relations/link",
+            json={"from_id": from_id, "to_id": to_id, "predicate": pred},
+        )
+        assert link_r.status_code == 200, (pred, link_r.text)
     ret_subgoal = client.post(f"/v1/sense-making/entities/{sub_goal_id}/retract", json={})
     assert ret_subgoal.status_code == 200, ret_subgoal.text
     assert ret_subgoal.json()["status"] == "archived"
@@ -1031,5 +1053,39 @@ def test_decision_select_close_readings_skip_visibility_denied_options(sense_mak
             params={"oid": opt_b},
         ).result_set
         assert rows[0][0] == 0
+    finally:
+        sdk2.close()
+
+
+def test_goal_target_rolls_back_derived_state_when_projection_fails(sense_making_client, monkeypatch):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Rollback goal", objectKind="core:goal")["node"]["id"]
+        ind = sdk.create_entity("object", "Rollback indicator", objectKind="dev:doraMetric")["node"]["id"]
+        sdk.create_entity(
+            "event", "Rollback reading", eventKind="measurement",
+            aboutObject=ind, value=1.0, unit="%", startedAt="2026-12-15T10:00:00Z",
+        )
+    finally:
+        sdk.close()
+
+    import tortoise.sense_making_routes as smr
+    from tortoise import goal_judgement as gj
+
+    def _boom(*_a, **_kw):
+        raise RuntimeError("projection failed after derived writes")
+
+    monkeypatch.setattr(smr, "goal_cascade_projection", _boom)
+    resp = client.post(
+        f"/v1/sense-making/goals/{goal}/targets",
+        json={"indicator_id": ind, "comparator": "<=", "threshold": 2.0, "dwell": 1},
+    )
+    assert resp.status_code == 500
+    sdk2 = seed_sdk()
+    try:
+        assert gj.live_judgements(sdk2, goal_id=goal, indicator_id=ind) == []
+        assert not (sdk2.get_entity(goal) or {}).get("goalState")
     finally:
         sdk2.close()
