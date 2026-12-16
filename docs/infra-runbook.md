@@ -1486,8 +1486,11 @@ that put the encoder in the SERVING process are gated on the seam's backing, so 
 
 Both existed only to make the *in-process* forward pass warm; with the encode elsewhere they are
 432 MB resident that nothing consults (3.66 GB with two overlapping loads, #13674). No lever has to
-be set: the gate is `embed_seam.encodes_in_process()`, read from the `TORTOISE_EMBED_BACKING`
-value. ⛔ The gate is on those KICKS plus the two READINESS BOUNDS
+be set: the gate is `embed_seam.encodes_in_process() or
+embed_seam.write_encodes_in_process()`, read from the `TORTOISE_EMBED_BACKING` /
+`TORTOISE_EMBED_WRITE_BACKING` values — a remote query lane with an independent
+`inprocess` write lane STILL runs the forward pass here, so it keeps the warm-up on.
+⛔ The gate is on those KICKS plus the two READINESS BOUNDS
 (`EmbeddingModel.await_write_ready_reason` / `await_read_ready_reason`), because with the encoder
 elsewhere their only effect was to start a local load and then decline the write that triggered it.
 It is deliberately NOT inside `start_warm_up` itself — those bounds read that call's return value as
@@ -1495,7 +1498,9 @@ It is deliberately NOT inside `start_warm_up` itself — those bounds read that 
 
 ⛔ **A bounded WRITE declines — `backing_cold` — while the backing is BOOTING, and pays nothing.**
 `encode_for_row(bounded=True)` keeps #13224's promise (a create never waits for setup it did not
-trigger): if `embed_seam.backing_booting()` is true the derived row is stored without a vector and
+trigger): if `embed_seam.write_backing_booting()` is true (the write lane's own
+phase — `backing_booting()` when both lanes share a backing) the derived row is stored
+without a vector and
 `graph-scripts/backfill_embeddings.py` re-encodes it once the backing answers. The alternative —
 carrying on into the seam — would charge the worker's BOOT to the create (#4055/#13224 forbid
 exactly that), so it is refused by design. ⛔ The predicate is the BACKING's phase, not the lever:
@@ -1517,8 +1522,10 @@ those calls block on the seam, which waits out the boot under
 slow rather than wrong. That is the deliberate trade, not an oversight. ⚠️ **And it is not only
 `compute_embeddings`:** the write paths that deliberately bypass the `#13224` gate —
 `encode_batch_for_store`'s turn writers, and `graph-scripts/backfill_embeddings.py` — reach the same
-`_ensure_started` under the same 600 s budget, and `_Collector.submit`'s valve does not shorten it
-because `encode_texts` bypasses the collector. Pre-seam the equivalent cold path was
+`_ensure_started` under the same 600 s budget. Local write chunks queue through
+`_Collector.submit_write`, whose valve is sized for the boot phase (so it does not
+shorten the 600 s boot), while an independent `external` / `worker` write backing runs
+directly on the caller's thread off the collector. Pre-seam the equivalent cold path was
 `EmbeddingModel.get()`, bounded by `_LOAD_TIMEOUT_S` (300 s); the 600 s branch is new, so a backfill
 run started against a cold `worker` is the slow case to expect, not a hung one.
 

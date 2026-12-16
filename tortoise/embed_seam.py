@@ -1838,6 +1838,13 @@ class _Collector:
         #: collector thread; lets a queued write chunk's ticket valve size for
         #: that phase instead of reporting a false TimeoutError (#16528).
         self._query_boot_in_flight = False
+        #: True while a query batch is collected/fired on the collector thread;
+        #: lets a queued write chunk's ticket valve account for the batch ahead,
+        #: booting or warm (#16528 review P2).
+        self._query_in_flight = False
+        #: Counter incremented each time a query batch is popped; a waiting write
+        #: chunk observes a new value and extends its valve for that batch.
+        self._query_batch_seq = 0
         #: Counter incremented each time a booting query batch is popped; a
         #: waiting write chunk observes a new value and extends its valve.
         self._query_boot_seq = 0
@@ -1910,19 +1917,26 @@ class _Collector:
             # lane worker, which is the #13528 shape this seam sits under.
             fired_by = resolve_ticket_wait_s(timeout_s)
             with self._lock:
-                write_boot_in_flight = self._write_boot_in_flight
-            if write_boot_in_flight:
-                # A query may be queued behind a write chunk that is paying a
-                # worker boot on the shared collector thread; size the valve for
-                # that phase, the write chunk's own request budget (paid after
-                # its boot), and THIS query's own post-batch call budget: the
-                # wait below is on `done`, which is set only after its encode
-                # returns (#16528 review P2).
-                fired_by = max(
-                    fired_by,
-                    resolve_ticket_wait_s(timeout_s, write_lane=True)
-                    + resolve_timeout_s()
-                    + resolve_timeout_s())
+                write_booting = self._write_boot_in_flight
+                write_busy = write_booting or self._write_in_flight
+            if write_busy:
+                # A query may be queued behind a write chunk on the shared
+                # collector thread — booting or already encoding. Size the valve
+                # for the chunk ahead (its boot if any + its own call budget) AND
+                # this query's own wait (window + its own call budget): the wait
+                # below is on `done`, set only after its encode returns (#16528
+                # review P2).
+                ahead = resolve_timeout_s()
+                if write_booting:
+                    ahead += resolve_worker_startup_s()
+                own = (max(resolve_max_wait_ms(), 0.0) / 1000.0
+                       + resolve_timeout_s()
+                       + _TICKET_WAIT_SLACK_S)
+                same_backing = resolve_write_backing() == resolve_backing()
+                if self._query_boot_phase() and not (
+                        write_booting and same_backing):
+                    own += resolve_worker_startup_s()
+                fired_by = max(fired_by, ahead + own)
             if not ticket.done.wait(fired_by):
                 # #16154: decide the ordered choice BEFORE removing/declining.
                 # A prior final refusal wins over local waiter expiry, even
@@ -2005,25 +2019,39 @@ class _Collector:
                 "not booting (#16528)", exc_info=True)
             return False
 
+    def _query_ahead_bound(self) -> tuple[float, int | None]:
+        """Pre-fire bound a queued write chunk owes the query batch ahead.
+
+        The query batch on the shared collector may be booting and/or encoding;
+        the write chunk must not time out a healthy batch ahead of it (#16528
+        review P2). Returns the bound and the batch sequence it covers.
+        """
+        with self._lock:
+            query_busy = self._query_in_flight or self._query_boot_in_flight
+            query_boot = self._query_boot_in_flight
+            seq = self._query_batch_seq
+        if not query_busy:
+            return 0.0, None
+        ahead = max(resolve_max_wait_ms(), 0.0) / 1000.0
+        if query_boot:
+            ahead += resolve_worker_startup_s()
+        ahead += resolve_timeout_s() + _TICKET_WAIT_SLACK_S
+        return ahead, seq
+
     def _write_fire_bound(self, timeout_s: float) -> tuple[float, int | None]:
-        """Bound for one write chunk to FIRE, plus the query-boot seq it covers.
+        """Bound for one write chunk to FIRE, plus the query-batch seq it covers.
 
         ``resolve_ticket_wait_s(..., write_lane=True)`` sizes the write's OWN
-        phase. A query batch ahead of it on the shared collector may be paying a
-        worker boot AND then its own encode, so that case takes the larger of the
-        write valve and the query valve plus the query call budget. The
-        host-overload yield is added because that is a legitimate pre-fire wait
-        the chunk is configured to pay (#16528 review P1).
+        phase. A query batch ahead of it on the shared collector may be booting
+        and/or encoding, so that case takes the larger of the write valve and the
+        query-ahead bound. The host-overload yield is added because that is a
+        legitimate pre-fire wait the chunk is configured to pay (#16528 review P1).
         """
         bound = resolve_ticket_wait_s(timeout_s, write_lane=True)
-        with self._lock:
-            query_boot = self._query_boot_in_flight
-            seq = self._query_boot_seq
-        if query_boot:
-            bound = max(bound,
-                        resolve_ticket_wait_s(timeout_s, write_lane=False)
-                        + resolve_timeout_s())
-        return bound + self._write_yield_budget_s(), (seq if query_boot else None)
+        ahead, seq = self._query_ahead_bound()
+        if seq is not None:
+            bound = max(bound, ahead)
+        return bound + self._write_yield_budget_s(), seq
 
     def submit_write(self, texts: Sequence[str], *,
                      timeout_s: float) -> list[list[float]] | None:
@@ -2054,18 +2082,13 @@ class _Collector:
                 break
             if ticket.fired.wait(min(remaining, self._PHASE_POLL_S)):
                 break
-            with self._lock:
-                query_boot = self._query_boot_in_flight
-                seq = self._query_boot_seq
-            if query_boot and seq != seen_seq:
+            ahead, seq = self._query_ahead_bound()
+            if seq is not None and seq != seen_seq:
                 # A query batch that arrived AFTER this write was queued popped
-                # ahead of it and is now paying a worker boot: extend once per
-                # boot so a healthy boot is not timed out.
+                # ahead of it (booting or warm): extend once per batch so a
+                # healthy batch ahead is not timed out.
                 seen_seq = seq
-                extended = (
-                    resolve_ticket_wait_s(timeout_s, write_lane=False)
-                    + resolve_timeout_s()
-                    + self._write_yield_budget_s())
+                extended = ahead + self._write_yield_budget_s()
                 fired_by = max(fired_by, extended)
                 deadline = max(deadline, time.monotonic() + extended)
         if not ticket.fired.is_set():
@@ -2123,6 +2146,7 @@ class _Collector:
                     # ``reset_seam`` promises. Decline instead (review F5).
                     with self._wakeup:
                         self._query_boot_in_flight = False
+                        self._query_in_flight = False
                     for ticket in batch:
                         self._decline(ticket, _STOPPED_BEFORE_ENCODE)
                     return
@@ -2144,6 +2168,7 @@ class _Collector:
                 finally:
                     with self._wakeup:
                         self._query_boot_in_flight = False
+                        self._query_in_flight = False
             else:
                 # #16528 — low-priority write chunk.
                 ticket = payload
@@ -2253,6 +2278,8 @@ class _Collector:
                     if self._query_boot_phase():
                         self._query_boot_in_flight = True
                         self._query_boot_seq += 1
+                    self._query_in_flight = True
+                    self._query_batch_seq += 1
                     # ⛔ THE WINDOW OPENS HERE, not at the first ticket's submission: a
                     # ticket that arrived while the previous batch was being encoded sat
                     # in the QUEUE, and that wait is not the window's doing. Anchoring
@@ -2670,16 +2697,31 @@ def _wait_direct_writes_idle(timeout_s: float) -> bool:
         return True
 
 
+def _direct_write_wait_s() -> float:
+    """How long a retiring backing waits for an in-flight direct write.
+
+    An independent ``worker`` direct write pays a full start-up boot plus its
+    request budget inside ``encode``; ``_RETIRE_JOIN_S`` alone (65 s) is shorter
+    than that legitimate call, so sizing the wait by it would kill a cold worker
+    mid-boot (#16528 review P3).
+    """
+    try:
+        return max(_RETIRE_JOIN_S,
+                   resolve_worker_startup_s() + resolve_timeout_s())
+    except Exception:  # a lever read must not fail a teardown
+        return _RETIRE_JOIN_S
+
+
 def _close_backings_when_direct_idle(
         backings: Sequence[EmbeddingBacking]) -> None:
     """Close retired ``backings`` once no direct write is inside one of them."""
-    if not _wait_direct_writes_idle(_RETIRE_JOIN_S):
+    wait_s = _direct_write_wait_s()
+    if not _wait_direct_writes_idle(wait_s):
         _logger.warning(
             "embed seam: closing retired %r backing after %.1fs — a direct "
             "write is STILL inside its backing call, so that write fails and "
             "this teardown's close is recorded as a decline (#16528)",
-            [getattr(item, "name", item) for item in backings],
-            _RETIRE_JOIN_S)
+            [getattr(item, "name", item) for item in backings], wait_s)
     for item in backings:
         with _swallow_base_exception():
             item.close()
@@ -3201,7 +3243,10 @@ def _write_lane_status(query_backing: str) -> dict:
             queued = len(collector._write_queue)
     view = {
         "backing": write_backing,
-        "independent": write_backing != query_backing,
+        # `external` always serves writes off the shared query path, even when
+        # the write lever inherits it (#16528 review P3).
+        "independent": (write_backing != query_backing
+                        or write_backing == BACKING_EXTERNAL),
         "chunk_size": resolve_write_chunk_size(),
         "host_backpressure": resolve_write_host_backpressure(),
         "yield_ms": resolve_write_yield_ms(),
