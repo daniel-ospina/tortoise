@@ -18693,14 +18693,14 @@ async def list_points(
         if kind not in allowed:
             raise HTTPException(status_code=400, detail=f"kind must be one of {sorted(allowed)}")
     _require_scope(org, "graphs:read", "list_points")
-    # #3718 (construction half of #4660): the per-request SDK is BUILT off the
-    # loop, not just used off it. In embedded mode `_make_sdk` probes the
-    # keepalive anchor (`_anchor_usable`) and may eagerly connect with the
-    # socket held, so an inline construction froze the loop on this handler's
-    # first statement even though the query below was already off-loaded. Same
-    # `_data_sdk_offloaded` twin the write lane uses (#3773) — it returns the
-    # identical SDK (`_data_sdk`), so only WHERE the call runs changes.
-    sdk = await _data_sdk_offloaded(org, attach_projection=True)
+
+    from tortoise import record_serve
+    from tortoise.cache_projection import CacheProjectionError
+    from tortoise.concept_cache import ConceptCache, expand_filter_kind_concept_ids
+    from tortoise.record_projection import RecordProjectionError, scope_connection
+
+    mode = record_serve.serve_mode()
+
     conditions = ["n.is_operator = false"]
     # #432 Task 2 / #689 / #13034: ended Points are EXCLUDED from the default
     # listing surface — tombstone contract: retrievable by id via
@@ -18728,59 +18728,212 @@ async def list_points(
     # governs what is delivered, so the route's ``le=1000`` stays the caller's
     # ceiling and no cap VALUE changes here (only its marking).
     params: dict = {"limit": limit + 1}
-    def _fetch_rows() -> list:
-        proj = sdk._get_proj()
-        q_conditions = list(conditions)
-        q_params = dict(params)
-        if kind:
-            _expanded = sdk._read_filter_kinds(kind)
-            _kcids = sdk._resolve_filter_kind_concept_ids(
-                proj, kind, entity_type="point",
-            )
-            if len(_expanded) == 1:
-                if _kcids:
-                    q_conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
-                    q_params["kcids"] = _kcids
-                else:
-                    q_conditions.append("n.pointKind = $kind")
-                q_params["kind"] = _expanded[0]
-            else:
-                if _kcids:
-                    q_conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
-                    q_params["kcids"] = _kcids
-                else:
-                    q_conditions.append("n.pointKind IN $kinds")
-                q_params["kinds"] = _expanded
-        if tag:
-            # Query via TAGGED edges to SKOS Topic :Concepts with downward
-            # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
-            _cids = sdk._resolve_filter_concept_ids(proj, tag)
-            _norm_tag = str(tag).strip().lower()
-            q_params["norm_tag"] = _norm_tag
-            if _cids:
-                tag_clause = "-[:TAGGED]->(tgt)"
-                q_conditions.append(
-                    "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
-                    "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
-                )
-                q_params["cids"] = _cids
-            else:
-                tag_clause = "-[:TAGGED]->(t:Tag)"
-                q_conditions.append("toLower(toString(t.name)) = $norm_tag")
-        else:
-            tag_clause = ""
-        query = (
-            f"MATCH (n:Point){tag_clause} WHERE "
-            + " AND ".join(q_conditions)
-            + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
-        )
-        return proj.g.query(query, params=q_params).result_set
 
-    # #3718 residual 2: the projection is SYNCHRONOUS FalkorDB (a blocking
-    # socket client) — `_get_proj()` opens/attaches it and `g.query` is the
-    # round trip — so BOTH ride one worker hand-off. #10602: on the dedicated,
-    # BOUNDED read lane rather than the shared default executor.
-    rows = await _read_offload(_fetch_rows, op="list_points")
+    raw_rows: list[dict] | None = None
+    fallback_reason: str | None = None
+
+    if mode != record_serve.MODE_OFF:
+        tenant = _resolve_record_tenant(org)
+        if tenant is None:
+            if mode == record_serve.MODE_RECORD:
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "this credential resolves no record tenant, so the "
+                        "read cannot be served from the record — absence "
+                        "is NOT established"
+                    ),
+                )
+            fallback_reason = record_serve.FALLBACK_RECORD_TENANT_UNRESOLVED
+        else:
+            def _record_refusal(exc=None):
+                if mode == record_serve.MODE_PREFER:
+                    never_ran = getattr(exc, "refused", False) is True
+                    return record_serve.CacheAnswerRequired(
+                        record_serve.FALLBACK_RECORD_LANE_REFUSED
+                        if never_ran
+                        else record_serve.FALLBACK_RECORD_BOUND_MISS
+                    )
+                return _record_read_unavailable()
+
+            def _fetch_record_rows() -> list[dict]:
+                from tortoise.sdk import _get_kind_expander
+
+                org_id, graph_id = tenant
+                expanded_kinds = None
+                reg_cache = None
+                if kind:
+                    expander = _get_kind_expander()
+                    expanded_kinds = expander.read_filter_kinds(kind)
+                    reg_cache = getattr(expander, "concept_cache", None)
+                conn = record_serve.open_record()
+                try:
+                    cur = scope_connection(conn, org_id)
+                    try:
+                        rec_cache = None
+                        kcids = None
+                        if kind or tag:
+                            rec_cache = record_serve.read_concept_cache(
+                                conn, org_id=org_id, graph_id=graph_id, cur=cur,
+                            )
+                        if kind:
+                            kcids = expand_filter_kind_concept_ids(
+                                kind,
+                                primary_cache=(
+                                    rec_cache
+                                    if getattr(rec_cache, "_concepts", None)
+                                    else None
+                                ),
+                                fallback_cache=reg_cache,
+                                entity_type="point",
+                            )
+                        return record_serve.read_points_filtered(
+                            conn,
+                            org_id=org_id,
+                            graph_id=graph_id,
+                            kind=kind,
+                            tag=tag,
+                            kind_concept_ids=kcids,
+                            expanded_kinds=expanded_kinds,
+                            limit=limit,
+                            cur=cur,
+                            concept_cache=rec_cache,
+                        )
+                    finally:
+                        with contextlib.suppress(Exception):
+                            cur.close()
+                except (
+                    record_serve.AnchorDidNotBind,
+                    CacheProjectionError,
+                    RecordProjectionError,
+                    record_serve.RecordServeError,
+                ):
+                    raise
+                except Exception as exc:
+                    raise record_serve.RecordUnavailable(
+                        f"list_points record read failed ({type(exc).__name__})"
+                    ) from exc
+                finally:
+                    with contextlib.suppress(Exception):
+                        conn.close()
+
+            try:
+                raw_rows = await _read_offload(
+                    _fetch_record_rows,
+                    op="list_points.record",
+                    unavailable=_record_refusal,
+                    timeout=record_read_timeout_s(),
+                )
+            except record_serve.CacheAnswerRequired as needed:
+                fallback_reason = needed.reason
+            except (record_serve.RecordUnavailable, record_serve.RecordReadBoundMiss) as e:
+                if mode == record_serve.MODE_RECORD:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=(
+                            f"the record could not answer this read "
+                            f"({e}) — absence is NOT established"
+                        ),
+                    ) from e
+                fallback_reason = (
+                    record_serve.FALLBACK_RECORD_BOUND_MISS
+                    if isinstance(e, record_serve.RecordReadBoundMiss)
+                    else record_serve.FALLBACK_RECORD_UNAVAILABLE
+                )
+            except (record_serve.RecordServeError, CacheProjectionError, RecordProjectionError) as e:
+                raise HTTPException(status_code=500, detail=str(e)) from e
+
+    if raw_rows is None:
+        # #3718 (construction half of #4660): the per-request SDK is BUILT off the
+        # loop, not just used off it. In embedded mode `_make_sdk` probes the
+        # keepalive anchor (`_anchor_usable`) and may eagerly connect with the
+        # socket held, so an inline construction froze the loop on this handler's
+        # first statement even though the query below was already off-loaded. Same
+        # `_data_sdk_offloaded` twin the write lane uses (#3773) — it returns the
+        # identical SDK (`_data_sdk`), so only WHERE the call runs changes.
+        sdk = await _data_sdk_offloaded(org, attach_projection=True)
+
+        def _fetch_rows() -> list:
+            from tortoise.sdk import _get_kind_expander
+
+            proj = sdk._get_proj()
+            q_conditions = list(conditions)
+            q_params = dict(params)
+            if kind:
+                _expanded = sdk._read_filter_kinds(kind)
+                if fallback_reason is not None:
+                    proj_cache = None
+                    if getattr(proj, "g", None) is not None:
+                        with contextlib.suppress(Exception):
+                            loaded = ConceptCache.snapshot_for_projection(proj)
+                            if getattr(loaded, "_concepts", None):
+                                proj_cache = loaded
+                    reg_cache = None
+                    with contextlib.suppress(Exception):
+                        reg_cache = _get_kind_expander().concept_cache
+                    _kcids = expand_filter_kind_concept_ids(
+                        kind,
+                        primary_cache=proj_cache,
+                        fallback_cache=reg_cache,
+                        entity_type="point",
+                    )
+                else:
+                    _kcids = sdk._resolve_filter_kind_concept_ids(
+                        proj, kind, entity_type="point",
+                    )
+                if len(_expanded) == 1:
+                    if _kcids:
+                        q_conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                        q_params["kcids"] = _kcids
+                    else:
+                        q_conditions.append("n.pointKind = $kind")
+                    q_params["kind"] = _expanded[0]
+                else:
+                    if _kcids:
+                        q_conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
+                        q_params["kcids"] = _kcids
+                    else:
+                        q_conditions.append("n.pointKind IN $kinds")
+                    q_params["kinds"] = _expanded
+            if tag:
+                # Query via TAGGED edges to SKOS Topic :Concepts with downward
+                # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
+                if fallback_reason is not None:
+                    _cids = sorted(
+                        ConceptCache.snapshot_for_projection(proj).resolve_filter_concepts_for_label(tag)
+                    )
+                else:
+                    _cids = sdk._resolve_filter_concept_ids(proj, tag)
+                _norm_tag = str(tag).strip().lower()
+                q_params["norm_tag"] = _norm_tag
+                if _cids:
+                    tag_clause = "-[:TAGGED]->(tgt)"
+                    q_conditions.append(
+                        "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
+                        "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
+                    )
+                    q_params["cids"] = _cids
+                else:
+                    tag_clause = "-[:TAGGED]->(t:Tag)"
+                    q_conditions.append("toLower(toString(t.name)) = $norm_tag")
+            else:
+                tag_clause = ""
+            query = (
+                f"MATCH (n:Point){tag_clause} WHERE "
+                + " AND ".join(q_conditions)
+                + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+            )
+            return proj.g.query(query, params=q_params).result_set
+
+        # #3718 residual 2: the projection is SYNCHRONOUS FalkorDB (a blocking
+        # socket client) — `_get_proj()` opens/attaches it and `g.query` is the
+        # round trip — so BOTH ride one worker hand-off. #10602: on the dedicated,
+        # BOUNDED read lane rather than the shared default executor.
+        rows = await _read_offload(_fetch_rows, op="list_points")
+        if fallback_reason is not None:
+            record_serve.note_fallback(fallback_reason)
+        raw_rows = [r[0] for r in rows]
+
     # The candidate set AS THE PROBE CAN SEE IT — capped at ``limit+1``, so the
     # population is BOUNDED, while the VERDICT (``candidates > returned``) is
     # decided rather than estimated: it is true iff the store held more rows
@@ -18788,14 +18941,14 @@ async def list_points(
     # That boundedness is why ``exact=False`` below and why ``total_available``
     # is withheld — publishing ``limit+1`` as a total is a lower bound wearing a
     # total's clothes (``truncation.py``). Do NOT pass ``exact=True`` here.
-    candidates = len(rows)
+    candidates = len(raw_rows)
     results = []
-    for r in rows[:limit]:
+    for raw in raw_rows[:limit]:
         # #15444: `properties(n)` is the STORAGE shape, not the wire shape —
         # a :Point row carries its stored vector whenever the embedder was
         # armed. Project through the same rule as the search door (#15429)
         # so an embedding (and its bookkeeping) never leaves this list route.
-        d = _drop_vector_props(r[0])
+        d = _drop_vector_props(raw)
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
         results.append(d)
