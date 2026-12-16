@@ -1912,12 +1912,14 @@ class _Collector:
             with self._lock:
                 write_boot_in_flight = self._write_boot_in_flight
             if write_boot_in_flight:
-                # A query may be queued behind a write chunk that is paying an
-                # independent worker boot on the shared collector thread; size
-                # the valve for that phase rather than reporting a false wedge.
+                # A query may be queued behind a write chunk that is paying a
+                # worker boot on the shared collector thread; size the valve for
+                # that phase AND the write chunk's own request budget, which its
+                # backing call pays after the boot (#16528 review P2).
                 fired_by = max(
                     fired_by,
-                    resolve_ticket_wait_s(timeout_s, write_lane=True))
+                    resolve_ticket_wait_s(timeout_s, write_lane=True)
+                    + resolve_timeout_s())
             if not ticket.done.wait(fired_by):
                 # #16154: decide the ordered choice BEFORE removing/declining.
                 # A prior final refusal wins over local waiter expiry, even
