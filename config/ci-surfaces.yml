@@ -4311,6 +4311,7 @@ surfaces:
   - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
   - test_16405_sweep_graph_dedup.py
+  - test_16417_choice_sets_record_projection.py
   - test_business_mapping_extractor.py
   - test_ci_cache_restore_bounds_14515.py
   - test_fix_python_runpath.py
@@ -4804,6 +4805,8 @@ surfaces:
   #   printf 'tortoise/commitments.py\ntortoise/state_intent.py\n' \
   #     | python tools/ci_selection.py --event pull_request --changed-files -
   - test_13557_13558_reachable_reads.py
+  # #15525: decision Events reachable from default search and bare/core: spelling parity
+  - test_15525_decision_reachability.py
   # #14033 (PR #14491 review, P1): the cue-set widening's routing table — the two phrasings
   # #14033 names that this change routes, the four content questions it says must NOT route, the
   # phrasings that must keep the relevance read (including the deferred vague-adverb tail, held
@@ -12793,6 +12796,7 @@ surfaces:
   # stale by 2-vs-5 for two months with nothing to detect it.
   - test_capacity_page.py
   sdk:
+  - test_15525_decision_reachability.py
   # #11609 lane P1: `create_entity`'s POINT and DIARY arms — the half that makes the two
   # retirements in the row below TRUE. Measured by substitution (a recorder at
   # `create_point` must receive the arm's call, so a re-implementation inside
@@ -17887,6 +17891,7 @@ durations:
   test_13447_restore_lands_vectors.py: 0.3  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2
   test_13528_read_never_blocks_on_embedder.py: 41.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 43.8
   test_13557_13558_reachable_reads.py: 13.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 6.2
+  test_15525_decision_reachability.py: 2.0  # new in #15525 (this PR); default fast weight until ci_timing --refresh-durations measures push-to-main junit
   test_13674_embedder_load_bound_and_reclaim.py: 8.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 8.7
   test_13829_cache_cap_at_fold.py: 3.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.8
   test_14002_record_only_journal.py: 76.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 72.8
