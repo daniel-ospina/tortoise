@@ -100,9 +100,11 @@ def test_known_kinds_bucket():
     assert "statement" not in obj
     assert "meeting" in known_kinds("eventKind")
     assert "strategyDoc" in known_kinds("documentKind")
-    # subjectKind has no pack category — resolves empty (extractor falls back
-    # to _SemanticStage defaults)
-    assert known_kinds("subjectKind") == frozenset()
+    # #16414: subjectKind and sourceKind carry core + pack-declared kinds
+    subj = known_kinds("subjectKind")
+    assert {"organization", "team", "customer", "competitor"} <= subj
+    src = known_kinds("sourceKind")
+    assert {"document", "conversation"} <= src
 
 
 def test_known_kinds_zero_arg_backward_compat():
