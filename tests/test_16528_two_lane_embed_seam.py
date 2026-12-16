@@ -807,6 +807,7 @@ def test_a_query_behind_a_shared_worker_write_boot_gets_the_write_call_budget(
         name = "worker"
 
         def encode(self, texts, *, timeout_s=None):
+            time.sleep(0.7)  # this query batch's own post-fire call budget
             return [[1.0, 1.0] for _ in texts]
 
         def close(self):
@@ -877,6 +878,64 @@ def test_a_query_behind_a_shared_worker_write_boot_gets_the_write_call_budget(
         writer.join(timeout=10.0)
         if reader is not None:
             reader.join(timeout=10.0)
+        embed_seam.reset_seam()
+
+
+def test_a_retired_direct_write_backing_is_not_closed_under_its_encode(
+        monkeypatch):
+    """A lever retarget must not close a direct write backing mid-encode."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _Backing:
+        name = "external"
+
+        def __init__(self):
+            self.closed = False
+
+        def encode(self, texts, *, timeout_s=None):
+            entered.set()
+            assert release.wait(10.0)
+            return [[1.0, 1.0] for _ in texts]
+
+        def close(self):
+            self.closed = True
+
+        def describe(self):
+            return {"backing": self.name}
+
+    backing = _Backing()
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: backing)
+    embed_seam.reset_seam()
+    out: dict = {}
+
+    def _write():
+        try:
+            out["rows"] = embed_seam.encode_texts(["a"], timeout_s=5.0)
+        except BaseException as exc:
+            out["error"] = exc
+
+    writer = threading.Thread(target=_write, daemon=True)
+    writer.start()
+    try:
+        assert entered.wait(10.0)
+        embed_seam._close_replaced_write_backing(backing, None)
+        assert backing.closed is False, (
+            "the retired backing was closed under an in-flight direct write")
+        release.set()
+        writer.join(timeout=10.0)
+        assert not writer.is_alive()
+        assert out.get("rows") == [[1.0, 1.0]]
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not backing.closed:
+            time.sleep(0.01)
+        assert backing.closed is True, "the deferred close never ran"
+    finally:
+        release.set()
+        writer.join(timeout=10.0)
         embed_seam.reset_seam()
 
 

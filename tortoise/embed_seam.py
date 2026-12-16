@@ -1914,11 +1914,14 @@ class _Collector:
             if write_boot_in_flight:
                 # A query may be queued behind a write chunk that is paying a
                 # worker boot on the shared collector thread; size the valve for
-                # that phase AND the write chunk's own request budget, which its
-                # backing call pays after the boot (#16528 review P2).
+                # that phase, the write chunk's own request budget (paid after
+                # its boot), and THIS query's own post-batch call budget: the
+                # wait below is on `done`, which is set only after its encode
+                # returns (#16528 review P2).
                 fired_by = max(
                     fired_by,
                     resolve_ticket_wait_s(timeout_s, write_lane=True)
+                    + resolve_timeout_s()
                     + resolve_timeout_s())
             if not ticket.done.wait(fired_by):
                 # #16154: decide the ordered choice BEFORE removing/declining.
@@ -2627,6 +2630,60 @@ _injected: EmbeddingBacking | None = None
 _last_decline: str | None = None
 _last_decline_at: float | None = None
 
+# ── direct write in-flight tracking (#16528 review P2) ────────────────
+#: An independent ``external`` / ``worker`` write runs on the CALLER's thread,
+#: not the collector's, so ``collector.wait_write_idle()`` cannot see it. A
+#: backing swap or reset that closed the retired backing immediately would
+#: terminate a worker (or drop an HTTP response) out from under that forward
+#: pass. These calls register here and close paths wait boundedly for them.
+_direct_writes_lock = threading.Condition()
+_direct_writes_in_flight = 0
+
+
+def _begin_direct_write() -> None:
+    global _direct_writes_in_flight
+    with _direct_writes_lock:
+        _direct_writes_in_flight += 1
+
+
+def _end_direct_write() -> None:
+    global _direct_writes_in_flight
+    with _direct_writes_lock:
+        _direct_writes_in_flight -= 1
+        if _direct_writes_in_flight == 0:
+            _direct_writes_lock.notify_all()
+
+
+def _direct_writes_busy() -> bool:
+    with _direct_writes_lock:
+        return _direct_writes_in_flight > 0
+
+
+def _wait_direct_writes_idle(timeout_s: float) -> bool:
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    with _direct_writes_lock:
+        while _direct_writes_in_flight > 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return False
+            _direct_writes_lock.wait(remaining)
+        return True
+
+
+def _close_backings_when_direct_idle(
+        backings: Sequence[EmbeddingBacking]) -> None:
+    """Close retired ``backings`` once no direct write is inside one of them."""
+    if not _wait_direct_writes_idle(_RETIRE_JOIN_S):
+        _logger.warning(
+            "embed seam: closing retired %r backing after %.1fs — a direct "
+            "write is STILL inside its backing call, so that write fails and "
+            "this teardown's close is recorded as a decline (#16528)",
+            [getattr(item, "name", item) for item in backings],
+            _RETIRE_JOIN_S)
+    for item in backings:
+        with _swallow_base_exception():
+            item.close()
+
 #: The last published distribution of a backing that RAN and was then replaced.
 #: ⛔ Kept so ``backings[*].latency`` can answer the question its own docstring
 #: claims it answers ("would the other one be better"): without it, every
@@ -2714,6 +2771,14 @@ def _retire(retired: _Retired) -> None:
     if retired.collector is not None and retired.collector.alive():
         _close_when_idle(retired.collector, backings)
         return
+    if _direct_writes_busy():
+        # A direct (external / independent worker) write runs on its caller's
+        # thread; close only after it finishes rather than under its forward
+        # pass (#16528 review P2).
+        threading.Thread(
+            target=_close_backings_when_direct_idle, args=(backings,),
+            name="embed-seam-retire", daemon=True).start()
+        return
     for backing in backings:
         with _swallow_base_exception():
             backing.close()
@@ -2749,9 +2814,7 @@ def _close_when_idle(collector: _Collector,
                 "recorded as a decline (#14186)",
                 [getattr(item, "name", item) for item in backings],
                 _RETIRE_JOIN_S)
-        for item in backings:
-            with _swallow_base_exception():
-                item.close()
+        _close_backings_when_direct_idle(backings)
 
     threading.Thread(
         target=_wait_then_close, name="embed-seam-retire", daemon=True).start()
@@ -2829,6 +2892,11 @@ def _close_replaced_write_backing(backing: EmbeddingBacking | None,
     if backing is None:
         return
     if collector is None or not collector.alive():
+        if _direct_writes_busy():
+            threading.Thread(
+                target=_close_backings_when_direct_idle, args=([backing],),
+                name="embed-seam-write-retire", daemon=True).start()
+            return
         with _swallow_base_exception():
             backing.close()
         return
@@ -2839,8 +2907,7 @@ def _close_replaced_write_backing(backing: EmbeddingBacking | None,
                 "embed seam: closing a replaced write backing %r after %.1fs — "
                 "a write chunk is still inside its backing call (#16528)",
                 getattr(backing, "name", backing), _RETIRE_JOIN_S)
-        with _swallow_base_exception():
-            backing.close()
+        _close_backings_when_direct_idle([backing])
 
     threading.Thread(
         target=_wait_then_close, name="embed-seam-write-retire",
@@ -3015,37 +3082,45 @@ def _encode_texts_direct_write(
     budget = resolve_timeout_s() if timeout_s is None else timeout_s
     chunk_size = resolve_write_chunk_size()
     out: list[list[float]] = []
+    # ⛔ REGISTER BEFORE RESOLVING: a concurrent lever swap or reset must see
+    # this write in flight even in the window between `active_write_backing()`
+    # returning the (about-to-be-retired) backing and the first `encode`, or a
+    # retire could close a worker/socket out from under it (#16528 review P2).
+    _begin_direct_write()
     try:
-        backing = active_write_backing()
-    except BaseException as exc:
-        _write_stats.note_chunk(
-            size=min(chunk_size, len(incoming)), queue_ms=0.0, encode_ms=0.0)
-        _write_stats.note_decline()
-        _note_decline(exc)
-        raise
-    for offset in range(0, len(incoming), chunk_size):
-        chunk = incoming[offset:offset + chunk_size]
-        started = time.perf_counter()
         try:
-            rows = backing.encode(chunk, timeout_s=budget)
-            if rows is not None and len(rows) != len(chunk):
-                raise ValueError(
-                    f"backing returned {len(rows)} row(s) for "
-                    f"{len(chunk)} text(s)")
+            backing = active_write_backing()
         except BaseException as exc:
             _write_stats.note_chunk(
-                size=len(chunk), queue_ms=0.0,
-                encode_ms=(time.perf_counter() - started) * 1000.0)
+                size=min(chunk_size, len(incoming)), queue_ms=0.0, encode_ms=0.0)
             _write_stats.note_decline()
             _note_decline(exc)
             raise
-        _write_stats.note_chunk(
-            size=len(chunk), queue_ms=0.0,
-            encode_ms=(time.perf_counter() - started) * 1000.0)
-        if rows is None:
-            return None
-        out.extend(rows)
-    return out
+        for offset in range(0, len(incoming), chunk_size):
+            chunk = incoming[offset:offset + chunk_size]
+            started = time.perf_counter()
+            try:
+                rows = backing.encode(chunk, timeout_s=budget)
+                if rows is not None and len(rows) != len(chunk):
+                    raise ValueError(
+                        f"backing returned {len(rows)} row(s) for "
+                        f"{len(chunk)} text(s)")
+            except BaseException as exc:
+                _write_stats.note_chunk(
+                    size=len(chunk), queue_ms=0.0,
+                    encode_ms=(time.perf_counter() - started) * 1000.0)
+                _write_stats.note_decline()
+                _note_decline(exc)
+                raise
+            _write_stats.note_chunk(
+                size=len(chunk), queue_ms=0.0,
+                encode_ms=(time.perf_counter() - started) * 1000.0)
+            if rows is None:
+                return None
+            out.extend(rows)
+        return out
+    finally:
+        _end_direct_write()
 
 
 def encode_texts(texts: Sequence[str], *,
