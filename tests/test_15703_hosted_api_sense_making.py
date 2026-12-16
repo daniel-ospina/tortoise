@@ -491,3 +491,44 @@ async def test_session_user_org_stamps_membership_role_in_place(monkeypatch):
     assert owner_read_caps["can_write"] is True
     _sw, owner_write_caps, _vw = await authz(owner_org, "write", "sense_making.entity_promote")
     assert owner_write_caps["can_write"] is True
+
+
+def test_mitigate_rejects_invalid_credibility_before_mutating_direct_edge(sense_making_client):
+    client, _org_state, _seed_sdk = sense_making_client
+
+    sdk = _seed_sdk("team-sm-001")
+    try:
+        dec_id = sdk.create_entity("event", "Pick failover mechanism", eventKind="decision")["node"]["id"]
+        opt_id = sdk.create_entity("object", "Active-active DNS", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_id, dec_id)
+        claim_id = sdk.create_entity("point", "DNS TTL converges in 30s", pointKind="statement")["node"]["id"]
+        sdk._set_point_baseline(claim_id, 8.0, 2.0, source="set-by-author")
+        sdk.link_entities("IMPL", claim_id, opt_id, direction="->")
+    finally:
+        sdk.close()
+
+    before = client.get(f"/v1/sense-making/decisions/{dec_id}")
+    assert before.status_code == 200, before.text
+    impl_before = [e for e in before.json()["edges"] if e["from_id"] == claim_id and e["to_id"] == opt_id]
+    assert len(impl_before) == 1
+    assert impl_before[0].get("operator_id") is None
+
+    bad = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": claim_id,
+            "target_id": opt_id,
+            "mechanism": "IMPL",
+            "reason": "Bogus credibility should fail before neutralizing direct edge",
+            "charge": "decrease",
+            "magnitude": "moderate",
+            "credibility": "totally-invalid-tier",
+        },
+    )
+    assert bad.status_code == 422, bad.text
+
+    after = client.get(f"/v1/sense-making/decisions/{dec_id}")
+    assert after.status_code == 200, after.text
+    impl_after = [e for e in after.json()["edges"] if e["from_id"] == claim_id and e["to_id"] == opt_id]
+    assert len(impl_after) == 1
+    assert impl_after[0].get("operator_id") is None

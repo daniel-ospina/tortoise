@@ -4319,7 +4319,9 @@ surfaces:
   - test_16154_empty_issue_lookup.py
   - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
+  - test_16207_point_kind_alias_normalization.py
   - test_16405_sweep_graph_dedup.py
+  - test_16416_mcp_setup_isolation.py
   - test_16417_choice_sets_record_projection.py
   - test_business_mapping_extractor.py
   - test_ci_cache_restore_bounds_14515.py
