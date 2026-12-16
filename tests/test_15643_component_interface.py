@@ -14,10 +14,9 @@ coarsest grain that can still fail, rather than one assertion per declaration:
 2. whether a stored `product-strategy:architecture` row is still readable,
 3. the chain's terminal step,
 4. the `requirement` relation's target,
-5. `api` is NOT a second kind for `interface`: `dev:api` stays declared (stored rows and
-   relations name it) but declares no `kindDef`, so the offered-label list cannot carry it. The
-   type-word placement itself is stated in `interface`'s description; after the `typeValues` key
-   was dropped (#15643 review) nothing asserts it, and this file does not claim to.
+5. `api` is NOT a peer kind for `interface`: `dev:api` stays declared under SKOS
+   (`broader: [product-strategy:interface]`, superseding the dropped `typeValues` key per the
+   #15643 owner decision) and declares no `kindDef`, so the offered-label list cannot carry it.
 
 Lane-agnostic pure logic (manifest + registry reads; no DB, no model).
 """
