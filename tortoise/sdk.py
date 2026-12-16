@@ -10316,6 +10316,17 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
             "'_ingestedAtStored' is a server-managed journal discriminator and "
             "cannot be set via props."
         )
+    # #16224: the connector event's stable Object id (`targetObjectId`) is a
+    # replay coordinate the projection folds and the record's SQL narrowing
+    # reads. A caller able to set it could re-point a connector lifecycle fold
+    # (or forge one onto a victim Object), so it is server-managed like the two
+    # discriminators above: hard-reject, never strip. The indexer writes it
+    # through `_apply_and_journal`, which never re-enters this intake.
+    if "targetObjectId" in props:
+        raise ValueError(
+            "'targetObjectId' is a server-managed connector replay coordinate "
+            "and cannot be set via props."
+        )
     # #7951 (review round 5): `credibility` is NOT a generic prop — it is the
     # author's declared WORD, a documented input of `create_point` /
     # `mitigate_operator`, which validate it and run the authored-assertion

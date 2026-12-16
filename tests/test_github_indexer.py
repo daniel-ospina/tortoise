@@ -3373,7 +3373,7 @@ def test_name_collision_import_targets_only_the_imported_object_by_stable_id(sdk
     proj = sdk._get_proj()
 
     def _state(oid):
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (o:Object {id:$id}) "
             "RETURN o.isClosed, o.pipelineStageId, o.pipelineSlot",
             params={"id": oid}).result_set
@@ -3447,6 +3447,123 @@ def test_name_collision_import_targets_only_the_imported_object_by_stable_id(sdk
         "object", f"{repo}#7-feedback", objectKind="pm:issue")["node"]["id"]
     assert _not_closed(feedback_oid), "`#7-feedback` was closed by the `#7` import"
     assert _not_closed(gh_oid)
+    # The replay coordinate must not land on the Event NODE as a property.
+    rows = proj.g.ro_query(
+        "MATCH (e:Event {eventId:$eid}) RETURN keys(e)",
+        params={"eid": f"github-issue-{repo}-7-created"}).result_set
+    assert rows, "the created event was not found"
+    assert "targetObjectId" not in rows[0][0], (
+        "the replay coordinate became an `:Event` node property")
+
+
+def test_a_stale_target_object_id_falls_back_to_name_resolution(sdk):
+    """#16224 review 5: a stale/absent id must not be trusted blindly.
+
+    `_object_id_exists` gates the carried id; a stale id falls back to the name
+    resolve. Mutating that gate to `return True` folds nothing here (the
+    MATCH by the stale id misses), so the named Object stays open and this leg
+    reddens.
+    """
+    proj = sdk._get_proj()
+    oid = sdk.create_entity(
+        "object", "acme/legacy#9", objectKind="pm:issue")["node"]["id"]
+    proj.apply({
+        "type": "EventRecorded",
+        "eventId": "github-issue-acme/legacy-9-stale-id",
+        "eventKind": "github.issue.closed",
+        "subject": "issue:acme/legacy#9",
+        "object": "acme/legacy#9",
+        "targetObjectId": "github-issue-acme/legacy-9-missing",
+        "startedAt": "2026-07-10T10:00:00Z",
+        "endedAt": "2026-07-20T08:00:00Z",
+        "source": "github:acme/legacy",
+        "sourceKind": "github_issue",
+        "participants": [],
+    })
+    rows = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId, "
+        "o.pipelineSlot", params={"id": oid}).result_set
+    assert rows and tuple(rows[0]) == (True, "done", "terminal"), (
+        f"a stale targetObjectId did not fall back to name resolution: {rows!r}")
+
+
+def test_an_unresolved_import_refusal_is_reported_in_stats_errors(sdk, monkeypatch):
+    """#16224 review 5: a refused lifecycle fold must fail the issue's stats.
+
+    Simulates a pre-fix producer (no `targetObjectId`) colliding with a
+    same-named manual Object: the projection's `ambiguous-entity-name` refusal
+    is non-exempt, and reverting the per-issue `collect_non_folded` collector
+    would silently report zero errors (the issue's headline defect).
+    """
+    original = github_map.issue_to_event
+
+    def _legacy_issue_to_event(issue, repo, previous_state=None):
+        event = original(issue, repo, previous_state=previous_state)
+        if event is not None:
+            event.pop("targetObjectId", None)
+        return event
+
+    monkeypatch.setattr(github_map, "issue_to_event", _legacy_issue_to_event)
+    repo = "example/legacy-import"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#7", objectKind="pm:issue")["node"]["id"]
+    issue = gh_issue(7, state="closed", closed_at="2026-07-20T08:00:00Z",
+                     updated_at="2026-07-20T08:00:00Z")
+    transport = MockGitHubTransport(issues_by_repo={repo: [issue]})
+    stats = _run(_indexer(transport), sdk, repo=repo)
+    assert stats["errors"], (
+        "an ambiguous-name refusal was reported as a clean 0-error run")
+    assert any("ambiguous-entity-name" in e for e in stats["errors"]), (
+        stats["errors"])
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": manual_id}).result_set
+    assert not rows or (rows[0][0] is not True
+                        and rows[0][1] != "done"), (
+        "the ambiguity refusal still closed the manual item")
+
+
+def test_backfill_carries_stable_id_and_spares_a_same_named_manual_item(sdk):
+    """#16224 review 3: `backfill_legacy_closed` must carry the stable id too.
+
+    Without `targetObjectId` the backfilled close folds by display name and
+    closes the unrelated same-named manual `pm:issue`.
+    """
+    proj = sdk._get_proj()
+    repo = "acme/backfill"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#5", objectKind="pm:issue")["node"]["id"]
+    proj.apply({
+        "type": "ObjectRegistered",
+        "id": f"github-issue-{repo}-5",
+        "name": f"{repo}#5",
+        "object_kind": "pm:issue",
+    })
+    proj.apply({
+        "type": "EventRecorded",
+        "eventId": f"github-issue-{repo}-5-created",
+        "eventKind": "github.issue.closed",
+        "subject": f"issue:{repo}#5",
+        "object": f"{repo}#5",
+        "startedAt": "2026-07-10T10:00:00Z",
+        "endedAt": "2026-07-20T08:00:00Z",
+        "source": f"github:{repo}",
+        "sourceKind": "github_issue",
+        "participants": [],
+    })
+    indexer = _indexer(MockGitHubTransport(issues=[]))
+    assert indexer.backfill_legacy_closed(proj) == 1
+    rows = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": f"github-issue-{repo}-5"}).result_set
+    assert rows and rows[0][0] is True and rows[0][1] == "done", (
+        f"the backfilled close did not fold the imported issue: {rows!r}")
+    manual = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": manual_id}).result_set
+    assert not manual or (manual[0][0] is not True
+                          and manual[0][1] != "done"), (
+        f"the backfilled close also closed the manual item: {manual!r}")
 
 
 

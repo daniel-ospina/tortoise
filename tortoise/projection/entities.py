@@ -2567,6 +2567,13 @@ class _EntityHandlers:
         "agent_id",
         "actor_user_id",
         "corrects",
+        # #16224: the connector event's stable Object id (`targetObjectId`) is
+        # a replay coordinate the live fold and record replay READ; it is not
+        # Event content. A payload key that decides replay behaviour is
+        # server-managed, not a node property — same home as `_stub_completion`.
+        # It must stay in the durable journal payload (`_LIFECYCLE_EVENTS_SQL`
+        # reads it), so it is deliberately NOT in `ENVELOPE_KEYS`.
+        "targetObjectId",
     })
 
     # Keys explicitly handled by each _upsert_* method.
@@ -7137,7 +7144,7 @@ class _EntityHandlers:
         routes the caller back to the name-resolve path, which refuses an
         ambiguous name rather than guessing.
         """
-        rows = self.g.query(
+        rows = self.g.ro_query(
             "MATCH (o:Object {id:$id}) RETURN count(o) AS n",
             params={"id": object_id},
         ).result_set

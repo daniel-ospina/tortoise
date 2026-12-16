@@ -1879,17 +1879,40 @@ class GitHubIndexer:
             str(r[0]) for r in proj.g.query(
                 "MATCH (x:Event) RETURN x.eventId").result_set
         }
+        def _stable_object_id(obj, subject):
+            """Reconstruct the imported issue's stable Object id (#16224).
+
+            A legacy `-created` event predates `targetObjectId`, but its
+            display name `{repo}#{n}` (and `issue:`-prefixed subject) still
+            names the id `issue_to_object` registered — `github-issue-{repo}-{n}`.
+            Returning None for an unparseable name leaves the name-keyed
+            fallback, which refuses an ambiguous name rather than guessing.
+            """
+            name = obj if isinstance(obj, str) and obj else ""
+            if not name and isinstance(subject, str) \
+                    and subject.startswith("issue:"):
+                name = subject[len("issue:"):]
+            repo, sep, number = name.rpartition("#")
+            if not sep or not repo or not number.isdigit():
+                return None
+            return f"github-issue-{repo}-{number}"
+
         minted = 0
         for event_id, subject, obj, started_at, ended_at, source in rows:
             closed_id = str(event_id).replace("-created", "-closed")
             if closed_id in existing:
                 continue  # sibling already minted (idempotent)
+            target_object_id = _stable_object_id(obj, subject)
             record = {
                 "type": "EventRecorded",
                 "eventId": closed_id,
                 "eventKind": "github.issue.closed",
                 "subject": subject or "",
                 "object": obj or "",
+                # #16224: carry the stable id so the backfilled close folds
+                # the imported issue Object, never a same-named manual one.
+                **(({"targetObjectId": target_object_id})
+                   if target_object_id else {}),
                 "startedAt": started_at or "",
                 "endedAt": ended_at,
                 "source": source or "",

@@ -2003,8 +2003,24 @@ def _project_journal_rows(sql: str, rows, params):
     # four, so the name is read positionally rather than as `params[-1]`: the
     # trailing bind is the id now, and taking it as the name would filter out
     # every event and silently pass a reader that folds nothing.
-    name_target = params[-4] if (narrow and len(params) >= 4) else None
-    id_target = params[-1] if (narrow and len(params) >= 4) else None
+    # #16224: the id-pinned connector coordinate (`targetObjectId`). Modelled
+    # ONLY when the statement actually carries the clause and selects the
+    # column, so deleting either line reddens the door test instead of passing
+    # on a fake that pre-computed the value the SQL never asked for.
+    _target_object_clause = "->> 'targetObjectId'" in sql
+    _selects_target_object_id = "AS target_object_id" in sql
+    _is_keys = "= ANY(%s)" in sql
+    if _is_keys:
+        keys_names = params[2] if len(params) > 2 else ()
+        keys_tgt = params[3] if len(params) > 3 else ()
+        keys_ids = params[4] if len(params) > 4 else ()
+        keys_about = params[5] if len(params) > 5 else ()
+        name_target = id_target = tgt_target = None
+    else:
+        keys_names = keys_tgt = keys_ids = keys_about = ()
+        name_target = params[-4] if (narrow and len(params) >= 4) else None
+        tgt_target = params[-2] if (narrow and len(params) >= 6) else None
+        id_target = params[-1] if (narrow and len(params) >= 4) else None
     # ⛔ #9974 review round 11 (P2): THE FAKE MUST EMULATE THE PREDICATE IT WAS
     # GIVEN. It used to take both coordinates from the reader's INTENDED shape,
     # which left it unable to fail in the two ways that matter:
@@ -2059,7 +2075,13 @@ def _project_journal_rows(sql: str, rows, params):
     # `test_a_born_terminal_object_rebuilds_terminal_not_live` on its Subject
     # assertion.
     _type_sets = list(_EVENT_TYPE_SET_RE.finditer(sql))
-    _narrow_at = sql.index("to_jsonb(") if "to_jsonb(" in sql else len(sql)
+    # #16224: in the batched statement `to_jsonb(` first appears in the ABOUT
+    # EXISTS clause AFTER the id narrowing, so split at the first `= ANY(%s)`
+    # instead; otherwise the narrowing's `IN (...)` would be mis-read as a BASE
+    # selection set and the id coordinate could never match.
+    _narrow_at = (sql.index("= ANY(%s)") if _is_keys
+                  else sql.index("to_jsonb(") if "to_jsonb(" in sql
+                  else len(sql))
     _base_sets = [m for m in _type_sets if m.start() < _narrow_at]
     _narrow_sets = [m for m in _type_sets if m.start() >= _narrow_at]
     id_event_types = (frozenset(_QUOTED_RE.findall(_narrow_sets[-1].group(1)))
@@ -2082,7 +2104,8 @@ def _project_journal_rows(sql: str, rows, params):
             row["event_type"] = row.get("event_type") or src.get("type")
             row["event_kind"] = src.get("eventKind")
             row["object_name"] = src.get("object")
-            row["target_object_id"] = src.get("targetObjectId")
+            if _selects_target_object_id:
+                row["target_object_id"] = src.get("targetObjectId")
             row["about_entities"] = src.get("about_entities")
             row["about_entities_camel"] = src.get("aboutEntities")
             row["label"] = src.get("label")
@@ -2104,18 +2127,40 @@ def _project_journal_rows(sql: str, rows, params):
             about = row.get("about_entities") or row.get("about_entities_camel")
             names = [row.get("object_name")]
             names.extend(about if isinstance(about, list) else [about])
-            matched = (
-                (name_target is not None and name_target in names)
+            if _is_keys:
+                name_match = (
+                    row.get("object_name") in (keys_names or ())
+                    or any(w in names for w in (keys_about or ()))
+                )
                 # #9974: the id coordinate now covers the CREATION records
                 # too — the reader's single-row narrowing must select them, or
                 # `read_node` answers no `status` where `rebuild_from_record`
                 # folds one (the two-door disagreement this file exists to
                 # prevent).
-                or (id_key is not None
+                id_match = (
+                    id_key is not None
+                    and row.get("event_type") in id_event_types
+                    and row.get("node_id") in (keys_ids or ())
+                )
+                tgt_match = (
+                    _target_object_clause
+                    and row.get("target_object_id") in (keys_tgt or ())
+                )
+            else:
+                name_match = (name_target is not None
+                              and name_target in names)
+                id_match = (
+                    id_key is not None
                     and id_target is not None
                     and row.get("event_type") in id_event_types
-                    and row.get("node_id") == id_target)
-            )
+                    and row.get("node_id") == id_target
+                )
+                tgt_match = (
+                    _target_object_clause
+                    and tgt_target is not None
+                    and row.get("target_object_id") == tgt_target
+                )
+            matched = name_match or id_match or tgt_match
             if not matched:
                 continue
         # The SELECTION half: a row whose type the statement cannot select must
@@ -2962,6 +3007,89 @@ def test_a_carried_stable_id_folds_the_one_object_not_every_same_named_carrier()
         "the same-named manual `pm:issue` was folded by the imported issue's "
         "close — `target_object_id` must pin the fold to the imported Object")
 
+
+def test_an_id_pinned_close_folds_the_object_even_when_the_display_name_differs():
+    """#16224: the stable id is the coordinate, not the display name.
+
+    An event whose `object` name no longer matches the Object's current name
+    still folds by `target_object_id` — so deleting the `matches_by_id` arm of
+    `apply_event_stream_folds` reddens this leg while name-keyed folding would
+    silently miss the rename.
+    """
+    imported = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7 (renamed)",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(
+        seq=1, event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="github-issue-example/widgets-2-7")
+    folded = cp.apply_event_stream_folds((imported,), (close,))
+    _assert_folded_stage(folded[0].props, "done", closed=True,
+                         outcome="completed")
+
+
+def test_a_legacy_name_keyed_close_refuses_an_ambiguous_name_on_replay():
+    """#16224: a pre-fix record with no `targetObjectId` must not fold every
+    same-named carrier on replay.
+
+    The live fold refuses an ambiguous name (`resolve_fold_name`); the replay
+    must match that fail-closed direction instead of closing both the imported
+    Object and the unrelated manual `pm:issue`.
+    """
+    imported = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7", "object_kind": "pm:issue",
+                   "props": {}})
+    manual = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "example/widgets-2#7",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                              object_name="example/widgets-2#7")
+    folded = cp.apply_event_stream_folds((imported, manual), (close,))
+    for node in folded:
+        assert "pipelineStageId" not in node.props, (
+            f"{node.key}: a legacy ambiguous name was folded on replay "
+            f"({node.props!r}) — the live fold refuses this name")
+
+
+def test_a_target_object_id_event_is_read_by_the_single_row_and_batched_narrowing():
+    """#16224 review 2: both read doors admit an id-pinned event.
+
+    The event's display name (`...-old-name`) differs from the Object's current
+    name, so ONLY the `targetObjectId` coordinate can select it. The same
+    event must be returned by the UNBOUNDED statement (mapping the payload key
+    into `LifecycleEvent.target_object_id`), the single-row narrowing
+    (`read_node`), and the batched-key narrowing (`targets`/`target_ids`).
+    """
+    from tortoise import record_serve as rs
+
+    oid = "github-issue-example/widgets-2-9"
+    conn = _FakeConn({
+        "object": [{"id": oid, "name": "example/widgets-2#9",
+                    "object_kind": "pm:issue", "props": {}}],
+        "journal_event": [{
+            "seq": 1,
+            "payload": {"type": "EventRecorded",
+                        "eventKind": "github.issue.closed",
+                        "object": "example/widgets-2#9-old-name",
+                        "targetObjectId": oid},
+        }],
+    })
+    # Unbounded statement: the payload key reaches `LifecycleEvent`.
+    events = cp.read_lifecycle_events(conn, org_id="o", graph_id="g")
+    assert [e.target_object_id for e in events] == [oid]
+    # Single-row door: `read_node` narrows by the Object's CURRENT name and its
+    # key, so only the targetObjectId clause admits this row.
+    props = rs.read_node(conn, org_id="o", graph_id="g", label="Object",
+                         key=oid)
+    assert props is not None
+    _assert_folded_stage(props, "done", closed=True, outcome="completed")
+    # Batched-key door.
+    keyed = cp._lifecycle_events(conn.cursor(), org_id="o", graph_id="g",
+                                 targets=["example/widgets-2#9"],
+                                 target_ids=[oid])
+    assert [e.target_object_id for e in keyed] == [oid]
 
 
 def test_read_record_view_folds_the_event_stream_onto_the_object():

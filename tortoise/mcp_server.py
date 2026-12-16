@@ -4706,6 +4706,11 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # journaled snapshot; no `PointRevised` arm carries a caller-set value, so
     # accepting it here would persist live and vanish on a rebuild.
     "embeddingText",
+    # #16224: the connector event's stable Object id (`targetObjectId`) is a
+    # server-managed replay coordinate, not a tenant prop. Refusing it here AND
+    # in `sdk._sanitize_props` (the fail-closed backstop) matches the two
+    # discriminators above.
+    "targetObjectId",
     # #3998 (D30): the absent-raw state is server-managed — minted only by
     # `_upsert_source`'s fixed clauses and validated by `validate_raw_state`.
     # The SDK rejects these on a `:Source` through the generic entity route

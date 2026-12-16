@@ -3717,6 +3717,15 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # Point; without the entry it would fall into the record's `props` jsonb and
     # `cache_projection._props_from_row` would copy it back onto the node.
     "evidence_fold",
+    # #16224: the connector event's stable Object id (`targetObjectId`) is a
+    # replay coordinate the live fold and the record's SQL narrowing READ; it
+    # is not Event data. Without this entry the flat payload key falls into the
+    # record's `props` jsonb tail, which `cache_projection._props_from_row`
+    # copies back onto the node verbatim — a node property the graph fold
+    # deliberately keeps off (`projection/entities.py::_META_KEYS`). It is NOT
+    # in `ENVELOPE_KEYS`: the durable `journal_event.payload` must keep the key
+    # because `_LIFECYCLE_EVENTS_SQL` reads it.
+    "targetObjectId",
 })
 
 
