@@ -782,7 +782,10 @@ def compute_operator_weights_batch(proj, op_ids, *,
             for oid in uniq
         }
     # 1. Operator props, coalesced to neutral exactly as the single form.
-    prop_rows = g.query(
+    # ⛔ `ro_query` (GRAPH.RO_QUERY), never `query`: every read in the batch is
+    # read-only, `query` mints a missing graph, and it is the verb the
+    # privatisation ratchet counts as untyped-receiver residue (#16473 F1).
+    prop_rows = g.ro_query(
         "MATCH (o:Point) WHERE o.id IN $ids "
         "RETURN o.id, o.op_type, "
         "coalesce(o.annotator_bias, $n) AS bias, "
@@ -803,7 +806,7 @@ def compute_operator_weights_batch(proj, op_ids, *,
         }
     # 2. Nested-operator input count — the #9269 structure read, batched.
     input_counts: dict[str, int] = {}
-    for row in g.query(
+    for row in g.ro_query(
         "MATCH (o:Point)-[r:IMPL|NAND]->(p:Point) "
         "WHERE o.id IN $ids AND p.is_operator = true "
         "RETURN o.id, count(p)",
@@ -814,7 +817,7 @@ def compute_operator_weights_batch(proj, op_ids, *,
     # ``_modulator_from_values`` the single form's ``_mitigation_modulators``
     # uses, so a live/retracted split cannot drift between the two paths.
     mods_by_op: dict[str, list[float]] = {}
-    for row in g.query(
+    for row in g.ro_query(
         "MATCH (o:Point)-[:mitigated_by]->(m:Point) "
         f"WHERE o.id IN $ids AND {_live_only('m.status')} "
         "RETURN o.id, m.mitigation_strength, m.mitigation_charge, "

@@ -19925,11 +19925,14 @@ class TortoiseSDK:
                                                 props.pop(name, None)
                                         out[k] = props
                                 if absent:
-                                    out.update(record_serve.read_nodes_batch(
+                                    # `|=` rather than `out.update(...)`: the
+                                    # privatisation ratchet counts untyped
+                                    # `.update(` receivers (#16473 F1).
+                                    out |= record_serve.read_nodes_batch(
                                         conn, org_id=org_id, graph_id=graph_id,
                                         label=label, keys=absent, cur=cur,
                                         lifecycle_events=_lifecycle_events_once(),
-                                    ))
+                                    )
                                 return out
                 lifecycle = (_lifecycle_events_once()
                              if label in EVENT_STREAM_FOLDS else None)
@@ -46715,6 +46718,7 @@ class TortoiseSDK:
             # already commits, which is exactly "hold the boundary still".
             base_interior = list(dict.fromkeys(menu))
             interior = list(base_interior)
+            _menu_overlay = None
             if menu:
                 for row in proj.g.ro_query(
                     "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
@@ -46728,16 +46732,26 @@ class TortoiseSDK:
                         interior.append(row[0])
                 # #16472: on Postgres the 1-hop is a lightweight indexed walk
                 # (no overlay hydration), so the overlay is hydrated for the
-                # FULL interior exactly once below. (The JSONL/fallback arm
-                # still hydrates the menu overlay inside
-                # _record_rank_one_hop_and_overlay and discards it — a
-                # non-hot-path shaping redundancy, not a correctness
-                # difference: the journal fold is shared by the scope.)
-                for _cid in self._record_rank_one_hop(menu):
+                # FULL interior exactly once below — never once per menu +
+                # once per interior. #16473 F3: the JSONL/fallback arm has no
+                # relation index to walk, so its 1-hop helper hydrates the
+                # menu overlay; reuse that overlay when the interior did not
+                # grow instead of shaping the same interior a second time.
+                _source = self._truth_store_source()
+                if _source is not None and _source[0] == "pg":
+                    _one_hop = self._record_rank_one_hop(menu)
+                else:
+                    _one_hop, _menu_overlay = (
+                        self._record_rank_one_hop_and_overlay(menu)
+                    )
+                for _cid in _one_hop:
                     if _cid and _cid not in interior:
                         interior.append(_cid)
 
-            _scenario_overlay = self._record_scenario_overlay(interior)
+            if _menu_overlay is not None and interior == base_interior:
+                _scenario_overlay = _menu_overlay
+            else:
+                _scenario_overlay = self._record_scenario_overlay(interior)
             scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}

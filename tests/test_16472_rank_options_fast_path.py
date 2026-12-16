@@ -43,15 +43,16 @@ def _neutral_rating():
 
 
 def _batch_proj(prop_rows, input_rows, mit_rows):
-    """A fake ``proj.g`` answering the 3 batched weight queries in order."""
+    """A fake ``proj.g`` answering the 3 batched weight reads (``ro_query``)."""
     queries: list[tuple[str, dict]] = []
     queue = [prop_rows, input_rows, mit_rows]
 
-    def query(q, params=None):
+    def ro_query(q, params=None):
         queries.append((q, params or {}))
         return _q(queue.pop(0))
 
-    return types.SimpleNamespace(g=types.SimpleNamespace(query=query)), queries
+    return types.SimpleNamespace(
+        g=types.SimpleNamespace(ro_query=ro_query)), queries
 
 
 def _single_proj(op_type="IMPL", rating=None, *, op_targets=0, mitigations=()):
@@ -208,27 +209,32 @@ def _fake_ep_proj(n_operators, *, op_type="IMPL", rating=None,
             ])
     weight_queries: list[str] = []
 
-    def query(q, params=None):
+    def weight_query(q, params=None):
+        # The weight batch is READ-ONLY (`ro_query`).
+        weight_queries.append(q)
+        ids = (params or {}).get("ids", [])
         if "coalesce(o.annotator_bias" in q:
-            weight_queries.append(q)
-            ids = params.get("ids", [])
             return _q([[oid, op_type, *rating] for oid in ids])
         if "AND p.is_operator = true" in q:
-            weight_queries.append(q)
-            ids = params.get("ids", [])
             return _q([[oid, input_op_count] for oid in ids])
-        if "mitigated_by" in q and "o.id IN $ids" in q:
-            weight_queries.append(q)
-            ids = params.get("ids", [])
+        if "mitigated_by" in q:
             return _q([[oid, *m] for oid in ids for m in mitigations])
+        return _q([])
+
+    def query(q, params=None):
+        # The single-form `compute_operator_weight` props/count reads are a
+        # DIFFERENT shape (`{id:$id}`, no `IN $ids`): they answer empty here so
+        # a revert to the per-operator path cannot silently return the batch
+        # value (the single form's totality guard then answers 1.0).
         if "RETURN DISTINCT o.id, o.op_type, o.label, o.direction" in q:
             return _q(list(op_rows))
         if "RETURN o.id, c.id, r.idx" in q:
             return _q(list(input_rows))
         return _q([])
 
-    return types.SimpleNamespace(g=types.SimpleNamespace(query=query)), \
-        weight_queries
+    return types.SimpleNamespace(
+        g=types.SimpleNamespace(query=query, ro_query=weight_query),
+    ), weight_queries
 
 
 def test_affected_factors_weight_query_count_is_constant_across_5_and_40():
@@ -637,3 +643,30 @@ def test_rank_options_one_hop_hydrates_overlay_once(pg_sdk, monkeypatch):
     scope = ranked.get("scope")
     assert scope is not None and claim_1 in scope, (
         f"the 1-hop claim {claim_1!r} is absent from the reported scope: {scope}")
+
+
+def test_rank_options_jsonl_arm_reuses_the_menu_overlay(pg_sdk, monkeypatch):
+    """#16473 F3: on the JSONL/fallback arm the 1-hop helper hydrates the menu
+    overlay, and `_rank_options` reuses it when the interior did not grow — the
+    same interior is never shaped twice."""
+    sdk = pg_sdk
+    out = sdk.write_question(["opt a", "opt b"], [], 0)
+    # Select the JSONL/fallback truth-store arm explicitly (a projected SDK
+    # with no unprojected journal writes reports source=None).
+    monkeypatch.setattr(sdk, "_has_unprojected_jsonl_writes", lambda: True)
+
+    overlay_calls: list[list[str]] = []
+    _orig_overlay = sdk._record_scenario_overlay
+
+    def _counted_overlay(seed_ids):
+        overlay_calls.append(list(seed_ids))
+        return _orig_overlay(seed_ids)
+
+    monkeypatch.setattr(sdk, "_record_scenario_overlay", _counted_overlay)
+    ranked = sdk._rank_options(out["decision_id"])
+
+    assert len(overlay_calls) == 1, (
+        f"JSONL/fallback arm hydrated the scenario overlay "
+        f"{len(overlay_calls)} times; the menu overlay the 1-hop helper built "
+        "must be reused when the interior did not grow")
+    assert ranked["decision_id"] == out["decision_id"]
