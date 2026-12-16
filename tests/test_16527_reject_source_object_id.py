@@ -363,7 +363,7 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                     "sourceObjectId": victim}))
 
         # None of the refused caller attempts produced a forged reference edge.
-        assert proj.g.query(
+        assert proj.g.ro_query(
             refs_cypher, params={"id": victim}).result_set[0][0] == 0, (
             "a refused caller sourceObjectId attempt still forged a "
             "(Source)-[:references]->(Object) edge")
@@ -375,7 +375,7 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             sdk)
         assert stats["processed"] == 1
         oid = "github-issue-acme/repo1-7"
-        assert proj.g.query(refs_cypher, params={"id": oid}).result_set[0][0] == 1, (
+        assert proj.g.ro_query(refs_cypher, params={"id": oid}).result_set[0][0] == 1, (
             "the internal GitHub indexer write path lost its Source -> Object "
             "reference after the caller-boundary refusal was added")
 
@@ -386,12 +386,12 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             proj, github_map.issue_to_object(issue8, "acme/repo1"), journal=True)
         sdk._apply_and_journal(
             proj, github_map.issue_to_event(issue8, "acme/repo1"), journal=True)
-        assert proj.g.query(refs_cypher, params={"id": oid8}).result_set[0][0] == 1
+        assert proj.g.ro_query(refs_cypher, params={"id": oid8}).result_set[0][0] == 1
 
         # The internal edge survives a journal replay (rebuild_all).
         proj.rebuild_all(str(events), confirm_destructive=True)
         for target in (oid, oid8):
-            assert proj.g.query(
+            assert proj.g.ro_query(
                 refs_cypher, params={"id": target}).result_set[0][0] == 1, (
                 f"the internal Source -> Object edge for {target} did not "
                 "survive rebuild_all")
