@@ -7283,6 +7283,7 @@ function claimIntentInFlight() {
     setPacksHomeStatus('idle')
     setPacksHomeBody(null)
     setMapRoute(null)
+    mapRouteRef.current = null
     if (rewroteMapHash) {
       window.history.replaceState({ tab: 'map' }, '', '#/map')
     }
@@ -7459,6 +7460,7 @@ function claimIntentInFlight() {
             rewroteMapHash && window.location.hash === '#/map' && mapRouteRef.current === null
           if (ownsMapRewrite) {
             setMapRoute(prevMapRoute)
+            mapRouteRef.current = prevMapRoute
             if (prevMapHash && window.location.hash !== prevMapHash) {
               window.history.replaceState({ tab: 'map' }, '', prevMapHash)
             }
@@ -7468,6 +7470,7 @@ function claimIntentInFlight() {
             mapRouteRef.current === null
           ) {
             setMapRoute(prevMapRoute)
+            mapRouteRef.current = prevMapRoute
           }
           // The failed org's loadGraphs may have landed before the revert —
           // reset the graphs surface exactly as the switch top does so its
@@ -7538,8 +7541,11 @@ function claimIntentInFlight() {
   async function loadGraphs(orgId) {
     const tok = sessionTokenRef.current
     if (!tok || !orgId) return
+    // Drop a stale call before touching the shared sequence: a late call for
+    // the PREVIOUS org must not invalidate the new org's in-flight load.
+    if (orgIdRef.current !== orgId) return
     const seq = ++graphsLoadSeqRef.current
-    if (orgIdRef.current === orgId) setGraphsStatus('loading')
+    setGraphsStatus('loading')
     try {
       // #3501: same-origin proxy; the `__Host-session` cookie authenticates.
       const res = await fetch(`${API_BASE}/v1/graphs?org_id=${orgId}`)
