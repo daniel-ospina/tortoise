@@ -566,3 +566,94 @@ def test_a_write_behind_a_booting_query_batch_gets_the_boot_budget(monkeypatch):
     assert "error" not in q_out, q_out
     assert "error" not in w_out, w_out
     assert w_out["rows"] == [[2.0, 2.0]]
+
+
+def test_a_write_preempted_by_a_later_booting_query_gets_the_boot_budget(
+        monkeypatch):
+    """A query that arrives AFTER a write is queued and starts a boot must not time it out."""
+    q1_entered = threading.Event()
+    release_q1 = threading.Event()
+    q2_entered = threading.Event()
+    release_q2 = threading.Event()
+    booting = {"on": False}
+
+    class _QueryBacking:
+        name = "query"
+        calls = 0
+
+        def encode(self, texts, *, timeout_s=None):
+            type(self).calls += 1
+            if type(self).calls == 1:
+                q1_entered.set()
+                assert release_q1.wait(10.0)
+                return [[1.0, 1.0] for _ in texts]
+            q2_entered.set()
+            assert release_q2.wait(10.0)
+            return [[3.0, 3.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    class _WriteBacking:
+        name = "write"
+
+        def encode(self, texts, *, timeout_s=None):
+            return [[2.0, 2.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setattr(embed_seam, "active_backing",
+                        lambda *a, **k: _QueryBacking())
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: _WriteBacking())
+    monkeypatch.setattr(embed_seam, "backing_booting",
+                        lambda *a, **k: booting["on"])
+    assert embed_seam.write_backing_booting() is False
+
+    collector = embed_seam._collector_for()
+    q_out: dict = {}
+    w_out: dict = {}
+
+    def _query(key):
+        try:
+            q_out[key] = collector.submit(key, timeout_s=5.0)
+        except BaseException as exc:
+            q_out[key] = exc
+
+    def _write():
+        try:
+            w_out["rows"] = embed_seam.encode_texts(["w"], timeout_s=0.5)
+        except BaseException as exc:
+            w_out["error"] = exc
+
+    q1 = threading.Thread(target=_query, args=("q1",), daemon=True)
+    q1.start()
+    assert q1_entered.wait(10.0)
+    write_thread = threading.Thread(target=_write, daemon=True)
+    write_thread.start()
+    # The write is now queued behind q1 and has already sampled its valve.
+    booting["on"] = True
+    q2 = threading.Thread(target=_query, args=("q2",), daemon=True)
+    q2.start()
+    assert _wait_until(lambda: len(collector._query_queue) >= 1)
+    release_q1.set()
+    assert q2_entered.wait(10.0)
+    # Hold the preempting query's boot past the write's initial 1.5 s valve.
+    time.sleep(2.0)
+    assert "error" not in w_out, w_out
+    release_q2.set()
+    for thread in (q1, q2, write_thread):
+        thread.join(timeout=10.0)
+        assert not thread.is_alive()
+    assert "error" not in w_out, w_out
+    assert w_out["rows"] == [[2.0, 2.0]]

@@ -1593,7 +1593,8 @@ class _WriteTicket:
     and return a whole row list rather than one row.
     """
 
-    __slots__ = ("done", "error", "rows", "submitted_at", "texts", "timeout_s")
+    __slots__ = ("done", "error", "fired", "rows", "submitted_at", "texts",
+                 "timeout_s")
 
     def __init__(self, texts: Sequence[str],
                  timeout_s: float | None = None) -> None:
@@ -1601,6 +1602,10 @@ class _WriteTicket:
         self.timeout_s = timeout_s
         self.submitted_at = time.monotonic()
         self.done = threading.Event()
+        #: Set when this write chunk FIRES (starts encoding), before ``done`` is
+        #: set after the encode returns; lets the submitter bound the pre-fire
+        #: phase and the encode budget separately.
+        self.fired = threading.Event()
         self.rows: list[list[float]] | None = None
         self.error: BaseException | None = None
 
@@ -1821,10 +1826,16 @@ class _Collector:
         #: without joining a live collector forever.
         self._write_in_flight = False
         self._write_boot_in_flight = False
+        #: Counter incremented each time a booting write chunk is popped; a
+        #: waiting query observes a new value and sizes its valve for that boot.
+        self._write_boot_seq = 0
         #: True while a query batch's backing call is paying a worker boot on the
         #: collector thread; lets a queued write chunk's ticket valve size for
         #: that phase instead of reporting a false TimeoutError (#16528).
         self._query_boot_in_flight = False
+        #: Counter incremented each time a booting query batch is popped; a
+        #: waiting write chunk observes a new value and extends its valve.
+        self._query_boot_seq = 0
         self._thread: threading.Thread | None = None
         self._stop = False
         #: Set by :meth:`stop` and NEVER cleared. A stopped collector must not be
@@ -1941,6 +1952,31 @@ class _Collector:
                 _observe_timing(timing.on_submission_finished,
                                 time.monotonic())
 
+    #: How often a waiting write chunk re-reads the query lane's boot phase.
+    #: Bounded polling keeps a LATE-arriving preempting boot visible — the query
+    #: batch is popped after this write was queued, so an up-front sample alone
+    #: misses it — while a fired chunk wakes on its own event immediately.
+    _PHASE_POLL_S = 0.05
+
+    def _write_fire_bound(self, timeout_s: float) -> tuple[float, int | None]:
+        """Bound for one write chunk to FIRE, plus the query-boot seq it covers.
+
+        ``resolve_ticket_wait_s(..., write_lane=True)`` sizes the write's OWN
+        phase. A query batch ahead of it on the shared collector may be paying a
+        worker boot AND then its own encode, so that case takes the larger of the
+        write valve and the query valve plus the query call budget.
+        """
+        bound = resolve_ticket_wait_s(timeout_s, write_lane=True)
+        with self._lock:
+            query_boot = self._query_boot_in_flight
+            seq = self._query_boot_seq
+        if query_boot:
+            bound = max(bound,
+                        resolve_ticket_wait_s(timeout_s, write_lane=False)
+                        + resolve_timeout_s())
+            return bound, seq
+        return bound, None
+
     def submit_write(self, texts: Sequence[str], *,
                      timeout_s: float) -> list[list[float]] | None:
         """Queue one low-priority write chunk and block until it is answered.
@@ -1958,21 +1994,49 @@ class _Collector:
             self._wakeup.notify()
         if not started:
             raise RuntimeError(_COLLECTOR_CLOSED)
-        fired_by = resolve_ticket_wait_s(timeout_s, write_lane=True)
-        with self._lock:
-            query_boot_in_flight = self._query_boot_in_flight
-        if query_boot_in_flight:
-            # A query batch ahead of this write chunk on the shared collector is
-            # paying a worker boot (up to the startup budget); size the valve for
-            # that phase rather than timing out a healthy boot.
-            fired_by = max(fired_by, resolve_ticket_wait_s(timeout_s))
-        if not ticket.done.wait(fired_by):
+        fired_by, seen_seq = self._write_fire_bound(timeout_s)
+        deadline = time.monotonic() + fired_by
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            if ticket.fired.wait(min(remaining, self._PHASE_POLL_S)):
+                break
+            with self._lock:
+                query_boot = self._query_boot_in_flight
+                seq = self._query_boot_seq
+            if query_boot and seq != seen_seq:
+                # A query batch that arrived AFTER this write was queued popped
+                # ahead of it and is now paying a worker boot: extend once per
+                # boot so a healthy boot is not timed out.
+                seen_seq = seq
+                extended = (
+                    resolve_ticket_wait_s(timeout_s, write_lane=False)
+                    + resolve_timeout_s())
+                fired_by = max(fired_by, extended)
+                deadline = max(deadline, time.monotonic() + extended)
+        if not ticket.fired.is_set():
             with self._lock, _swallow_value_error():
                 self._write_queue.remove(ticket)
             timed_out = TimeoutError(
                 "embed seam: no batch fired for this write chunk within "
                 f"{fired_by:.2f}s — the collector is wedged or the backing "
                 "never answered")
+            self._write_stats.note_decline()
+            _note_decline(timed_out)
+            raise timed_out
+        # Fired: the remaining wait is this chunk's own encode, which the backing
+        # call was given ``timeout_s`` for. It must be bounded separately from the
+        # pre-fire valve: one valve covering both timed out a healthy 580 s boot
+        # plus its encode (#16528 review).
+        encode_wait = timeout_s + _TICKET_WAIT_SLACK_S
+        if not ticket.done.wait(encode_wait):
+            with self._lock, _swallow_value_error():
+                self._write_queue.remove(ticket)
+            timed_out = TimeoutError(
+                "embed seam: no batch fired for this write chunk within "
+                f"{fired_by + encode_wait:.2f}s — the collector is wedged or "
+                "the backing never answered")
             self._write_stats.note_decline()
             _note_decline(timed_out)
             raise timed_out
@@ -2079,6 +2143,7 @@ class _Collector:
         if ticket.done.is_set():
             return
         ticket.error = RuntimeError(message)
+        ticket.fired.set()
         ticket.done.set()
 
     def _record_batch_metrics(self, tickets: list[_Ticket]) -> None:
@@ -2130,6 +2195,7 @@ class _Collector:
                     # its valve for that phase — see `submit_write`.
                     if backing_booting():
                         self._query_boot_in_flight = True
+                        self._query_boot_seq += 1
                     # ⛔ THE WINDOW OPENS HERE, not at the first ticket's submission: a
                     # ticket that arrived while the previous batch was being encoded sat
                     # in the QUEUE, and that wait is not the window's doing. Anchoring
@@ -2168,6 +2234,7 @@ class _Collector:
                     # boot — a false TimeoutError on a healthy boot.
                     if write_backing_booting():
                         self._write_boot_in_flight = True
+                        self._write_boot_seq += 1
                     return ("write", ticket)
             window_s = resolve_max_wait_ms() / 1000.0
             limit = resolve_max_batch()
@@ -2334,6 +2401,7 @@ class _Collector:
     def _fire_write(self, ticket: _WriteTicket) -> None:
         """Encode ONE write chunk on the collector thread and hand it rows."""
         fired_at = time.monotonic()
+        ticket.fired.set()
         queue_ms = (fired_at - ticket.submitted_at) * 1000.0
         started = time.monotonic()
         backing: EmbeddingBacking | None = None
