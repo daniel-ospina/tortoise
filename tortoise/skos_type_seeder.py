@@ -1587,7 +1587,7 @@ def seed_quiet_record_tenants(
     *,
     org_id: str | None = None,
     tenants: Sequence[tuple[str, str]] | None = None,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Idempotently seed SKOS Type Schemes for quiet Postgres tenant graphs (#16502).
 
     A tenant that has only ever been read (or never written) has no
@@ -1622,6 +1622,7 @@ def seed_quiet_record_tenants(
         "backfilled_relations": 0,
         "graphs": 0,
         "seeded_graphs": 0,
+        "seeded": [],
     }
 
     def _seed_one(row_org: str, row_graph: str) -> None:
@@ -1636,6 +1637,7 @@ def seed_quiet_record_tenants(
             summary[key] += int(result.get(key, 0) or 0)
         summary["graphs"] += 1
         summary["seeded_graphs"] += 1
+        summary["seeded"].append((row_org, row_graph))
 
     if tenants is not None:
         seen_tenants: set[tuple[str, str]] = set()
@@ -1773,6 +1775,11 @@ def seed_tenant_manifest_type_schemes(projection: Any) -> int:
         return 0
     if not manifests:
         return 0
+    # Links from a custom manifest may target SHIPPED concepts (core / starter
+    # packs). Ensure those exist even when the journal carried no kind-carrying
+    # entity and the caller's `only_if_entities` gate skipped core seeding.
+    with contextlib.suppress(Exception):
+        ensure_graph_type_schemes_seeded(projection)
     import yaml
 
     applied = 0

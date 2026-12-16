@@ -15419,6 +15419,19 @@ class FalkorProjection(
         # effect on the normal path; `rebuild_all` carries it durably.
         captured_selections = _capture_pack_selection(self)
         selection_marker = _pack_selection_marker(captured_selections)
+        # #16537: capture uploaded :PackManifest nodes (config registry) so a
+        # single-log rebuild can restore the tenant packs and re-seed their
+        # SKOS vocabulary after the wipe. Other config classes keep #2814's
+        # rebuild_all-only scope; only tenant manifests are restored here.
+        config_snapshot: list[dict] = []
+        try:
+            config_snapshot = _capture_config_snapshot(self.g)
+        except Exception as e:
+            logger.warning(
+                "rebuild: config snapshot capture failed (%s: %s) — uploaded "
+                "tenant-pack manifests will NOT be restored",
+                type(e).__name__, e,
+            )
         self._wipe_all_nodes(confirm_destructive=confirm_destructive,
                              operation="rebuild")
         # #3664: this engine feeds ``apply()`` ONE record at a time, so an
@@ -15783,6 +15796,11 @@ class FalkorProjection(
                             "re-pin the pack set deliberately, or run "
                             "`rebuild_all(log_dir)` which carries the marker "
                             "durably (#9752)")
+        from tortoise.pack_manifest_store import PACK_MANIFEST_LABEL
+
+        self._restore_config_snapshot_entries(
+            config_snapshot, only_labels=frozenset({PACK_MANIFEST_LABEL}),
+        )
         if _needs_shipped:
             ensure_graph_type_schemes_seeded(self, only_if_entities=True)
         # #16537: re-seed uploaded tenant-pack SKOS (not journaled) before
@@ -15908,6 +15926,58 @@ class FalkorProjection(
         prior = mints.get(key)
         if prior is None or self._replay_seq > prior:
             mints[key] = self._replay_seq
+
+    def _restore_config_snapshot_entries(
+        self, config_snapshot: list[dict], *,
+        only_labels: frozenset[str] | None = None,
+    ) -> int:
+        """Restore captured config-registry nodes (#2814).
+
+        Shared by `rebuild_all` (all classes) and single-log `rebuild`
+        (`only_labels={'PackManifest'}`, so uploaded tenant-pack SKOS can be
+        re-seeded after the wipe). Returns the failure count.
+        """
+        config_restore_failures = 0
+        _config_classes()
+        for entry in config_snapshot:
+            spec = (_CONFIG_CLASS_BY_LABEL.get(entry.get("label"))
+                    if isinstance(entry, dict) else None)
+            props = entry.get("props") if isinstance(entry, dict) else None
+            if spec is None or not isinstance(props, dict):
+                continue
+            if only_labels is not None and spec.label not in only_labels:
+                continue
+            identity = props.get(spec.identity_prop)
+            if not isinstance(identity, str):
+                continue
+            identity_prop = spec.identity_prop
+            try:
+                self._restore_write(
+                    f"MERGE (n:{spec.label} "
+                    f"{{{identity_prop}:$identity}}) SET n += $props",
+                    params={"identity": identity,
+                            "props": {k: v for k, v in props.items()
+                                      if k != identity_prop}},
+                    reason=f"config registry {spec.label} (#2814)",
+                )
+            except Exception as e:
+                config_restore_failures += 1
+                logger.warning(
+                    "rebuild: config restore for %s %s=%r failed (%s: %s) — "
+                    "the pre-wipe value was NOT restored",
+                    spec.label, identity_prop, identity, type(e).__name__, e,
+                )
+                continue
+        if config_restore_failures:
+            logger.error(
+                "rebuild: %d config restore(s) FAILED — the pre-wipe "
+                "configuration of those identities was NOT restored. "
+                "Re-provision it (see the rebuild runbook) and check the "
+                "per-entry warnings above; see the config_reset marker for "
+                "what is known missing (#2814)",
+                config_restore_failures,
+            )
+        return config_restore_failures
 
     def _restore_write(self, cypher: str, *, params=None, reason: str):
         """Issue ONE pre-wipe snapshot-restore write under its own declaration.
@@ -20085,54 +20155,12 @@ class FalkorProjection(
         # would leave the store empty (#2943 "No loss without proof"). Every
         # failure is counted and surfaced once, and the post-restore check below
         # turns the resulting gap into the marker.
-        config_restore_failures = 0
         # Populate the label→spec map before either the restore or the T1 check
         # reads it. The capture path fills it as a side effect, but the T2 path
         # stages a marker entry WITHOUT a capture, and an empty map would make
         # both the restore loop and the verification comprehension skip every
         # entry — a vacuous pass that would also swallow the staged marker.
-        _config_classes()
-        for entry in config_snapshot:
-            spec = (_CONFIG_CLASS_BY_LABEL.get(entry.get("label"))
-                    if isinstance(entry, dict) else None)
-            props = entry.get("props") if isinstance(entry, dict) else None
-            if spec is None or not isinstance(props, dict):
-                continue
-            identity = props.get(spec.identity_prop)
-            if not isinstance(identity, str):
-                continue
-            identity_prop = spec.identity_prop
-            try:
-                self._restore_write(
-                    f"MERGE (n:{spec.label} "
-                    f"{{{identity_prop}:$identity}}) SET n += $props",
-                    params={"identity": identity,
-                            "props": {k: v for k, v in props.items()
-                                      if k != identity_prop}},
-                    reason=f"config registry {spec.label} (#2814)",
-                )
-            except Exception as e:
-                config_restore_failures += 1
-                logger.warning(
-                    "rebuild: config restore for %s %s=%r failed (%s: %s) — "
-                    "the pre-wipe value was NOT restored",
-                    spec.label, identity_prop, identity, type(e).__name__, e,
-                )
-                continue
-            # (No `restored_config` bookkeeping: "the write did not raise" is
-            # not the same claim as "the identity is present", and T1 below
-            # verifies against the GRAPH. Tracking both would leave a second,
-            # weaker source of truth that a future change could mistake for
-            # load-bearing.)
-        if config_restore_failures:
-            logger.error(
-                "rebuild: %d config restore(s) FAILED — the pre-wipe "
-                "configuration of those identities was NOT restored. "
-                "Re-provision it (see the rebuild runbook) and check the "
-                "per-entry warnings above; see the config_reset marker for "
-                "what is known missing (#2814)",
-                config_restore_failures,
-            )
+        self._restore_config_snapshot_entries(config_snapshot)
 
         # Pass 2: create edges for all operators + provenance/entity wiring
         # (shared _upsert_point_edges — single source of truth with apply, #330).

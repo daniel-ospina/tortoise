@@ -44616,9 +44616,7 @@ def _pack_entry_activation(pack: dict, ns: str) -> str | None:
     return "disabled" if pack.get("activated") is False else "active"
 
 
-def _apply_import_pack_config(
-    sdk, payload: dict, *, record_tenant: tuple[str, str] | None = None,
-) -> None:
+def _apply_import_pack_config(sdk, payload: dict) -> None:
     """#1936: apply the payload's pack config after a successful restore.
 
     - ``pack_config`` present: for each pack with a custom manifest ``yaml``,
@@ -44761,7 +44759,7 @@ def _apply_import_pack_config(
             # 'active' here is what resurrected every disabled custom pack.
             upsert_tenant_manifest(
                 sdk, yaml_text, extra_manifests=sibling_yamls,
-                status=want_status, record_tenant=record_tenant)
+                status=want_status)
         else:
             # Starter-pack (or manifest-less) activation record, written at
             # the artifact's own state (idempotent MERGE).

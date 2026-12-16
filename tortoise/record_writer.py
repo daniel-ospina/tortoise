@@ -3737,11 +3737,22 @@ def provision_graph_record(*, org_id: str, graph_id: str,
         # the transaction-local `statement_timeout` GUC (`seed_quiet_record_tenants`
         # installs `app.current_org_id` via `scope_connection`).
         try:
-            from .skos_type_seeder import seed_quiet_record_tenants
+            from .skos_type_seeder import (
+                mark_record_type_schemes_seeded,
+                seed_quiet_record_tenants,
+            )
 
             _bound_provision_statements(connection)
-            seed_quiet_record_tenants(connection, org_id=org_id)
+            quiet_summary = seed_quiet_record_tenants(connection, org_id=org_id)
             connection.commit()
+            # The quiet seed just persisted core vocabulary for these tenant
+            # graphs; mark them seeded AFTER the commit so the first live write
+            # does not re-run the whole core seed in-process.
+            for seeded_org, seeded_graph in quiet_summary.get("seeded", ()):
+                with contextlib.suppress(Exception):
+                    mark_record_type_schemes_seeded(
+                        org_id=seeded_org, graph_id=seeded_graph, cache_key=dsn,
+                    )
         except Exception as seed_exc:
             with contextlib.suppress(Exception):
                 connection.rollback()

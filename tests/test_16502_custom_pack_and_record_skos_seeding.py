@@ -802,9 +802,11 @@ def test_custom_manifest_link_to_another_installed_tenant_pack_lands(
         sdk.close()
 
 
-def test_rebuild_all_reseeds_uploaded_tenant_pack_skos(tmp_path) -> None:
-    """A journal rebuild restores :PackManifest but replays no custom concepts;
+def test_rebuild_reseeds_uploaded_tenant_pack_skos(tmp_path) -> None:
+    """Journal rebuilds restore :PackManifest but replay no custom concepts;
     without a re-seed hook the uploaded vocabulary and its HAS_KIND edges vanish."""
+    from tortoise.log import EventLog
+
     events_dir = tmp_path / "events"
     events_dir.mkdir()
     sdk = TortoiseSDK(
@@ -818,17 +820,53 @@ def test_rebuild_all_reseeds_uploaded_tenant_pack_skos(tmp_path) -> None:
         created = sdk.create_entity(
             "object", "Custom Contract", objectKind="tenant-ops:contract")
         entity_id = created["node"]["id"]
-        sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
         proj = sdk._get_proj()
-        concept = proj.g.query(
-            "MATCH (c:Concept {id: $id}) RETURN c.slug",
-            params={"id": contract_id},
-        ).result_set
-        assert concept == [["tenant-ops:contract"]]
-        edge = proj.g.query(
-            "MATCH (n:Object {id: $id})-[:HAS_KIND]->(c:Concept) RETURN c.id",
-            params={"id": entity_id},
-        ).result_set
-        assert edge == [[contract_id]]
+
+        def _assert_seeded() -> None:
+            concept = proj.g.query(
+                "MATCH (c:Concept {id: $id}) RETURN c.slug",
+                params={"id": contract_id},
+            ).result_set
+            assert concept == [["tenant-ops:contract"]]
+            edge = proj.g.query(
+                "MATCH (n:Object {id: $id})-[:HAS_KIND]->(c:Concept) RETURN c.id",
+                params={"id": entity_id},
+            ).result_set
+            assert edge == [[contract_id]]
+
+        # rebuild_all restores :PackManifest via the config snapshot.
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_seeded()
+        # single-log rebuild restores the tenant manifest too (#16537 round-3).
+        proj.rebuild(
+            EventLog(str(events_dir / "events.jsonl")),
+            confirm_destructive=True,
+        )
+        _assert_seeded()
     finally:
         sdk.close()
+
+    # Empty journal (no kind-carrying entity): custom links to SHIPPED concepts
+    # must still resolve because the re-seed ensures core/starter schemes first.
+    empty_dir = tmp_path / "empty_events"
+    empty_dir.mkdir()
+    sdk2 = TortoiseSDK(
+        str(tmp_path / "graph2.db"),
+        event_log_path=str(empty_dir / "events.jsonl"),
+    )
+    try:
+        upsert_tenant_manifest(sdk2, MANIFEST)
+        contract_id = deterministic_concept_id(
+            "core:objectTypes", "tenant-ops:contract")
+        agreement_id = deterministic_concept_id(
+            "core:objectTypes", "core:agreement")
+        proj2 = sdk2._get_proj()
+        proj2.rebuild_all(str(empty_dir), confirm_destructive=True)
+        rows = proj2.g.query(
+            "MATCH (a:Concept {id: $a})-[:BROADER]->(b:Concept {id: $b}) "
+            "RETURN b.id",
+            params={"a": contract_id, "b": agreement_id},
+        ).result_set
+        assert rows == [[agreement_id]]
+    finally:
+        sdk2.close()
