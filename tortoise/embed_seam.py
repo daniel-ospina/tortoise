@@ -1821,6 +1821,10 @@ class _Collector:
         #: without joining a live collector forever.
         self._write_in_flight = False
         self._write_boot_in_flight = False
+        #: True while a query batch's backing call is paying a worker boot on the
+        #: collector thread; lets a queued write chunk's ticket valve size for
+        #: that phase instead of reporting a false TimeoutError (#16528).
+        self._query_boot_in_flight = False
         self._thread: threading.Thread | None = None
         self._stop = False
         #: Set by :meth:`stop` and NEVER cleared. A stopped collector must not be
@@ -1955,6 +1959,13 @@ class _Collector:
         if not started:
             raise RuntimeError(_COLLECTOR_CLOSED)
         fired_by = resolve_ticket_wait_s(timeout_s, write_lane=True)
+        with self._lock:
+            query_boot_in_flight = self._query_boot_in_flight
+        if query_boot_in_flight:
+            # A query batch ahead of this write chunk on the shared collector is
+            # paying a worker boot (up to the startup budget); size the valve for
+            # that phase rather than timing out a healthy boot.
+            fired_by = max(fired_by, resolve_ticket_wait_s(timeout_s))
         if not ticket.done.wait(fired_by):
             with self._lock, _swallow_value_error():
                 self._write_queue.remove(ticket)
@@ -1998,6 +2009,8 @@ class _Collector:
                     # through :func:`active_backing` — constructing a fresh worker
                     # (432 MB) that nothing will close, which is the opposite of what
                     # ``reset_seam`` promises. Decline instead (review F5).
+                    with self._wakeup:
+                        self._query_boot_in_flight = False
                     for ticket in batch:
                         self._decline(ticket, _STOPPED_BEFORE_ENCODE)
                     return
@@ -2016,6 +2029,9 @@ class _Collector:
                         "collector continues (#14186)", exc_info=True)
                     for ticket in batch:
                         self._decline(ticket, _BATCH_FAULTED)
+                finally:
+                    with self._wakeup:
+                        self._query_boot_in_flight = False
             else:
                 # #16528 — low-priority write chunk.
                 ticket = payload
@@ -2108,6 +2124,12 @@ class _Collector:
                     return None
                 if self._query_queue:
                     batch = [self._query_queue.popleft()]
+                    # ⛔ RECORD THE BOOT PHASE AT THE POP, under this lock: a write
+                    # chunk submitted while this batch is collecting/firing queues
+                    # behind a worker boot (up to the startup budget) and must size
+                    # its valve for that phase — see `submit_write`.
+                    if backing_booting():
+                        self._query_boot_in_flight = True
                     # ⛔ THE WINDOW OPENS HERE, not at the first ticket's submission: a
                     # ticket that arrived while the previous batch was being encoded sat
                     # in the QUEUE, and that wait is not the window's doing. Anchoring

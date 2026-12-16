@@ -489,3 +489,80 @@ def test_an_inprocess_write_lane_still_allows_the_local_warmup(monkeypatch):
     monkeypatch.setenv(
         embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
     assert sdk._embedder_engine_kick_allowed() is False
+
+
+def test_a_write_behind_a_booting_query_batch_gets_the_boot_budget(monkeypatch):
+    """A write queued behind a query batch paying a worker boot must not time out early."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _SlowQueryBacking:
+        name = "slow-query"
+
+        def encode(self, texts, *, timeout_s=None):
+            entered.set()
+            assert release.wait(10.0)
+            return [[1.0, 1.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    class _FastWriteBacking:
+        name = "fast-write"
+
+        def encode(self, texts, *, timeout_s=None):
+            return [[2.0, 2.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    slow, fast = _SlowQueryBacking(), _FastWriteBacking()
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setattr(embed_seam, "active_backing", lambda *a, **k: slow)
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: fast)
+    monkeypatch.setattr(embed_seam, "backing_booting",
+                        lambda *a, **k: not release.is_set())
+    # The independent inprocess write backing is itself not booting.
+    assert embed_seam.write_backing_booting() is False
+
+    collector = embed_seam._collector_for()
+    q_out: dict = {}
+    w_out: dict = {}
+
+    def _query():
+        try:
+            q_out["rows"] = collector.submit("q", timeout_s=5.0)
+        except BaseException as exc:
+            q_out["error"] = exc
+
+    def _write():
+        try:
+            w_out["rows"] = embed_seam.encode_texts(["w"], timeout_s=0.5)
+        except BaseException as exc:
+            w_out["error"] = exc
+
+    query_thread = threading.Thread(target=_query, daemon=True)
+    query_thread.start()
+    assert entered.wait(10.0)
+    write_thread = threading.Thread(target=_write, daemon=True)
+    write_thread.start()
+    # Pre-fix the write valve was timeout_s + slack (~1.5 s); hold the query
+    # batch past it to prove the write is sized for the boot phase instead.
+    time.sleep(2.0)
+    assert "error" not in w_out, w_out
+    release.set()
+    query_thread.join(timeout=10.0)
+    write_thread.join(timeout=10.0)
+    assert not query_thread.is_alive() and not write_thread.is_alive()
+    assert "error" not in q_out, q_out
+    assert "error" not in w_out, w_out
+    assert w_out["rows"] == [[2.0, 2.0]]
