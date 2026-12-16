@@ -56947,18 +56947,38 @@ def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
     the divergence. A record holding no rows at all answers nothing for the
     session: ``NO_ACCOUNT`` is the ordinary pre-arming state (debug), anything
     else is a divergence (warning).
+
+    ⛔ A ROW ABOVE the session's inclusive ``turn_max_index`` is RESIDUE (a
+    shorter re-capture whose record delete was refused): it is DROPPED, never
+    linked from — the same rows ``record_read.merge_turn_payloads`` refuses.
     """
+    _mark = turn_max_index if isinstance(turn_max_index, int) else None
     try:
         conn = _open_record()
         try:
             answer = _record_read.session_turns(
                 conn, org_id=org_id, graph_id=tenant,
-                session_id=session_id,
-                turn_max_index=(
-                    turn_max_index if isinstance(turn_max_index, int) else None))
+                session_id=session_id, turn_max_index=_mark)
         finally:
             conn.close()
         turns = tuple(getattr(answer, "turns", ()) or ())
+        # ⛔ A ROW ABOVE THE SESSION'S LIVE ID-SPACE END IS RESIDUE — a shorter
+        # re-capture whose record delete was refused. `_shortfall` reports that
+        # state as PARTIAL and still CARRIES those rows, so linking from the
+        # raw tuple would extract refs from turns the session no longer owns
+        # (the same rows `record_read.merge_turn_payloads` drops). The mark is
+        # the inclusive end, so `index <= mark` is kept; a row the answer could
+        # not place (`index` is not an int) is kept rather than guessed at.
+        kept = [turn for turn in turns
+                if _mark is None or not isinstance(turn.index, int)
+                or turn.index <= _mark]
+        _residue = len(turns) - len(kept)
+        if _residue:
+            _logger.warning(
+                "record turn read for relink carries %d row(s) ABOVE the "
+                "session's turn_max_index (%s) — dropping them (session=%s, "
+                "team=%s)", _residue, _mark, session_id, org_id)
+        turns = tuple(kept)
         if not answer.answered:
             reason = getattr(answer, "reason", None)
             kind = getattr(answer, "kind", None)

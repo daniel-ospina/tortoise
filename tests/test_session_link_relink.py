@@ -86,8 +86,16 @@ def record_only_relink(monkeypatch):
             turn_id=f"{session_id}_t0", index=0,
             content="[user] ship github.com/test/repo/issues/42 today")
         answered = state["answered"]
+        turns = (turn,)
+        if not answered:
+            # A PARTIAL answer: the record carries fewer than the session's
+            # transcript AND a row ABOVE the session's live end (index 2 vs the
+            # mark 0) — the residue a refused surplus delete leaves behind.
+            turns = (turn, _record_read.Turn(
+                turn_id=f"{session_id}_t2", index=2,
+                content="[user] also github.com/test/repo/issues/99 yesterday"))
         return _record_read.TurnAnswer(
-            answered=answered, turns=(turn,), turn_count=1,
+            answered=answered, turns=turns, turn_count=1,
             reason="turn rows",
             kind=(_record_read.TurnAnswer.COMPLETE if answered
                   else _record_read.TurnAnswer.PARTIAL))
@@ -170,17 +178,28 @@ def test_partial_record_answer_still_relinks(record_only_relink):
     """A PARTIAL record answer carries the turn rows the record DOES hold, and
     on this lane they are the only evidence there is (the session has zero
     graph turn Points). Dropping them returns the pass to a silent no-op for
-    the split-store session — the exact class of defect this slice removes."""
+    the split-store session — the exact class of defect this slice removes.
+
+    The residue turn in the fake's PARTIAL answer (index 2 against the
+    session's live end 0) is the mirror pin: a row ABOVE ``turn_max_index`` is
+    a turn the session no longer owns, so it must NOT be linked from — the
+    same rows ``record_read.merge_turn_payloads`` refuses to serve."""
     org, state = record_only_relink
-    state["answered"] = False  # the fake answers PARTIAL carrying its turn
+    state["answered"] = False  # the fake answers PARTIAL: turns 0 and 2, mark 0
     sdk, proj = _record_only_session(org)
     try:
+        # The residue turn's ref resolves too — so linking from it is possible
+        # and only the filter stops it.
+        sdk._create_object("test/repo#99", objectKind="pm:issue")
+
         ha._relink_sessions_after_index(org)
-        edges = proj.g.ro_query(
+
+        linked = [row[0] for row in proj.g.ro_query(
             "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
-            "RETURN o.id").result_set
-        assert edges, (
-            "a PARTIAL record answer still holds turn rows — the session must "
-            "relink from them instead of silently doing nothing")
+            "RETURN o.name").result_set]
+        assert linked == ["test/repo#42"], (
+            "the session must relink from the PARTIAL answer's landed turn "
+            "(test/repo#42) and NOT from the residue turn above the session's "
+            f"turn_max_index (test/repo#99); linked={linked}")
     finally:
         _teardown(sdk, org)
