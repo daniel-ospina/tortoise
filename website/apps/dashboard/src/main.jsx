@@ -2906,6 +2906,8 @@ function claimIntentInFlight() {
   })()
   const [tab, setTab] = React.useState(initialTab)
   const [mapRoute, setMapRoute] = React.useState(initialMapRoute)
+  const mapRouteRef = React.useRef(initialMapRoute)
+  React.useEffect(() => { mapRouteRef.current = mapRoute }, [mapRoute])
   // #3890: the section a deep link is waiting to focus, seeded from the
   // landing hash so a new-tab deep link focuses too (the effect below runs
   // once the section's tab has rendered).
@@ -7452,13 +7454,18 @@ function claimIntentInFlight() {
           // A failed switch restores the PREVIOUS team — restore its map route
           // and hash too, but only while the switch-top rewrite is still the
           // live URL (a user navigation during the awaits owns the URL now).
-          const ownsMapRewrite = rewroteMapHash && window.location.hash === '#/map'
+          const ownsMapRewrite =
+            rewroteMapHash && window.location.hash === '#/map' && mapRouteRef.current === null
           if (ownsMapRewrite) {
             setMapRoute(prevMapRoute)
             if (prevMapHash && window.location.hash !== prevMapHash) {
               window.history.replaceState({ tab: 'map' }, '', prevMapHash)
             }
-          } else if (!rewroteMapHash && window.location.hash === prevMapHash) {
+          } else if (
+            !rewroteMapHash &&
+            window.location.hash === prevMapHash &&
+            mapRouteRef.current === null
+          ) {
             setMapRoute(prevMapRoute)
           }
           // #14686 (review finding, P2): the switch-top reset is NOT enough here.

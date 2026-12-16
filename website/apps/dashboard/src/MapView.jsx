@@ -100,6 +100,12 @@ export function MapView({
     }
     return graphId
   }, [orderedGraphs, graphId])
+  // The dashboard loads /v1/graphs asynchronously after MapView mounts. While
+  // the default graph id is still unresolved (graphs loading, list empty), do
+  // not issue an unscoped workspace read that a registry g_… resolution would
+  // immediately have to discard and repeat.
+  const graphsPending =
+    graphsStatus === 'loading' && orderedGraphs.length === 0 && resolvedGraphId === 'default'
 
   const activeGraphObj = useMemo(
     () => orderedGraphs.find((g) => g.graph_id === resolvedGraphId) || null,
@@ -314,6 +320,7 @@ export function MapView({
   }, [api, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
 
   useEffect(() => {
+    if (graphsPending) return
     const currentKey = targetKey(orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId)
     if (autoSelectedTargetRef.current && autoSelectedTargetRef.current === currentKey) {
       autoSelectedTargetRef.current = null
@@ -325,7 +332,7 @@ export function MapView({
     setPickModeActive(false)
     setHistoryState({ data: null, loading: false, error: '' })
     reloadWorkspace()
-  }, [reloadWorkspace, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
+  }, [reloadWorkspace, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId, graphsPending])
 
   // A different org or graph means different capabilities — do not carry the
   // previous role's write permission across until the new read answers.
@@ -449,7 +456,8 @@ export function MapView({
     loadedOnce && !loading && goals.length === 0 && decisions.length === 0 && !unavailableError && !actionError
 
   const hasSpatialCanvas = (mode === 'goal' && cascade) || (mode === 'decision' && decisionGraph)
-  const isLoadingCanvas = loading && !hasSpatialCanvas && !unavailableError && !actionError && mode !== 'entity'
+  const isLoadingCanvas =
+    (loading || graphsPending) && !hasSpatialCanvas && !unavailableError && !actionError && mode !== 'entity'
   const historyOpen = Boolean(historyState.data || historyState.loading || historyState.error)
 
   const pickMode = useMemo(() => {

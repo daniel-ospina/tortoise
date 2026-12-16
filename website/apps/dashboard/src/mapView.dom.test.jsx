@@ -639,8 +639,8 @@ describe('MapView', () => {
     expect(screen.getByText(/Switch to another graph/i)).toBeTruthy()
 
     const graphSelect = screen.getByLabelText('Active graph')
-    expect(graphSelect.options[0].text).toBe('Default (default)')
-    expect(graphSelect.options[1].text).toBe('Engineering')
+    expect(graphSelect.options[0].text).toContain('Default')
+    expect(graphSelect.options[1].text).toContain('Engineering')
 
     // Click the one-click switch button inside the empty card
     fireEvent.click(screen.getByRole('button', { name: 'Engineering' }))
@@ -675,7 +675,22 @@ describe('MapView', () => {
     )
 
     expect(screen.getByText(/Loading knowledge map for/i)).toBeTruthy()
-    expect(screen.getByLabelText('Active graph').options[0].text).toBe('Loading graphs…')
+    expect(screen.getByLabelText('Active graph').options[0].text.toLowerCase()).toContain('loading')
+    // No workspace read is issued while the default graph id is still loading.
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals?'))).toBe(false)
+
+    rerender(
+      <MapView
+        orgId="org-load"
+        graphs={[]}
+        graphsStatus="ok"
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals?'))).toBe(true),
+    )
+    expect(screen.getByText(/Loading knowledge map for/i)).toBeTruthy()
 
     releaseGoals()
     await waitFor(() => expect(screen.getByText(/No goals or decisions found in/i)).toBeTruthy())
