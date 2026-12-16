@@ -796,6 +796,12 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
     budget of zero must still stop after the pass that was already running — the
     bound is checked between passes, so the write door is never made to wait for
     a pass it did not ask for.
+
+    ⛔ The plateau is NOT declared on the FIRST no-shrink pass: `GRAPH.MEMORY
+    USAGE` quantizes the total to whole MB, so a single sub-MB pass (the
+    `batch=1` here) cannot cross a 1 MB boundary. The guard waits for TWO
+    consecutive passes that each removed a node and measured no smaller — the
+    cumulative evidence of a genuine plateau, not the rounding of one batch.
     """
     from tortoise.graph_storage import GraphStorageReading
     from tortoise.projection_eviction import make_room
@@ -813,11 +819,12 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
         folded=_fold_of("a", "b", "c"), batch=1, max_passes=4, dry_run=False)
     # ⛔ ASSERT THE OBSERVABLE FACTS, not the composed sentence (review cycle 3,
     # P2): a rewording must not redden the test that protects the behaviour —
-    # stop after the one pass that removed nodes and reclaimed nothing.
-    assert plateau.removed == 1
-    assert plateau.passes == 1, plateau.as_dict()
+    # stop after TWO passes that each removed nodes and reclaimed nothing.
+    assert plateau.removed == 2, plateau.as_dict()
+    assert plateau.passes == 2, plateau.as_dict()
     assert plateau.after_mb == 100.0
     assert plateau.ok is False, plateau.as_dict()
+    assert "reclamation plateau" in (plateau.reason or "")
 
     half = {"value": 100.0}
 
@@ -843,6 +850,76 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
     assert timed.removed == 1, timed.as_dict()
     assert timed.after_mb == 50.0
     assert timed.ok is False, timed.as_dict()
+
+
+def test_a_quantized_meter_does_not_falsely_abort_on_a_sub_mb_pass():
+    """⛔ #16406: `GRAPH.MEMORY USAGE` rounds the total to whole MB.
+
+    One pass deleting `batch=250` nodes frees ~0.5 MB here, which cannot cross a
+    1 MB integer boundary — `int(real_mb)` reads unchanged after pass 1 while the
+    reclamation is real. The loop must NOT abort on pass 1: it keeps making
+    progress across passes and drains to the target once the cumulative deletes
+    cross the boundary.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(2400)]
+    graph = _FakeGraph({"Point": nodes})
+    # 2400 * 0.002 = 4.8 MB; a 250-node pass frees 0.5 MB, too small to cross a
+    # whole-MB boundary on its own.
+    mb_per_node = 0.002
+
+    def _quantized() -> GraphStorageReading:
+        total = int(graph.node_count * mb_per_node)  # the 1 MB quantization
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=float(total), indices_mb=0.0,
+            samples=1, repeats=1, readings_mb=(float(total),),
+            min_mb=float(total), max_mb=float(total), spread_mb=0.0,
+            measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=3.0, measure=_quantized, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=250, max_passes=4, dry_run=False)
+
+    # Pass 1 frees 0.5 MB (4.8 -> 4.3) but `int()` reads 4 both times — the
+    # false plateau. The loop must continue, and pass 2 crosses the boundary
+    # (3.8 -> 3) and reaches the target.
+    assert report.ok is True, report.as_dict()
+    assert report.removed == 500, report.as_dict()
+    assert report.passes == 2, report.as_dict()
+    assert "reclamation plateau" not in (report.reason or "")
+
+
+def test_a_genuine_plateau_still_stops_and_never_empties_the_graph():
+    """⛔ An index floor (total never shrinks) must still trip the guard.
+
+    When deleting nodes never reduces `total_mb` — the allocator or a large index
+    floor holds the figure up — the loop must stop with `reclamation plateau`
+    rather than empty the graph. The two-pass window is the evidence: two
+    consecutive passes that each removed nodes and measured no smaller, not one.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(1000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _floor() -> GraphStorageReading:
+        # The index floor: total is pinned regardless of node deletions.
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=95.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_floor, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=250, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or "")
+    assert report.removed == 500, report.as_dict()   # two passes, then stop
+    assert report.passes == 2, report.as_dict()
+    # ⛔ It must NOT empty the graph: half the nodes remain.
+    assert graph.node_count == 500, graph.node_count
 
 
 def test_eviction_requires_verified_partial_before_losing_a_point(monkeypatch):

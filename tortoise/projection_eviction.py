@@ -709,6 +709,17 @@ DEFAULT_BATCH = 250
 #: The default number of measure→select→delete passes. A bound, not a target: a
 #: pass that has not converged in this many rounds is a diagnosis for the operator.
 DEFAULT_PASSES = 4
+#: Non-shrinking passes that each REMOVED nodes before the loop calls it a
+#: plateau. ⚠️ `GRAPH.MEMORY USAGE` quantizes `total_graph_sz_mb` to whole
+#: integer MB, so a SINGLE small pass (`DEFAULT_BATCH` = 250 nodes ≈ 0.5 MB)
+#: cannot cross a 1 MB boundary: declaring a plateau after ONE such pass aborted
+#: every production round on pass 1 while real reclamation was accumulating
+#: (measured live on `live-v4`, #16406). Two non-shrinking passes are the
+#: cumulative evidence that the projection genuinely cannot shrink further. A
+#: pass that removed NOTHING (every candidate held by the record) is neutral: it
+#: neither increments nor resets the streak — only a pass that removed nodes AND
+#: measured smaller resets it.
+PLATEAU_STALL_PASSES = 2
 
 
 def make_room(
@@ -828,6 +839,7 @@ def make_room(
 
     attempted: set[tuple[str, str]] = set()
     prev_mb = report.before_mb
+    stalled_passes = 0
     unverified_delete = False
     partial_declared = False
 
@@ -941,11 +953,28 @@ def make_room(
             # actually REMOVED something can be a plateau: an all-held pass removed
             # nothing, and its correct reason is "no evictable candidates", which is
             # the diagnosis an operator needs.
-            if (report.removed > removed_before_pass
-                    and prev_mb is not None and current.total_mb is not None
-                    and float(current.total_mb) >= float(prev_mb)):
+            #
+            # ⚠️ THE QUANTIZATION WINDOW. `GRAPH.MEMORY USAGE` rounds the total to
+            # whole MB, so ONE small pass (`DEFAULT_BATCH` ≈ 0.5 MB) cannot cross a
+            # 1 MB boundary and reads "no shrink" while reclamation is real (measured
+            # live: every round aborted on pass 1 at "227 MB not below 227 MB" while
+            # `Point` attributes were dropping 87→86 MB). The guard therefore waits
+            # for `PLATEAU_STALL_PASSES` non-shrinking passes that each removed nodes
+            # — the cumulative work of those passes is the evidence of a genuine
+            # plateau, not the rounding of a sub-MB batch. A pass that removed
+            # NOTHING is neutral (it neither increments nor resets the streak); only
+            # a pass that removed nodes AND measured smaller resets it.
+            removed_this_pass = report.removed - removed_before_pass
+            if removed_this_pass > 0:
+                if (prev_mb is not None and current.total_mb is not None
+                        and float(current.total_mb) >= float(prev_mb)):
+                    stalled_passes += 1
+                else:
+                    stalled_passes = 0
+            if stalled_passes >= PLATEAU_STALL_PASSES:
                 report.reason = (
-                    f"reclamation plateau: pass {pass_no} measured "
+                    f"reclamation plateau: {stalled_passes} non-shrinking passes "
+                    f"(last pass {pass_no}) measured "
                     f"{float(current.total_mb):g} MB, not below the previous "
                     f"{float(prev_mb):g} MB — stopping rather than deleting for a "
                     f"figure the projection cannot reach")
