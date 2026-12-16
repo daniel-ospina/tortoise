@@ -1146,3 +1146,85 @@ def test_the_dispatch_is_handed_the_tenant_the_gate_used(
     assert bound == [("t1", "gid-default")], (
         "the dispatch was not handed the tenant the gate used — a pass would "
         "resolve the org's default graph twice")
+
+
+def test_record_only_sweep_skips_head_read_when_no_due_subscriptions_and_still_fails_closed_when_due(
+        sdk_factory, monkeypatch, caplog):
+    """#16399: a counterless `record_only` graph with no namable tenant must not
+    raise every interval when it has nothing due — but must still raise when it
+    does.
+
+    The sweep passes ``tenant=None`` for an org whose default graph id is
+    unnameable (`default_graph_id_for` returns None). On the `record_only` rung
+    a graph with no `:GraphEventMeta` counter reaches `_record_head_seq(None)`,
+    which RAISES. Before the fix `due_subscription_count` read the head FIRST,
+    so every such tenant — including one with ZERO subscriptions — raised every
+    60s. After the fix the due-by-TIME count is asked first and the head read
+    is skipped when it is 0; a temporally-due subscription still reads the head
+    and still raises (fail-closed), so the sweep logs a warning and skips that
+    graph rather than starving it silently.
+    """
+    import tortoise.supabase_control as sc
+
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_only")
+    sdk = sdk_factory()  # counterless: no `:GraphEventMeta`, no `:GraphEvent`
+    proj = sdk._get_proj()
+
+    # The sweep's default-graph tenant is unnameable → `tenant=None` at the gate.
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "default_graph_id_for", lambda _cp, _org: None)
+
+    db = _Db({"g_default"}, {"g_default": 0})
+    _patch_enumeration(monkeypatch, db)
+    monkeypatch.setattr(ha, "_data_plane_db", lambda: (
+        SimpleNamespace(close=lambda: None), db))
+    monkeypatch.setattr(db, "select_graph", lambda _name: proj.g)
+
+    def _api_warnings():
+        return [r for r in caplog.records if r.name == "tortoise.api"]
+
+    # (1) EMPTY graph: nothing is temporally due, so the head read is skipped —
+    # a head read here would raise and every pass would log a warning.
+    with caplog.at_level(logging.WARNING, logger="tortoise.api"):
+        assert wd.due_subscription_count(proj.g, tenant=None) == 0
+        assert ha._webhook_retry_targets() == []
+    assert _api_warnings() == [], (
+        "a counterless record_only graph with no subscriptions logged a "
+        "warning — the head read still ran and raised for nothing due")
+
+    # (2) disabled / future-backed-off subscriptions are also temporally NOT
+    # due, so they must not trigger the head read either.
+    now = datetime.now(UTC)
+    dead = wd.create_subscription(proj, url="https://hooks.example.com/dead",
+                                  now=now)
+    proj.g.query(
+        "MATCH (s:ContextSubscription {sub_id:$id}) SET s.disabled_at=$ts "
+        "REMOVE s.next_attempt_at",
+        params={"id": dead["sub_id"], "ts": now.isoformat()},
+    )
+    backing = wd.create_subscription(proj, url="https://hooks.example.com/wait",
+                                     now=now)
+    proj.g.query(
+        "MATCH (s:ContextSubscription {sub_id:$id}) SET s.next_attempt_at=$next",
+        params={"id": backing["sub_id"],
+                "next": (now + timedelta(seconds=60)).isoformat()},
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="tortoise.api"):
+        assert wd.due_subscription_count(proj.g, tenant=None) == 0
+        assert ha._webhook_retry_targets() == []
+    assert _api_warnings() == [], (
+        "a disabled/backed-off subscription still triggered the head read")
+
+    # (3) an enabled, ready subscription IS temporally due → the head read runs
+    # and raises fail-closed (no namable tenant on a counterless record_only
+    # graph); the sweep logs the failure and skips the graph.
+    wd.create_subscription(proj, url="https://hooks.example.com/ready", now=now)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="tortoise.api"):
+        with pytest.raises(RuntimeError):
+            wd.due_subscription_count(proj.g, tenant=None)
+        assert ha._webhook_retry_targets() == []
+    assert any("due read failed" in r.getMessage() for r in _api_warnings()), (
+        "the sweep did not log the failed due read before skipping the graph")
