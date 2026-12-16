@@ -2072,8 +2072,11 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
 
     safe_name = _mcp_auth._sanitize_for_log(name)
     org_id_for_outcome = _current_org_id.get() or ""
+    # Target is the ROUTE path, matching WaitBoundMiddleware's computation so
+    # the same /mcp request joins its breach/outcome rows consistently; the
+    # tool name rides its own prop.
     idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
-        org_id_for_outcome, safe_name, _wait_bound_idempotency_key())
+        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key())
     _mcp_auth.attach_wait_bound_outcome_meta(
         task, surface=monitoring.WAIT_BOUND_SURFACE_MCP,
         org_id=org_id_for_outcome, tool_name=safe_name, route_path="/mcp",

@@ -9185,7 +9185,7 @@ def _emit_wait_bound_outcome(org_id: str, route_path: str, method: str,
     if tool_name is not None:
         props["tool_name"] = tool_name
 
-    def _write() -> None:
+    def _write_outcome() -> None:
         try:
             _track_analytics_event(org_id, _TRANSPORT_WAIT_BOUND_OUTCOME_EVENT,
                                    props)
@@ -9195,7 +9195,7 @@ def _emit_wait_bound_outcome(org_id: str, route_path: str, method: str,
 
     try:
         from tortoise.monitoring import control_plane_worker
-        fut = control_plane_worker("telemetry").submit(_write)
+        fut = control_plane_worker("telemetry").submit(_write_outcome)
     except Exception:
         _logger.debug("wait-bound outcome telemetry schedule failed",
                       exc_info=True)
@@ -9254,6 +9254,16 @@ def _track_wait_bound_request(task, *, surface: str | None = None,
         outcome = _mcp_auth.abandoned_task_outcome(t)
         meta = _mcp_auth.wait_bound_outcome_meta(t)
         surface_name = meta.get("surface") or _monitoring.WAIT_BOUND_SURFACE_REST
+        # ⛔ The middleware's task on `/mcp` is the OUTER ASGI app task, not the
+        # MCP tool dispatch. A pre-SSE refusal can leave it completing normally
+        # after the MCP seam returned `dispatched=False` (no dispatch ever
+        # existed) — recording that as `landed` would fabricate the exact
+        # "refused write landed" signal this channel measures. The MCP seam's
+        # `_hold_mcp_dispatch_after_request` owns outcome recording for real
+        # MCP dispatches; skip here so one refused request cannot yield two
+        # outcomes either.
+        if surface_name == _monitoring.WAIT_BOUND_SURFACE_MCP:
+            return
         org = meta.get("org_id") or ""
         tool = meta.get("tool_name") or ""
         route = meta.get("route_path") or ""

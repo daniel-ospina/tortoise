@@ -246,7 +246,7 @@ async def test_mcp_abandoned_dispatch_outcome_is_recorded(
         ms._pending_mcp_wait_bound_telemetry.clear()
         ha._pending_wait_bound_telemetry.clear()
 
-    expected_fp = ma.wait_bound_idempotency_fingerprint(org, tool_name, key)
+    expected_fp = ma.wait_bound_idempotency_fingerprint(org, "/mcp", key)
     assert expected_fp and expected_fp != key
 
     after_counts = _outcomes()
@@ -289,6 +289,109 @@ async def test_mcp_abandoned_dispatch_outcome_is_recorded(
     assert f"org_id={org}" in line
     assert f"idempotency_fingerprint={expected_fp}" in line
     assert key not in line
+
+
+def _wait_for_row(rows, predicate, timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = [r for r in list(rows) if predicate(r)]
+        if found:
+            return found
+        time.sleep(0.02)
+    return []
+
+
+@pytest.mark.asyncio
+async def test_mcp_surface_middleware_refusal_does_not_record_false_landed(
+        monkeypatch, inline_telemetry, analytics_rows):
+    """The middleware's tracked `/mcp` task is the outer ASGI request, not the
+    tool dispatch. A pre-SSE refusal must NOT record `landed` for an abandoned
+    dispatch (none may have run); the MCP seam owns that surface's outcomes."""
+    from test_transport_wait_bound import _drive, _scope, _slow_app
+
+    monkeypatch.setattr(ma, "_TRANSPORT_WAIT_BOUND_S", 0.05)
+    scope = _scope("/mcp/", method="POST")
+    scope["state"] = {"org_id": "org-13173-presse"}
+    before_mcp = dict(_outcomes()["by_surface_outcome"]["mcp"])
+    before_tasks = set(ha._pending_wait_bound_requests)
+    rec = await _drive(ha.WaitBoundMiddleware(_slow_app(0.25)), scope)
+    assert rec.status == 504
+    task = await _wait_new_task(ha._pending_wait_bound_requests, before_tasks)
+    await asyncio.wait_for(task, 2.0)
+    await _wait_settled(ha._pending_wait_bound_requests, task)
+
+    assert _outcomes()["by_surface_outcome"]["mcp"] == before_mcp
+    assert not [r for r in analytics_rows
+                if r[1] == ha._TRANSPORT_WAIT_BOUND_OUTCOME_EVENT]
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_mcp_http_request_fingerprint_reaches_breach_and_outcome(
+        keyed, monkeypatch, analytics_rows):
+    """Exercises the REAL FastMCP HTTP request context for the MCP header
+    extraction (no monkeypatching of `_wait_bound_idempotency_key`)."""
+    from contextlib import asynccontextmanager
+
+    from fastmcp.tools import FunctionTool
+    from starlette.applications import Starlette
+    from starlette.routing import Mount
+    from starlette.testclient import TestClient
+    from test_transport_wait_bound import _MCP_HEADERS, _parse_sse
+
+    monkeypatch.setattr(ma, "_TRANSPORT_WAIT_BOUND_S", 0.05)
+    tool_name = f"_bound_13173_http_{'keyed' if keyed else 'unkeyed'}"
+    key = f"idem-13173-http-{keyed}"
+
+    async def _tool():
+        await asyncio.sleep(0.25)
+        return {"ok": True}
+
+    ms.mcp.add_tool(FunctionTool.from_function(
+        _tool, name=tool_name, description="wait-bound http outcome test"))
+    try:
+        app = ms.create_http_app(auth_mode="none")
+
+        @asynccontextmanager
+        async def _lifespan(parent_app):
+            async with app.lifespan(app):
+                yield
+
+        parent = Starlette(lifespan=_lifespan,
+                           routes=[Mount("/mcp", app=app)])
+        headers = dict(_MCP_HEADERS)
+        if keyed:
+            headers["X-Idempotency-Key"] = key
+        with TestClient(parent) as client:
+            r = client.post("/mcp", headers=headers, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool_name, "arguments": {}}})
+            assert r.status_code == 200, r.text
+            body = _parse_sse(r.text)
+            assert body["result"]["isError"] is True, r.text
+            breach = _wait_for_row(
+                analytics_rows,
+                lambda row: row[1] == ha._TRANSPORT_WAIT_BOUND_EVENT
+                and row[2].get("tool_name") == tool_name)
+            done = _wait_for_row(
+                analytics_rows,
+                lambda row: row[1] == ha._TRANSPORT_WAIT_BOUND_OUTCOME_EVENT
+                and row[2].get("tool_name") == tool_name)
+        assert breach and done, analytics_rows
+        org_used = breach[0][0]
+        expected_fp = (ma.wait_bound_idempotency_fingerprint(
+            org_used, "/mcp", key) if keyed else "")
+        assert breach[0][2]["idempotency_fingerprint"] == expected_fp
+        assert done[0][2]["idempotency_fingerprint"] == expected_fp
+        if keyed:
+            assert expected_fp and expected_fp != key
+            assert key not in json.dumps(breach[0][2])
+            assert key not in json.dumps(done[0][2])
+    finally:
+        with contextlib.suppress(Exception):
+            ms.mcp.local_provider.remove_tool(tool_name)
+        ms._pending_mcp_wait_bound.clear()
+        ms._pending_mcp_wait_bound_telemetry.clear()
+        ha._pending_wait_bound_telemetry.clear()
 
 
 def test_unkeyed_mcp_and_rest_fingerprints_are_empty_not_raw_args():
