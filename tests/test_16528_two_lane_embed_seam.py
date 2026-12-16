@@ -657,3 +657,211 @@ def test_a_write_preempted_by_a_later_booting_query_gets_the_boot_budget(
         assert not thread.is_alive()
     assert "error" not in w_out, w_out
     assert w_out["rows"] == [[2.0, 2.0]]
+
+
+def test_a_local_write_chunk_is_never_abandoned_at_the_ticket_valve(monkeypatch):
+    """Once fired, a local write chunk waits for its uninterruptible forward pass."""
+    class _SlowInProcessBacking:
+        name = "inprocess"
+
+        def encode(self, texts, *, timeout_s=None):
+            time.sleep(0.25)
+            return [[4.0, 5.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    # Shrink the slack so the pre-fix encode timer (timeout_s + slack) fires
+    # while the still-healthy backing is encoding.
+    monkeypatch.setattr(embed_seam, "_TICKET_WAIT_SLACK_S", 0.0)
+    embed_seam.reset_seam()
+    embed_seam.install_backing(_SlowInProcessBacking())
+    try:
+        rows = embed_seam.encode_texts(["a"], timeout_s=0.05)
+    finally:
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+    assert rows == [[4.0, 5.0]]
+
+
+def test_a_configured_write_yield_longer_than_the_request_budget_is_not_a_timeout(
+        monkeypatch):
+    """The pre-fire valve includes the host-overload yield the chunk may pay."""
+    class _FastBacking:
+        name = "inprocess"
+
+        def encode(self, texts, *, timeout_s=None):
+            return [[1.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    monkeypatch.setattr(embed_seam, "_TICKET_WAIT_SLACK_S", 0.0)
+    monkeypatch.setenv(embed_seam.ENV_WRITE_HOST_BACKPRESSURE, "1")
+    monkeypatch.setenv(embed_seam.ENV_WRITE_YIELD_MS, "150")
+    monkeypatch.setattr(embed_seam, "_write_host_overloaded", lambda: True)
+    embed_seam.reset_seam()
+    embed_seam.install_backing(_FastBacking())
+    try:
+        started = time.monotonic()
+        rows = embed_seam.encode_texts(["w"], timeout_s=0.05)
+        elapsed = time.monotonic() - started
+    finally:
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+    assert rows == [[1.0]]
+    assert elapsed >= 0.10, f"yield did not run: {elapsed:.3f}s"
+
+
+def test_an_independent_worker_write_boot_does_not_stall_a_live_query(
+        monkeypatch):
+    """A write on an independent worker process must not block the query collector."""
+    write_entered = threading.Event()
+    release_write = threading.Event()
+
+    class _QueryBacking:
+        name = "inprocess"
+
+        def encode(self, texts, *, timeout_s=None):
+            return [[1.0, 1.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    class _BlockingWorkerWriteBacking:
+        name = "worker"
+
+        def encode(self, texts, *, timeout_s=None):
+            write_entered.set()
+            assert release_write.wait(10.0)
+            return [[2.0, 2.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_WORKER)
+    monkeypatch.setenv(embed_seam.ENV_TIMEOUT_S, "5")
+    monkeypatch.setattr(embed_seam, "active_backing",
+                        lambda *a, **k: _QueryBacking())
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: _BlockingWorkerWriteBacking())
+    embed_seam.reset_seam()
+    w_out: dict = {}
+
+    def _write():
+        try:
+            w_out["rows"] = embed_seam.encode_texts(["w"], timeout_s=5.0)
+        except BaseException as exc:
+            w_out["error"] = exc
+
+    writer = threading.Thread(target=_write, daemon=True)
+    writer.start()
+    try:
+        assert write_entered.wait(10.0)
+        q_out: dict = {}
+
+        def _query():
+            try:
+                q_out["rows"] = embed_seam.encode_query("q")
+            except BaseException as exc:
+                q_out["error"] = exc
+
+        reader = threading.Thread(target=_query, daemon=True)
+        started = time.monotonic()
+        reader.start()
+        reader.join(timeout=3.0)
+        elapsed = time.monotonic() - started
+        assert not reader.is_alive(), (
+            "the live query was stalled behind the write worker's boot")
+        assert "error" not in q_out, q_out
+        assert q_out["rows"] == [1.0, 1.0]
+        assert elapsed < 2.0, elapsed
+    finally:
+        release_write.set()
+        writer.join(timeout=10.0)
+        embed_seam.reset_seam()
+    assert not writer.is_alive()
+    assert w_out.get("rows") == [[2.0, 2.0]]
+
+
+def test_a_write_boot_probe_error_does_not_kill_the_collector_or_pin_the_flag(
+        monkeypatch):
+    """A failing boot probe is 'not booting', not a dead collector or stuck flag."""
+    class _FastBacking:
+        name = "inprocess"
+
+        def encode(self, texts, *, timeout_s=None):
+            return [[1.0, 2.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    monkeypatch.setattr(embed_seam, "_TICKET_WAIT_SLACK_S", 0.0)
+    embed_seam.reset_seam()
+    embed_seam.install_backing(_FastBacking())
+    try:
+        # Probe raises at the pop: pre-fix this escaped _collect and killed the
+        # collector thread, so the write timed out.
+        monkeypatch.setattr(
+            embed_seam, "write_backing_booting",
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("probe boom")))
+        rows = embed_seam.encode_texts(["w"], timeout_s=0.2)
+        assert rows == [[1.0, 2.0]]
+        collector = embed_seam._collector
+        assert collector is not None
+        assert collector._write_boot_in_flight is False
+
+        # Probe says booting at the pop then raises in _fire_write: pre-fix the
+        # flag stayed True forever, sizing later query valves for 600 s.
+        calls = {"n": 0}
+
+        def _flaky_probe(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return True
+            raise RuntimeError("probe boom")
+
+        monkeypatch.setattr(embed_seam, "write_backing_booting", _flaky_probe)
+        rows = embed_seam.encode_texts(["w"], timeout_s=0.2)
+        assert rows == [[1.0, 2.0]]
+        assert collector._write_boot_in_flight is False
+    finally:
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_direct_write_records_a_failed_chunk_sample_matching_the_collector(
+        monkeypatch):
+    """A direct write construction failure records the failed chunk, like the collector."""
+    def _no_endpoint(*a, **k):
+        raise RuntimeError("no endpoint")
+
+    monkeypatch.setenv(embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.setattr(embed_seam, "active_write_backing", _no_endpoint)
+    embed_seam.reset_seam()
+    try:
+        with pytest.raises(RuntimeError, match="no endpoint"):
+            embed_seam.encode_texts(["a", "b"], timeout_s=1.0)
+        lane = embed_seam.seam_status()["write_lane"]
+        assert lane["submissions"] == 1
+        assert lane["declines"] == 1
+        assert lane["chunks"] == 1, (
+            f"failed chunk recorded no chunk sample: {lane!r}")
+    finally:
+        embed_seam.reset_seam()
