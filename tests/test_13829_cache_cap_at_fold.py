@@ -2756,6 +2756,8 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
     assert cache_fold_denial() is None
     assert remit_5b["id"] == jsonl_mit_5b
     assert remit_5b["baseline_source"] == "set-by-author"
+    for leaked in ("operator", "seq", "recorded_ts"):
+        assert leaked not in remit_5b, (leaked, remit_5b)
     recs_5b = _journal(events_path)[before_5b:]
     rev_5b = [r for r in recs_5b if r.get("type") == "PointRevised" and r.get("id") == jsonl_mit_5b]
     assert len(rev_5b) == 1
@@ -2791,6 +2793,8 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
     assert cache_fold_denial() is None
     assert remit_5c["id"] == jsonl_mit_5c
     assert remit_5c["baseline_source"] == "system-default"
+    for leaked in ("operator", "seq", "recorded_ts"):
+        assert leaked not in remit_5c, (leaked, remit_5c)
     recs_5c = _journal(events_path)[before_5c:]
     rev_5c = [r for r in recs_5c if r.get("type") == "PointRevised" and r.get("id") == jsonl_mit_5c]
     assert len(rev_5c) == 1
@@ -2799,4 +2803,25 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         r.get("type") == "ConfidenceChanged" and r.get("id") == jsonl_mit_5c
         for r in recs_5c
     ), recs_5c
+
+    # 5d. JSONL truth-store readers fail closed on journal I/O faults (symmetric
+    #     with the armed-Postgres arm; FileNotFoundError stays empty in `_iter_journal_lines`).
+    ev_log.mark_cache_skipped()
+    assert ev_log.has_cache_skipped() is True
+
+    def _unreadable_journal():
+        raise PermissionError("journal unreadable")
+
+    with monkeypatch.context() as mp_io:
+        mp_io.setattr(sdk, "_iter_journal_lines", _unreadable_journal)
+        with pytest.raises(PermissionError, match="journal unreadable"):
+            sdk._lookup_nodes_in_record([up1])
+        with pytest.raises(PermissionError, match="journal unreadable"):
+            sdk._has_edge_in_record(up1, us1, "IMPL")
+        with pytest.raises(PermissionError, match="journal unreadable"):
+            sdk._lookup_active_mitigation_in_record(jsonl_op_5b)
+        with pytest.raises(PermissionError, match="journal unreadable"):
+            sdk._mechanism_population_in_record({up1, us1})
+        with pytest.raises(PermissionError, match="journal unreadable"):
+            sdk._has_owned_by_path_in_record([up1], [us1])
 

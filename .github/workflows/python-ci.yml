@@ -5227,6 +5227,7 @@ jobs:
           # the same reason every other entry is: D10's policy drill re-applies the
           # tenancy migration last.
           timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
+            tests/test_16154_empty_issue_lookup.py \
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
             tests/test_7879_record_chain.py \
