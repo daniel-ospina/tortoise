@@ -475,3 +475,17 @@ def test_write_ready_gate_follows_write_backing(monkeypatch):
     # declined with `backing_cold`; the write must be ready.
     assert embed_seam.backing_booting() is True
     assert embeddings.EmbeddingModel.await_write_ready_reason(0.01) is None
+
+
+def test_an_inprocess_write_lane_still_allows_the_local_warmup(monkeypatch):
+    """A remote QUERY lane must not suppress warm-up for an inprocess WRITE lane."""
+    from tortoise import sdk
+
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_INPROCESS)
+    # This process runs the write lane's forward pass, so engine init warms it.
+    assert sdk._embedder_engine_kick_allowed() is True
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
+    assert sdk._embedder_engine_kick_allowed() is False

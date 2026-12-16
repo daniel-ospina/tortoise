@@ -5900,9 +5900,13 @@ async def _lifespan(app):
             # and under ``worker`` it is still useful — the worker loads the same
             # model from the same interpreter and reads those pages warm.
             try:
-                from tortoise.embed_seam import encodes_in_process
+                from tortoise.embed_seam import (
+                    encodes_in_process,
+                    write_encodes_in_process,
+                )
 
-                seam_encodes_here = encodes_in_process()
+                seam_encodes_here = (
+                    encodes_in_process() or write_encodes_in_process())
             except Exception as exc:  # never let a lever read block boot
                 _logger.warning(
                     "embeddings: could not read the embed seam's backing (%s) — "
@@ -5911,9 +5915,11 @@ async def _lifespan(app):
             if not seam_encodes_here:
                 _logger.info(
                     "embeddings: background pre-warm skipped — the embed seam's "
-                    "encoder does not run in this process (backing=%r), so a "
-                    "local load would only add a second resident copy (#14186)",
-                    os.environ.get("TORTOISE_EMBED_BACKING") or "inprocess")
+                    "encoder does not run in this process (backing=%r, "
+                    "write_backing=%r), so a local load would only add a second "
+                    "resident copy (#14186)",
+                    os.environ.get("TORTOISE_EMBED_BACKING") or "inprocess",
+                    os.environ.get("TORTOISE_EMBED_WRITE_BACKING") or "same")
             elif _embedder_warmup_enabled():
                 threading.Thread(
                     target=_prewarm_embeddings, name="embedding-prewarm",
