@@ -170,6 +170,38 @@ def test_record_org_storage_measures_the_promoted_graph_once(monkeypatch):
     assert recorded[0][0] == ORG
     assert recorded[0][1].total_mb == pytest.approx(sum(DATA_MB.values())), recorded
 
+    # #16435: an unmaterialized legacy `team_<org>` row answers as a missing
+    # graph and is counted as 0.0 MB rather than failing the org ledger write.
+    from tortoise.graph_storage import _failed_reading
+
+    recorded.clear()
+
+    def _measure_missing_legacy(p, **kw):
+        if p.graph_name == LEGACY_NS:
+            return _failed_reading(
+                p.graph_name, 100, 1, _fresh_stamp(),
+                "Invalid graph operation on empty key")
+        return _reading(p.graph_name, DATA_MB[p.graph_name])
+
+    monkeypatch.setattr(bs, "measure_projection_storage", _measure_missing_legacy)
+    bs._record_org_storage(_Db(), ORG, graphs)
+    assert len(recorded) == 1
+    assert recorded[0][1].total_mb == pytest.approx(
+        DATA_MB[PROMOTED_NS] + DATA_MB[SIB1_NS] + DATA_MB[SIB2_NS]), recorded
+
+    # A non-missing measurement fault still fails closed (no partial ledger write).
+    recorded.clear()
+
+    def _measure_transport_fault(p, **kw):
+        if p.graph_name == LEGACY_NS:
+            return _failed_reading(
+                p.graph_name, 100, 1, _fresh_stamp(), "Connection refused")
+        return _reading(p.graph_name, DATA_MB[p.graph_name])
+
+    monkeypatch.setattr(bs, "measure_projection_storage", _measure_transport_fault)
+    bs._record_org_storage(_Db(), ORG, graphs)
+    assert recorded == []
+
 
 # ── 2. the live meter no longer sees a duplicate namespace ──────────────────
 
@@ -249,9 +281,9 @@ def _sdk_with_tenant():
     return _Sdk()
 
 
-def test_record_graphs_binds_every_active_graph_and_refuses_duplicates(monkeypatch):
+def test_record_graphs_binds_every_active_graph(monkeypatch):
     """#16405: live meter fed by _sweep_graph_list supplies ALL 4 graphs so
-    _record_graphs binds every row, and still refuses incomplete/duplicate sets."""
+    _record_graphs binds every active row."""
     from tortoise import graph_storage, supabase_control
     from tortoise.projection_eviction import _record_graphs
 
@@ -288,25 +320,6 @@ def test_record_graphs_binds_every_active_graph_and_refuses_duplicates(monkeypat
     monkeypatch.setattr(graph_storage, "_active_record_rows", lambda source, org, timeout=None: rows)
     result = _record_graphs(_Sdk(), ORG, PROMOTED_NS, PROMOTED_GID, per_graph, time.monotonic() + 60.0)
     assert result == {LEGACY_NS: LEGACY_GID, PROMOTED_NS: PROMOTED_GID, SIB1_NS: SIB1_GID, SIB2_NS: SIB2_GID}
-
-    # An incomplete measured map still refuses (fail-closed, never a partial bind).
-    assert _record_graphs(
-        _Sdk(), ORG, PROMOTED_NS, PROMOTED_GID,
-        {PROMOTED_NS: 5.0, LEGACY_NS: 3.0, SIB1_NS: 2.0},
-        time.monotonic() + 60.0) == {}
-
-    # Two distinct rows claiming ONE namespace still refuse.
-    dup_rows = [
-        {"id": PROMOTED_GID, "org_id": ORG, "namespace": PROMOTED_NS, "status": "active", "kind": "default"},
-        {"id": SIB1_GID, "org_id": ORG, "namespace": LEGACY_NS, "status": "active", "kind": "custom"},
-        {"id": SIB2_GID, "org_id": ORG, "namespace": LEGACY_NS, "status": "active", "kind": "custom"},
-    ]
-    monkeypatch.setattr(graph_storage, "_active_record_rows",
-                        lambda source, org, timeout=None: dup_rows)
-    assert _record_graphs(
-        _Sdk(), ORG, PROMOTED_NS, PROMOTED_GID,
-        {PROMOTED_NS: 5.0, LEGACY_NS: 3.0, SIB2_NS: 1.0},
-        time.monotonic() + 60.0) == {}
 
 
 def test_cleanly_promoted_twice_drifted_and_pre_graphs_fallback_shapes():

@@ -101,6 +101,8 @@ from typing import Any, Callable  # noqa: UP035
 from .backup_config import BackupConfig
 from .graph_storage import (
     _failed_reading,
+    _is_missing_graph_reading,
+    _zero_reading,
     combine_graph_storage_readings,
     measure_projection_storage,
     record_graph_storage,
@@ -1998,8 +2000,8 @@ def _record_org_storage(db, org_id: str, graphs: list[dict[str, Any]]) -> None:
             # this meter stayed dormant). The meter is total by contract; the
             # guard below is belt-and-braces for an unexpected raise.
             try:
-                readings.append(measure_projection_storage(
-                    SimpleNamespace(g=g, db=db, graph_name=gname)))
+                reading = measure_projection_storage(
+                    SimpleNamespace(g=g, db=db, graph_name=gname))
             except Exception as e:
                 # ⛔ THE THIRD SKIP PATH — and until review round 1 it was the ONE
                 # that dropped the graph instead of failing the aggregate. Its two
@@ -2017,7 +2019,19 @@ def _record_org_storage(db, org_id: str, graphs: list[dict[str, Any]]) -> None:
                 logger.exception(
                     "storage metering: measurement raised for %s/%s — failing "
                     "the aggregate", org_id, gname)
-                readings.append(_failed_reading(gname, 0, 0, "", e))
+                reading = _failed_reading(gname, 0, 0, "", e)
+            if not getattr(reading, "ok", False) and _is_missing_graph_reading(reading):
+                # Mirror `measure_org_live_storage`: a registered-but-never-written
+                # graph (e.g. a demoted `team_<org>` legacy row) holds 0 bytes;
+                # letting it veto `combine_graph_storage_readings` leaves the org
+                # ledger unrecorded (`0.0 MB` on read — fail-open).
+                logger.warning(
+                    "storage metering: %s/%s answered as a MISSING graph (%s) — "
+                    "counting it as 0 bytes; if this graph should hold data, "
+                    "the control plane and the engine disagree about its name",
+                    org_id, gname, getattr(reading, "error", ""))
+                reading = _zero_reading(gname)
+            readings.append(reading)
         combined = combine_graph_storage_readings(readings, graph_name=org_id)
         if combined is None:
             logger.debug("storage metering: no measurable graph for %s", org_id)
