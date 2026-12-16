@@ -834,12 +834,20 @@ def search_entities(
                 )
         else:
             text_match = "true"
+        title_expr = "toLower(coalesce(n.name, n.description, n.content, n.url, ''))"
+        order_clause = (
+            f"ORDER BY CASE WHEN {title_expr} = toLower($q) THEN 0 "
+            f"WHEN {title_expr} STARTS WITH toLower($q) THEN 1 ELSE 2 END, "
+            f"{title_expr}, coalesce(n.id, n.eventId, n.url) "
+            if needle else "ORDER BY coalesce(n.id, n.eventId, n.url) "
+        )
         cypher = (
             f"MATCH (n:{layer}) "
             f"WHERE {_NON_OPERATOR_CLAUSE} "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
             f"AND {text_match} "
             "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n) AS labels, properties(n) AS props "
+            f"{order_clause}"
             "LIMIT $lim"
         )
         rows = g.ro_query(cypher, params={"q": needle, "lim": fetch_cap}).result_set
@@ -918,6 +926,25 @@ def list_sense_making_goals(
     return {"goals": goals[:cap], "count": min(len(goals), cap)}
 
 
+def _quantity_from_props(props: Mapping[str, Any]) -> float | None:
+    """Read a canonical quantity from scalar or quantityMinor/quantityExponent."""
+    scalar = props.get("quantity")
+    if scalar is not None:
+        return scalar
+    minor = props.get("quantityMinor")
+    exponent = props.get("quantityExponent")
+    if minor is None or exponent is None:
+        return None
+    if isinstance(minor, bool) or isinstance(exponent, bool) or not isinstance(exponent, int):
+        return None
+    if not (0 <= exponent <= 9):
+        return None
+    try:
+        return float(minor) / (10 ** exponent)
+    except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+        return None
+
+
 def _extract_target_payload(raw_props: Mapping[str, Any], labels: Sequence[str], *, registry: Any = None) -> dict[str, Any]:
     base = _project_node(raw_props, labels, registry=registry)
     comp = raw_props.get("comparator")
@@ -932,7 +959,7 @@ def _extract_target_payload(raw_props: Mapping[str, Any], labels: Sequence[str],
         "amount_minor": raw_props.get("amountMinor"),
         "currency": raw_props.get("currency"),
         "basis_points": raw_props.get("basisPoints"),
-        "quantity": raw_props.get("quantity"),
+        "quantity": _quantity_from_props(raw_props),
         "verbatim": raw_props.get("verbatim"),
     }
 
@@ -943,20 +970,30 @@ def _supplement_reading_fallbacks(g: Any, indicator_id: str, reading_ids: Sequen
     rows = g.ro_query(
         "MATCH (e:Event)-[:aboutObject]->(o) WHERE (o.id = $iid OR o.eventId = $iid) "
         "AND coalesce(e.id, e.eventId) IN $rids "
-        "RETURN coalesce(e.id, e.eventId), e.amountMinor, e.currency, e.basisPoints, e.quantity, e.verbatim, e.name",
+        "RETURN coalesce(e.id, e.eventId), e.amountMinor, e.currency, e.basisPoints, "
+        "e.quantityMinor, e.quantityExponent, e.verbatim, e.name",
         params={"iid": indicator_id, "rids": list(reading_ids)},
     ).result_set
-    return {
-        r[0]: {
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        if not r or not r[0]:
+            continue
+        quantity = None
+        if (r[4] is not None and isinstance(r[5], int)
+                and not isinstance(r[5], bool) and 0 <= r[5] <= 9):
+            try:
+                quantity = float(r[4]) / (10 ** r[5])
+            except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+                quantity = None
+        out[r[0]] = {
             "amount_minor": r[1],
             "currency": r[2],
             "basis_points": r[3],
-            "quantity": r[4],
-            "verbatim": r[5],
-            "name": r[6],
+            "quantity": quantity,
+            "verbatim": r[6],
+            "name": r[7],
         }
-        for r in rows if r and r[0]
-    }
+    return out
 
 
 def _collect_indicator_surface(

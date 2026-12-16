@@ -17,7 +17,13 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from . import decide_wiring, decision_lifecycle, derived_invalidation, goal_judgement
+from . import (
+    decide_wiring,
+    decision_lifecycle,
+    decision_readings,
+    derived_invalidation,
+    goal_judgement,
+)
 from .demand import demand_tile_inventory
 from .exceptions import CalibrationError, UnaddressableClaimError
 from .pack_registry import bare_edge_refusal
@@ -172,6 +178,24 @@ def _visibility_admitter(visibility: ReadVisibilityPolicy | None) -> Callable[[o
     if visibility is None:
         return None
     return lambda eid: _admit_node(visibility, eid)
+
+
+def _link_with_visibility(sdk: Any, visibility: ReadVisibilityPolicy | None, *args: Any, **kwargs: Any) -> Any:
+    if visibility is None:
+        return sdk.link_entities(*args, **kwargs)
+    with decision_readings.visibility_scope(visibility):
+        return sdk.link_entities(*args, **kwargs)
+
+
+def _unique_object_name(g: Any, base_name: str) -> str:
+    from .entity_identity import _live_holders_same_entity
+
+    name = base_name
+    suffix = 2
+    while _live_holders_same_entity(g, "Object", name)[0]:
+        name = f"{base_name} ({suffix})"
+        suffix += 1
+    return name
 
 
 def _resolve_admitted_entity(
@@ -358,9 +382,17 @@ def _filter_nudges_result(result: Any, visibility: ReadVisibilityPolicy | None) 
         for key in ("written", "skipped", "unlinked", "provenance_unlinked"):
             vals = cr_out.get(key)
             if isinstance(vals, list):
-                cr_out[key] = [
-                    v for v in vals if not isinstance(v, str) or _admit_node(visibility, v)
-                ]
+                kept_vals = []
+                for v in vals:
+                    if isinstance(v, str):
+                        if not _admit_node(visibility, v):
+                            continue
+                    elif isinstance(v, Mapping):
+                        oid = v.get("option_id")
+                        if isinstance(oid, str) and oid and not _admit_node(visibility, oid):
+                            continue
+                    kept_vals.append(v)
+                cr_out[key] = kept_vals
         out["close_readings"] = cr_out
     return out
 
@@ -447,17 +479,18 @@ def _visible_judgement_exists(sdk: Any, indicator_id: str, target: Any, visibili
     return any(r.reading_id and _admit_node(visibility, r.reading_id) for r in raw)
 
 
-def _judge_and_record_visible(
+def _prepare_visible_judgement(
     sdk: Any,
     *,
     goal_id: str,
     indicator_id: str,
     target: Any,
     visibility: ReadVisibilityPolicy | None,
-) -> dict[str, Any] | None:
+) -> Any:
+    """Compute the judgement without writing; the caller owns the write."""
     if visibility is None:
-        return goal_judgement.judge_and_record(
-            sdk, goal_id=goal_id, indicator_id=indicator_id, target=target
+        return goal_judgement.judge(
+            sdk, indicator_id=indicator_id, target=target, goal_id=goal_id
         )
     boundary = goal_judgement.definition_boundary(sdk, indicator_id)
     previous = goal_judgement.latest_judgement(
@@ -470,20 +503,32 @@ def _judge_and_record_visible(
     if prev_state not in goal_judgement.JUDGEMENT_STATES:
         prev_state = "unknown"
     if boundary is goal_judgement.BOUNDARY_UNREADABLE:
-        judgement = goal_judgement.Judgement(
+        return goal_judgement.Judgement(
             state="unknown",
             reason="boundary-unreadable",
             target=target,
             previous_state=prev_state,
         )
-    else:
-        raw = goal_judgement.latest_readings(
-            sdk, indicator_id, limit=max(100, target.dwell), since=boundary
-        )
-        visible = [r for r in raw if r.reading_id and _admit_node(visibility, r.reading_id)]
-        if not visible:
-            return None
-        judgement = goal_judgement.compare(visible, target, previous_state=prev_state)
+    raw = goal_judgement.latest_readings(
+        sdk, indicator_id, limit=max(100, target.dwell), since=boundary
+    )
+    visible = [r for r in raw if r.reading_id and _admit_node(visibility, r.reading_id)]
+    if not visible:
+        return None
+    return goal_judgement.compare(visible, target, previous_state=prev_state)
+
+
+def _record_visible_judgement(
+    sdk: Any,
+    *,
+    goal_id: str,
+    indicator_id: str,
+    target: Any,
+    judgement: Any,
+    visibility: ReadVisibilityPolicy | None,
+) -> dict[str, Any] | None:
+    if judgement is None:
+        return None
     result = goal_judgement.record_judgement(
         sdk,
         goal_id=goal_id,
@@ -501,6 +546,26 @@ def _judge_and_record_visible(
         "readingId": judgement.reading.reading_id if judgement.reading else None,
     }
     return result
+
+
+def _judge_and_record_visible(
+    sdk: Any,
+    *,
+    goal_id: str,
+    indicator_id: str,
+    target: Any,
+    visibility: ReadVisibilityPolicy | None,
+) -> dict[str, Any] | None:
+    judgement = _prepare_visible_judgement(
+        sdk, goal_id=goal_id, indicator_id=indicator_id,
+        target=target, visibility=visibility,
+    )
+    if judgement is None:
+        return None
+    return _record_visible_judgement(
+        sdk, goal_id=goal_id, indicator_id=indicator_id,
+        target=target, judgement=judgement, visibility=visibility,
+    )
 
 
 def _assert_decision_event_target(g: Any, visibility: ReadVisibilityPolicy | None, decision_id: str) -> None:
@@ -1270,15 +1335,15 @@ async def post_relations_link(
                 )
                 op_id = res.get("id")
             elif is_structural and not req.operator:
-                res = sdk.link_entities(pred, from_id, to_id, direction=None)
+                res = _link_with_visibility(sdk, visibility, pred, from_id, to_id, direction=None)
                 op_id = None
             elif pred in ("mutuallySupportive", "mutuallyExclusive"):
-                res = sdk.link_entities(
+                res = _link_with_visibility(sdk, visibility, 
                     pred, from_id, to_id, operator=True, label=req.label or pred, direction="<->"
                 )
                 op_id = res.get("id")
             elif pred in ("supports", "refutes"):
-                res = sdk.link_entities(
+                res = _link_with_visibility(sdk, visibility, 
                     pred,
                     from_id,
                     to_id,
@@ -1298,7 +1363,7 @@ async def post_relations_link(
                         "coherence", from_id, [to_id], label=req.label, direction=resolved_direction
                     )
                 else:
-                    res = sdk.link_entities(
+                    res = _link_with_visibility(sdk, visibility, 
                         op_mech,
                         from_id,
                         to_id,
@@ -1315,7 +1380,7 @@ async def post_relations_link(
                     extra["weight"] = req.weight
                 if req.label is not None:
                     extra["label"] = req.label
-                res = sdk.link_entities(
+                res = _link_with_visibility(sdk, visibility, 
                     pred,
                     from_id,
                     to_id,
@@ -1391,16 +1456,9 @@ async def post_goal_target(
         try:
             # Create/validate the target first: a duplicate-name refusal must not
             # leave a measuredBy edge or indicator behind.
-            tgt_name = (req.target_name or "").strip()
-            if not tgt_name:
-                base_name = f"Target {comp} {req.threshold} · {goal_label}"
-                from .entity_identity import _live_holders_same_entity
-
-                tgt_name = base_name
-                suffix = 2
-                while _live_holders_same_entity(g, "Object", tgt_name)[0]:
-                    tgt_name = f"{base_name} ({suffix})"
-                    suffix += 1
+            tgt_name = (req.target_name or "").strip() or _unique_object_name(
+                g, f"Target {comp} {req.threshold} · {goal_label}"
+            )
             tgt_id = _create_object_or_conflict(
                 sdk,
                 tgt_name,
@@ -1425,7 +1483,9 @@ async def post_goal_target(
                     ind_snapshot = {k: ind_res[1].get(k) for k in ind_props}
                     sdk.update_knowledge(ind_id, **ind_props)
             else:
-                ind_name = (req.indicator_name or "").strip() or f"Indicator · {goal_label}"
+                ind_name = (req.indicator_name or "").strip() or _unique_object_name(
+                    g, f"Indicator · {goal_label}"
+                )
                 ind_kw: dict[str, Any] = {"objectKind": req.indicator_kind}
                 if req.source_type is not None:
                     ind_kw["sourceType"] = req.source_type
@@ -1437,9 +1497,9 @@ async def post_goal_target(
                 created_ids.append(ind_id)
                 created_nodes += 1
 
-            res_measured = sdk.link_entities("measuredBy", goal_cid, ind_id, direction="->")
+            res_measured = _link_with_visibility(sdk, visibility, "measuredBy", goal_cid, ind_id, direction="->")
             created_measured_edge = bool(isinstance(res_measured, Mapping) and res_measured.get("created"))
-            res_has_target = sdk.link_entities("hasTarget", ind_id, tgt_id, direction="->")
+            res_has_target = _link_with_visibility(sdk, visibility, "hasTarget", ind_id, tgt_id, direction="->")
             created_has_target_edge = bool(isinstance(res_has_target, Mapping) and res_has_target.get("created"))
 
             derived_invalidation.invalidate_stale(
@@ -1469,12 +1529,12 @@ async def post_goal_target(
         except Exception:
             if created_has_target_edge and ind_id and tgt_id:
                 try:
-                    sdk.link_entities("hasTarget", ind_id, tgt_id, direction="-")
+                    _link_with_visibility(sdk, visibility, "hasTarget", ind_id, tgt_id, direction="-")
                 except Exception:
                     logger.warning("failed to neutralize hasTarget edge %s->%s", ind_id, tgt_id)
             if created_measured_edge and ind_id:
                 try:
-                    sdk.link_entities("measuredBy", goal_cid, ind_id, direction="-")
+                    _link_with_visibility(sdk, visibility, "measuredBy", goal_cid, ind_id, direction="-")
                 except Exception:
                     logger.warning("failed to neutralize measuredBy edge %s->%s", goal_cid, ind_id)
             for cid in reversed(created_ids):
@@ -1562,8 +1622,14 @@ async def patch_sense_making_entity(
             if req.indicator_id:
                 explicit_ind, _ = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
         update_snapshot = {k: orig_props.get(k) for k in updates_for_sdk}
+        derived_started = False
         try:
             sdk.update_knowledge(canonical_id, **updates_for_sdk)
+            # Snapshot the updated entity BEFORE any derived write. A history read
+            # failure must roll back the patch without leaving a re-judged target;
+            # once derived writes start, the target must not be rolled back under
+            # a judgement computed from its new value.
+            hist = entity_history_and_sources(sdk, canonical_id, limit=5, visibility=visibility)
 
             # Target edits trigger stale invalidation and re-judgement when goal/indicator pair is known
             judgement = None
@@ -1633,6 +1699,27 @@ async def patch_sense_making_entity(
                     if "dwell" in updates_for_sdk
                     else orig_props.get("dwell", 1)
                 )
+                prepared_judgements: dict[tuple[str, str], tuple[Any, Any]] = {}
+                for pair_goal, pair_ind in pairs:
+                    if pair_goal and pair_ind:
+                        target_obj = goal_judgement.Target(
+                            target_id=canonical_id,
+                            comparator=goal_judgement.canonical_comparator(comp_val),
+                            threshold=thr_val,
+                            dwell=dwell_val,
+                        )
+                        prepared = _prepare_visible_judgement(
+                            sdk,
+                            goal_id=pair_goal,
+                            indicator_id=pair_ind,
+                            target=target_obj,
+                            visibility=visibility,
+                        )
+                        if prepared is not None:
+                            prepared_judgements[(pair_goal, pair_ind)] = (target_obj, prepared)
+
+                # All read/validation work is done: derived writes begin here.
+                derived_started = True
                 if not pairs:
                     derived_invalidation.invalidate_stale(
                         sdk, goal_id=explicit_goal, indicator_id=explicit_ind, target_id=canonical_id,
@@ -1643,31 +1730,23 @@ async def patch_sense_making_entity(
                         sdk, goal_id=pair_goal, indicator_id=pair_ind, target_id=canonical_id,
                         admit_node=_visibility_admitter(visibility),
                     )
-                    if pair_goal and pair_ind:
-                        target_obj = goal_judgement.Target(
-                            target_id=canonical_id,
-                            comparator=goal_judgement.canonical_comparator(comp_val),
-                            threshold=thr_val,
-                            dwell=dwell_val,
-                        )
-                        if visibility is None:
-                            has_readings = bool(goal_judgement.latest_readings(sdk, pair_ind, limit=1))
-                        else:
-                            has_readings = _visible_judgement_exists(sdk, pair_ind, target_obj, visibility)
-                        if has_readings:
-                            result = _judge_and_record_visible(
-                                sdk,
-                                goal_id=pair_goal,
-                                indicator_id=pair_ind,
-                                target=target_obj,
-                                visibility=visibility,
-                            )
-                            if result is not None:
-                                nodes_written += _judgement_nodes_written(result)
-                                if judgement is None:
-                                    judgement = result
+                    prepared_pair = prepared_judgements.get((pair_goal, pair_ind))
+                    if prepared_pair is None:
+                        continue
+                    target_obj, prepared = prepared_pair
+                    result = _record_visible_judgement(
+                        sdk,
+                        goal_id=pair_goal,
+                        indicator_id=pair_ind,
+                        target=target_obj,
+                        judgement=prepared,
+                        visibility=visibility,
+                    )
+                    if result is not None:
+                        nodes_written += _judgement_nodes_written(result)
+                        if judgement is None:
+                            judgement = result
 
-            hist = entity_history_and_sources(sdk, canonical_id, limit=5, visibility=visibility)
             return (
                 {
                     "entity": hist["entity"],
@@ -1682,10 +1761,17 @@ async def patch_sense_making_entity(
                 {"fields": sorted(updates_for_sdk.keys())},
             )
         except Exception:
-            try:
-                sdk.update_knowledge(canonical_id, **update_snapshot)
-            except Exception:
-                logger.warning("failed to restore patched fields for %s", canonical_id)
+            if not derived_started:
+                try:
+                    sdk.update_knowledge(canonical_id, **update_snapshot)
+                except Exception:
+                    logger.warning("failed to restore patched fields for %s", canonical_id)
+            else:
+                logger.warning(
+                    "leaving patched fields on %s after derived-state write failure so "
+                    "the target does not revert underneath a new judgement",
+                    canonical_id,
+                )
             raise
 
     return await _run_write(request, scoped_org, _do, op="sense_making.entity_patch", check_limit=True)
@@ -2068,7 +2154,7 @@ async def post_relations_mitigate(
             # 3. Only after operator + mitigation succeed neutralize the superseded
             #    direct edge — a refused mitigation must not destroy the original edge.
             if active_direct_rows:
-                sdk.link_entities(req.mechanism, source_id, target_id, operator=False, direction="-")
+                _link_with_visibility(sdk, visibility, req.mechanism, source_id, target_id, operator=False, direction="-")
         except Exception:
             for nid in reversed(new_node_ids):
                 try:
@@ -2112,7 +2198,7 @@ async def post_decision_select(
         _assert_decision_event_target(g, visibility, resolved_did)
         resolved_option_id, _ = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
 
-        res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, resolved_option_id, resolved_did)
+        res = _link_with_visibility(sdk, visibility, decide_wiring.SELECTION_PREDICATE, resolved_option_id, resolved_did)
         close_written = _close_written_count(res.get("close_readings") if isinstance(res, Mapping) else None)
         return (
             {
@@ -2181,9 +2267,9 @@ async def post_promote_decision_option(
                     upd["name"] = req.title.strip()
                 sdk.update_knowledge(initiative_id, **upd)
                 if goal_id:
-                    goal_res = sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
+                    goal_res = _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="->")
                     created_goal_edge = bool(isinstance(goal_res, Mapping) and goal_res.get("created"))
-                link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
+                link_res = _link_with_visibility(sdk, visibility, decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
             else:
                 init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
                 initiative_id = _create_object_or_conflict(
@@ -2195,15 +2281,15 @@ async def post_promote_decision_option(
                 )
                 created_initiative_id = initiative_id
                 created_nodes += 1
-                sdk.link_entities("related", initiative_id, option_id)
+                _link_with_visibility(sdk, visibility, "related", initiative_id, option_id)
                 if goal_id:
-                    goal_res = sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
+                    goal_res = _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="->")
                     created_goal_edge = bool(isinstance(goal_res, Mapping) and goal_res.get("created"))
-                link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
+                link_res = _link_with_visibility(sdk, visibility, decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
         except Exception:
             if created_goal_edge and goal_id:
                 try:
-                    sdk.link_entities("addresses", initiative_id, goal_id, direction="-")
+                    _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="-")
                 except Exception:
                     logger.warning("failed to neutralize addresses edge %s->%s", initiative_id, goal_id)
             if created_initiative_id:

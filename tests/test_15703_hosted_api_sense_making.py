@@ -309,6 +309,13 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
             json={"indicator_id": ind_id, "comparator": "<=", "threshold": 1.0, "dwell": 1},
         )
         assert default_tgt.status_code == 200, default_tgt.text
+    # Default indicator names are unique too when no indicator is supplied
+    for _ in range(2):
+        default_both = client.post(
+            f"/v1/sense-making/goals/{goal}/targets",
+            json={"comparator": "<=", "threshold": 2.0, "dwell": 1},
+        )
+        assert default_both.status_code == 200, default_both.text
 
     # Lowercase mechanism token normalizes to NAND instead of silently becoming IMPL
     lower_nand = client.post(
@@ -988,5 +995,41 @@ def test_patch_target_does_not_mutate_a_visibility_denied_judgement(sense_making
         assert after.get("validUntil") == before.get("validUntil")
         live = gj.live_judgements(sdk2, goal_id=goal, indicator_id=ind, target_id=tgt)
         assert [j["id"] for j in live] == [prior_id]
+    finally:
+        sdk2.close()
+
+
+def test_decision_select_close_readings_skip_visibility_denied_options(sense_making_client, monkeypatch):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        dec = sdk.create_entity("event", "Pick an option", eventKind="decision")["node"]["id"]
+        opt_a = sdk.create_entity("object", "Visible option", objectKind="core:Project")["node"]["id"]
+        opt_b = sdk.create_entity("object", "Denied option", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_a, dec)
+        sdk.link_entities("consideredIn", opt_b, dec)
+    finally:
+        sdk.close()
+
+    import tortoise.sense_making_routes as smr
+
+    class _DenyOption:
+        def allows_node(self, eid: str) -> bool:
+            return eid != opt_b
+
+    monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: _DenyOption())
+    resp = client.post(f"/v1/decisions/{dec}/select", json={"option_id": opt_a})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["result"]["close_readings"]["written"] <= 1
+    sdk2 = seed_sdk()
+    try:
+        rows = sdk2._get_proj().g.ro_query(
+            "MATCH (e:Event)-[:aboutObject]->(o:Object) "
+            "WHERE e.eventKind = 'decisionReading' AND o.id = $oid RETURN count(e)",
+            params={"oid": opt_b},
+        ).result_set
+        assert rows[0][0] == 0
     finally:
         sdk2.close()
