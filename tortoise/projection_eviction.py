@@ -717,10 +717,11 @@ DEFAULT_PASSES = 4
 #: not evidence that reclamation stopped. The guard therefore also accumulates
 #: the nodes removed across the stalled streak and only stops once that work is
 #: expected to cover the quantization step (`stalled_removed *
-#: PLATEAU_BYTES_PER_NODE >= PLATEAU_QUANTIZATION_MB * 1 MiB`). A pass that
-#: removed NOTHING (every candidate held by the record) is neutral: it neither
-#: increments nor resets the streak — only a pass that removed nodes AND
-#: measured smaller resets it.
+#: PLATEAU_BYTES_PER_NODE >= PLATEAU_QUANTIZATION_MB * 1 MiB`). An observed shrink
+#: resets the streak (even on a held-all pass: asynchronous index GC is real
+#: reclamation). A pass that removed NOTHING on a flat meter is neutral: it
+#: neither increments nor resets the streak — only a deleting pass on a flat
+#: meter extends it.
 PLATEAU_STALL_PASSES = 2
 #: The whole-MB resolution of `GRAPH.MEMORY USAGE`'s `total_graph_sz_mb` field.
 PLATEAU_QUANTIZATION_MB = 1.0
@@ -976,18 +977,23 @@ def make_room(
             # for the cumulative nodes removed across the stalled streak to be
             # enough, at the measured bytes/Point, to have crossed the whole-MB
             # step — that work is the evidence of a genuine plateau, not the
-            # rounding of a sub-MB batch. A pass that removed NOTHING is neutral (it
-            # neither increments nor resets the streak); only a pass that removed
-            # nodes AND measured smaller resets it.
+            # rounding of a sub-MB batch. An observed shrink resets the streak
+            # (even on a held-all pass: asynchronous index GC is real
+            # reclamation); a pass that removed NOTHING on a flat meter is
+            # neutral — it neither increments nor resets the streak, while a
+            # deleting pass on a flat meter extends it.
             removed_this_pass = report.removed - removed_before_pass
-            if removed_this_pass > 0:
-                if (prev_mb is not None and current.total_mb is not None
-                        and float(current.total_mb) >= float(prev_mb)):
-                    stalled_passes += 1
-                    stalled_removed += removed_this_pass
-                else:
+            if prev_mb is not None and current.total_mb is not None:
+                if float(current.total_mb) < float(prev_mb):
+                    # Real reclamation was observed — even on a held-all pass
+                    # (asynchronous index GC): the prior stalled deletions are no
+                    # longer unreclaimed evidence, so the streak restarts.
                     stalled_passes = 0
                     stalled_removed = 0
+                elif removed_this_pass > 0:
+                    stalled_passes += 1
+                    stalled_removed += removed_this_pass
+                # A neutral pass on a flat meter neither increments nor resets.
             if (stalled_passes >= PLATEAU_STALL_PASSES
                     and stalled_removed * PLATEAU_BYTES_PER_NODE
                     >= PLATEAU_QUANTIZATION_MB * 1024 * 1024):

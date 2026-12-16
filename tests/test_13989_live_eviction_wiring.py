@@ -948,17 +948,18 @@ def test_a_held_all_pass_is_neutral_and_never_read_as_a_plateau():
     assert "reclamation plateau" not in (report.reason or ""), report.as_dict()
 
 
-def test_a_neutral_pass_does_not_reset_the_stalled_evidence():
-    """⛔ A held-all pass is NEUTRAL: it neither increments nor resets the
-    stalled streak. When it coincides with asynchronous reclamation (the meter
-    shrinks with no deletions of ours), the accumulated evidence must survive —
-    resetting it would let an async GC step mask a genuine plateau.
+def test_a_neutral_pass_that_observed_a_shrink_restarts_the_stalled_evidence():
+    """⛔ An observed shrink (even on a held-all pass — asynchronous index GC)
+    is real reclamation: the prior stalled deletions are no longer evidence of
+    an unreclaimed plateau, so the streak restarts. Keeping them would let
+    372 post-shrink deletions at the measured 186-node low end trip the 1 MB
+    threshold (372 ≈ 0.53 MiB) — the false plateau #16406 fixes.
     """
     from tortoise.projection_eviction import make_room
 
-    nodes = [f"k{i}" for i in range(1500)]
+    nodes = [f"k{i}" for i in range(2000)]
     graph = _FakeGraph({"Point": nodes})
-    readings = iter([100.0, 100.0, 50.0, 50.0, 50.0])
+    readings = iter([100.0, 100.0, 100.0, 50.0, 50.0, 50.0, 50.0])
 
     def _meter() -> GraphStorageReading:
         value = next(readings)
@@ -969,19 +970,22 @@ def test_a_neutral_pass_does_not_reset_the_stalled_evidence():
 
     calls = {"n": 0}
 
-    def _hold_second_pass(c) -> bool:
+    def _hold_third_pass(c) -> bool:
         index = calls["n"]
         calls["n"] += 1
-        return not (300 <= index < 600)
+        return not (372 <= index < 558)
 
     report = make_room(
-        graph, target_mb=10.0, measure=_meter, record_probe=_hold_second_pass,
-        folded=_fold_of(*nodes), batch=300, max_passes=4, dry_run=False)
+        graph, target_mb=10.0, measure=_meter, record_probe=_hold_third_pass,
+        folded=_fold_of(*nodes), batch=186, max_passes=6, dry_run=False)
 
+    # Passes 1–2 stall (372), pass 3 is held-all and observes 100→50 (reset),
+    # passes 4–6 stall (558 < 732): WITHOUT the reset the plateau would fire on
+    # pass 5 (744 ≥ 732), after only 372 post-shrink deletions.
     assert report.ok is False, report.as_dict()
-    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
-    assert report.removed == 900, report.as_dict()   # 3 deleting passes
-    assert report.passes == 4, report.as_dict()
+    assert "reclamation plateau" not in (report.reason or ""), report.as_dict()
+    assert report.passes == 6, report.as_dict()
+    assert report.removed == 930, report.as_dict()
 
 
 def test_a_plateau_at_the_measured_low_end_still_fires_within_the_pass_bound():
