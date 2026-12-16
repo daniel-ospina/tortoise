@@ -514,14 +514,14 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # policy, so "present" means "this file ran".
     (REPO_ROOT / "supabase" / "migrations"
      / "20261216020000_record_source_edit_binding.sql", "public.source_edit_binding"),
-    # #16378 Slice 2 — `public.session_delivery_binding` (Session anonymous
-    # retry durability). Re-apply safe like the source binding table.
-    (REPO_ROOT / "supabase" / "migrations"
-     / "20261217000000_record_session_delivery_binding.sql", "public.session_delivery_binding"),
     # #16497 (parent #15705) — idempotent backfill of pre-SKOS `public.point.tags`
     # into `core:topics` Topic Concepts and `TAGGED` relations (`ON CONFLICT DO NOTHING`).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261216235959_record_skos_topics_backfill.sql", None),
+    # #16378 Slice 2 — `public.session_delivery_binding` (Session anonymous
+    # retry durability). Re-apply safe like the source binding table.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261217000000_record_session_delivery_binding.sql", "public.session_delivery_binding"),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
