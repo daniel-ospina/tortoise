@@ -174,13 +174,15 @@ def rollout_v347_ep_messages(
     converged = bool(dream_result.get("converged_all", False))
 
     # Step 3: If a large graph hit the per-chunk operator cap during full mode
-    # (coverage < 1.0 despite converging), drain remaining stale windows cold.
+    # (coverage < 1.0 despite converging and affecting reachable claims), drain
+    # remaining stale windows cold. Fail closed if the follow-up cap is hit.
     followup_passes = 0
     if (
         converged
-        and before["total_ep_edges"] > 0
+        and int(dream_result.get("total_affected", 0) or 0) > 0
         and float(dream_result.get("coverage", 1.0) or 0.0) < 1.0
     ):
+        drained = False
         for _ in range(max_followup_windows):
             win = sdk._dream(
                 mode="stale-first",
@@ -195,7 +197,10 @@ def rollout_v347_ep_messages(
                 break
             affected = win.get("affected_claims") or []
             if not affected or float(win.get("coverage", 0.0) or 0.0) >= 1.0:
+                drained = True
                 break
+        if converged and not drained:
+            converged = False
 
     after = inspect_ep_messages(proj)
     if after["dual_positive_edges"] > 0:
@@ -231,26 +236,30 @@ def guard_target_graph(graph_name: str, yes: bool = False) -> None:
 
 
 def _iter_orgs() -> list[dict[str, Any]]:
-    """Enumerate all non-deleted orgs (Supabase control-plane, else registry)."""
-    try:
-        from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+    """Enumerate all non-deleted orgs (Supabase control-plane, else registry).
 
-        if is_supabase_enabled():
-            rows = get_control_plane().query_all(
-                "organizations",
-                select=["id", "graph_name"],
-                filters=[("deleted_at", "is", None)],
-            )
-            return [
-                {"org_id": r["id"], "graph_name": r.get("graph_name")}
-                for r in rows
-                if r.get("id")
-            ]
-    except Exception as exc:
-        print(
-            f"⚠️  Supabase org enumeration failed ({exc}) — falling back to registry",
-            file=sys.stderr,
+    Fails closed when Supabase control-plane is enabled and either fails or
+    returns an incomplete page walk — never silently falls back to an empty
+    registry on a Supabase-hosted deployment.
+    """
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+
+    if is_supabase_enabled():
+        rows, complete = get_control_plane().query_all(
+            "organizations",
+            select=["id", "graph_name"],
+            filters=[("deleted_at", "is", None)],
         )
+        if not complete:
+            raise RuntimeError(
+                "Supabase organizations enumeration was incomplete — refusing partial rollout"
+            )
+        return [
+            {"org_id": r["id"], "graph_name": r.get("graph_name")}
+            for r in rows
+            if r.get("id")
+        ]
+
     from tortoise.sdk import TortoiseSDK
 
     sdk = TortoiseSDK()
@@ -315,8 +324,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--uri",
-        default=os.environ.get("TORTOISE_DB_URI", DEFAULT_URI),
-        help="target FalkorDB URI (defaults to TORTOISE_DB_URI)",
+        default=(
+            os.environ.get("TORTOISE_DB_URI")
+            or os.environ.get("FALKORDB_CLOUD_URI")
+            or DEFAULT_URI
+        ),
+        help="target FalkorDB URI (defaults to TORTOISE_DB_URI, else FALKORDB_CLOUD_URI)",
     )
     ap.add_argument(
         "--db-path",

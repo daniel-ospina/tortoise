@@ -200,3 +200,28 @@ def test_cli_dry_run_and_apply_over_embedded_db_path(tmp_path: Path, capsys):
     assert apply_payload["dry_run"] is False
     assert apply_payload["reports"][0]["converged"] is True
     assert apply_payload["reports"][0]["after"]["dual_positive_edges"] == 0
+
+
+def test_iter_orgs_unpacks_query_all_tuple_and_checks_complete(monkeypatch):
+    import tortoise.supabase_control as sc
+
+    mod = _load_script()
+
+    class _FakeCP:
+        def __init__(self, complete: bool):
+            self._complete = complete
+
+        def query_all(self, table, *, select=None, filters=None):
+            assert table == "organizations"
+            assert "id" in (select or [])
+            return ([{"id": "org_alpha", "graph_name": "org_org_alpha"}], self._complete)
+
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: _FakeCP(True))
+    orgs = mod._iter_orgs()
+    assert orgs == [{"org_id": "org_alpha", "graph_name": "org_org_alpha"}]
+
+    # Incomplete pagination must fail closed rather than silently falling back or partial-rolling.
+    monkeypatch.setattr(sc, "get_control_plane", lambda: _FakeCP(False))
+    with pytest.raises(RuntimeError, match="incomplete"):
+        mod._iter_orgs()
