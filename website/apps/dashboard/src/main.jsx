@@ -7228,6 +7228,7 @@ function claimIntentInFlight() {
     const prevOrgId = currentOrgId
     const prevMapRoute = mapRoute
     const prevMapHash = window.location.hash
+    const rewroteMapHash = tab === 'map' && window.location.hash !== '#/map'
     const tok = sessionTokenRef.current
     if (!tok) return // Round-3: guard BEFORE wiping state — logout→apikey
                      // login must not blank the dashboard on a stale pick
@@ -7279,7 +7280,7 @@ function claimIntentInFlight() {
     setPacksHomeStatus('idle')
     setPacksHomeBody(null)
     setMapRoute(null)
-    if (tab === 'map' && window.location.hash !== '#/map') {
+    if (rewroteMapHash) {
       window.history.replaceState({ tab: 'map' }, '', '#/map')
     }
     setPacksHomeError(null)
@@ -7449,10 +7450,16 @@ function claimIntentInFlight() {
           setCurrentOrgId(prevOrgId)
           orgIdRef.current = prevOrgId
           // A failed switch restores the PREVIOUS team — restore its map route
-          // and hash too, or a deep link cleared at the switch top is lost.
-          setMapRoute(prevMapRoute)
-          if (tab === 'map' && prevMapHash && window.location.hash !== prevMapHash) {
-            window.history.replaceState({ tab: 'map' }, '', prevMapHash)
+          // and hash too, but only while the switch-top rewrite is still the
+          // live URL (a user navigation during the awaits owns the URL now).
+          const ownsMapRewrite = rewroteMapHash && window.location.hash === '#/map'
+          if (ownsMapRewrite) {
+            setMapRoute(prevMapRoute)
+            if (prevMapHash && window.location.hash !== prevMapHash) {
+              window.history.replaceState({ tab: 'map' }, '', prevMapHash)
+            }
+          } else if (!rewroteMapHash && window.location.hash === prevMapHash) {
+            setMapRoute(prevMapRoute)
           }
           // #14686 (review finding, P2): the switch-top reset is NOT enough here.
           // The failed Organization's feed read is fired at the switch top and

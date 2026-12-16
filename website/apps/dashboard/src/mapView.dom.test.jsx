@@ -656,7 +656,10 @@ describe('MapView', () => {
     const onRetryGraphs = vi.fn()
     const fetchMock = vi.fn((url) => {
       const s = String(url)
-      if (s.includes('/sense-making/goals?')) return pendingGoals
+      if (s.includes('/sense-making/goals?')) {
+        // Fresh Response per call: a Response body can be consumed only once.
+        return pendingGoals.then(() => jsonResponse({ goals: [], capabilities: { can_write: false } }))
+      }
       if (s.includes('/sense-making/decisions?')) return Promise.resolve(jsonResponse({ decisions: [] }))
       if (s.includes('/sense-making/indicators/feeds?')) return Promise.resolve(jsonResponse({ connected: [], catalog: [] }))
       return Promise.resolve(jsonResponse({}))
@@ -674,7 +677,7 @@ describe('MapView', () => {
     expect(screen.getByText(/Loading knowledge map for/i)).toBeTruthy()
     expect(screen.getByLabelText('Active graph').options[0].text).toBe('Loading graphs…')
 
-    releaseGoals(jsonResponse({ goals: [], capabilities: { can_write: false } }))
+    releaseGoals()
     await waitFor(() => expect(screen.getByText(/No goals or decisions found in/i)).toBeTruthy())
 
     rerender(
@@ -700,6 +703,13 @@ describe('MapView', () => {
     )
 
     await waitFor(() => expect(screen.getByLabelText('Active graph').value).toBe('g_reg_default'))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u]) =>
+          String(u).includes('/sense-making/goals?') && String(u).includes('graph_id=g_reg_default'),
+        ),
+      ).toBe(true),
+    )
   })
 
   test('reconciles a registry-mode default graph id before the first workspace read (no double-fetch)', async () => {

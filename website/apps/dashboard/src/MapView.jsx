@@ -333,6 +333,16 @@ export function MapView({
     setCanWrite(false)
   }, [orgId, resolvedGraphId])
 
+  // A different org or graph also means different workspace lists — clear the
+  // previous graph's goals/decisions so its options are not selectable while
+  // the new graph is loading (picking one would request a foreign id under
+  // the new graph and 404).
+  useEffect(() => {
+    setGoals([])
+    setDecisions([])
+    setFeeds(null)
+  }, [orgId, resolvedGraphId])
+
   function syncRoute(nextKind, nextId, nextGraph = resolvedGraphId) {
     if (typeof onNavigateHash !== 'function') return
     const nextHash = buildMapHash({ kind: nextKind, id: nextId, graphId: nextGraph })
