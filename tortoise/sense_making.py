@@ -694,11 +694,11 @@ def _filter_why_block(
                 visible_nand_ids is not None and d_target not in visible_nand_ids
             ):
                 continue
-            if d_kind == "alt" and (
+            if d_kind in ("alt", "tradeoff") and (
                 visible_tradeoff_ids is not None and d_target not in visible_tradeoff_ids
             ):
                 continue
-            if d_kind == "sup" and pruned and sup_list and not out["support_chain"]:
+            if d_kind in ("sup", "supports") and pruned and sup_list and not out["support_chain"]:
                 continue
             filtered_dig.append(hint)
         out["dig_deeper"] = filtered_dig
