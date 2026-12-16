@@ -494,7 +494,7 @@ def test_p11_direction_and_neutral_edges(sdk):
     r2 = _claim(sdk, "related 2")
     _set_prior(sdk, r1, 10.0, 1.0)
     _set_prior(sdk, r2, 1.0, 1.0)
-    sdk.link_entities(r1, r2, "related")
+    sdk.link_entities("related", r1, r2)
 
     # Bidirectional <->
     m1 = _claim(sdk, "mutual 1")
