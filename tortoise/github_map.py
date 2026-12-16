@@ -399,14 +399,121 @@ _PR_CLOSING_ISSUE_RE = re.compile(
 )
 
 
+def _strip_markdown_code(text: str) -> str:
+    """Strip code regions from a Markdown body (CommonMark subset, per line).
+
+    The stripper ``pr_closing_issue_ids`` runs BEFORE keyword matching so a
+    closing keyword inside a code sample never links. It removes, per line:
+
+    - fenced blocks — `` ``` `` / ``~~~`` openers (up to 3 leading spaces; a
+      backtick fence's info string must not itself contain a backtick), closed
+      by the SAME char, at least as long as the opening fence, with trailing
+      spaces/tabs only;
+    - indented code blocks — a 4-space or tab-indented line that is
+      blank-line- (or start-) preceded, plus its consecutive indented lines;
+    - inline code spans — a run of ``n`` backticks closes at the next run of
+      EXACTLY ``n`` backticks on the SAME line (never crossing a newline); the
+      span is replaced by a single space, and a stray/unclosed backtick run
+      stays literal.
+
+    Every stripped line is replaced by an empty line so the remaining text's
+    line structure is preserved (a same-line keyword and reference are removed
+    together when either sits inside code; the keyword-and-reference form
+    GitHub honors is a single line, and no link is synthesized across a
+    stripped block boundary beyond what the keyword regex's ``\\s*`` itself
+    spans).
+    """
+    def _strip_inline(line: str) -> str:
+        out: list[str] = []
+        i = 0
+        while i < len(line):
+            if line[i] != "`":
+                out.append(line[i])
+                i += 1
+                continue
+            # Count the opening run of backticks.
+            j = i
+            while j < len(line) and line[j] == "`":
+                j += 1
+            run = j - i
+            # Find the next run of EXACTLY ``run`` backticks on this line.
+            k = j
+            close_start: int | None = None
+            while k < len(line):
+                if line[k] == "`":
+                    m = k
+                    while m < len(line) and line[m] == "`":
+                        m += 1
+                    if m - k == run:
+                        close_start = k
+                        break
+                    k = m
+                else:
+                    k += 1
+            if close_start is not None:
+                out.append(" ")
+                i = close_start + run
+            else:
+                # Stray/unclosed backticks remain literal.
+                out.append(line[i:j])
+                i = j
+        return "".join(out)
+
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    prev_blank = True  # document start counts as blank-line-preceded
+    while i < len(lines):
+        line = lines[i]
+        # (a) fenced block opener.
+        fence = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            fence_char = fence.group(1)[0]
+            fence_len = len(fence.group(1))
+            info = fence.group(2)
+            valid = fence_char != "`" or "`" not in info
+            if valid:
+                out.append("")
+                i += 1
+                while i < len(lines):
+                    close = re.match(
+                        r"^ {0,3}" + re.escape(fence_char)
+                        + r"{" + str(fence_len) + r",}[ \t]*$", lines[i])
+                    out.append("")
+                    i += 1
+                    if close:
+                        break
+                prev_blank = False
+                continue
+        # (b) blank-line-/start-preceded indented code block (+ its
+        # consecutive indented lines).
+        if prev_blank and re.match(r"^( {4}|\t)", line):
+            out.append("")
+            i += 1
+            while i < len(lines) and re.match(r"^( {4}|\t)", lines[i]):
+                out.append("")
+                i += 1
+            prev_blank = False
+            continue
+        # (c) everything else: strip inline code spans on this line only.
+        out.append(_strip_inline(line))
+        prev_blank = line.strip() == ""
+        i += 1
+    return "\n".join(out)
+
+
 def pr_closing_issue_ids(pr: dict, repo: str) -> list[str]:
     """#1843 (Slice 1b): the issue Objects a PR's body CLOSES/FIXES/RESOLVES.
 
     Parses the PR body's closing-keyword references (GitHub's ``Closes #N``,
     ``Fixes owner/repo#N``, ``Resolves https://github.com/owner/repo/issues/N``)
     into the stable ``github-issue-{target_repo}-{number}`` Object ids those
-    keywords link. Fenced (```) and inline (`) code spans are stripped FIRST,
-    so a keyword that appears in a code sample never links.
+    keywords link. Code is stripped FIRST via ``_strip_markdown_code`` —
+    fenced blocks (``` and ~~~), 4-space/tab indented blocks, and per-line
+    inline code spans including multi-backtick spans (`` `` `code` `` ``) —
+    so a keyword that appears in any code form never links, and a stray
+    unclosed backtick on one line cannot swallow references on the lines that
+    follow it.
 
     #3998/D30: the body is read and then DISCARDED — this returns ids only,
     never a copy of the body text (the graph stores windows and hashes, never
@@ -415,11 +522,7 @@ def pr_closing_issue_ids(pr: dict, repo: str) -> list[str]:
     cross-repo/URL reference names its own.
     """
     body = str((pr or {}).get("body") or "")
-    # Strip code spans first — a keyword inside code is documentation, not a
-    # link. Fenced blocks first (so inline spans inside a fence cannot leak a
-    # half-stripped keyword), then the remaining inline spans.
-    body = re.sub(r"```.*?```", " ", body, flags=re.DOTALL)
-    body = re.sub(r"`[^`]*`", " ", body)
+    body = _strip_markdown_code(body)
     ids: list[str] = []
     seen: set[str] = set()
     for m in _PR_CLOSING_ISSUE_RE.finditer(body):

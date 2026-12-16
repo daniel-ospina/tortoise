@@ -3073,10 +3073,13 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
     """#1843 Slice 1b: PR closing keywords → ``(Event)-[:aboutObject]->(Object)``.
 
     ONE coarse test over the whole behaviour surface: same-repo / cross-repo /
-    URL keyword matches; a keyword inside fenced or inline code never links; an
-    unindexed issue is a no-op; a re-poll body edit adds a link WITHOUT
-    re-minting the PR Event; the links survive ``rebuild_all``; and the write
-    stays object-only (0 ``:Point``s).
+    URL keyword matches; a keyword inside fenced (``` and ~~~), indented, or
+    inline code (single- AND multi-backtick spans) never links; a stray
+    unclosed backtick on one line does not swallow a reference on a later
+    line; a same-walk PR-newer-than-issue ordering still links (the deferred
+    post-walk pass); an unindexed issue is a no-op; a re-poll body edit adds a
+    link WITHOUT re-minting the PR Event; the links survive ``rebuild_all``;
+    and the write stays object-only (0 ``:Point``s).
     """
     sdk, events = _jdoor_sdk(tmp_path)
     try:
@@ -3092,6 +3095,12 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
             issues_by_repo={"other/repo2": [gh_issue(5, repo="other/repo2")]})),
             sdk, repo="other/repo2")
 
+        def _edge(pid, oid):
+            return _jdoor_one(
+                proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->"
+                      "(o:Object {id:$oid}) RETURN count(e)",
+                eid=pid, oid=oid)
+
         pr = gh_pr(7)
         pr["body"] = (
             "Closes #1\n"
@@ -3099,23 +3108,44 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
             "Resolves https://github.com/acme/repo1/issues/99\n"
             "Fixed #404\n"
             "```\nCloses #777\n```\n"
+            "~~~\nFixes #777\n~~~\n"
+            "\n"
+            "    Resolves #777\n"
             "and `fixes #777` inline\n"
+            "and ``Closes #777`` multi-backtick inline\n"
         )
         stats = _run(_indexer(MockGitHubTransport(issues=[pr])), sdk)
         assert stats["events_minted"] == 1
         pid = "github-pr-acme/repo1-7"
 
-        def _edge(oid):
-            return _jdoor_one(
-                proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->"
-                      "(o:Object {id:$oid}) RETURN count(e)",
-                eid=pid, oid=oid)
+        assert _edge(pid, "github-issue-acme/repo1-1") == 1     # same-repo #N
+        assert _edge(pid, "github-issue-other/repo2-5") == 1    # cross-repo
+        assert _edge(pid, "github-issue-acme/repo1-99") == 1    # URL
+        assert _edge(pid, "github-issue-acme/repo1-777") == 0   # code-ignored
+        assert _edge(pid, "github-issue-acme/repo1-404") == 0   # unindexed no-op
 
-        assert _edge("github-issue-acme/repo1-1") == 1     # same-repo #N
-        assert _edge("github-issue-other/repo2-5") == 1    # cross-repo
-        assert _edge("github-issue-acme/repo1-99") == 1    # URL
-        assert _edge("github-issue-acme/repo1-777") == 0   # code-ignored
-        assert _edge("github-issue-acme/repo1-404") == 0   # unindexed no-op
+        # Same-walk ordering (#1843 P2): the stream is walked `updated_at` DESC,
+        # so a PR newer than the issue it references is projected BEFORE the
+        # issue Object exists; the deferred post-walk pass links it once the
+        # same-walk issue Object has been projected. #8 closes #88, and #88 is
+        # seeded in the SAME transport list (unindexed before this run).
+        pr_same_walk = gh_pr(8, updated_at="2026-12-02T00:00:00Z")
+        pr_same_walk["body"] = "Closes #88\n"
+        issue_88 = gh_issue(88, updated_at="2026-12-01T00:00:00Z")
+        stats_walk = _run(_indexer(MockGitHubTransport(
+            issues=[pr_same_walk, issue_88])), sdk)
+        assert stats_walk["events_minted"] == 2  # PR #8 + issue #88, ONE walk
+        pid8 = "github-pr-acme/repo1-8"
+        assert _edge(pid8, "github-issue-acme/repo1-88") == 1
+
+        # Stray unclosed backtick (#1843 P3): a lone backtick on one line must
+        # NOT swallow the reference on a later line — #1 is still linked by
+        # PR #9 even though a stray backtick sits earlier in its body.
+        pr_stray = gh_pr(9)
+        pr_stray["body"] = "it's a ` typo\nCloses #1\nsee `foo`\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_stray])), sdk)
+        assert _edge("github-pr-acme/repo1-9",
+                     "github-issue-acme/repo1-1") == 1
 
         # Re-poll with an EDITED body: `Fixes #42` appears WITHOUT re-minting
         # the PR Event (minted stays 0 — the Event is frozen at first observe).
@@ -3124,7 +3154,7 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
         stats2 = _run(_indexer(MockGitHubTransport(issues=[pr2])), sdk)
         assert stats2["events_minted"] == 0
         assert _jdoor_event_count(proj, pid) == 1
-        assert _edge("github-issue-acme/repo1-42") == 1
+        assert _edge(pid, "github-issue-acme/repo1-42") == 1
 
         # Object-only (#1844): the whole PR path mints zero :Points.
         assert _jdoor_one(proj, "MATCH (p:Point) RETURN count(p)") == 0
@@ -3132,12 +3162,15 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
         # rebuild_all reproduces the links (each CREATED edge journals an
         # ``EntityLinked`` record, so live == rebuild).
         proj.rebuild_all(str(events), confirm_destructive=True)
-        assert _edge("github-issue-acme/repo1-1") == 1
-        assert _edge("github-issue-other/repo2-5") == 1
-        assert _edge("github-issue-acme/repo1-99") == 1
-        assert _edge("github-issue-acme/repo1-42") == 1
-        assert _edge("github-issue-acme/repo1-777") == 0
-        assert _edge("github-issue-acme/repo1-404") == 0
+        assert _edge(pid, "github-issue-acme/repo1-1") == 1
+        assert _edge(pid, "github-issue-other/repo2-5") == 1
+        assert _edge(pid, "github-issue-acme/repo1-99") == 1
+        assert _edge(pid, "github-issue-acme/repo1-42") == 1
+        assert _edge(pid, "github-issue-acme/repo1-777") == 0
+        assert _edge(pid, "github-issue-acme/repo1-404") == 0
+        assert _edge(pid8, "github-issue-acme/repo1-88") == 1
+        assert _edge("github-pr-acme/repo1-9",
+                     "github-issue-acme/repo1-1") == 1
         assert _jdoor_one(proj, "MATCH (p:Point) RETURN count(p)") == 0
     finally:
         sdk.close()
