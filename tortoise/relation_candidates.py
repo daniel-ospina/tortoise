@@ -819,6 +819,20 @@ def _map_nli_to_legal(nli_choice: str | None, legal_ids: Sequence[str]) -> str |
     return None
 
 
+def _fixed_degraded_reason(raw: Any, default: str = "seam_degraded") -> str:
+    """Map raw seam/fallback degradation strings onto fixed, non-sensitive tokens."""
+    text = str(raw or "").strip()
+    if text.startswith(s2_decision_seam.RULE_SCHEMA_REJECT):
+        return s2_decision_seam.RULE_SCHEMA_REJECT
+    if text.startswith(s2_decision_seam.RULE_UNAVAILABLE):
+        return s2_decision_seam.RULE_UNAVAILABLE
+    if text.startswith(s2_decision_seam.RULE_ATTRIBUTION):
+        return s2_decision_seam.RULE_ATTRIBUTION
+    if text in ("out_of_set", "seam_error", "escalate_error", "unmapped_or_unavailable", "timeout", "suggestion_unavailable"):
+        return text
+    return default
+
+
 def suggest_relation(
     candidates: Mapping[str, Any],
     from_summary: Mapping[str, Any],
@@ -864,9 +878,15 @@ def suggest_relation(
                     "stats": seam_stats,
                 }
             degraded = seam_stats.get("degraded") or {}
-            degraded_reason = str(next(iter(degraded.values()), "unmapped_or_unavailable"))
-        except Exception as exc:
-            degraded_reason = f"seam_error: {exc}"
+            first_degraded = next(iter(degraded.values()), None)
+            degraded_reason = (
+                _fixed_degraded_reason(first_degraded, default="seam_degraded")
+                if first_degraded is not None
+                else "unmapped_or_unavailable"
+            )
+        except Exception:
+            logger.debug("suggest_relation seam call failed", exc_info=True)
+            degraded_reason = "seam_error"
         fallback_prefix = "nli:pair"
     else:
         criteria = {
@@ -884,7 +904,7 @@ def suggest_relation(
                 "degraded_reason": None,
                 "stats": stats,
             }
-        degraded_reason = str(stats.get("degraded_reason") or "out_of_set")
+        degraded_reason = _fixed_degraded_reason(stats.get("degraded_reason"), default="out_of_set")
         fallback_prefix = "declared:pair"
 
     # Secondary fallback via escalate (explicit injection or llm_choice.as_escalate)
@@ -905,8 +925,9 @@ def suggest_relation(
                     "skipped": False,
                     "degraded_reason": None,
                 }
-        except Exception as exc:
-            degraded_reason = f"escalate_error: {exc}"
+        except Exception:
+            logger.debug("suggest_relation escalate call failed", exc_info=True)
+            degraded_reason = "escalate_error"
 
     return {
         "suggested_id": None,

@@ -1233,3 +1233,32 @@ def test_draft_source_existing_url_only_source_conflicts_without_mutation(sense_
         assert rows[0][1] == "live"
     finally:
         sdk2.close()
+
+
+def test_relations_candidates_suggest_exception_returns_fixed_token(
+    sense_making_client, monkeypatch
+):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Leak guard goal", objectKind="core:goal")["node"]["id"]
+        init_id = sdk.create_entity("object", "Leak guard initiative", status="draft", objectKind="core:initiative")["node"]["id"]
+    finally:
+        sdk.close()
+
+    import tortoise.sense_making_routes as smr
+
+    def _boom(*_a, **_kw):
+        raise RuntimeError("secret internal stack detail")
+
+    monkeypatch.setattr(smr, "suggest_relation", _boom)
+    resp = client.post(
+        "/v1/relations/candidates?suggest=true",
+        json={"from_id": init_id, "to_id": goal},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["suggested_id"] is None
+    assert body["degraded_reason"] == "suggestion_unavailable"
+    assert "secret internal" not in resp.text

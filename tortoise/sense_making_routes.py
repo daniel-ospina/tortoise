@@ -1104,6 +1104,20 @@ async def get_indicator_feeds(
     return {"connected": connected, "catalog": catalog}
 
 
+_ALLOWED_SUGGEST_DEGRADED_REASONS: dict[str, str] = {
+    "seam.schema_reject": "seam.schema_reject",
+    "seam.unavailable": "seam.unavailable",
+    "seam.attribution_unverified": "seam.attribution_unverified",
+    "out_of_set": "out_of_set",
+    "seam_error": "seam_error",
+    "escalate_error": "escalate_error",
+    "unmapped_or_unavailable": "unmapped_or_unavailable",
+    "seam_degraded": "seam_degraded",
+    "timeout": "timeout",
+    "suggestion_unavailable": "suggestion_unavailable",
+}
+
+
 @router.post("/relations/candidates")
 async def post_relation_candidates(
     req: RelationCandidatesRequest,
@@ -1137,13 +1151,19 @@ async def post_relation_candidates(
                 timeout=1.5,
             )
             cands["suggested_id"] = sug.get("suggested_id")
-            cands["degraded_reason"] = sug.get("degraded_reason")
+            raw_reason = sug.get("degraded_reason")
+            cands["degraded_reason"] = (
+                _ALLOWED_SUGGEST_DEGRADED_REASONS.get(str(raw_reason), "suggestion_unavailable")
+                if raw_reason is not None
+                else None
+            )
         except TimeoutError:
             cands["suggested_id"] = None
             cands["degraded_reason"] = "timeout"
-        except Exception as exc:
+        except Exception:
+            logger.debug("relations.candidates suggestion failed", exc_info=True)
             cands["suggested_id"] = None
-            cands["degraded_reason"] = str(exc)
+            cands["degraded_reason"] = "suggestion_unavailable"
     return cands
 
 

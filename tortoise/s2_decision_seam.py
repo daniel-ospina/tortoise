@@ -1040,11 +1040,11 @@ def relation_choose(
         _add_cost(stats, usage)
         chosen = _choice(answers, "rel_rel0", list(clean_criteria.keys()))
         return chosen, stats
-    except SchemaViolation as exc:
-        stats["degraded_reason"] = f"{RULE_SCHEMA_REJECT}: {exc}"
+    except SchemaViolation:
+        stats["degraded_reason"] = RULE_SCHEMA_REJECT
         return None, stats
-    except (Unavailable, TimeoutError, Exception) as exc:
-        stats["degraded_reason"] = f"{RULE_UNAVAILABLE}: {exc}"
+    except (Unavailable, TimeoutError, Exception):
+        stats["degraded_reason"] = RULE_UNAVAILABLE
         return None, stats
 
 
