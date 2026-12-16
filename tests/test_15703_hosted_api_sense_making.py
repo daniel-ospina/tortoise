@@ -1162,3 +1162,33 @@ def test_relation_link_refuses_negative_or_flipped_declared_direction(sense_maki
             },
         )
         assert resp.status_code == 422, (direction, resp.text)
+
+
+def test_references_to_legacy_event_without_id_writes_edge(sense_making_client):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        url = "https://example.test/legacy-event-source"
+        src = sdk.register_source(url, "document")
+        src_id = src["id"]
+        sdk._get_proj().g.query(
+            "CREATE (e:Event {eventId:'ev_legacy_1', eventKind:'meeting', name:'Legacy Event'})"
+        )
+    finally:
+        sdk.close()
+    resp = client.post(
+        "/v1/relations/link",
+        json={"from_id": src_id, "to_id": "ev_legacy_1", "predicate": "references"},
+    )
+    assert resp.status_code == 200, resp.text
+    sdk2 = seed_sdk()
+    try:
+        rows = sdk2._get_proj().g.ro_query(
+            "MATCH (s:Source {id:$sid})-[:references]->(e:Event {eventId:'ev_legacy_1'}) "
+            "RETURN count(*)",
+            params={"sid": src_id},
+        ).result_set
+        assert rows[0][0] == 1
+    finally:
+        sdk2.close()

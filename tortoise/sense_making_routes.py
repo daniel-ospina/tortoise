@@ -1381,11 +1381,26 @@ async def post_relations_link(
                         (lbl for lbl in ("Event", "Object", "Subject", "Source") if lbl in ref_labels),
                         None,
                     )
-                    if "Source" in src_labels and ref_label is not None:
+                    target_has_id = bool(
+                        isinstance(ref_resolved[1], Mapping) and ref_resolved[1].get("id")
+                    ) if ref_resolved else False
+                    if "Source" in src_labels and ref_label is not None and target_has_id:
                         structural_kwargs["entity_label"] = ref_label
                 res = _link_with_visibility(
                     sdk, visibility, pred, from_id, to_id, **structural_kwargs
                 )
+                if pred == "references":
+                    landed = g.ro_query(
+                        "MATCH (a)-[r:references]->(b) "
+                        "WHERE coalesce(a.id, a.eventId, a.url) = $fid "
+                        "AND coalesce(b.id, b.eventId, b.url) = $tid "
+                        "RETURN 1 LIMIT 1",
+                        params={"fid": from_id, "tid": to_id},
+                    ).result_set
+                    if not landed:
+                        raise ValueError(
+                            f"references link from {from_id!r} to {to_id!r} did not land"
+                        )
                 op_id = None
             elif pred in ("mutuallySupportive", "mutuallyExclusive"):
                 res = _link_with_visibility(sdk, visibility, 

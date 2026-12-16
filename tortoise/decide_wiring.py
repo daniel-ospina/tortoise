@@ -578,10 +578,14 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
     key = (source_id, op_type, target_id, "" if any_label else (label or ""))
     if key in cache:
         return cache[key], True, None
+    if admit_node is not None:
+        all_on_triple = find_operators(
+            proj, op_type, source_id, target_id, None, any_label=True
+        )
+        if any(not admit_node(row.get("id")) for row in all_on_triple):
+            return None, True, "operator not accessible"
     matches = find_operators(proj, op_type, source_id, target_id, label,
                              any_label=any_label)
-    if admit_node is not None:
-        matches = [row for row in matches if admit_node(row.get("id"))]
     single = single_pair(matches)
     if single:
         # Prefer the copy EP reads; on a polluted bridge the copies are
