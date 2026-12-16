@@ -1131,18 +1131,29 @@ def wait_bound_outcome_meta(task) -> dict:
     return dict(meta) if isinstance(meta, dict) else {}
 
 
-def abandoned_task_outcome(task) -> str:
+def abandoned_task_outcome(task, *, result_is_failure=None) -> str:
     """Classify a settled abandoned task as landed / failed / cancelled.
 
     Retrieves the task's exception (so it is never reported as un-retrieved)
     and classifies: cancelled tasks are ``cancelled``, a raised exception is
     ``failed``, and a completed dispatch without an exception is ``landed`` —
-    the write (if any) was allowed to finish and returned normally.
+    unless the caller supplies ``result_is_failure(result)`` and it reports a
+    handled failure (e.g. an HTTP error status or an MCP error result), in
+    which case the outcome is ``failed`` (no exception but the write did not
+    succeed).
     """
     try:
         if task.cancelled():
             return "cancelled"
-        return "failed" if task.exception() is not None else "landed"
+        if task.exception() is not None:
+            return "failed"
+        if result_is_failure is not None:
+            try:
+                if result_is_failure(task.result()):
+                    return "failed"
+            except BaseException:
+                return "failed"
+        return "landed"
     except BaseException:
         try:
             return "cancelled" if task.cancelled() else "failed"

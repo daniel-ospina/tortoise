@@ -578,7 +578,10 @@ def _hold_mcp_dispatch_after_request(task, *, surface: str | None = None,
     def _done(t) -> None:
         _pending_mcp_wait_bound.discard(t)
         try:
-            outcome = _mcp_auth.abandoned_task_outcome(t)
+            safe_failures = getattr(t, "_tortoise_wait_bound_safe_failures", None)
+            outcome = _mcp_auth.abandoned_task_outcome(
+                t, result_is_failure=lambda r: _mcp_result_is_failure(
+                    r, safe_failures))
             meta = _mcp_auth.wait_bound_outcome_meta(t)
             surface_name = (meta.get("surface")
                             or monitoring.WAIT_BOUND_SURFACE_MCP)
@@ -2077,6 +2080,8 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     # tool name rides its own prop.
     idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
         org_id_for_outcome, "/mcp", _wait_bound_idempotency_key())
+    with contextlib.suppress(Exception):
+        task._tortoise_wait_bound_safe_failures = _dispatch_safe_failures.get()
     _mcp_auth.attach_wait_bound_outcome_meta(
         task, surface=monitoring.WAIT_BOUND_SURFACE_MCP,
         org_id=org_id_for_outcome, tool_name=safe_name, route_path="/mcp",
@@ -2144,8 +2149,9 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         from tortoise.read_stages import log_suffix as _stage_log_suffix
         _log.warning(
             "transport wait bound (%.0fs) exceeded: MCP tools/call %s — "
-            "refusing legibly%s", _mcp_auth._TRANSPORT_WAIT_BOUND_S, safe_name,
-            _stage_log_suffix(stages_view))
+            "refusing legibly%s idempotency_fingerprint=%s",
+            _mcp_auth._TRANSPORT_WAIT_BOUND_S, safe_name,
+            _stage_log_suffix(stages_view), idem_fp)
     return _wait_bound_refusal_result(name, arguments, stages=wire_stages)
 
 
@@ -2568,7 +2574,25 @@ def _carried_error_text(payload: Any) -> str | None:
     return message if isinstance(message, str) else None
 
 
-def _returned_safe_failure(payload: Any) -> dict[str, Any] | None:
+def _mcp_result_is_failure(result: Any,
+                           failures: list[dict[str, Any]] | None = None) -> bool:
+    """Whether an abandoned dispatch's returned result is a HANDLED failure.
+
+    #13173 review: a tool that returns ``ToolResult(is_error=True)`` or a
+    ``_safe`` failure payload settles without raising, so classifying only
+    on ``task.exception()`` would count a failed write as ``landed``.
+    """
+    if getattr(result, "is_error", False):
+        return True
+    payload = getattr(result, "structured_content", result)
+    try:
+        return _returned_safe_failure(payload, failures=failures) is not None
+    except Exception:
+        return False
+
+
+def _returned_safe_failure(payload: Any, *,
+                           failures=None) -> dict[str, Any] | None:
     """The `_safe` failure THIS dispatch returned, or ``None`` (#8135).
 
     BY VALUE, not by identity: FastMCP has already serialized the payload, so
@@ -2621,7 +2645,8 @@ def _returned_safe_failure(payload: Any) -> dict[str, Any] | None:
     that is the residual, stated as a property of a hypothetical rather than of
     a tool that exists.
     """
-    failures = _dispatch_safe_failures.get()
+    if failures is None:
+        failures = _dispatch_safe_failures.get()
     if not failures or not isinstance(payload, dict):
         return None
     candidates = [payload]

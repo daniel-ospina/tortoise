@@ -9251,7 +9251,17 @@ def _track_wait_bound_request(task, *, surface: str | None = None,
 
     def _done(t) -> None:
         _pending_wait_bound_requests.discard(t)
-        outcome = _mcp_auth.abandoned_task_outcome(t)
+        probe = getattr(t, "_tortoise_wait_bound_status_probe", None)
+
+        def _abandoned_failed(_result) -> bool:
+            if isinstance(probe, dict):
+                status = probe.get("status")
+                if isinstance(status, int) and not (200 <= status < 400):
+                    return True
+            return False
+
+        outcome = _mcp_auth.abandoned_task_outcome(
+            t, result_is_failure=_abandoned_failed)
         meta = _mcp_auth.wait_bound_outcome_meta(t)
         surface_name = meta.get("surface") or _monitoring.WAIT_BOUND_SURFACE_REST
         # ⛔ The middleware's task on `/mcp` is the OUTER ASGI app task, not the
@@ -9377,6 +9387,10 @@ class WaitBoundMiddleware:
             return
 
         response_started = False
+        #: Status the abandoned handler eventually produced (captured even when
+        #: its late response is dropped after refusal) so a handled HTTP error
+        #: (429/503/...) is classified `failed`, not `landed` (#13173 review).
+        outcome_status_probe: dict = {"status": None}
         #: Mono-clock instant the response HEAD went out, or ``None``. The wait
         #: bound's promise is about when the CALLER LEARNS something, so an
         #: exchange whose head reached it inside the bound is not a breach
@@ -9413,6 +9427,8 @@ class WaitBoundMiddleware:
 
         async def _guarded_send(message):
             nonlocal response_started, response_started_at, status_seen
+            if message.get("type") == "http.response.start":
+                outcome_status_probe["status"] = message.get("status")
             if refused:
                 # The caller already has the refusal. An ASGI send after
                 # response.end is a protocol violation, so the abandoned
@@ -9834,9 +9850,14 @@ class WaitBoundMiddleware:
         # cancellation never reach this line.
         if refusal_signal is not None:
             refusal_signal.publish()
+        # Bounded, template-normalised route class for outcome labels and the
+        # fingerprint target — never the raw caller-controlled concrete path
+        # (which can carry ids and would flood the public by_tool map).
+        route_label, _route_derived = _egress_route_class(scope, route_path)
+        safe_route_label = _mcp_auth._sanitize_for_log(route_label)
         idem_key = _mcp_auth.idempotency_key_from_scope(scope)
         idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
-            org_id or "", safe_route_path, idem_key)
+            org_id or "", safe_route_label, idem_key)
         _emit_wait_bound_breach(org_id or "", safe_route_path,
                                 scope.get("method", ""),
                                 int((time.monotonic() - t0) * 1000),
@@ -9859,17 +9880,20 @@ class WaitBoundMiddleware:
         # between "the plane is wedged" and "the encode is wedged".
         from tortoise.read_stages import log_suffix as _stage_log_suffix
         _logger.warning(
-            "transport wait bound (%.0fs) exceeded: %s %s — refusing legibly%s",
+            "transport wait bound (%.0fs) exceeded: %s %s — refusing "
+            "legibly%s idempotency_fingerprint=%s",
             _mcp_auth._TRANSPORT_WAIT_BOUND_S, scope.get("method"), safe_route_path,
-            _stage_log_suffix(stages_view))
+            _stage_log_suffix(stages_view), idem_fp)
         # The task has already outlived the refusal decision, so register it
         # BEFORE the send: the send happens 10 s in, where a client that has
         # already gone makes uvicorn raise (ConnectionResetError /
         # ClientDisconnected); if that raise skipped this call the still-running
         # handler would never be drained. The send is then best-effort.
+        with contextlib.suppress(Exception):
+            task._tortoise_wait_bound_status_probe = outcome_status_probe
         _mcp_auth.attach_wait_bound_outcome_meta(
             task, surface=surface, org_id=org_id or "", tool_name="",
-            route_path=safe_route_path,
+            route_path=safe_route_label,
             method=str(scope.get("method", "")),
             idempotency_fingerprint=idem_fp)
         _track_wait_bound_request(task)

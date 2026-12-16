@@ -118,7 +118,8 @@ async def test_rest_abandoned_dispatch_outcome_is_recorded(
     monkeypatch.setattr(ma, "_TRANSPORT_WAIT_BOUND_S", 0.05)
     key = f"idem-13173-rest-{outcome}"
     org = f"org-13173-rest-{outcome}"
-    route = "/v1/points"
+    raw_route = "/v1/points/123456789"
+    route = "/v1/points"  # bounded route class, never the raw id path
     started = asyncio.Event()
 
     async def app(scope, receive, send):
@@ -132,7 +133,7 @@ async def test_rest_abandoned_dispatch_outcome_is_recorded(
                     "headers": []})
         await send({"type": "http.response.body", "body": b"{}"})
 
-    scope = _scope(route, method="POST",
+    scope = _scope(raw_route, method="POST",
                    headers=[("X-Idempotency-Key", key),
                             ("X-Identity-Sentinel", "no-raw-pii")])
     scope["state"] = {"org_id": org}
@@ -192,10 +193,40 @@ async def test_rest_abandoned_dispatch_outcome_is_recorded(
     assert len(logs) == 1, logs
     line = logs[0]
     assert f"outcome={outcome}" in line
-    assert f"route={route}" in line
+    assert f"route={route} " in line
+    assert raw_route not in line
     assert f"org_id={org}" in line
     assert f"idempotency_fingerprint={expected_fp}" in line
     assert key not in line
+    breach_logs = [r.getMessage() for r in caplog.records
+                   if "transport wait bound" in r.getMessage()]
+    assert any(f"idempotency_fingerprint={expected_fp}" in m
+               for m in breach_logs), breach_logs
+
+
+@pytest.mark.asyncio
+async def test_rest_handled_error_status_is_recorded_as_failed(
+        monkeypatch, inline_telemetry, analytics_rows):
+    from test_transport_wait_bound import _drive, _scope, _slow_app
+
+    monkeypatch.setattr(ma, "_TRANSPORT_WAIT_BOUND_S", 0.05)
+    scope = _scope("/v1/points/123456789", method="POST")
+    scope["state"] = {"org_id": "org-13173-rest-429"}
+    before_tasks = set(ha._pending_wait_bound_requests)
+    before = _outcomes()["by_surface_outcome"]["rest"]
+    rec = await _drive(ha.WaitBoundMiddleware(
+        _slow_app(0.25, status=429)), scope)
+    assert rec.status == 504
+    task = await _wait_new_task(ha._pending_wait_bound_requests, before_tasks)
+    await asyncio.wait_for(task, 2.0)
+    await _wait_settled(ha._pending_wait_bound_requests, task)
+
+    after = _outcomes()["by_surface_outcome"]["rest"]
+    assert after["failed"] - before["failed"] == 1
+    assert after["landed"] - before["landed"] == 0
+    done_rows = [r for r in analytics_rows
+                 if r[1] == ha._TRANSPORT_WAIT_BOUND_OUTCOME_EVENT]
+    assert len(done_rows) == 1 and done_rows[0][2]["status"] == "failed"
 
 
 @pytest.mark.asyncio
@@ -289,6 +320,52 @@ async def test_mcp_abandoned_dispatch_outcome_is_recorded(
     assert f"org_id={org}" in line
     assert f"idempotency_fingerprint={expected_fp}" in line
     assert key not in line
+    breach_logs = [r.getMessage() for r in caplog.records
+                   if "transport wait bound" in r.getMessage()]
+    assert any(f"idempotency_fingerprint={expected_fp}" in m
+               for m in breach_logs), breach_logs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["safe_error", "is_error_result"])
+async def test_mcp_handled_failure_result_is_recorded_as_failed(
+        mode, monkeypatch, inline_telemetry, analytics_rows):
+    from fastmcp.tools import FunctionTool
+
+    monkeypatch.setattr(ma, "_TRANSPORT_WAIT_BOUND_S", 0.05)
+    tool_name = f"_bound_13173_handled_{mode}"
+
+    async def _tool():
+        await asyncio.sleep(0.25)
+        if mode == "safe_error":
+            return ms._SafeError({"error": "quota exceeded",
+                                  "code": "ERR_QUOTA"})
+        return ms.ToolResult(content="tool failed", is_error=True)
+
+    ms.mcp.add_tool(FunctionTool.from_function(
+        _tool, name=tool_name, description="wait-bound handled failure test"))
+    before_tasks = set(ms._pending_mcp_wait_bound)
+    before = _outcomes()["by_surface_outcome"]["mcp"]
+    try:
+        result = await ms.mcp.call_tool(tool_name)
+        assert getattr(result, "is_error", False) is True
+        task = await _wait_new_task(ms._pending_mcp_wait_bound, before_tasks)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(asyncio.shield(task), 2.0)
+        await _wait_settled(ms._pending_mcp_wait_bound, task)
+    finally:
+        with contextlib.suppress(Exception):
+            ms.mcp.local_provider.remove_tool(tool_name)
+        ms._pending_mcp_wait_bound_telemetry.clear()
+        ha._pending_wait_bound_telemetry.clear()
+
+    after = _outcomes()["by_surface_outcome"]["mcp"]
+    assert after["failed"] - before["failed"] == 1
+    assert after["landed"] - before["landed"] == 0
+    done_rows = [r for r in analytics_rows
+                 if r[1] == ha._TRANSPORT_WAIT_BOUND_OUTCOME_EVENT
+                 and r[2].get("tool_name") == tool_name]
+    assert len(done_rows) == 1 and done_rows[0][2]["status"] == "failed"
 
 
 def _wait_for_row(rows, predicate, timeout: float = 5.0):
@@ -310,7 +387,9 @@ async def test_mcp_surface_middleware_refusal_does_not_record_false_landed(
     from test_transport_wait_bound import _drive, _scope, _slow_app
 
     monkeypatch.setattr(ma, "_TRANSPORT_WAIT_BOUND_S", 0.05)
-    scope = _scope("/mcp/", method="POST")
+    key = "idem-13173-presse"
+    scope = _scope("/mcp/", method="POST",
+                   headers=[("X-Idempotency-Key", key)])
     scope["state"] = {"org_id": "org-13173-presse"}
     before_mcp = dict(_outcomes()["by_surface_outcome"]["mcp"])
     before_tasks = set(ha._pending_wait_bound_requests)
@@ -323,6 +402,13 @@ async def test_mcp_surface_middleware_refusal_does_not_record_false_landed(
     assert _outcomes()["by_surface_outcome"]["mcp"] == before_mcp
     assert not [r for r in analytics_rows
                 if r[1] == ha._TRANSPORT_WAIT_BOUND_OUTCOME_EVENT]
+    # /mcp/ normalises to the same fingerprint target the seam uses (/mcp),
+    # so a reverse-order breach row and the seam outcome row can join.
+    breach = [r for r in analytics_rows
+              if r[1] == ha._TRANSPORT_WAIT_BOUND_EVENT]
+    assert len(breach) == 1
+    assert breach[0][2]["idempotency_fingerprint"] == (
+        ma.wait_bound_idempotency_fingerprint("org-13173-presse", "/mcp", key))
 
 
 @pytest.mark.parametrize("keyed", [True, False])
