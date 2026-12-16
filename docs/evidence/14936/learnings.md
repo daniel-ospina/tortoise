@@ -514,3 +514,70 @@ ones would have been worse. `_pass_ran`'s docstring carries the same class of ci
 (`:16315-16318`, `:16319`, `:17573-17579`, `:17583-17587`) which **no test asserts and
 this lane did NOT guess at** — a +52 shift does not land them on a plausible target, so
 hand-mapping them would have been invention.
+
+---
+
+## Re-measurement: 2026-12-16 (n=5) — the goal metric did not move outside noise
+
+**Measured at `d2840308f2` on current `main`, 5 repeats** of `tools/operating_model_probe.py` on the same ladder
+(`docs/evidence/14936/granularity-ladder.md`, `--only-doc S1`, 45 rows), the same source
+(`product/2026-07-10-agent-coordination-layer-plan.md`), the same arm (`narrative`) and the same threshold (0.45).
+All five runs exited 0; none was discarded. Artifacts: `runs/2026-12-16/rep1` … `rep5` (`narrative.json` plus its
+wrapper `probe.json`; `runs/README.md` lists each). The provider reported serving `deepseek-flash` when
+`deepseek-v4-flash` was requested; no baseline artifact records the model that produced it.
+
+### Baseline (both committed runs of the same arm, 2026-12-10)
+
+| run | points | entities | operators | operators / point |
+|---|---|---|---|---|
+| `runs/narrative.json` (run A) | 31 | 36 | 7 | 7/31 ≈ **0.226** (22.6 %) |
+| `runs/om-probe/narrative.json` (run B) | 33 | 23 | 4 | 4/33 ≈ **0.121** (12.1 %) |
+
+Both are real runs of the same arm; they differ for a cause not established here, and are **not averaged**.
+
+### New spread (2026-12-16, n=5)
+
+| run | points | entities | operators | operators / point | gated matched (25) | gated kind agreement (25) | all matched (45) | all kind agreement (45) |
+|---|---|---|---|---|---|---|---|---|
+| `rep1` | 12 | 17 | 12 | 1.00 | 10 | 3 | 14 | 3 |
+| `rep2` | 6 | 24 | 0 | 0.00 | 6 | 2 | 8 | 3 |
+| `rep3` | 26 | 26 | 0 | 0.00 | 6 | 2 | 11 | 3 |
+| `rep4` | 13 | 21 | 0 | 0.00 | 4 | 1 | 10 | 2 |
+| `rep5` | 10 | 23 | 0 | 0.00 | 5 | 1 | 10 | 2 |
+| **spread** | 6–26 (median 12) | 17–26 (median 23) | 0–12 (median 0) | 0.00–1.00 (median 0.00) | 4–10 (median 6) | 1–3 (median 2) | 8–14 (median 10) | 2–3 (median 3) |
+
+**`kind agreement` is agreement with the ladder's `likely kind` column — an estimate, not a correctness label.**
+
+### Did the goal metric move?
+
+**Connectivity (`operators / points`) — no improvement; the movement is inside the noise band.** Per-run values
+are **1.00, 0.00, 0.00, 0.00, 0.00** (min 0.00, median 0.00, max 1.00, mean 0.20). Against the baselines 0.226
+and 0.121, the median **fell** by 0.226 and 0.121 respectively: 4 of 5 repeats emitted **zero** operators (`rep1`
+emitted 12 operators over 12 points; the others 0 over 6 / 26 / 13 / 10 points). Both decreases (0.121 and 0.226)
+fall **inside the recorded noise band of 0.08–0.24**, and the new run-to-run spread (0.00–1.00) is much wider than
+that band. ⚠️ The 0.08–0.24 band was measured on the S1 overlap metric (§2), not on connectivity — it is the only
+recorded noise band, so this compares to that band; a connectivity-specific noise band is still unmeasured.
+**Verdict: inside noise; not a demonstrated improvement (the median direction is down).**
+
+**Kind agreement with the `likely kind` column — no comparable baseline; current level is inside noise.** The
+per-run counts are gated (of 25): **3, 2, 2, 1, 1** (min 1, median 2, max 3; median 2/25 = 8.0 %) and all (of 45):
+**3, 3, 3, 2, 2** (min 2, median 3, max 3; median 3/45 = 6.7 %). ⚠️ The baseline artifacts record `kind_match: 0` in
+both runs, but that was the pre-#15960 exact-string comparison that §7 records as 0 **by construction** (backticked
+gold cells can never equal an emission); it is **not** a comparable baseline. Against that 0 the movement is
+0.067–0.08 — also **inside** the 0.08–0.24 band — and it is confounded by the instrument fix, so it cannot be
+attributed to the ontology fixes.
+
+**Matched-and-linked** (the probe's end-goal number): gated baseline 8/25 (run A) and 11/25 (run B); new gated
+10, 1, 3, 4, 0 → min 0, median 3, max 10. All baseline 15/45 and 16/45; new all 14, 3, 8, 5, 2 → min 2, median 5,
+max 14. Also down at the median, with the same instrument caveat.
+
+### Confounds between the baseline and this run
+
+Current `main` is not `baseline + the six ontology fixes` only. Between the baseline artifacts' commit
+(`0415665f5e`, 2026-12-10) and this run (`d2840308f2`, 2026-12-15), the tree also took **#15995** (typed bucket
+routing in S2: rules/standards/targets/risks routed to `entities[]`, `points[]` reserved for rationales; landed
+2026-12-13), **#16058** (`rule` promoted to `core:rule`), **#16068** (SKOS type schemes), and other extractor
+changes. The point count fell from 31/33 to 6–26 (median 12), consistent with typed bucket routing; connectivity
+rests on `operators`, which the S2 contract wires between **points** (or points and events), so a smaller point
+population can reduce the operator substrate independently of the ontology fixes. This is an observation, not an
+established cause — no A/B was run here.
