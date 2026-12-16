@@ -1880,13 +1880,32 @@ def _sweep_graph_list(source, org_id: str, *,
                     "ID) — repair the row, do not re-provision it"),
             })
             continue
+        if gid == "default" and real_gid is None and ns != default_name:
+            # A Supabase default row with no stable row id whose namespace no
+            # longer matches the default pointer is a torn read — emitting it
+            # would carry graph_id="default" beside the synthesized default and
+            # collide on the graph_results key. Fail it closed.
+            graphs.append({
+                "graph_id": gid,
+                "kind": r.get("kind", "default"),
+                "namespace": "", "graph_name": "", "_invalid": True,
+                "_invalid_reason": (
+                    "default Graph row has no stable row id and its namespace "
+                    "does not match the default pointer — cannot key it without "
+                    "colliding with the synthesized default"),
+            })
+            continue
         if ns == default_name:
             if not matched_default:
                 # #16405: the default pointer aliases ONE row's namespace (either
                 # a cleanly promoted kind='default' row or a promoted custom row
                 # whose organizations.graph_name moved ahead of kind) — the
-                # synthesized default above already emits it, so skip it ONCE.
+                # synthesized default above already emits it, so skip it ONCE and
+                # record the alias so `resolve_active_graph` still resolves the
+                # row's real id to the default surface (#2376).
                 matched_default = True
+                if row_gid and row_gid != "default":
+                    graphs[0].setdefault("alias_ids", []).append(row_gid)
                 continue
             # ⛔ A SECOND row claiming the default pointer's namespace is a row
             # defect (fail closed): emit it as ``_invalid`` so EVERY caller
@@ -3112,7 +3131,7 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
             if row.get("graph_id") == graph_id:
                 invalid_seen = True
             continue
-        if row["graph_id"] == graph_id:
+        if row["graph_id"] == graph_id or graph_id in (row.get("alias_ids") or ()):
             return row
     if invalid_seen:
         raise ValueError(
