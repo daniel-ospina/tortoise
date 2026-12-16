@@ -2872,7 +2872,8 @@ def seam_status() -> dict:
              "worker":    {"max_wait_ms": 20.0, "selected": false,
                            "latency": null, "latency_stale": false},
              "external":  {"max_wait_ms": 20.0, "selected": false,
-                           "latency": null, "latency_stale": false}}}
+                           "latency": null, "latency_stale": false}},
+         "write_lane": {...}}   # #16528 additive write-lane telemetry
 
     ⛔ EVERY ``backings[*]`` ENTRY CARRIES ALL FOUR KEYS — ``max_wait_ms``,
     ``selected``, ``latency``, ``latency_stale`` — whichever backing is

@@ -1391,8 +1391,23 @@ The body carries
                             "worker":    {"max_wait_ms": 20.0, "selected": false,
                                           "latency": null, "latency_stale": false},
                             "external":  {"max_wait_ms": 20.0, "selected": false,
-                                          "latency": null, "latency_stale": false}}}
+                                          "latency": null, "latency_stale": false}},
+               "write_lane": {"backing": "inprocess", "independent": false,
+                              "chunk_size": 8, "host_backpressure": true,
+                              "yield_ms": 250.0, "queued": 0,
+                              "submissions": 0, "chunks": 0, "declines": 0,
+                              "overload_yields": 0,
+                              "queue_ms": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
+                              "encode_ms": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
+                              "yield_wait_ms": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
+                              "chunk_sizes": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null}}}
 ```
+
+**`write_lane` (#16528) is additive write-lane telemetry.** Queries are drained strictly ahead of
+queued write chunks; a write batch is split into bounded chunks so arriving queries interleave,
+and the write lane alone yields under host CPU overload (`cpu-steal` / `cgroup-throttled` /
+`load-above-cpus`) for at most `TORTOISE_EMBED_WRITE_YIELD_MS` on the collector condition variable.
+Its counters/timings never mix into the query-only `latency` block.
 
 **Every `backings[*]` entry carries the SAME four keys** — `max_wait_ms`, `selected`, `latency`,
 `latency_stale` — whichever backing is selected. The last one answers, per backing, the same
@@ -1434,6 +1449,11 @@ module altogether, `_embed_seam_health` publishes every key as `null`, `injected
 | `TORTOISE_EMBED_WORKER_REQUIRE_PEER` | unset | Read by the WORKER process. Unset ⇒ a kernel that reports no peer credential (e.g. macOS, whose `LOCAL_PEERCRED` is not implemented here) is WARNED about once and allowed, on the strength of the private directory. Set to `1` ⇒ such a peer is REFUSED. ⛔ It covers ONE direction: it runs in the process that BOUND the socket, so it refuses foreign CLIENTS — it cannot stop a foreign process that binds the shared path FIRST (that process is the server, and its own check is the attacker's code), and on a kernel that cannot report the uid it refuses every legitimate client too, so the worker backing stops serving rather than hardening. The client's own `connect`-side check cannot be configured at all. Where the path is shared and the kernel reports no `SO_PEERCRED`, **leave the path unshared** — that is the only remedy for the bind-first direction. |
 | `TORTOISE_EMBED_WORKER_PYTHON` | the parent's `sys.executable` | The worker must import the SAME tortoise and extras — a different interpreter is a different encoder. |
 | `TORTOISE_EMBED_EXTERNAL_URL` / `_TOKEN` / `_MODEL` | unset | The remote endpoint, an optional `Bearer`, and the model id to ask for. |
+| `TORTOISE_EMBED_WRITE_BACKING` | inherits `TORTOISE_EMBED_BACKING` | Independent write-lane backing (`inprocess` · `worker` · `external`). `external` serves writes over HTTP off the local query ONNX queue; a dead write backing fails closed (#7795). |
+| `TORTOISE_EMBED_WRITE_EXTERNAL_URL` / `_TOKEN` / `_MODEL` | fall back to `TORTOISE_EMBED_EXTERNAL_*` per field | Write-lane external endpoint credentials/model. |
+| `TORTOISE_EMBED_WRITE_CHUNK_SIZE` | `8` | Max texts per write chunk, clamped `1..TORTOISE_EMBED_MAX_BATCH`. |
+| `TORTOISE_EMBED_WRITE_HOST_BACKPRESSURE` | on | Yield the write lane under host CPU starvation (`cpu-steal`, `cgroup-throttled`, `load-above-cpus`); never throttles queries. Monitoring errors fail open. |
+| `TORTOISE_EMBED_WRITE_YIELD_MS` | `250` | Bounded per-chunk host-overload yield; an arriving query wakes it immediately. |
 
 All of them are re-read **per call**, so a test or an in-process bulk job can retarget the seam
 without a restart. ⛔ A SERVER cannot: it cannot acquire a new environment, so changing a lever on a

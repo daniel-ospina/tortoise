@@ -1,0 +1,432 @@
+"""#16528 — two-lane priority embed seam (D1 Option A Slice 1).
+
+Pins the write-lane split on top of #14186/#16516:
+* queries are drained strictly ahead of queued write chunks and a chunked write
+  batch is interleaved with arriving queries;
+* write chunks are bounded, ordered, and counted in the additive ``write_lane``
+  block without touching query ``latency`` counters;
+* host CPU-overload yields ONLY the write lane (bounded, waking immediately for
+  a query), with the toggle and fail-open monitoring path;
+* an independent ``external`` write backing serves HTTP off the local ONNX queue,
+  uses the ``TORTOISE_EMBED_WRITE_EXTERNAL_*`` fallback levers, and fails closed
+  (#7795) / enforces #5275 armed refusals;
+* ``compute_embeddings`` decides local-model availability from the WRITE backing.
+"""
+from __future__ import annotations
+
+import http.server
+import json
+import threading
+import time
+
+import numpy as np
+import pytest
+
+from tortoise import embed_seam, embeddings
+
+
+def _wait_until(predicate, timeout_s: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+class _RecordingBacking:
+    name = "recording"
+
+    def __init__(self, *, delay_s: float = 0.0) -> None:
+        self.delay_s = delay_s
+        self.calls: list[list[str]] = []
+        self._lock = threading.Lock()
+
+    def encode(self, texts, *, timeout_s=None):
+        if self.delay_s:
+            time.sleep(self.delay_s)
+        with self._lock:
+            self.calls.append(list(texts))
+        return [[float(len(t)), float(ord(t[0]) if t else 0)]
+                for t in texts]
+
+    def close(self) -> None:
+        return None
+
+    def describe(self) -> dict:
+        return {"backing": self.name}
+
+
+class _GatedBacking(_RecordingBacking):
+    """First encode blocks until released; later calls record and return."""
+
+    name = "gated"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.first_entered = threading.Event()
+        self.release_first = threading.Event()
+        self._n = 0
+
+    def encode(self, texts, *, timeout_s=None):
+        with self._lock:
+            n = self._n
+            self._n += 1
+            self.calls.append(list(texts))
+        if n == 0:
+            self.first_entered.set()
+            if not self.release_first.wait(10.0):
+                raise AssertionError("test never released first encode")
+        return [[float(len(t)), float(ord(t[0]) if t else 0)]
+                for t in texts]
+
+
+class _EmbedServer:
+    def __init__(self) -> None:
+        self.requests: list[tuple[str | None, dict]] = []
+        outer = self
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("content-length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                outer.requests.append(
+                    (self.headers.get("authorization"), body))
+                payload = json.dumps({
+                    "vectors": [[9.0, 8.0] for _ in body.get("texts", [])]
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                return None
+
+        self._server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), _Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}/embed"
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+        return False
+
+
+def test_query_preempts_queued_write_chunks_and_chunks_are_ordered(
+        monkeypatch):
+    """A live query is served between write chunks, never behind the whole batch."""
+    embedded = _GatedBacking()
+    embed_seam.install_backing(embedded)
+    try:
+        monkeypatch.setenv(embed_seam.ENV_WRITE_CHUNK_SIZE, "2")
+        writer_out: dict = {}
+        query_out: dict = {}
+
+        def _write():
+            try:
+                writer_out["value"] = embed_seam.encode_texts(
+                    ["w1", "w2", "w3", "w4", "w5", "w6"], timeout_s=5.0)
+            except BaseException as exc:  # pragma: no cover — asserted below
+                writer_out["error"] = exc
+
+        writer = threading.Thread(target=_write, daemon=True)
+        writer.start()
+        assert embedded.first_entered.wait(10.0)
+        collector = embed_seam._collector
+        assert collector is not None
+        assert len(collector._write_queue) == 0  # chunk 1 is in-flight
+
+        def _query():
+            try:
+                query_out["value"] = embed_seam.encode_query("q")
+            except BaseException as exc:  # pragma: no cover — asserted below
+                query_out["error"] = exc
+
+        reader = threading.Thread(target=_query, daemon=True)
+        reader.start()
+        assert _wait_until(lambda: len(collector._query_queue) >= 1)
+
+        embedded.release_first.set()
+        reader.join(timeout=10.0)
+        writer.join(timeout=10.0)
+        assert not reader.is_alive() and not writer.is_alive()
+        assert "error" not in query_out, query_out
+        assert "error" not in writer_out, writer_out
+        assert query_out["value"] == [1.0, float(ord("q"))]
+        assert len(writer_out["value"]) == 6
+        # Chunk 1 was already in flight; the waiting query MUST beat chunk 2+.
+        assert embedded.calls == [
+            ["w1", "w2"], ["q"], ["w3", "w4"], ["w5", "w6"],
+        ], embedded.calls
+
+        status = embed_seam.seam_status()
+        write_lane = status["write_lane"]
+        assert write_lane["submissions"] == 1
+        assert write_lane["chunks"] == 3
+        assert write_lane["chunk_sizes"]["n"] == 3
+        assert write_lane["queue_ms"]["n"] == 3
+        assert write_lane["encode_ms"]["n"] == 3
+        # Query-only latency counters stay query-only.
+        assert status["latency"]["submissions"] == 1
+        assert status["latency"]["batches"] == 1
+        assert status["latency"]["encode_ms"]["n"] == 1
+    finally:
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_write_chunk_size_is_clamped_and_chunks_split_in_order(monkeypatch):
+    backing = _RecordingBacking()
+    embed_seam.install_backing(backing)
+    try:
+        monkeypatch.setenv(embed_seam.ENV_WRITE_CHUNK_SIZE, "2")
+        rows = embed_seam.encode_texts(["a", "bb", "ccc", "dddd", "eeeee"])
+        assert rows is not None
+        assert [int(row[0]) for row in rows] == [1, 2, 3, 4, 5]
+        assert [len(call) for call in backing.calls] == [2, 2, 1]
+        assert embed_seam.seam_status()["write_lane"]["chunks"] == 3
+
+        # Clamped above max_batch and below 1.
+        monkeypatch.setenv(embed_seam.ENV_MAX_BATCH, "3")
+        monkeypatch.setenv(embed_seam.ENV_WRITE_CHUNK_SIZE, "99")
+        assert embed_seam.resolve_write_chunk_size() == 3
+        monkeypatch.setenv(embed_seam.ENV_WRITE_CHUNK_SIZE, "0")
+        assert embed_seam.resolve_write_chunk_size() == 1
+    finally:
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_host_overload_yields_only_writes_while_queries_run_unthrottled(
+        monkeypatch):
+    backing = _RecordingBacking()
+    embed_seam.install_backing(backing)
+    monkeypatch.setenv(embed_seam.ENV_WRITE_YIELD_MS, "400")
+    overloaded = {"value": True}
+    monkeypatch.setattr(
+        "tortoise.monitoring.capacity_snapshot",
+        lambda: {"reasons": ["cpu-steal"] if overloaded["value"] else []},
+    )
+    try:
+        writer_out: dict = {}
+
+        def _write():
+            try:
+                writer_out["value"] = embed_seam.encode_texts(
+                    ["w1", "w2"], timeout_s=5.0)
+            except BaseException as exc:  # pragma: no cover — asserted below
+                writer_out["error"] = exc
+
+        writer = threading.Thread(target=_write, daemon=True)
+        writer.start()
+        assert _wait_until(
+            lambda: embed_seam._collector is not None
+            and len(embed_seam._collector._write_queue) >= 1)
+        # Give the collector a moment to enter the overload yield; it must not
+        # start the write chunk while the host is reported starved.
+        time.sleep(0.05)
+        assert backing.calls == [], (
+            "the write lane started a chunk while host overload was reported")
+
+        query_started = time.monotonic()
+        query_vec = embed_seam.encode_query("q")
+        query_elapsed = time.monotonic() - query_started
+        assert query_vec == [1.0, float(ord("q"))]
+        assert query_elapsed < 0.35, (
+            f"query was throttled by overload yield: {query_elapsed:.3f}s")
+        # The query beat the queued write and the write still has not started.
+        assert backing.calls == [["q"]], backing.calls
+
+        # Let the bounded yield expire and the write finish.
+        overloaded["value"] = False
+        writer.join(timeout=10.0)
+        assert not writer.is_alive()
+        assert "error" not in writer_out, writer_out
+        assert backing.calls == [["q"], ["w1", "w2"]], backing.calls
+        lane = embed_seam.seam_status()["write_lane"]
+        assert lane["overload_yields"] >= 1
+        assert lane["yield_wait_ms"]["n"] >= 1
+    finally:
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_host_overload_yield_toggle_and_monitoring_error_fail_open(
+        monkeypatch):
+    backing = _RecordingBacking()
+    embed_seam.install_backing(backing)
+    monkeypatch.setattr(
+        "tortoise.monitoring.capacity_snapshot",
+        lambda: {"reasons": ["load-above-cpus"]},
+    )
+    try:
+        monkeypatch.setenv(embed_seam.ENV_WRITE_HOST_BACKPRESSURE, "0")
+        monkeypatch.setenv(embed_seam.ENV_WRITE_YIELD_MS, "1000")
+        rows = embed_seam.encode_texts(["a"], timeout_s=5.0)
+        assert rows == [[1.0, float(ord("a"))]]
+        assert embed_seam.seam_status()["write_lane"]["overload_yields"] == 0
+        embed_seam.reset_seam()
+
+        backing = _RecordingBacking()
+        embed_seam.install_backing(backing)
+        monkeypatch.delenv(embed_seam.ENV_WRITE_HOST_BACKPRESSURE)
+        monkeypatch.setenv(embed_seam.ENV_WRITE_YIELD_MS, "1000")
+
+        def _explode():
+            raise RuntimeError("capacity unreadable")
+
+        monkeypatch.setattr(
+            "tortoise.monitoring.capacity_snapshot", _explode)
+        rows = embed_seam.encode_texts(["b"], timeout_s=5.0)
+        assert rows == [[1.0, float(ord("b"))]]
+        assert embed_seam.seam_status()["write_lane"]["overload_yields"] == 0
+    finally:
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_independent_external_write_backing_bypasses_local_onnx(
+        monkeypatch):
+    """Writes go over HTTP while a local query encode is blocked in ONNX."""
+    class _BlockingModel:
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        def encode(self, texts):
+            self.calls.append(list(texts))
+            self.entered.set()
+            if not self.release.wait(10.0):
+                raise AssertionError("test never released query encode")
+            return np.array([[1.0, 2.0] for _ in texts], dtype=np.float32)
+
+    model = _BlockingModel()
+    monkeypatch.setattr(
+        embeddings.EmbeddingModel, "get",
+        classmethod(lambda cls, load_timeout=None: model))
+    monkeypatch.setattr("tortoise.embeddings.ensure_embed_threads", lambda: None)
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_TOKEN, "fallback-token")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_MODEL, "fallback-model")
+    with _EmbedServer() as server:
+        monkeypatch.setenv(embed_seam.ENV_WRITE_EXTERNAL_URL, server.url)
+        query_out: dict = {}
+
+        def _query():
+            try:
+                query_out["value"] = embed_seam.encode_query("q")
+            except BaseException as exc:  # pragma: no cover — asserted below
+                query_out["error"] = exc
+
+        reader = threading.Thread(target=_query, daemon=True)
+        reader.start()
+        try:
+            assert model.entered.wait(10.0)
+            # Query is blocked INSIDE local ONNX; the external write must not
+            # wait behind it (no queueing on the local collector).
+            rows = embed_seam.encode_texts(["a", "b"], timeout_s=5.0)
+            assert rows == [[9.0, 8.0], [9.0, 8.0]]
+            assert model.calls == [["q"]], (
+                "the write path fell back to the local model instead of HTTP")
+            assert len(server.requests) == 1
+            authorization, body = server.requests[0]
+            # Write-specific URL with query-level token/model fallback.
+            assert authorization == "Bearer fallback-token"
+            assert body["model"] == "fallback-model"
+            assert body["texts"] == ["a", "b"]
+            assert reader.is_alive(), (
+                "the external write waited for the blocked local query encode")
+        finally:
+            model.release.set()
+            reader.join(timeout=10.0)
+        assert not reader.is_alive()
+        assert query_out.get("value") == [1.0, 2.0], query_out
+        lane = embed_seam.seam_status()["write_lane"]
+        assert lane["backing"] == embed_seam.BACKING_EXTERNAL
+        assert lane["independent"] is True
+        assert lane["chunks"] == 1
+    embed_seam.reset_seam()
+
+
+def test_external_write_backing_fails_closed_and_armed_process_refuses(
+        monkeypatch):
+    local_calls: list[list[str]] = []
+
+    class _LocalModel:
+        def encode(self, texts):
+            local_calls.append(list(texts))
+            return np.array([[1.0, 1.0] for _ in texts], dtype=np.float32)
+
+    monkeypatch.setattr(
+        embeddings.EmbeddingModel, "get",
+        classmethod(lambda cls, load_timeout=None: _LocalModel()))
+    monkeypatch.setattr("tortoise.embeddings.ensure_embed_threads", lambda: None)
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.delenv(embed_seam.ENV_WRITE_EXTERNAL_URL, raising=False)
+    monkeypatch.delenv(embed_seam.ENV_EXTERNAL_URL, raising=False)
+    try:
+        with pytest.raises(RuntimeError, match="TORTOISE_EMBED_WRITE_EXTERNAL_URL"):
+            embed_seam.encode_texts(["x"], timeout_s=5.0)
+        assert local_calls == [], (
+            "a dead external write backing silently fell back to in-process")
+        assert "unset" in (embed_seam.last_decline() or "")
+        assert embed_seam.seam_status()["write_lane"]["declines"] >= 1
+
+        # #5275: an armed process must REFUSE when the independent external
+        # write backing declines, not return a silent [None] * n.
+        from tortoise.exceptions import EmbedderUnavailableError
+
+        monkeypatch.setenv("TORTOISE_EMBEDDING_MODEL_REQUIRED", "1")
+        with pytest.raises(EmbedderUnavailableError):
+            embeddings.compute_embeddings(["a", "b"])
+        assert local_calls == []
+    finally:
+        embed_seam.reset_seam()
+
+
+def test_compute_embeddings_uses_write_backing_for_local_availability(
+        monkeypatch):
+    """Availability/refusal decisions follow WRITE backing, not query backing."""
+    monkeypatch.setattr(
+        embeddings.EmbeddingModel, "get",
+        classmethod(lambda cls, load_timeout=None: None))
+    called = {"n": 0}
+
+    def _never(texts, **kwargs):
+        called["n"] += 1
+        raise AssertionError("encode_texts called for a local write backing")
+
+    real_encode_texts = embed_seam.encode_texts
+    monkeypatch.setattr(embed_seam, "encode_texts", _never)
+    # Query is external, WRITE is inprocess -> local availability check fires.
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_INPROCESS)
+    assert embeddings.compute_embeddings(["a", "b"]) == [None, None]
+    assert called["n"] == 0
+    monkeypatch.setattr(embed_seam, "encode_texts", real_encode_texts)
+
+    # Query is inprocess, WRITE is external -> local model absence is irrelevant.
+    embed_seam.reset_seam()
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
+    with _EmbedServer() as server:
+        monkeypatch.setenv(embed_seam.ENV_WRITE_EXTERNAL_URL, server.url)
+        rows = embeddings.compute_embeddings(["a", "b"])
+    assert rows == [[9.0, 8.0], [9.0, 8.0]]
+    embed_seam.reset_seam()
