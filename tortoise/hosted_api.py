@@ -5497,9 +5497,13 @@ async def _dispatch_webhooks(org_id: str, graph_namespace: str | None = None,
 # ⚠️ ONE CONDITIONAL EXTRA READ. A graph whose `:GraphEventMeta.last_seq` is
 # ABSENT or not a trustworthy position (a non-number — including a numeric
 # string, which `event_store.next_seq` refuses to coerce — a negative, a
-# `bool`, or a non-integral float) makes the head fall back to
-# `MATCH (e:GraphEvent) RETURN max(e.seq)` — the label aggregate the steady path
-# deliberately avoids — so a broken graph pays a scan per pass, and it keeps
+# `bool`, or a non-integral float) makes the head fall back — on the `graph` /
+# `mirror` rungs — to `MATCH (e:GraphEvent) RETURN max(e.seq)`, the label
+# aggregate the steady path deliberately avoids; on the record-reading rungs
+# (`record_read` / `record_only`) it is `_record_head_seq(tenant, graph)`
+# instead, which never scans `:GraphEvent` and can RAISE (#16399 — the
+# time-only early-out above skips that read when nothing is due). So a broken
+# graph pays a scan per pass, and it keeps
 # paying it, and the counter does not become trustworthy on its own:
 # `next_seq` REFUSES a non-number, a `bool`, a negative and one at/above
 # `event_store.MAX_SEQ`, and leaves them unchanged; only a non-integral float is
