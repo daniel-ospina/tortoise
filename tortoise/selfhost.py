@@ -925,6 +925,17 @@ from tortoise.gate_visibility import report_effective_switches  # noqa: E402
 
 report_effective_switches()
 
+# #15905 Slice 1: detect the self-hoster's BYO-LLM provider and state it in one
+# structured line (selected provider + model, or an actionable hint). Same seam
+# and same reason as the off-box signal above: this module IS the daemon's
+# boot. The detection never fails boot and never logs a secret value — it only
+# names the provider and, where a local server exposes one, the model id.
+# ``selfhost_llm`` is a separate module so the probes stay out of this file's
+# grep-gated import surface (no hosted/supabase machinery).
+from tortoise.selfhost_llm import emit_byo_llm_signal  # noqa: E402
+
+emit_byo_llm_signal()
+
 # #8497: arm the self-host deployment's per-graph JSONL REBUILD journal.
 #
 # Both self-host write doors derive it from TORTOISE_EVENT_LOG_BASE_DIR

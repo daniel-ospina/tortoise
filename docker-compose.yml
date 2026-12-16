@@ -23,14 +23,72 @@
 # auth_mode=none on a non-loopback bind is refused at startup. The sidecar's
 # requirepass + AOF are passed via REDIS_ARGS (the falkordb image entrypoint
 # ignores `command:` — it expands $REDIS_ARGS; see build/docker/run.sh).
+# ⛔ #15905: the sidecar password is NO LONGER a hardcoded default — the
+# one-shot `init-secrets` service generates it (or adopts an operator's
+# FALKORDB_PASSWORD / TORTOISE_DB_URI password on first upgrade) into the
+# `tortoise-secrets` volume at /secrets/falkordb_password, and the falkordb and
+# tortoise services read it from there. Nothing secret is ever written to the
+# repo checkout.
 #
 # Usage:  docker compose up -d
 #         tortoise daemon → http://localhost:8000 (MCP at /mcp)
 #         set TORTOISE_API_KEY below before exposing beyond localhost.
+#         Optional local Ollama:  docker compose --profile ollama up -d
 #         Host-side clients reach the sidecar at
-#         TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tortoise
+#         TORTOISE_DB_URI=docker://:<pw>@localhost:6379/tortoise where <pw> is
+#         the generated /secrets/falkordb_password (see docs/quickstart-selfhosted.md).
 #         (the falkordb service publishes 127.0.0.1:6379, loopback only).
 services:
+  init-secrets:
+    # #15905: one-shot secret bootstrap. Generates the FalkorDB password (and a
+    # static API key) into the tortoise-secrets volume ONCE, idempotently —
+    # nothing secret is ever written to the repo checkout. On first upgrade it
+    # ADOPTS an operator's existing FALKORDB_PASSWORD / the password already in
+    # TORTOISE_DB_URI / TORTOISE_API_KEY, so an upgrade never silently rotates a
+    # live credential (a fresh volume with nothing adopted gets a random 32-byte
+    # URL-safe value). `restart: "no"` + the falkordb/tortoise `depends_on`
+    # below gate the stack so /secrets/falkordb_password exists before anything
+    # reads it.
+    image: python:3.12-slim-bookworm
+    restart: "no"
+    environment:
+      FALKORDB_PASSWORD: "${FALKORDB_PASSWORD:-}"
+      ADOPT_DB_URI: "${TORTOISE_DB_URI:-}"
+      ADOPT_API_KEY: "${TORTOISE_API_KEY:-}"
+    volumes:
+      - tortoise-secrets:/secrets
+    entrypoint: ["python3", "-c"]
+    command:
+      - |
+        import os
+        import secrets
+        from pathlib import Path
+
+        root = Path("/secrets")
+        root.mkdir(mode=0o700, exist_ok=True)
+
+        def adopt_or_generate(name, adopted):
+            p = root / name
+            if p.exists() and p.read_text().strip():
+                return
+            value = (adopted or "").strip()
+            if not value:
+                value = secrets.token_urlsafe(32)
+            p.write_text(value + "\n")
+            p.chmod(0o600)
+
+        adopted_pw = os.environ.get("FALKORDB_PASSWORD", "").strip()
+        if not adopted_pw:
+            uri = os.environ.get("ADOPT_DB_URI", "")
+            if "://" in uri:
+                rest = uri.split("://", 1)[1]
+                if "@" in rest:
+                    userinfo = rest.split("@", 1)[0]
+                    if ":" in userinfo:
+                        adopted_pw = userinfo.split(":", 1)[1]
+        adopt_or_generate("falkordb_password", adopted_pw)
+        adopt_or_generate("tortoise_api_key", os.environ.get("ADOPT_API_KEY", ""))
+
   tortoise:
     build:
       context: .
@@ -38,10 +96,22 @@ services:
     image: ghcr.io/daniel-ospina/tortoise-selfhost:local
     ports:
       - "127.0.0.1:8000:8000"   # loopback by default — expose deliberately
+    # #15905: build TORTOISE_DB_URI from the generated /secrets/falkordb_password
+    # when it is unset (so the shipped config has no hardcoded password); set
+    # TORTOISE_DB_URI in `environment` below to point at a different FalkorDB
+    # instead.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$${TORTOISE_DB_URI}" ]; then
+          export TORTOISE_DB_URI="docker://:$$(cat /secrets/falkordb_password)@falkordb:6379/tortoise"
+        fi
+        exec uvicorn tortoise.selfhost:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 5
     environment:
-      TORTOISE_DB_URI: "docker://:falkordb@falkordb:6379/tortoise"
       # ⚠️ Set a strong key before exposing beyond localhost (auth_mode=static);
-      # unset + loopback bind → auth_mode=none (eval only).
+      # unset + loopback bind → auth_mode=none (eval only). A generated key is
+      # also written to /secrets/tortoise_api_key (adopt it by setting
+      # TORTOISE_API_KEY to its value).
       TORTOISE_API_KEY: ""
       # ── #8543: the off-box backup target — DECLARE or DECLINE, never silent ──
       # Durability = the store's persistence PLUS an off-box copy. AOF on the
@@ -100,7 +170,11 @@ services:
       # must outlive the container — /data is the persistent root the journal
       # default is gated on.
       - tortoise-data:/data
+      # #15905: read-only mount of the generated secrets (FalkorDB password).
+      - tortoise-secrets:/secrets:ro
     depends_on:
+      init-secrets:
+        condition: service_completed_successfully
       falkordb:
         condition: service_healthy
     restart: unless-stopped
@@ -115,31 +189,44 @@ services:
     image: falkordb/falkordb-server:v4.20.4
     ports:
       - "127.0.0.1:6379:6379"   # loopback only — host-side MCP configs reach the sidecar
-    environment:
-      # Entrypoint expands $REDIS_ARGS — `command:` is ignored by run.sh.
-      # #1786 (R4): automatic RDB BGSAVE is DISABLED (`--save ""` — the
-      # escaped spelling because run.sh expands $REDIS_ARGS UNQUOTED: a bare
-      # `--save` would reach redis-server as a flag with no value) — the
-      # eval's own ingest load triggered ~every-5-min forks of the 4.8 GB
-      # heap (server-side stalls > the 10 s socket bound → the verified
-      # write-path loss mechanism). AOF everysec is strictly more durable
-      # (appendonly yes already on) and the loader prefers AOF. The
-      # `--auto-aof-rewrite-min-size 1gb` bump prevents BGREWRITEAOF (also
-      # a fork) from firing on small growth mid-run (live aof_current_size
-      # ~167 MB). ⚠️ Task 3's preflight persistence gate (preflight.py — a
-      # separate owner's surface) does NOT exist yet: until it lands and is
-      # verified against the LIVE server, a drifted server (aof off + save
-      # empty) has NO tripwire in the repo — do not apply this config to a
-      # container carrying eval data without first landing that gate.
-      REDIS_ARGS: "--requirepass falkordb --appendonly yes --save \"\" --auto-aof-rewrite-min-size 1gb"
+    # #15905: REDIS_ARGS is built from the generated /secrets/falkordb_password by
+    # this entrypoint wrapper — the image's run.sh expands $REDIS_ARGS and
+    # ignores `command:`, so the password must be in the environment BEFORE
+    # run.sh runs (a `$(cat …)` INSIDE REDIS_ARGS would NOT be evaluated).
+    # #1786 (R4): automatic RDB BGSAVE is DISABLED (`--save ""` — the
+    # escaped spelling because run.sh expands $REDIS_ARGS UNQUOTED: a bare
+    # `--save` would reach redis-server as a flag with no value) — the
+    # eval's own ingest load triggered ~every-5-min forks of the 4.8 GB
+    # heap (server-side stalls > the 10 s socket bound → the verified
+    # write-path loss mechanism). AOF everysec is strictly more durable
+    # (appendonly yes already on) and the loader prefers AOF. The
+    # `--auto-aof-rewrite-min-size 1gb` bump prevents BGREWRITEAOF (also
+    # a fork) from firing on small growth mid-run (live aof_current_size
+    # ~167 MB). ⚠️ Task 3's preflight persistence gate (preflight.py — a
+    # separate owner's surface) does NOT exist yet: until it lands and is
+    # verified against the LIVE server, a drifted server (aof off + save
+    # empty) has NO tripwire in the repo — do not apply this config to a
+    # container carrying eval data without first landing that gate.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        export REDIS_ARGS="--requirepass $(cat /secrets/falkordb_password) --appendonly yes --save \"\" --auto-aof-rewrite-min-size 1gb"
+        exec /var/lib/falkordb/bin/run.sh
     volumes:
       - falkordb-data:/var/lib/falkordb/data
+      # #15905: read-only mount of the generated secrets (FalkorDB password).
+      - tortoise-secrets:/secrets:ro
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "falkordb", "ping"]
+      # #15905: authenticate with the generated password (REDISCLI_AUTH is the
+      # redis-cli env-var form of `-a`).
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$(cat /secrets/falkordb_password)\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
     # Resource parity for reproducible benchmark runs (issue #1146): bounds
     # the sidecar so prod-like runs don't silently get more/fewer resources.
     #
@@ -163,6 +250,24 @@ services:
     # 96-146 s RDB reload #7357 records instead of a fast, isolated death.
     memswap_limit: 8g
 
+  ollama:
+    # #15905: OPTIONAL local Ollama sidecar (not started by default — run
+    # `docker compose --profile ollama up -d`). Gives a self-hoster a local
+    # BYO-LLM without any API key; the daemon's auto-detection finds it when
+    # OLLAMA_HOST points at it — e.g. add `OLLAMA_HOST: http://ollama:11434` to
+    # the tortoise service's environment.
+    # Model-serving convenience, not benchmark-pinned: the engine-parity pin is
+    # the FalkorDB one above; Ollama tags may float.
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+
 volumes:
   falkordb-data:
   tortoise-data:
+  tortoise-secrets:
+  ollama-data:

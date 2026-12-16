@@ -55,14 +55,16 @@ pip install git+https://github.com/daniel-ospina/tortoise.git
 
 ### Option A — Docker compose (recommended, multi-writer)
 
-The repo ships a complete reference topology (`docker-compose.yml`): the daemon plus a **FalkorDB sidecar** with AOF on, a named volume, a healthcheck, and `TORTOISE_DB_URI` wired. This is the multi-writer path — safe for teams and multiple agents writing concurrently.
+The repo ships a complete reference topology (`docker-compose.yml`): the daemon plus a **FalkorDB sidecar** with AOF on, a named volume, a healthcheck, and `TORTOISE_DB_URI` wired from a **generated secret**. This is the multi-writer path — safe for teams and multiple agents writing concurrently.
 
 ```bash
 docker compose up -d          # daemon on http://localhost:8000 (MCP at /mcp)
 ```
 
-- The sidecar is bound to `127.0.0.1:6379` (loopback only) so host-side tools can reach it with `TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tortoise`.
-- Set a strong `TORTOISE_API_KEY` in `docker-compose.yml` before exposing beyond localhost.
+- **No hardcoded passwords.** On first boot the one-shot `init-secrets` service generates a random 32-byte FalkorDB password (and an API key) into the `tortoise-secrets` volume at `/secrets/` — nothing secret is ever written to the repo checkout, and the same secrets survive container restarts (the init is idempotent on re-run).
+- The sidecar is bound to `127.0.0.1:6379` (loopback only) so host-side tools can reach it with `TORTOISE_DB_URI=docker://:<pw>@localhost:6379/tortoise`, where `<pw>` is the generated password — retrieve it with `docker compose exec falkordb cat /secrets/falkordb_password`.
+- Set a strong `TORTOISE_API_KEY` in `docker-compose.yml` before exposing beyond localhost (a generated key is also available at `/secrets/tortoise_api_key`).
+- **Upgrading from the old `falkordb` default:** to keep reading an existing `falkordb-data` volume, set `FALKORDB_PASSWORD=falkordb` in `.env` before the first `docker compose up` after this change — the `init-secrets` service adopts it. Otherwise a fresh random password is generated and the old volume's `requirepass` no longer matches (its data remains, but under the old password).
 
 > **What this path survives, scoped to AOF:** the sidecar's AOF `everysec` survives
 a process or container crash — **≤1 s** of lost writes. It does **not** survive
@@ -105,13 +107,40 @@ retention triple (24 hourly + 7 daily + 4 weekly).
   end-to-end yet, which is why the posture doc's self-hosted row is honest about
   what is *verified* rather than merely *stored*.
 
+#### Option A3 — BYO-LLM auto-detection (zero-config)
+
+The daemon auto-detects which LLM provider you have available at boot and logs
+**one structured line** (`BYO-LLM: …`) — no mandatory `.env` editing. Detection
+order (first match wins):
+
+1. `ANTHROPIC_API_KEY` — an Anthropic API key (presence only; no call is made).
+2. `OPENAI_API_KEY` — an OpenAI API key (presence only).
+3. **Local Ollama** — `OLLAMA_HOST` (else `host.docker.internal:11434`, else
+   `127.0.0.1:11434`), verified by `GET /api/tags` returning a JSON `models`
+   list (the structured-JSON capability check). A local Ollama sidecar is
+   available as an optional compose profile: `docker compose --profile ollama up -d`
+   — then point the daemon at it with `OLLAMA_HOST=http://ollama:11434`.
+4. **LM Studio** — `LM_STUDIO_URL` (an OpenAI-compatible `/v1` base, else
+   `http://localhost:1234/v1`), verified by `GET /v1/models`.
+
+When nothing is found the daemon prints an actionable hint and still boots and
+serves. No secret value is ever logged — only the provider name and, where a
+local server exposes one, the model id.
+
+**The `agent-host` pattern is deliberately excluded.** Routing the daemon
+through the operator's local Claude Code / Codex CLI subscription would send
+traffic through a subscription whose ToS binds the CLI to one human operator —
+API-key + Ollama/LM Studio covers the BYO-LLM surface without that risk
+(decision recorded on #15905).
+
 ### Option B — Bare container (multi-writer variant) *(requires Docker)*
 
 Same image, standalone — useful when you don't want the full compose stack:
 
 ```bash
+# generate a strong password first, e.g.:  python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 docker run -d --name tortoise-falkordb -p 127.0.0.1:6379:6379 \
-  -e REDIS_ARGS="--requirepass falkordb --appendonly yes" \
+  -e REDIS_ARGS="--requirepass <your-password> --appendonly yes" \
   falkordb/falkordb-server:v4.20.4
 ```
 
@@ -121,7 +150,7 @@ an aggregate with a property column — `OPTIONAL MATCH (s) RETURN count(s) AS n
 s.harness AS h` — and the process EXITS, so it reads as an unreachable database
 rather than a crash. This is the same pin the compose stack above uses.
 
-Point Tortoise at it with `TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tortoise`.
+Point Tortoise at it with `TORTOISE_DB_URI=docker://:<your-password>@localhost:6379/tortoise`.
 
 ⚠️ Auth/AOF go via the **`REDIS_ARGS` env var** — the falkordb image entrypoint ignores command-line args. A bare `--requirepass` as a run arg silently starts a passwordless sidecar. This variant runs only the sidecar (no daemon), so the off-box backup target is still **your** setup step — see [Option A2](#option-a2--the-off-box-backup-target-is-part-of-setup-declare-or-decline).
 
