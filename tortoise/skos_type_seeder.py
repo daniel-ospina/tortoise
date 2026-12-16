@@ -21,9 +21,11 @@ Supports dual compilation of:
 from __future__ import annotations
 
 import contextlib
+import copy
 import logging
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -1113,6 +1115,172 @@ def build_type_scheme_seed_events(
     return events
 
 
+def _concept_seed_event(spec: ConceptSeedSpec) -> dict[str, Any]:
+    """Build one ``ConceptCreated`` event from a compiled ConceptSeedSpec."""
+    ev: dict[str, Any] = {
+        "type": "ConceptCreated",
+        "id": spec.concept_id,
+        "scheme_id": spec.scheme_id,
+        "scheme_slug": spec.scheme_slug,
+        "scheme_role": spec.scheme_role,
+        "slug": spec.slug,
+        "pref_label": spec.pref_label,
+        "alt_labels": list(spec.alt_labels),
+        "origin": spec.origin,
+        "status": spec.status,
+        "behavior": dict(spec.behavior),
+    }
+    if spec.definition is not None:
+        ev["definition"] = spec.definition
+    if spec.scope_note is not None:
+        ev["scope_note"] = spec.scope_note
+    if spec.pack_id is not None:
+        ev["pack_id"] = spec.pack_id
+    return ev
+
+
+def build_custom_manifest_seed_events(
+    manifest_data: Mapping[str, Any],
+    *,
+    available_manifests: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Build SKOS seed events for ONE tenant custom pack manifest (#16502).
+
+    Uses the core + shipped-pack specs PLUS every other installed tenant
+    manifest (``available_manifests``) as the parent/lookup table so custom
+    concepts can inherit from or link to both core and shipped starter-pack
+    concepts (e.g. ``broader: [dev:issue]`` or ``related: [product-strategy:customer]``)
+    and to another installed tenant pack's concepts, then diffs against that
+    base so ONLY the scheme/concept/link events the custom manifest introduces
+    or customizes are emitted (other packs' concepts are never re-emitted).
+    The shipped-pack rulings are NOT applied to the custom manifest itself —
+    tenant manifests are tenant-authored and must not inherit the shipped
+    catalog's owner-approved overrides.
+    """
+    import yaml
+
+    ns = str(manifest_data.get("namespace") or "").strip()
+    ont = manifest_data.get("ontology")
+    if not ns or not isinstance(ont, Mapping):
+        return []
+    base_specs = _specs_from_pack_manifests()
+    shipped_keys = set(base_specs)
+    installed_keys: set[tuple[str, str]] = set()
+    for other_ns, yaml_text in sorted((available_manifests or {}).items()):
+        if other_ns == ns or not isinstance(yaml_text, str):
+            continue
+        try:
+            other_data = yaml.safe_load(yaml_text)
+        except Exception:  # noqa: BLE001, RUF100
+            continue
+        if isinstance(other_data, Mapping):
+            before_keys = set(base_specs)
+            compile_manifest_ontology(
+                other_data, specs=base_specs, apply_shipped_rulings=False,
+            )
+            installed_keys |= set(base_specs) - before_keys
+    specs = {key: copy.deepcopy(spec) for key, spec in base_specs.items()}
+    compile_manifest_ontology(
+        manifest_data, specs=specs, apply_shipped_rulings=False,
+    )
+    custom_specs = {
+        key: spec for key, spec in specs.items()
+        if key not in base_specs or spec != base_specs[key]
+    }
+    if not custom_specs:
+        return []
+    # Another installed tenant pack's concept may be only a LINK TARGET. Seed
+    # it too (with its own links) so the link cannot be silently dropped when
+    # that sibling is not seeded yet (e.g. a later entry in the import's
+    # pack_config) or a pre-existing custom pack was never seeded. Shipped-pack
+    # targets are already seeded by the core pass and stay un-re-emitted.
+    changed = True
+    while changed:
+        changed = False
+        for spec in list(custom_specs.values()):
+            for attr in ("broader", "related", "exact_match"):
+                for tgt_scheme, tgt_slug in getattr(spec, attr):
+                    key = (tgt_scheme, tgt_slug)
+                    if (key in installed_keys and key not in shipped_keys
+                            and key not in custom_specs):
+                        tgt_spec = base_specs.get(key)
+                        if tgt_spec is not None:
+                            custom_specs[key] = tgt_spec
+                            changed = True
+
+    # Schemes referenced by the manifest's own concepts and by the targets of
+    # the links those concepts declare (core schemes + any custom topic schemes).
+    used_schemes: set[str] = set()
+    scheme_specs: dict[str, ConceptSeedSpec] = {}
+    edge_groups = ("broader", "related", "exact_match")
+    for _key, spec in sorted(custom_specs.items(), key=lambda kv: kv[0]):
+        used_schemes.add(spec.scheme_slug)
+        scheme_specs.setdefault(spec.scheme_slug, spec)
+        for attr in edge_groups:
+            for tgt_scheme, tgt_slug in getattr(spec, attr):
+                tgt_spec = specs.get((tgt_scheme, tgt_slug))
+                if tgt_spec is not None:
+                    used_schemes.add(tgt_spec.scheme_slug)
+                    scheme_specs.setdefault(tgt_spec.scheme_slug, tgt_spec)
+
+    events: list[dict[str, Any]] = []
+    known_scheme_slugs: set[str] = set()
+    for scheme_slug, title, description, _root in SCHEME_SPECS:
+        if scheme_slug not in used_schemes:
+            continue
+        known_scheme_slugs.add(scheme_slug)
+        events.append({
+            "type": "ConceptSchemeUpserted",
+            "id": deterministic_scheme_id(scheme_slug),
+            "slug": scheme_slug,
+            "role": "kind",
+            "governance_mode": "governed",
+            "title": title,
+            "description": description,
+        })
+    for scheme_slug in sorted(used_schemes - known_scheme_slugs):
+        spec = scheme_specs.get(scheme_slug)
+        role = spec.scheme_role if spec is not None else "topic"
+        events.append({
+            "type": "ConceptSchemeUpserted",
+            "id": deterministic_scheme_id(scheme_slug),
+            "slug": scheme_slug,
+            "role": role,
+            "governance_mode": "open" if role == "topic" else "governed",
+            "title": _human_label(scheme_slug),
+            "description": "",
+        })
+
+    for _key, spec in sorted(custom_specs.items(), key=lambda kv: kv[0]):
+        events.append(_concept_seed_event(spec))
+
+    seen_edges: set[tuple[str, str, str]] = set()
+    for _key, spec in sorted(custom_specs.items(), key=lambda kv: kv[0]):
+        groups: tuple[tuple[str, list[tuple[str, str]]], ...] = (
+            ("BROADER", spec.broader),
+            ("RELATED", spec.related),
+            ("EXACT_MATCH", spec.exact_match),
+        )
+        for rel_type, targets in groups:
+            if rel_type not in SKOS_REL_TYPES:
+                continue
+            for tgt_scheme, tgt_slug in targets:
+                tgt_spec = specs.get((tgt_scheme, tgt_slug))
+                if tgt_spec is None:
+                    continue
+                edge_key = (spec.concept_id, rel_type, tgt_spec.concept_id)
+                if edge_key in seen_edges:
+                    continue
+                seen_edges.add(edge_key)
+                events.append({
+                    "type": "ConceptLinked",
+                    "src_id": spec.concept_id,
+                    "tgt_id": tgt_spec.concept_id,
+                    "rel_type": rel_type,
+                })
+    return events
+
+
 def seed_concept_cache(
     packs: Mapping[str, Any] | None = None,
     *,
@@ -1195,6 +1363,40 @@ def journal_needs_shipped_type_schemes(events: list[dict[str, Any]] | tuple[dict
 _RECORD_SEED_LOCK = threading.Lock()
 _SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
 
+#: Set while ``ensure_record_type_schemes_seeded`` is provisioning a caller's
+#: connection.  A generic unit-test double models the DB-API surface but is not
+#: a real Postgres driver connection (psycopg2/psycopg3 both expose ``.info``);
+#: provisioning on one would execute hundreds of fake seed statements inside a
+#: plan-equality test.  The direct ``seed_type_schemes_to_store`` entry point is
+#: NOT gated — only the best-effort provisioning helper applied to arbitrary
+#: ``RecordWriter`` targets is.
+_ENSURE_DRIVER_REQUIRED: ContextVar[bool] = ContextVar(
+    "skos_ensure_driver_required", default=False)
+
+
+class _SeedConnectionUnsupported(RuntimeError):
+    """A non-driver connection was handed to best-effort SKOS provisioning."""
+
+
+def _has_driver_identity(conn: Any) -> bool:
+    try:
+        if getattr(conn, "info", None) is not None:
+            return True
+    except Exception:  # noqa: BLE001, RUF100
+        return False
+    # A pool/proxy wrapper may not forward `.info`; follow the common wrapped
+    # handle attributes before refusing, so a legitimate wrapper is not
+    # silently skipped as if it were a unit-test double.
+    for attr in ("_raw", "_conn", "connection"):
+        try:
+            inner = getattr(conn, attr, None)
+            if (inner is not None and inner is not conn
+                    and getattr(inner, "info", None) is not None):
+                return True
+        except Exception:  # noqa: BLE001, RUF100
+            continue
+    return False
+
 _BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("object", "Object", "HAS_KIND", "kind_concept_id"),
     ("subject", "Subject", "HAS_KIND", "kind_concept_id"),
@@ -1253,6 +1455,15 @@ def seed_type_schemes_to_store(
     backfill_relations: bool = True,
 ) -> dict[str, int]:
     """Idempotently seed Type Schemes & Concepts into FalkorDB/Journal/Postgres."""
+    if (
+        record_conn is not None
+        and _ENSURE_DRIVER_REQUIRED.get()
+        and not _has_driver_identity(record_conn)
+    ):
+        raise _SeedConnectionUnsupported(
+            "best-effort record provisioning requires a real DB-API driver "
+            "connection; this target has no driver identity"
+        )
     events = build_type_scheme_seed_events(
         packs, include_packs=include_packs, apply_shipped_rulings=apply_shipped_rulings,
     )
@@ -1297,6 +1508,202 @@ def seed_type_schemes_to_store(
         "applied": applied,
         "backfilled_relations": backfilled_relations,
     }
+
+
+def seed_custom_manifest_to_store(
+    manifest_data: Mapping[str, Any],
+    *,
+    projection: Any = None,
+    record_conn: Any = None,
+    org_id: str = "",
+    graph_id: str = "",
+    journal: Any = None,
+    backfill_relations: bool = True,
+    available_manifests: Mapping[str, str] | None = None,
+) -> dict[str, int]:
+    """Seed ONE custom tenant pack manifest into FalkorDB and/or Postgres (#16502)."""
+    if record_conn is not None and (not org_id or not graph_id):
+        raise ValueError(
+            "seed_custom_manifest_to_store needs org_id and graph_id for Postgres")
+    events = build_custom_manifest_seed_events(
+        manifest_data, available_manifests=available_manifests,
+    )
+    summary = {
+        "schemes": sum(1 for e in events if e["type"] == "ConceptSchemeUpserted"),
+        "concepts": sum(1 for e in events if e["type"] == "ConceptCreated"),
+        "links": sum(1 for e in events if e["type"] == "ConceptLinked"),
+        "events": len(events),
+        "applied": 0,
+        "backfilled_relations": 0,
+    }
+    if not events:
+        return summary
+    applied = 0
+    backfilled_relations = 0
+    if journal is not None:
+        for ev in events:
+            journal.append(ev)
+    if projection is not None:
+        from tortoise.projection import _live_write_scope
+
+        with _live_write_scope("custom_pack_seed"):
+            for ev in events:
+                projection.apply(ev)
+                applied += 1
+        invalidate = getattr(projection, "_invalidate_graph_concept_cache", None)
+        if callable(invalidate):
+            invalidate()
+    if record_conn is not None:
+        from tortoise.live_write import replay_seed_events
+        from tortoise.record_projection import scope_connection
+
+        # Same org lock as the core seeder/live writer, taken BEFORE touching
+        # Concept rows so neither side can wait on a lock held by the other.
+        with scope_connection(record_conn, org_id) as cur:
+            cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('record-skos:' || %s, 0))",
+                (org_id,),
+            )
+        projected = replay_seed_events(
+            events, record_conn, org_id=org_id, graph_id=graph_id,
+        )
+        if applied == 0:
+            applied = projected
+        if backfill_relations:
+            backfilled_relations = backfill_kind_concept_relations(
+                record_conn, org_id=org_id, graph_id=graph_id,
+            )
+    summary["applied"] = applied
+    summary["backfilled_relations"] = backfilled_relations
+    return summary
+
+
+def seed_quiet_record_tenants(
+    conn: Any,
+    *,
+    org_id: str | None = None,
+    tenants: Sequence[tuple[str, str]] | None = None,
+) -> dict[str, int]:
+    """Idempotently seed SKOS Type Schemes for quiet Postgres tenant graphs (#16502).
+
+    A tenant that has only ever been read (or never written) has no
+    ``cs_core:objectTypes`` scheme in ``public.concept_scheme``.  Seed every
+    such graph's core vocabulary now, so a later first write never lands a
+    ``HAS_KIND`` edge against missing concepts.
+
+    Runs on the ``tortoise_record_app`` role (``NOBYPASSRLS``), which has no
+    grant on ``public.graphs`` and reads ``public.record_cursor`` /
+    ``public.concept_scheme`` under ``FORCE ROW LEVEL SECURITY``:
+
+    * When ``tenants`` is supplied explicitly (for multi-org control-plane
+      sweeps where ``org_id`` may be ``None``), each ``(row_org, row_graph)``
+      is scoped via :func:`tortoise.record_projection.scope_connection` before
+      checking ``public.concept_scheme`` and seeded when
+      ``cs_core:objectTypes`` is absent.
+    * When ``tenants`` is ``None``, ``org_id`` is required (``ValueError`` if
+      omitted, because ``tortoise_record_app`` cannot enumerate across orgs
+      under RLS), the connection is scoped to ``org_id``, and provisioned
+      graphs missing ``cs_core:objectTypes`` are read from
+      ``public.record_cursor``.
+    """
+    from tortoise.record_projection import scope_connection
+
+    scheme_id = SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]
+    summary = {
+        "schemes": 0,
+        "concepts": 0,
+        "links": 0,
+        "events": 0,
+        "applied": 0,
+        "backfilled_relations": 0,
+        "graphs": 0,
+        "seeded_graphs": 0,
+    }
+
+    def _seed_one(row_org: str, row_graph: str) -> None:
+        result = seed_type_schemes_to_store(
+            record_conn=conn,
+            org_id=row_org,
+            graph_id=row_graph,
+            backfill_relations=True,
+        )
+        for key in ("schemes", "concepts", "links", "events", "applied",
+                    "backfilled_relations"):
+            summary[key] += int(result.get(key, 0) or 0)
+        summary["graphs"] += 1
+        summary["seeded_graphs"] += 1
+
+    if tenants is not None:
+        seen_tenants: set[tuple[str, str]] = set()
+        for entry in tenants:
+            if not entry or len(entry) < 2:
+                continue
+            row_org, row_graph = str(entry[0]), str(entry[1])
+            if not row_org or not row_graph:
+                continue
+            if org_id is not None and row_org != org_id:
+                continue
+            pair = (row_org, row_graph)
+            if pair in seen_tenants:
+                continue
+            seen_tenants.add(pair)
+            cur = scope_connection(conn, row_org)
+            try:
+                cur.execute(
+                    "SELECT 1 FROM public.concept_scheme "
+                    "WHERE org_id = %s AND graph_id = %s AND id = %s LIMIT 1",
+                    (row_org, row_graph, scheme_id),
+                )
+                already_seeded = cur.fetchone() is not None
+            finally:
+                close = getattr(cur, "close", None)
+                if callable(close):
+                    close()
+            if not already_seeded:
+                _seed_one(row_org, row_graph)
+        return summary
+
+    if not org_id:
+        raise ValueError(
+            "seed_quiet_record_tenants requires org_id when tenants is not "
+            "explicitly supplied (tortoise_record_app cannot enumerate "
+            "across orgs under RLS)"
+        )
+
+    sql = (
+        "SELECT rc.org_id, rc.graph_id FROM public.record_cursor rc "
+        "WHERE rc.org_id = %s AND NOT EXISTS ("
+        "SELECT 1 FROM public.concept_scheme cs "
+        "WHERE cs.org_id = rc.org_id AND cs.graph_id = rc.graph_id "
+        "AND cs.id = %s"
+        ") ORDER BY rc.org_id, rc.graph_id"
+    )
+    cur = scope_connection(conn, org_id)
+    try:
+        cur.execute(sql, (org_id, scheme_id))
+        fetchall = getattr(cur, "fetchall", None)
+        if callable(fetchall):
+            rows = list(fetchall() or ())
+        else:
+            rows = []
+            while True:
+                row = cur.fetchone()
+                if not row:
+                    break
+                rows.append(row)
+    finally:
+        close = getattr(cur, "close", None)
+        if callable(close):
+            close()
+
+    for row in rows:
+        if not row or len(row) < 2:
+            continue
+        row_org, row_graph = str(row[0]), str(row[1])
+        if not row_org or not row_graph:
+            continue
+        _seed_one(row_org, row_graph)
+    return summary
 
 
 def ensure_graph_type_schemes_seeded(
@@ -1364,12 +1771,16 @@ def ensure_record_type_schemes_seeded(
     with _RECORD_SEED_LOCK:
         if key in _SEEDED_RECORD_TENANTS:
             return None
-        summary = seed_type_schemes_to_store(
-            record_conn=record_conn,
-            org_id=org_id,
-            graph_id=graph_id,
-            backfill_relations=True,
-        )
+        token = _ENSURE_DRIVER_REQUIRED.set(True)
+        try:
+            summary = seed_type_schemes_to_store(
+                record_conn=record_conn,
+                org_id=org_id,
+                graph_id=graph_id,
+                backfill_relations=True,
+            )
+        finally:
+            _ENSURE_DRIVER_REQUIRED.reset(token)
         if not defer_mark:
             _SEEDED_RECORD_TENANTS.add(key)
         return summary

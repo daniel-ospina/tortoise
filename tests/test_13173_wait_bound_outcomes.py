@@ -245,7 +245,8 @@ async def test_mcp_abandoned_dispatch_outcome_is_recorded(
     key = f"idem-13173-mcp-{outcome}"
     org = f"org-13173-mcp-{outcome}"
     tool_name = f"_bound_13173_{outcome}"
-    monkeypatch.setattr(ms, "_wait_bound_idempotency_key", lambda: key)
+    monkeypatch.setattr(ms, "_wait_bound_idempotency_key",
+                        lambda arguments=None: key)
 
     async def _tool():
         if outcome == "cancelled":
@@ -423,7 +424,7 @@ async def test_mcp_seam_publishes_identity_on_shared_scope_state(monkeypatch):
     monkeypatch.setattr(ms, "_wait_bound_state", lambda: shared)
     monkeypatch.setattr(ms, "_wait_bound_arrival", lambda: started_at)
     monkeypatch.setattr(ms, "_wait_bound_idempotency_key",
-                        lambda: "idem-13173-seam")
+                        lambda arguments=None: "idem-13173-seam")
 
     async def _dispatch(name, arguments, *, version=None, run_middleware=True):
         await asyncio.sleep(0.25)
