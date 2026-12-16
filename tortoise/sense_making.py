@@ -856,25 +856,38 @@ def search_entities(
             f"AND {text_match} "
             "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n) AS labels, properties(n) AS props "
             f"{order_clause}"
-            "LIMIT $lim"
+            "SKIP $skip LIMIT $lim"
         )
-        rows = g.ro_query(cypher, params={"q": needle, "lim": fetch_cap}).result_set
-        for eid, lbls, raw_props in rows:
-            if not eid or eid in seen_ids or not _admit_node(visibility, eid):
-                continue
-            props_dict = dict(raw_props or {})
-            labels_list = list(lbls or [layer])
-            node = _project_node(props_dict, labels_list, registry=registry)
-            if node["is_terminal"]:
-                continue
-            if not include_drafts and node["is_draft"]:
-                continue
-            if allowed_kinds is not None:
-                raw_k = node.get("kind") or ""
-                if raw_k not in allowed_kinds and f"core:{raw_k}" not in allowed_kinds:
+        offset = 0
+        layer_collected = 0
+        while layer_collected < cap:
+            rows = g.ro_query(
+                cypher, params={"q": needle, "lim": fetch_cap, "skip": offset}
+            ).result_set
+            if not rows:
+                break
+            for eid, lbls, raw_props in rows:
+                if not eid or eid in seen_ids or not _admit_node(visibility, eid):
                     continue
-            seen_ids.add(eid)
-            collected.append(node)
+                props_dict = dict(raw_props or {})
+                labels_list = list(lbls or [layer])
+                node = _project_node(props_dict, labels_list, registry=registry)
+                if node["is_terminal"]:
+                    continue
+                if not include_drafts and node["is_draft"]:
+                    continue
+                if allowed_kinds is not None:
+                    raw_k = node.get("kind") or ""
+                    if raw_k not in allowed_kinds and f"core:{raw_k}" not in allowed_kinds:
+                        continue
+                seen_ids.add(eid)
+                collected.append(node)
+                layer_collected += 1
+                if layer_collected >= cap:
+                    break
+            offset += len(rows)
+            if len(rows) < fetch_cap:
+                break
 
     def _sort_key(item: dict[str, Any]) -> tuple[int, int, str]:
         title_lower = (item.get("title") or "").lower()
@@ -1278,6 +1291,8 @@ def _cascade_children_step(
     for cid, clbls, cprops, op_id, mech, pred, direction in op_rows:
         if not cid or cid == parent_id or not _admit_edge(visibility, cid, parent_id, operator_id=op_id):
             continue
+        if is_operator_node(dict(cprops or {})):
+            continue
         if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
             continue
         if pred not in structural_in and pred != "coherence":
@@ -1314,6 +1329,8 @@ def _cascade_children_step(
     ).result_set
     for cid, clbls, cprops, op_id, mech, pred, direction in op_out_rows:
         if not cid or cid == parent_id or not _admit_edge(visibility, parent_id, cid, operator_id=op_id):
+            continue
+        if is_operator_node(dict(cprops or {})):
             continue
         if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
             continue
@@ -1648,6 +1665,8 @@ def goal_cascade_projection(
             if cid == canonical_root_id:
                 # Cycle edge back to root is ignored on child expansion
                 continue
+            if is_operator_node(step["child_props"]):
+                continue
             cnode = _project_node(step["child_props"], step["child_labels"], registry=registry)
             if cnode["is_terminal"]:
                 continue
@@ -1706,6 +1725,8 @@ def goal_cascade_projection(
             valid_subs = []
             for s in sub_steps:
                 if s["child_id"] in visited_tree:
+                    continue
+                if is_operator_node(s["child_props"]):
                     continue
                 sp = _project_node(s["child_props"], s["child_labels"], registry=registry)
                 if sp["is_terminal"] or (not include_drafts and sp["is_draft"]):

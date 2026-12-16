@@ -108,6 +108,11 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
         assert proj["root"]["id"] == goal
         assert len(proj["indicators"]) == 1
         assert proj["indicators"][0]["readings"], "indicator readings must survive read-only door"
+        point_root = goal_cascade_projection(sdk, claim)
+        assert point_root["root"]["id"] == claim
+        assert (point_root["root"].get("why") or {}).get("supersession") is not None, (
+            "why supersession must use ro_query"
+        )
         assert decision_argument_graph(sdk, dec)["decision"]["id"] == dec
         assert any(i["id"] == goal for i in search_entities(sdk, "Read-only Goal")["items"])
         assert entity_history_and_sources(sdk, claim)["entity"]["id"] == claim
@@ -708,5 +713,38 @@ def test_indicator_readings_visibility_filter_does_not_consume_limit(sdk_factory
         proj = goal_cascade_projection(sdk, goal, visibility=policy)
         readings = proj["indicators"][0]["readings"]
         assert [r["reading_id"] for r in readings] == [rids[0]]
+    finally:
+        sdk.close()
+
+
+def test_search_entities_paginates_past_visibility_denied_matches(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import search_entities
+
+        ids = []
+        for i in range(5):
+            ids.append(
+                sdk.create_entity("object", f"PageMatch item {i}", objectKind="core:WorkItem")["node"]["id"]
+            )
+        policy = _DenySetPolicy(set(ids[:4]))
+        res = search_entities(sdk, "PageMatch", limit=1, visibility=policy)
+        assert [it["id"] for it in res["items"]] == [ids[4]]
+    finally:
+        sdk.close()
+
+
+def test_goal_cascade_omits_nested_operator_children(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import goal_cascade_projection
+
+        p1 = sdk.create_entity("point", "Nested source", status="live")["node"]["id"]
+        p2 = sdk.create_entity("point", "Nested mid", status="live")["node"]["id"]
+        p3 = sdk.create_entity("point", "Nested root", status="live")["node"]["id"]
+        op1 = sdk._create_operator("IMPL", p1, [p2], direction="->")["id"]
+        sdk._create_operator("IMPL", op1, [p3], direction="->")
+        proj = goal_cascade_projection(sdk, p3, include_related=False)
+        assert op1 not in {n["id"] for n in proj["nodes"]}
     finally:
         sdk.close()

@@ -268,7 +268,10 @@ def _create_draft_entity(
         if rows and rows[0] and rows[0][0]:
             existing_id = str(rows[0][0])
             if not _admit_node(visibility, existing_id):
-                raise SenseMakingNotFoundError("Source not accessible")
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Draft entity {dtitle!r} could not be created; choose another name.",
+                )
             return existing_id, False
         extra = {k: v for k, v in kw.items() if k not in ("url", "status")}
         result = sdk.register_source(
@@ -2183,6 +2186,7 @@ async def post_relations_mitigate(
             {},
             any_label=op_label is None,
             create_kwargs={"direction": orig_dir},
+            admit_node=_visibility_admitter(visibility),
         )
         if not op_id:
             raise ValueError(err or "Could not resolve or create carrying operator")

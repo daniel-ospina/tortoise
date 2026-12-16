@@ -548,7 +548,8 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
                                target_id: str, label: str | None,
                                cache: dict[tuple[str, str, str, str], str],
                                *, any_label: bool = False,
-                               create_kwargs: dict | None = None
+                               create_kwargs: dict | None = None,
+                               admit_node=None,
                                ) -> tuple[str, bool, str | None]:
     """Write the edge idempotently — ONE operator per single-pair bridge.
 
@@ -579,6 +580,8 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
         return cache[key], True, None
     matches = find_operators(proj, op_type, source_id, target_id, label,
                              any_label=any_label)
+    if admit_node is not None:
+        matches = [row for row in matches if admit_node(row.get("id"))]
     single = single_pair(matches)
     if single:
         # Prefer the copy EP reads; on a polluted bridge the copies are
@@ -610,7 +613,8 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
         # file.
         others = [row for row in find_operators(
             proj, op_type, source_id, target_id, label, any_label=True)
-            if row["label"] != (label or "")]
+            if row["label"] != (label or "")
+            and (admit_node is None or admit_node(row.get("id")))]
         if others:
             named = ", ".join(
                 f'{row["id"]} ({row["label"] or "unlabelled"})'
