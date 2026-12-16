@@ -1473,6 +1473,10 @@ class EmbeddingModel:
         # which loads the local model even under `worker`.
         if not embed_seam.write_encodes_in_process():
             if embed_seam.write_backing_booting():
+                # Kick a background boot so an independent write worker is
+                # actually constructed and started; a bounded write still
+                # declines rather than waiting on it (#16528 review P3).
+                embed_seam.kick_write_backing_boot()
                 return _WRITE_DECLINE_BACKING_COLD
             return None
         inst = cls._instance

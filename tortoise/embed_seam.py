@@ -737,6 +737,45 @@ def write_backing_booting() -> bool:
     return True
 
 
+_write_boot_kick_lock = threading.Lock()
+_write_boot_kick_running = False
+
+
+def kick_write_backing_boot() -> None:
+    """Start the configured write backing's boot in the background (#16528).
+
+    A bounded write declines rather than paying a worker boot (#4055/#13224),
+    so without a kick an independent ``worker`` write backing would never be
+    constructed and would answer ``backing_cold`` for ever. One daemon thread;
+    idempotent because ``WorkerBacking._ensure_started`` serialises under its
+    own lock.
+    """
+    global _write_boot_kick_running
+    with _write_boot_kick_lock:
+        if _write_boot_kick_running:
+            return
+        _write_boot_kick_running = True
+
+    def _boot() -> None:
+        global _write_boot_kick_running
+        try:
+            backing = active_write_backing()
+            ensure = getattr(backing, "_ensure_started", None)
+            if callable(ensure):
+                ensure(resolve_worker_startup_s())
+        except BaseException as exc:  # a kick must never escape the thread
+            _logger.warning(
+                "embed seam: write backing boot kick failed (%s: %s) — bounded "
+                "writes stay declined until a later attempt (#16528)",
+                type(exc).__name__, exc)
+        finally:
+            with _write_boot_kick_lock:
+                _write_boot_kick_running = False
+
+    threading.Thread(
+        target=_boot, name="embed-seam-write-boot", daemon=True).start()
+
+
 # ── vector normalisation ─────────────────────────────────────────────────────
 
 
@@ -2076,6 +2115,12 @@ class _Collector:
             raise RuntimeError(_COLLECTOR_CLOSED)
         fired_by, seen_seq = self._write_fire_bound(timeout_s)
         deadline = time.monotonic() + fired_by
+        # A write chunk may be extended for at most ONE query batch that was not
+        # already counted at submit. The priority scheduler may legitimately
+        # starve a write behind sustained query traffic, but the valve is a
+        # WEDGE backstop and must still fire — renewing on every batch would
+        # park a write caller indefinitely (#16528 review P2).
+        extended_once = False
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
@@ -2083,10 +2128,11 @@ class _Collector:
             if ticket.fired.wait(min(remaining, self._PHASE_POLL_S)):
                 break
             ahead, seq = self._query_ahead_bound()
-            if seq is not None and seq != seen_seq:
+            if seq is not None and seq != seen_seq and not extended_once:
                 # A query batch that arrived AFTER this write was queued popped
-                # ahead of it (booting or warm): extend once per batch so a
-                # healthy batch ahead is not timed out.
+                # ahead of it (booting or warm): extend once so a healthy batch
+                # ahead is not timed out.
+                extended_once = True
                 seen_seq = seq
                 extended = ahead + self._write_yield_budget_s()
                 fired_by = max(fired_by, extended)
@@ -2176,6 +2222,7 @@ class _Collector:
                     with self._wakeup:
                         self._write_in_flight = False
                         self._write_boot_in_flight = False
+                        self._wakeup.notify_all()
                     self._decline_write(ticket, _STOPPED_BEFORE_ENCODE)
                     return
                 try:

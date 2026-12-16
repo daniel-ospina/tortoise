@@ -1090,6 +1090,95 @@ def test_a_write_boot_probe_error_does_not_kill_the_collector_or_pin_the_flag(
         embed_seam.reset_seam()
 
 
+def test_a_write_valve_is_bounded_under_sustained_query_traffic(monkeypatch):
+    """A queued write must still time out when queries keep arriving."""
+    class _FastBacking:
+        name = "inprocess"
+
+        def encode(self, texts, *, timeout_s=None):
+            time.sleep(0.05)
+            return [[1.0, 1.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(embed_seam.ENV_TIMEOUT_S, "0.2")
+    monkeypatch.setattr(embed_seam, "_TICKET_WAIT_SLACK_S", 0.0)
+    monkeypatch.setattr(embed_seam, "active_backing",
+                        lambda *a, **k: _FastBacking())
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: _FastBacking())
+    embed_seam.reset_seam()
+    stop = threading.Event()
+
+    import contextlib
+
+    def _hammer():
+        while not stop.is_set():
+            with contextlib.suppress(BaseException):
+                embed_seam.encode_query("q")
+
+    hammers = [threading.Thread(target=_hammer, daemon=True)
+               for _ in range(4)]
+    for thread in hammers:
+        thread.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            embed_seam.encode_texts(["w"], timeout_s=0.2)
+        elapsed = time.monotonic() - started
+        assert elapsed < 3.0, (
+            f"the write valve never fired under sustained query traffic: "
+            f"{elapsed:.2f}s")
+    finally:
+        stop.set()
+        for thread in hammers:
+            thread.join(timeout=5.0)
+        embed_seam.reset_seam()
+
+
+def test_a_bounded_write_kicks_an_unconstructed_independent_worker_boot(
+        monkeypatch):
+    """A bounded write kicks an independent worker write boot instead of never booting it."""
+    booted = threading.Event()
+
+    class _FakeWorker:
+        name = "worker"
+
+        def startup_pending(self):
+            return not booted.is_set()
+
+        def _ensure_started(self, timeout_s):
+            booted.set()
+            return "/tmp/fake-worker.sock"
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_WORKER)
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: _FakeWorker())
+    embed_seam.reset_seam()
+    try:
+        reason = embeddings.EmbeddingModel.await_write_ready_reason(0.01)
+        assert reason == embeddings._WRITE_DECLINE_BACKING_COLD
+        assert booted.wait(5.0), (
+            "the bounded write declined without kicking the independent worker "
+            "boot — it would never be constructed")
+    finally:
+        embed_seam.reset_seam()
+
+
 def test_direct_write_records_a_failed_chunk_sample_matching_the_collector(
         monkeypatch):
     """A direct write construction failure records the failed chunk, like the collector."""
