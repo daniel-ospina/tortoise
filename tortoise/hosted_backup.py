@@ -1285,7 +1285,9 @@ def _extract_extra_skos_schemes(
             sid = deterministic_scheme_id(slug)
             props["id"] = sid
         if not sid and not slug:
-            continue
+            raise ValueError(
+                f"Malformed dump skos_schemes entry carries neither id nor slug: {raw!r}"
+            )
         if (sid and sid in existing_ids) or (slug and slug in existing_slugs):
             continue
         if sid:

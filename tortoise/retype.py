@@ -37,8 +37,12 @@ pass costs a re-run, never a repair (the property #8882 relies on when it puts
 re-typing on the snapshot instead of on the live graph).
 
 ``dump_id`` — the dump's own node identity, which edges reference — is PRESERVED
-for every node, so every edge survives untouched (``restore_graph`` links edges
-by ``dump_id``). Only the label set and the property bag of a moved node change.
+for every node, so non-``HAS_KIND`` edges survive untouched (``restore_graph``
+links edges by ``dump_id``). A moved entity's ``HAS_KIND`` edge is repointed to
+the kind Concept resolved for the destination layer when that Concept exists in
+the dump, and dropped when the kind is stale or unresolved (the dropped count is
+reported as ``dropped.stale_has_kind_edges``). Only the label set and the
+property bag of a moved node change.
 
 Relationship to ``tortoise/migrate_kinds.py`` (not a duplicate, not a
 replacement): that tool ``SET``s a kind PROPERTY in place over a live graph and
@@ -82,12 +86,15 @@ job is the layer relocation the other one cannot do.
    multi-label node under EVERY label it keeps (a ``keep`` preserves the label
    set verbatim, so a ``:Point:Object`` node the plan cannot move is still an
    ``:Object`` afterwards).
-7. **Counts reconcile, against a BOUND snapshot.** Nodes and edges in == out;
-   the output's id set is compared against the ids the PLAN declares (the moves'
+7. **Counts reconcile, against a BOUND snapshot.** Node count is preserved;
+   non-``HAS_KIND`` edges are preserved, while a moved entity's ``HAS_KIND``
+   edge is repointed or dropped (counted in
+   ``report["dropped"]["stale_has_kind_edges"]``); ``edges_preserved`` is the
+   OUTPUT edge count, and ``out["edge_count"]`` is reconciled to it. The
+   output's id set is compared against the ids the PLAN declares (the moves'
    ``dump_id``s plus the ids ``keeps`` names), not against the input it was
    built from; the moves and the keeps sum to the node count; every edge
-   endpoint is proved to exist in the output (``edges_preserved`` is asserted,
-   not restated). And the plan carries a fingerprint of the dump it was
+   endpoint is proved to exist in the output. And the plan carries a fingerprint of the dump it was
    validated against (``RetypePlan.dump_sha256``: each node's ``dump_id`` +
    identity + labels + kind + ``name`` + ``is_operator``), which ``apply_plan``
    recomputes and refuses on mismatch, while matching moves by *identity* and

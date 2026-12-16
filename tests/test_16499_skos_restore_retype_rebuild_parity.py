@@ -171,6 +171,16 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
     )
     assert len(snap["skos_schemes"]) == 1
     assert not any("ConceptScheme" in n["labels"] for n in snap["nodes"])
+    # Export-side guard: a Concept's behavior mapping is serialized to
+    # behaviorJson; the nested map is never emitted as a node property.
+    exported_concept_props = next(
+        n["props"] for n in snap["nodes"] if "Concept" in n["labels"]
+    )
+    assert "behavior" not in exported_concept_props
+    assert json.loads(exported_concept_props["behaviorJson"]) == {
+        "kindDefDeclared": True,
+        "extractable": True,
+    }
 
     proj = _make_proj()
     try:
@@ -197,6 +207,40 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
         restored_concept = hydrated.get_concept(concept_id)
         assert restored_concept is not None
         assert restored_concept.behavior == {"kindDefDeclared": True, "extractable": True}
+
+        # Restore-side guard: a legacy dump whose Concept node carries a nested
+        # `behavior` mapping must be normalized to behaviorJson on restore.
+        legacy_dump = {
+            "format": DUMP_FORMAT,
+            "dump_revision": 2,
+            "graph_name": "test_legacy_behavior",
+            "node_count": 1,
+            "edge_count": 0,
+            "nodes": [
+                {
+                    "dump_id": 1,
+                    "labels": ["Concept"],
+                    "props": {
+                        "id": concept_id,
+                        "slug": "legacy",
+                        "prefLabel": "Legacy",
+                        "behavior": {"kindDefDeclared": True, "extractable": True},
+                    },
+                }
+            ],
+            "edges": [],
+        }
+        legacy_g = proj.db.select_graph("test_skos_legacy_behavior")
+        restore_graph(legacy_g, legacy_dump)
+        legacy_props = legacy_g.ro_query(
+            "MATCH (c:Concept {id:$id}) RETURN properties(c)",
+            params={"id": concept_id},
+        ).result_set[0][0]
+        assert "behavior" not in legacy_props
+        assert json.loads(legacy_props["behaviorJson"]) == {
+            "kindDefDeclared": True,
+            "extractable": True,
+        }
 
         # _restore_into_temp_verify_swap reconciles expected_nodes with restored skos_schemes.
         swap_res = _restore_into_temp_verify_swap(
@@ -255,10 +299,31 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
         ).result_set == [[1]]
 
         # Fail-closed on malformed skos_schemes before touching target graph.
-        bad_g = proj.db.select_graph("test_skos_malformed")
+        class _NoWriteGraph:
+            def query(self, *args, **kwargs):
+                raise AssertionError(
+                    "restore_graph touched the target graph before validating"
+                )
+
+        non_list = {**dedup_dump, "skos_schemes": "not-a-list"}
         with pytest.raises(ValueError, match="skos_schemes"):
-            restore_graph(bad_g, {**dedup_dump, "skos_schemes": "not-a-list"})
-        assert "test_skos_malformed" not in proj.db.list_graphs()
+            restore_graph(_NoWriteGraph(), non_list)
+
+        missing_identity = {
+            **dedup_dump,
+            "skos_schemes": [
+                {
+                    "id": scheme_id,
+                    "slug": "custom:topics",
+                    "role": "topic",
+                    "governanceMode": "governed",
+                    "title": "Custom Topics",
+                },
+                {"role": "topic"},
+            ],
+        }
+        with pytest.raises(ValueError, match="skos_schemes"):
+            restore_graph(_NoWriteGraph(), missing_identity)
     finally:
         proj.close()
 
@@ -580,8 +645,9 @@ def test_rebuild_from_record_skos_edge_parity_and_relation_counts():
 
         # Live ConceptLinked fold also preserves extra properties in parity with
         # rebuild_from_record, strips envelope/audit metadata (recorded_by /
-        # actor_user_id / agent_id / recording_context / _skos_inferred), and
-        # JSON-encodes nested list-of-dict values safely for FalkorDB.
+        # actor_user_id / agent_id / recording_context / _skos_inferred /
+        # recorded_ts / point payload), and JSON-encodes nested list-of-dict
+        # values safely for FalkorDB.
         from tortoise import record_projection as rp
 
         logged_link = {
@@ -591,10 +657,13 @@ def test_rebuild_from_record_skos_edge_parity_and_relation_counts():
             "rel_type": "RELATED",
             "rationale": "live-parity",
             "evidence": [{"source": "curation"}],
+            "props": {"note": "record-prop"},
             "actor_user_id": "user-1",
             "agent_id": "agent-1",
             "recorded_by": {"harness": "claude-code", "model": "x"},
             "recording_context": {"surface": "mcp"},
+            "recorded_ts": "2026-01-01T00:00:00Z",
+            "point": {"someExtra": "should-not-leak"},
             "_skos_inferred": ["kind"],
         }
         rp_stmts = [
@@ -606,6 +675,7 @@ def test_rebuild_from_record_skos_edge_parity_and_relation_counts():
         assert stored_props == {
             "rationale": "live-parity",
             "evidence": [{"source": "curation"}],
+            "note": "record-prop",
         }
 
         with _live_write_scope("test_live_concept_linked_props"):
@@ -617,6 +687,7 @@ def test_rebuild_from_record_skos_edge_parity_and_relation_counts():
         assert live_props == [[{
             "rationale": "live-parity",
             "evidence": '[{"source": "curation"}]',
+            "note": "record-prop",
         }]]
 
         # Legacy record rows that already stored recorded_by/actor_user_id in

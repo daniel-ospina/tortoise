@@ -23,6 +23,7 @@ from tortoise.projection.entities import (
     has_usable_mitigation_strength,
     is_non_operator_payload,
 )
+from tortoise.record_projection import JOURNAL_ENVELOPE_KEYS
 from tortoise.source_identity import (
     SourceKey,
     resolve_source,
@@ -3826,13 +3827,19 @@ class _EdgeHandlers:
         # (2026-12-09 owner ruling: recorded_by / actor_user_id never land on
         # graph nodes or edges).
         envelope_and_audit_keys = frozenset({
-            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+            *JOURNAL_ENVELOPE_KEYS,
             "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
             "rel_type", "edge_type", "relType", "props",
             "actor_user_id", "agent_id", "recorded_by", "recording_context",
-            "_skos_inferred", "cache_tier", "embedding_width", "contains_session",
+            "cache_tier", "embedding_width", "contains_session",
             "embedding",
         })
+        # `_norm` splices a nested `point` payload over the event
+        # (`{**ev, **ev["point"]}`), so its keys reach the fold as top-level
+        # names. They are envelope payload, never edge properties.
+        point_payload = ev.get("point")
+        if isinstance(point_payload, Mapping):
+            envelope_and_audit_keys = envelope_and_audit_keys | frozenset(point_payload)
         edge_props: dict[str, Any] = {}
         raw_props = ev.get("props")
         if isinstance(raw_props, Mapping):
