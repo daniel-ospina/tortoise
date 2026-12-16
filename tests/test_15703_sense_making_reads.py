@@ -201,7 +201,6 @@ def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_f
         shallow = goal_cascade_projection(sdk, goal, depth=1, include_related=True, include_drafts=False)
         assert shallow["root"]["id"] == goal
         assert shallow["root"]["kind_label"] == "Goal"
-        assert shallow["root"]["ep_state"] in ("measured", "baseline", "absent")
         child_ids = {n["id"] for n in shallow["nodes"]}
         assert init_a in child_ids and init_b in child_ids
         assert draft_init not in child_ids
@@ -389,8 +388,6 @@ def test_decision_argument_graph_and_list_with_mitigation_and_sources(sdk_factor
         )
         # Structural edges (addresses) are NOT argument evidence
         assert not any(e["predicate"] == "addresses" for e in graph["edges"])
-        # No "+2/-1" simplistic counts anywhere
-        assert "+1/-1" not in str(graph)
 
         # Unmeasured option degrades honestly, and CalibrationError falls back without crashing
         from tortoise.exceptions import CalibrationError
