@@ -3446,10 +3446,6 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             "capture intake drain (%s) re-armed %s parked item(s) whose backoff "
             "elapsed — a parked row is not the end of a conversation's life",
             key, rearmed)
-        # The parked backoff and the org cooldown are both
-        # CAPTURE_INTAKE_REARM_AFTER_S; a row now due means that window has
-        # elapsed for this tenant, so the cooldown is cleared too.
-        _capture_intake_clear_org_cooldown(key)
     if _capture_intake_in_cooldown(key):
         # An org-wide refusal (402 quota / 409 recording-off) already probed
         # this tenant inside the cooldown window; leave its rows for later.

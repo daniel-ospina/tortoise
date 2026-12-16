@@ -261,6 +261,33 @@ def test_402_org_cooldown_short_circuits_drain_and_success_clears_it(
     assert counters.completed == n - 1
 
 
+def test_cooldown_is_not_cleared_by_an_unrelated_rearm(
+    monkeypatch: pytest.MonkeyPatch, intake,
+):
+    """Review cycle 1 finding: only a successful capture clears the cooldown.
+
+    An older parked row whose backoff is due must not re-arm its way through a
+    fresh org-wide cooldown; the drain still yields without claiming.
+    """
+    store, _counters, _clock = intake
+    now = 1_800_000_000.0
+    store.put(_item("ci_old", now - ci.CAPTURE_INTAKE_REARM_AFTER_S - 10))
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+    key = "org_1:None"
+    ha._CAPTURE_INTAKE_ORG_COOLDOWN[key] = time.monotonic() + 60.0
+    claims: list[int] = []
+    monkeypatch.setattr(
+        ha, "_capture_intake_claim_sync",
+        lambda org: (claims.append(1), None)[1])
+    asyncio.run(ha._capture_intake_drain(_org(), None, key))
+    assert claims == [], (
+        "a due re-arm cleared the fresh cooldown and let the drain claim "
+        "another row")
+    assert key in ha._CAPTURE_INTAKE_ORG_COOLDOWN
+    assert len(store.rows(state="queued")) >= 2
+
+
 @pytest.mark.parametrize("status,detail", [
     (409, {"code": ha._CAPTURE_RECORDING_DISABLED_CODE,
            "message": "Session recording is disabled for this team."}),
