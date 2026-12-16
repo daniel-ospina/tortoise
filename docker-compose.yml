@@ -23,14 +23,122 @@
 # auth_mode=none on a non-loopback bind is refused at startup. The sidecar's
 # requirepass + AOF are passed via REDIS_ARGS (the falkordb image entrypoint
 # ignores `command:` — it expands $REDIS_ARGS; see build/docker/run.sh).
+# ⛔ #15905: the sidecar password is NO LONGER a hardcoded default — the
+# one-shot `init-secrets` service generates it (or adopts an operator's
+# FALKORDB_PASSWORD / TORTOISE_DB_URI password on first upgrade) into the
+# `tortoise-secrets` volume at /secrets/falkordb_password, and the falkordb and
+# tortoise services read it from there. Nothing secret is ever written to the
+# repo checkout.
 #
 # Usage:  docker compose up -d
 #         tortoise daemon → http://localhost:8000 (MCP at /mcp)
 #         set TORTOISE_API_KEY below before exposing beyond localhost.
+#         Optional local Ollama:  docker compose --profile ollama up -d
 #         Host-side clients reach the sidecar at
-#         TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tortoise
+#         TORTOISE_DB_URI=docker://:<pw>@localhost:6379/tortoise where <pw> is
+#         the generated /secrets/falkordb_password (see docs/quickstart-selfhosted.md).
 #         (the falkordb service publishes 127.0.0.1:6379, loopback only).
 services:
+  init-secrets:
+    # #15905: one-shot secret bootstrap. Generates the FalkorDB password (and a
+    # static API key) into the tortoise-secrets volume ONCE, idempotently —
+    # nothing secret is ever written to the repo checkout. On first upgrade it
+    # ADOPTS an operator's existing FALKORDB_PASSWORD / the password already in
+    # TORTOISE_DB_URI / TORTOISE_API_KEY, so an upgrade never silently rotates a
+    # live credential (a fresh volume with nothing adopted gets a random 32-byte
+    # URL-safe value). `restart: "no"` + the falkordb/tortoise `depends_on`
+    # below gate the stack so /secrets/falkordb_password exists before anything
+    # reads it.
+    image: python:3.12-slim-bookworm
+    restart: "no"
+    environment:
+      FALKORDB_PASSWORD: "${FALKORDB_PASSWORD:-}"
+      FALKORDB_HOST: "${FALKORDB_HOST:-}"
+      ADOPT_DB_URI: "${TORTOISE_DB_URI:-}"
+      ADOPT_API_KEY: "${TORTOISE_API_KEY:-}"
+    volumes:
+      - tortoise-secrets:/secrets
+    entrypoint: ["python3", "-c"]
+    command:
+      - |
+        import os
+        import re
+        import secrets
+        from pathlib import Path
+        from urllib.parse import quote, unquote, urlsplit
+
+        # umask BEFORE mkdir/write: the volume root and every secret file are
+        # created private (0700 / 0600) from the first syscall — no window where
+        # a secret file exists world-readable before a later chmod.
+        os.umask(0o077)
+        root = Path(os.environ.get("SECRETS_DIR") or "/secrets")
+        root.mkdir(parents=True, exist_ok=True)
+        root.chmod(0o700)
+
+        def read_secret(name):
+            p = root / name
+            return p.read_text().strip() if p.exists() else ""
+
+        def write_secret(name, value):
+            p = root / name
+            p.write_text(value + "\n")
+            p.chmod(0o600)
+
+        # ── FalkorDB password: existing > adopted > generated ──────────────
+        pw = read_secret("falkordb_password")
+        # A `FALKORDB_*` / `TORTOISE_DB_URI` value in the host `.env` may describe
+        # an EXTERNAL database (its own host, its own password/charset) — such a
+        # value must never become the LOCAL sidecar's password nor abort this
+        # stack. Adoption therefore only applies to a LOCAL target: FALKORDB_HOST
+        # unset/localhost/127.0.0.1/falkordb, and a docker:// URI to one of those.
+        local_host = os.environ.get("FALKORDB_HOST", "").strip().lower()
+        local_target = local_host in ("", "localhost", "127.0.0.1", "falkordb")
+        if not pw and local_target:
+            pw = os.environ.get("FALKORDB_PASSWORD", "").strip()
+        if not pw:
+            uri = os.environ.get("ADOPT_DB_URI", "")
+            try:
+                parsed = urlsplit(uri)
+                host = (parsed.hostname or "").lower()
+                if (parsed.scheme == "docker" and parsed.password
+                        and host in ("localhost", "127.0.0.1", "falkordb")):
+                    pw = unquote(parsed.password)
+            except ValueError:
+                pw = ""
+        if pw:
+            # Only an ADOPTED (or previously stored) password needs the check.
+            # The falkordb image expands REDIS_ARGS UNQUOTED (word split +
+            # glob), so whitespace or glob/shell metacharacters — or a leading
+            # '-' — cannot be carried safely. Refuse loudly instead of shipping
+            # a broken stack.
+            if (not re.fullmatch(r"[A-Za-z0-9._~!@%+=:,/^-]+", pw)
+                    or pw.startswith("-")):
+                raise SystemExit(
+                    "init-secrets: the FalkorDB password contains characters "
+                    "the falkordb image's unquoted REDIS_ARGS expansion cannot "
+                    "carry (whitespace, quotes, glob or shell metacharacters, "
+                    "leading '-'). Adopt a URL-safe password (A-Za-z0-9._~-), "
+                    "or blank it to let init-secrets generate one.")
+        else:
+            # Generated: token_urlsafe's alphabet includes '-', so ~1 in 64
+            # draws starts with '-' — redraw until the value passes the same
+            # constraint instead of failing the boot on a random draw.
+            while True:
+                pw = secrets.token_urlsafe(32)
+                if not pw.startswith("-"):
+                    break
+        write_secret("falkordb_password", pw)
+        # Percent-encoded form for URI interpolation: the daemon percent-decodes
+        # userinfo (config.parse_uri_userinfo), so embedding the RAW password in
+        # a docker:// URI corrupts any password with '@' ':' '/' '#' '%'.
+        write_secret("falkordb_password_uri", quote(pw, safe=""))
+
+        # ── API key: existing > adopted > generated ─────────────────────────
+        key = read_secret("tortoise_api_key") or os.environ.get("ADOPT_API_KEY", "").strip()
+        if not key:
+            key = secrets.token_urlsafe(32)
+        write_secret("tortoise_api_key", key)
+
   tortoise:
     build:
       context: .
@@ -38,11 +146,43 @@ services:
     image: ghcr.io/daniel-ospina/tortoise-selfhost:local
     ports:
       - "127.0.0.1:8000:8000"   # loopback by default — expose deliberately
+    # #15905: build TORTOISE_DB_URI from the generated /secrets/falkordb_password
+    # (percent-encoded, since the daemon percent-decodes URI userinfo) when it
+    # is unset. This stack's daemon ALWAYS targets the `falkordb` sidecar here.
+    # ⛔ A host `.env` TORTOISE_DB_URI is deliberately NOT forwarded: `.env` is
+    # written for HOST-side clients (localhost:6379), and an `.env` copied from
+    # a pre-#15905 `.env.example` ships the hardcoded `falkordb` URI — inside
+    # the container that would point the daemon at ITSELF. To use an external
+    # FalkorDB, replace the URI below explicitly.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$${TORTOISE_DB_URI}" ]; then
+          export TORTOISE_DB_URI="docker://:$$(cat /secrets/falkordb_password_uri)@falkordb:6379/tortoise"
+        fi
+        exec uvicorn tortoise.selfhost:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 5
     environment:
-      TORTOISE_DB_URI: "docker://:falkordb@falkordb:6379/tortoise"
       # ⚠️ Set a strong key before exposing beyond localhost (auth_mode=static);
-      # unset + loopback bind → auth_mode=none (eval only).
-      TORTOISE_API_KEY: ""
+      # unset + loopback bind → auth_mode=none (eval only). A generated key is
+      # also written to /secrets/tortoise_api_key (adopt it by setting
+      # TORTOISE_API_KEY to its value in `.env` — the interpolation below
+      # forwards it into the container; compose `.env` is interpolation-only).
+      TORTOISE_API_KEY: "${TORTOISE_API_KEY:-}"
+      # ── #15905: BYO-LLM knobs — forwarded from `.env`, empty by default ────
+      # Compose `.env` is INTERPOLATION-ONLY: a key or URL set there reaches the
+      # container only through a `${VAR}` line in this map. Detection reads the
+      # daemon's REAL provider registries (the same key set as
+      # `tortoise.ingest._PROVIDERS` / `model_adapters._PROVIDER_KEY_ENV`):
+      # OPENROUTER_API_KEY → DEEPSEEK_API_KEY → OPENAI_API_KEY → GEMINI_API_KEY
+      # → VENICE_API_KEY, then local Ollama (`OLLAMA_HOST`, e.g.
+      # http://ollama:11434 for the optional `--profile ollama` sidecar).
+      # See docs/quickstart-selfhosted.md (A3).
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      VENICE_API_KEY: "${VENICE_API_KEY:-}"
+      OLLAMA_HOST: "${OLLAMA_HOST:-}"
       # ── #8543: the off-box backup target — DECLARE or DECLINE, never silent ──
       # Durability = the store's persistence PLUS an off-box copy. AOF on the
       # sidecar covers a crash; it does NOT cover a lost volume or host. Pick
@@ -100,7 +240,11 @@ services:
       # must outlive the container — /data is the persistent root the journal
       # default is gated on.
       - tortoise-data:/data
+      # #15905: read-only mount of the generated secrets (FalkorDB password).
+      - tortoise-secrets:/secrets:ro
     depends_on:
+      init-secrets:
+        condition: service_completed_successfully
       falkordb:
         condition: service_healthy
     restart: unless-stopped
@@ -115,31 +259,44 @@ services:
     image: falkordb/falkordb-server:v4.20.4
     ports:
       - "127.0.0.1:6379:6379"   # loopback only — host-side MCP configs reach the sidecar
-    environment:
-      # Entrypoint expands $REDIS_ARGS — `command:` is ignored by run.sh.
-      # #1786 (R4): automatic RDB BGSAVE is DISABLED (`--save ""` — the
-      # escaped spelling because run.sh expands $REDIS_ARGS UNQUOTED: a bare
-      # `--save` would reach redis-server as a flag with no value) — the
-      # eval's own ingest load triggered ~every-5-min forks of the 4.8 GB
-      # heap (server-side stalls > the 10 s socket bound → the verified
-      # write-path loss mechanism). AOF everysec is strictly more durable
-      # (appendonly yes already on) and the loader prefers AOF. The
-      # `--auto-aof-rewrite-min-size 1gb` bump prevents BGREWRITEAOF (also
-      # a fork) from firing on small growth mid-run (live aof_current_size
-      # ~167 MB). ⚠️ Task 3's preflight persistence gate (preflight.py — a
-      # separate owner's surface) does NOT exist yet: until it lands and is
-      # verified against the LIVE server, a drifted server (aof off + save
-      # empty) has NO tripwire in the repo — do not apply this config to a
-      # container carrying eval data without first landing that gate.
-      REDIS_ARGS: "--requirepass falkordb --appendonly yes --save \"\" --auto-aof-rewrite-min-size 1gb"
+    # #15905: REDIS_ARGS is built from the generated /secrets/falkordb_password by
+    # this entrypoint wrapper — the image's run.sh expands $REDIS_ARGS and
+    # ignores `command:`, so the password must be in the environment BEFORE
+    # run.sh runs (a `$(cat …)` INSIDE REDIS_ARGS would NOT be evaluated).
+    # #1786 (R4): automatic RDB BGSAVE is DISABLED (`--save ""` — the
+    # escaped spelling because run.sh expands $REDIS_ARGS UNQUOTED: a bare
+    # `--save` would reach redis-server as a flag with no value) — the
+    # eval's own ingest load triggered ~every-5-min forks of the 4.8 GB
+    # heap (server-side stalls > the 10 s socket bound → the verified
+    # write-path loss mechanism). AOF everysec is strictly more durable
+    # (appendonly yes already on) and the loader prefers AOF. The
+    # `--auto-aof-rewrite-min-size 1gb` bump prevents BGREWRITEAOF (also
+    # a fork) from firing on small growth mid-run (live aof_current_size
+    # ~167 MB). ⚠️ Task 3's preflight persistence gate (preflight.py — a
+    # separate owner's surface) does NOT exist yet: until it lands and is
+    # verified against the LIVE server, a drifted server (aof off + save
+    # empty) has NO tripwire in the repo — do not apply this config to a
+    # container carrying eval data without first landing that gate.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        export REDIS_ARGS="--requirepass $(cat /secrets/falkordb_password) --appendonly yes --save \"\" --auto-aof-rewrite-min-size 1gb"
+        exec /var/lib/falkordb/bin/run.sh
     volumes:
       - falkordb-data:/var/lib/falkordb/data
+      # #15905: read-only mount of the generated secrets (FalkorDB password).
+      - tortoise-secrets:/secrets:ro
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "falkordb", "ping"]
+      # #15905: authenticate with the generated password (REDISCLI_AUTH is the
+      # redis-cli env-var form of `-a`).
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$(cat /secrets/falkordb_password)\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
     # Resource parity for reproducible benchmark runs (issue #1146): bounds
     # the sidecar so prod-like runs don't silently get more/fewer resources.
     #
@@ -163,6 +320,24 @@ services:
     # 96-146 s RDB reload #7357 records instead of a fast, isolated death.
     memswap_limit: 8g
 
+  ollama:
+    # #15905: OPTIONAL local Ollama sidecar (not started by default — run
+    # `docker compose --profile ollama up -d`). Gives a self-hoster a local
+    # BYO-LLM without any API key; the daemon's auto-detection finds it when
+    # OLLAMA_HOST points at it — set `OLLAMA_HOST=http://ollama:11434` in `.env`
+    # (the tortoise service forwards it).
+    # Model-serving convenience, not benchmark-pinned: the engine-parity pin is
+    # the FalkorDB one above; Ollama tags may float.
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+
 volumes:
   falkordb-data:
   tortoise-data:
+  tortoise-secrets:
+  ollama-data:

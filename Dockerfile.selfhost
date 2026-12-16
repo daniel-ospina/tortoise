@@ -62,6 +62,15 @@ EXPOSE 8000
 RUN mkdir -p /data/events
 ENV TORTOISE_DB_PATH=/data/tortoise.db
 
+# ── #15905: the generated-secrets mount point. The `docker-compose.yml`
+# `init-secrets` service writes the generated FalkorDB password (and API key)
+# into the `tortoise-secrets` volume at /secrets (0700, files 0600), and the
+# falkordb/tortoise services mount it read-only. Created here so a bare
+# `docker run -v <secrets-volume>:/secrets:ro` of THIS image has a
+# correctly-permissioned bind target; the CONTENTS are owned by init-secrets,
+# never baked into this image (no secret may ship in an image layer).
+RUN mkdir -p /secrets && chmod 0700 /secrets
+
 # ── #15262 item 8: NOT `USER 10001` yet — see the measurement in
 # Dockerfile.hosted. The short version: Docker copies an image directory's
 # ownership into a named volume ONLY when that volume is EMPTY, so a

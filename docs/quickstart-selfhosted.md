@@ -55,14 +55,16 @@ pip install git+https://github.com/daniel-ospina/tortoise.git
 
 ### Option A — Docker compose (recommended, multi-writer)
 
-The repo ships a complete reference topology (`docker-compose.yml`): the daemon plus a **FalkorDB sidecar** with AOF on, a named volume, a healthcheck, and `TORTOISE_DB_URI` wired. This is the multi-writer path — safe for teams and multiple agents writing concurrently.
+The repo ships a complete reference topology (`docker-compose.yml`): the daemon plus a **FalkorDB sidecar** with AOF on, a named volume, a healthcheck, and `TORTOISE_DB_URI` wired from a **generated secret**. This is the multi-writer path — safe for teams and multiple agents writing concurrently.
 
 ```bash
 docker compose up -d          # daemon on http://localhost:8000 (MCP at /mcp)
 ```
 
-- The sidecar is bound to `127.0.0.1:6379` (loopback only) so host-side tools can reach it with `TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tortoise`.
-- Set a strong `TORTOISE_API_KEY` in `docker-compose.yml` before exposing beyond localhost.
+- **No hardcoded passwords.** On first boot the one-shot `init-secrets` service generates a random 32-byte FalkorDB password (and an API key) into the `tortoise-secrets` volume at `/secrets/` — nothing secret is ever written to the repo checkout, and the same secrets survive container restarts (the init is idempotent on re-run).
+- The sidecar is bound to `127.0.0.1:6379` (loopback only) so host-side tools can reach it with `TORTOISE_DB_URI=docker://:<pw>@localhost:6379/tortoise`, where `<pw>` is the generated password — retrieve it with `docker compose exec falkordb cat /secrets/falkordb_password`. For a password that was **adopted** and contains special characters, substitute the percent-encoded form (`docker compose exec falkordb cat /secrets/falkordb_password_uri`) — the daemon decodes URI userinfo, so the raw value can break the URI.
+- Set a strong `TORTOISE_API_KEY` in `.env` (or in `docker-compose.yml`) before exposing beyond localhost — the compose `tortoise` service forwards it into the container. A generated key is also written to `/secrets/tortoise_api_key` (read it with `docker compose exec tortoise cat /secrets/tortoise_api_key`); the daemon does **not** auto-arm it — set `TORTOISE_API_KEY` to that value (or your own) to enable static auth.
+- **Upgrading from a previous install:** `requirepass` is server config, NOT stored in the RDB/AOF data files — an existing `falkordb-data` volume loads fine under a newly generated password. An existing `.env` copied from the old `.env.example` carries `FALKORDB_PASSWORD=falkordb` (and a `TORTOISE_DB_URI` with the `falkordb` password): `init-secrets` **adopts** that value, so the password does not change and existing host-side clients keep working — no action needed. ⚠️ A deployment that ran with **no `.env`** (the old compose hardcoded the `falkordb` password) has nothing to adopt: on the first upgrade `init-secrets` generates a random password, so set `FALKORDB_PASSWORD=falkordb` in `.env` **before** the first `docker compose up` to keep the old password, or update host-side clients to the generated password (retrieved above) — a client still on the old `docker://:falkordb@localhost:6379/tortoise` URI gets NOAUTH. To **rotate** to a generated password instead, remove the stored secret (blanking `.env` alone does not rotate it — the secrets volume takes precedence): `docker compose down && docker volume rm <project>_tortoise-secrets`, blank `FALKORDB_PASSWORD` / `TORTOISE_DB_URI` in `.env`, then `docker compose up -d`. Existing clients configured with the old `docker://:falkordb@localhost:6379/tortoise` URI must then switch to the generated password (retrieved above). The compose daemon always targets the `falkordb` service: a host-side `TORTOISE_DB_URI` in `.env` is NOT forwarded into the container (it is written for `localhost` clients) — its password is adopted only when it is a local `docker://` URI to the sidecar (and `FALKORDB_PASSWORD` only when `FALKORDB_HOST` is local/unset). The adopted password must carry no whitespace, quotes, glob or shell metacharacters and must not start with `-` — the `falkordb` image expands `REDIS_ARGS` unquoted.
 
 > **What this path survives, scoped to AOF:** the sidecar's AOF `everysec` survives
 a process or container crash — **≤1 s** of lost writes. It does **not** survive
@@ -105,13 +107,55 @@ retention triple (24 hourly + 7 daily + 4 weekly).
   end-to-end yet, which is why the posture doc's self-hosted row is honest about
   what is *verified* rather than merely *stored*.
 
+#### Option A3 — BYO-LLM auto-detection (zero-config)
+
+The daemon auto-detects which LLM provider you have available at boot and logs
+**one structured line** (`BYO-LLM: …`) — no mandatory `.env` editing. Detection
+is derived from the daemon's own provider registries (first match wins):
+
+1. A hosted provider key — the session-extraction registry's key set, in
+   registration order: `OPENROUTER_API_KEY` → `DEEPSEEK_API_KEY` →
+   `OPENAI_API_KEY` → `GEMINI_API_KEY` → `VENICE_API_KEY` (presence only; no
+   call is made).
+2. **Local Ollama** — `OLLAMA_HOST` when set, else `http://localhost:11434`,
+   verified by `GET /api/tags` returning a JSON `models` list (the
+   structured-JSON capability check). Used through the `ollama:<model>` model
+   spec (e.g. `tortoise-ingest --point-model ollama:llama3.2`), whose
+   `OllamaModel` resolves the SAME base (there is no silent fallback to another
+   URL). A local Ollama sidecar is available as an optional compose profile:
+   `docker compose --profile ollama up -d` — then point the daemon at it with
+   `OLLAMA_HOST=http://ollama:11434`.
+
+⚠️ `ANTHROPIC_API_KEY` and LM Studio are **not** detected: no daemon code path
+routes Anthropic (the hosted lane records the #722 decision that its presence
+must not count as a provider) or reads an LM Studio base URL. The signal names
+only providers the daemon can actually use.
+
+When nothing is found the daemon prints an actionable hint and still boots and
+serves. No secret value is ever logged — only the provider name and, where a
+local server exposes one, the model id.
+
+In the compose stack the `tortoise` service forwards these knobs from `.env`
+(`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`,
+`VENICE_API_KEY`, `OLLAMA_HOST`) — compose's `.env` is interpolation-only, so a
+value set there reaches the container only through that mapping. Detection
+runs once at daemon startup (not at module import), in the background so it
+never delays the bind.
+
+**The `agent-host` pattern is deliberately excluded.** Routing the daemon
+through the operator's local Claude Code / Codex CLI subscription would send
+traffic through a subscription whose ToS binds the CLI to one human operator —
+provider API keys + local Ollama cover the BYO-LLM surface without that risk
+(decision recorded on #15905).
+
 ### Option B — Bare container (multi-writer variant) *(requires Docker)*
 
 Same image, standalone — useful when you don't want the full compose stack:
 
 ```bash
+# generate a strong password first, e.g.:  python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 docker run -d --name tortoise-falkordb -p 127.0.0.1:6379:6379 \
-  -e REDIS_ARGS="--requirepass falkordb --appendonly yes" \
+  -e REDIS_ARGS="--requirepass <your-password> --appendonly yes" \
   falkordb/falkordb-server:v4.20.4
 ```
 
@@ -121,7 +165,7 @@ an aggregate with a property column — `OPTIONAL MATCH (s) RETURN count(s) AS n
 s.harness AS h` — and the process EXITS, so it reads as an unreachable database
 rather than a crash. This is the same pin the compose stack above uses.
 
-Point Tortoise at it with `TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tortoise`.
+Point Tortoise at it with `TORTOISE_DB_URI=docker://:<your-password>@localhost:6379/tortoise`.
 
 ⚠️ Auth/AOF go via the **`REDIS_ARGS` env var** — the falkordb image entrypoint ignores command-line args. A bare `--requirepass` as a run arg silently starts a passwordless sidecar. This variant runs only the sidecar (no daemon), so the off-box backup target is still **your** setup step — see [Option A2](#option-a2--the-off-box-backup-target-is-part-of-setup-declare-or-decline).
 
@@ -135,7 +179,7 @@ Point Tortoise at it with `TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tor
 
 | Env var | Used with | Example |
 |---|---|---|
-| `TORTOISE_DB_URI` | Docker (Option A/B) | `docker://:falkordb@localhost:6379/tortoise` |
+| `TORTOISE_DB_URI` | Docker (Option A/B) | `docker://:<generated-password>@localhost:6379/tortoise` (see step above — `<generated-password>` is read from `/secrets/falkordb_password`) |
 | `TORTOISE_DB_PATH` | Embedded (Option C) | `~/.tortoise/tortoise.db` (the default) |
 | `TORTOISE_EVENT_LOG_BASE_DIR` | Rebuild journal (daemon) | `/data/events` — set by `docker-compose.yml`; the daemon also defaults it when `/data` is a mount. Per-graph JSONL: `derived = replay(journal)`, so `tortoise rebuild --dir` can reconstruct the graph. It is the **REBUILD source, not the durability mechanism** — see [docs/durability-posture.md](durability-posture.md) |
 
@@ -175,7 +219,7 @@ session/meeting Event for session exports. It is idempotent across runs
 (re-runs converge to `skipped`).
 
 ```bash
-tortoise index directory ~/notes --db docker://:falkordb@localhost:6379/tortoise
+tortoise index directory ~/notes --db "docker://:<generated-password>@localhost:6379/tortoise"
 # stdout: ONE JSON line = the honest summary — the machine contract
 #   {"directory": ..., "corpus_name": ..., "file_count": 3, "indexed": 3,
 #    "updated": 0, "skipped": 0, "failed": 0, "aborted": 0, "ignored": 0,
@@ -717,7 +761,7 @@ Output:
 
 **Mine into your graph** — add `--db` to project Points into FalkorDB
 (embedded path: `--db ~/.tortoise/tortoise.db`; Docker URI: `--db
-docker://:falkordb@localhost:6379/tortoise`). Points land as **draft** in a
+docker://:<generated-password>@localhost:6379/tortoise`). Points land as **draft** in a
 W-3-gated batch — the SDK/MCP path returns `batch_status` in its result; the
 CLI prints event/point/operator counts (watch for `FalkorDB unavailable`
 warnings, which mean projection failed and you're in log-only mode). Review
@@ -824,7 +868,7 @@ Full data flow, and the two LaunchAgents that switch it on:
 - **`pip` refuses to install ("externally-managed-environment")** — you're on Homebrew/Ubuntu system Python. Create and activate a venv first (step 1).
 - **MCP client can't find the module / tools never load** — the `python3` in the MCP config is a different interpreter than the venv you installed into. Use the venv's absolute path.
 - **`tortoise serve` exits immediately with "Neither TORTOISE_DB_URI nor TORTOISE_DB_PATH is set"** — set one in the MCP client's `env` block (step 5).
-- **Port 6379 already in use** — another container/process (local redis, another compose stack) is on it. Remap the sidecar: `-p 127.0.0.1:16380:6379` (Option B) or edit the compose `ports:` entry, then use `docker://:falkordb@localhost:16380/tortoise`.
+- **Port 6379 already in use** — another container/process (local redis, another compose stack) is on it. Remap the sidecar: `-p 127.0.0.1:16380:6379` (Option B) or edit the compose `ports:` entry, then use `docker://:<generated-password>@localhost:16380/tortoise`.
 - **Upgrading** — clone: `git pull && pip install -e .`; direct install: `pip install -U git+https://github.com/daniel-ospina/tortoise.git`.
 - **`tortoise doctor` shows a Docker ❌** — expected in embedded-only mode (no container running). The graph-health check runs against the resolved DB target; `doctor --db <uri|path>` and `doctor --path` explicitly target a specific DB, and the bare `doctor` invocation works without extra flags.
 - **`tortoise doctor` reports a `Credentials` or `Hosted` row you did not expect** — when a hosted
