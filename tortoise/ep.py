@@ -492,6 +492,9 @@ class TortoiseEP:
         # epoch here would let a no-op pass clear flags it never recomputed.
         self._run_ep_version: int = -1
         self._flush_skipped: bool = False
+        # #16404: read-only truth-store overlay for a record-first decision
+        # scenario. ``None`` on every ordinary engine/run.
+        self._scenario_overlay = None
 
     def _hop_query(self, cypher: str, params: dict, *, hop: int | None,
                    phase: str, frontier_size: int | None) -> list:
@@ -586,6 +589,25 @@ class TortoiseEP:
                 # prior → confidence erodes monotonically).
                 if is_baseline:
                     self._immutable_priors.add(cid)
+            overlay = getattr(self, "_scenario_overlay", None)
+            if isinstance(overlay, dict):
+                ov_nodes = overlay.get("nodes") or {}
+                ov_labels = overlay.get("labels") or {}
+                from .weights import point_prior_from_record_props
+
+                for cid in affected_claims:
+                    if cid in self._node_cache:
+                        continue
+                    props = ov_nodes.get(cid)
+                    if not isinstance(props, dict):
+                        continue
+                    if ((ov_labels.get(cid) or "Point")
+                            not in EPISTEMIC_LABELS):
+                        continue
+                    _a, _b, _immutable = point_prior_from_record_props(props)
+                    self._node_cache[cid] = (float(_a), float(_b))
+                    if _immutable:
+                        self._immutable_priors.add(cid)
 
         for rel in ("IMPL", "NAND"):
             rows = []
@@ -646,6 +668,32 @@ class TortoiseEP:
                     ))
             for src, tgt, rel, ma, mb in back_rows:
                 self._back_cache[(src, tgt, rel)] = (float(ma), float(mb))
+            overlay = getattr(self, "_scenario_overlay", None)
+            if isinstance(overlay, dict):
+                ov_ops = overlay.get("operators") or {}
+                for _op_id, _entry in ov_ops.items():
+                    if not isinstance(_entry, dict):
+                        continue
+                    _op_type = ((_entry.get("props") or {}).get("op_type")
+                                or "IMPL")
+                    _rel = mechanism_rel_type(_op_type)
+                    for _e in _entry.get("edges") or []:
+                        _tgt = _e.get("tgt")
+                        if isinstance(_tgt, str) and _tgt:
+                            self._msg_cache.setdefault(
+                                (_op_id, _tgt, _rel), (0.0, 0.0))
+                for _edge in overlay.get("direct_edges") or []:
+                    if not isinstance(_edge, dict):
+                        continue
+                    _src = _edge.get("src")
+                    _tgt = _edge.get("tgt")
+                    _rel = _edge.get("rel")
+                    if (isinstance(_src, str) and isinstance(_tgt, str)
+                            and _rel in ("IMPL", "NAND")):
+                        self._msg_cache.setdefault(
+                            (_src, _tgt, _rel), (0.0, 0.0))
+                        self._back_cache.setdefault(
+                            (_src, _tgt, _rel), (0.0, 0.0))
 
     def _flush_cache(self) -> bool:
         """Write all cached data back to FalkorDB in batch.
@@ -2117,7 +2165,17 @@ class TortoiseEP:
                 _q, {"ids": list(ids)}, hop=hop, phase="draft_filter",
                 frontier_size=len(ids),
             ))
-        return {r[0] for r in rows}
+        draft_ids = {r[0] for r in rows}
+        overlay = getattr(self, "_scenario_overlay", None)
+        if isinstance(overlay, dict):
+            ov_nodes = overlay.get("nodes") or {}
+            for cid in ids:
+                if cid in draft_ids:
+                    continue
+                props = ov_nodes.get(cid)
+                if isinstance(props, dict) and props.get("status") == "draft":
+                    draft_ids.add(cid)
+        return draft_ids
 
     def _live_neighbors_many(self, node_ids: list[str], include_draft: bool,
                              label: str) -> list[str]:
@@ -2219,7 +2277,19 @@ class TortoiseEP:
         if not affected_claims:
             return factors
 
-        from .weights import compute_operator_weight, NAND_BASE_WEIGHT  # noqa: I001
+        from .weights import (  # noqa: I001
+            compute_operator_weight,
+            compute_operator_weight_from_props,
+            NAND_BASE_WEIGHT,
+        )
+        overlay = getattr(self, "_scenario_overlay", None)
+        if not isinstance(overlay, dict):
+            overlay = None
+        ov_nodes = (overlay.get("nodes") or {}) if overlay else {}
+        ov_labels = (overlay.get("labels") or {}) if overlay else {}
+        ov_ops = (overlay.get("operators") or {}) if overlay else {}
+        ov_direct = (overlay.get("direct_edges") or []) if overlay else []
+        resident_op_ids: set[str] = set()
 
         # Batch 1: all operators connected to any affected claim. An operator
         # is a Point with is_operator=true OR an op_type (legacy nodes — the
@@ -2252,8 +2322,31 @@ class TortoiseEP:
                 phase="factor_extraction", frontier_size=len(affected_claims),
             ))
         for op_id, op_type, label, direction in rows:
+            resident_op_ids.add(op_id)
             if op_id not in op_info:
                 op_info[op_id] = (op_type, label, direction)
+        if overlay:
+            for _op_id, _entry in ov_ops.items():
+                if not isinstance(_entry, dict) or _op_id in resident_op_ids:
+                    continue
+                _oedges = _entry.get("edges") or []
+                if not any(_e.get("tgt") in affected_claims for _e in _oedges):
+                    continue
+                _op_props = _entry.get("props") or {}
+                if ending_axes(
+                        _op_props.get("status"),
+                        bool(_op_props.get("outdated")),
+                        is_closed=_op_props.get("isClosed"),
+                        stage_slot=_op_props.get("pipelineSlot")):
+                    continue
+                if not include_draft and _op_props.get("status") == "draft":
+                    continue
+                if _op_id not in op_info:
+                    op_info[_op_id] = (
+                        _op_props.get("op_type"),
+                        _op_props.get("label"),
+                        _op_props.get("direction"),
+                    )
 
         # Batch 3: operator-less direct edges (#888 W5, ONTOLOGY v3.5 §8
         # reification rule). A direct IMPL/NAND edge between two plain Points
@@ -2349,6 +2442,70 @@ class TortoiseEP:
                         continue
                     _seen_dir.add(_row[0])
                     dir_rows.append(tuple(_row[1:]))
+        if overlay and ov_direct:
+            # Resident direct edges carry no explicit idx in FalkorDB (the
+            # bare MERGE writes none), so their key normalizes to 0 while an
+            # overlay row keeps its own `idx` — parallel edges stay distinct
+            # exactly as the resident arm's `id(r)` key keeps them (#16404 F1).
+            _resident_direct_keys = {(e[0], e[1], e[2], 0) for e in dir_rows}
+            for _edge in ov_direct:
+                if not isinstance(_edge, dict):
+                    continue
+                _src = _edge.get("src")
+                _tgt = _edge.get("tgt")
+                _rel = _edge.get("rel")
+                if _rel not in ("IMPL", "NAND"):
+                    continue
+                if _src not in affected_claims and _tgt not in affected_claims:
+                    continue
+                _idx = _edge.get("idx")
+                if not isinstance(_idx, int) or isinstance(_idx, bool):
+                    _idx = 0
+                _seen_key = (_src, _tgt, _rel, _idx)
+                if _seen_key in _resident_direct_keys:
+                    continue
+                _sp = ov_nodes.get(_src) or {}
+                _tp = ov_nodes.get(_tgt) or {}
+                # #2422 parity: the resident Batch-3 query gates BOTH endpoints
+                # on `live_a`/`live_b` (terminal word/flag/position/draft), so a
+                # terminal endpoint drops the factor there. Mirror the operator
+                # overlay arm's gate here — otherwise the hydrated ranking
+                # admits a factor its resident twin drops.
+                if any(
+                    ending_axes(
+                        _props.get("status"),
+                        bool(_props.get("outdated")),
+                        is_closed=_props.get("isClosed"),
+                        stage_slot=_props.get("pipelineSlot"),
+                    ) or (not include_draft
+                          and _props.get("status") == "draft")
+                    for _props in (_sp, _tp)
+                ):
+                    continue
+                _s_iso = _sp.get("is_operator")
+                _t_iso = _tp.get("is_operator")
+                if not ((_s_iso is None or _s_iso is False)
+                        and _sp.get("op_type") is None):
+                    continue
+                if not ((_t_iso is None or _t_iso is False)
+                        and _tp.get("op_type") is None):
+                    continue
+                _slbl = ov_labels.get(_src) or "Point"
+                _tlbl = ov_labels.get(_tgt) or "Point"
+                if _slbl not in ("Point", "Subject", "Object", "Event"):
+                    continue
+                if _tlbl not in ("Point", "Subject", "Object", "Event"):
+                    continue
+                _resident_direct_keys.add(_seen_key)
+                dir_rows.append((
+                    _src, _tgt, _rel,
+                    _edge.get("direction") or "bidirectional",
+                    _edge.get("weight"),
+                    _sp.get("status"), _tp.get("status"),
+                    _sp.get("claimClass") or "asserted",
+                    _tp.get("claimClass") or "asserted",
+                    [_slbl], [_tlbl],
+                ))
         for (src_id, tgt_id, rel, direction, weight,
              src_status, tgt_status, src_cls, tgt_cls,
              src_labels, tgt_labels) in dir_rows:
@@ -2474,6 +2631,31 @@ class TortoiseEP:
             {"ids": list(op_info.keys())}, hop=None,
             phase="factor_extraction", frontier_size=len(op_info),
         )
+        if overlay:
+            for _op_id in op_info:
+                if _op_id in resident_op_ids:
+                    continue
+                _entry = ov_ops.get(_op_id) or {}
+                _oedges = sorted(
+                    _entry.get("edges") or [],
+                    key=lambda e: (
+                        e.get("idx") if isinstance(e.get("idx"), int) else 0,
+                        str(e.get("tgt")),
+                    ),
+                )
+                for _e in _oedges:
+                    _cid = _e.get("tgt")
+                    _props = ov_nodes.get(_cid) or {}
+                    _lbl = ov_labels.get(_cid) or "Point"
+                    rows.append((
+                        _op_id, _cid, _e.get("idx"),
+                        _props.get("status"),
+                        bool(_props.get("outdated")),
+                        bool(_props.get("isClosed")),
+                        _props.get("pipelineSlot"),
+                        _props.get("claimClass") or "asserted",
+                        [_lbl], _props.get("is_operator"),
+                    ))
         for (op_id, claim_id, idx, status, outdated, is_closed, stage_slot,
              input_cls, input_labels, is_operator) in rows:
             op_inputs[op_id].append(claim_id)
@@ -2689,7 +2871,21 @@ class TortoiseEP:
                     })
                 continue
             direction = effective
-            weight = compute_operator_weight(self.proj, op_id)
+            if overlay and op_id not in resident_op_ids and op_id in ov_ops:
+                _entry = ov_ops.get(op_id) or {}
+                _op_props = _entry.get("props") or {}
+                _oedges = _entry.get("edges") or []
+                _input_ops = sum(
+                    1 for _e in _oedges
+                    if (ov_nodes.get(_e.get("tgt")) or {}).get(
+                        "is_operator") is True)
+                weight = compute_operator_weight_from_props(
+                    _op_props,
+                    input_ops_count=_input_ops,
+                    mitigation_rows=_entry.get("mitigations") or (),
+                )
+            else:
+                weight = compute_operator_weight(self.proj, op_id)
             factors.append((op_id, op_type, input_ids, weight, label, direction))
         return factors
 
@@ -3238,7 +3434,8 @@ class TortoiseEP:
     )
 
     def scenario(self, scope, *, max_iter: int | None = None,
-                 tol: float | None = None, seed: int = 0) -> dict:
+                 tol: float | None = None, seed: int = 0,
+                 _overlay: dict | None = None) -> dict:
         """Compute EP over a caller-supplied scope WITHOUT persisting anything.
 
         #15147 S8 — the non-persisting calculation arm. Computes the posterior
@@ -3380,6 +3577,15 @@ class TortoiseEP:
             tol=run_tol,
             evidence=dict(self._evidence), emit=None,
         )
+        if _overlay is None:
+            _provider = getattr(self, "_record_overlay_provider", None)
+            if not callable(_provider):
+                _provider = getattr(
+                    self.proj, "_record_overlay_provider", None)
+            if callable(_provider):
+                _overlay = _provider(interior)
+        if _overlay is not None:
+            work._scenario_overlay = _overlay
         return work._scenario_compute(interior, seed=seed)
 
     def _scenario_compute(self, interior: list[str], *, seed: int) -> dict:
@@ -3807,6 +4013,27 @@ class TortoiseEP:
                 if participates:
                     participating.add(cid)
             remaining = [cid for cid in remaining if cid not in resolved]
+        # #16404: hydrate any scope id missing from the FalkorDB cache from the
+        # read-only truth-store overlay (record-first / evicted nodes).
+        overlay = getattr(self, "_scenario_overlay", None)
+        if remaining and isinstance(overlay, dict):
+            ov_nodes = overlay.get("nodes") or {}
+            ov_labels = overlay.get("labels") or {}
+            for cid in remaining:
+                props = ov_nodes.get(cid)
+                if not isinstance(props, dict):
+                    continue
+                if (ov_labels.get(cid) or "Point") not in EPISTEMIC_LABELS:
+                    continue
+                resolved.add(cid)
+                iso = props.get("is_operator")
+                operator_shaped = not (iso is None or iso is False)
+                ending = ending_axes(
+                    props.get("status"), bool(props.get("outdated")),
+                    is_closed=props.get("isClosed"),
+                    stage_slot=props.get("pipelineSlot"))
+                if not operator_shaped and not ending:
+                    participating.add(cid)
         return participating, resolved
 
     def _read_committed_beliefs(self, node_ids: list[str]
@@ -3832,6 +4059,18 @@ class TortoiseEP:
             ))
         for nid, a, b in rows:
             out[nid] = (float(a), float(b))
+        overlay = getattr(self, "_scenario_overlay", None)
+        if isinstance(overlay, dict):
+            ov_nodes = overlay.get("nodes") or {}
+            from .weights import point_prior_from_record_props
+
+            for nid in node_ids:
+                if nid in out:
+                    continue
+                props = ov_nodes.get(nid)
+                if isinstance(props, dict):
+                    _a, _b, _immutable = point_prior_from_record_props(props)
+                    out[nid] = (float(_a), float(_b))
         return out
 
     def run(self, operator_ids: list[str], max_hops: int | None = 2,

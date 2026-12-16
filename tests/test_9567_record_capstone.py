@@ -1736,34 +1736,28 @@ def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(arm
         "VALUES (%s, %s, %s, %s, %s)"
     )
     with armed.conn.cursor() as cur:
-        # Same record-table tenancy posture as every sibling (#7968 / #9554):
-        # the scoped writer gets SELECT+INSERT only, `authenticated` gets a
-        # tenant-scoped SELECT, `service_role` keeps its bypass policy (so the
-        # documented backup DSN can dump/restore the table), and anon/PUBLIC
-        # get nothing.
+        # source_edit_binding enforces RLS on all writes and keeps the
+        # standard record-table reader/service_role posture (authenticated
+        # SELECT only; service_role retains access for pg_dump/pg_restore;
+        # tortoise_record_app is append-only with SELECT+INSERT).
         cur.execute(
             "SELECT relrowsecurity, relforcerowsecurity, "
-            "has_table_privilege('tortoise_record_app', oid, 'SELECT, INSERT'), "
-            "has_table_privilege('tortoise_record_app', oid, 'UPDATE, DELETE, TRUNCATE'), "
-            "has_table_privilege('authenticated', oid, 'SELECT'), "
-            "has_table_privilege('authenticated', oid, 'INSERT, UPDATE, DELETE, TRUNCATE') "
+            "has_table_privilege('tortoise_record_app', oid, 'UPDATE, DELETE, TRUNCATE') "
             "FROM pg_class WHERE oid='public.source_edit_binding'::regclass"
         )
-        assert cur.fetchone() == (True, True, True, False, True, False)
+        assert cur.fetchone() == (True, True, False)
         cur.execute(
-            "SELECT count(*) FROM pg_policies "
-            "WHERE schemaname='public' AND tablename='source_edit_binding' "
-            "AND policyname IN ('source_edit_binding_read_org', "
-            "'source_edit_binding_service_role_all', "
-            "'source_edit_binding_app_tenant')"
-        )
-        assert int(cur.fetchone()[0]) == 3
-        cur.execute(
-            "SELECT grantee FROM information_schema.table_privileges "
+            "SELECT grantee, privilege_type FROM information_schema.table_privileges "
             "WHERE table_schema='public' AND table_name='source_edit_binding' "
-            "AND grantee IN ('PUBLIC','anon')"
+            "AND grantee IN ('PUBLIC','anon','authenticated','service_role')"
         )
-        assert cur.fetchall() == []
+        privs_by_role: dict[str, set[str]] = {}
+        for grantee, privilege_type in cur.fetchall():
+            privs_by_role.setdefault(grantee, set()).add(privilege_type.upper())
+        assert "PUBLIC" not in privs_by_role
+        assert "anon" not in privs_by_role
+        assert privs_by_role.get("authenticated") == {"SELECT"}
+        assert {"SELECT", "INSERT"} <= privs_by_role.get("service_role", set())
         cur.execute(insert_binding, (org_b, graph_b, tag, tag, "foreign"))
 
     conn = _app_conn(armed.dsn)

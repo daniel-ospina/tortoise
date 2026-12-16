@@ -6682,9 +6682,12 @@ class _EntityHandlers:
             # SET-ON-CREATE-ONLY via `coalesce`: #398's never-overwrite
             # contract — a node that already carries an authoritative
             # `sourceKind` (a stub, a connector Source, a session Source)
-            # keeps it, and a partial re-write cannot change it.
-            "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
-            "    s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
+            # keeps it, and a partial re-write cannot change it. Order keeps
+            # `s.kindConceptId` reading pre-write `s.sourceKind` (server SET).
+            "    s.kindConceptId=coalesce(s.kindConceptId, "
+            "        CASE WHEN coalesce(s.sourceKind, '') IN ['', $sk] THEN $kcid END), "
+            "    s.sourceKind=CASE WHEN s.sourceKind = '' THEN 'document' "
+            "        ELSE coalesce(s.sourceKind, 'document') END, "
             # #5422: the document :Source's version anchor (ONTOLOGY §4.6 —
             # the hash names a version, identity is `url`). Gated so a write
             # that CARRIES no hash ($ch IS NULL) or an EMPTY one ($ch = '' —

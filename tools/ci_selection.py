@@ -3061,26 +3061,13 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # old version, and the only detector (`--check`, or the
              # byte-for-byte pin) asleep on the one diff that moved it.
              "tools/gen_placement_table.py",
-             # The epic's "what EXISTS" ledger, `08-hosted-prerequisites.md`.
-             # The §A1 census pin that originally motivated this entry was
-             # retired with the doc-reading tests (AGENTS.md — measuring the
-             # artifact is not measuring the product), but live pins in
-             # `tests/test_record_schema_placement.py` still read this file
-             # (§A1/§A8/§R8), so a docs-only edit must select `core` too. That
-             # path is under `docs/` (a NON_PYTHON_PREFIXES entry) and matches
-             # no SOURCE_PATTERNS row. Pinned by
+             # #9555 / #9638 review P3: ensure docs-only edits to
+             # `08-hosted-prerequisites.md` §A1 still trigger `core` rather than
+             # taking the docs-only early return. Pinned by
              # tests/test_ci_selection.py::test_record_schema_pin_runs_on_migration_or_doc_change.
              "docs/epics/2026-10-10-7879-postgres-record/08-hosted-prerequisites.md",
-             # The routing index `docs/00_index.md`, whose #7879 row routes readers
-             # into the epic ledger and is read by live pins in
-             # `tests/test_record_schema_placement.py` (the armed-state claim and
-             # the retired-sentence guard). The census pin that first motivated
-             # this entry was retired with the other doc-reading tests. That path
-             # is under `docs/` (a NON_PYTHON_PREFIXES entry) and matches no
-             # SOURCE_PATTERNS row, so an index-only edit filtered to
-             # `changed == []` would take the docs-only early return. The `core`
-             # registration cannot fix this on its own: a surface's test_files
-             # only run when that surface is ALREADY selected. Pinned by
+             # #9638 review P1: ensure docs-only edits to `docs/00_index.md`'s
+             # #7879 row also trigger `core`. Pinned by
              # tests/test_ci_selection.py::test_record_schema_pin_runs_on_migration_or_doc_change.
              "docs/00_index.md",
              # #10704 review P2: the census doc those pins READ. Every claim

@@ -17351,6 +17351,9 @@ class TortoiseSDK:
         # env-pair answer still applies wherever nothing carried a value — the
         # #9188 fail-closed direction, not a widened one.
         self._proj._record_tenant = getattr(self, "_record_tenant", None)
+        # #16404: expose the read-only truth-store overlay provider to an EP
+        # constructed directly on this projection as well as via `_get_ep`.
+        self._proj._record_overlay_provider = self._record_scenario_overlay
         return self._proj
 
     def _resolve_sdk_kind_concept_id(
@@ -18464,6 +18467,860 @@ class TortoiseSDK:
                     and ev.get("id") in (src_id, tgt_id)):
                 exists = False
         return exists
+
+    # ── #16404: read-only truth-store decision / scenario hydration ──
+
+    def _truth_store_source(self):
+        """Return ``("pg", (org, graph))``, ``("jsonl", None)`` or ``None``."""
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            return ("pg", pg_scope)
+        if (getattr(self, "_event_log_path", None)
+                and self._has_unprojected_jsonl_writes()):
+            return ("jsonl", None)
+        return None
+
+    @contextlib.contextmanager
+    def _truth_snapshot_scope(self):
+        """Share ONE JSONL journal fold across a single read-only call (#16404).
+
+        ``_rank_options`` consults the truth store through four readers
+        (decision lookup, participation, one-hop, overlay); without this scope
+        each one re-walked and re-parsed the whole journal. The holder lives
+        only for the duration of the call, so a later journal append is still
+        seen by the next read — no cross-call cache.
+        """
+        stack = getattr(self, "_journal_snapshot_stack", None)
+        if stack is None:
+            stack = []
+            self._journal_snapshot_stack = stack
+        stack.append({})
+        try:
+            yield
+        finally:
+            stack.pop()
+
+    def _journal_truth_snapshot(self) -> dict:
+        """Fold the configured JSONL journal into a bounded read-only snapshot.
+
+        Used only when Postgres is unarmed AND unprojected journal writes exist
+        (#16404). The fold mirrors the cache projection's node/edge shapes so the
+        scenario layer can read it through the same pure-props helpers.
+
+        Inside :meth:`_truth_snapshot_scope` one fold is shared by every reader
+        in that call; outside a scope it folds afresh on every call.
+        """
+        stack = getattr(self, "_journal_snapshot_stack", None)
+        holder = stack[-1] if stack else None
+        if holder is not None and "snapshot" in holder:
+            return holder["snapshot"]
+        import json as _json
+
+        envelope = {
+            "event_id", "ts", "recorded_ts", "seq", "type", "initiated_by",
+            "projection_version", "actor_user_id", "recorded_by",
+            "_skos_inferred",
+        }
+        nodes: dict[str, dict] = {}
+        labels: dict[str, str] = {}
+        aliases: dict[str, str] = {}
+        edges: dict[tuple, dict] = {}
+
+        def _resolve(key):
+            if key in nodes:
+                return key
+            ck = aliases.get(key)
+            if ck in nodes:
+                return ck
+            return None
+
+        def _drop_node(nid: str) -> None:
+            ck = _resolve(nid)
+            drop_keys = {k for k, p in nodes.items()
+                         if k == nid or ck == k
+                         or p.get("id") == nid or p.get("eventId") == nid
+                         or p.get("url") == nid}
+            for k in drop_keys:
+                nodes.pop(k, None)
+                labels.pop(k, None)
+            for k, v in list(aliases.items()):
+                if k == nid or v in drop_keys:
+                    aliases.pop(k, None)
+            for ek, ed in list(edges.items()):
+                if (ed.get("src") in drop_keys or ed.get("tgt") in drop_keys
+                        or ed.get("src") == nid or ed.get("tgt") == nid):
+                    edges.pop(ek, None)
+
+        def _merge_node(nid: str, label: str, props: dict) -> dict:
+            cur = nodes.get(nid)
+            merged = {**cur, **props} if isinstance(cur, dict) else dict(props)
+            nodes[nid] = merged
+            labels[nid] = label
+            if label == "Event":
+                for alias in (merged.get("id"), merged.get("eventId")):
+                    if isinstance(alias, str) and alias:
+                        aliases[alias] = nid
+            else:
+                for alias in (merged.get("id"), merged.get("url")):
+                    if isinstance(alias, str) and alias:
+                        aliases.setdefault(alias, nid)
+            return merged
+
+        for raw_bytes in self._iter_journal_lines():
+            raw_b = raw_bytes.strip()
+            if not raw_b:
+                continue
+            try:
+                ev = _json.loads(raw_b)
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            if not isinstance(ev, dict):
+                continue
+            etype = ev.get("type")
+            if etype in ("PointAdded", "OperatorAdded",
+                         "PointPromoted", "OperatorPromoted"):
+                pt = ev.get("point")
+                if not isinstance(pt, dict):
+                    continue
+                pid = pt.get("id")
+                if not isinstance(pid, str) or not pid:
+                    continue
+                base = {k: v for k, v in pt.items() if k != "operator"}
+                merged = _merge_node(pid, "Point", base)
+                op_desc = (pt.get("operator")
+                           if isinstance(pt.get("operator"), dict) else None)
+                if op_desc:
+                    op_type = op_desc.get("op_type") or "IMPL"
+                    inputs = op_desc.get("inputs") or []
+                    is_real_op = (
+                        merged.get("is_operator") is True
+                        or merged.get("op_type") is not None)
+                    if is_real_op:
+                        rel = op_type
+                        if op_type == "coherence":
+                            rel = "IMPL"
+                        for idx, inp in enumerate(inputs):
+                            if not isinstance(inp, str) or not inp:
+                                continue
+                            key = (rel, pid, inp, idx)
+                            edges[key] = {
+                                "rel": rel, "src": pid, "tgt": inp,
+                                "src_label": "Point",
+                                "tgt_label": labels.get(_resolve(inp) or inp,
+                                                        "Point"),
+                                "idx": idx,
+                                "direction": merged.get("direction"),
+                                "weight": None,
+                                "label": merged.get("label"),
+                                "confidence": None,
+                            }
+                    elif (merged.get("mitigation_strength") is not None
+                            and inputs and isinstance(inputs[0], str)):
+                        op_id = inputs[0]
+                        key = ("mitigated_by", op_id, pid, 0)
+                        edges[key] = {
+                            "rel": "mitigated_by", "src": op_id, "tgt": pid,
+                            "src_label": "Point", "tgt_label": "Point",
+                            "idx": 0, "direction": None, "weight": None,
+                            "label": None, "confidence": None,
+                        }
+            elif etype in ("PointRevised", "OperatorAnnotated"):
+                pid = ev.get("id")
+                if isinstance(pid, str) and pid:
+                    ck = _resolve(pid)
+                    if ck is not None:
+                        cur = dict(nodes[ck])
+                        for k, v in ev.items():
+                            if k in envelope or k == "id":
+                                continue
+                            if k == "new_content":
+                                if v is not None:
+                                    cur["content"] = v
+                            elif (etype == "OperatorAnnotated"
+                                  and k in ("bias", "precision", "consistency",
+                                            "directness")):
+                                pref = f"annotator_{k}"
+                                if pref not in ev:
+                                    cur[pref] = v
+                            else:
+                                cur[k] = v
+                        nodes[ck] = cur
+            elif etype == "PointRetracted":
+                ck = _resolve(ev.get("id"))
+                if ck is not None:
+                    cur = dict(nodes[ck])
+                    cur["status"] = "retracted"
+                    if ev.get("valid_to") is not None:
+                        cur["validTo"] = ev["valid_to"]
+                    nodes[ck] = cur
+            elif etype == "PointSuperseded":
+                ck = _resolve(ev.get("id"))
+                if ck is not None:
+                    cur = dict(nodes[ck])
+                    cur["status"] = "superseded"
+                    cur["outdated"] = True
+                    nodes[ck] = cur
+            elif etype == "PointInvalidated":
+                ck = _resolve(ev.get("id"))
+                if ck is not None:
+                    cur = dict(nodes[ck])
+                    cur["outdated"] = True
+                    nodes[ck] = cur
+            elif etype == "PointsMerged":
+                for mid in ev.get("merge_ids") or ():
+                    if isinstance(mid, str):
+                        _drop_node(mid)
+            elif etype == "ObjectRegistered":
+                oid = ev.get("id")
+                if isinstance(oid, str) and oid:
+                    props = {k: v for k, v in ev.items()
+                             if k not in envelope and k != "id"}
+                    props["id"] = oid
+                    _merge_node(oid, "Object", props)
+            elif etype == "SubjectAdded":
+                sid = ev.get("id")
+                if isinstance(sid, str) and sid:
+                    props = {k: v for k, v in ev.items()
+                             if k not in envelope and k != "id"}
+                    props["id"] = sid
+                    _merge_node(sid, "Subject", props)
+            elif etype == "EventRecorded":
+                src_ev = (ev.get("event")
+                          if isinstance(ev.get("event"), dict) else ev)
+                eid = src_ev.get("id") or src_ev.get("eventId")
+                ev_id = src_ev.get("eventId") or eid
+                if isinstance(eid, str) or isinstance(ev_id, str):
+                    canonical = ev_id if isinstance(ev_id, str) else eid
+                    props = {k: v for k, v in src_ev.items()
+                             if k not in envelope}
+                    props["id"] = eid or canonical
+                    props["eventId"] = ev_id or canonical
+                    _merge_node(canonical, "Event", props)
+            elif etype in ("DocumentCreated", "SourceCreated"):
+                sid = ev.get("id") or ev.get("url")
+                if isinstance(sid, str) and sid:
+                    props = {k: v for k, v in ev.items()
+                             if k not in envelope}
+                    props.setdefault("id", sid)
+                    _merge_node(sid, "Source", props)
+            elif etype == "EntityMutated":
+                nid = ev.get("id")
+                if isinstance(nid, str) and nid:
+                    if ev.get("op") == "delete":
+                        if ev.get("cache_tier") != "record_only":
+                            _drop_node(nid)
+                    elif isinstance(ev.get("state"), dict):
+                        ck = _resolve(nid)
+                        if ck is not None:
+                            nodes[ck] = {**nodes[ck], **ev["state"]}
+            elif etype == "DirectEdgeCreated":
+                rel = ev.get("edge_type") or ev.get("rel_type")
+                src = ev.get("src")
+                tgt = ev.get("tgt")
+                if rel and isinstance(src, str) and isinstance(tgt, str):
+                    try:
+                        idx = int(ev.get("idx") or 0)
+                    except (TypeError, ValueError):
+                        idx = 0
+                    key = (rel, src, tgt, idx)
+                    src_ck = _resolve(src)
+                    tgt_ck = _resolve(tgt)
+                    edges[key] = {
+                        "rel": rel, "src": src, "tgt": tgt,
+                        "src_label": (ev.get("source_label")
+                                      or labels.get(src_ck, "Point")),
+                        "tgt_label": (ev.get("target_label")
+                                      or labels.get(tgt_ck, "Point")),
+                        "idx": idx,
+                        "direction": ev.get("direction"),
+                        "weight": ev.get("weight"),
+                        "label": ev.get("label"),
+                        "confidence": ev.get("confidence"),
+                    }
+            elif etype == "DirectEdgeRepoint":
+                rel = ev.get("edge_type")
+                if not rel:
+                    continue
+                if ev.get("delete_only"):
+                    for ek, ed in list(edges.items()):
+                        if ed.get("rel") == rel and (
+                                (ed.get("src") == ev.get("src")
+                                 and ed.get("tgt") == ev.get("tgt"))
+                                or (ed.get("src") == ev.get("old_src")
+                                    and ed.get("tgt") == ev.get("old_tgt"))):
+                            edges.pop(ek, None)
+                else:
+                    for ek, ed in list(edges.items()):
+                        if (ed.get("rel") == rel
+                                and ed.get("src") == ev.get("old_src")
+                                and ed.get("tgt") == ev.get("old_tgt")):
+                            edges.pop(ek, None)
+                    src = ev.get("src")
+                    tgt = ev.get("tgt")
+                    if isinstance(src, str) and isinstance(tgt, str):
+                        try:
+                            idx = int(ev.get("idx") or 0)
+                        except (TypeError, ValueError):
+                            idx = 0
+                        edges[(rel, src, tgt, idx)] = {
+                            "rel": rel, "src": src, "tgt": tgt,
+                            "src_label": ev.get("source_label") or "Point",
+                            "tgt_label": ev.get("target_label") or "Point",
+                            "idx": idx,
+                            "direction": ev.get("direction"),
+                            "weight": ev.get("weight"),
+                            "label": ev.get("label"),
+                            "confidence": ev.get("confidence"),
+                        }
+        snapshot = {
+            "nodes": nodes,
+            "labels": labels,
+            "aliases": aliases,
+            "edges": list(edges.values()),
+        }
+        if holder is not None:
+            holder["snapshot"] = snapshot
+        return snapshot
+
+    def _record_decision_lookup(self, decision: str) -> dict | None:
+        """Look up a decision Event (or retired decision Point) in the truth store."""
+        source = self._truth_store_source()
+        if source is None:
+            return None
+        kind, scope = source
+        if kind == "pg":
+            org_id, graph_id = scope
+            from . import record_projection
+
+            with self._open_pg_record() as conn:
+                cur = record_projection.scope_connection(conn, org_id)
+                cur.execute(
+                    "SELECT coalesce(id, event_id), event_kind, ended_at "
+                    "FROM public.event "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND (node_key = %s OR id = %s OR event_id = %s) LIMIT 1",
+                    (org_id, graph_id, decision, decision, decision),
+                )
+                row = cur.fetchone()
+                if row:
+                    did = row[0] or decision
+                    return {
+                        "id": did, "eventId": did,
+                        "eventKind": row[1], "endedAt": row[2],
+                        "retired": False,
+                    }
+                cur.execute(
+                    "SELECT 1 FROM public.point "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND point_kind = 'decision' "
+                    "AND (node_key = %s OR id = %s) LIMIT 1",
+                    (org_id, graph_id, decision, decision),
+                )
+                if cur.fetchone():
+                    return {
+                        "id": decision, "eventId": decision,
+                        "eventKind": None, "endedAt": None,
+                        "retired": True,
+                    }
+            return None
+        snapshot = self._journal_truth_snapshot()
+        for key, lbl in (snapshot.get("labels") or {}).items():
+            if lbl != "Event":
+                continue
+            props = (snapshot.get("nodes") or {}).get(key) or {}
+            if (key == decision or props.get("id") == decision
+                    or props.get("eventId") == decision):
+                did = props.get("id") or props.get("eventId") or key
+                return {
+                    "id": did, "eventId": did,
+                    "eventKind": props.get("eventKind"),
+                    "endedAt": props.get("endedAt"),
+                    "retired": False,
+                }
+        for key, lbl in (snapshot.get("labels") or {}).items():
+            if lbl != "Point":
+                continue
+            props = (snapshot.get("nodes") or {}).get(key) or {}
+            if ((key == decision or props.get("id") == decision)
+                    and props.get("pointKind") == "decision"):
+                return {
+                    "id": decision, "eventId": decision,
+                    "eventKind": None, "endedAt": None,
+                    "retired": True,
+                }
+        return None
+
+    def _truth_store_participation(self, decision_id: str) -> dict | None:
+        """Read-only derived participation facts from the truth store (#16404)."""
+        source = self._truth_store_source()
+        if source is None:
+            return None
+        kind, scope = source
+        members: list[str] = []
+        selected: list[str] = []
+        ended = False
+        if kind == "pg":
+            org_id, graph_id = scope
+            from . import record_projection
+
+            with self._open_pg_record() as conn:
+                cur = record_projection.scope_connection(conn, org_id)
+                cur.execute(
+                    "SELECT coalesce(id, event_id), event_kind, ended_at "
+                    "FROM public.event "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND (node_key = %s OR id = %s OR event_id = %s) LIMIT 1",
+                    (org_id, graph_id, decision_id, decision_id, decision_id),
+                )
+                row = cur.fetchone()
+                alias_ids = [decision_id]
+                if row:
+                    canonical = row[0]
+                    if canonical and canonical not in alias_ids:
+                        alias_ids.append(canonical)
+                    ended = bool(row[2])
+                _alias_pair = (
+                    alias_ids[0],
+                    alias_ids[1] if len(alias_ids) > 1 else alias_ids[0],
+                )
+                cur.execute(
+                    "SELECT src_key, rel_type FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type IN ('consideredIn', 'selectedIn') "
+                    "AND tgt_label = 'Event' AND tgt_key IN (%s, %s) "
+                    "ORDER BY id",
+                    (org_id, graph_id, _alias_pair[0], _alias_pair[1]),
+                )
+                for src_key, rel_type in cur.fetchall():
+                    if not isinstance(src_key, str) or not src_key:
+                        continue
+                    if rel_type == "consideredIn":
+                        if src_key not in members:
+                            members.append(src_key)
+                    elif rel_type == "selectedIn" and src_key not in selected:
+                        selected.append(src_key)
+            return {"members": members, "selected": selected, "ended": ended}
+        snapshot = self._journal_truth_snapshot()
+        event_canonical = None
+        for key, lbl in (snapshot.get("labels") or {}).items():
+            if lbl != "Event":
+                continue
+            props = (snapshot.get("nodes") or {}).get(key) or {}
+            if (key == decision_id or props.get("id") == decision_id
+                    or props.get("eventId") == decision_id):
+                event_canonical = key
+                ended = bool(props.get("endedAt"))
+                break
+        aliases = {decision_id}
+        if event_canonical:
+            aliases.add(event_canonical)
+            eprops = (snapshot.get("nodes") or {}).get(event_canonical) or {}
+            for a in (eprops.get("id"), eprops.get("eventId")):
+                if isinstance(a, str) and a:
+                    aliases.add(a)
+        for edge in snapshot.get("edges") or []:
+            if edge.get("rel") not in ("consideredIn", "selectedIn"):
+                continue
+            if edge.get("tgt") not in aliases:
+                continue
+            src_key = edge.get("src")
+            if not isinstance(src_key, str) or not src_key:
+                continue
+            if edge.get("rel") == "consideredIn":
+                if src_key not in members:
+                    members.append(src_key)
+            elif src_key not in selected:
+                selected.append(src_key)
+        return {"members": members, "selected": selected, "ended": ended}
+
+    def _shape_scenario_overlay(self, seed_ids, nodes: dict, labels: dict,
+                                relations: list, aliases: dict | None = None
+                                ) -> dict:
+        """Shape raw truth-store rows into the read-only scenario overlay (#16404)."""
+        aliases = aliases or {}
+        from .weights import point_confidence_from_record_props
+
+        def _lookup(key):
+            if key in nodes:
+                return key, labels.get(key) or "Point", nodes[key]
+            ck = aliases.get(key)
+            if ck in nodes:
+                return ck, labels.get(ck) or "Point", nodes[ck]
+            return None, None, None
+
+        out_nodes: dict[str, dict] = {}
+        out_labels: dict[str, str] = {}
+
+        def _expose(key):
+            ck, lbl, props = _lookup(key)
+            if not isinstance(props, dict):
+                return None, None
+            out_nodes[key] = props
+            out_labels[key] = lbl or "Point"
+            if ck is not None and ck not in out_nodes:
+                out_nodes[ck] = props
+                out_labels[ck] = lbl or "Point"
+            return ck, props
+
+        seed_keys = {str(s) for s in seed_ids if isinstance(s, str) and s}
+        seed_canonical = set()
+        for s in seed_keys:
+            _expose(s)
+            ck, _lbl, _props = _lookup(s)
+            if ck is not None:
+                seed_canonical.add(ck)
+
+        def _is_operator_props(props) -> bool:
+            if not isinstance(props, dict):
+                return False
+            return (props.get("is_operator") is True
+                    or props.get("op_type") is not None)
+
+        def _is_direct_endpoint(props) -> bool:
+            if not isinstance(props, dict):
+                return False
+            iso = props.get("is_operator")
+            if not (iso is None or iso is False):
+                return False
+            return props.get("op_type") is None
+
+        def _matches_seed(key) -> bool:
+            if not isinstance(key, str):
+                return False
+            if key in seed_keys:
+                return True
+            ck, _lbl, _props = _lookup(key)
+            return ck is not None and ck in seed_canonical
+
+        incident = [
+            r for r in relations
+            if r.get("rel") in ("IMPL", "NAND")
+            and (_matches_seed(r.get("src")) or _matches_seed(r.get("tgt")))
+        ]
+        for r in incident:
+            _expose(r.get("src"))
+            _expose(r.get("tgt"))
+
+        operator_ids: set[str] = set()
+        for r in incident:
+            for end in (r.get("src"), r.get("tgt")):
+                ck, lbl, props = _lookup(end)
+                if lbl == "Point" and _is_operator_props(props):
+                    operator_ids.add(end)
+        if operator_ids:
+            op_canonical = set()
+            for oid in list(operator_ids):
+                ck, _lbl, _props = _lookup(oid)
+                if ck is not None:
+                    op_canonical.add(ck)
+            for r in relations:
+                if r.get("rel") not in ("IMPL", "NAND"):
+                    continue
+                src_ck, _slbl, _sp = _lookup(r.get("src"))
+                if r.get("src") in operator_ids or (src_ck in op_canonical):
+                    if r.get("src") not in operator_ids:
+                        operator_ids.add(r.get("src"))
+                    _expose(r.get("src"))
+                    _expose(r.get("tgt"))
+
+        # Canonical operator ids after alias resolution, and their outgoing edges.
+        op_ids_resolved = set()
+        for oid in operator_ids:
+            ck, lbl, props = _lookup(oid)
+            if lbl == "Point" and _is_operator_props(props):
+                op_ids_resolved.add(oid)
+        op_edges: dict[str, list[dict]] = {oid: [] for oid in op_ids_resolved}
+        op_edge_seen: set[tuple] = set()
+        for r in relations:
+            if r.get("rel") not in ("IMPL", "NAND"):
+                continue
+            src = r.get("src")
+            if src not in op_ids_resolved:
+                continue
+            tgt = r.get("tgt")
+            ekey = (src, tgt, r.get("rel"), r.get("idx"))
+            if ekey in op_edge_seen:
+                continue
+            op_edge_seen.add(ekey)
+            _expose(tgt)
+            try:
+                idx = int(r.get("idx") or 0)
+            except (TypeError, ValueError):
+                idx = 0
+            op_edges[src].append({
+                "tgt": tgt, "idx": idx, "rel": r.get("rel"),
+            })
+
+        mit_edges: dict[str, list[str]] = {oid: [] for oid in op_ids_resolved}
+        for r in relations:
+            if r.get("rel") != "mitigated_by":
+                continue
+            src = r.get("src")
+            if src not in op_ids_resolved:
+                continue
+            tgt = r.get("tgt")
+            if not isinstance(tgt, str) or not tgt:
+                continue
+            if tgt not in mit_edges[src]:
+                mit_edges[src].append(tgt)
+            _expose(tgt)
+
+        operators: dict[str, dict] = {}
+        for oid in op_ids_resolved:
+            ck, lbl, props = _lookup(oid)
+            if not isinstance(props, dict):
+                continue
+            oedges = sorted(op_edges.get(oid) or [],
+                            key=lambda e: (e.get("idx") or 0,
+                                           str(e.get("tgt"))))
+            mits = []
+            for mid in mit_edges.get(oid) or []:
+                m_ck, m_lbl, m_props = _lookup(mid)
+                if not isinstance(m_props, dict):
+                    continue
+                mprops = dict(m_props)
+                if mprops.get("confidence") is None:
+                    mprops["confidence"] = point_confidence_from_record_props(mprops)
+                out_nodes[mid] = mprops
+                out_labels[mid] = m_lbl or "Point"
+                if m_ck is not None and m_ck not in out_nodes:
+                    out_nodes[m_ck] = mprops
+                    out_labels[m_ck] = m_lbl or "Point"
+                mits.append(mprops)
+            operators[oid] = {
+                "props": props,
+                "edges": oedges,
+                "mitigations": mits,
+            }
+
+        direct_edges: list[dict] = []
+        direct_seen: set[tuple] = set()
+        for r in relations:
+            rel = r.get("rel")
+            if rel not in ("IMPL", "NAND"):
+                continue
+            src = r.get("src")
+            tgt = r.get("tgt")
+            if src in op_ids_resolved:
+                continue
+            if not (_matches_seed(src) or _matches_seed(tgt)):
+                continue
+            _src_ck, src_lbl, src_props = _lookup(src)
+            _tgt_ck, tgt_lbl, tgt_props = _lookup(tgt)
+            if src_lbl not in ("Point", "Subject", "Object", "Event"):
+                continue
+            if tgt_lbl not in ("Point", "Subject", "Object", "Event"):
+                continue
+            if not (_is_direct_endpoint(src_props)
+                    and _is_direct_endpoint(tgt_props)):
+                continue
+            try:
+                idx = int(r.get("idx") or 0)
+            except (TypeError, ValueError):
+                idx = 0
+            # Key on the edge's own position (idx) so two parallel direct
+            # edges stay two factors, exactly as the resident arm's `id(r)`
+            # key does (#16404 review F1).
+            dkey = (src, tgt, rel, idx)
+            if dkey in direct_seen:
+                continue
+            direct_seen.add(dkey)
+            _expose(src)
+            _expose(tgt)
+            direct_edges.append({
+                "src": src, "tgt": tgt, "rel": rel, "idx": idx,
+                "direction": r.get("direction") or "bidirectional",
+                "weight": r.get("weight"),
+                "label": r.get("label"),
+                "confidence": r.get("confidence"),
+            })
+
+        return {
+            "nodes": out_nodes,
+            "labels": out_labels,
+            "operators": operators,
+            "direct_edges": direct_edges,
+        }
+
+    def _record_scenario_overlay(self, seed_ids) -> dict | None:
+        """Hydrate the bounded EP scenario neighborhood read-only (#16404)."""
+        source = self._truth_store_source()
+        if source is None:
+            return None
+        seeds = sorted({str(s) for s in seed_ids if isinstance(s, str) and s})
+        if not seeds:
+            return {"nodes": {}, "labels": {}, "operators": {},
+                    "direct_edges": []}
+        kind, scope = source
+        if kind == "jsonl":
+            snap = self._journal_truth_snapshot()
+            return self._shape_scenario_overlay(
+                seeds, snap.get("nodes") or {}, snap.get("labels") or {},
+                snap.get("edges") or [], aliases=snap.get("aliases") or {},
+            )
+        org_id, graph_id = scope
+        from . import record_projection, record_serve
+
+        nodes: dict[str, dict] = {}
+        labels: dict[str, str] = {}
+        relations: list[dict] = []
+        with self._open_pg_record() as conn:
+            cur = record_projection.scope_connection(conn, org_id)
+
+            def _read_any(key):
+                if not isinstance(key, str) or not key or key in nodes:
+                    return nodes.get(key)
+                for label in ("Point", "Subject", "Object", "Event", "Source"):
+                    props = record_serve.read_node(
+                        conn, org_id=org_id, graph_id=graph_id,
+                        label=label, key=key,
+                    )
+                    if label == "Source" and props is None:
+                        cur.execute(
+                            "SELECT node_key FROM public.source "
+                            "WHERE org_id = %s AND graph_id = %s "
+                            "AND (url = %s OR id = %s) LIMIT 1",
+                            (org_id, graph_id, key, key),
+                        )
+                        srow = cur.fetchone()
+                        if srow and srow[0]:
+                            props = record_serve.read_node(
+                                conn, org_id=org_id, graph_id=graph_id,
+                                label="Source", key=srow[0],
+                            )
+                    if isinstance(props, dict) and props:
+                        p = dict(props)
+                        p.setdefault("id", key)
+                        if label == "Event":
+                            p.setdefault("eventId", p["id"])
+                        nodes[key] = p
+                        labels[key] = label
+                        for alias in (p.get("id"), p.get("eventId"),
+                                      p.get("name")
+                                      if label in ("Object", "Subject") else None):
+                            if (isinstance(alias, str) and alias
+                                    and alias not in nodes):
+                                nodes[alias] = p
+                                labels[alias] = label
+                        return p
+                return None
+
+            def _fetch_relations(sql, params):
+                cur.execute(sql, params)
+                out = []
+                for row in cur.fetchall():
+                    if not row:
+                        continue
+                    rel_type, src_label, src_key, tgt_label, tgt_key = row[:5]
+                    idx = row[5] if len(row) > 5 else 0
+                    direction = row[6] if len(row) > 6 else None
+                    weight = row[7] if len(row) > 7 else None
+                    elab = row[8] if len(row) > 8 else None
+                    conf = row[9] if len(row) > 9 else None
+                    out.append({
+                        "rel": rel_type, "src": src_key, "tgt": tgt_key,
+                        "src_label": src_label, "tgt_label": tgt_label,
+                        "idx": idx, "direction": direction,
+                        "weight": weight, "label": elab,
+                        "confidence": conf,
+                    })
+                return out
+
+            incident = _fetch_relations(
+                "SELECT rel_type, src_label, src_key, tgt_label, tgt_key, "
+                "       idx, direction, weight, label, confidence "
+                "FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('IMPL', 'NAND') "
+                "AND (src_key = ANY(%s) OR tgt_key = ANY(%s)) "
+                "ORDER BY src_key, idx, tgt_key",
+                (org_id, graph_id, seeds, seeds),
+            )
+            relations.extend(incident)
+            keys_to_read = set(seeds)
+            for r in incident:
+                for k in (r["src"], r["tgt"]):
+                    if isinstance(k, str) and k:
+                        keys_to_read.add(k)
+            for k in sorted(keys_to_read):
+                _read_any(k)
+
+            operator_ids: set[str] = set()
+            for r in incident:
+                for end in (r["src"], r["tgt"]):
+                    opts = nodes.get(end) or {}
+                    if (labels.get(end) == "Point"
+                            and (opts.get("is_operator") is True
+                                 or opts.get("op_type") is not None)):
+                        operator_ids.add(end)
+            if operator_ids:
+                opids = sorted(operator_ids)
+                op_rels = _fetch_relations(
+                    "SELECT rel_type, src_label, src_key, tgt_label, tgt_key, "
+                    "       idx, direction, weight, label, confidence "
+                    "FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type IN ('IMPL', 'NAND') "
+                    "AND src_label = 'Point' AND src_key = ANY(%s) "
+                    "ORDER BY src_key, idx, tgt_key",
+                    (org_id, graph_id, opids),
+                )
+                relations.extend(op_rels)
+                for r in op_rels:
+                    for k in (r["src"], r["tgt"]):
+                        if isinstance(k, str) and k:
+                            keys_to_read.add(k)
+                cur.execute(
+                    "SELECT src_key, tgt_key FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type = 'mitigated_by' AND src_key = ANY(%s) "
+                    "ORDER BY src_key, tgt_key",
+                    (org_id, graph_id, opids),
+                )
+                mit_rows = cur.fetchall()
+                for mrow in mit_rows:
+                    if not mrow or len(mrow) < 2:
+                        continue
+                    src_key, tgt_key = mrow[0], mrow[1]
+                    if not isinstance(tgt_key, str) or not tgt_key:
+                        continue
+                    relations.append({
+                        "rel": "mitigated_by", "src": src_key, "tgt": tgt_key,
+                        "src_label": "Point", "tgt_label": "Point",
+                        "idx": 0, "direction": None, "weight": None,
+                        "label": None, "confidence": None,
+                    })
+                    keys_to_read.add(tgt_key)
+                for k in sorted(keys_to_read):
+                    _read_any(k)
+        return self._shape_scenario_overlay(
+            seeds, nodes, labels, relations, aliases={},
+        )
+
+    def _record_rank_one_hop(self, menu_ids) -> list[str]:
+        """One-hop non-operator claim ids connected to *menu_ids* in truth store."""
+        overlay = self._record_scenario_overlay(menu_ids)
+        if not overlay:
+            return []
+        menu = {str(m) for m in menu_ids if isinstance(m, str)}
+        nodes = overlay.get("nodes") or {}
+        out: list[str] = []
+        for _op_id, entry in (overlay.get("operators") or {}).items():
+            props = entry.get("props") or {}
+            if props.get("is_operator") is not True:
+                continue
+            edges = entry.get("edges") or []
+            if not any(e.get("tgt") in menu for e in edges):
+                continue
+            for e in edges:
+                cid = e.get("tgt")
+                if not isinstance(cid, str) or not cid or cid in out:
+                    continue
+                cprops = nodes.get(cid) or {}
+                iso = cprops.get("is_operator")
+                if iso is None or iso is False:
+                    out.append(cid)
+        return out
 
     def _lookup_active_mitigation_in_record(self, op_id: str) -> list[list[str]]:
         """Return ``[[mid]]`` for a live (non-terminal) mitigation on *op_id* in the truth store (#16385)."""
@@ -36514,9 +37371,10 @@ class TortoiseSDK:
         :func:`_drop_vector_props` — so a caller of any of them sees the same
         narrower row than before, which is the point. ⚠️ NOT every read in this SDK
         does: the point-by-id read keeps the vector deliberately
-        (read-modify-write needs it) and the hosted ``GET /v1/points`` list route is
-        a separate door with its own wire shape (#15444) — a narrower claim,
-        because the absolute one was false.
+        (read-modify-write needs it). The hosted ``GET /v1/points`` list route is
+        a separate door, and it projects its rows through the same helper
+        (#15444) — the absolute claim is still narrower than "every read",
+        because point-by-id is deliberately exempt.
         """
         mode = (mode or "hybrid").strip().lower()
         if mode not in self.SEARCH_KNOWLEDGE_MODES:
@@ -44711,60 +45569,83 @@ class TortoiseSDK:
         from .lifecycle_vocabulary import names_a_decision
 
         proj = self._get_proj()
-        found = proj.g.ro_query(
-            "MATCH (e:Event) WHERE e.id = $d OR e.eventId = $d "
-            "RETURN coalesce(e.id, e.eventId), e.eventKind LIMIT 1",
-            params={"d": decision},
-        ).result_set
-        if not found:
-            # Distinguish "no such node" from "this is a decision written under
-            # the RETIRED shape": both are refusals, but only one of them tells a
-            # caller to migrate rather than to re-check the id.
-            retired = proj.g.ro_query(
-                "MATCH (p:Point {pointKind:'decision'}) WHERE p.id = $d "
-                "RETURN count(p)",
+        # #16404 review F2: share one truth-store fold across the four record
+        # readers this call makes (decision lookup, participation, one-hop,
+        # interior overlay) instead of re-walking the journal per reader.
+        with self._truth_snapshot_scope():
+            found = proj.g.ro_query(
+                "MATCH (e:Event) WHERE e.id = $d OR e.eventId = $d "
+                "RETURN coalesce(e.id, e.eventId), e.eventKind LIMIT 1",
                 params={"d": decision},
             ).result_set
-            if retired and retired[0][0]:
+            if not found:
+                # #16404: record-first (CacheFoldDenial) / evicted decision Events live
+                # only in the truth store. Consult it before refusing, and keep the
+                # retired-shape vs missing distinction intact.
+                _record_decision = self._record_decision_lookup(decision)
+                if _record_decision is not None:
+                    if _record_decision.get("retired"):
+                        found = None
+                    else:
+                        found = [[
+                            _record_decision.get("id") or decision,
+                            _record_decision.get("eventKind"),
+                        ]]
+                if not found:
+                    # Distinguish "no such node" from "this is a decision written under
+                    # the RETIRED shape": both are refusals, but only one of them tells a
+                    # caller to migrate rather than to re-check the id.
+                    retired = proj.g.ro_query(
+                        "MATCH (p:Point {pointKind:'decision'}) WHERE p.id = $d "
+                        "RETURN count(p)",
+                        params={"d": decision},
+                    ).result_set
+                    if ((retired and retired[0][0])
+                            or (_record_decision is not None
+                                and _record_decision.get("retired"))):
+                        raise ValueError(
+                            f"rank_options: {decision!r} is a decision POINT — the retired "
+                            "shape. A decision is an :Event {eventKind: 'decision'} since "
+                            "#15147 (#14910: `option`/`decision` are not Point kinds), and "
+                            "an Event's SELECTION is its `selectedIn` edges — which is what "
+                            "the ranking is scoped to (#15195 retired the `outcome` field)")
+                    raise ValueError(
+                        f"rank_options: {decision!r} names no Event. It takes a decision's "
+                        "id (or eventId) — use tortoise_belief_timeline to find one")
+            decision_id, event_kind = found[0]
+            if not names_a_decision(event_kind):
                 raise ValueError(
-                    f"rank_options: {decision!r} is a decision POINT — the retired "
-                    "shape. A decision is an :Event {eventKind: 'decision'} since "
-                    "#15147 (#14910: `option`/`decision` are not Point kinds), and "
-                    "an Event's SELECTION is its `selectedIn` edges — which is what "
-                    "the ranking is scoped to (#15195 retired the `outcome` field)")
-            raise ValueError(
-                f"rank_options: {decision!r} names no Event. It takes a decision's "
-                "id (or eventId) — use tortoise_belief_timeline to find one")
-        decision_id, event_kind = found[0]
-        if not names_a_decision(event_kind):
-            raise ValueError(
-                f"rank_options: {decision!r} is an Event but not a decision "
-                f"(eventKind={event_kind!r}). Only a decision has options to rank; "
-                "for a claim's confidence use tortoise_check_confidence")
+                    f"rank_options: {decision!r} is an Event but not a decision "
+                    f"(eventKind={event_kind!r}). Only a decision has options to rank; "
+                    "for a claim's confidence use tortoise_check_confidence")
 
-        # The menu and the derived roles, from the S4 reader — the ONE place the
-        # role words exist (they are never stored on an edge).
-        roles_result = participation_roles(self, decision_id)
-        menu = list(roles_result["roles"])
+            # The menu and the derived roles, from the S4 reader — the ONE place the
+            # role words exist (they are never stored on an edge).
+            roles_result = participation_roles(self, decision_id)
+            menu = list(roles_result["roles"])
 
-        # The INTERIOR: the menu, plus every claim wired to a menu member by an
-        # IMPL/NAND operator (one hop). Nothing is expanded beyond that — the
-        # scenario clamps everything outside its scope to the belief the graph
-        # already commits, which is exactly "hold the boundary still".
-        interior = list(dict.fromkeys(menu))
-        if menu:
-            for row in proj.g.ro_query(
-                "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
-                "WHERE x.id IN $ids "
-                "MATCH (op)-[:IMPL|NAND]->(c) "
-                "WHERE coalesce(c.is_operator, false) = false "
-                "RETURN DISTINCT c.id",
-                params={"ids": menu},
-            ).result_set:
-                if row[0] and row[0] not in interior:
-                    interior.append(row[0])
+            # The INTERIOR: the menu, plus every claim wired to a menu member by an
+            # IMPL/NAND operator (one hop). Nothing is expanded beyond that — the
+            # scenario clamps everything outside its scope to the belief the graph
+            # already commits, which is exactly "hold the boundary still".
+            interior = list(dict.fromkeys(menu))
+            if menu:
+                for row in proj.g.ro_query(
+                    "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
+                    "WHERE x.id IN $ids "
+                    "MATCH (op)-[:IMPL|NAND]->(c) "
+                    "WHERE coalesce(c.is_operator, false) = false "
+                    "RETURN DISTINCT c.id",
+                    params={"ids": menu},
+                ).result_set:
+                    if row[0] and row[0] not in interior:
+                        interior.append(row[0])
+                for _cid in self._record_rank_one_hop(menu):
+                    if _cid and _cid not in interior:
+                        interior.append(_cid)
 
-        scenario = self._get_ep().scenario(interior)
+            _scenario_overlay = self._record_scenario_overlay(interior)
+            scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}
         ep_version = scenario_basis.get("ep_version")
@@ -46055,9 +46936,15 @@ class TortoiseSDK:
             # journaled lane. A no-event-log SDK (embedded fixtures, legacy
             # producers) gets ``emit=None`` → the graph-only lane is
             # byte-identical (no emission, no extra read, no new attribute).
+            _proj = self._get_proj()
             self._ep = TortoiseEP(
-                self._get_proj(),
+                _proj,
                 emit=self._emit_event if self._event_log_path else None)
+        # #16404: read-only truth-store overlay provider for scenario hydration.
+        self._ep._record_overlay_provider = self._record_scenario_overlay
+        with contextlib.suppress(Exception):
+            self._get_proj()._record_overlay_provider = \
+                self._record_scenario_overlay
         return self._ep
 
     # ── Dreaming (#85) ──────────────────────────────────────────────
@@ -72631,11 +73518,16 @@ class TortoiseSDK:
         # (`_index_source_merge` calls this per file), so an unconditional
         # lookup would put 2-3 queries on the hottest `:Source` write path and
         # a new pre-write failure mode — for a key nobody supplied.
+        _initial_doc_guard_url: str | None = None
+        _initial_doc_guard_metered = False
         if "documentKind" in ev or "document_kind" in ev:
+            _initial_doc_guard_url = self._resolve_source_url(url)
+            _initial_doc_guard_kinds = self._stored_source_document_kinds(
+                self._get_proj().g, _initial_doc_guard_url)
+            _initial_doc_guard_metered = any(
+                k is not None for k in _initial_doc_guard_kinds)
             _refuse_document_kind_demotion(
-                self._stored_source_document_kinds(
-                    self._get_proj().g, self._resolve_source_url(url)),
-                ev, surface="create_source")
+                _initial_doc_guard_kinds, ev, surface="create_source")
         if is_episodic is not None:
             # #1488: server-managed quota discriminator — explicit param only
             # (mirrors create_point). The props passthrough is rejected above.
@@ -72835,7 +73727,13 @@ class TortoiseSDK:
         # call here without deadlocking.
         with _cache_fold_denial_scope() as _src_denial:
             with self._locked_source(url, registration=True) as source:
-                result = self._create_source_locked(url, ev, source)
+                result = self._create_source_locked(
+                    url,
+                    ev,
+                    source,
+                    _initial_doc_guard_url=_initial_doc_guard_url,
+                    _initial_doc_guard_metered=_initial_doc_guard_metered,
+                )
             if _src_denial is None:
                 _src_concept_map: dict | None = None
                 _src_tags_for_sync = _source_tags
@@ -73033,7 +73931,15 @@ class TortoiseSDK:
         return (restored, props.get("sourceKind"), props.get("kindConceptId"),
                 props.get("ingestedAt", ingested), prior)
 
-    def _create_source_locked(self, url: str, ev: dict, _resolved_src) -> dict:
+    def _create_source_locked(
+        self,
+        url: str,
+        ev: dict,
+        _resolved_src,
+        *,
+        _initial_doc_guard_url: str | None = None,
+        _initial_doc_guard_metered: bool = False,
+    ) -> dict:
         from tortoise.projection.entities import _CONNECTOR_SOURCE_KINDS, _EntityHandlers
         from tortoise.record_projection import snake
         from tortoise.source_identity import mint_source_id
@@ -73145,7 +74051,16 @@ class TortoiseSDK:
             ev["url"] = _resolved_src.url
         # The initial document guard may have seen a miss or a reference
         # stub. Check the recovered registration under the same lock.
-        if "documentKind" in ev or "document_kind" in ev:
+        if (
+            ("documentKind" in ev or "document_kind" in ev)
+            and _resolved_src.exists
+            and (
+                not _initial_doc_guard_metered
+                or _resolved_src.url != _initial_doc_guard_url
+                or prior_id != _resolved_src.id
+                or previous_record is not None
+            )
+        ):
             _refuse_document_kind_demotion(
                 self._stored_source_document_kinds(self._get_proj().g, _resolved_src.url),
                 ev, surface="create_source")

@@ -36,27 +36,30 @@ def fresh_sdk():
             pass
 
 
+def _rows(proj, cypher: str, **params):
+    return proj.g.ro_query(cypher, params=params or None).result_set
+
+
 def _count(proj, label: str, **props) -> int:
     """Count nodes with a label + optional property constraints."""
     if props:
         where = " AND ".join(f"n.{k} = ${k}" for k in props)
-        r = proj.g.query(
-            f"MATCH (n:{label}) WHERE {where} RETURN count(n)",
-            params={**props},
-        )
+        r = _rows(proj, f"MATCH (n:{label}) WHERE {where} RETURN count(n)", **props)
     else:
-        r = proj.g.query(f"MATCH (n:{label}) RETURN count(n)")
-    return int(r.result_set[0][0])
+        r = _rows(proj, f"MATCH (n:{label}) RETURN count(n)")
+    return int(r[0][0])
 
 
 def _edge_count(proj, a_label: str, a_prop: str, a_val: str,
                 rel: str, b_label: str, b_prop: str, b_val: str) -> int:
-    r = proj.g.query(
+    r = _rows(
+        proj,
         f"MATCH (a:{a_label} {{{a_prop}: $av}})-[:{rel}]->"
         f"(b:{b_label} {{{b_prop}: $bv}}) RETURN count(*)",
-        params={"av": a_val, "bv": b_val},
+        av=a_val,
+        bv=b_val,
     )
-    return int(r.result_set[0][0])
+    return int(r[0][0])
 
 
 # ── Connector-shaped EventRecorded builders ─────────────────────────
@@ -299,17 +302,18 @@ class TestChokePointMaterialization:
             channel = "slack:C02"
             url = "https://ws.slack.com/archives/C02/p1690000000.333333"
             proj.apply(slack_event(eventId=event_id, source=channel, sourceUrl=None))
-            channel_id, = proj.g.query(
-                "MATCH (s:Source {url: $channel}) RETURN s.id", params={"channel": channel},
-            ).result_set[0]
+            channel_id, = _rows(
+                proj, "MATCH (s:Source {url: $channel}) RETURN s.id", channel=channel,
+            )[0]
             proj.apply({"type": "EntityKindSet", "entityLabel": "Source", "entityId": channel_id,
                         "kindConceptId": "custom:unseeded"})
             proj.apply(slack_event(eventId=event_id, source=channel, sourceUrl=url))
             assert _count(proj, "Source", id=channel_id, kindConceptId="custom:unseeded") == 1
-            assert proj.g.query(
+            assert _rows(
+                proj,
                 "MATCH (s:Source)-[:references]->(:Event {eventId: $event}) RETURN s.url",
-                params={"event": event_id},
-            ).result_set == [[url]]
+                event=event_id,
+            ) == [[url]]
 
             # Registering a channel adopts the existing fallback identity.
             # Its trust and deletion state belong to the channel alone.
@@ -320,11 +324,12 @@ class TestChokePointMaterialization:
             sdk.register_source(channel, "slack_message", tier="T3", raw_state="deleted")
             proj.apply(slack_event(eventId=registered, source=channel, sourceUrl=url))
             assert _count(proj, "Source", url=channel, credibilityTier="T3", rawState="deleted") == 1
-            assert proj.g.query(
+            assert _rows(
+                proj,
                 "MATCH (s:Source)-[:references]->(:Event {eventId:$eid}) "
                 "RETURN s.url, s.credibilityTier, s.rawState",
-                params={"eid": registered},
-            ).result_set == [[url, None, None]]
+                eid=registered,
+            ) == [[url, None, None]]
 
             # A trust update can predate registration metadata. The trust
             # applies to the channel, never to a message posted there.
@@ -335,11 +340,12 @@ class TestChokePointMaterialization:
             sdk.manage_source_trust(channel, tier="T3")
             proj.apply(slack_event(eventId=trusted, source=channel, sourceUrl=url))
             assert _count(proj, "Source", url=channel, credibilityTier="T3") == 1
-            assert proj.g.query(
+            assert _rows(
+                proj,
                 "MATCH (s:Source)-[:references]->(:Event {eventId:$eid}) "
                 "RETURN s.url, s.credibilityTier",
-                params={"eid": trusted},
-            ).result_set == [[url, None]]
+                eid=trusted,
+            ) == [[url, None]]
 
     @pytest.mark.parametrize("original", ["slack:C01", slack_event()["sourceUrl"]])
     def test_permalink_preserves_channel_ownership_on_replay(self, tmp_path, original):
@@ -361,12 +367,13 @@ class TestChokePointMaterialization:
             sdk._apply_and_journal(proj, later)
 
             def owners():
-                return proj.g.query(
+                return _rows(
+                    proj,
                     "MATCH (s:Source) WHERE s.url IN $urls "
                     "OPTIONAL MATCH (s)-[:references]->(e:Event) "
                     "RETURN s.url, s.id, e.eventId ORDER BY s.url",
-                    params={"urls": [original, later["sourceUrl"]]},
-                ).result_set
+                    urls=[original, later["sourceUrl"]],
+                )
 
             live = owners()
             assert [(url, eid) for url, _, eid in live] == sorted([
@@ -403,11 +410,12 @@ class TestChokePointMaterialization:
 
             monkeypatch.setattr(proj, "_sync_entity_kind_concept_edges", resolve)
             sdk.register_source("slack:C01", "slack_message", raw_state="deleted")
-            assert proj.g.query(
+            assert _rows(
+                proj,
                 "MATCH (s:Source) OPTIONAL MATCH (s)-[:references]->(e:Event) "
-                "RETURN s.url, s.rawState, e.eventId ORDER BY s.url"
-            ).result_set == [[slack_event()["sourceUrl"], None, slack_event()["eventId"]],
-                             ["slack:C01", "deleted", None]]
+                "RETURN s.url, s.rawState, e.eventId ORDER BY s.url",
+            ) == [[slack_event()["sourceUrl"], None, slack_event()["eventId"]],
+                  ["slack:C01", "deleted", None]]
 
     @pytest.mark.parametrize("scheme", ["https", "HTTPS", "HtTp"])
     def test_legacy_web_duplicate_consolidates_trust(self, scheme):
@@ -423,10 +431,11 @@ class TestChokePointMaterialization:
                 params={"url": url, "old": scheme + "://dup.example.com/a/"},
             )
             proj.apply(gh_issue_event(eventId="evt", sourceUrl=url))
-            assert proj.g.query(
+            assert _rows(
+                proj,
                 "MATCH (s:Source) OPTIONAL MATCH (s)-[:references]->(e:Event) "
-                "RETURN s.id, s.url, s.credibilityTier, s.contentHash, e.eventId"
-            ).result_set == [["canon", url, "T0", "h1", "evt"]]
+                "RETURN s.id, s.url, s.credibilityTier, s.contentHash, e.eventId",
+            ) == [["canon", url, "T0", "h1", "evt"]]
 
     @pytest.mark.parametrize(("history", "kind"), [
         ("cited", "slack_message"),
@@ -488,16 +497,18 @@ class TestChokePointMaterialization:
                 apply({"type": "PointAdded", "point": {"id": "a", "content": "unrelated", "kind": "statement"}})
 
             def links():
-                citations = proj.g.query(
+                citations = _rows(
+                    proj,
                     "MATCH (p:Point) WHERE p.id IN ['a','b'] "
                     "OPTIONAL MATCH (p)-[r:extractedFrom]->(s:Source) "
                     "OPTIONAL MATCH (s)-[:HAS_KIND]->(c:Concept) "
                     "RETURN p.id, p.content, s.id, s.url, s.sourceKind, s.kindConceptId, c.id, "
-                    "r.sourceVersion ORDER BY p.id"
-                ).result_set
-                events = proj.g.query(
-                    "MATCH (s:Source)-[:references]->(e:Event) RETURN s.url, e.eventId"
-                ).result_set
+                    "r.sourceVersion ORDER BY p.id",
+                )
+                events = _rows(
+                    proj,
+                    "MATCH (s:Source)-[:references]->(e:Event) RETURN s.url, e.eventId",
+                )
                 return citations, events
 
             pid = "b" if history in ("delete-before", "delete-after", "two-readers") else "a"
@@ -546,12 +557,13 @@ class TestChokePointMaterialization:
             record(slack_event())
 
             def state():
-                return proj.g.query(
+                return _rows(
+                    proj,
                     "MATCH (:Point {id:'reader'})-[r:extractedFrom]->(s:Source) "
                     "OPTIONAL MATCH (s)-[:references]->(e:Event) "
                     "RETURN s.url, s.sourceKind, r.sourceVersion, e.eventId, "
-                    "s.id, s.kindConceptId, s.contentHash ORDER BY s.url"
-                ).result_set
+                    "s.id, s.kindConceptId, s.contentHash ORDER BY s.url",
+                )
 
             live = state()
             assert [row[:4] for row in live] == [
@@ -583,12 +595,12 @@ class TestChokePointMaterialization:
                 "connections": [{"from": "p", "relation": "extractedFrom", "to": "slack:C01"}],
             })
             assert result["created"]["connections"] == 1
-            assert proj.g.query(
-                "MATCH (:Point)-[:extractedFrom]->(s:Source) RETURN s.url"
-            ).result_set == [["slack:C01"]]
-            assert proj.g.query(
-                "MATCH (s:Source)-[:references]->(:Event) RETURN s.url"
-            ).result_set == [[slack_event()["sourceUrl"]]]
+            assert _rows(
+                proj, "MATCH (:Point)-[:extractedFrom]->(s:Source) RETURN s.url",
+            ) == [["slack:C01"]]
+            assert _rows(
+                proj, "MATCH (s:Source)-[:references]->(:Event) RETURN s.url",
+            ) == [[slack_event()["sourceUrl"]]]
 
     def test_real_url_source_survives_late_fallback(self):
         """conf-60 (reverse direction): a transient permalink failure —

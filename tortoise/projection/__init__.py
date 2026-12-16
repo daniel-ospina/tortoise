@@ -17227,7 +17227,8 @@ class FalkorProjection(
                 inner = ev.get("event", ev)
                 ref = _connector_source_ref(inner) if isinstance(inner, dict) else None
                 if isinstance(ref, str) and _writable_id(ref) and not ref.startswith("session:"):
-                    connector_refs.update((normalize_source_url(ref), deterministic_source_id(ref)))
+                    connector_refs.add(normalize_source_url(ref))
+                    connector_refs.add(deterministic_source_id(ref))
             # A pre-wipe copy preserves properties but cannot establish that
             # a Point already existed before its first journal snapshot.
             if synthetic_events and event_source[seq] is not None and t in _JOURNAL_POINT_MATERIALIZATION_TYPES:
