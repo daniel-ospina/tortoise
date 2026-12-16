@@ -825,8 +825,12 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
         # NULL) cannot decide the name — the #9572/#7936 rule this table lives
         # by. ⛔ And not a bare `or` either (cycle 9, P3-2): `""` is falsy, so
         # `value or default` would coerce an explicit EMPTY enum value.
+        # ⚠️ #16465 hoisted `inner.get("eventKind")` into the local
+        # `_event_kind = inner.get("eventKind")` (no default — the same value),
+        # so the pin matches the hoisted spelling; the SEMANTICS it guards
+        # (`_or_absent`, not `inner.get(..., "")`) are unchanged.
         ("Event", "eventKind"): (
-            r'"eventKind":\s*_or_absent\(inner\.get\("eventKind"\),\s*""\)',),
+            r'"eventKind":\s*_or_absent\(_event_kind,\s*""\)',),
     }
     declared = {
         (label, prop): value
