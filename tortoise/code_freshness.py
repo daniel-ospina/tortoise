@@ -626,12 +626,15 @@ def stamp(*, fresh: bool = False) -> dict:
     two budgets that made this necessary).
 
     ⛔ THE CACHE IS TIMESTAMPED WHEN THE MEASUREMENT STARTS, not when it
-    finishes, so that bound is TTL and NOT ``TTL + one sweep``. Stamping the
-    completion time would let a reader just inside the TTL receive content that
-    was already ``TTL + duration(check())`` old, which is a wider promise than
-    the docstring makes. It also keeps a late-finishing slow sweep harmless: it
-    publishes an OLDER start time, so the next reader sees an expired window and
-    re-measures instead of serving that report for another TTL.
+    finishes, so each stored entry's own cache window is TTL and NOT
+    ``TTL + one sweep`` (the separate stale-while-revalidate statement above is
+    the bound on the SERVED report, not on the stored entry). Stamping the
+    completion time would extend the entry's life by its own sweep duration and
+    let a reader just inside the TTL receive content that was already
+    ``TTL + duration(check())`` old. It also keeps a late-finishing slow sweep
+    harmless: it publishes an OLDER start time, so the next reader sees an
+    expired window and re-measures instead of serving that report for another
+    TTL.
 
     ``fresh=True`` measures now and refreshes the cache — for a caller that must
     not serve a reused verdict, and for tests that need the cadence itself to be
