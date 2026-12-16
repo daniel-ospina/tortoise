@@ -599,8 +599,13 @@ def _concept_props_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
         val = row.get(col)
         if val is None:
             continue
-        if col in ("alt_labels", "behavior"):
-            val = _decode_json_field(val, [] if col == "alt_labels" else {})
+        if col == "alt_labels":
+            val = _decode_json_field(val, [])
+        elif col == "behavior":
+            beh = _decode_json_field(val, {})
+            if isinstance(beh, Mapping) and beh:
+                props["behaviorJson"] = json.dumps(beh, sort_keys=True)
+            continue
         elif hasattr(val, "isoformat"):
             val = val.isoformat()
         props[prop] = val
