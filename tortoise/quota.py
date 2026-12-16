@@ -2256,8 +2256,8 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
     def _finish(payload: dict) -> dict:
         payload = _with_dimension_breakdown(payload, breakdown)
         if cache_fold_denial is not None:
-            payload = dict(payload)
-            payload.update({
+            payload = {
+                **payload,
                 "dimension": cache_fold_denial.dimension,
                 "dimension_used": _dimension_figure(cache_fold_denial.used),
                 "dimension_limit": _dimension_figure(cache_fold_denial.limit),
@@ -2269,7 +2269,7 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
                     "state": "degraded",
                 },
                 "cache_fold_degraded": True,
-            })
+            }
         if dimension_unmeasured:
             payload = dict(payload)
             payload["dimension_unmeasured"] = dimension_unmeasured
