@@ -8126,9 +8126,12 @@ def _bg_capacity_refresh(gen: int, proc_cgroup: str, cgroup_root: str,
                                expected_gen=gen)
     finally:
         with _CAPACITY_LOCK:
-            _CAPACITY_REFRESH_IN_FLIGHT = False
+            # Owner-scoped: a worker superseded by ``reset_capacity`` must NOT
+            # clear the gate a NEWER worker already holds — that would admit a
+            # second concurrent worker and break single-flight (#16474).
             if _CAPACITY_REFRESH_THREAD is threading.current_thread():
                 _CAPACITY_REFRESH_THREAD = None
+                _CAPACITY_REFRESH_IN_FLIGHT = False
 
 
 def _trigger_capacity_refresh(proc_cgroup: str, cgroup_root: str,
@@ -8146,12 +8149,16 @@ def _trigger_capacity_refresh(proc_cgroup: str, cgroup_root: str,
     with _CAPACITY_LOCK:
         if _CAPACITY_REFRESH_IN_FLIGHT:
             return
-        _CAPACITY_REFRESH_IN_FLIGHT = True
         gen = _CAPACITY_GEN
+        # Construct BEFORE arming the gate: a constructor failure (e.g.
+        # ``MemoryError`` under the host pressure this module exists to
+        # observe) must not leave ``_CAPACITY_REFRESH_IN_FLIGHT`` True with no
+        # worker ever assigned to release it.
         thread = threading.Thread(
             target=_bg_capacity_refresh,
             args=(gen, proc_cgroup, cgroup_root, proc_stat, pressure_root),
             name="tortoise-capacity-refresh", daemon=True)
+        _CAPACITY_REFRESH_IN_FLIGHT = True
         _CAPACITY_REFRESH_THREAD = thread
     try:
         thread.start()
@@ -8159,7 +8166,7 @@ def _trigger_capacity_refresh(proc_cgroup: str, cgroup_root: str,
         with _CAPACITY_LOCK:
             if _CAPACITY_REFRESH_THREAD is thread:
                 _CAPACITY_REFRESH_THREAD = None
-            _CAPACITY_REFRESH_IN_FLIGHT = False
+                _CAPACITY_REFRESH_IN_FLIGHT = False
         logger.warning(
             "capacity refresh thread failed to start; the single-flight gate "
             "was released so the next caller retries", exc_info=True)
