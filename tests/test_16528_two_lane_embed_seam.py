@@ -1260,6 +1260,61 @@ def test_a_bounded_write_does_not_kick_a_shared_worker_write_boot(monkeypatch):
         embed_seam.reset_seam()
 
 
+def test_an_inflight_direct_write_does_not_defer_another_backings_close(
+        monkeypatch):
+    """Closing an unrelated backing is not deferred by a write on another one."""
+    started = threading.Event()
+    release = threading.Event()
+
+    class _Backing:
+        name = "external"
+
+        def __init__(self):
+            self.closed = False
+            self.closed_by: threading.Thread | None = None
+
+        def encode(self, texts, *, timeout_s=None):
+            started.set()
+            assert release.wait(10.0)
+            return [[1.0, 1.0] for _ in texts]
+
+        def close(self):
+            self.closed = True
+            self.closed_by = threading.current_thread()
+
+        def describe(self):
+            return {"backing": self.name}
+
+    busy, other = _Backing(), _Backing()
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: busy)
+    embed_seam.reset_seam()
+    out: dict = {}
+
+    def _write():
+        try:
+            out["rows"] = embed_seam.encode_texts(["a"], timeout_s=5.0)
+        except BaseException as exc:
+            out["error"] = exc
+
+    writer = threading.Thread(target=_write, daemon=True)
+    writer.start()
+    try:
+        assert started.wait(10.0)
+        embed_seam._close_replaced_write_backing(other, None)
+        assert other.closed is True, (
+            "no direct write targets this backing, so it was not closed")
+        assert other.closed_by is threading.current_thread(), (
+            "an unrelated backing's close was deferred by another backing's "
+            "in-flight direct write")
+    finally:
+        release.set()
+        writer.join(timeout=10.0)
+        embed_seam.reset_seam()
+
+
 def test_direct_write_records_a_failed_chunk_sample_matching_the_collector(
         monkeypatch):
     """A direct write construction failure records the failed chunk, like the collector."""

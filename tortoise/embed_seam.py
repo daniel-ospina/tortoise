@@ -769,8 +769,12 @@ def kick_write_backing_boot() -> None:
     def _boot() -> None:
         global _write_boot_kick_running
         _begin_direct_write()
+        backing = None
+        bound = False
         try:
             backing = active_write_backing()
+            _direct_write_resolved(backing)
+            bound = True
             ensure = getattr(backing, "_ensure_started", None)
             if callable(ensure):
                 ensure(resolve_worker_startup_s())
@@ -780,7 +784,7 @@ def kick_write_backing_boot() -> None:
                 "writes stay declined until a later attempt (#16528)",
                 type(exc).__name__, exc)
         finally:
-            _end_direct_write()
+            _end_direct_write(backing if bound else None)
             with _write_boot_kick_lock:
                 _write_boot_kick_running = False
 
@@ -2729,32 +2733,66 @@ _last_decline_at: float | None = None
 #: terminate a worker (or drop an HTTP response) out from under that forward
 #: pass. These calls register here and close paths wait boundedly for them.
 _direct_writes_lock = threading.Condition()
-_direct_writes_in_flight = 0
+#: Direct writes whose backing is not resolved yet — they may target ANY
+#: backing, so a close must wait for the (brief) resolution to land.
+_direct_write_resolving = 0
+#: id(backing) -> number of direct writes inside that backing. Keyed per
+#: backing so closing an unrelated backing is never deferred by a slow boot or
+#: encode on another one (#16528 review P3).
+_direct_write_targets: dict[int, int] = {}
 
 
 def _begin_direct_write() -> None:
-    global _direct_writes_in_flight
+    global _direct_write_resolving
     with _direct_writes_lock:
-        _direct_writes_in_flight += 1
+        _direct_write_resolving += 1
 
 
-def _end_direct_write() -> None:
-    global _direct_writes_in_flight
+def _direct_write_resolved(backing: EmbeddingBacking) -> None:
+    """Bind this direct write to the backing it resolved."""
+    global _direct_write_resolving
+    key = id(backing)
     with _direct_writes_lock:
-        _direct_writes_in_flight -= 1
-        if _direct_writes_in_flight == 0:
-            _direct_writes_lock.notify_all()
+        _direct_write_resolving -= 1
+        _direct_write_targets[key] = _direct_write_targets.get(key, 0) + 1
+        _direct_writes_lock.notify_all()
 
 
-def _direct_writes_busy() -> bool:
+def _end_direct_write(backing: EmbeddingBacking | None) -> None:
+    global _direct_write_resolving
     with _direct_writes_lock:
-        return _direct_writes_in_flight > 0
+        if backing is None:
+            _direct_write_resolving -= 1
+        else:
+            key = id(backing)
+            count = _direct_write_targets.get(key, 0) - 1
+            if count > 0:
+                _direct_write_targets[key] = count
+            else:
+                _direct_write_targets.pop(key, None)
+        _direct_writes_lock.notify_all()
 
 
-def _wait_direct_writes_idle(timeout_s: float) -> bool:
+def _direct_writes_busy(
+        backings: Sequence[EmbeddingBacking] | None = None) -> bool:
+    with _direct_writes_lock:
+        if _direct_write_resolving > 0:
+            return True
+        if not _direct_write_targets:
+            return False
+        if backings is None:
+            return True
+        return any(_direct_write_targets.get(id(item), 0) > 0
+                   for item in backings)
+
+
+def _wait_direct_writes_idle(backings: Sequence[EmbeddingBacking],
+                             timeout_s: float) -> bool:
+    keys = [id(item) for item in backings]
     deadline = time.monotonic() + max(0.0, timeout_s)
     with _direct_writes_lock:
-        while _direct_writes_in_flight > 0:
+        while _direct_write_resolving > 0 or any(
+                _direct_write_targets.get(key, 0) > 0 for key in keys):
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 return False
@@ -2781,7 +2819,7 @@ def _close_backings_when_direct_idle(
         backings: Sequence[EmbeddingBacking]) -> None:
     """Close retired ``backings`` once no direct write is inside one of them."""
     wait_s = _direct_write_wait_s()
-    if not _wait_direct_writes_idle(wait_s):
+    if not _wait_direct_writes_idle(backings, wait_s):
         _logger.warning(
             "embed seam: closing retired %r backing after %.1fs — a direct "
             "write is STILL inside its backing call, so that write fails and "
@@ -2878,7 +2916,7 @@ def _retire(retired: _Retired) -> None:
     if retired.collector is not None and retired.collector.alive():
         _close_when_idle(retired.collector, backings)
         return
-    if _direct_writes_busy():
+    if _direct_writes_busy(backings):
         # A direct (external / independent worker) write runs on its caller's
         # thread; close only after it finishes rather than under its forward
         # pass (#16528 review P2).
@@ -2999,7 +3037,7 @@ def _close_replaced_write_backing(backing: EmbeddingBacking | None,
     if backing is None:
         return
     if collector is None or not collector.alive():
-        if _direct_writes_busy():
+        if _direct_writes_busy([backing]):
             threading.Thread(
                 target=_close_backings_when_direct_idle, args=([backing],),
                 name="embed-seam-write-retire", daemon=True).start()
@@ -3194,9 +3232,13 @@ def _encode_texts_direct_write(
     # returning the (about-to-be-retired) backing and the first `encode`, or a
     # retire could close a worker/socket out from under it (#16528 review P2).
     _begin_direct_write()
+    backing = None
+    bound = False
     try:
         try:
             backing = active_write_backing()
+            _direct_write_resolved(backing)
+            bound = True
         except BaseException as exc:
             _write_stats.note_chunk(
                 size=min(chunk_size, len(incoming)), queue_ms=0.0, encode_ms=0.0)
@@ -3227,7 +3269,7 @@ def _encode_texts_direct_write(
             out.extend(rows)
         return out
     finally:
-        _end_direct_write()
+        _end_direct_write(backing if bound else None)
 
 
 def encode_texts(texts: Sequence[str], *,
