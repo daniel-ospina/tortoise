@@ -1228,7 +1228,11 @@ _COMMIT_MITIGATES_ENTRY_NODES = 3
 #: that mint no node.
 _COMMIT_SUPERSESSION_ENTRY_NODES = 2
 
-_COMMIT_FLAT_NODE_LANES = ("entities", "events", "sources")
+_COMMIT_FLAT_NODE_LANES = ("entities", "events")
+
+#: Step 4 retains the Source, its ownership metadata and the binding that
+#: makes a registration retry safe. The fixed transcript uses another writer.
+_COMMIT_REGISTERED_SOURCE_NODES = 3
 
 
 def _operator_op_type(op) -> str:
@@ -1243,11 +1247,10 @@ def declared_commit_write_count(payload) -> int:
 
     * ``_COMMIT_FIXED_NODES`` — the ``:CommitRecord`` anchor, ``:Session``, its
       transcript ``:Source`` and the AgentSession ``:Event``;
-    * one more for the canonical ``session:<id>`` ``:Source`` that step 4 of
-      ``_execute_commit_writes`` materializes **only when ``provenance_refs``
-      is non-empty** (an ordinary commit has provenance refs, so omitting it
-      would under-charge the common case by 20%);
-    * ``entities[]``/``events[]``/``sources[]``: one node per entry;
+    * three nodes per registration (Source, ownership and retry binding).
+      Step 4 registers each ``sources[]`` entry and one session Source when
+      ``provenance_refs`` is non-empty, regardless of the number of spans;
+    * ``entities[]``/``events[]``: one node per entry;
     * ``points[]``: ``_COMMIT_POINT_ENTRY_NODES`` (3) per entry — the bound over
       the ``new``/``supersede``/``merge`` reconcile actions;
     * ``operators[]``: 3 for a ``MITIGATES`` bridge-attack, 2 otherwise;
@@ -1261,7 +1264,7 @@ def declared_commit_write_count(payload) -> int:
     differently depending on what the tenant already wrote.
 
     ``provenance_refs[]`` entries are otherwise NOT charged one-for-one: beyond
-    that single Source they grow the session ``:Source``'s stored
+    that single registration they grow the session ``:Source``'s stored
     ``provenance_spans`` property rather than minting nodes, and their count is
     already bounded by ``quota.MAX_PROVENANCE_REFS`` — the payload term of
     :func:`commit_ingest_charge_bytes` charges the bytes they actually add.
@@ -1279,8 +1282,10 @@ def declared_commit_write_count(payload) -> int:
     ``supersede`` and a ``MITIGATES`` shape.
     """
     total = _COMMIT_FIXED_NODES
+    registered_sources = len(getattr(payload, "sources", None) or ())
     if getattr(payload, "provenance_refs", None):
-        total += 1  # the canonical ``session:<id>`` :Source (step 4)
+        registered_sources += 1
+    total += _COMMIT_REGISTERED_SOURCE_NODES * registered_sources
     for lane in _COMMIT_FLAT_NODE_LANES:
         total += len(getattr(payload, lane, None) or ())
     total += _COMMIT_POINT_ENTRY_NODES * len(getattr(payload, "points", None) or ())

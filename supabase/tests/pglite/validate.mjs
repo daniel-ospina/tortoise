@@ -1285,7 +1285,8 @@ records = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8") if l
 org, graph = (sys.argv[3] if len(sys.argv) > 3 else "7969-org",
               sys.argv[4] if len(sys.argv) > 4 else "7969-graph")
 plan = []
-for statement in rp.replay_plan(records, org_id=org, graph_id=graph):
+start_seq = int(sys.argv[5]) if len(sys.argv) > 5 else 1
+for statement in rp.replay_plan(records, org_id=org, graph_id=graph, start_seq=start_seq):
     sql, params = rp.to_dollar_placeholders(statement)
     plan.append({"sql": sql, "params": params})
 json.dump({"records": len(records), "plan": plan}, sys.stdout)
@@ -2017,20 +2018,28 @@ try {
   };
   const segment = join(tmpdir(), `9553c1-${process.pid}.jsonl`);
   writeFileSync(segment, `${JSON.stringify(sourceRecord)}\n${JSON.stringify(pointRecord)}\n`);
-  const emitted = JSON.parse(execFileSync(
-    'python3',
-    ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
-     segment, ...tenant],
-    { encoding: 'utf8' },
-  ));
-  if (!emitted.plan.some((x) => x.sql.startsWith('INSERT INTO public.relation'))) {
+  // All four segments belong to one journal. Advance on emission only.
+  // A retry executes the already emitted statements at the same positions.
+  let nextSeq = 1;
+  function emitSegment(path) {
+    const batch = JSON.parse(execFileSync(
+      'python3',
+      ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
+       path, ...tenant, String(nextSeq)],
+      { encoding: 'utf8' },
+    ));
+    nextSeq += batch.records;
+    return batch.plan;
+  }
+  const initialPlan = emitSegment(segment);
+  if (!initialPlan.some((x) => x.sql.startsWith('INSERT INTO public.relation'))) {
     throw new Error('the pair emitted NO relation statement at all — the '
       + 'extractedFrom producer is gone and the record loses the provenance '
       + 'edge again (#9553 R5 class 1)');
   }
   const applySegment = async () => {
     await db.exec('BEGIN');
-    for (const statement of emitted.plan) {
+    for (const statement of initialPlan) {
       await db.query(statement.sql, statement.params);
     }
     await db.exec('COMMIT');
@@ -2113,12 +2122,7 @@ try {
   const variantSegment = join(tmpdir(), `9553c1v-${process.pid}.jsonl`);
   writeFileSync(variantSegment,
     variantRecords.map((r) => JSON.stringify(r)).join('\n') + '\n');
-  const variantPlan = JSON.parse(execFileSync(
-    'python3',
-    ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
-     variantSegment, ...tenant],
-    { encoding: 'utf8' },
-  )).plan;
+  const variantPlan = emitSegment(variantSegment);
   await db.exec('BEGIN');
   for (const statement of variantPlan) {
     await db.query(statement.sql, statement.params);
@@ -2168,12 +2172,7 @@ try {
     ...pointRecord, ts: '2026-10-22T00:00:09Z',
     point: { ...pointRecord.point, sourceVersionTransit: [['src1', 'h2']] },
   })}\n`);
-  const rerunPlan = JSON.parse(execFileSync(
-    'python3',
-    ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
-     rerunSegment, ...tenant],
-    { encoding: 'utf8' },
-  )).plan;
+  const rerunPlan = emitSegment(rerunSegment);
   await db.exec('BEGIN');
   for (const statement of rerunPlan) {
     await db.query(statement.sql, statement.params);
@@ -2227,12 +2226,7 @@ try {
   const promoteSegment = join(tmpdir(), `9553c1p-${process.pid}.jsonl`);
   writeFileSync(promoteSegment,
     promoteRecords.map((r) => JSON.stringify(r)).join('\n') + '\n');
-  const promotePlan = JSON.parse(execFileSync(
-    'python3',
-    ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
-     promoteSegment, ...tenant],
-    { encoding: 'utf8' },
-  )).plan;
+  const promotePlan = emitSegment(promoteSegment);
   if (!promotePlan.some((x) => x.sql.startsWith('INSERT INTO public.relation'))) {
     throw new Error('the PointPromoted record emitted NO relation statement — a '
       + 'promote-only operator has the extractedFrom edge in the graph (`apply()`) '
@@ -2255,6 +2249,15 @@ try {
     throw new Error(
       `the promote record landed ${JSON.stringify(promotedGot)}, expected exactly `
       + '["Point/p3 -> Source/src3"]');
+  }
+  const journal = await db.query(
+    `SELECT seq::int, event_type FROM public.journal_event
+      WHERE org_id = $1 AND graph_id = $2 ORDER BY seq`, tenant);
+  const positions = journal.rows.map((r) => [r.seq, r.event_type]);
+  const expected = [sourceRecord, pointRecord, ...variantRecords, pointRecord, ...promoteRecords]
+    .map((event, i) => [i + 1, event.type]);
+  if (JSON.stringify(positions) !== JSON.stringify(expected)) {
+    throw new Error(`#9553 segment replay lost or renumbered journal events: ${JSON.stringify(positions)}`);
   }
   unlinkSync(promoteSegment);
   console.log('✓ #9553: a PointPromoted record carries the extractedFrom row too '

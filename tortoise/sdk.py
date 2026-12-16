@@ -257,6 +257,8 @@ from .projection.entities import (  # #3998: the declared :Source surface
     # the narrative onto the anchor §9.1(b) calls prose-free.
     _SERVER_MANAGED_PROPS_BY_LABEL,
     _SOURCE_NODE_PROP_NAMES,
+    _SOURCE_URL_WRITE,
+    _UNIQUE_SOURCE_MATCH,
     _source_revision_props,
     filter_source_props,
     label_set_publishable,
@@ -38837,7 +38839,7 @@ class TortoiseSDK:
     _INGEST_ENDPOINT_CONTRACT = "/".join(EPISTEMIC_LABELS)
 
     def _check_item_shape(self, section: str, index: int, item: Any,
-                          violations: list[dict]) -> None:
+                          violations: list[dict], *, source_refs: set[str] | None = None) -> None:
         """Check 1 — section item shape (dict-ness + required fields, incl.
         the CYCLE-25 quote/c_cal rules) and check 8 — the ingest-scoped
         batch_id guard (a bundle item carrying `batch_id` is a violation;
@@ -39021,13 +39023,11 @@ class TortoiseSDK:
                 # value None" from "found nothing", and let ["s1", None]
                 # through to a raw ResponseError.
                 _no_bad = object()
-                if isinstance(ef, (list, tuple)):
-                    bad_ef = next(
-                        (x for x in ef
-                         if not (isinstance(x, str) and x.strip())), _no_bad)
-                else:
-                    bad_ef = (_no_bad if (isinstance(ef, str) and ef.strip())
-                              else ef)
+                # Inline provenance resolves only sources[] labels, because
+                # the Point writer runs before document entities are created.
+                refs = ef if isinstance(ef, (list, tuple)) else [ef]
+                bad_ef = next((x for x in refs if not isinstance(x, str)
+                               or not (x.strip() or (source_refs and x in source_refs))), _no_bad)
                 if bad_ef is not _no_bad:
                     violations.append({
                         "section": section, "index": index,
@@ -39037,7 +39037,7 @@ class TortoiseSDK:
                     })
         elif section == "sources":
             url = item.get("url")
-            if not url or not isinstance(url, str):
+            if not isinstance(url, str) or not url.strip():
                 violations.append({
                     "section": section, "index": index,
                     "message": f"ingest: sources[{index}] requires a "
@@ -39174,7 +39174,26 @@ class TortoiseSDK:
                                    f"the bundle",
                     })
                 else:
-                    seen[ref] = section
+                    seen[ref] = (_ENTITY_ITEM_LABELS.get(_item_type_text(item), "")
+                                 if section == "entities" else
+                                 "Source" if section == "sources" else "Point")
+
+        # A local Source ref resolves before the connection is written.
+        # An unbound blank, including a single member of a fan-out, cannot
+        # identify a Source. Refuse the bundle before creating its nodes.
+        for i, conn in enumerate(bundle.get("connections") or []):
+            if not isinstance(conn, dict) or conn.get("relation") != "extractedFrom":
+                continue
+            target = conn.get("to")
+            targets = target if isinstance(target, list) else [target]
+            if any(isinstance(t, str) and
+                   (seen[t] != "Source" if t in seen else not t.strip())
+                   for t in targets):
+                violations.append({
+                    "section": "connections", "index": i,
+                    "message": f"ingest: connections[{i}] extractedFrom requires "
+                               "a nonblank Source address or a local Source ref",
+                })
 
     def _connection_route(self, conn: dict) -> str:
         """Route classification for a connection item: 'direct' for plain
@@ -42257,9 +42276,11 @@ class TortoiseSDK:
         from .pack_state import _KIND_PROP_SPELLINGS
 
         violations: list[dict] = []
+        source_refs = {item["ref"] for item in bundle.get("sources") or []
+                       if isinstance(item, dict) and isinstance(item.get("ref"), str) and item["ref"]}
         for section in ("sources", "points", "entities"):
             for i, item in enumerate(bundle.get(section) or []):
-                self._check_item_shape(section, i, item, violations)
+                self._check_item_shape(section, i, item, violations, source_refs=source_refs)
                 if section == "points" and isinstance(item, dict):
                     kind = item.get("kind")
                     self._check_kind(kind, i, violations)
@@ -43054,7 +43075,7 @@ class TortoiseSDK:
 
         for i, item in enumerate(bundle.get("points") or []):
             viols = []
-            self._check_item_shape("points", i, item, viols)
+            self._check_item_shape("points", i, item, viols, source_refs=source_refs)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
             item = dict(item)
@@ -43078,7 +43099,7 @@ class TortoiseSDK:
             _ef = item.get("extractedFrom")
             if isinstance(_ef, str) and _ef in source_refs:
                 item["extractedFrom"] = refs[_ef]
-            elif isinstance(_ef, list):
+            elif isinstance(_ef, (list, tuple)):
                 item["extractedFrom"] = [
                     refs[r] if isinstance(r, str) and r in source_refs else r
                     for r in _ef
@@ -67821,6 +67842,7 @@ class TortoiseSDK:
         # covers `eventId` should that ban ever be lifted).
         post_write_id = id_val
         _landed: list[tuple[str, str, str]] = []
+        tag_target_found = False
         # ── #3590 / #3377: a rename is a JOURNALED mutation on the stable id ──
         # The graph write below applies `name` like any other prop, and the
         # `EntityMutated` record now carries it (the classifier returns `op=rename`
@@ -68496,6 +68518,7 @@ class TortoiseSDK:
                             state={"aliases": point_props["aliases"],
                                    "_aliasText": point_props.get("_aliasText")})
                     if _has_tags_prop and res.result_set and res.result_set[0][0]:
+                        tag_target_found = True
                         self._sync_entity_tags(
                             proj, "Point", _journal_id, _ue_point_tags,
                             emit=True, concept_map=_ue_point_concept_map,
@@ -68566,8 +68589,9 @@ class TortoiseSDK:
                         # the new URL could select a different Source.
                         by_url = label == "Source" and match_prop == "url"
                         res = proj.g.query(
-                            f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props "
-                            "RETURN [k IN $keys | properties(n)[k]] AS vals"
+                            f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                            + (_SOURCE_URL_WRITE if by_url and keys else "")
+                            + "SET n += $props RETURN [k IN $keys | properties(n)[k]] AS vals"
                             + (", n.id" if by_url else ""),
                             params={"id": id_val, "props": label_props, "keys": keys},
                         )
@@ -68586,10 +68610,13 @@ class TortoiseSDK:
                             for match_prop in id_keys:
                                 _srow = _s_ro_q(
                                     f"MATCH (n:{label} {{{match_prop}:$id}}) "
-                                    f"RETURN coalesce(n.id, n.{match_prop}) LIMIT 1",
+                                    + (_UNIQUE_SOURCE_MATCH
+                                       if label == "Source" and match_prop == "url" else "")
+                                    + f"RETURN coalesce(n.id, n.{match_prop}) LIMIT 1",
                                     params={"id": id_val},
                                 ).result_set
                                 if _srow and _srow[0] and _srow[0][0]:
+                                    tag_target_found = True
                                     self._sync_entity_tags(
                                         proj, label, _srow[0][0],
                                         _raw_tags_prop or [], emit=True,
@@ -68654,7 +68681,10 @@ class TortoiseSDK:
                     self._journal_entity_mutation(
                         label, _journal_id, classify_entity_mutation_op(props),
                         state=dict(zip(keys, vals, strict=False)),
-                        provenance={"_skos_inferred": _inferred_type_axes(props, label_props)},
+                        provenance={
+                            "_skos_inferred": _inferred_type_axes(props, label_props),
+                            **({"_source_id_bound": True} if label == "Source" else {}),
+                        },
                     )
                     _np_kcid = label_props.get("kindConceptId") or label_props.get("kind_concept_id")
                     _np_gcid = (
@@ -68702,6 +68732,10 @@ class TortoiseSDK:
         # exist is DEPENDENTS, and it is the one asserted in the tests.
         if _landed:
             self._mark_dirty(self._belief_point_ids(_landed))
+        elif _props_base or (_has_tags_prop and not tag_target_found):
+            # A read by URL can find an unrelated Source even though the
+            # guarded write found no target. Never acknowledge that as a hit.
+            return {}
         return self._get_entity(post_write_id)
 
     @_declares_apply_first_write_lane("_delete_entity")
@@ -73484,11 +73518,16 @@ class TortoiseSDK:
         # (`_index_source_merge` calls this per file), so an unconditional
         # lookup would put 2-3 queries on the hottest `:Source` write path and
         # a new pre-write failure mode — for a key nobody supplied.
+        _initial_doc_guard_url: str | None = None
+        _initial_doc_guard_metered = False
         if "documentKind" in ev or "document_kind" in ev:
+            _initial_doc_guard_url = self._resolve_source_url(url)
+            _initial_doc_guard_kinds = self._stored_source_document_kinds(
+                self._get_proj().g, _initial_doc_guard_url)
+            _initial_doc_guard_metered = any(
+                k is not None for k in _initial_doc_guard_kinds)
             _refuse_document_kind_demotion(
-                self._stored_source_document_kinds(
-                    self._get_proj().g, self._resolve_source_url(url)),
-                ev, surface="create_source")
+                _initial_doc_guard_kinds, ev, surface="create_source")
         if is_episodic is not None:
             # #1488: server-managed quota discriminator — explicit param only
             # (mirrors create_point). The props passthrough is rejected above.
@@ -73687,8 +73726,14 @@ class TortoiseSDK:
         # rows. `RLock` lets `_index_source_merge` hold the same lock around its
         # call here without deadlocking.
         with _cache_fold_denial_scope() as _src_denial:
-            with self._locked_source(url) as source:
-                result = self._create_source_locked(url, ev, source)
+            with self._locked_source(url, registration=True) as source:
+                result = self._create_source_locked(
+                    url,
+                    ev,
+                    source,
+                    _initial_doc_guard_url=_initial_doc_guard_url,
+                    _initial_doc_guard_metered=_initial_doc_guard_metered,
+                )
             if _src_denial is None:
                 _src_concept_map: dict | None = None
                 _src_tags_for_sync = _source_tags
@@ -73712,12 +73757,21 @@ class TortoiseSDK:
             return result
 
     @contextlib.contextmanager
-    def _locked_source(self, url: str):
+    def _locked_source(self, url: str, *, registration: bool = False):
         """Serialize resolution, stub adoption and both writes by URL."""
         from tortoise.source_identity import SOURCE_ID_PREFIX, normalize_source_url, resolve_source
 
         def resolve():
             graph = self._get_proj().g
+            if registration:
+                # A registration adopts the recorded owner, never a legacy
+                # spelling another Source now claims. Two unregistered owners
+                # of one URL stay ambiguous rather than minting a third.
+                from tortoise.projection.entities import _resolve_source_stub
+                source, _, _, _ = _resolve_source_stub(graph, url, registration=True)
+                if not source.id:
+                    raise ValueError("Ambiguous Source URL")
+                return source, None
             source = resolve_source(graph, url)
             # A URL has priority over an ID in *both* stores. An ID hit
             # alone is not evidence that nobody owns this spelling as a
@@ -73795,6 +73849,13 @@ class TortoiseSDK:
             ).result_set
             owners = rows[0][0] if rows else []
             if len(owners) != 1 or owners[0][0] != source.url:
+                # The cache node may be evicted while the Meta pin survives —
+                # `_resolve_source_stub` reports the recorded owner even when
+                # the node is gone (#16378). Re-hydrate from the pin; the
+                # MERGE below re-creates the full node from the event.
+                from tortoise.projection.entities import _restore_source_owner
+                if source.id and _restore_source_owner(proj.g, source.id):
+                    return source, None, None, None, None
                 raise ValueError(f"Source {source.url} does not exist or is ambiguous")
             _, kind, concept, ingested, version, content_hash, tier, aliases = owners[0]
             # A provenance stub has no tier. Once trust has been applied
@@ -73812,6 +73873,12 @@ class TortoiseSDK:
         # A Point can re-mint a stub before the registered Source is loaded.
         # A surviving type pin can recover its ID but leave the stub kind.
         prior = self._record_source_for_url(source.url)
+        if not prior and source.id:
+            # The canonical URL may have moved since registration
+            # (`update_knowledge`); the recorded owner id still addresses the
+            # row. `_resolve_source_stub` supplies that id from the Meta pin
+            # even when the cache node is evicted (#16378).
+            prior = self._record_source_for_url(source.id, allow_id=True)
         if not prior:
             return source, kind, concept, ingested, None
 
@@ -73864,8 +73931,16 @@ class TortoiseSDK:
         return (restored, props.get("sourceKind"), props.get("kindConceptId"),
                 props.get("ingestedAt", ingested), prior)
 
-    def _create_source_locked(self, url: str, ev: dict, _resolved_src) -> dict:
-        from tortoise.projection.entities import _EntityHandlers
+    def _create_source_locked(
+        self,
+        url: str,
+        ev: dict,
+        _resolved_src,
+        *,
+        _initial_doc_guard_url: str | None = None,
+        _initial_doc_guard_metered: bool = False,
+    ) -> dict:
+        from tortoise.projection.entities import _CONNECTOR_SOURCE_KINDS, _EntityHandlers
         from tortoise.record_projection import snake
         from tortoise.source_identity import mint_source_id
 
@@ -73976,7 +74051,16 @@ class TortoiseSDK:
             ev["url"] = _resolved_src.url
         # The initial document guard may have seen a miss or a reference
         # stub. Check the recovered registration under the same lock.
-        if "documentKind" in ev or "document_kind" in ev:
+        if (
+            ("documentKind" in ev or "document_kind" in ev)
+            and _resolved_src.exists
+            and (
+                not _initial_doc_guard_metered
+                or _resolved_src.url != _initial_doc_guard_url
+                or prior_id != _resolved_src.id
+                or previous_record is not None
+            )
+        ):
             _refuse_document_kind_demotion(
                 self._stored_source_document_kinds(self._get_proj().g, _resolved_src.url),
                 ev, surface="create_source")
@@ -74039,9 +74123,6 @@ class TortoiseSDK:
             # `payload["id"]` (swallowed by the `except` below, so the record
             # silently stopped being written at all) and the shape that would
             # plan a SECOND `public.source` row per write.
-            # Registration only sets sourceKind on CREATE. A repeat
-            # registration can change credibilityTier without re-kinding
-            # the Source. Replay and the record must see that same kind.
             if _stored_before and _stored_before.get("sourceKind"):
                 payload["sourceKind"] = _stored_before["sourceKind"]
                 # The MERGE returns the effective Concept. Do not overwrite
@@ -74148,6 +74229,12 @@ class TortoiseSDK:
                     # like `previousContentHash`).
                     previousValidTo=payload["validFrom"],
                 )
+            elif (not previous_pins.get("sourceUrl")
+                  and _stored_before.get("sourceKind") in _CONNECTOR_SOURCE_KINDS):
+                # First registration adopts a channel or permalink even if
+                # its visible properties are identical. Replay needs the
+                # ownership record before a later permalink supersedes it.
+                self._emit_event("SourceCreated", **payload)
             elif (self._source_payload_is_noop(payload, _stored_before)
                   and all(previous_pins.get(axis) == payload[f"{axis}ConceptId"]
                           for axis in ("kind", "genre") if f"{axis}ConceptId" in payload)):
@@ -74286,7 +74373,8 @@ class TortoiseSDK:
         prove unchanged returns False (an unnecessary record is cheaper than a
         lost change).
         """
-        if not stored:
+        # Registration fills a missing kind even without a hash change.
+        if not stored or (not stored.get("sourceKind") and payload.get("sourceKind")):
             return False
         from .projection.entities import _is_persistable_prop_value
         proj = self._get_proj()
@@ -74311,8 +74399,8 @@ class TortoiseSDK:
             # Hash-gated: `_upsert_source` only writes these on the hash-diff
             # branch, which the `contentHash` comparison already detects.
             "title", "_searchText",
-            # ON CREATE only (`sourceKind`/`externalId`/`ingestedAt` have no
-            # ON MATCH assignment) or never a node property at all
+            # Existing nonempty sourceKind is retained. externalId and
+            # ingestedAt are create-only. The prior hash is journal-only
             # (`previousContentHash`). `version` also rides the hash-diff CASE,
             # covered by the `contentHash` comparison.
             "version", "sourceKind", "externalId", "ingestedAt",

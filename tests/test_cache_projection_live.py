@@ -835,3 +835,72 @@ def test_a_superseded_work_item_is_not_resurrected_by_a_connector_event():
     assert _props(proj, "Object", "id", "o-dup").get("status") == "superseded"
     assert resolve_entity_id(proj.g, "Object", "issue-9") is None, (
         "the rebuild resurrected a superseded Object as a live name holder")
+
+
+def test_rebuild_preserves_the_registered_owner_before_adopting_a_legacy_url():
+    """An unclaimed raw URL can be adopted, but cannot displace a canonical owner."""
+    from contextlib import closing
+
+    from tests.test_15783_skos_type_schemes import _evict_sources
+    from tortoise.source_identity import resolve_source
+
+    url = "https://example.com/report"
+    ref = url + "?utm_source=b"
+    variant = {"id": ref, "url": ref, "canonical_url": None}
+    legacy = {"id": url, "url": url, "canonical_url": None}
+    registered = {"id": "src_owner", "url": url + "?utm_source=a", "canonical_url": url}
+    alias = {**registered, "url": "https://example.com/renamed"}
+    other = {**variant, "id": "src_other", "canonical_url": "https://example.com/other"}
+    with closing(_projection()) as proj:
+        for rows, expected in (
+            ((legacy, registered), registered),
+            ((registered, legacy), registered),
+            ((legacy, alias), alias),
+            ((legacy,), legacy),
+            ((variant, legacy), legacy),
+            ((other, legacy), legacy),
+        ):
+            view = cp.RecordView(nodes=tuple(cp.node_from_row("Source", row) for row in rows))
+            proj.rebuild_from_record(view, confirm_destructive=True)
+            resolved = resolve_source(proj.g, ref)
+            assert (resolved.id, resolved.url) == (expected["id"], expected["url"])
+
+            # Exercise both a previously adopted address and a fresh restore:
+            # warming legacy spellings can change which live rows are canonical.
+            evictions = [(False, [expected["url"]]), (True, [expected["url"]])]
+            if len(rows) > 1:
+                evictions.append((True, [row["url"] for row in rows]))
+            for rebuild, evicted in evictions:
+                if rebuild:
+                    proj.rebuild_from_record(view, confirm_destructive=True)
+                _evict_sources(proj, evicted)
+                proj.apply({"type": "EventRecorded", "eventKind": "decision", "id": "event", "sourceUrl": ref})
+                assert proj.g.ro_query(
+                    "MATCH (s:Source)-[:references]->(:Event {eventId:'event'}) RETURN s.id,s.url"
+                ).result_set == [[expected["id"], expected["url"]]], (rows, rebuild, evicted)
+
+        # Adopt the lowercase spelling alone. It now outranks the otherwise
+        # earlier uppercase spelling, including after the cache loses it.
+        upper = "HTTPS://example.com/report"
+        alternate = {"id": upper, "url": upper, "canonical_url": None}
+        view = cp.RecordView(nodes=tuple(cp.node_from_row("Source", row) for row in (alternate, legacy)))
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        assert resolve_source(proj.g, url).id == url
+        assert resolve_source(proj.g, upper).id == url
+        _evict_sources(proj, [url])
+        proj.apply({"type": "EventRecorded", "eventKind": "decision", "id": "case", "sourceUrl": upper})
+        assert proj.g.ro_query(
+            "MATCH (s:Source)-[:references]->(:Event {eventId:'case'}) RETURN s.id,s.url"
+        ).result_set == [[url, url]]
+
+        # If the Event itself makes the first choice, the earlier uppercase
+        # spelling wins. A later lowercase reference must honor that choice.
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        for eid, address in (("first", upper), ("second", url)):
+            proj.apply({"type": "EventRecorded", "eventKind": "decision", "id": eid, "sourceUrl": address})
+            assert proj.g.ro_query(
+                "MATCH (s:Source)-[:references]->(:Event {eventId:$eid}) RETURN s.id,s.url",
+                params={"eid": eid},
+            ).result_set == [[upper, upper]]
+            if eid == "first":
+                _evict_sources(proj, [upper])

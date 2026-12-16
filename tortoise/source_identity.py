@@ -55,7 +55,12 @@ session Source onto a corpus-indexed one.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
+from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 __all__ = [
@@ -217,6 +222,97 @@ class SourceIdentity:
         return self.raw_url[:scheme_sep].lower() in _NETWORK_SCHEMES
 
 
+def _is_source_delivery(event: Mapping[str, object]) -> bool:
+    if event.get("type") == "EntityMutated":
+        return event.get("label") == "Source"
+    return event.get("type") in ("SourceCreated", "SourceVersioned") or (
+        event.get("type") == "EntityKindSet"
+        and (event.get("entity_label") or event.get("entityLabel") or event.get("label")) == "Source"
+    )
+
+
+@dataclass
+class _SourceDelivery:
+    """A private receipt for one live fold, never part of the journal."""
+
+    tenant: tuple[str, str] | None
+    digest: str
+    position: int | None = None
+    owner: str | None = None
+    capture: str | None = None
+    projection: object | None = None
+
+    def binding(self, identity: SourceEditIdentity, identified: bool) -> tuple[str, str]:
+        # One node per ID or anonymous position. Journal readback has
+        # the same operation prefix but loses the ID and carries DB time.
+        token = identity.digest if identified else f"{identity.prefix}position:{self.position}"
+        instant = source_edit_identity({"ts": self.capture}).instant
+        return "skos:SourceEdit:" + token, "skos:SourceEdit:" + identity.prefix + str(instant)
+
+
+_source_delivery: ContextVar[_SourceDelivery | None] = ContextVar("source_delivery", default=None)
+
+
+@dataclass(frozen=True)
+class SourceEditIdentity:
+    """The caller's retry key and the less specific spelling a journal can return."""
+
+    prefix: str
+    instant: str | None
+    digest: str
+    journal_alias: str | None
+
+    @property
+    def undated_alias(self) -> str:
+        """The original payload without a capture time or event ID."""
+        return self.prefix + hashlib.sha256(b"").hexdigest()
+
+
+def source_edit_identity(event: Mapping[str, object], *, registration: bool = False) -> SourceEditIdentity:
+    """Use one UTC instant for comparison and hashing. A payload seq is never authoritative."""
+    payload = {k: v for k, v in event.items()
+               if k not in {"ts", "seq", "event_id", "initiated_by", "projection_version"}}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    prefix = ("registration:" if registration else "") + hashlib.sha256(encoded.encode()).hexdigest() + ":"
+    capture = event.get("ts")
+    event_id = str(event.get("event_id") or "")
+    identifier = hashlib.sha256(event_id.encode(errors="surrogatepass")).hexdigest()
+    if not isinstance(capture, str) or not capture:
+        # Keep existing undated keys. The journal generates its own capture time.
+        return SourceEditIdentity(prefix, None, prefix + identifier, None)
+    try:
+        instant = datetime.fromisoformat(capture)
+        # PostgreSQL rounds fractional seconds to the nearest microsecond
+        # (ties to even). fromisoformat truncates instead. Preserve the
+        # journal's actual instant, including carry into the next second.
+        fraction = re.search(r"[.,]([0-9]{7,})(?=Z|[+-]|$)", capture)
+        if fraction:
+            micros = round(float("0." + fraction.group(1)) * 1_000_000)
+            instant += timedelta(microseconds=micros - instant.microsecond)
+        if instant.tzinfo is not None:
+            instant = instant.astimezone(UTC).replace(tzinfo=None)
+    except (ValueError, OverflowError):
+        stamp = None
+        dated = prefix + hashlib.sha256(capture.encode(errors="surrogatepass")).hexdigest()
+    else:
+        stamp = instant.isoformat(timespec="microseconds")
+        dated = prefix + stamp
+    # The unqualified key remains the historical anonymous spelling. The
+    # journal drops event_id, so several identified edits can share that alias.
+    if event_id:
+        return SourceEditIdentity(prefix, stamp, dated + ":event:" + identifier, dated)
+    return SourceEditIdentity(prefix, stamp, dated, None)
+
+
+def source_edit_digest(event: Mapping[str, object]) -> str:
+    return source_edit_identity(event).digest
+
+
+def source_registration_key(event: Mapping[str, object]) -> str:
+    """Each registration adopts once, even if its URL or owner later changes."""
+    return source_edit_identity(event, registration=True).digest
+
+
 def deterministic_source_id(url: str) -> str:
     """The DETERMINISTIC canonical id for ``url`` -- ``src_<sha256(canon)[:16]>``.
 
@@ -313,7 +409,7 @@ class SourceKey:
     alias: str = ""
 
 
-def resolve_source(g, url: str) -> SourceKey:
+def resolve_source(g, url: str, *, canonical_only: bool = False) -> SourceKey:
     """S0b: the canonical ``(id, url, alias)`` of the :Source ``url`` identifies.
 
     This is the public door: :func:`_resolve_source` is the resolution, and this
@@ -321,7 +417,7 @@ def resolve_source(g, url: str) -> SourceKey:
     is not an alias (see :attr:`SourceKey.alias`), so a caller that names a node
     by its canonical ``id`` does not get that id recorded as a url spelling.
     """
-    return _with_alias(_resolve_source(g, url), url)
+    return _with_alias(_resolve_source(g, url, canonical_only=canonical_only), url)
 
 
 def _with_alias(key: SourceKey, raw: str) -> SourceKey:
@@ -336,7 +432,7 @@ def _with_alias(key: SourceKey, raw: str) -> SourceKey:
     return SourceKey(id=key.id, url=key.url, exists=key.exists, alias=alias)
 
 
-def _resolve_source(g, url: str) -> SourceKey:
+def _resolve_source(g, url: str, *, canonical_only: bool = False) -> SourceKey:
     """The resolution itself — the canonical ``(id, url)`` of the :Source that
     ``url`` identifies, adopting/healing the node on the way.
 
@@ -394,6 +490,10 @@ def _resolve_source(g, url: str) -> SourceKey:
             return SourceKey(id=found_url or derived, url=found_url, exists=True)
         healed = _heal_source_id(g, found_url)
         return SourceKey(id=healed or derived, url=found_url, exists=True)
+    if canonical_only:
+        # A registered owner survives in recovery metadata. On a cache
+        # miss, leave the unregistered URL alone for the caller to rehydrate.
+        return SourceKey(id=derived, url=url)
     if not _cache_denied:
         for candidate in ([url, canonical] if canonical != url else [url]):
             # Section 17.1 LANE (#9206): DERIVED-RECOMPUTE, DECLARED. This is a write
@@ -420,7 +520,11 @@ def _resolve_source(g, url: str) -> SourceKey:
                     # here, which gave one identity TWO ids depending on whether its
                     # `canonicalUrl` happened to be set — and live ≠ replay for the
                     # pre-canonical population (measured).
-                    "    s.id = coalesce(s.id, $u)",
+                    "    s.id = coalesce(s.id, $u) "
+                    # Keep an existing recovery record in sync with adoption. A
+                    # later eviction must not reopen the choice of URL owner.
+                    "WITH s MATCH (p:Meta {key:'skos:Source:' + s.id}) "
+                    "WHERE p.sourceUrl = s.url SET p.sourceCanonicalUrl = $cu",
                     params={"u": candidate, "cu": canonical},
                 )
         rows = g.query(

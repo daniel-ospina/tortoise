@@ -855,16 +855,7 @@ def test_carrier_with_only_foreign_keys_is_not_written(prov):
 
 
 def test_blank_key_pair_is_dropped(prov):
-    """A carrier pair whose KEY is blank is dropped even when the Point's own
-    ``extractedFrom`` is the same blank spelling.
-
-    FAILS IF ``_valid_transit_pairs`` tests the key on truthiness alone
-    (``pair[0]`` instead of ``pair[0].strip()``): a blank-but-truthy ref then
-    matches the own-ref filter (``_point_source_refs`` keeps truthy members), so
-    the carrier pair is written for a ref that is not a Source. No anchor is
-    stamped: a blank ref cannot match a ``:Source`` in the MERGE, so the edge
-    never forms — the mutant is still killed, by the node-carrier assertion.
-    """
+    """Replay drops blank references and preserves a real sibling's read version."""
     sdk, events, log_path = prov
     sdk._create_point("statement", "plain")
     with open(log_path, "a", encoding="utf-8") as fh:
@@ -875,16 +866,22 @@ def test_blank_key_pair_is_dropped(prov):
                       "extractedFrom": "   ",
                       "sourceVersionTransit": [["   ", "h9"]]},
         }) + "\n")
+        fh.write(json.dumps({
+            "type": "PointAdded",
+            "point": {"id": "mixed-refs", "content": "y",
+                      "kind": "statement", "status": "live",
+                      "extractedFrom": ["\t\u2003", DOC],
+                      "sourceVersionTransit": [[DOC, "h1"]]},
+        }) + "\n")
 
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
     proj = _proj(sdk)
     assert _node_transit(proj, "blank-key") == "ABSENT", \
         "a pair keyed by a blank ref must not be written"
+    assert _edge_anchor(proj, "blank-key") == "NO_EDGE"
     assert proj.g.query(
-        "MATCH (p:Point {id:$id})-[r:extractedFrom]->(s:Source) "
-        "RETURN s.url, r.sourceVersion",
-        params={"id": "blank-key"}).result_set == [], \
-        "no edge (and no anchor) for a blank ref"
+        "MATCH (s:Source) OPTIONAL MATCH (p:Point)-[r:extractedFrom]->(s) "
+        "RETURN p.id, s.url, r.sourceVersion").result_set == [["mixed-refs", DOC, "h1"]]
 
 
 def test_link_source_accepts_a_registry_keyed_by_the_resolved_url(prov):
