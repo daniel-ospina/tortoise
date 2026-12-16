@@ -56184,9 +56184,7 @@ class TortoiseSDK:
                 return True
             if expanded_kinds and kind_val in expanded_kinds:
                 return True
-            if _filter_kcids and kcid_val in _filter_kcids:
-                return True
-            return False
+            return bool(_filter_kcids and kcid_val in _filter_kcids)
 
         # Resolve the same resident row for eligibility, scoring and
         # display. None means a resident was seen but failed the filters.

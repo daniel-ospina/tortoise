@@ -240,11 +240,17 @@ def test_read_paths_expand_runtime_narrower_kind_concept_id_downward_only(tmp_pa
         zzz_rows, zzz_total = list_layer(proj, "Object", kind="zzz:Problem", offset=0, limit=10)
         assert zzz_total == 0 and zzz_rows == []
 
-        # Full-scan FTS/structural read matches runtime narrower Object via kindConceptId
+        # Full-scan AND keyword FTS/structural reads match runtime narrower Object via kindConceptId
         fts_hits = sdk._tortoise_fts_query(query=None, kind="Problem", entity_type="object", limit=10)
         hit_ids = {r.get("id") for r in fts_hits}
         assert bug_res["node"]["id"] in hit_ids
         assert generic_res["node"]["id"] not in hit_ids
+
+        kw_obj_hits = sdk._tortoise_fts_query(
+            query="Micro glitch alpha", kind="Problem", entity_type="object", limit=10,
+        )
+        assert bug_res["node"]["id"] in {r.get("id") for r in kw_obj_hits}
+        assert generic_res["node"]["id"] not in {r.get("id") for r in kw_obj_hits}
 
         # Direct run_structural_query with kind_concept_ids finds runtime narrower Object
         struct_hits = run_structural_query(
@@ -257,10 +263,14 @@ def test_read_paths_expand_runtime_narrower_kind_concept_id_downward_only(tmp_pa
         )
         assert len(struct_hits) == 1
 
-        # Point writes carrying runtime narrower kindConceptId match parent kind filter in _query / _paginated_query
+        # Point writes carrying runtime narrower kindConceptId match parent kind filter in _query / _paginated_query / FTS
         sdk._create_point("subStatement", "Sub-statement claim alpha", kindConceptId=sub_pt_cid)
         q_rows = sdk._query(kind="statement")
         assert any(r["content"] == "Sub-statement claim alpha" for r in q_rows)
+        kw_pt_hits = sdk._tortoise_fts_query(
+            query="Sub-statement claim alpha", kind="statement", entity_type="point", limit=10,
+        )
+        assert any(r.get("content") == "Sub-statement claim alpha" for r in kw_pt_hits)
         paged = sdk._paginated_query(kind="statement", skip=0, limit=10)
         assert paged["total"] >= 1
         assert any(r["content"] == "Sub-statement claim alpha" for r in paged["results"])
