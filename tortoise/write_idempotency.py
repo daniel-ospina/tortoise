@@ -107,8 +107,8 @@ WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S = 30.0
 #: A CLAIMED record older than this is treated as abandoned (process died).
 WRITE_IDEMPOTENCY_STALE_CLAIM_S = 300.0
 
-#: A RESOLVED record is retained for replay for this window (Stripe's documented
-#: v1 idempotency retention is 24 h); expired records are pruned on load/access.
+#: A RESOLVED record is replayed for its TTL (24 h, matching Stripe's documented
+#: v1 idempotency window); expired records are pruned on load/access.
 WRITE_IDEMPOTENCY_TTL_S = 86400.0
 
 #: Hard cap on retained records in one process/ledger; the oldest RESOLVED

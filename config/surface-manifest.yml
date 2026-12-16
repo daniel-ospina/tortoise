@@ -2149,6 +2149,7 @@ rows:
   cluster_canonical: null
 - name: tortoise_link_entities
   served_from: tortoise/mcp_server.py:c1f222821605457b
+  served_from: tortoise/mcp_server.py:c1f222821605457b
   served_attributes: cec0dbea7d3e0037
   family: graph
   family_rank: 2
@@ -2159,14 +2160,12 @@ rows:
   keyword_rank: 9
   cluster: null
   canonical: null
-  job: 'Connect two nodes — the relation decides HOW. One linking verb for five writers: `wasDerivedFrom` → the
-    derivation writer; `IMPL`/`NAND` without operator=true → a bare direct edge; `supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive`
-    or operator=true → a carrying operator Point; `references` + entity_label → the provenance writer (the only
-    arm with the sourceVersion anchor); anything else → a plain typed edge. A LIST of targets is the part/whole
-    fan-out — ONE operator over N targets — where `semantics` (the Layer-2 meaning that resolves direction) applies.
-    A keyword the chosen arm cannot record is refused, never dropped. Optional idempotency_key (#13173): a replay
-    with the same key returns the original result without minting a duplicate operator/edge; omitted keeps existing
-    behavior (distinct unkeyed operators are never folded).'
+  job: 'Connect two nodes — the relation decides HOW: `wasDerivedFrom` -> derivation; `IMPL`/`NAND` without
+    operator=true -> bare direct edge; `supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive` or operator=true
+    -> carrying operator Point; a LIST of targets -> one operator fan-out with `semantics`; `references` +
+    entity_label -> provenance (sourceVersion anchored); else plain typed edge. Keywords an arm cannot record are
+    refused, never dropped. Optional idempotency_key (#13173) replays the original result; omitted keeps existing
+    behavior.'
   dependency: declares TortoiseSDK.link_entities (resolves)
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs

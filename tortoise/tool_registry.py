@@ -1599,20 +1599,13 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_link_entities",
         id="surface.link_entities",
-        description="Connect two nodes — the relation decides HOW. One linking verb "
-                    "for five writers: `wasDerivedFrom` → the derivation writer; "
-                    "`IMPL`/`NAND` without operator=true → a bare direct edge; "
-                    "`supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive` "
-                    "or operator=true → a carrying operator Point; `references` + "
-                    "entity_label → the provenance writer (the only arm with the "
-                    "sourceVersion anchor); anything else → a plain typed edge. "
-                    "A LIST of targets is the part/whole fan-out — ONE operator "
-                    "over N targets — where `semantics` (the Layer-2 meaning that "
-                    "resolves direction) applies. A keyword the chosen arm cannot "
-                    "record is refused, never dropped. Optional idempotency_key "
-                    "(#13173): a replay with the same key returns the original result "
-                    "without minting a duplicate operator/edge; omitted keeps existing "
-                    "behavior (distinct unkeyed operators are never folded).",
+        description="Connect two nodes — the relation decides HOW: `wasDerivedFrom` -> derivation; "
+                    "`IMPL`/`NAND` without operator=true -> bare direct edge; "
+                    "`supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive` or operator=true -> "
+                    "carrying operator Point; a LIST of targets -> one operator fan-out with `semantics`; "
+                    "`references` + entity_label -> provenance (sourceVersion anchored); else plain typed edge. "
+                    "Keywords an arm cannot record are refused, never dropped. Optional idempotency_key "
+                    "(#13173) replays the original result; omitted keeps existing behavior.",
         risk="write",
         http_policy=True,
         sdk_method="link_entities",
