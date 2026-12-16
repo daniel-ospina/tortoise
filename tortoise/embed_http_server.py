@@ -322,6 +322,7 @@ class EmbedHttpServer:
         self._server.state = self._state       # type: ignore[attr-defined]
         self._thread: threading.Thread | None = None
         self._preload_thread: threading.Thread | None = None
+        self._serve_loop_started = False
 
     @property
     def state(self) -> _State:
@@ -346,20 +347,31 @@ class EmbedHttpServer:
                 daemon=True)
             self._preload_thread.start()
         self._thread = threading.Thread(
-            target=self._server.serve_forever, name="embed-http-server",
-            daemon=True)
+            target=self._serve_loop, name="embed-http-server", daemon=True)
         self._thread.start()
         return self
 
+    def _serve_loop(self) -> None:
+        self._serve_loop_started = True
+        self._server.serve_forever()
+
     def serve_forever(self) -> None:
+        self._serve_loop_started = True
         self._server.serve_forever()
 
     def shutdown(self) -> None:
-        self._server.shutdown()
+        # `BaseServer.shutdown()` blocks until `serve_forever()` sets its
+        # internal flag: calling it on a server that was never started (or
+        # whose start raised after binding) would hang shutdown forever, so it
+        # is called only once the loop was actually entered. `server_close()`
+        # always runs to release the bound socket.
+        if self._serve_loop_started:
+            self._server.shutdown()
         self._server.server_close()
         if self._thread is not None:
             self._thread.join(timeout=5)
             self._thread = None
+        self._serve_loop_started = False
 
     def __enter__(self) -> EmbedHttpServer:
         return self.start()

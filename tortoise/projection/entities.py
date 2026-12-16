@@ -137,6 +137,7 @@ def _submit_deferred_entity_embedding(
     from tortoise.embed_write_queue import (
         apply_deferred_embedding,
         deferred_generation,
+        release_deferred_generation,
     )
     from tortoise.embeddings import _degrade_to_width
     from tortoise.projection import _CACHE_WRITE_AUTHORIZED
@@ -146,21 +147,38 @@ def _submit_deferred_entity_embedding(
         return False
     scope_reason = _CACHE_WRITE_AUTHORIZED.get() or "derived-entity-fold"
     generation = deferred_generation(label, key_value)
+    # The generation ref is released exactly once: when the deferred landing
+    # runs, or when the queue declines the item (on_decline), whichever first.
+    released: list[bool] = [False]
+
+    def _release_once() -> None:
+        if released[0]:
+            return
+        released[0] = True
+        release_deferred_generation(label, key_value)
 
     def _on_vectors(rows) -> None:
-        if not rows:
-            raise ValueError(
-                f"deferred {label} embed produced no vector for {key_value}")
-        vec = _degrade_to_width([list(rows[0])], width)[0]
-        if not vec:
-            raise ValueError(
-                f"deferred {label} vector dropped by store width guard (#4280)")
-        apply_deferred_embedding(
-            graph, label=label, key_value=key_value, vector=list(vec),
-            generation=generation, scope_reason=scope_reason)
+        try:
+            if not rows:
+                raise ValueError(
+                    f"deferred {label} embed produced no vector for {key_value}")
+            vec = _degrade_to_width([list(rows[0])], width)[0]
+            if not vec:
+                raise ValueError(
+                    f"deferred {label} vector dropped by store width guard "
+                    f"(#4280)")
+            apply_deferred_embedding(
+                graph, label=label, key_value=key_value, vector=list(vec),
+                generation=generation, scope_reason=scope_reason)
+        finally:
+            _release_once()
+
+    def _on_decline(_reason: str) -> None:
+        _release_once()
 
     return embed_seam.submit_write_async(
-        [text], on_vectors=_on_vectors, label=label_kind)
+        [text], on_vectors=_on_vectors, on_decline=_on_decline,
+        label=label_kind)
 
 
 def _derived_mirror_required(entity_type: str, *,

@@ -275,6 +275,50 @@ def test_stale_deferred_generation_does_not_overwrite_newer_sync_write():
     assert deferred_generation("Subject", "sub-gen-1") == stale + 1
 
 
+def test_generation_state_bounded_and_freshness_guard_holds_after_churn():
+    """The freshness state is bounded by OUTSTANDING deferred items (not by the
+    universe of nodes), and churn on other keys never makes a stale deferred
+    item overwrite a newer fallback vector."""
+    from tortoise.embed_write_queue import (
+        apply_deferred_embedding,
+        deferred_generation,
+        release_deferred_generation,
+    )
+
+    class _G:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def query(self, cypher, params=None, timeout=None):
+            self.calls.append((cypher, dict(params or {})))
+
+            class _R:
+                result_set = ([[1]] if "RETURN count(n) AS landed" in cypher
+                              else [])
+
+            return _R()
+
+    g = _G()
+    stale = deferred_generation("Subject", "sub-churn")
+    # A synchronous fallback for the same key bumps its generation.
+    assert apply_deferred_embedding(
+        g, label="Subject", key_value="sub-churn", vector=[2.0],
+        bump_generation=True) is True
+    # Churn many unrelated keys through the map.
+    for i in range(500):
+        assert deferred_generation("Subject", f"other-{i}") == 0
+        release_deferred_generation("Subject", f"other-{i}")
+    # The older deferred item for sub-churn is still detected as stale.
+    assert apply_deferred_embedding(
+        g, label="Subject", key_value="sub-churn", vector=[9.0],
+        generation=stale) is False
+    assert len(g.calls) == 1 and g.calls[0][1]["emb"] == [2.0]
+    release_deferred_generation("Subject", "sub-churn")
+    from tortoise import embed_write_queue as ewq
+    assert ("Subject", "other-0") not in ewq._WRITE_GEN
+    assert ("Subject", "sub-churn") not in ewq._WRITE_GEN
+
+
 def test_stop_without_drain_declines_pending_and_is_prompt():
     gated = _GatedEmbed()
     q = WriteEmbedQueue(max_queue=4, embed_fn=gated)
@@ -552,6 +596,13 @@ def test_http_server_non_ascii_bearer_token_answers_401():
             resp.read()
         finally:
             conn.close()
+
+
+def test_http_server_shutdown_without_start_returns_promptly():
+    """`shutdown()` on a never-started server must not block on the
+    serve_forever flag (socketserver.BaseServer.shutdown waits forever)."""
+    server = EmbedHttpServer(encoder=_encoder, model="test-model", dim=2)
+    server.shutdown()
 
 
 def test_http_server_refuses_empty_token_and_open_bind_without_auth():

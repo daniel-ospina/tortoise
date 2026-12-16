@@ -62,15 +62,18 @@ _FORK_LOCK = threading.Lock()
 
 #: Bounded state for the deferred-write freshness guard (#16529):
 #:
-#: * `_WRITE_GEN` is a per-(label, key) generation counter, an ORDERED map
-#:   capped at `_WRITE_GEN_MAX` entries (oldest evicted) so a long-lived server
-#:   writing many entities does not retain one entry per node forever. Eviction
-#:   only weakens the freshness guard for the evicted key (the next deferred
-#:   write for it reads generation 0), which is the safe direction.
+#: * `_WRITE_GEN` is keyed by `(label, key)` and holds
+#:   ``[generation, outstanding_refs]``. A reference is taken by
+#:   :func:`deferred_generation` (when a deferred item is submitted) and
+#:   released by :func:`release_deferred_generation` (when that item lands or is
+#:   declined); the entry is dropped at zero refs, so the map is bounded by the
+#:   number of OUTSTANDING deferred items (bounded by the queue size), never by
+#:   the universe of nodes a long-lived server has written. Evicting by cap was
+#:   wrong: an evicted key read generation 0, so an older deferred item matched
+#:   it and overwrote a newer fallback vector.
 #: * the write locks are a FIXED striped table, not one lock per key: a
 #:   per-key dict would itself grow without bound. 64 stripes keep unrelated
 #:   entities from stalling each other in practice with a constant footprint.
-_WRITE_GEN_MAX = 4096
 _KEY_LOCK_STRIPES = 64
 
 
@@ -92,8 +95,7 @@ if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
     os.register_at_fork(after_in_child=_reset_locks_after_fork)
 
 _WRITE_GEN_LOCK = threading.Lock()
-_WRITE_GEN: collections.OrderedDict[tuple[str, str], int] = \
-    collections.OrderedDict()
+_WRITE_GEN: dict[tuple[str, str], list[int]] = {}
 _KEY_LOCKS: list[threading.Lock] = _fresh_key_locks()
 
 
@@ -102,13 +104,32 @@ def _key_lock(key: tuple[str, str]) -> threading.Lock:
 
 
 def deferred_generation(label: str, key_value: str) -> int:
-    """The current write generation for one node (captured before submitting)."""
+    """The current write generation for one node (captured before submitting).
+
+    Takes one reference on the key's entry; the matching
+    :func:`release_deferred_generation` MUST run when the item lands or is
+    declined, or the entry would outlive its item.
+    """
     key = (label, key_value)
     with _WRITE_GEN_LOCK:
-        value = _WRITE_GEN.get(key, 0)
-        if key in _WRITE_GEN:
-            _WRITE_GEN.move_to_end(key)
-        return value
+        entry = _WRITE_GEN.get(key)
+        if entry is None:
+            entry = [0, 0]
+            _WRITE_GEN[key] = entry
+        entry[1] += 1
+        return entry[0]
+
+
+def release_deferred_generation(label: str, key_value: str) -> None:
+    """Drop one outstanding deferred item's reference to a key's generation."""
+    key = (label, key_value)
+    with _WRITE_GEN_LOCK:
+        entry = _WRITE_GEN.get(key)
+        if entry is None:
+            return
+        entry[1] -= 1
+        if entry[1] <= 0:
+            del _WRITE_GEN[key]
 
 
 def reset_repair_hint() -> None:
@@ -299,7 +320,7 @@ class WriteEmbedQueue:
         for item in abandoned:
             self._record_decline(
                 item, "queue_stopped_before_encode", error=True,
-                hint_key="queue_stopped_before_encode", count_declines=True)
+                hint_key="queue_stopped_before_encode")
         # A live consumer must keep its reference: a replacement would be a
         # second consumer on the same deque.
         return gone
@@ -360,14 +381,12 @@ class WriteEmbedQueue:
         except BaseException as exc:
             reason = f"encode raised {type(exc).__name__}: {exc}"
             self._record_decline(item, reason, error=True,
-                                 hint_key="encode_raised",
-                                 count_declines=True)
+                                 hint_key="encode_raised")
             return
         if rows is None:
             self._record_decline(
                 item, "encode declined (embedder unavailable or backing cold)",
-                error=True, hint_key="encode_declined",
-                count_declines=True)
+                error=True, hint_key="encode_declined")
             return
         try:
             row_count = len(rows)
@@ -377,20 +396,19 @@ class WriteEmbedQueue:
                 item,
                 f"encode result could not be normalised: "
                 f"{type(exc).__name__}: {exc}",
-                error=True, hint_key="encode_result_fault",
-                count_declines=True)
+                error=True, hint_key="encode_result_fault")
             return
         if row_count != len(item.texts):
             self._record_decline(
                 item,
                 f"encode returned {row_count} row(s) for "
                 f"{len(item.texts)} text(s)", error=True,
-                hint_key="encode_row_count", count_declines=True)
+                hint_key="encode_row_count")
             return
         if any(not row for row in normalised):
             self._record_decline(
                 item, "encode returned an EMPTY vector row", error=True,
-                hint_key="encode_empty_vector", count_declines=True)
+                hint_key="encode_empty_vector")
             return
         try:
             item.on_vectors(normalised)
@@ -398,7 +416,7 @@ class WriteEmbedQueue:
             self._record_decline(
                 item,
                 f"on_vectors raised {type(exc).__name__}: {exc}",
-                error=True, hint_key="callback_failed", count_declines=True)
+                error=True, hint_key="callback_failed")
             return
         with self._cond:
             self._completed += 1
@@ -406,26 +424,20 @@ class WriteEmbedQueue:
     def _record_decline(self, item: PendingWriteEmbed, reason: str, *,
                         error: bool = False,
                         count_dropped: bool = False,
-                        hint_key: str | None = None,
-                        count_declines: bool = False) -> None:
+                        hint_key: str | None = None) -> None:
         with self._cond:
             if error:
                 self._failed += 1
             elif count_dropped:
                 self._dropped_full += 1
             self._last_error = reason[:400]
-        if count_declines and item.label in ("subject", "object"):
-            # #13417: the DERIVED-embed-decline channel stays truthful when the
-            # deferred worker is the one that fails. Submit-time declines that
-            # fall back to a synchronous encode are NOT vectorless rows.
-            with contextlib.suppress(Exception):
-                from .embeddings import _note_embed_skip, _note_vectorless_write
-
-                _note_embed_skip(1)
-                _note_vectorless_write("graph_fold", "async_write_embed_queue")
-        self._run_decline(
-            item, reason, hint=(count_declines or item.on_decline is not None),
-            hint_key=hint_key)
+        # ⛔ NOT `_note_vectorless_write` / `_note_embed_skip`: those channels
+        # are documented as single-writer (`embeddings.encode_for_row`'s BOUNDED
+        # decline only, with an `await_write_ready_reason` value) and explicitly
+        # exclude a post-bound refusal (wrong-width store, encoder raised). A
+        # queue decline is reported by this queue's own telemetry (`failed` /
+        # `dropped_full` / `last_error` on /health) and the latched repair hint.
+        self._run_decline(item, reason, hint=True, hint_key=hint_key)
 
     def _run_decline(self, item: PendingWriteEmbed, reason: str, *,
                      hint: bool = True, hint_key: str | None = None) -> None:
@@ -545,10 +557,12 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
             f"Subject/Object are declared (#16529)")
     params: dict[str, Any] = {"key": key_value, "emb": emb}
     with _key_lock(key):
-        with _WRITE_GEN_LOCK:
-            current = _WRITE_GEN.get(key, 0)
-        if generation is not None and not bump_generation and generation != current:
-            return False
+        if generation is not None and not bump_generation:
+            with _WRITE_GEN_LOCK:
+                entry = _WRITE_GEN.get(key)
+                current = entry[0] if entry is not None else 0
+            if generation != current:
+                return False
         with _live_write_scope(scope_reason or "embed-write-queue"):
             result = _embedding_door(store, cypher, params)
         landed = 0
@@ -563,9 +577,11 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
                 f"apply_deferred_embedding landed on 0 {label} node(s) for "
                 f"{key_value!r} — the deferred vector was NOT written (#16529)")
         if bump_generation:
+            # Only an entry that already exists (an outstanding deferred item
+            # captured an older generation) needs the bump recorded; with no
+            # outstanding item, a future one captures the post-bump baseline.
             with _WRITE_GEN_LOCK:
-                _WRITE_GEN[key] = current + 1
-                _WRITE_GEN.move_to_end(key)
-                while len(_WRITE_GEN) > _WRITE_GEN_MAX:
-                    _WRITE_GEN.popitem(last=False)
+                entry = _WRITE_GEN.get(key)
+                if entry is not None:
+                    entry[0] = entry[0] + 1
         return True
