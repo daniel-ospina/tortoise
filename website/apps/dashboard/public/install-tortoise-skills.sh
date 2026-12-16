@@ -1013,21 +1013,21 @@ save_edited_copy() { # skill
 recover_conflict() { # message [live-file] [recoverable-original]
   local _cf_msg="${1:-}" _cf_live="${2:-}" _cf_orig="${3:-}"
   meta_set phase unresolved 2>/dev/null || true
-  if [ -n "$_cf_msg" ]; then echo "  ✗ $_cf_msg" >&2; fi
-  if [ -n "$_cf_live" ]; then echo "      conflicting live file: $_cf_live" >&2; fi
-  if [ -n "$_cf_orig" ]; then echo "      recoverable original: $_cf_orig" >&2; fi
+  if [ -n "$_cf_msg" ]; then emit_err "  ✗ $_cf_msg"; fi
+  if [ -n "$_cf_live" ]; then emit_err "      conflicting live file: $_cf_live"; fi
+  if [ -n "$_cf_orig" ]; then emit_err "      recoverable original: $_cf_orig"; fi
   return 3
 }
 recover_pending() { # token
   local _tok _phase _sd _conflict _any _st _rst _dest _pv _pm _sib _rpv _rpm _rtmp _orig _bsrc _consent_key s
   _tok="$1"
-  case "$_tok" in ''|*[!0-9A-Za-z_-]*) echo "  ✗ invalid pending identifier" >&2; return 3 ;; esac
+  case "$_tok" in ''|*[!0-9A-Za-z_-]*) emit_err "  ✗ invalid pending identifier"; return 3 ;; esac
   PEND_DIR="$REC_DIR/pending-$_tok"
   # #16312: an INT/TERM/HUP landing mid-rollback must NOT run the
   # PENDING_ACTIVE=0 cleanup — deleting $PEND_DIR and the marker would strand a
   # half-restored set. Treat recovery as an active update until it finishes.
   PENDING_ACTIVE=1
-  if ! verify_state_dir "$PEND_DIR"; then echo "  ✗ pending update record is missing or damaged — no downloads and no live changes" >&2; echo "      detail: $VERIFY_ERR" >&2; echo "      recovery location: $PEND_DIR" >&2; return 3; fi
+  if ! verify_state_dir "$PEND_DIR"; then emit_err "  ✗ pending update record is missing or damaged — no downloads and no live changes"; emit_err "      detail: $VERIFY_ERR"; emit_err "      recovery location: $PEND_DIR"; return 3; fi
   _phase="$(field_of "$PEND_DIR/meta" phase)"
   _sd="$DEST/.tortoise-skills.stage-$_tok"
   if [ "$_phase" = "completed" ] || [ "$_phase" = "completed_advisory" ]; then
@@ -1044,7 +1044,7 @@ recover_pending() { # token
     fi
     clean_owned_temps; remove_pending_dir
     PENDING_ACTIVE=0
-    echo "  ✓ the previous skills update had completed; pending record closed" >&2
+    emit_err "  ✓ the previous skills update had completed; pending record closed"
     return 0
   fi
   _conflict=0; _any=0
@@ -1056,23 +1056,23 @@ recover_pending() { # token
   case "$_rst" in proposed|parked) _any=1 ;; conflict) _conflict=1 ;; esac
   if [ "$_conflict" = "1" ]; then
     meta_set phase unresolved 2>/dev/null || true
-    echo "  ✗ unresolved interrupted update — a live file or receipt matches neither saved state" >&2
+    emit_err "  ✗ unresolved interrupted update — a live file or receipt matches neither saved state"
     for s in "${SKILLS[@]}"; do
       if [ "$(classify_skill "$DEST/$s/SKILL.md" "$s")" = "conflict" ]; then
-        echo "      conflicting live file: $DEST/$s/SKILL.md" >&2
+        emit_err "      conflicting live file: $DEST/$s/SKILL.md"
         _orig="(none — this skill did not exist before the update)"
         if [ "$(field_of "$PEND_DIR/state" "prior-$s.present")" = "1" ]; then _orig="$PEND_DIR/prior-$s.copy1"; fi
-        echo "      recoverable original: $_orig" >&2
+        emit_err "      recoverable original: $_orig"
       fi
     done
     if [ "$_rst" = "conflict" ]; then
       _orig="(none — no receipt existed before the update)"
       if [ "$(field_of "$PEND_DIR/state" "receipt-prior.present")" = "1" ]; then _orig="$PEND_DIR/receipt-prior.copy1"; fi
-      echo "      conflicting live receipt: $STAMP" >&2
-      echo "      recoverable original: $_orig" >&2
+      emit_err "      conflicting live receipt: $STAMP"
+      emit_err "      recoverable original: $_orig"
     fi
-    echo "      recovery record kept at: $PEND_DIR" >&2
-    echo "      inspect and copy from that private folder before retrying; nothing was downloaded" >&2
+    emit_err "      recovery record kept at: $PEND_DIR"
+    emit_err "      inspect and copy from that private folder before retrying; nothing was downloaded"
     return 3
   fi
   if [ "$_any" = "0" ]; then
@@ -1083,7 +1083,7 @@ recover_pending() { # token
     fi
     clean_rollback_leftovers; remove_pending_dir
     PENDING_ACTIVE=0
-    echo "  ✓ interrupted run stopped before changing any installed file; previous set intact" >&2
+    emit_err "  ✓ interrupted run stopped before changing any installed file; previous set intact"
     return 0
   fi
   if [ "$_rst" = "proposed" ] && [ -f "$STAMP" ] && [ ! -L "$STAMP" ]; then
@@ -1149,7 +1149,7 @@ recover_pending() { # token
   fi
   clean_rollback_leftovers; remove_pending_dir
   PENDING_ACTIVE=0
-  echo "  ✓ restored the previous complete skills set and receipt after an interrupted update" >&2
+  emit_err "  ✓ restored the previous complete skills set and receipt after an interrupted update"
   return 0
 }
 file_digest_or_empty() { file_digest "$1" 2>/dev/null || true; }
@@ -1239,13 +1239,13 @@ run_skills_delivery() {
   else
     _arc=$?
     if [ "$_arc" = "2" ]; then
-      echo "  ✗ another skills update holds the reservation for $DEST — nothing was changed" >&2
-      echo "      live owner host=${LOCK_OWNER_HOST:-unknown} pid=${LOCK_OWNER_PID:-unknown}" >&2
+      emit_err "  ✗ another skills update holds the reservation for $DEST — nothing was changed"
+      emit_err "      live owner host=${LOCK_OWNER_HOST:-unknown} pid=${LOCK_OWNER_PID:-unknown}"
     elif [ "$_arc" = "3" ]; then
-      echo "  ✗ a pending update for this destination has no recovery record in this HOME — nothing was changed or downloaded" >&2
-      echo "      pending id ${LOCK_MISSING_PENDING_ID:-unknown}; run from the HOME that started the update with its verified recovery record" >&2
+      emit_err "  ✗ a pending update for this destination has no recovery record in this HOME — nothing was changed or downloaded"
+      emit_err "      pending id ${LOCK_MISSING_PENDING_ID:-unknown}; run from the HOME that started the update with its verified recovery record"
     else
-      echo "  ✗ could not reserve the destination $DEST — nothing was changed" >&2
+      emit_err "  ✗ could not reserve the destination $DEST — nothing was changed"
     fi
     trap - INT TERM HUP EXIT
     exit 1
@@ -1660,7 +1660,7 @@ emit_codex_agents_block() {
   local file="AGENTS.md"
   local ms="<!-- tortoise:start -->"
   local me="<!-- tortoise:end -->"
-  local tmpdir block pre post target staged
+  local tmpdir block pre post target staged _split_rc
   tmpdir="$(mktemp -d)" || {
     echo "  ✗ AGENTS.md — could not create a scratch directory — nothing was changed" >&2
     echo "  (skills above ARE installed; only the AGENTS.md block was not upgraded — exit 3)" >&2
@@ -1948,7 +1948,7 @@ ${me}" > "$block" || _emit_fail "could not build the new block text — nothing 
         # `c_end` (anchored only) used to say "there is no end line" while the
         # line it was printed under reported a mangled one.
         printf "malformed|%d|%s|%d|%s|%d|%d|%d|%d|%d|%d\n", starts, (startline ? startline : "-"), ends, (endline ? endline : "-"), nearstart, nearend, mangledstart, mangledend, fenceopen, (fence != "" ? fstart : 0)
-      }' "$target")" || _emit_fail "could not read $target (unreadable, or not a regular file) — nothing was changed"
+      }' "$target" 2>/dev/null)" || _emit_fail "could not read $target (unreadable, or not a regular file) — nothing was changed"
     IFS='|' read -r state_kind c_start c_startline c_end c_endline \
       c_near_s c_near_e c_mangled_s c_mangled_e c_fence_open c_fence_start <<EOF
 $state
@@ -2053,9 +2053,9 @@ EOF
       NR >= s && NR <= e && match($0, /tortoise:block v[^ ]* -->/) {
         v = substr($0, RSTART, RLENGTH)
         sub(/^tortoise:block v/, "", v); sub(/ -->$/, "", v); print v; exit
-      }' "$target")" || _emit_fail "could not read the block's version — nothing was changed"
+      }' "$target" 2>/dev/null)" || _emit_fail "could not read the block's version — nothing was changed"
 
-    awk -v s="$c_startline" -v e="$c_endline" 'NR >= s && NR <= e' "$target" > "$tmpdir/window" \
+    awk -v s="$c_startline" -v e="$c_endline" 'NR >= s && NR <= e' "$target" 2>/dev/null > "$tmpdir/window" \
       || _emit_fail "could not extract the existing block — nothing was changed"
     # Line-ending-insensitive: a file whose markers match and whose only
     # difference is CRLF is not a TEXT change (and rewriting it while saying
@@ -2085,13 +2085,21 @@ EOF
     # the kind of file another process may write, and a stale line number makes the
     # split delete the wrong lines while every command still succeeds — so the pair
     # is re-asserted here, in the same pass that cuts the file.
+    _split_rc=0
     awk -v s="$c_startline" -v e="$c_endline" -v pre="$pre" -v post="$post" \
         -v msre="$ms_re" -v mere="$me_re" '
-      NR == s && $0 !~ msre { print "the start marker moved while it was being rewritten" > "/dev/stderr"; exit 9 }
-      NR == e && $0 !~ mere { print "the end marker moved while it was being rewritten" > "/dev/stderr"; exit 9 }
+      NR == s && $0 !~ msre { exit 9 }
+      NR == e && $0 !~ mere { exit 10 }
       NR < s { print > pre }
-      NR > e { print > post }' "$target" \
-      || _emit_fail "could not split the file around the block — nothing was changed"
+      NR > e { print > post }' "$target" 2>/dev/null || _split_rc=$?
+    if [ "$_split_rc" != "0" ]; then
+      if [ "$_split_rc" = "9" ]; then
+        emit_err "the start marker moved while it was being rewritten"
+      elif [ "$_split_rc" = "10" ]; then
+        emit_err "the end marker moved while it was being rewritten"
+      fi
+      _emit_fail "could not split the file around the block — nothing was changed"
+    fi
     # Stage through an UNPREDICTABLE name in the SAME directory (so the write is
     # same-filesystem and the `mv` stays atomic). A predictable `$target.tmp` is
     # the #4327 threat model this script already applies to the skill payloads: a

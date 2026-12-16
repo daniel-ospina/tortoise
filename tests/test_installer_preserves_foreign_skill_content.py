@@ -1955,6 +1955,35 @@ def test_closed_stderr_on_advisory_stamp_exits_zero(tmp_path):
     for name in SKILLS:
         assert (skills / name / "SKILL.md").exists()
 
+    # A closed stderr must also survive the AGENTS.md block rewrite (--harness
+    # codex): a stale block surrounded by prose is replaced in place.
+    agents = j["project"] / "AGENTS.md"
+    agents.write_text(
+        "House rules: keep this before.\n\n"
+        "<!-- tortoise:start -->\n"
+        "<!-- tortoise:block v0 -->\n"
+        "stale block body\n"
+        "<!-- tortoise:end -->\n\n"
+        "House rules: keep this after.\n",
+        encoding="utf-8")
+    res_codex = subprocess.run(
+        ["bash", "-s", "--", "--harness", "codex"],
+        input=SCRIPT_BYTES.decode("utf-8"),
+        cwd=str(j["project"]),
+        env=_base_env(j),
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, timeout=60, start_new_session=True,
+        preexec_fn=_close_stderr)
+    assert res_codex.returncode == 0, res_codex.stdout
+    updated = agents.read_text(encoding="utf-8")
+    assert "House rules: keep this before." in updated
+    assert "House rules: keep this after." in updated
+    assert "tortoise:block v0" not in updated
+    assert "stale block body" not in updated
+    assert "<!-- tortoise:block v2 -->" in updated
+    assert updated.index("House rules: keep this before.") < updated.index("<!-- tortoise:start -->")
+    assert updated.index("<!-- tortoise:end -->") < updated.index("House rules: keep this after.")
+
 
 # 23) A Ctrl-C at the consent prompt exits 130 without caching the acceptance.
 def test_pty_sigint_exits_130_without_caching_consent(tmp_path):
@@ -2161,9 +2190,22 @@ def test_stale_takeover_failure_and_omitted_allowed_tools_refusal(tmp_path):
         f"id={mf3b['id']}\nhost={mf3b['host']}\npid={dead_pid}\nstate=pending\nrev=deadclaim2\n",
         encoding="utf-8")
     claim3b.chmod(0o600)
+    orphan_dead = skills3 / ".tortoise-skills.claim-oldgen.0"
+    orphan_dead.write_text(
+        f"id=oldgen\nhost={mf3['host']}\npid={dead_pid}\nstate=pending\nrev=oldgen\n",
+        encoding="utf-8")
+    orphan_dead.chmod(0o600)
+    orphan_live = skills3 / ".tortoise-skills.claim-livegen.0"
+    orphan_live.write_text(
+        f"id=livegen\nhost={mf3['host']}\npid={os.getpid()}\nstate=pending\nrev=livegen\n",
+        encoding="utf-8")
+    orphan_live.chmod(0o600)
     res_dead_ok = _run_piped(j3, "pi")
     assert res_dead_ok.returncode == 0, (
         res_dead_ok.stdout + res_dead_ok.stderr)
+    assert not orphan_dead.exists()
+    assert orphan_live.exists()
+    orphan_live.unlink()
     assert "FIXTURE-B-BODY-" in (skills3 / "tortoise-decide" / "SKILL.md").read_text()
     assert not (skills3 / ".tortoise-skills.pending").exists()
     assert not _leftovers(skills3)
