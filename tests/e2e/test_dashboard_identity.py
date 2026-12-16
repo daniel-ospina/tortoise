@@ -755,6 +755,103 @@ def test_no_horizontal_scroll_narrow_viewport(page: Page):
     assert scroll_w <= client_w + 1, f"horizontal overflow on Billing: {scroll_w} > {client_w}"
 
 
+def test_no_horizontal_scroll_320px_settings(page: Page):
+    """#16381: at 320px on Settings (/#settings-memory-heading), .dash-header,
+    nav, .header-cluster, and .account-blob must fit within 320px without
+    triggering page-level horizontal overflow, while 390px preserves the
+    single-row logo + cluster header layout (#2332/#14686)."""
+    _seed(page)
+    teams = [
+        {"org_id": "team_a", "org_name": "Premise Labs Engineering", "tier": "free",
+         "subscription_status": None},
+    ]
+    _wire(page, inv=_inventory(login_methods=2), teams=teams)
+    page.set_viewport_size({"width": 320, "height": 844})
+    page.goto(f"{DASHBOARD_URL.rstrip('/')}/#settings-memory-heading")
+    expect(page.locator("#settings-memory-heading")).to_be_visible(timeout=15_000)
+
+    metrics = page.evaluate(
+        """() => {
+            const doc = document.documentElement;
+            const selectors = [
+                'header.dash-header',
+                'header.dash-header nav',
+                'header.dash-header .header-cluster',
+                'header.dash-header .account-blob',
+            ];
+            const rights = {};
+            for (const sel of selectors) {
+                const el = document.querySelector(sel);
+                rights[sel] = el ? el.getBoundingClientRect().right : null;
+            }
+            return {
+                scrollWidth: doc.scrollWidth,
+                clientWidth: doc.clientWidth,
+                rights,
+            };
+        }"""
+    )
+    assert metrics["scrollWidth"] <= metrics["clientWidth"], (
+        f"#16381: horizontal overflow at 320px on Settings: {metrics}"
+    )
+    for sel, right in metrics["rights"].items():
+        assert right is not None and right <= metrics["clientWidth"] + 0.5, (
+            f"#16381: {sel} extends past {metrics['clientWidth']}px: {metrics}"
+        )
+
+    _open_account_menu(page)
+    expect(page.locator(".account-menu")).to_be_visible()
+    menu_metrics = page.evaluate(
+        """() => {
+            const doc = document.documentElement;
+            const r = document.querySelector('.account-menu').getBoundingClientRect();
+            return {
+                scrollWidth: doc.scrollWidth,
+                clientWidth: doc.clientWidth,
+                left: r.left,
+                right: r.right,
+            };
+        }"""
+    )
+    assert menu_metrics["scrollWidth"] <= menu_metrics["clientWidth"], (
+        f"#16381: horizontal overflow at 320px with account menu open: {menu_metrics}"
+    )
+    assert menu_metrics["left"] >= -0.5 and menu_metrics["right"] <= menu_metrics["clientWidth"] + 0.5, (
+        f"#16381: account menu clipped outside 320px viewport: {menu_metrics}"
+    )
+
+    page.keyboard.press("Escape")
+    expect(page.locator(".account-menu")).to_have_count(0)
+
+    # Preserve #2332 / #14686 at 390px: logo and header cluster stay on one row
+    # with zero horizontal overflow.
+    page.set_viewport_size({"width": 390, "height": 844})
+    wide_metrics = page.evaluate(
+        """() => {
+            const doc = document.documentElement;
+            const logo = document.querySelector('header.dash-header .logo').getBoundingClientRect();
+            const cluster = document.querySelector('header.dash-header .header-cluster').getBoundingClientRect();
+            const blob = document.querySelector('header.dash-header .account-blob').getBoundingClientRect();
+            return {
+                scrollWidth: doc.scrollWidth,
+                clientWidth: doc.clientWidth,
+                logoTop: logo.top,
+                clusterTop: cluster.top,
+                blobRight: blob.right,
+            };
+        }"""
+    )
+    assert wide_metrics["scrollWidth"] <= wide_metrics["clientWidth"], (
+        f"#14686 regression at 390px: {wide_metrics}"
+    )
+    assert abs(wide_metrics["logoTop"] - wide_metrics["clusterTop"]) < 15, (
+        f"#2332/#14686 regression: logo and cluster split rows at 390px: {wide_metrics}"
+    )
+    assert wide_metrics["blobRight"] <= wide_metrics["clientWidth"] + 0.5, (
+        f"#14686 regression: account-blob overflow at 390px: {wide_metrics}"
+    )
+
+
 def test_change_email_requires_reauth(page: Page):
     """#1765 plan-review P1-1: changing email via the add-email+password path
     (unconfirmed email) MUST be gated by the ReauthDialog — a stale session
