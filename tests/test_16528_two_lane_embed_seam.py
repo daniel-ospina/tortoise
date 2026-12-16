@@ -939,6 +939,99 @@ def test_a_retired_direct_write_backing_is_not_closed_under_its_encode(
         embed_seam.reset_seam()
 
 
+def test_a_query_behind_a_warm_shared_write_chunk_gets_both_call_budgets(
+        monkeypatch):
+    """A query queued behind a warm write chunk waits out both call budgets."""
+    write_entered = threading.Event()
+    release_write = threading.Event()
+
+    class _QueryBacking:
+        name = "worker"
+
+        def encode(self, texts, *, timeout_s=None):
+            time.sleep(0.6)  # this query batch's own call budget
+            return [[1.0, 1.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    class _WriteBacking:
+        name = "worker"
+
+        def encode(self, texts, *, timeout_s=None):
+            write_entered.set()
+            assert release_write.wait(10.0)
+            return [[2.0, 2.0] for _ in texts]
+
+        def close(self):
+            return None
+
+        def describe(self):
+            return {"backing": self.name}
+
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
+    monkeypatch.delenv(embed_seam.ENV_WRITE_BACKING, raising=False)
+    monkeypatch.setenv(embed_seam.ENV_TIMEOUT_S, "0.8")
+    monkeypatch.setattr(embed_seam, "_TICKET_WAIT_SLACK_S", 0.0)
+    monkeypatch.setattr(embed_seam, "backing_booting", lambda *a, **k: False)
+    monkeypatch.setattr(embed_seam, "active_backing",
+                        lambda *a, **k: _QueryBacking())
+    monkeypatch.setattr(embed_seam, "active_write_backing",
+                        lambda *a, **k: _WriteBacking())
+    embed_seam.reset_seam()
+    w_out: dict = {}
+    q_out: dict = {}
+
+    def _write():
+        try:
+            w_out["rows"] = embed_seam.encode_texts(["w"], timeout_s=0.8)
+        except BaseException as exc:
+            w_out["error"] = exc
+
+    def _query():
+        try:
+            q_out["rows"] = embed_seam.encode_query("q")
+        except BaseException as exc:
+            q_out["error"] = exc
+
+    writer = threading.Thread(target=_write, daemon=True)
+    writer.start()
+    reader = None
+    try:
+        assert write_entered.wait(10.0)
+        reader = threading.Thread(target=_query, daemon=True)
+        reader.start()
+        # Write consumes 0.6 s of its 0.8 s budget, then the query's own encode
+        # takes 0.6 s: total 1.2 s. Pre-fix the valve was 0.8 s (window +
+        # timeout_s), so it timed out a healthy pair.
+        time.sleep(0.6)
+        release_write.set()
+        writer.join(timeout=10.0)
+        reader.join(timeout=10.0)
+        assert not writer.is_alive() and not reader.is_alive()
+        assert "error" not in q_out, q_out
+        assert q_out["rows"] == [1.0, 1.0]
+        assert w_out.get("rows") == [[2.0, 2.0]]
+    finally:
+        release_write.set()
+        writer.join(timeout=10.0)
+        if reader is not None:
+            reader.join(timeout=10.0)
+        embed_seam.reset_seam()
+
+
+def test_write_lane_reports_independent_for_inherited_external_backing(
+        monkeypatch):
+    """An external write lane is independent even when it inherits the query lever."""
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.delenv(embed_seam.ENV_WRITE_BACKING, raising=False)
+    embed_seam.reset_seam()
+    assert embed_seam.seam_status()["write_lane"]["independent"] is True
+
+
 def test_a_write_boot_probe_error_does_not_kill_the_collector_or_pin_the_flag(
         monkeypatch):
     """A failing boot probe is 'not booting', not a dead collector or stuck flag."""
