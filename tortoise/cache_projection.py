@@ -4247,12 +4247,22 @@ def _session_binding_pins(
 
     delivery_pins: dict[str, Mapping[str, Any]] = {}
     latest: dict[str, dict[str, Any]] = {}
-    rows = _rows(
-        cur,
-        "SELECT digest, session_id, kind, seq, applied "
-        "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s",
-        (org_id, graph_id),
-    )
+    try:
+        rows = _rows(
+            cur,
+            "SELECT digest, session_id, kind, seq, applied "
+            "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s",
+            (org_id, graph_id),
+        )
+    except Exception as exc:  # noqa: BLE001, RUF100
+        # A pre-migration container may not carry the Slice 2 table yet; the
+        # reader must still serve a record view built before it existed.
+        if getattr(exc, "pgcode", None) != "42P01" and type(exc).__name__ != "UndefinedTable":
+            raise
+        conn = getattr(cur, "connection", None)
+        if conn is not None:
+            conn.rollback()
+        return (), ()
     for row in rows:
         if not isinstance(row, Mapping) or not row.get("digest") or not row.get("session_id"):
             continue
