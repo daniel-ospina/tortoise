@@ -4036,14 +4036,15 @@ export function pruneSpool(
   const evictableOrphans = orphans.filter((path) => keepOrphan === undefined || path !== keepOrphan);
   const ranked = metas
     .filter((m) => m.session_id !== keepSessionId)
+    .map((m) => ({ meta: m, bytes: spoolEntryBytes(dir, m.session_id) }))
     .sort((a, b) => {
       // #6388: the SAFE loss goes first — `entryFiled` is the SAME predicate the
       // drain's skip clause uses, so "already on the wire" here means exactly
       // what it means there. Within a class, oldest first (unchanged).
-      const aFiled = entryFiled(a) ? 0 : 1;
-      const bFiled = entryFiled(b) ? 0 : 1;
+      const aFiled = entryFiled(a.meta) ? 0 : 1;
+      const bFiled = entryFiled(b.meta) ? 0 : 1;
       if (aFiled !== bFiled) return aFiled - bFiled;
-      return compareAge(a, b);
+      return compareAge(a.meta, b.meta);
     });
 
   // #14347 review, cycle 6, finding 2: this scan REPAIRS, so a CORRUPT meta is
@@ -4057,12 +4058,8 @@ export function pruneSpool(
   // A stem that still has its meta OR its live turn log is still an entry —
   // one definition, shared with `spoolSaturated` (`liveUnreadableStems`).
   let count = metas.length + liveUnreadableStems(dir, unreadable).length;
-  // ⛔ ONE COUNT PER DISTINCT `session_id` (#14359 shape 2): a duplicate meta
-  // naming one session must not credit that session's bytes once per meta and
-  // make prune evict a FILED entry for a copy that is not on disk.
   let total =
-    [...new Set(metas.map((m) => m.session_id))]
-      .reduce((sum, sid) => sum + spoolEntryBytes(dir, sid), 0) +
+    metas.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) +
     // #12483: the retained-unreadable class is on disk and can never be evicted
     // (see `unreadableEntryBytes`), so it counts here too — otherwise the
     // eviction loop spends the filed class trying to reach a ceiling it cannot.
@@ -4080,12 +4077,8 @@ export function pruneSpool(
   // unreadable class is not evictable (the loop only ever spends filed
   // entries), so it belongs in the ceiling test and never in the decrement.
   const orphanBytes = evictableOrphans.reduce((sum, path) => sum + fileSize(path), 0);
-  // …and the reachable set is deduped the same way `total` is: a second meta
-  // naming one filed session must not make eviction look twice as able to
-  // relieve the ceiling; this is the operand `bytesReachable` is decided on.
   const evictableBytes =
-    [...new Set(ranked.filter(entryFiled).map((m) => m.session_id))]
-      .reduce((sum, sid) => sum + spoolEntryBytes(dir, sid), 0) + orphanBytes;
+    ranked.reduce((sum, r) => sum + (entryFiled(r.meta) ? r.bytes : 0), 0) + orphanBytes;
   // ⛔ DO NOT SPEND THE FILED CLASS FOR ROOM THAT CAN NEVER BE MADE (#12483).
   // The PERMANENT classes — an undelivered entry (never evicted) and a
   // retained-unreadable one (no meta to rank) — cannot shrink, so if their bytes
@@ -4114,7 +4107,7 @@ export function pruneSpool(
   // unfiled entry still has a surface that can deliver it — and an unfiled entry
   // is never evicted at all (capture-loss). The record names the class in the
   // same `loss` vocabulary the live entries use (#6388).
-  for (const meta of ranked.filter(entryFiled)) {
+  for (const { meta, bytes } of ranked.filter(({ meta: m }) => entryFiled(m))) {
     // #14347 review, cycle 3, finding 1: `bytesReachable` false means no eviction
     // can bring the byte term under the ceiling (the permanent classes alone are
     // over it), so a loop still testing `total <= maxTotalBytes` never stops on
@@ -4134,16 +4127,9 @@ export function pruneSpool(
       reason === DISCARD_BYTES_EXCEEDED
         ? `spool is ${total} bytes > maxTotalBytes=${bounds.maxTotalBytes}${loss}`
         : `spool has ${count} entries > maxEntries=${bounds.maxEntries}${loss}`;
-    // Recompute AT EVICTION TIME, mirroring Python `_entry_bytes` inside its
-    // loop: a duplicate meta naming the same session has already had its files
-    // unlinked by the earlier eviction, so subtracting a stale precomputed
-    // `spoolEntryBytes` would charge one session's bytes twice and drive
-    // `total` under the ceiling while an over-ceiling entry remained
-    // (#14359 shape 2, Python/TS parity).
-    const size = spoolEntryBytes(dir, meta.session_id);
     discards.push(discardEntry(dir, meta, reason, detail));
     count -= 1;
-    total -= size;
+    total -= bytes;
   }
   for (const orphan of evictableOrphans) {
     if (total <= bounds.maxTotalBytes || !bytesReachable) break;
@@ -4388,11 +4374,8 @@ function saturatedForMetas(
   const orphans = orphanPaths(dir);
   const orphanTotalBytes = orphans.reduce((sum, path) => sum + fileSize(path), 0);
   const reclaimableOrphanBytes = orphanTotalBytes;
-  // ⛔ ONE COUNT PER DISTINCT `session_id` (#14359 shape 2), mirroring Python
-  // `_saturated_for_metas`: a duplicate meta must not double-count one entry.
   let total =
-    [...new Set(metas.map((m) => m.session_id))]
-      .reduce((sum, sid) => sum + spoolEntryBytes(dir, sid), 0) +
+    metas.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) +
     // #12483: a RETAINED-UNREADABLE entry occupies bytes and can never be
     // evicted, so it is added to the total and NOT to the reclaimable credit.
     // Without this the byte ceiling stopped enforcing the moment an entry became
@@ -4472,8 +4455,7 @@ function saturatedForMetas(
   );
   const floorBytes =
     total -
-    [...new Set(filed.map((m) => m.session_id))]
-      .reduce((sum, sid) => sum + spoolEntryBytes(dir, sid), 0) -
+    filed.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) -
     reclaimableOrphanBytes;
   // ⛔ THE STRICT ARM'S FLOOR MUST CARRY THE `+1` THE WRITER WILL ADD (#14347
   // review, cycle 6, finding 1). `strict` means "no projection was offered", and
@@ -7542,6 +7524,16 @@ export function countPendingEntries(dir: string): number | undefined {
     // A meta we cannot read is UNKNOWABLE, not absent: count it conservatively
     // (it may be waiting) and leave the repair to the drain's own scan.
     if (!meta || typeof meta !== "object") {
+      pending += 1;
+      continue;
+    }
+    if (
+      typeof meta.session_id !== "string" ||
+      !meta.session_id ||
+      name !== `${entryKey(meta.session_id)}.meta.json`
+    ) {
+      // A meta whose file name disagrees with its `session_id` is the same
+      // unknowable/corrupt class `listSpoolEntries` collects as pending (#14359).
       pending += 1;
       continue;
     }

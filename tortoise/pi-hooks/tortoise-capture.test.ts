@@ -4808,15 +4808,16 @@ test("a repeatedly unreadable meta records ONCE, not once per turn (#11802)", ()
   // key the dedupe on `entriesDirStamp` instead of the unreadable stem set.
   const spool = tmpSpool();
   mkdirSync(join(spool, "entries"), { recursive: true });
-  const metaPath = join(spool, "entries", "locked.meta.json");
+  const metaPath = join(spool, "entries", `${entryKey("s")}.meta.json`);
   writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: "s" }));
   chmodSync(metaPath, 0o000);
   try {
     for (let turn = 0; turn < 5; turn++) {
       // a new session spooled this turn — readable, exactly as in production
+      const live = `live${turn}`;
       writeFileSync(
-        join(spool, "entries", `live${turn}.meta.json`),
-        JSON.stringify({ version: 1, session_id: `live${turn}` }),
+        join(spool, "entries", `${entryKey(live)}.meta.json`),
+        JSON.stringify({ version: 1, session_id: live }),
       );
       listSpoolEntries(spool);
     }
@@ -10993,7 +10994,9 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
   //
   // A disagreeing meta is an UNUSABLE meta (every reader addresses entries by
   // `entryKey(session_id)`), so it is counted through the unreadable class and
-  // repaired — never treated as a second entry for that session.
+  // repaired — never treated as a second entry for that session. Treating it as
+  // a duplicate entry discounted its bytes from the byte ceiling and inflated
+  // the count, so `pruneSpool` could evict a real FILED entry for a phantom slot.
   //
   // MUTATION THAT REDS THIS: treat a meta whose file stem disagrees with its
   // `session_id` as a readable meta, or drop its bytes from the ceiling.
@@ -11020,6 +11023,16 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
     ),
     true,
     "the health read must see the disagreeing meta's bytes on disk",
+  );
+  assert.equal(
+    countPendingEntries(saturatedSpool),
+    2,
+    "the pending-count surface must count the unusable meta as pending",
+  );
+  assert.equal(
+    captureHealthLine(saturatedSpool).queued,
+    countPendingEntries(saturatedSpool),
+    "the two pending-count surfaces must agree on the unusable meta",
   );
   assert.equal(
     spoolSaturated(saturatedSpool, { maxEntries: 10, maxTotalBytes: unfiledSize + 1 }),
@@ -11054,10 +11067,8 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
   );
   assert.ok(readSpoolEntry(prunedSpool, filed), "the filed entry was evicted for a copy that is not on disk");
 
-  // The eviction loop itself: with a duplicate FILED meta plus another FILED
-  // entry over the ceiling, evicting the duplicate must charge the session's
-  // bytes once — not subtract stale doubled bytes and stop while a real
-  // over-ceiling entry remains.
+  // The eviction loop: the disagreeing meta must not distort the count or byte
+  // arithmetic enough to stop eviction while a real over-ceiling entry remains.
   const evictSpool = tmpSpool();
   const dupSid = "sess-dup-evict-a";
   const otherSid = "sess-dup-evict-b";

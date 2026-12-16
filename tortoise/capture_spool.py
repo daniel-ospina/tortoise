@@ -4278,14 +4278,7 @@ def _saturated_for_metas(
     # agreement: this predicate never credits bytes the prune refuses (#14374).
     orphan_total_bytes = sum(_file_size(p) for p in orphans)
     reclaimable_orphan_bytes = orphan_total_bytes
-    # ⛔ ONE COUNT PER DISTINCT `session_id` (#14359 shape 2). `_entry_bytes` keys
-    # off the meta's own `session_id` field, not the file the meta was read from,
-    # so a per-meta sum credits one entry's bytes once PER META NAMING IT, while
-    # `_cheap_spool_scan` (the admission fast path's upper bound) sums every
-    # regular file in `entries/` exactly once. A hand-placed duplicate meta must
-    # not make the ceiling arithmetic describe bytes that do not exist.
-    total = sum(_entry_bytes(root, sid)
-                for sid in {m["session_id"] for m in metas})
+    total = sum(_entry_bytes(root, m["session_id"]) for m in metas)
     # #12483: a RETAINED-UNREADABLE entry occupies bytes and can never be
     # evicted, so it is added to the total and NOT to the reclaimable credit
     # (`unreadable_bytes`). Without this the byte ceiling stopped enforcing the
@@ -4357,12 +4350,7 @@ def _saturated_for_metas(
     # queue to admit it).
     filed = [m for m in metas
              if _entry_is_filed(m) and m.get("session_id") != replaces_session_id]
-    # The FLOOR's subtraction carries the same dedup as the total it is
-    # subtracted from, or two filed metas naming one session subtract that
-    # session's bytes twice and drive the floor below the size of a spool with
-    # nothing left to evict (#12483).
-    floor_bytes = total - sum(_entry_bytes(root, sid)
-                              for sid in {m["session_id"] for m in filed}) \
+    floor_bytes = total - sum(_entry_bytes(root, m["session_id"]) for m in filed) \
         - reclaimable_orphan_bytes
     # ⛔ THE STRICT ARM'S FLOOR MUST CARRY THE `+1` THE WRITER WILL ADD (#14347
     # review, cycle 6, finding 1). `strict` means "no projection was offered",
@@ -4529,12 +4517,7 @@ def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAUL
     # A stem that still has its meta OR its live turn log is still an entry —
     # one definition, shared with `spool_saturated` (`_live_unreadable_stems`).
     count = len(metas) + len(_live_unreadable_stems(root, unreadable))
-    # ⛔ ONE COUNT PER DISTINCT `session_id` (#14359 shape 2) — the SAME arithmetic
-    # `_saturated_for_metas` uses, so the predicate and prune cannot disagree
-    # about one spool. A per-meta sum invents bytes for a duplicate meta and
-    # evicts a FILED entry to pay for a copy that does not exist.
-    total = sum(_entry_bytes(root, sid)
-                for sid in {m["session_id"] for m in metas})
+    total = sum(_entry_bytes(root, m["session_id"]) for m in metas)
     # #12483: the retained-unreadable class is on disk and can never be evicted
     # (see `_unreadable_entry_bytes`), so it counts here too — otherwise the
     # eviction loop spends the filed class trying to reach a ceiling it cannot.
@@ -4570,8 +4553,8 @@ def prune_spool(root: Path, keep_session_id: str | None, bounds: Bounds = DEFAUL
     # entries + one 2,000-byte undelivered entry at max_entries=3,
     # max_total_bytes=1000 lost all 5) and was still over the byte ceiling
     # afterwards — the same #10175 violation this floor exists to prevent.
-    evictable_bytes = sum(_entry_bytes(root, sid) for sid in
-                          {m["session_id"] for m in ranked if _entry_is_filed(m)})
+    evictable_bytes = sum(_entry_bytes(root, m["session_id"]) for m in ranked
+                          if _entry_is_filed(m))
     evictable_bytes += sum(_file_size(path) for path in evictable_orphans)
     bytes_reachable = (total > bounds.max_total_bytes
                        and total - evictable_bytes <= bounds.max_total_bytes)
@@ -4774,6 +4757,13 @@ def count_pending_captures(root: Path) -> int | None:
             pending += 1
             continue
         if not isinstance(meta, dict):
+            pending += 1
+            continue
+        sid = meta.get("session_id")
+        if not isinstance(sid, str) or not sid \
+                or name != f"{entry_key(sid)}.meta.json":
+            # A meta whose file name disagrees with its `session_id` is the same
+            # unknowable/corrupt class `_scan_spool` collects as pending (#14359).
             pending += 1
             continue
         if _terminal_marker(meta) is not None:

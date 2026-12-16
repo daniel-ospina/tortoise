@@ -39,6 +39,7 @@ from tortoise.capture_spool import (
     capture_key,
     classify_failure,
     content_digest,
+    entry_key,
     flush_spool,
     read_discards,
     read_spool_meta,
@@ -2302,7 +2303,6 @@ def test_an_unreadable_meta_is_kept_and_retried_never_quarantined(tmp_path):
     """
     entries = tmp_path / "entries"
     entries.mkdir(parents=True)
-    from tortoise.capture_spool import entry_key
     meta_path = entries / f"{entry_key('sess-locked')}.meta.json"
     log_path = entries / f"{entry_key('sess-locked')}.turns.jsonl"
     body = json.dumps({"version": 1, "session_id": "sess-locked", "harness": "pi"})
@@ -2443,15 +2443,16 @@ def test_a_repeatedly_unreadable_meta_records_ONCE_not_once_per_turn(tmp_path):
     """
     entries = tmp_path / "entries"
     entries.mkdir(parents=True)
-    meta_path = entries / "locked.meta.json"
+    meta_path = entries / f"{entry_key('s')}.meta.json"
     meta_path.write_text(json.dumps({"version": 1, "session_id": "s"}), encoding="utf-8")
     meta_path.chmod(0o000)
     try:
         from tortoise.capture_spool import list_spool_metas, read_discards
         for turn in range(5):
             # a new session spooled this turn — readable, exactly as in production
-            (entries / f"live{turn}.meta.json").write_text(
-                json.dumps({"version": 1, "session_id": f"live{turn}"}), encoding="utf-8")
+            live = f"live{turn}"
+            (entries / f"{entry_key(live)}.meta.json").write_text(
+                json.dumps({"version": 1, "session_id": live}), encoding="utf-8")
             list_spool_metas(tmp_path)
         lines = [line for line in read_discards(tmp_path) if line.get("reason") == "meta_unreadable"]
         assert len(lines) == 1, f"one event, not one per scan — got {len(lines)}"
@@ -5490,17 +5491,15 @@ def test_the_spool_ceilings_are_finite_and_identical_on_both_legs(tmp_path):
 
 def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(tmp_path):
     """#14359 shape 2 — a hand-placed second meta naming the same session_id must
-    not credit one entry's bytes twice.
+    not move the ceilings off what is on disk.
 
     `_entry_bytes` keys off the meta's own `session_id` field, while the cheap
-    admission scan sums each file once. Both saturation and prune must use the
-    same per-distinct-session arithmetic, or the predicate admits a write and
-    the same write's prune then evicts a FILED entry to pay for bytes that are
-    not on disk.
-
-    A disagreeing meta is an UNUSABLE meta (every reader addresses entries by
-    `entry_key(session_id)`), so it is counted through the unreadable class and
-    repaired — never treated as a second entry for that session.
+    admission scan sums each file once. Every reader/writer addresses an entry by
+    `entry_key(session_id)`, so a meta whose file stem disagrees with its
+    `session_id` is an UNUSABLE meta — counted through the unreadable class and
+    repaired — never a second entry for that session. Treating it as a duplicate
+    entry discounted its bytes from the byte ceiling and inflated the count, so
+    `prune_spool` could evict a real FILED entry for a phantom slot.
 
     MUTATION THAT REDS THIS: treat a meta whose file stem disagrees with its
     `session_id` as a readable meta, or drop its bytes from the ceiling.
@@ -5508,7 +5507,9 @@ def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(t
     from tortoise.capture_spool import (
         _entries_dir,
         _entry_bytes,
+        _health_scan,
         _meta_path,
+        count_pending_captures,
         prune_spool,
         spool_saturated,
     )
@@ -5526,6 +5527,8 @@ def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(t
         unfiled_root, Bounds(max_total_bytes=on_disk - 1), repair=False
     ) is True, (
         "the health read must see the disagreeing meta's bytes on disk")
+    assert count_pending_captures(unfiled_root) == _health_scan(unfiled_root)[0] == 2, (
+        "the two pending-count surfaces must agree on the unusable meta")
     assert spool_saturated(
         unfiled_root, Bounds(max_total_bytes=on_disk + 1)) is False, (
         "a duplicate meta must not make the spool read as over its byte ceiling")
@@ -5548,10 +5551,9 @@ def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(t
         "that is not on disk")
     assert read_spool_meta(filed_root, fsid) is not None
 
-    # (3) the eviction loop itself: with a duplicate FILED meta plus another
-    # FILED entry over the ceiling, evicting the duplicate must charge the
-    # session's bytes once — not subtract the stale doubled bytes and stop
-    # while a real over-ceiling entry remains.
+    # (3) the eviction loop: the disagreeing meta must not distort the count or
+    # byte arithmetic enough to stop eviction while a real over-ceiling entry
+    # remains.
     evict_root = tmp_path / "evict"
     dup_sid = "14359-dup-evict-a"
     other_sid = "14359-dup-evict-b"
