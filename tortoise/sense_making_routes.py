@@ -1130,6 +1130,17 @@ async def post_relations_mitigate(
         raise HTTPException(status_code=422, detail=f"Invalid charge: {req.charge!r}")
     if req.strength is not None and not (0.0 <= req.strength <= 1.0):
         raise HTTPException(status_code=422, detail="strength must be in [0, 1]")
+    if req.credibility is not None:
+        from tortoise.source_credibility import credibility_prior
+
+        if credibility_prior(req.credibility) is None:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Unknown credibility {req.credibility!r}. Ladder words: "
+                    "gold / high / medium / low / unverified (or T0-T4 / numeric forms)."
+                ),
+            )
 
     def _do(sdk):
         g = sdk._get_proj().g
