@@ -35652,6 +35652,8 @@ class TortoiseSDK:
                 alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
                 source = BASELINE_SOURCE_SYSTEM_DEFAULT
                 _mit_cred_label = None
+            _mit_kcid = self._resolve_sdk_kind_concept_id("statement", table="point")
+            _mit_has_kcid = isinstance(_mit_kcid, str) and bool(_mit_kcid.strip())
             _mit_intended: dict[str, Any] = {
                 "id": mid,
                 "content": f"[MITIGATION] {reason}",
@@ -35678,9 +35680,13 @@ class TortoiseSDK:
             if declared:
                 _mit_intended["mitigation_charge"] = charge
                 _mit_intended["mitigation_magnitude"] = magnitude
+            if _mit_has_kcid:
+                _mit_intended["kindConceptId"] = _mit_kcid
+            _mit_inferred = _inferred_type_axes({}, _mit_intended)
             # #548 + #16385: emit durable records BEFORE touching FalkorDB.
             _rc1 = self._emit_event("PointAdded", point=dict(_mit_intended),
-                                    write_sink=(_ws1 := []))
+                                    write_sink=(_ws1 := []),
+                                    _skos_inferred=_mit_inferred or None)
             if _rc1 is False:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(mid, getattr(proj, "graph_name", None), _ws1,
@@ -35688,7 +35694,8 @@ class TortoiseSDK:
             mit_point = dict(_mit_intended)
             mit_point["operator"] = {"op_type": "IMPL", "inputs": [id]}
             _rc2 = self._emit_event("OperatorAdded", point=mit_point,
-                                    write_sink=(_ws2 := []))
+                                    write_sink=(_ws2 := []),
+                                    _skos_inferred=_mit_inferred or None)
             if _rc2 is False:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(mid, getattr(proj, "graph_name", None), _ws2,
@@ -35706,16 +35713,33 @@ class TortoiseSDK:
                     "The record holds PointAdded + OperatorAdded; FalkorDB skipped.",
                     mid, getattr(_cache_denial, "detail", _cache_denial))
                 return dict(_mit_intended)
+            if _mit_has_kcid:
+                self._ensure_type_schemes_seeded()
+            _mit_create_cypher = (
+                "CREATE (m:Point {id:$id, content:$c, pointKind:'statement', "
+                + ("kindConceptId:$kcid, " if _mit_has_kcid else "")
+                + "mitigation_strength:$s, is_operator:false, status:'live', "
+                "createdAt:$now, updatedAt:$now})"
+            )
+            _mit_create_params: dict[str, Any] = {
+                "id": mid, "c": f"[MITIGATION] {reason}", "s": strength, "now": now,
+            }
+            if _mit_has_kcid:
+                _mit_create_params["kcid"] = _mit_kcid
             with _live_write_scope("mitigate_operator"):
                 self._graph_write_with_retry(
                     lambda: proj.g.query(
-                        "CREATE (m:Point {id:$id, content:$c, pointKind:'statement', "
-                        "mitigation_strength:$s, is_operator:false, status:'live', "
-                        "createdAt:$now, updatedAt:$now})",
-                        params={"id": mid, "c": f"[MITIGATION] {reason}", "s": strength, "now": now},
+                        _mit_create_cypher, params=_mit_create_params,
                     ),
                     what="mitigate_operator CREATE(:Point)",
                 )
+                if _mit_has_kcid:
+                    self._graph_write_with_retry(
+                        lambda: proj._link_entity_kind_concept(
+                            "Point", "id", mid, "HAS_KIND", _mit_kcid,
+                        ),
+                        what="mitigate_operator HAS_KIND edge",
+                    )
                 if declared:
                     self._graph_write_with_retry(
                         lambda: proj.g.query(

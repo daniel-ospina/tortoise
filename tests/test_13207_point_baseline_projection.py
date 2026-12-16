@@ -588,14 +588,22 @@ def test_mitigation_create_and_remitigation_preserve_birth_markers_across_rebuil
     # 1. Fresh mitigation creation must NOT emit a pre-PointAdded PointRevised clear
     mit = sdk._mitigate_operator(op["id"], "initial mitigation", strength=0.6, credibility="T2")
     mid = mit["id"]
+    _expected_kcid = sdk._resolve_sdk_kind_concept_id("statement", table="point")
+    assert _expected_kcid, "fixture requires a resolvable statement kind concept"
     assert mit["baseline_system_default"] is True
     assert mit["credibility"] == "T2"
+    assert mit["kindConceptId"] == _expected_kcid
     assert check_consistency(str(log.path), sdk._get_proj())["ok"]
+    _pin_rows = sdk._get_proj().g._query(
+        "MATCH (p:Meta {key: 'skos:Point:' + $id}) RETURN count(p)",
+        params={"id": mid}).result_set
+    assert int(_pin_rows[0][0]) == 0, "inferred mitigation kind must not create an explicit pin"
 
     sdk._get_proj().rebuild_all(str(log.path.parent), confirm_destructive=True)
     rebuilt = sdk._get_point(mid)
     assert rebuilt["baseline_system_default"] is True
     assert rebuilt["credibility"] == "T2"
+    assert rebuilt["kindConceptId"] == _expected_kcid
     assert check_consistency(str(log.path), sdk._get_proj())["ok"]
 
     # 2. Idempotent re-mitigation must journal the re-stamped markers, not a false clear
@@ -603,6 +611,7 @@ def test_mitigation_create_and_remitigation_preserve_birth_markers_across_rebuil
     assert mit2["id"] == mid
     assert mit2["baseline_system_default"] is True
     assert mit2["credibility"] == "T1"
+    assert mit2["kindConceptId"] == _expected_kcid
     res2 = check_consistency(str(log.path), sdk._get_proj())
     assert res2["ok"], res2.get("divergent_points")
 
@@ -610,6 +619,9 @@ def test_mitigation_create_and_remitigation_preserve_birth_markers_across_rebuil
     rebuilt2 = sdk._get_point(mid)
     assert rebuilt2["baseline_system_default"] is True
     assert rebuilt2["credibility"] == "T1"
+    assert rebuilt2["kindConceptId"] == _expected_kcid
+    res3 = check_consistency(str(log.path), sdk._get_proj())
+    assert res3["ok"], res3.get("divergent_points")
 
 
 def test_out_of_band_credibility_and_default_marker_tampering_detected_after_clear(armed):
