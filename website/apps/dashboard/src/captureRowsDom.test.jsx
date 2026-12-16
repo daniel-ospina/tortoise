@@ -75,6 +75,8 @@ import {
 import {
   CAPTURE_ACTION_START,
   CAPTURE_ACTION_STOP,
+  CAPTURE_ACTION_STOP_BOTH,
+  CAPTURE_ACTION_STOP_REPO,
   CAPTURE_COPY_FAILED_LABEL,
   CAPTURE_COPY_LABEL,
   CAPTURE_COPY_OK_LABEL,
@@ -878,4 +880,128 @@ test('#14907: the state the row RENDERS is the derivation\'s, never a literal', 
     'the row must READ the shared state-word derivation')
   assert.ok(!/'Recording'|'No sessions yet'|'Off'/.test(src),
     'the three state words must not be literals in the component')
+})
+
+test('#16076: Antigravity scope badge renders beside plain .capture-state and drives scope-aware Copy', async () => {
+  const t1 = '2026-12-15T10:00:00Z'
+  const t2 = '2026-12-15T10:30:00Z'
+  const tOff = '2026-12-15T11:00:00+00:00'
+
+  const cases = [
+    {
+      name: 'unscoped (legacy)',
+      state: { session_recording: true, session_capture_receipt_antigravity: t1 },
+      stateWord: 'Recording',
+      scopeBadge: null,
+      actionText: CAPTURE_ACTION_STOP,
+      expectedCopy:
+        'Stop recording Tortoise sessions on this machine: run '
+        + '`tortoise record off --harness antigravity`. Leave the MCP connection in place.',
+    },
+    {
+      name: 'global',
+      state: {
+        session_recording: true,
+        session_capture_receipt_antigravity: t1,
+        probe_scopes: { antigravity: { global: t1, workspaces: {} } },
+      },
+      stateWord: 'Recording',
+      scopeBadge: 'installed: global',
+      actionText: CAPTURE_ACTION_STOP,
+      expectedCopy:
+        'Stop recording Tortoise sessions on this machine: run '
+        + '`tortoise record off --harness antigravity`. Leave the MCP connection in place.',
+    },
+    {
+      name: 'repo-only (active)',
+      state: {
+        session_recording: true,
+        session_capture_receipt_antigravity: t1,
+        probe_scopes: { antigravity: { global: null, workspaces: { ws_aaa111: t1 } } },
+      },
+      stateWord: 'Recording',
+      scopeBadge: 'installed: repo-only',
+      actionText: CAPTURE_ACTION_STOP_REPO,
+      expectedCopy:
+        'Stop recording Tortoise sessions in that repository: run '
+        + '`tortoise record off --harness antigravity --scope workspace --dir <repo>`. '
+        + 'Leave the MCP connection in place.',
+    },
+    {
+      name: 'repo-only (waiting, 2 repos)',
+      state: {
+        session_recording: true,
+        install_probe_antigravity: t2,
+        probe_scopes: { antigravity: { global: null, workspaces: { ws_aaa111: t1, ws_bbb222: t2 } } },
+      },
+      stateWord: 'No sessions yet',
+      scopeBadge: 'installed: repo-only (2 repos)',
+      actionText: CAPTURE_ACTION_START,
+      expectedCopy:
+        'Start recording Tortoise sessions on this machine: run '
+        + '`tortoise record on --harness antigravity`.',
+    },
+    {
+      name: 'both (2 repos)',
+      state: {
+        session_recording: true,
+        session_capture_receipt_antigravity: t2,
+        probe_scopes: { antigravity: { global: t1, workspaces: { ws_aaa111: t1, ws_bbb222: t2 } } },
+      },
+      stateWord: 'Recording',
+      scopeBadge: 'installed: both (global + 2 repos)',
+      actionText: CAPTURE_ACTION_STOP_BOTH,
+      expectedCopy:
+        'Stop recording Tortoise sessions (global and repo-only): run '
+        + '`tortoise record off --harness antigravity` for global and '
+        + '`tortoise record off --harness antigravity --scope workspace --dir <repo>` '
+        + 'for each repo-only install. Leave the MCP connection in place.',
+    },
+    {
+      name: 'stopped (record_off clears scope)',
+      state: {
+        session_recording: true,
+        install_probe_antigravity: t1,
+        session_capture_receipt_antigravity: t1,
+        probe_scopes: { antigravity: { global: t1, workspaces: { ws_aaa111: t1 } } },
+        record_off_antigravity: tOff,
+      },
+      stateWord: 'No sessions yet',
+      scopeBadge: null,
+      actionText: CAPTURE_ACTION_START,
+      expectedCopy:
+        'Start recording Tortoise sessions on this machine: run '
+        + '`tortoise record on --harness antigravity`.',
+    },
+  ]
+
+  for (const c of cases) {
+    lastCopied = null
+    const { container, unmount } = render(<HarnessStatusCard state={c.state} surface="settings" />)
+    const row = rowOf(container, 'antigravity')
+    assert.equal(norm(row.querySelector('.capture-state').textContent), c.stateWord,
+      `${c.name}: .capture-state must stay plain`)
+    const badge = row.querySelector('.capture-scope')
+    if (c.scopeBadge === null) {
+      assert.equal(badge, null, `${c.name}: .capture-scope must be absent`)
+    } else {
+      assert.ok(badge, `${c.name}: .capture-scope must render`)
+      assert.equal(norm(badge.textContent), c.scopeBadge, `${c.name}: .capture-scope badge text`)
+    }
+    assert.equal(norm(row.querySelector('.harness-status-action p').textContent), c.actionText,
+      `${c.name}: visible action sentence must match scope`)
+    const button = row.querySelector('.harness-status-action button')
+    assert.ok(button.getAttribute('aria-label').includes(c.actionText),
+      `${c.name}: button aria-label must carry scope-aware action sentence`)
+    button.click()
+    await waitUntil(
+      () => assert.equal(lastCopied, c.expectedCopy),
+      `${c.name}: clipboard payload must match scope`,
+    )
+    unmount()
+  }
+
+  const src = readFileSync(join(here, 'harnessStatusCard.jsx'), 'utf8')
+  assert.ok(!/'installed: global'|'installed: repo-only'|'installed: both'/.test(src),
+    'scope badge labels must come from harnesses.js / captureStatus.js, not literals in harnessStatusCard.jsx')
 })

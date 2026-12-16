@@ -5,18 +5,23 @@ import assert from 'node:assert/strict'
 import {
   CAPTURE_ACTION_START,
   CAPTURE_ACTION_STOP,
+  CAPTURE_ACTION_STOP_BOTH,
+  CAPTURE_ACTION_STOP_REPO,
   CAPTURE_STATES,
   captureActionForHarness,
+  captureActionLabel,
   captureClaimForHarness,
   captureCopySentence,
   captureRecordCommand,
   captureErrorForHarness,
+  captureScopeForHarness,
+  captureScopeLabelForHarness,
   captureStatusForHarness,
   captureStatusLabelForHarness,
   harnessConnectionEvidence,
   lastErrorForHarness,
 } from './captureStatus.js'
-import { HARNESS_CAPTURE_SUPPORT } from './harnesses.js'
+import { HARNESS_CAPTURE_SCOPE_LABEL, HARNESS_CAPTURE_SUPPORT } from './harnesses.js'
 
 test('canonical 4-state vocabulary is off → install-pending → waiting → active', () => {
   assert.deepEqual(CAPTURE_STATES, ['off', 'install-pending', 'waiting', 'active'])
@@ -443,4 +448,117 @@ test('#14958 / #15764: record_off_<h> newer than receipt/probe makes START reach
   }
   assert.equal(captureStatusForHarness(isolated, 'codex'), 'active')
   assert.equal(captureActionForHarness(isolated, 'codex'), 'off')
+})
+
+test('#16076: install scope derivation, badge labels, and scope-aware stop action/copy', () => {
+  const t1 = '2026-12-15T10:00:00Z'
+  const t2 = '2026-12-15T10:30:00Z'
+  const tOff = '2026-12-15T11:00:00+00:00'
+
+  // Legacy unscoped state (no probe_scopes key) stays backward-compatible.
+  const unscoped = {
+    session_recording: true,
+    install_probe_antigravity: t1,
+    session_capture_receipt_antigravity: t1,
+  }
+  assert.equal(captureScopeForHarness(null, 'antigravity'), null)
+  assert.equal(captureScopeForHarness(unscoped, 'antigravity'), null)
+  assert.equal(captureScopeLabelForHarness(unscoped, 'antigravity'), null)
+  assert.equal(captureActionLabel('off'), CAPTURE_ACTION_STOP)
+  assert.equal(captureActionLabel('off', null), CAPTURE_ACTION_STOP)
+  assert.equal(
+    captureCopySentence('antigravity', 'off'),
+    'Stop recording Tortoise sessions on this machine: run '
+    + '`tortoise record off --harness antigravity`. Leave the MCP connection in place.',
+  )
+
+  // Global-only scope keeps the existing global stop copy.
+  const globalOnly = {
+    ...unscoped,
+    probe_scopes: { antigravity: { global: t1, workspaces: {} } },
+  }
+  const globalScope = captureScopeForHarness(globalOnly, 'antigravity')
+  assert.deepEqual(globalScope, { kind: 'global', workspaceCount: 0 })
+  assert.equal(captureScopeLabelForHarness(globalOnly, 'antigravity'), HARNESS_CAPTURE_SCOPE_LABEL.global)
+  assert.equal(captureActionLabel('off', globalScope), CAPTURE_ACTION_STOP)
+  assert.equal(captureCopySentence('antigravity', 'off', globalScope), captureCopySentence('antigravity', 'off'))
+  assert.equal(captureActionLabel('on', globalScope), CAPTURE_ACTION_START)
+  assert.equal(captureCopySentence('antigravity', 'on', globalScope), captureCopySentence('antigravity', 'on'))
+
+  // Repo-only (1 repo + 2 repos) uses workspace stop wording and count formatting.
+  const repoOne = {
+    ...unscoped,
+    probe_scopes: { antigravity: { global: null, workspaces: { ws_aaa111: t1 } } },
+  }
+  const repoOneScope = captureScopeForHarness(repoOne, 'antigravity')
+  assert.deepEqual(repoOneScope, { kind: 'repo-only', workspaceCount: 1 })
+  assert.equal(captureScopeLabelForHarness(repoOne, 'antigravity'), 'installed: repo-only')
+  assert.equal(captureActionLabel('off', repoOneScope), CAPTURE_ACTION_STOP_REPO)
+  assert.equal(
+    captureCopySentence('antigravity', 'off', repoOneScope),
+    'Stop recording Tortoise sessions in that repository: run '
+    + '`tortoise record off --harness antigravity --scope workspace --dir <repo>`. '
+    + 'Leave the MCP connection in place.',
+  )
+
+  const repoTwo = {
+    ...unscoped,
+    probe_scopes: { antigravity: { global: null, workspaces: { ws_aaa111: t1, ws_bbb222: t2 } } },
+  }
+  assert.deepEqual(captureScopeForHarness(repoTwo, 'antigravity'), { kind: 'repo-only', workspaceCount: 2 })
+  assert.equal(captureScopeLabelForHarness(repoTwo, 'antigravity'), 'installed: repo-only (2 repos)')
+
+  // Waiting (probe only, no receipt) still offers 'on' even with a workspace scope.
+  const waitingRepo = {
+    session_recording: true,
+    install_probe_antigravity: t1,
+    probe_scopes: { antigravity: { global: null, workspaces: { ws_aaa111: t1 } } },
+  }
+  assert.equal(captureStatusForHarness(waitingRepo, 'antigravity'), 'waiting')
+  assert.equal(captureActionForHarness(waitingRepo, 'antigravity'), 'on')
+
+  // Both (1 repo + 2 repos) carries both stop commands in one sentence.
+  const bothOne = {
+    ...unscoped,
+    probe_scopes: { antigravity: { global: t1, workspaces: { ws_aaa111: t1 } } },
+  }
+  const bothOneScope = captureScopeForHarness(bothOne, 'antigravity')
+  assert.deepEqual(bothOneScope, { kind: 'both', workspaceCount: 1 })
+  assert.equal(captureScopeLabelForHarness(bothOne, 'antigravity'), 'installed: both')
+  assert.equal(captureActionLabel('off', bothOneScope), CAPTURE_ACTION_STOP_BOTH)
+  assert.equal(
+    captureCopySentence('antigravity', 'off', bothOneScope),
+    'Stop recording Tortoise sessions (global and repo-only): run '
+    + '`tortoise record off --harness antigravity` for global and '
+    + '`tortoise record off --harness antigravity --scope workspace --dir <repo>` '
+    + 'for each repo-only install. Leave the MCP connection in place.',
+  )
+
+  const bothTwo = {
+    ...unscoped,
+    probe_scopes: { antigravity: { global: t1, workspaces: { ws_aaa111: t1, ws_bbb222: t2 } } },
+  }
+  assert.deepEqual(captureScopeForHarness(bothTwo, 'antigravity'), { kind: 'both', workspaceCount: 2 })
+  assert.equal(captureScopeLabelForHarness(bothTwo, 'antigravity'), 'installed: both (global + 2 repos)')
+
+  // Global turned off while a repo seam remains transitions both -> repo-only
+  // (no record_off_antigravity stamped while workspaces remain).
+  const globalOffRepoRemains = {
+    ...bothOne,
+    probe_scopes: { antigravity: { global: null, workspaces: { ws_aaa111: t1 } } },
+  }
+  assert.deepEqual(captureScopeForHarness(globalOffRepoRemains, 'antigravity'), { kind: 'repo-only', workspaceCount: 1 })
+  assert.equal(captureScopeLabelForHarness(globalOffRepoRemains, 'antigravity'), 'installed: repo-only')
+  assert.equal(captureStatusForHarness(globalOffRepoRemains, 'antigravity'), 'active')
+  assert.equal(captureActionForHarness(globalOffRepoRemains, 'antigravity'), 'off')
+
+  // Final record_off_antigravity newer than all scope timestamps clears scope.
+  const allStopped = {
+    ...bothTwo,
+    record_off_antigravity: tOff,
+  }
+  assert.equal(captureScopeForHarness(allStopped, 'antigravity'), null)
+  assert.equal(captureScopeLabelForHarness(allStopped, 'antigravity'), null)
+  assert.equal(captureStatusForHarness(allStopped, 'antigravity'), 'install-pending')
+  assert.equal(captureActionForHarness(allStopped, 'antigravity'), 'on')
 })
