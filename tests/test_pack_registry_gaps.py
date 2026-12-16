@@ -8,6 +8,7 @@ Covers (#7864, #7863):
 from __future__ import annotations
 
 import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -2422,10 +2423,12 @@ class TestCoreHierarchy:
         n.kindConceptId IN $kcids` (when no expansion is supplied the bare arm
         still matches `n.objectKind = $kind` EXACTLY). The text-query read
         (`query` + `kind`) widens too: since #16173 `read_named` +
-        `eligible_entity` (`_matches_kind_filter`) applies the same expansion to
-        the resident pool post-retrieval (the graph FTS/vector legs carry no
-        kind predicate, while the armed record-lexical leg filters its own SQL
-        window by the same kind scope).
+        `eligible_entity` applies the same expansion to the resident pool
+        post-retrieval (the `_matches_kind_filter` helper and the
+        `kindConceptId` clause landed with #16187; the armed record-lexical leg
+        applies the kind scope in SQL and also nominates out-of-scope residents
+        in a second window for verification, while the graph FTS/vector legs
+        carry no kind predicate).
         ⚠️ And the cause is LEG B, not the closure: `CORE_SUBCLASSES["Object"]` is
         the same SET as `CANONICAL_OBJECT_KINDS` (a `tuple(sorted(...))` against a
         `frozenset`, so equality of members, not identity), so registering the §6
@@ -2470,29 +2473,35 @@ class TestCoreHierarchy:
           recording graph and NO expansion, so the assertion is on the Cypher it
           really issues (`n.objectKind = $kind`, not a set).
         * the SDK's kind-only object read does NOT take that bare arm: since
-          #16187 (`96bda62d74`) it hands the same `read_filter_kinds(kind)`
-          expansion and resolved kind concept ids to the retrieval chain as the
-          text-query form, and `degradation_chain` forwards them to the
-          structural leg — so the kind-only read WIDENS. The assertion is
+          #16187 (`96bda62d74`) it hands the structural leg the same
+          `read_filter_kinds(kind)` expansion as the text-query form (via the
+          retrieval chain), so the kind-only read WIDENS. The assertion is
           end-to-end: driven through the REAL `degradation_chain` with a stub
           graph that applies the kind predicate by value, the returned IDs keep
-          the head and the widened subclass and drop the unrelated kind.
+          the head and the widened subclass and drop the unrelated kind. (The
+          `kindConceptId` half of the scope is covered by the #15784 read-path
+          tests; this pin drives the `objectKind` expansion.)
         * the text-query form applies that expansion post-retrieval: since #16173
-          `read_named` returns resident rows and `eligible_entity`
-          (`_matches_kind_filter`) keeps `objectKind` members of
-          `read_filter_kinds(kind)` in Python, so the assertion is on the
-          **result IDs** the read serves — a widened subclass row is kept and an
-          unrelated kind is dropped. Collapsing the expansion to the head drops
-          the subclass row; disabling the kind filter admits the unrelated row.
+          `read_named` returns resident rows and `eligible_entity` keeps
+          `objectKind` members of `read_filter_kinds(kind)` in Python (the
+          `_matches_kind_filter` helper landed with #16187), so the assertion is
+          on the **result IDs** the read serves — a widened subclass row is kept
+          and an unrelated kind is dropped. Collapsing the expansion to the head
+          drops the subclass row; disabling the kind filter admits the unrelated
+          row.
 
-        ⛔ The assertions are behavioural on purpose. An earlier version grepped
-        `sdk.py` for literal snippets and later shape-pinned the retired Cypher
-        `n.objectKind IN [...]` parameter form; #16173 moved the object/subject
-        kind filter out of Cypher into `read_named` + Python-side
-        `eligible_entity`, so that shape-pin reds on a semantics-preserving
-        improvement. No text or AST anchor is used: every mechanism is DRIVEN,
-        so a reflow, a hoisted condition, a renamed local and the Cypher→Python
-        move are all green.
+        ⛔ The SDK-level assertions are behavioural on purpose. An earlier
+        version grepped `sdk.py` for literal snippets and later shape-pinned the
+        retired Cypher `n.objectKind IN [...]` parameter form; #16173 moved the
+        object/subject kind filter out of Cypher into `read_named` +
+        `eligible_entity`, and #16187 moved the kind scope onto the structural
+        leg. These arms therefore assert the **result IDs** the read serves, and
+        the stub recognises the read's queries by the shape of their params (an
+        id list vs an integer limit) rather than a parameter name, so a reflow,
+        a hoisted condition, a renamed local and the Cypher→Python move are all
+        green. The bare structural arm (no SDK) is the one place that asserts
+        the issued Cypher, because the `= $kind` vs set match is the mechanism
+        it exists to pin.
         ⚠️ The `strategies` assertion is what carries the "kind-only is a full
         scan" half: `classify_query` runs no FTS or vector leg when there is no
         text query, so the structural leg is the only retrieval leg on that read
@@ -2581,7 +2590,31 @@ class TestCoreHierarchy:
                 def query(self, cypher, params=None, timeout=None, **kw):
                     params = dict(params or {})
                     self.calls.append((cypher, params))
-                    if "limit" in params:
+                    id_lists = [
+                        value for value in params.values()
+                        if isinstance(value, (list, tuple, set, frozenset))
+                        and value
+                        and all(isinstance(part, str) for part in value)
+                        and set(value) <= set(row_kinds)]
+                    if id_lists:
+                        tail = cypher.rsplit("RETURN", 1)[-1]
+                        props = re.findall(r"n\.(\w+)", tail)
+                        wanted = set(id_lists[0])
+                        rows = [[
+                            {
+                                "id": pid,
+                                "name": f"{pid} name",
+                                "objectKind": row_kinds[pid],
+                                "status": "active",
+                                "isClosed": False,
+                                "outdated": False,
+                            }.get(prop) for prop in props]
+                            for pid in row_kinds
+                            if pid in wanted]
+                        return _Result([[rows]])
+                    if any(isinstance(value, int)
+                           and not isinstance(value, bool)
+                           for value in params.values()):
                         carriers: set[str] = set()
                         for value in params.values():
                             if isinstance(value, str):
@@ -2594,25 +2627,6 @@ class TestCoreHierarchy:
                         rows = [[pid] for pid, kind in row_kinds.items()
                                 if kind in carriers]
                         return _Result(rows)
-                    if "ids" in params:
-                        projection = cypher.split(
-                            "RETURN collect([", 1)[1].split("])", 1)[0]
-                        props = [token.strip()[2:]
-                                 for token in projection.split(",")
-                                 if token.strip().startswith("n.")]
-                        wanted = set(params.get("ids") or ())
-                        rows = [[
-                            {
-                                "id": pid,
-                                "name": f"{pid} name",
-                                "objectKind": row_kinds[pid],
-                                "status": "active",
-                                "isClosed": False,
-                                "outdated": False,
-                            }.get(prop) for prop in props]
-                            for pid in row_kinds
-                            if not wanted or pid in wanted]
-                        return _Result([[rows]])
                     return _Result()
 
             # ── the KIND-ONLY read, through the REAL degradation_chain ────
