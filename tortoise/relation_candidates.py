@@ -317,7 +317,7 @@ def _edge_mitigation_candidates(
         "MATCH (op:Point {id: $opid}) "
         "WHERE coalesce(op.is_operator, false) = true "
         "OPTIONAL MATCH (src)-[:INPUT {idx:0}]->(op)-[r]->(dst) "
-        "WHERE coalesce(r.idx, 1) >= 1 AND src <> dst "
+        "WHERE r.idx >= 1 AND src <> dst "
         "RETURN op.id, op.op_type, coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
         "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst) LIMIT 1",
         params={"opid": target_operator_id},

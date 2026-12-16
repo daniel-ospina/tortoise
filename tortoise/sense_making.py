@@ -1051,7 +1051,7 @@ def _collect_indicator_surface(
         "AND coalesce(op.label, r.label, '') = 'measuredBy' "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
-        "AND coalesce(r.idx, 1) >= 1 AND g <> ind "
+        "AND r.idx >= 1 AND g <> ind "
         "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
         "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), properties(ind), op.id AS op_id",
         params={"gid": goal_id},
@@ -1093,7 +1093,7 @@ def _collect_indicator_surface(
             "AND coalesce(op.label, r.label, '') = 'hasTarget' "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
-            "AND coalesce(r.idx, 1) >= 1 AND src <> t "
+            "AND r.idx >= 1 AND src <> t "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
             "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), op.id AS op_id",
             params={"iid": iid},
@@ -1217,7 +1217,7 @@ def _collect_indicator_surface(
         "AND coalesce(op.label, r.label, '') = 'hasTarget' "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
-        "AND coalesce(r.idx, 1) >= 1 AND g <> t "
+        "AND r.idx >= 1 AND g <> t "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
         "RETURN coalesce(t.id, t.eventId), labels(t), properties(t), op.id AS op_id",
         params={"gid": goal_id},
@@ -1288,7 +1288,7 @@ def _cascade_children_step(
         "AND type(r) IN ['IMPL', 'NAND', 'hasPart', 'coherence'] "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
-        "AND coalesce(r.idx, 1) >= 1 AND c <> p "
+        "AND r.idx >= 1 AND c <> p "
         "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
         "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), properties(c), "
         "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
@@ -1326,7 +1326,7 @@ def _cascade_children_step(
         "WHERE (p.id = $pid OR p.eventId = $pid) "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
-        "AND coalesce(r.idx, 1) >= 1 AND p <> c "
+        "AND r.idx >= 1 AND p <> c "
         "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
         "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), properties(c), "
         "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, "
@@ -1464,7 +1464,7 @@ def _fetch_parent_contexts(
                 "WHERE (c.id = $nid OR c.eventId = $nid) "
                 "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                 "AND coalesce(op.direction, r.direction, '->') <> '-' "
-                "AND coalesce(r.idx, 1) >= 1 AND c <> p "
+                "AND r.idx >= 1 AND c <> p "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                 "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
                 "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id",
@@ -1484,7 +1484,7 @@ def _fetch_parent_contexts(
                 "WHERE (c.id = $nid OR c.eventId = $nid) "
                 "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                 "AND coalesce(op.direction, r.direction, '->') <> '-' "
-                "AND coalesce(r.idx, 1) >= 1 AND p <> c "
+                "AND r.idx >= 1 AND p <> c "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                 "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
                 "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id",
@@ -1979,7 +1979,7 @@ def decision_argument_graph(
             "AND type(r) IN ['IMPL', 'NAND', 'coherence'] "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
-            "AND coalesce(r.idx, 1) >= 1 AND src <> dst "
+            "AND r.idx >= 1 AND src <> dst "
             "AND coalesce(src.is_operator, false) = false "
             "AND coalesce(dst.is_operator, false) = false "
             "AND NOT src:Concept AND NOT src:ConceptScheme AND NOT src:Tag "
@@ -2138,22 +2138,24 @@ def decision_argument_graph(
             "WHERE (o.id IN $ids OR o.eventId IN $ids) "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
-            "AND coalesce(r.idx, 1) >= 1 AND o <> g AND g.objectKind IN $gkinds "
-            "RETURN DISTINCT g.id, labels(g), properties(g) "
+            "AND r.idx >= 1 AND o <> g AND g.objectKind IN $gkinds "
+            "RETURN DISTINCT g.id, labels(g), properties(g), op.id AS op_id "
             "UNION ALL "
             "MATCH (o)-[r:addresses|hasPart]->(g:Object) "
             "WHERE (o.id IN $ids OR o.eventId IN $ids) AND coalesce(r.direction, '->') <> '-' AND g.objectKind IN $gkinds "
-            "RETURN DISTINCT g.id, labels(g), properties(g) "
+            "RETURN DISTINCT g.id, labels(g), properties(g), null AS op_id "
             "UNION ALL "
             "MATCH (o)-[r:IMPL]->(g:Object) "
             "WHERE (o.id IN $ids OR o.eventId IN $ids) AND r.label = 'addresses' "
             "AND coalesce(r.direction, '->') <> '-' AND g.objectKind IN $gkinds "
-            "RETURN DISTINCT g.id, labels(g), properties(g)",
+            "RETURN DISTINCT g.id, labels(g), properties(g), null AS op_id",
             params={"ids": visible_opt_ids, "gkinds": sorted(goal_kinds)},
         ).result_set
         seen_goals: set[str] = set()
-        for gid, glbls, gprops in g_rows:
+        for gid, glbls, gprops, op_id in g_rows:
             if not gid or gid in seen_goals or not _admit_node(visibility, gid):
+                continue
+            if op_id and not _admit_node(visibility, op_id):
                 continue
             gnode = _project_node(dict(gprops or {}), list(glbls or []), registry=registry)
             if not gnode["is_terminal"]:

@@ -1483,6 +1483,21 @@ async def post_relations_link(
     )
 
 
+def _labelled_edge_direction(g: Any, label: str, a_id: str, b_id: str) -> str | None:
+    """Current direction of a labelled direct/IMPL edge between two endpoints."""
+    rows = g.ro_query(
+        "MATCH (a)-[r]->(b) "
+        "WHERE (type(r) = $label OR (type(r) = 'IMPL' AND r.label = $label)) "
+        "AND coalesce(a.id, a.eventId, a.url) = $a "
+        "AND coalesce(b.id, b.eventId, b.url) = $b "
+        "RETURN coalesce(r.direction, '->') LIMIT 1",
+        params={"label": label, "a": a_id, "b": b_id},
+    ).result_set
+    if rows and rows[0] and rows[0][0]:
+        return str(rows[0][0])
+    return None
+
+
 def _rollback_target_judgements(
     sdk: Any, goal_id: str, indicator_id: str | None, target_id: str | None
 ) -> None:
@@ -1554,8 +1569,10 @@ async def post_goal_target(
         ind_id: str | None = None
         tgt_id: str | None = None
         ind_snapshot: dict[str, Any] = {}
-        created_measured_edge = False
-        created_has_target_edge = False
+        measured_touched = False
+        has_target_touched = False
+        measured_prior_direction: str | None = None
+        has_target_prior_direction: str | None = None
         judgement: Any = None
         try:
             # Create/validate the target first: a duplicate-name refusal must not
@@ -1601,10 +1618,12 @@ async def post_goal_target(
                 created_ids.append(ind_id)
                 created_nodes += 1
 
-            res_measured = _link_with_visibility(sdk, visibility, "measuredBy", goal_cid, ind_id, direction="->")
-            created_measured_edge = bool(isinstance(res_measured, Mapping) and res_measured.get("created"))
-            res_has_target = _link_with_visibility(sdk, visibility, "hasTarget", ind_id, tgt_id, direction="->")
-            created_has_target_edge = bool(isinstance(res_has_target, Mapping) and res_has_target.get("created"))
+            measured_prior_direction = _labelled_edge_direction(g, "measuredBy", goal_cid, ind_id)
+            has_target_prior_direction = _labelled_edge_direction(g, "hasTarget", ind_id, tgt_id)
+            _link_with_visibility(sdk, visibility, "measuredBy", goal_cid, ind_id, direction="->")
+            measured_touched = True
+            _link_with_visibility(sdk, visibility, "hasTarget", ind_id, tgt_id, direction="->")
+            has_target_touched = True
 
             derived_invalidation.invalidate_stale(
                 sdk, goal_id=goal_cid, indicator_id=ind_id, target_id=tgt_id,
@@ -1632,16 +1651,28 @@ async def post_goal_target(
             goal_view = goal_cascade_projection(sdk, goal_cid, visibility=visibility)
         except Exception:
             _rollback_target_judgements(sdk, goal_cid, ind_id, tgt_id)
-            if created_has_target_edge and ind_id and tgt_id:
+            if has_target_touched and ind_id and tgt_id:
                 try:
-                    _link_with_visibility(sdk, visibility, "hasTarget", ind_id, tgt_id, direction="-")
+                    if has_target_prior_direction is None:
+                        _link_with_visibility(sdk, visibility, "hasTarget", ind_id, tgt_id, direction="-")
+                    else:
+                        _link_with_visibility(
+                            sdk, visibility, "hasTarget", ind_id, tgt_id,
+                            direction=has_target_prior_direction,
+                        )
                 except Exception:
-                    logger.warning("failed to neutralize hasTarget edge %s->%s", ind_id, tgt_id)
-            if created_measured_edge and ind_id:
+                    logger.warning("failed to restore hasTarget edge %s->%s", ind_id, tgt_id)
+            if measured_touched and ind_id:
                 try:
-                    _link_with_visibility(sdk, visibility, "measuredBy", goal_cid, ind_id, direction="-")
+                    if measured_prior_direction is None:
+                        _link_with_visibility(sdk, visibility, "measuredBy", goal_cid, ind_id, direction="-")
+                    else:
+                        _link_with_visibility(
+                            sdk, visibility, "measuredBy", goal_cid, ind_id,
+                            direction=measured_prior_direction,
+                        )
                 except Exception:
-                    logger.warning("failed to neutralize measuredBy edge %s->%s", goal_cid, ind_id)
+                    logger.warning("failed to restore measuredBy edge %s->%s", goal_cid, ind_id)
             for cid in reversed(created_ids):
                 try:
                     sdk.delete_knowledge(cid)
@@ -1755,7 +1786,7 @@ async def patch_sense_making_entity(
                         "AND coalesce(op2.label, rt.label, '') = 'hasTarget' "
                         "AND coalesce(op2.status, 'live') = 'live' AND coalesce(op2.outdated, false) = false "
                         "AND coalesce(op2.direction, rt.direction, '->') <> '-' "
-                        "AND coalesce(rt.idx, 1) >= 1 "
+                        "AND rt.idx >= 1 "
                         "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
                         "AND coalesce(g.status, 'live') <> 'archived' "
                         "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
@@ -1764,7 +1795,7 @@ async def patch_sense_making_entity(
                         "WHERE coalesce(op1.label, rm.label, '') = 'measuredBy' "
                         "AND coalesce(op1.status, 'live') = 'live' AND coalesce(op1.outdated, false) = false "
                         "AND coalesce(op1.direction, rm.direction, '->') <> '-' "
-                        "AND coalesce(rm.idx, 1) >= 1 "
+                        "AND rm.idx >= 1 "
                         "AND (type(rt) = 'hasTarget' OR (type(rt) = 'IMPL' AND rt.label = 'hasTarget')) "
                         "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
                         "AND coalesce(g.status, 'live') <> 'archived' "
@@ -1774,10 +1805,10 @@ async def patch_sense_making_entity(
                         "-[:INPUT {idx:0}]->(op2:Point {is_operator:true})-[rt]->(t {id:$tid}) "
                         "WHERE coalesce(op1.label, rm.label, '') = 'measuredBy' "
                         "AND coalesce(op1.status, 'live') = 'live' AND coalesce(op1.outdated, false) = false "
-                        "AND coalesce(op1.direction, rm.direction, '->') <> '-' AND coalesce(rm.idx, 1) >= 1 "
+                        "AND coalesce(op1.direction, rm.direction, '->') <> '-' AND rm.idx >= 1 "
                         "AND coalesce(op2.label, rt.label, '') = 'hasTarget' "
                         "AND coalesce(op2.status, 'live') = 'live' AND coalesce(op2.outdated, false) = false "
-                        "AND coalesce(op2.direction, rt.direction, '->') <> '-' AND coalesce(rt.idx, 1) >= 1 "
+                        "AND coalesce(op2.direction, rt.direction, '->') <> '-' AND rt.idx >= 1 "
                         "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
                         "AND coalesce(g.status, 'live') <> 'archived' "
                         "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId)",

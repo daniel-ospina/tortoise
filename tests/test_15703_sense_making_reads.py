@@ -799,3 +799,34 @@ def test_entity_history_flags_unavailable_readings(sdk_factory, monkeypatch):
         assert hist["readings_unavailable"] is True
     finally:
         sdk.close()
+
+
+def test_cascade_excludes_mitigation_edges_from_operator_payloads(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import goal_cascade_projection
+
+        goal = sdk.create_entity("object", "Mitigation leak goal", objectKind="core:goal")["node"]["id"]
+        ind = sdk.create_entity("object", "Mitigation leak indicator", objectKind="dev:doraMetric")["node"]["id"]
+        op = sdk._create_operator("IMPL", goal, [ind], label="measuredBy", direction="->")["id"]
+        sdk._mitigate_operator(op, "damp relevance", charge="decrease", magnitude="moderate")
+        proj = goal_cascade_projection(sdk, goal, include_related=False)
+        assert [i["id"] for i in proj["indicators"]] == [ind]
+    finally:
+        sdk.close()
+
+
+def test_decision_affected_goals_honours_operator_visibility(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import decision_argument_graph
+
+        dec = sdk.create_entity("event", "Visibility decision", eventKind="decision")["node"]["id"]
+        opt = sdk.create_entity("object", "Visibility option", objectKind="core:Project")["node"]["id"]
+        goal = sdk.create_entity("object", "Visibility goal", objectKind="core:goal")["node"]["id"]
+        sdk.link_entities("consideredIn", opt, dec)
+        op = sdk._create_operator("IMPL", opt, [goal], label="addresses", direction="->")["id"]
+        graph = decision_argument_graph(sdk, dec, visibility=_DenySetPolicy({op}))
+        assert goal not in {g["id"] for g in graph["affected_goals"]}
+    finally:
+        sdk.close()
