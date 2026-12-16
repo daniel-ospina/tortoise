@@ -3994,3 +3994,134 @@ def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
         sdk._truth_store_participation(decision_id)
     assert exploding.closed is True, (
         "an exception inside an armed Postgres read leaked its pooled connection")
+
+
+def test_16404_over_cap_rank_drops_terminal_direct_edge_like_resident(
+        journal_sdk, tmp_path):
+    """#16404 review F1: a direct edge touching a TERMINAL endpoint is dropped
+    by the record-hydrated scenario exactly as the resident Batch-3 query's
+    live_a/live_b gate drops it (#2422)."""
+    from tortoise.ep import TortoiseEP
+
+    sdk, events_path = journal_sdk
+    _arm_over_cap_16404()
+    wq = sdk.write_question(["Option A", "Option B"], ["Evidence A"], 0)
+    decision_id = wq["decision_id"]
+    opt_a, opt_b = wq["option_ids"]
+
+    _arm_over_cap_16404()
+    dead = sdk._create_point("statement", "terminal endpoint claim")
+    _arm_over_cap_16404()
+    sdk._create_direct_edge("IMPL", opt_a, dead["id"])
+    _arm_over_cap_16404()
+    sdk._retract_point(dead["id"])
+
+    overlay = sdk._record_scenario_overlay([opt_a, opt_b])
+    assert overlay is not None
+    ep = TortoiseEP(sdk._get_proj())
+    ep._scenario_overlay = overlay
+    factors = ep._affected_factors({opt_a, opt_b}, include_draft=True)
+    assert not any(dead["id"] in (f[2] or ()) for f in factors), (
+        "overlay admitted a direct edge to a terminal endpoint the resident "
+        "query drops (#2422)")
+
+    ranked = sdk._rank_options(decision_id)
+    twin = _rebuild_and_rank_16404(tmp_path, events_path, decision_id)
+    assert ranked["basis"]["factors"] == twin["basis"]["factors"], (
+        f"over-cap factors={ranked['basis']['factors']} vs "
+        f"resident={twin['basis']['factors']}")
+    assert _comparable_rank_16404(ranked) == _comparable_rank_16404(twin), (
+        "terminal direct-edge endpoint diverged from the resident twin:\n"
+        f"over-cap={_comparable_rank_16404(ranked)!r}\n"
+        f"resident={_comparable_rank_16404(twin)!r}")
+
+
+@pytest.mark.parametrize("endpoint_props,admitted", [
+    ({"status": "live"}, True),
+    ({"status": "draft"}, True),
+    ({"status": "retracted"}, False),
+    ({"status": "live", "outdated": True}, False),
+    ({"status": "live", "isClosed": True}, False),
+    ({"status": "live", "pipelineSlot": "terminal"}, False),
+])
+def test_16404_overlay_direct_edge_mirrors_resident_liveness_gate(
+        journal_sdk, endpoint_props, admitted):
+    """#16404 review F1: the overlay arm applies the same ending-axes +
+    include_draft gate the resident Batch-3 `live_a`/`live_b` predicate does."""
+    from tortoise.ep import TortoiseEP
+
+    sdk, _events_path = journal_sdk
+    a, b = "ov-a-16404", "ov-b-16404"
+    overlay = {
+        "nodes": {a: {"id": a, "status": "live"},
+                  b: {"id": b, **endpoint_props}},
+        "labels": {a: "Point", b: "Point"},
+        "operators": {},
+        "direct_edges": [{
+            "src": a, "tgt": b, "rel": "IMPL", "idx": 0,
+            "direction": "bidirectional", "weight": None,
+        }],
+    }
+    ep = TortoiseEP(sdk._get_proj())
+    ep._scenario_overlay = overlay
+    with_draft = ep._affected_factors({a}, include_draft=True)
+    assert bool(with_draft) is admitted
+    without_draft = ep._affected_factors({a}, include_draft=False)
+    assert bool(without_draft) is (
+        admitted and endpoint_props.get("status") != "draft")
+
+
+def test_16404_overlay_preserves_parallel_direct_edges_by_idx(journal_sdk):
+    """#16404 review F1: parallel direct edges are distinct factors, keyed by
+    idx (the resident arm's own id(r) key), not collapsed by (src, tgt, rel)."""
+    from tortoise.ep import TortoiseEP
+
+    sdk, _events_path = journal_sdk
+    a, b = "ov-par-a-16404", "ov-par-b-16404"
+    nodes = {a: {"id": a, "status": "live"},
+             b: {"id": b, "status": "live"}}
+    labels = {a: "Point", b: "Point"}
+    rels = [
+        {"rel": "IMPL", "src": a, "tgt": b, "idx": 0,
+         "direction": "bidirectional", "weight": None, "label": None,
+         "confidence": None},
+        {"rel": "IMPL", "src": a, "tgt": b, "idx": 1,
+         "direction": "bidirectional", "weight": None, "label": None,
+         "confidence": None},
+    ]
+    overlay = sdk._shape_scenario_overlay([a], nodes, labels, rels)
+    assert len(overlay["direct_edges"]) == 2
+    ep = TortoiseEP(sdk._get_proj())
+    ep._scenario_overlay = overlay
+    factors = ep._affected_factors({a}, include_draft=True)
+    assert len([f for f in factors
+                if f[0] == a and f[1] == "IMPL" and f[2] == [a, b]]) == 2
+
+
+def test_16404_rank_options_folds_journal_once_per_call(
+        journal_sdk, monkeypatch):
+    """#16404 review F2: one shared journal fold per `_rank_options` call; the
+    scope does not leak across calls (a later read still sees a new fold)."""
+    sdk, _events_path = journal_sdk
+    _arm_over_cap_16404()
+    wq = sdk.write_question(["Option A", "Option B"], ["Evidence A"], 0)
+    decision_id = wq["decision_id"]
+
+    folds: list[int] = []
+    orig_iter = sdk._iter_journal_lines
+
+    def _counted_iter():
+        folds.append(1)
+        yield from orig_iter()
+
+    monkeypatch.setattr(sdk, "_iter_journal_lines", _counted_iter)
+
+    ranked = sdk._rank_options(decision_id)
+    assert ranked["decision_id"] == decision_id
+    assert len(folds) == 1, (
+        f"_rank_options folded the journal {len(folds)} times; one shared "
+        "snapshot per call is the contract (#16404 F2)")
+    sdk._rank_options(decision_id)
+    assert len(folds) == 2, "the snapshot scope leaked across _rank_options calls"
+    sdk._truth_store_participation(decision_id)
+    assert len(folds) == 3

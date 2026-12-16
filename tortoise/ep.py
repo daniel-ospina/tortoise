@@ -2443,7 +2443,11 @@ class TortoiseEP:
                     _seen_dir.add(_row[0])
                     dir_rows.append(tuple(_row[1:]))
         if overlay and ov_direct:
-            _resident_direct_keys = {(e[0], e[1], e[2]) for e in dir_rows}
+            # Resident direct edges carry no explicit idx in FalkorDB (the
+            # bare MERGE writes none), so their key normalizes to 0 while an
+            # overlay row keeps its own `idx` — parallel edges stay distinct
+            # exactly as the resident arm's `id(r)` key keeps them (#16404 F1).
+            _resident_direct_keys = {(e[0], e[1], e[2], 0) for e in dir_rows}
             for _edge in ov_direct:
                 if not isinstance(_edge, dict):
                     continue
@@ -2454,10 +2458,30 @@ class TortoiseEP:
                     continue
                 if _src not in affected_claims and _tgt not in affected_claims:
                     continue
-                if (_src, _tgt, _rel) in _resident_direct_keys:
+                _idx = _edge.get("idx")
+                if not isinstance(_idx, int) or isinstance(_idx, bool):
+                    _idx = 0
+                _seen_key = (_src, _tgt, _rel, _idx)
+                if _seen_key in _resident_direct_keys:
                     continue
                 _sp = ov_nodes.get(_src) or {}
                 _tp = ov_nodes.get(_tgt) or {}
+                # #2422 parity: the resident Batch-3 query gates BOTH endpoints
+                # on `live_a`/`live_b` (terminal word/flag/position/draft), so a
+                # terminal endpoint drops the factor there. Mirror the operator
+                # overlay arm's gate here — otherwise the hydrated ranking
+                # admits a factor its resident twin drops.
+                if any(
+                    ending_axes(
+                        _props.get("status"),
+                        bool(_props.get("outdated")),
+                        is_closed=_props.get("isClosed"),
+                        stage_slot=_props.get("pipelineSlot"),
+                    ) or (not include_draft
+                          and _props.get("status") == "draft")
+                    for _props in (_sp, _tp)
+                ):
+                    continue
                 _s_iso = _sp.get("is_operator")
                 _t_iso = _tp.get("is_operator")
                 if not ((_s_iso is None or _s_iso is False)
@@ -2471,9 +2495,6 @@ class TortoiseEP:
                 if _slbl not in ("Point", "Subject", "Object", "Event"):
                     continue
                 if _tlbl not in ("Point", "Subject", "Object", "Event"):
-                    continue
-                _seen_key = (_src, _tgt, _rel)
-                if _seen_key in _resident_direct_keys:
                     continue
                 _resident_direct_keys.add(_seen_key)
                 dir_rows.append((

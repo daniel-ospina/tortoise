@@ -18478,13 +18478,40 @@ class TortoiseSDK:
             return ("jsonl", None)
         return None
 
+    @contextlib.contextmanager
+    def _truth_snapshot_scope(self):
+        """Share ONE JSONL journal fold across a single read-only call (#16404).
+
+        ``_rank_options`` consults the truth store through four readers
+        (decision lookup, participation, one-hop, overlay); without this scope
+        each one re-walked and re-parsed the whole journal. The holder lives
+        only for the duration of the call, so a later journal append is still
+        seen by the next read — no cross-call cache.
+        """
+        stack = getattr(self, "_journal_snapshot_stack", None)
+        if stack is None:
+            stack = []
+            self._journal_snapshot_stack = stack
+        stack.append({})
+        try:
+            yield
+        finally:
+            stack.pop()
+
     def _journal_truth_snapshot(self) -> dict:
         """Fold the configured JSONL journal into a bounded read-only snapshot.
 
         Used only when Postgres is unarmed AND unprojected journal writes exist
         (#16404). The fold mirrors the cache projection's node/edge shapes so the
         scenario layer can read it through the same pure-props helpers.
+
+        Inside :meth:`_truth_snapshot_scope` one fold is shared by every reader
+        in that call; outside a scope it folds afresh on every call.
         """
+        stack = getattr(self, "_journal_snapshot_stack", None)
+        holder = stack[-1] if stack else None
+        if holder is not None and "snapshot" in holder:
+            return holder["snapshot"]
         import json as _json
 
         envelope = {
@@ -18743,22 +18770,15 @@ class TortoiseSDK:
                             "label": ev.get("label"),
                             "confidence": ev.get("confidence"),
                         }
-        return {
+        snapshot = {
             "nodes": nodes,
             "labels": labels,
             "aliases": aliases,
             "edges": list(edges.values()),
         }
-
-    @staticmethod
-    def _snapshot_resolve(snapshot: dict, key):
-        nodes = snapshot.get("nodes") or {}
-        if key in nodes:
-            return key, snapshot.get("labels", {}).get(key), nodes[key]
-        ck = (snapshot.get("aliases") or {}).get(key)
-        if ck in nodes:
-            return ck, snapshot.get("labels", {}).get(ck), nodes[ck]
-        return None, None, None
+        if holder is not None:
+            holder["snapshot"] = snapshot
+        return snapshot
 
     def _record_decision_lookup(self, decision: str) -> dict | None:
         """Look up a decision Event (or retired decision Point) in the truth store."""
@@ -19092,14 +19112,21 @@ class TortoiseSDK:
             if not (_is_direct_endpoint(src_props)
                     and _is_direct_endpoint(tgt_props)):
                 continue
-            dkey = (src, tgt, rel)
+            try:
+                idx = int(r.get("idx") or 0)
+            except (TypeError, ValueError):
+                idx = 0
+            # Key on the edge's own position (idx) so two parallel direct
+            # edges stay two factors, exactly as the resident arm's `id(r)`
+            # key does (#16404 review F1).
+            dkey = (src, tgt, rel, idx)
             if dkey in direct_seen:
                 continue
             direct_seen.add(dkey)
             _expose(src)
             _expose(tgt)
             direct_edges.append({
-                "src": src, "tgt": tgt, "rel": rel,
+                "src": src, "tgt": tgt, "rel": rel, "idx": idx,
                 "direction": r.get("direction") or "bidirectional",
                 "weight": r.get("weight"),
                 "label": r.get("label"),
@@ -45497,79 +45524,83 @@ class TortoiseSDK:
         from .lifecycle_vocabulary import names_a_decision
 
         proj = self._get_proj()
-        found = proj.g.ro_query(
-            "MATCH (e:Event) WHERE e.id = $d OR e.eventId = $d "
-            "RETURN coalesce(e.id, e.eventId), e.eventKind LIMIT 1",
-            params={"d": decision},
-        ).result_set
-        if not found:
-            # #16404: record-first (CacheFoldDenial) / evicted decision Events live
-            # only in the truth store. Consult it before refusing, and keep the
-            # retired-shape vs missing distinction intact.
-            _record_decision = self._record_decision_lookup(decision)
-            if _record_decision is not None:
-                if _record_decision.get("retired"):
-                    found = None
-                else:
-                    found = [[
-                        _record_decision.get("id") or decision,
-                        _record_decision.get("eventKind"),
-                    ]]
+        # #16404 review F2: share one truth-store fold across the four record
+        # readers this call makes (decision lookup, participation, one-hop,
+        # interior overlay) instead of re-walking the journal per reader.
+        with self._truth_snapshot_scope():
+            found = proj.g.ro_query(
+                "MATCH (e:Event) WHERE e.id = $d OR e.eventId = $d "
+                "RETURN coalesce(e.id, e.eventId), e.eventKind LIMIT 1",
+                params={"d": decision},
+            ).result_set
             if not found:
-                # Distinguish "no such node" from "this is a decision written under
-                # the RETIRED shape": both are refusals, but only one of them tells a
-                # caller to migrate rather than to re-check the id.
-                retired = proj.g.ro_query(
-                    "MATCH (p:Point {pointKind:'decision'}) WHERE p.id = $d "
-                    "RETURN count(p)",
-                    params={"d": decision},
-                ).result_set
-                if ((retired and retired[0][0])
-                        or (_record_decision is not None
-                            and _record_decision.get("retired"))):
+                # #16404: record-first (CacheFoldDenial) / evicted decision Events live
+                # only in the truth store. Consult it before refusing, and keep the
+                # retired-shape vs missing distinction intact.
+                _record_decision = self._record_decision_lookup(decision)
+                if _record_decision is not None:
+                    if _record_decision.get("retired"):
+                        found = None
+                    else:
+                        found = [[
+                            _record_decision.get("id") or decision,
+                            _record_decision.get("eventKind"),
+                        ]]
+                if not found:
+                    # Distinguish "no such node" from "this is a decision written under
+                    # the RETIRED shape": both are refusals, but only one of them tells a
+                    # caller to migrate rather than to re-check the id.
+                    retired = proj.g.ro_query(
+                        "MATCH (p:Point {pointKind:'decision'}) WHERE p.id = $d "
+                        "RETURN count(p)",
+                        params={"d": decision},
+                    ).result_set
+                    if ((retired and retired[0][0])
+                            or (_record_decision is not None
+                                and _record_decision.get("retired"))):
+                        raise ValueError(
+                            f"rank_options: {decision!r} is a decision POINT — the retired "
+                            "shape. A decision is an :Event {eventKind: 'decision'} since "
+                            "#15147 (#14910: `option`/`decision` are not Point kinds), and "
+                            "an Event's SELECTION is its `selectedIn` edges — which is what "
+                            "the ranking is scoped to (#15195 retired the `outcome` field)")
                     raise ValueError(
-                        f"rank_options: {decision!r} is a decision POINT — the retired "
-                        "shape. A decision is an :Event {eventKind: 'decision'} since "
-                        "#15147 (#14910: `option`/`decision` are not Point kinds), and "
-                        "an Event's SELECTION is its `selectedIn` edges — which is what "
-                        "the ranking is scoped to (#15195 retired the `outcome` field)")
+                        f"rank_options: {decision!r} names no Event. It takes a decision's "
+                        "id (or eventId) — use tortoise_belief_timeline to find one")
+            decision_id, event_kind = found[0]
+            if not names_a_decision(event_kind):
                 raise ValueError(
-                    f"rank_options: {decision!r} names no Event. It takes a decision's "
-                    "id (or eventId) — use tortoise_belief_timeline to find one")
-        decision_id, event_kind = found[0]
-        if not names_a_decision(event_kind):
-            raise ValueError(
-                f"rank_options: {decision!r} is an Event but not a decision "
-                f"(eventKind={event_kind!r}). Only a decision has options to rank; "
-                "for a claim's confidence use tortoise_check_confidence")
+                    f"rank_options: {decision!r} is an Event but not a decision "
+                    f"(eventKind={event_kind!r}). Only a decision has options to rank; "
+                    "for a claim's confidence use tortoise_check_confidence")
 
-        # The menu and the derived roles, from the S4 reader — the ONE place the
-        # role words exist (they are never stored on an edge).
-        roles_result = participation_roles(self, decision_id)
-        menu = list(roles_result["roles"])
+            # The menu and the derived roles, from the S4 reader — the ONE place the
+            # role words exist (they are never stored on an edge).
+            roles_result = participation_roles(self, decision_id)
+            menu = list(roles_result["roles"])
 
-        # The INTERIOR: the menu, plus every claim wired to a menu member by an
-        # IMPL/NAND operator (one hop). Nothing is expanded beyond that — the
-        # scenario clamps everything outside its scope to the belief the graph
-        # already commits, which is exactly "hold the boundary still".
-        interior = list(dict.fromkeys(menu))
-        if menu:
-            for row in proj.g.ro_query(
-                "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
-                "WHERE x.id IN $ids "
-                "MATCH (op)-[:IMPL|NAND]->(c) "
-                "WHERE coalesce(c.is_operator, false) = false "
-                "RETURN DISTINCT c.id",
-                params={"ids": menu},
-            ).result_set:
-                if row[0] and row[0] not in interior:
-                    interior.append(row[0])
-            for _cid in self._record_rank_one_hop(menu):
-                if _cid and _cid not in interior:
-                    interior.append(_cid)
+            # The INTERIOR: the menu, plus every claim wired to a menu member by an
+            # IMPL/NAND operator (one hop). Nothing is expanded beyond that — the
+            # scenario clamps everything outside its scope to the belief the graph
+            # already commits, which is exactly "hold the boundary still".
+            interior = list(dict.fromkeys(menu))
+            if menu:
+                for row in proj.g.ro_query(
+                    "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
+                    "WHERE x.id IN $ids "
+                    "MATCH (op)-[:IMPL|NAND]->(c) "
+                    "WHERE coalesce(c.is_operator, false) = false "
+                    "RETURN DISTINCT c.id",
+                    params={"ids": menu},
+                ).result_set:
+                    if row[0] and row[0] not in interior:
+                        interior.append(row[0])
+                for _cid in self._record_rank_one_hop(menu):
+                    if _cid and _cid not in interior:
+                        interior.append(_cid)
 
-        _scenario_overlay = self._record_scenario_overlay(interior)
-        scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
+            _scenario_overlay = self._record_scenario_overlay(interior)
+            scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}
         ep_version = scenario_basis.get("ep_version")
