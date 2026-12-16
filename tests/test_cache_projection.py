@@ -3074,6 +3074,34 @@ def test_a_carried_stable_id_folds_the_one_object_not_every_same_named_carrier()
         "close — `target_object_id` must pin the fold to the imported Object")
 
 
+def test_a_legacy_name_with_one_terminal_and_one_live_carrier_folds_the_live_one():
+    """#16224 review 4: live/replay parity when a name has a terminal carrier.
+
+    The live resolver excludes terminal holders, so a name held by one terminal
+    and one live carrier resolves the live one. The replay's ambiguity count
+    must match that rule or the two doors disagree.
+    """
+    terminal = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7", "object_kind": "pm:issue",
+                   "superseded_by": "newer",
+                   "superseded_at": "2026-01-01T00:00:00Z", "props": {}})
+    live = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "example/widgets-2#7",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                              object_name="example/widgets-2#7")
+    folded = cp.apply_event_stream_folds((terminal, live), (close,))
+    by_key = {n.key: n.props for n in folded}
+    _assert_folded_stage(by_key["manual-1"], "done", closed=True,
+                         outcome="completed")
+    assert by_key["github-issue-example/widgets-2-7"].get("status") == \
+        "superseded", (
+        "the terminal carrier was rewritten by a legacy name fold")
+    assert "pipelineStageId" not in by_key["github-issue-example/widgets-2-7"], (
+        "the terminal carrier received the connector stage fold")
+
+
 def test_a_stale_target_object_id_falls_back_to_name_on_replay():
     """#16224 review 3: replay mirrors the live stale-id fallback.
 

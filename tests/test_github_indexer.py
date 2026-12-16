@@ -3607,14 +3607,16 @@ def test_backfill_does_not_fabricate_a_stable_id_for_a_card_event(sdk):
     assert not manual or manual[0][0] is not True
 
 
-def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries():
+def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries(sdk, tmp_path):
     """#16224 review 4: the replay coordinate stays caller-unsettable.
 
     A tenant able to set `targetObjectId` could re-point a connector lifecycle
     fold onto another Object. The graph/record skip sets keep it off nodes and
-    the props tails; the SDK and MCP boundaries must refuse the caller spelling
-    as well.
+    the props tails; the SDK, MCP and EventAPI passthrough boundaries must
+    refuse the caller spelling as well.
     """
+    from tortoise.api import EventAPI
+    from tortoise.log import EventLog
     from tortoise.mcp_server import _reject_server_managed_props
     from tortoise.sdk import _sanitize_props
 
@@ -3623,6 +3625,12 @@ def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries():
     assert _reject_server_managed_props(
         {"targetObjectId": "github-issue-repo-7"}), (
         "MCP accepted a caller-supplied targetObjectId")
+    api = EventAPI(EventLog(str(tmp_path / "ev.jsonl")), initiated_by="user",
+                   projection=sdk._get_proj())
+    with pytest.raises(ValueError, match="targetObjectId"):
+        api.add_event("ev-forge-target", "github.issue.closed",
+                      subject="issue:repo#1", object_name="repo#1",
+                      targetObjectId="github-issue-repo-1")
 
 
 

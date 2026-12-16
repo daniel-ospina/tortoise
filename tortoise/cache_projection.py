@@ -3739,6 +3739,21 @@ def apply_event_stream_folds(
     # imported Object closed earlier and a live manual `pm:issue` still collide
     # on the name, and folding the lone live one would be the exact unrelated-
     # item damage #16224 reports.
+    # #16224: count only LIVE Object carriers, matching the live resolver's
+    # `resolve_fold_name` (which excludes terminal holders: a name held by one
+    # terminal and one live carrier resolves the live one). Counting terminal
+    # carriers too would make the replay refuse a name the live fold resolves —
+    # a live/replay split. `object_keys` still includes every Object (the
+    # stale-id existence test is ANY-status, like `_object_id_exists`).
+    def _object_is_live(node: Any) -> bool:
+        props = node.props
+        return not (
+            _is_terminal_object_word(props.get("status"))
+            or props.get("outdated") is True
+            or props.get("isClosed") is True
+            or props.get("pipelineSlot") == "terminal"
+        )
+
     object_name_counts: dict[str, int] = {}
     object_keys: set[str] = set()
     for _node in nodes_t:
@@ -3746,7 +3761,7 @@ def apply_event_stream_folds(
             if isinstance(_node.key, str):
                 object_keys.add(_node.key)
             _nm = _node.props.get("name")
-            if isinstance(_nm, str) and _nm:
+            if isinstance(_nm, str) and _nm and _object_is_live(_node):
                 object_name_counts[_nm] = object_name_counts.get(_nm, 0) + 1
     for event in sorted(events, key=lambda e: e.seq):
         # #16224: the live fold honours a carried `targetObjectId` ONLY when
@@ -3763,11 +3778,11 @@ def apply_event_stream_folds(
             # is pinned to the stable id.
             for _about in event.about_names:
                 if isinstance(_about, str) and _about \
-                        and object_name_counts.get(_about, 0) <= 1:
+                        and object_name_counts.get(_about, 0) == 1:
                     by_target.setdefault(_about, []).append(event)
         else:
             for name, _explicit in event.targets():
-                if object_name_counts.get(name, 0) <= 1:
+                if object_name_counts.get(name, 0) == 1:
                     by_target.setdefault(name, []).append(event)
         if event.target_id:
             by_id.setdefault(event.target_id, []).append(event)

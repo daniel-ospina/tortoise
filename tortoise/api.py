@@ -599,6 +599,13 @@ _UNCALLERABLE_RECORD_KEYS = frozenset({
     "extractedFromAll",
     "sourceVersion",
     "sourceVersions",
+    # #16224: the connector replay coordinate (`targetObjectId`) decides which
+    # Object a lifecycle event folds. A caller able to set it through the
+    # passthrough doors (`add_event` / `add_object` / `emit_belief`, which
+    # bypass `sdk._sanitize_props`) could re-point a close onto an arbitrary
+    # Object. Refused on both the payload and positional channels, like the
+    # other server-managed record keys above.
+    "targetObjectId",
 })
 
 #: The record facts a DOOR MINTS into the positional record it hands `_emit`
