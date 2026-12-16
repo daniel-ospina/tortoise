@@ -304,6 +304,12 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"comparator": "<", "threshold": 0.0, "goal_id": goal, "indicator_id": ind_id},
     )
     assert upd_tgt.status_code == 200, upd_tgt.text
+    goal_after = client.get(f"/v1/sense-making/goals/{goal}")
+    assert goal_after.status_code == 200
+    gv = goal_after.json()
+    assert gv["measurement_status"] == "unmet"
+    tgt_view = gv["indicators"][0]["targets"][0]
+    assert tgt_view["comparator"] == "<" and tgt_view["threshold"] == 0.0
 
     # 4. Lazy mitigation promotion on direct edge: creates operator, neutralizes direct edge (direction='-'), adjusts
     mit_r = client.post(
@@ -448,6 +454,15 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"bias": 0.0, "precision": 0.8},
     )
     assert ann_r.status_code == 200, ann_r.text
+    sdk_chk_ann = seed_sdk()
+    try:
+        ann_rows = sdk_chk_ann._get_proj().g.ro_query(
+            "MATCH (op:Point {id:$id}) RETURN op.annotator_bias, op.annotator_precision",
+            params={"id": op_id},
+        ).result_set
+        assert ann_rows and ann_rows[0][0] == 0.0 and ann_rows[0][1] == 0.8
+    finally:
+        sdk_chk_ann.close()
 
     # 5. Decision select & promote-option -> addresses goal + preserves selectedIn
     sel_r = client.post(f"/v1/decisions/{dec_id}/select", json={"option_id": opt_a})
@@ -479,6 +494,11 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
 
     del_op = client.request("DELETE", f"/v1/operators/{op_id}")
     assert del_op.status_code == 200, del_op.text
+    sdk_chk_del = seed_sdk()
+    try:
+        assert not (sdk_chk_del.get_entity(op_id) or {}).get("id")
+    finally:
+        sdk_chk_del.close()
 
     ret_goal = client.post(f"/v1/sense-making/entities/{goal}/retract", json={})
     assert ret_goal.status_code == 200, ret_goal.text
@@ -634,18 +654,52 @@ def test_create_standalone_goal_and_terminal_retract(sense_making_client):
     assert promote_terminal.status_code == 422
 
 
-def test_prepare_draft_entity_layers_map_to_canonical_create_arms():
-    from tortoise.sense_making_routes import _prepare_draft_entity
+def test_draft_source_and_diary_layers_create_through_link_endpoint(sense_making_client):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Draft target goal", objectKind="core:goal")["node"]["id"]
+    finally:
+        sdk.close()
 
-    assert _prepare_draft_entity(
-        {"layer": "source", "kind": "postmortem", "title": "Postmortem"},
-        "draft_source",
-    ) == ("document", "Postmortem", {"status": "draft", "documentKind": "postmortem"})
-    assert _prepare_draft_entity(
-        {"layer": "diary", "title": "Entry", "authoredBy": "agent"},
-        "draft_source",
-    ) == ("diary", "Entry", {"status": "draft", "authoredBy": "agent"})
-    with pytest.raises(ValueError):
-        _prepare_draft_entity({"layer": "diary", "title": "Entry"}, "draft_source")
-    with pytest.raises(ValueError):
-        _prepare_draft_entity({"layer": "bogus", "title": "Nope"}, "draft_source")
+    src = client.post(
+        "/v1/relations/link",
+        json={
+            "draft_source": {"layer": "source", "kind": "postmortem", "title": "Draft postmortem"},
+            "to_id": goal,
+            "predicate": "related",
+        },
+    )
+    assert src.status_code == 200, src.text
+    diary = client.post(
+        "/v1/relations/link",
+        json={
+            "draft_source": {"layer": "diary", "title": "Draft entry", "authoredBy": "agent"},
+            "to_id": goal,
+            "predicate": "related",
+        },
+    )
+    assert diary.status_code == 200, diary.text
+    missing_author = client.post(
+        "/v1/relations/link",
+        json={"draft_source": {"layer": "diary", "title": "No author"}, "to_id": goal, "predicate": "related"},
+    )
+    assert missing_author.status_code == 422, missing_author.text
+
+    sdk_chk = seed_sdk()
+    try:
+        src_rows = sdk_chk._get_proj().g.ro_query(
+            "MATCH (n) WHERE n.id = $id RETURN labels(n), properties(n)",
+            params={"id": src.json()["from_id"]},
+        ).result_set
+        assert src_rows and "Source" in src_rows[0][0]
+        assert src_rows[0][1].get("documentKind") == "postmortem"
+        diary_rows = sdk_chk._get_proj().g.ro_query(
+            "MATCH (n) WHERE n.id = $id RETURN labels(n), properties(n)",
+            params={"id": diary.json()["from_id"]},
+        ).result_set
+        assert diary_rows and "Point" in diary_rows[0][0]
+        assert diary_rows[0][1].get("pointKind") == "diary" and diary_rows[0][1].get("status") == "draft"
+    finally:
+        sdk_chk.close()
