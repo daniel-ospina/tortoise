@@ -1,0 +1,37 @@
+# Tortoise
+
+> An epistemic, semantic, episodic, and procedural graph memory engine for AI agents, built by Premise Labs. Claims are stored as Points, relationships as typed edges, and belief scores are computed via Evidence Propagation (EP) rather than lossy chat summaries.
+
+## Overview
+
+Tortoise runs as a service — hosted (`https://api.premiselabs.co/mcp`) or self-hosted via Docker Compose (`http://localhost:8000/mcp`) — and coding/AI agent harnesses connect over MCP (Model Context Protocol, Streamable HTTP).
+
+Every claim keeps quoted source provenance and lifecycle history (current, superseded, retracted), while epistemic edges (`IMPL` / `NAND` with signed relevance modulation) propagate evidence across connected claims and decisions.
+
+## When to use Tortoise
+
+- Persistent cross-session memory across agents, repos, and teammates where claims evolve over time.
+- Decisions with competing options, evidence for/against each option, and auditable rationale (`tortoise_choices`, `tortoise_rank_options`, `tortoise_record_decision`).
+- Tracking what changed, what was superseded, and what was true at an earlier date (`tortoise_get_historical_knowledge`).
+- Detecting contradictions, knowledge gaps, and confidence shifts across linked research or project facts (`tortoise_check_confidence`, `tortoise_review_link_candidates`).
+
+## When NOT to use Tortoise
+
+- Searching files or symbols inside a single local git repository — use ripgrep, git, or your editor's code search.
+- Ephemeral scratchpad notes, single-turn task checklists, or secrets/credentials (never store API keys, passwords, or tokens in the graph).
+- Binary blob storage or raw log archiving.
+
+## Connect over MCP
+
+- **Canonical hosted MCP endpoint:** `https://api.premiselabs.co/mcp` (Streamable HTTP; use `"type": "http"` in client configs that require a transport field)
+- **Authentication:** OAuth 2.1 + PKCE with automatic discovery (`/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server/mcp` on `https://api.premiselabs.co`) is preferred. Bearer API key (`Authorization: Bearer $TORTOISE_API_KEY`) is supported for harnesses without OAuth.
+- **Credential-safety rule:** Credentials and connector tokens must **never** pass through the LLM or be pasted into chat. Hand the human the browser sign-in / OAuth flow, or ask them to save API keys in their password manager / secret store and inject `TORTOISE_API_KEY` via environment. Connect external integrations (such as GitHub) in the dashboard at `https://app.premiselabs.co`.
+
+## Discovery & Documentation
+
+- [Setup Guide for Agent Harnesses](https://premiselabs.co/setup.md): Step-by-step MCP-only (OAuth-first) and optional local setup for Antigravity, Claude Code, Codex, Cursor, Pi, Hermes, Claude Desktop/Web, ChatGPT, and self-hosted Docker Compose.
+- [Full Reference for LLMs](https://premiselabs.co/llms-full.txt): Ontology model, Evidence Propagation overview, and all 29 registered MCP tools.
+- [Machine-Readable MCP Discovery](https://premiselabs.co/.well-known/mcp.json): Endpoint, transport, OAuth 2.1 metadata URLs, and credential-safety metadata.
+- [Product Documentation](https://premiselabs.co/tortoise/docs): Full documentation on Premise Labs.
+- [Hosted Dashboard](https://app.premiselabs.co): Sign in, manage organizations, API keys, and memory sources.
+- [Source Repository](https://github.com/daniel-ospina/tortoise): Engine (BSL-1.1), thin client (Apache-2.0), and Docker Compose self-hosting.

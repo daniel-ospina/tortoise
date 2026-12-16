@@ -1338,15 +1338,14 @@ class LifecycleEvent:
     `resolve_fold_name` resolves the name to ONE id, because a name-keyed write
     would move every carrier's status — the harm class the identity change
     exists to remove. The name is the record's join key and the id is the
-    graph's, and this reader does NOT resolve an ambiguous name the way the live
-    fold does: `entity_identity.resolve_fold_name` folds only on exactly ONE live
-    holder and folds NOTHING on `ambiguous-name`, while `by_target[name]` folds
-    EVERY same-named node. ⚠️ That is a real bound, stated rather than implied
-    (recorded on #9974): a name with two carriers can be folded here where the
-    live fold declines. A collision across LABELS is separate, and is why the
-    connector leg below is `:Object`-only. ``target_id`` is the opposite
-    coordinate: the stable `id` a state op names, which is what `state`-op
-    writes match on.
+    graph's. Since #16224 this reader also carries ``target_object_id`` (the
+    stable Object id an `EventRecorded` names) and folds such an event by THAT
+    id; and for a LEGACY event with no ``target_object_id`` it refuses to fold
+    when more than one Object carries the display name (see
+    :func:`apply_event_stream_folds`), matching the live fold's refusal to
+    guess. A collision across LABELS is separate, and is why the connector leg
+    below is `:Object`-only. ``target_id`` is the opposite coordinate: the
+    stable `id` a state op names, which is what `state`-op writes match on.
     """
 
     seq: int
@@ -1375,6 +1374,13 @@ class LifecycleEvent:
     #: per-label, not global).
     target_id: str | None = None
     target_label: str | None = None
+    #: #16224 — a connector event's carried stable Object id (``targetObjectId``).
+    #: When present the event folds by THIS id, never by its ``object_name`` (a
+    #: same-named manual `pm:issue` shares the name and must stay untouched).
+    #: Distinct from ``target_id``: that is the state-op/birth coordinate, matched
+    #: WITH a label; this is an Object id carried by an EventRecorded and needs no
+    #: label test (ids are per-label, and the connector leg is `:Object`-only).
+    target_object_id: str | None = None
     #: #9974 — the FOURTH `status` writer: the CREATION record's own payload.
     #: `ObjectRegistered` / `SubjectAdded` is a `NodeSnapshot` (`record_projection`)
     #: whose `status` reaches neither a column (there is none) nor the props tail
@@ -3225,6 +3231,11 @@ _LIFECYCLE_EVENTS_SQL = (
     "SELECT seq, event_type, "
     f"       {_PAYLOAD_EVENT} ->> 'eventKind' AS event_kind, "
     f"       {_PAYLOAD_EVENT} ->> 'object'    AS object_name, "
+    # #16224: the stable id a connector event carries so the replay folds the
+    # lifecycle onto ONE Object by id rather than by display name (which a
+    # same-named manual `pm:issue` shares). Older records leave this NULL and
+    # keep the name-keyed path below.
+    f"       {_PAYLOAD_EVENT} ->> 'targetObjectId' AS target_object_id, "
     f"       {_PAYLOAD_EVENT} -> 'about_entities' AS about_entities, "
     f"       {_PAYLOAD_EVENT} -> 'aboutEntities'  AS about_entities_camel, "
     # #9974: the OTHER `status` writer. `EntityMutated op=restatus` is a
@@ -3309,6 +3320,13 @@ _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
     + f" AND (({_PAYLOAD_EVENT} ->> 'object') = %s"
       f" OR ({_PAYLOAD_EVENT} -> 'about_entities') @> to_jsonb(%s::text)"
       f" OR ({_PAYLOAD_EVENT} -> 'aboutEntities')  @> to_jsonb(%s::text)"
+      # #16224: a connector event carries the stable Object id it targets
+      # (`targetObjectId`). The single-row read narrows by `target` (the
+      # display NAME) and `target_id` (the record key); an id-pinned event
+      # whose display name differs from the Object's current name is admitted
+      # by THIS clause or it would be dropped here while the rebuild folds it
+      # by id — the two-door disagreement this widening exists to prevent.
+      f" OR (({_PAYLOAD_EVENT} ->> 'targetObjectId') = %s)"
       # #9974: a `restatus` names its target by ID, not by name, so the
       # single-row narrowing has to look at the second coordinate as well — a
       # name-only predicate would filter out the very record this widening
@@ -3339,26 +3357,49 @@ _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
       f" AND ({_PAYLOAD_EVENT} ->> 'id') = %s))"
 )
 
-#: The batched-key narrowing (#16473 review P1): the SAME lifecycle statement,
-#: narrowed to a SET of Object/Subject coordinates so a resident-key batch can
-#: fold the record's own truth without shipping the whole tenant stream into
-#: Python. It preserves the single-row statement's two coordinates — NAME (the
-#: connector/pack `object` / `about_entities` join key) and ID (the state-op and
-#: CREATION record's stable key) — as `= ANY(%s)` / `unnest` predicates rather
-#: than one `= %s` per coordinate. ⚠️ Like `_LIFECYCLE_EVENTS_FOR_ONE_SQL` this
-#: narrows the PYTHON fold, not the table read: the only index is on the event's
-#: own subject (`idx_journal_event_node`), so Postgres still scans the tenant's
-#: journal_event range; what it stops doing is returning the 125k-row stream to
-#: the client. A read path that treated the cache as authority over this stream
-#: would serve stale statuses (#13829/#9974) — the bug this narrowing fixes.
-_LIFECYCLE_EVENTS_FOR_KEYS_SQL = (
+#: The same statement narrowed to the events that could name ANY of a whole
+#: batch of Objects/Subjects (#16472) — one read for a key set instead of one
+#: ``_LIFECYCLE_EVENTS_FOR_ONE_SQL`` round-trip per key. The five arms are the
+#: batch spellings of the single-row arms, and the parameters are
+#: ``(org_id, graph_id, names, names, names, ids, ids)``:
+#:
+#: * the `EventRecorded` object-name arm — ``= ANY(%s::text[])`` over the
+#:   target NAMES (the connector/pack fold's coordinate);
+#: * the two `EventRecorded` `about_entities` arms — ``?| %s::text[]`` over the
+#:   target NAMES again (``?|`` reads an ARRAY and a bare STRING the same way,
+#:   the batch spelling of the single-row ``@>`` containment);
+#: * the `EventRecorded` id-pinned arm (#16224) — ``= ANY(%s::text[])`` over the
+#:   target IDS for a carried ``targetObjectId``, so a renamed Object's
+#:   lifecycle event is admitted by the one read;
+#: * the id-coordinate arm — ``= ANY(%s::text[])`` over the target IDS
+#:   (``EntityMutated`` state-status writes and the Object/Subject CREATION
+#:   records both name their target by the stable id).
+#:
+#: ⚠️ EACH arm carries its own ``IS NOT NULL`` guard so an unindexed arm is a
+#: scan rather than a wrong row, and so the partial indexes (migration
+#: `2026121603000{0,1}`) match exactly the rows the arm can return.
+#: ⚠️ The three NAME arms are three DISTINCT parameters (one per placeholder)
+#: even though they all carry the same tuple — the caller passes ``names``
+#: three times, once per arm — because each arm is its own expression and a
+#: shared parameter would still need to be bound three times.
+_LIFECYCLE_EVENTS_FOR_BATCH_SQL = (
     _LIFECYCLE_EVENTS_SQL
-    + f" AND (({_PAYLOAD_EVENT} ->> 'object') = ANY(%s)"
-      f" OR (event_type IN ('EntityMutated', 'ObjectRegistered', 'SubjectAdded')"
-      f" AND ({_PAYLOAD_EVENT} ->> 'id') = ANY(%s))"
-      f" OR EXISTS (SELECT 1 FROM unnest(%s::text[]) AS _want(nm)"
-      f" WHERE ({_PAYLOAD_EVENT} -> 'about_entities') @> to_jsonb(_want.nm)"
-      f" OR ({_PAYLOAD_EVENT} -> 'aboutEntities') @> to_jsonb(_want.nm)))"
+    + f" AND ("
+      f"(event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} ->> 'object') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} ->> 'object') = ANY(%s::text[]))"
+      f" OR (event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} -> 'about_entities') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} -> 'about_entities') ?| %s::text[])"
+      f" OR (event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} -> 'aboutEntities') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} -> 'aboutEntities') ?| %s::text[])"
+      # #16224: the id-pinned connector coordinate (`targetObjectId`) joins the
+      # batched narrowing too, for the same reason as the single-row statement —
+      # a renamed Object's lifecycle event is admitted by id, not only by name.
+      f" OR (event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} ->> 'targetObjectId') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} ->> 'targetObjectId') = ANY(%s::text[]))"
+      f" OR (((event_type = 'EntityMutated' "
+      f"AND jsonb_typeof(payload -> 'state' -> 'status') = 'string') "
+      f"OR event_type IN ('ObjectRegistered', 'SubjectAdded')) "
+      f"AND ({_PAYLOAD_EVENT} ->> 'id') = ANY(%s::text[])))"
 )
 
 
@@ -3380,8 +3421,8 @@ def _as_names(value: Any) -> tuple[str, ...]:
 def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
                       target: str | None = None,
                       target_id: str | None = None,
-                      targets: Sequence[str] | None = None,
-                      target_ids: Sequence[str] | None = None,
+                      targets: Any = None,
+                      target_ids: Any = None,
                       limit: int | None = None) -> tuple[LifecycleEvent, ...]:
     """The record's lifecycle rows as fold inputs, ordered by `seq`.
 
@@ -3391,6 +3432,17 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     they are OR-ed by the SQL, and a caller that holds both must pass both or the
     single-row fold disagrees with the rebuild (#9974 — a `restatus` names its
     target by id only).
+
+    ``targets`` / ``target_ids`` are the BATCH spelling (#16472): a whole key
+    set's names and ids, folded in ONE read through
+    :data:`_LIFECYCLE_EVENTS_FOR_BATCH_SQL` instead of one
+    ``_LIFECYCLE_EVENTS_FOR_ONE_SQL`` round-trip per key. When either is given
+    they are deduped and filtered to non-empty strings; if the deduped set is
+    empty on BOTH axes the function returns ``()`` without touching the cursor
+    (an empty batch cannot name any event). The single-row ``target``/``target_id``
+    pair and the batch pair are mutually exclusive in practice — a caller passes
+    one or the other — and the batch arm takes precedence when ``targets`` or
+    ``target_ids`` is set.
 
     ``limit`` is a ROW bound for a caller that cannot afford the whole stream
     (`record_vector._folded_terminal_keys`, whose prefetch runs an uncancellable
@@ -3411,19 +3463,30 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     # sends, so this bound cannot change an unbounded read's plan or pin.
     tail = "" if limit is None else " LIMIT %s"
     if targets is not None or target_ids is not None:
-        # Batched-key narrowing (#16473 review P1): one query for a resident
-        # key set, with both coordinates carried as `= ANY`/`unnest` lists.
-        names = [n for n in (targets or ()) if isinstance(n, str) and n]
-        ids = [i for i in (target_ids or ()) if isinstance(i, str) and i]
-        if not names and not ids:
+        t_names = list(dict.fromkeys(
+            t for t in (targets or ()) if isinstance(t, str) and t))
+        t_ids = list(dict.fromkeys(
+            t for t in (target_ids or ()) if isinstance(t, str) and t))
+        if not t_names and not t_ids:
             return ()
-        params = (org_id, graph_id, names, ids, names)
-        sql = _LIFECYCLE_EVENTS_FOR_KEYS_SQL + " ORDER BY seq" + tail
+        # ⛔ The three NAME arms are three DISTINCT parameters (one per
+        # placeholder) — they all carry the same list, bound once per arm.
+        # ⛔ LISTS, not tuples: psycopg2 adapts a Python list to a Postgres
+        # array (`ARRAY[...]`) for `= ANY(%s)` and `?| %s::text[]`, while a
+        # tuple adapts to a composite `ROW(...)` — which `::text[]` cannot
+        # cast, so a tuple would fail every batch read.
+        # #16224: the SECOND `t_ids` bind serves the `targetObjectId` arm
+        # (same stable-key coordinate as the id arm).
+        params = (org_id, graph_id, t_names, t_names, t_names, t_ids, t_ids)
+        sql = _LIFECYCLE_EVENTS_FOR_BATCH_SQL + " ORDER BY seq" + tail
     elif target is None and target_id is None:
         params: tuple[Any, ...] = (org_id, graph_id)
         sql = _LIFECYCLE_EVENTS_SQL + " ORDER BY seq" + tail
     else:
-        params = (org_id, graph_id, target, target, target, target_id)
+        # #16224: the trailing `target_id` bind serves the id clause AND the
+        # targetObjectId clause (same stable key coordinate).
+        params = (org_id, graph_id, target, target, target, target_id,
+                  target_id)
         sql = _LIFECYCLE_EVENTS_FOR_ONE_SQL + " ORDER BY seq" + tail
     rows = _rows(cur, sql, params if limit is None else (*params, int(limit)))
     # ⛔ THE TRUNCATION WITNESS IS TAKEN HERE, ON THE RAW ROWS, AND NOWHERE ELSE.
@@ -3520,6 +3583,13 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
             # (review P2, same reader).
             about_names=(_as_names(row.get("about_entities"))
                          or _as_names(row.get("about_entities_camel"))),
+            # #16224: the carried stable Object id — present only on records a
+            # newer producer minted. NULL here keeps the name-keyed fold below.
+            target_object_id=(
+                row.get("target_object_id")
+                if isinstance(row.get("target_object_id"), str)
+                and row.get("target_object_id")
+                else None),
         ))
     out.sort(key=lambda e: e.seq)
     return tuple(out)
@@ -3544,15 +3614,16 @@ def read_lifecycle_events(conn: Any, *, org_id: str, graph_id: str,
     :func:`_lifecycle_events` for why the witness is the row count and not the
     number of events returned.
 
-    ⚠️ What that buys is bounded, and it is not "avoids a scan": the predicate
-    is on `payload` expressions, while the table's only index is
-    `idx_journal_event_node (org_id, graph_id, node_label, node_key)`
-    (`20261012000001_record_event_stream.sql:141`) — keyed on the event's OWN
-    subject, not on the Objects it names. The narrowing therefore filters rows
-    AFTER the scope scan; it narrows the Python fold, not the read. Worth
-    saying plainly because the cheaper-sounding claim invites the next reader
-    to raise the single-row `LIMIT` or drop the predicate believing either is
-    an index win.
+    ⚠️ What that buys is bounded, and it is not "avoids a scan": the
+    single-row `target`/`target_id` predicate is on `payload` expressions
+    (`@>` / `= %s`) that the partial `journal_event` indexes
+    (`2026121603000{0,1}`) do NOT serve — those match only the BATCH form's
+    `= ANY(%s::text[])` / `?| %s::text[]` arms. The single-row narrowing
+    therefore filters rows AFTER the scope scan (over `idx_journal_event_node`,
+    keyed on the event's OWN subject, not on the Objects it names); it narrows
+    the Python fold, not the read. Worth saying plainly because the
+    cheaper-sounding claim invites the next reader to raise the single-row
+    `LIMIT` or drop the predicate believing either is an index win.
     """
     cur = _rp.scope_connection(conn, org_id)
     return _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,
@@ -3655,12 +3726,102 @@ def apply_event_stream_folds(
         return nodes_t
     by_target: dict[str, list[LifecycleEvent]] = {}
     by_id: dict[str, list[LifecycleEvent]] = {}
+    # #16224: connector events that carry a stable Object id fold by THAT id,
+    # never by their display name (a same-named manual `pm:issue` shares the
+    # name and must stay untouched). Distinct from `by_id` (state ops + birth,
+    # label-matched) — this coordinate is an EventRecorded's own target id.
+    by_object_id: dict[str, list[LifecycleEvent]] = {}
+    # #16224: how many Objects hold each display name in the node set this
+    # fold is given. A LEGACY connector event (no `targetObjectId`) is keyed by
+    # name; a name held by more than one LIVE Object is ambiguous, and the
+    # replay refuses to fold it rather than folding every carrier (the live
+    # fold's `resolve_fold_name` refuses too). Count only LIVE Object carriers,
+    # matching the live resolver's `resolve_fold_name` — whose predicate is
+    # `live._terminal_excluded('n.status')`, i.e. terminal status words, the
+    # legacy `outdated` flag, AND the position axis (`isClosed` / a terminal
+    # `pipelineSlot`). Counting dead carriers too would make the replay refuse
+    # a name the live fold resolves — a live/replay split. `object_keys` still
+    # includes every Object (the stale-id existence test is ANY-status, like
+    # `_object_id_exists`).
+    from tortoise.live import (
+        TERMINAL_EXCLUDED_STATUSES,
+        TERMINAL_STAGE_SLOT,
+    )
+    from tortoise.status_folds import builtin_fold_reopens
+
+    def _object_is_live(node: Any) -> bool:
+        """Mirror `live._terminal_excluded('n.status')` exactly.
+
+        The Cypher predicate compares `coalesce(n.isClosed, false) = false`
+        under FalkorDB's strict types, where a stored `0`, `0.0` or `""` is
+        NOT boolean false (it drops the row — see `live.py`'s measured table).
+        So a flag is live ONLY when absent (`None`) or exactly boolean `False`;
+        `live.is_terminal_status`'s Python `bool()` would wrongly read `0`/`""`
+        as live and split the two doors (`#14671`).
+        """
+        props = node.props
+        status = props.get("status")
+        if isinstance(status, str) and status in TERMINAL_EXCLUDED_STATUSES:
+            return False
+        outdated = props.get("outdated")
+        if outdated is not None and outdated is not False:
+            return False
+        is_closed = props.get("isClosed")
+        if is_closed is not None and is_closed is not False:
+            return False
+        slot = props.get("pipelineSlot")
+        return not (isinstance(slot, str) and slot == TERMINAL_STAGE_SLOT)
+
+    object_name_counts: dict[str, int] = {}
+    object_name_all_counts: dict[str, int] = {}
+    object_keys: set[str] = set()
+    for _node in nodes_t:
+        if _node.label == "Object":
+            if isinstance(_node.key, str):
+                object_keys.add(_node.key)
+            _nm = _node.props.get("name")
+            if isinstance(_nm, str) and _nm:
+                object_name_all_counts[_nm] = (
+                    object_name_all_counts.get(_nm, 0) + 1)
+                if _object_is_live(_node):
+                    object_name_counts[_nm] = (
+                        object_name_counts.get(_nm, 0) + 1)
     for event in sorted(events, key=lambda e: e.seq):
-        for name, _explicit in event.targets():
-            by_target.setdefault(name, []).append(event)
+        # #16224: the live fold honours a carried `targetObjectId` ONLY when
+        # that Object exists (`_object_id_exists`) and falls back to name
+        # resolution when it is stale. Mirror that here: an id present in the
+        # population is pinned to that id; a stale id falls back to the
+        # name-keyed path (with the same ambiguity refusal).
+        _id_pinned = (event.target_object_id is not None
+                      and event.target_object_id in object_keys)
+        if _id_pinned:
+            by_object_id.setdefault(event.target_object_id, []).append(event)
+            # `about_entities` stay loose by-name mentions (the live fold's
+            # `about_names` arm folds them by name); only the explicit `object`
+            # is pinned to the stable id. Live `_targets()` skips `about ==
+            # name` (`entities.py::_fold_object_status`), so a repeated name
+            # must not hand the event to a same-named manual carrier.
+            for _about in event.about_names:
+                # Mirror `LifecycleEvent.targets()`: a mention equal to the
+                # event's own declared `object` is already the explicit target,
+                # so admitting it here too would fold that node twice (or fold
+                # a same-named node the live `_targets()` deliberately skips).
+                if isinstance(_about, str) and _about \
+                        and _about != event.object_name \
+                        and object_name_counts.get(_about, 0) == 1:
+                    by_target.setdefault(_about, []).append(event)
+        else:
+            _reopens = builtin_fold_reopens(event.event_kind)
+            for name, _explicit in event.targets():
+                _live = object_name_counts.get(name, 0)
+                _all = object_name_all_counts.get(name, 0)
+                _resolvable = (_live == 1) or (
+                    _explicit and _reopens and _live == 0 and _all == 1)
+                if _resolvable:
+                    by_target.setdefault(name, []).append(event)
         if event.target_id:
             by_id.setdefault(event.target_id, []).append(event)
-    if not by_target and not by_id:
+    if not by_target and not by_id and not by_object_id:
         return nodes_t
 
     if index is None:
@@ -3670,7 +3831,6 @@ def apply_event_stream_folds(
         BUILTIN_CONNECTOR_PIPELINE,
         BUILTIN_CONNECTOR_PIPELINE_KEY,
         FOLD_AXIS_STAGE,
-        builtin_fold_reopens,
         builtin_fold_stage,
     )
 
@@ -3683,6 +3843,23 @@ def apply_event_stream_folds(
         current = node.props.get("status")
         name = node.props.get("name")
         events_for = by_target.get(name) if isinstance(name, str) else None
+        # #16224: a legacy name-keyed event resolves only LIVE carriers (the
+        # live `resolve_fold_name` excludes terminal holders), so a non-live
+        # Object — terminal by status, outdated, isClosed, or a terminal
+        # pipeline slot — must not receive the name-keyed list. Explicit
+        # id-coordinated events (by_id_for / by_object_id_for) remain
+        # addressable regardless of terminal state.
+        if node.label == "Object" and not _object_is_live(node):
+            # A non-live carrier keeps only a REOPENING name-keyed event and
+            # only when it is the sole registered carrier (the live
+            # `_reopen_targets_closed` arm). Every other name-keyed fold folds
+            # live holders only.
+            _all = (object_name_all_counts.get(name, 0)
+                    if isinstance(name, str) else 0)
+            events_for = tuple(
+                e for e in (events_for or ())
+                if _all == 1 and builtin_fold_reopens(e.event_kind)
+            ) or None
         # #9974: the id-keyed half — an explicit `restatus` names its target by the
         # stable id (`MATCH (n:$label {id:$rid}) SET n += $state`), and so does a
         # CREATION record (its snapshot key is the `id`) — not by name —
@@ -3701,10 +3878,18 @@ def apply_event_stream_folds(
                   if e.target_label == node.label)
             if isinstance(node.key, str) else ()
         )
-        if not events_for and not by_id_for:
+        # #16224: the id-pinned connector coordinate — no label test, because
+        # `target_object_id` is an Object id carried by an EventRecorded and the
+        # connector leg below is `:Object`-only.
+        by_object_id_for = (
+            tuple(by_object_id.get(node.key, ()))
+            if isinstance(node.key, str) else ()
+        )
+        if not events_for and not by_id_for and not by_object_id_for:
             out.append(node)
             continue
-        evs = sorted(list(events_for or ()) + list(by_id_for),
+        evs = sorted(list(events_for or ()) + list(by_id_for)
+                     + list(by_object_id_for),
                      key=lambda e: e.seq)
         # The record can carry ONE terminal value of its own (`superseded`, from
         # DERIVED_FROM_RECORD's carriers), and a supersession beats any stream
@@ -3979,7 +4164,19 @@ def apply_event_stream_folds(
                         continue
                     if not _is_terminal_object_word(status):
                         status = fold_target.target
-            if event.object_name == name:
+            # #16224: an id-pinned connector event folds THIS node when its
+            # carried stable id names it — even when the display name differs,
+            # and never when only the name matches (the name is no longer the
+            # coordinate for an id-pinned event). A legacy event (no carried
+            # id) OR a stale one (its id names no Object in the population)
+            # stays name-keyed; `by_target` already refused an ambiguous name,
+            # so reaching here means this name names exactly one Object.
+            if (event.target_object_id is not None
+                    and event.target_object_id in object_keys):
+                _connector_match = (event.target_object_id == node.key)
+            else:
+                _connector_match = (event.object_name == name)
+            if _connector_match:
                 builtin_stage = builtin_fold_stage(event.event_kind)
                 # The same STATUS-terminal latch the live built-in arm applies
                 # (`entities.py::_fold_object_status`: a terminal stored word

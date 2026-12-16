@@ -1,0 +1,100 @@
+# Tortoise — Full Reference for LLMs and Coding Agents
+
+> Epistemic, semantic, episodic, and procedural graph memory engine for AI agents by Premise Labs (`https://premiselabs.co/tortoise`).
+
+## Core Model: The Graph Is the Memory
+
+Tortoise stores **STATE** (entities and lifecycle status), **Points** (claims and arguments that move confidence), **Events** (decisions, meetings, deployments on a queryable timeline), and **Sources** (authoritative provenance with credibility tiers `T0`–`T4`). Summaries are derived projections, never the authoritative record.
+
+### Ontology Primitives
+
+- **Point:** An atomic claim, statement, mitigation, or observation. Carries Beta-posterior belief parameters (`alpha`, `beta`, `mean`, `variance`) and explicit `ep_state` (`measured` | `baseline` | `absent`).
+- **Subject:** An actor, person, team, or organization.
+- **Object:** An artifact, system, product, feature, or candidate option.
+- **Event:** A dated occurrence (`decision`, `meeting`, `deployment`, etc.). Decisions are modeled as `Event` nodes (`eventKind: decision`) linked to candidate options via `consideredIn` and chosen outcomes via `selectedIn`.
+- **Source:** A URL-identified document, file, or conversation providing provenance (`extractedFrom`) and credibility tier (`T0`–`T4`).
+- **Epistemic Edges:** `IMPL` (support) and `NAND` (conflict / mutual exclusion), connected through operator nodes whose signed relevance can be modulated (`decrease` / `increase` / `neutral`) and annotated for epistemic quality (`bias`, `precision`, `consistency`, `directness`).
+- **Evidence Propagation (EP):** Computes belief posteriors across linked Points so new evidence updates downstream conclusions and surfaces contradictions or gaps.
+
+## When to Use Tortoise
+
+- Remembering architectural, product, or research claims with provenance across sessions and across multiple agent harnesses.
+- Evaluating decisions with explicit options, criteria, supporting/conflicting evidence, and read-only scenario ranking.
+- Auditing how beliefs evolved over time (`CORRECTS` supersession chains and point-in-time queries).
+- Sharing durable team knowledge across coding agents without duplicating stale markdown summaries.
+
+## When NOT to Use Tortoise
+
+- Reading or grepping source code in a single repository (use local code search and git).
+- Storing secrets, passwords, API keys, or private tokens (never write credentials to the graph).
+- Short-lived scratchpads or raw log/blob archives.
+
+## Connection & Security
+
+- **Hosted MCP Endpoint:** `https://api.premiselabs.co/mcp` (Streamable HTTP; use `"type": "http"` when a harness config requires a transport field)
+- **OAuth 2.1 Discovery:**
+  - Protected Resource Metadata: `https://api.premiselabs.co/.well-known/oauth-protected-resource/mcp`
+  - Authorization Server Metadata: `https://api.premiselabs.co/.well-known/oauth-authorization-server/mcp`
+  - Dynamic Client Registration: `https://api.premiselabs.co/register`
+  - Machine-readable discovery: `https://premiselabs.co/.well-known/mcp.json`
+- **Self-Hosted MCP Endpoint:** `http://localhost:8000/mcp` (Docker Compose daemon + FalkorDB sidecar)
+- **Setup Instructions:** `https://premiselabs.co/setup.md`
+- **Credential-Safety Invariant:** Secrets, API keys, and third-party connector tokens must **never** pass through the LLM or be pasted into chat. Use OAuth 2.1 browser sign-in where supported, or instruct the human to store `TORTOISE_API_KEY` in a password manager / secret store and inject it into the harness environment. Third-party connectors (such as GitHub) are authorized by the human in the dashboard at `https://app.premiselabs.co`.
+
+## Registered MCP Tools (29 registered — 26 served over hosted HTTP)
+
+Every tool below is part of the canonical registered MCP surface (`config/surface-manifest.yml`). Three tools are **stdio-only** (available via the self-hosted server / local stdio bridge, not the hosted HTTP endpoint) and are marked below; the hosted endpoint at `https://api.premiselabs.co/mcp` serves the other 26.
+
+### Orientation & Connectivity
+
+- `tortoise_check_connection` — Read-only connectivity check returning the resolved graph, namespace, and caller account reach (or inspecting one key's declared reach by `key_id`).
+- `tortoise_graph_overview` — Single orientation call over the active graph (`section`: `health`, `taxonomy`, `structure`, `choices`, `graphs`, etc.).
+- `tortoise_poll_events` — Cursor-based at-least-once event feed of graph and claim events (`{events, next_cursor}`).
+
+### Search, Read & Traversal
+
+- `tortoise_search_knowledge` — Unified text and semantic search (`mode`: `hybrid`, `full_text`, `tag`, `sessions`, `entry_points`, `issue_insight`; `scope`: `current`, `history`, `all`).
+- `tortoise_list_knowledge` — Browse and filter collections without a text query (`kind`: `claim`, etc.).
+- `tortoise_get_entity` — Fetch a node by ID, `eventId`, or `url` (`type`: `point`, `entity`, `operator`, `event`, `session`, `governance`, etc.).
+- `tortoise_get_historical_knowledge` — Point-in-time read (`at_date`) walking the `CORRECTS` supersession chain from a `point_id`.
+- `tortoise_explore_connections` — Walk outward from a node (`node_id` or `query`) across epistemic, structural, containment, and provenance links.
+- `tortoise_review_link_candidates` — Read-only review of suggested connections (`kind`: `connections`, `dedup`, `cross_lens`).
+
+### Beliefs & Decisions
+
+- `tortoise_check_confidence` — Inspect EP posterior (`claim_id`), dated belief chain (`topic`), session confidence deltas (`session`), calibration audit, EP recompute (`recompute=True`), or confidence-gated recall (`recall=True`, `mode`: `state`, `gaps`, `subgraph`, `custom`).
+- `tortoise_refresh_confidence` — **stdio-only** (not served over hosted HTTP): Recompute dirty subgraph (`scope="dirty"`), stabilize whole graph (`scope="full"`), promote draft claims (`scope="promote"`), or seed a Beta prior (`scope="baseline"`).
+- `tortoise_rank_options` — Read-only decision-scoped ranking of candidate options with scores and supporting basis.
+- `tortoise_choices` — Record or edit sets (`mutuallyExclusive` rivals/options, `hasPart`, `hasMember`) via `operation`: `add`, `retire`, `merge`.
+- `tortoise_write_question` — File a structured question with candidate options, evidence, and outcome.
+- `tortoise_record_decision` — Record human approval / resolution as a decision event with `approvedBy` edges.
+
+### Write, Link & Evolve Knowledge
+
+- `tortoise_create_entity` — Create a `point`, `subject`, `object`, `event`, `document`, or `diary` node.
+- `tortoise_link_entities` — Create epistemic (`IMPL`/`NAND`) or structural (`aboutSubject`, `aboutObject`, `consideredIn`, `selectedIn`, `wasDerivedFrom`, `ownedBy`, etc.) links between nodes.
+- `tortoise_adjust_relationship` — Modulate the signed relevance of an epistemic link (`decrease` / `increase` / `neutral`) or annotate its four epistemic quality dimensions (`bias`, `precision`, `consistency`, `directness`).
+- `tortoise_update_knowledge` — Update properties on a Point/entity, annotate a link, or retract/invalidate with temporal fields (`invalid_at` / `valid_until`).
+- `tortoise_supersede_knowledge` — Replace an outdated Point (`CORRECTS` chain + edge transfer) or Object/Subject with a successor while preserving history (supports `dry_run=True`).
+- `tortoise_delete_knowledge` — Preview-then-confirm deletion of one item by ID (first call previews and returns a short-lived confirmation token; second call confirms).
+- `tortoise_approve_merge` — Resolve a deduplication or temporal merge candidate (`action`: `merge` | `reject`).
+
+### Sources & Ingestion
+
+- `tortoise_register_source` — Declare a URL-identified Source with optional credibility tier (`T0`–`T4`) and `sourceDate`.
+- `tortoise_manage_source_trust` — Configure source credibility tier (`T0`–`T4`) or trust scope.
+- `tortoise_ingest_knowledge` — Ingest and extract structured knowledge from `text` or base64-encoded documents (`content_base64` + `filename`).
+- `tortoise_index_sources_from_directory` — **stdio-only** (not served over hosted HTTP): Register files in a directory as Sources without extracting claims.
+- `tortoise_mine_knowledge_from_directory` — **stdio-only** (not served over hosted HTTP): Batch-ingest and extract knowledge across a directory of files.
+
+### Organization & Recording Controls
+
+- `tortoise_manage_sources` — List, enable, or disable configured organization memory sources (`action`: `list` | `enable` | `disable`; `source`: `github_issues`, `github_documents`, `agent_sessions`). Requires write/admin scope.
+- `tortoise_graph_set_recording` — Set or clear a graph's session-recording override.
+
+## Related Links
+
+- Concise overview: `https://premiselabs.co/llms.txt`
+- Harness setup guide: `https://premiselabs.co/setup.md`
+- MCP discovery JSON: `https://premiselabs.co/.well-known/mcp.json`
+- Full stateful onboarding instructions: `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md`

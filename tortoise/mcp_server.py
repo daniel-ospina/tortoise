@@ -4706,6 +4706,11 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # journaled snapshot; no `PointRevised` arm carries a caller-set value, so
     # accepting it here would persist live and vanish on a rebuild.
     "embeddingText",
+    # #16224: the connector event's stable Object id (`targetObjectId`) is a
+    # server-managed replay coordinate, not a tenant prop. Refusing it here AND
+    # in `sdk._sanitize_props` (the fail-closed backstop) matches the two
+    # discriminators above.
+    "targetObjectId",
     # #3998 (D30): the absent-raw state is server-managed — minted only by
     # `_upsert_source`'s fixed clauses and validated by `validate_raw_state`.
     # The SDK rejects these on a `:Source` through the generic entity route
@@ -4858,9 +4863,17 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
     # snake form was refused and the camel form was ACCEPTED, and the record then
     # held a forged author prior the rebuild hydrated into `ep_alpha`).
     from tortoise.record_projection import snake as _snake  # local: import weight
-    bad = {k for k in (props or {})
-           if k in _SERVER_MANAGED_PROPS
-           or (isinstance(k, str) and _snake(k) in _SERVER_MANAGED_PROPS)}
+    # ⛔ Use the UNDERLYING string of a `str` subclass: a subclass can
+    # override `__hash__`/`__eq__` so set membership misses while JSON
+    # serializes the plain key the fold then reads.
+    bad = set()
+    for k in (props or {}):
+        if not isinstance(k, str):
+            continue
+        text = str.__str__(k)
+        if (text in _SERVER_MANAGED_PROPS
+                or _snake(text) in _SERVER_MANAGED_PROPS):
+            bad.add(text)
     if not bad:
         return None
     return ("server-managed field(s) cannot be set via props: "

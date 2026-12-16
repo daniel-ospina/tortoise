@@ -605,6 +605,107 @@ _ANTIGRAVITY_TYPE_ROLES = {
     "PLANNER_RESPONSE": "assistant",
 }
 
+# #16033: live ``USER_INPUT.content`` is an envelope, not the prompt —
+# Antigravity wraps the user's words in ``<USER_REQUEST>`` and appends
+# ``<ADDITIONAL_METADATA>`` / ``<USER_SETTINGS_CHANGE>`` blocks that are the
+# agent's scaffold. Filing the raw value stores that scaffold as the user's
+# own stated memory. Same problem the Hermes arm solves with
+# ``_HERMES_INTERNAL_CONTEXT_RE``; ported, not imported, and pinned by
+# ``tests/test_antigravity_seam.py``.
+_ANTIGRAVITY_ADDITIONAL_METADATA_RE = re.compile(
+    r"<\s*ADDITIONAL_METADATA\s*>[\s\S]*?</\s*ADDITIONAL_METADATA\s*>",
+    re.IGNORECASE)
+_ANTIGRAVITY_USER_SETTINGS_CHANGE_RE = re.compile(
+    r"<\s*USER_SETTINGS_CHANGE\s*>[\s\S]*?</\s*USER_SETTINGS_CHANGE\s*>",
+    re.IGNORECASE)
+_ANTIGRAVITY_USER_REQUEST_ANCHORED_RE = re.compile(
+    r"^\s*<\s*USER_REQUEST\s*>\s*([\s\S]*?)\s*</\s*USER_REQUEST\s*>\s*$",
+    re.IGNORECASE)
+_ANTIGRAVITY_USER_REQUEST_BODY_RE = re.compile(
+    r"<\s*USER_REQUEST\s*>\s*([\s\S]*?)\s*</\s*USER_REQUEST\s*>",
+    re.IGNORECASE)
+
+
+def _unwrap_antigravity_user_request(text: str) -> str:
+    """Return the user's prompt with Antigravity's envelope stripped.
+
+    Order is the behaviour:
+      * the two metadata blocks are stripped first, so a ``<USER_REQUEST>``
+        inside them cannot be mistaken for the prompt;
+      * the ANCHORED match then reduces the common case — one envelope around
+        the whole text — to its body. When the whole text is not a single
+        envelope, a literal ``<USER_REQUEST>`` the user typed inside plain
+        prose must survive, so the fallback only extracts bodies when a
+        complete ``<USER_REQUEST>…</USER_REQUEST>`` pair actually exists.
+    """
+    text = _ANTIGRAVITY_ADDITIONAL_METADATA_RE.sub("", text)
+    text = _ANTIGRAVITY_USER_SETTINGS_CHANGE_RE.sub("", text)
+    anchored = _ANTIGRAVITY_USER_REQUEST_ANCHORED_RE.match(text)
+    if anchored:
+        return anchored.group(1).strip()
+    if "<USER_REQUEST>" in text.upper():
+        bodies = _ANTIGRAVITY_USER_REQUEST_BODY_RE.findall(text)
+        if bodies:
+            return "\n\n".join(b.strip() for b in bodies if b.strip()).strip()
+    return text.strip()
+
+
+def _antigravity_content_truncated(rec: dict) -> bool:
+    """True when a compact record names ``content`` in ``truncated_fields``."""
+    fields = rec.get("truncated_fields")
+    return isinstance(fields, (list, tuple)) and "content" in fields
+
+
+def _antigravity_read_lines(path: Path) -> list[str]:
+    try:
+        return path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"cannot read session file {path}: {e}") from e
+
+
+def _antigravity_turns(lines: list[str], path: Path, *,
+                       surface_truncation: bool) -> list[dict]:
+    """One Antigravity JSONL file's records into turns.
+
+    ``surface_truncation`` selects the compact-file arm: when the caller is
+    reading the COMPACT transcript (no full sibling available), a kept record
+    whose ``truncated_fields`` names ``content`` is filed with an explicit
+    truncation notice and counted in a warning — never silently filed as if
+    complete (#16033).
+    """
+    turns: list[dict] = []
+    truncated = 0
+    for lineno, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            _logger.debug("skip unparsable line %d in %s", lineno, path)
+            continue
+        if not isinstance(rec, dict):
+            continue
+        role, content = _antigravity_role_content(rec)
+        if role not in _KEEP_ROLES:
+            continue
+        text = _text_from_parts(content)
+        if role == "user":
+            text = _unwrap_antigravity_user_request(text)
+        if not text:
+            continue
+        if surface_truncation and _antigravity_content_truncated(rec):
+            truncated += 1
+            text += ("\n[truncated in compact transcript.jsonl; sibling "
+                     "transcript_full.jsonl unavailable]")
+        turns.append({"role": role, "content": text})
+    if truncated:
+        _logger.warning(
+            "antigravity compact transcript %s filed %d truncated content "
+            "turn(s); sibling transcript_full.jsonl unavailable",
+            path, truncated)
+    return turns
+
 
 def parse_antigravity(path: str | Path) -> list[dict]:
     """Parse an Antigravity conversation transcript into turns.
@@ -633,33 +734,44 @@ def parse_antigravity(path: str | Path) -> list[dict]:
     rather than failing the whole file — the same tolerance
     ``_walk_codex_records`` documents.
 
+    #16033 fidelity: the hook payload names the COMPACT ``transcript.jsonl``,
+    whose long fields are clipped and named in ``truncated_fields``. The named
+    path is validated readable first — a missing or unreadable named file is a
+    named failure even when a full sibling exists. When the named path is
+    ``transcript.jsonl`` and a readable, non-empty sibling
+    ``transcript_full.jsonl`` exists, the sibling is parsed first (full text,
+    no truncation notice); if reading the sibling fails (unreadable or invalid
+    UTF-8) a warning is logged and parsing falls back to the named compact
+    file, where any kept turn whose content was truncated is filed with an
+    explicit notice and a warning — never silently as if complete.
+
     A schema this cannot read produces ZERO turns, which the CLI reports as a
     parse failure with the file named — never a silently empty session.
     """
-    turns: list[dict] = []
-    try:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as e:
-        raise ValueError(f"cannot read session file {path}: {e}") from e
-    for lineno, line in enumerate(lines, 1):
-        line = line.strip()
-        if not line:
-            continue
+    p = Path(path)
+    lines = _antigravity_read_lines(p)
+    if p.name == "transcript.jsonl":
+        full = p.with_name("transcript_full.jsonl")
         try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            _logger.debug("skip unparsable line %d in %s", lineno, path)
-            continue
-        if not isinstance(rec, dict):
-            continue
-        role, content = _antigravity_role_content(rec)
-        if role not in _KEEP_ROLES:
-            continue
-        text = _text_from_parts(content)
-        if not text:
-            continue
-        turns.append({"role": role, "content": text})
-    return turns
+            full_nonempty = full.is_file() and full.stat().st_size > 0
+        except OSError as e:
+            _logger.warning(
+                "antigravity full transcript %s unreadable (%s); "
+                "falling back to compact %s", full, e, p)
+            full_nonempty = False
+        if full_nonempty:
+            try:
+                full_lines = _antigravity_read_lines(full)
+            except ValueError as e:
+                _logger.warning(
+                    "antigravity full transcript %s unreadable (%s); "
+                    "falling back to compact %s", full, e, p)
+            else:
+                full_turns = _antigravity_turns(
+                    full_lines, full, surface_truncation=False)
+                if full_turns:
+                    return full_turns
+    return _antigravity_turns(lines, p, surface_truncation=True)
 
 
 def _antigravity_role_content(rec: dict) -> tuple[str | None, object]:

@@ -8,11 +8,12 @@ Two live hot spots are removed:
    `_affected_factors` prices every resident operator through it once.
 2. `_record_scenario_overlay` scanned `public.journal_event` (`_lifecycle_events`)
    once per overlay call — twice when the 1-hop interior differed from the menu —
-   to derive `status` for `Object`/`Subject` keys already resident in FalkorDB.
-   The resident subset is now read from FalkorDB in one `WHERE n.id IN $ids`
-   `ro_query` per fold label (0 journal scans), the 1-hop on Postgres is a
-   lightweight indexed walk (no overlay hydration), and the overlay is hydrated
-   exactly once for the full interior.
+   to derive `status` for `Object`/`Subject` keys. The whole hydrated
+   Object/Subject set is now folded in ONE batched, record-truthful
+   `_lifecycle_events` read at scope end (never from FalkorDB's cached — and
+   possibly stale — status; the record is truth, #16385), the 1-hop on Postgres
+   is a lightweight indexed walk (no overlay hydration), and the overlay is
+   hydrated exactly once for the full interior.
 
 Every assertion here reads an OUTPUT of the shipped engine (a resolved weight, a
 query count, a hydrated overlay, a ranked option) — never a helper signature or
@@ -127,17 +128,25 @@ class TestBatchWeightParity:
         }
 
     def test_retracted_mitigations_are_excluded_by_the_query(self):
-        # The mitigations query must carry the SAME canonical `_live_only`
-        # predicate the single form's `_mitigation_modulators` uses — a
-        # hand-rolled `status <> 'retracted'` re-admits the other terminal
-        # words (#9962/#2901), so the predicate is asserted VERBATIM, not by
-        # substring. It must also exclude DRAFT (the non-terminal half).
+        # #9962 — a terminal (retracted) mitigation contributes NO modulation.
+        # The batch path prices from the mitigation's LIVE state: the
+        # mitigations query carries the SAME canonical `_live_only('m.status')`
+        # predicate the single form's `_mitigation_modulators` uses, so a
+        # retracted neighbour is filtered before the rows reach the arithmetic.
+        # Asserted as a WEIGHT (the live mitigation alone modulates → ×2.0;
+        # a re-admitted retracted row would multiply on top and move it off
+        # 2.0), plus the predicate that produces it — the batch arithmetic
+        # reads only strength/charge/magnitude/confidence and has NO status
+        # field, so the query predicate is the sole filter.
         proj, queries = _batch_proj(
-            [["op-r", "IMPL", *_neutral_rating()]], [], [])
-        compute_operator_weights_batch(proj, ["op-r"])
-        mit_sql = queries[2][0]
-        assert "mitigated_by" in mit_sql
-        assert _live_only("m.status") in mit_sql, (
+            [["op-r", "IMPL", *_neutral_rating()]], [],
+            [["op-r", *_mit(None, MITIGATION_CHARGE_INCREASE, "strong", 0.5)]],
+        )
+        assert compute_operator_weights_batch(proj, ["op-r"]) == {
+            "op-r": pytest.approx(2.0)
+        }
+        assert "mitigated_by" in queries[2][0]
+        assert _live_only("m.status") in queries[2][0], (
             "the batched mitigations query dropped the canonical live-only "
             "predicate")
 
@@ -272,43 +281,7 @@ def test_affected_factors_weight_matches_single_form():
     assert expected != pytest.approx(1.0)
 
 
-# ── 3. `_record_scenario_overlay` mixed FalkorDB residency ─────────────────
-
-
-class _FakeGraph:
-    """FalkorDB stub answering the resident Object/Subject `ro_query`s and an
-    empty ``query`` (so the EP scenario runs on an otherwise-empty graph)."""
-
-    def __init__(self, resident_status):
-        self.resident_status = resident_status
-        self.ro_calls: list[str] = []
-        self.query_calls: list[str] = []
-
-    def ro_query(self, q, params=None):
-        self.ro_calls.append(q)
-        label = "Object" if "n:Object" in q else "Subject"
-        ids = (params or {}).get("ids", [])
-        rows = []
-        for k in ids:
-            if k not in self.resident_status[label]:
-                continue
-            val = self.resident_status[label][k]
-            # A bare value is the `status`; a sequence is (status, *position
-            # cols) for :Object's stage fold (isClosed/pipelineSlot/…).
-            cols = list(val) if isinstance(val, (list, tuple)) else [val]
-            rows.append([k, *cols])
-        return _q(rows)
-
-    def query(self, q, params=None):
-        self.query_calls.append(q)
-        return _q([])
-
-
-def _fake_proj(resident_status):
-    graph = _FakeGraph(resident_status)
-    proj = types.SimpleNamespace(g=graph)
-    proj.close = lambda: None
-    return proj, graph
+# ── 3. `_record_scenario_overlay` folds Object/Subject from the RECORD ─────
 
 
 def _arm_pg_16472(sdk, monkeypatch, org_id, graph_id, conn):
@@ -334,15 +307,25 @@ def pg_sdk(tmp_path):
         sdk.close()
 
 
-def test_overlay_resident_objects_skip_lifecycle_scan(pg_sdk, monkeypatch):
+def test_overlay_record_beats_resident_falkor_status(pg_sdk, monkeypatch):
+    """#16472 P1 — record-truth over a resident cache.
+
+    An over-cap restatus/supersede commits to the record and skips FalkorDB
+    (#16385), so a resident Object/Subject carries a STALE cached `status`. The
+    overlay must fold from the record's `journal_event` stream (ONE batched
+    scan), never from FalkorDB's cache — the record is truth (#9974/#10198)."""
     from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
 
     conn = _FakeRecordConn("org-16472")
     conn.nodes.setdefault("point", {})["p0"] = {
         "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
+    # obj-0: the record holds a supersession carrier (DERIVED_FROM_RECORD ->
+    # `superseded`); FalkorDB would still cache a stale `live`.
     conn.nodes.setdefault("object", {})["obj-0"] = {
         "node_key": "obj-0", "id": "obj-0", "name": "One",
-        "object_kind": "service"}
+        "object_kind": "service", "superseded_by": "obj-1"}
+    # subj-0: the record holds a `restatus` (EntityMutated -> archived);
+    # FalkorDB would still cache a stale `live`.
     conn.nodes.setdefault("subject", {})["subj-0"] = {
         "node_key": "subj-0", "id": "subj-0", "name": "Agent",
         "subject_kind": "other"}
@@ -350,205 +333,165 @@ def test_overlay_resident_objects_skip_lifecycle_scan(pg_sdk, monkeypatch):
         ("IMPL", "Object", "obj-0", "Point", "p0", 1, None, None, None, None),
         ("IMPL", "Subject", "subj-0", "Point", "p0", 2, None, None, None, None),
     ]
-    _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
-    # obj-0 and subj-0 are resident in FalkorDB with cached statuses.
-    proj, graph = _fake_proj({
-        "Object": {"obj-0": "live"}, "Subject": {"subj-0": "archived"}})
-    pg_sdk._proj = proj
-
-    overlay = pg_sdk._record_scenario_overlay(["p0"])
-    assert overlay is not None
-    # The record is SILENT for both keys (no lifecycle event, no carrier), so
-    # the cached FalkorDB status is what answers.
-    assert overlay["nodes"]["obj-0"]["status"] == "live", (
-        "the resident Object's cached FalkorDB status was not preserved")
-    assert overlay["nodes"]["subj-0"]["status"] == "archived", (
-        "the resident Subject's cached FalkorDB status was not preserved")
-    assert conn.lifecycle_scans == 0, (
-        "resident Object/Subject still triggered a tenant-wide journal scan")
-    # ...but their record lifecycle events are probed by ONE keyed query per
-    # fold label (both NAME and ID coordinates), never the whole stream.
-    assert conn.keyed_lifecycle_queries >= 1, (
-        "resident Object/Subject did not consult the record's own lifecycle "
-        "events (#16473 P1: the cache must not override record truth)")
-    keyed = [sql for sql, _ in conn.executed
-             if "journal_event" in sql and "unnest(%s::text[])" in sql]
-    assert keyed, "no keyed lifecycle query was issued for the resident keys"
-    assert all("ANY(%s)" in sql for sql in keyed)
-    # One static ro_query per fold label, never a journal scan.
-    assert any("n:Object" in q for q in graph.ro_calls)
-    assert any("n:Subject" in q for q in graph.ro_calls)
-
-
-def test_overlay_resident_object_uses_record_newer_status(
-        pg_sdk, monkeypatch):
-    """#16473 P1: when the record carries a lifecycle event newer than the
-    resident FalkorDB cache (CacheFoldDenial / deferred fold), the record's
-    folded status WINS over the stale cached one."""
-    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
-
-    conn = _FakeRecordConn("org-16472")
-    conn.nodes.setdefault("point", {})["p0"] = {
-        "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
-    conn.nodes.setdefault("object", {})["obj-0"] = {
-        "node_key": "obj-0", "id": "obj-0", "name": "One",
-        "object_kind": "service"}
-    conn.incident_rows = [
-        ("IMPL", "Object", "obj-0", "Point", "p0", 1, None, None, None, None),
-    ]
-    conn.lifecycle_rows = [{
-        "seq": 7, "event_type": "EntityMutated", "event_kind": None,
-        "object_name": None, "about_entities": None,
-        "about_entities_camel": None, "label": "Object",
-        "node_id": "obj-0", "restatus_status": "archived",
-        "birth_status": None, "node_id_raw": "obj-0",
-    }]
-    _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
-    # The resident cache still says `live` — the record is ahead of it.
-    proj, _graph = _fake_proj({"Object": {"obj-0": "live"}, "Subject": {}})
-    pg_sdk._proj = proj
-
-    overlay = pg_sdk._record_scenario_overlay(["p0"])
-    assert overlay is not None
-    assert overlay["nodes"]["obj-0"]["status"] == "archived", (
-        "the stale resident cache overrode the record's newer EntityMutated "
-        f"status: {overlay['nodes']['obj-0']}")
-    assert conn.lifecycle_scans == 0
-
-
-def test_overlay_resident_object_with_no_status_keeps_status_absent(
-        pg_sdk, monkeypatch):
-    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
-
-    conn = _FakeRecordConn("org-16472")
-    conn.nodes.setdefault("point", {})["p0"] = {
-        "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
-    conn.nodes.setdefault("object", {})["obj-0"] = {
-        "node_key": "obj-0", "id": "obj-0", "name": "One",
-        "object_kind": "service"}
-    conn.incident_rows = [
-        ("IMPL", "Object", "obj-0", "Point", "p0", 1, None, None, None, None),
+    conn.lifecycle_rows = [
+        {"seq": 1, "event_type": "EntityMutated", "event_kind": None,
+         "object_name": None, "about_entities": None,
+         "about_entities_camel": None, "label": "Object",
+         "node_id": "obj-0", "restatus_status": "archived",
+         "birth_status": None},
+        {"seq": 2, "event_type": "EntityMutated", "event_kind": None,
+         "object_name": None, "about_entities": None,
+         "about_entities_camel": None, "label": "Subject",
+         "node_id": "subj-0", "restatus_status": "archived",
+         "birth_status": None},
     ]
     _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
-    # Resident but with `n.status IS NULL` — the live cached state is ABSENT.
-    proj, _graph = _fake_proj({"Object": {"obj-0": None}, "Subject": {}})
-    pg_sdk._proj = proj
+
+    # A resident FalkorDB cache would answer a STALE `live` for both keys (the
+    # over-cap cache-fold denial shape of #16385). The overlay must never read
+    # it — the record is truth — so the fake's `ro_query` must stay uncalled.
+    stale_ro_calls: list[str] = []
+
+    class _StaleGraph:
+        def ro_query(self, q, params=None):
+            stale_ro_calls.append(q)
+            return _q([["obj-0", "live"], ["subj-0", "live"]])
+
+        def query(self, q, params=None):
+            return _q([])
+
+    pg_sdk._proj = types.SimpleNamespace(g=_StaleGraph(), close=lambda: None)
 
     overlay = pg_sdk._record_scenario_overlay(["p0"])
     assert overlay is not None
-    assert "status" not in overlay["nodes"]["obj-0"], (
-        "a resident Object with NULL cached status and a silent record must "
-        f"stay status-absent: {overlay['nodes']['obj-0']}")
-    assert conn.lifecycle_scans == 0
-
-
-def test_overlay_resident_object_carrier_survives_null_cache_status(
-        pg_sdk, monkeypatch):
-    """#16473 P1: a record supersession carrier derives `superseded`; a NULL
-    cached FalkorDB status must NOT erase it (the pre-fix `props.pop`)."""
-    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
-
-    conn = _FakeRecordConn("org-16472")
-    conn.nodes.setdefault("point", {})["p0"] = {
-        "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
-    conn.nodes.setdefault("object", {})["obj-0"] = {
-        "node_key": "obj-0", "id": "obj-0", "name": "One",
-        "object_kind": "service", "superseded_by": "obj-1"}
-    conn.incident_rows = [
-        ("IMPL", "Object", "obj-0", "Point", "p0", 1, None, None, None, None),
-    ]
-    _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
-    proj, _graph = _fake_proj({"Object": {"obj-0": None}, "Subject": {}})
-    pg_sdk._proj = proj
-
-    overlay = pg_sdk._record_scenario_overlay(["p0"])
-    assert overlay is not None
+    # The record wins over a stale cached status, on BOTH axes: the carrier
+    # (superseded) and the restatus stream (archived) both beat `live`.
     assert overlay["nodes"]["obj-0"]["status"] == "superseded", (
-        "the record's supersession carrier was erased by a NULL cached "
+        "the Object's record superseded carrier lost to a resident cached "
         f"status: {overlay['nodes']['obj-0']}")
-    assert conn.lifecycle_scans == 0
-
-
-def test_overlay_resident_object_preserves_stage_position_props(
-        pg_sdk, monkeypatch):
-    """#16472 P1: a resident Object's connector/pack STAGE props are
-    projection-owned and live ONLY in FalkorDB (not in the record row), so the
-    resident fast path must read them from the cache — or a stage-closed Object
-    re-reads as live. ``#9974``/``#10198`` parity for the position axis."""
-    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
-
-    conn = _FakeRecordConn("org-16472")
-    conn.nodes.setdefault("point", {})["p0"] = {
-        "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
-    conn.nodes.setdefault("object", {})["obj-0"] = {
-        "node_key": "obj-0", "id": "obj-0", "name": "One",
-        "object_kind": "service"}
-    conn.incident_rows = [
-        ("IMPL", "Object", "obj-0", "Point", "p0", 1, None, None, None, None),
-    ]
-    _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
-    # status + the six STAGE position props, all resident in FalkorDB.
-    proj, _graph = _fake_proj({
-        "Object": {"obj-0": ("archived", True, "terminal", "done",
-                             "2026-01-01", "pipeline-key", "stage-id")},
-        "Subject": {},
-    })
-    pg_sdk._proj = proj
-
-    overlay = pg_sdk._record_scenario_overlay(["p0"])
-    assert overlay is not None
-    node = overlay["nodes"]["obj-0"]
-    assert node["status"] == "archived"
-    assert node["isClosed"] is True, (
-        "the stage-closed position prop was not read from FalkorDB")
-    assert node["pipelineSlot"] == "terminal"
-    assert node["pipelineOutcome"] == "done"
-    assert node["pipelineStageSince"] == "2026-01-01"
-    assert node["pipelineStageKey"] == "pipeline-key"
-    assert node["pipelineStageId"] == "stage-id"
-    assert conn.lifecycle_scans == 0, (
-        "a resident Object with stage props still triggered a journal scan")
-
-
-def test_overlay_mixed_residency_folds_only_the_absent_key(
-        pg_sdk, monkeypatch):
-    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
-
-    conn = _FakeRecordConn("org-16472")
-    conn.nodes.setdefault("point", {})["p0"] = {
-        "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
-    conn.nodes.setdefault("object", {})["obj-0"] = {
-        "node_key": "obj-0", "id": "obj-0", "name": "One",
-        "object_kind": "service"}
-    conn.nodes.setdefault("object", {})["obj-1"] = {
-        "node_key": "obj-1", "id": "obj-1", "name": "Two",
-        "object_kind": "service"}
-    conn.incident_rows = [
-        ("IMPL", "Object", "obj-0", "Point", "p0", 1, None, None, None, None),
-        ("IMPL", "Object", "obj-1", "Point", "p0", 2, None, None, None, None),
-    ]
-    conn.lifecycle_rows = [{
-        "seq": 1, "event_type": "EntityMutated", "event_kind": None,
-        "object_name": None, "about_entities": None,
-        "about_entities_camel": None, "label": "Object",
-        "node_id": "obj-1", "restatus_status": "archived",
-        "birth_status": None, "node_id_raw": "obj-1",
-    }]
-    _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
-    # obj-0 resident (live), obj-1 ABSENT from FalkorDB -> folds from the stream.
-    proj, _graph = _fake_proj({"Object": {"obj-0": "live"}, "Subject": {}})
-    pg_sdk._proj = proj
-
-    overlay = pg_sdk._record_scenario_overlay(["p0"])
-    assert overlay is not None
-    assert overlay["nodes"]["obj-0"]["status"] == "live", (
-        "the resident Object lost its cached FalkorDB status")
-    assert overlay["nodes"]["obj-1"]["status"] == "archived", (
-        "the cache-absent Object did not fold its journal_event status")
+    assert overlay["nodes"]["subj-0"]["status"] == "archived", (
+        "the Subject's record restatus lost to a resident cached status: "
+        f"{overlay['nodes']['subj-0']}")
+    assert stale_ro_calls == [], (
+        f"the overlay consulted FalkorDB's resident cache ({stale_ro_calls}) — "
+        "the record is truth; a stale cached status must never be read")
     assert conn.lifecycle_scans == 1, (
-        f"expected exactly one tenant-wide lifecycle scan for the absent key, "
+        f"expected exactly one batched lifecycle scan, "
         f"got {conn.lifecycle_scans}")
-    assert conn.keyed_lifecycle_queries >= 1
+
+    # The ONE scan used the batch SQL with the exact params: the three name arms
+    # carry the sorted names, the id arm carries the sorted ids, and the
+    # `targetObjectId` arm (#16224) binds the same id set again.
+    journal = [row for row in conn.executed
+               if "journal_event" in " ".join(row[0].split())]
+    assert len(journal) == 1, (
+        f"expected 1 journal_event query, got {len(journal)}")
+    sql, params = journal[0]
+    flat = " ".join(sql.split())
+    assert "= ANY(%s::text[])" in flat
+    assert "?| %s::text[]" in flat
+    assert params == (
+        conn.org_id, "graph-16472",
+        ["Agent", "One"], ["Agent", "One"], ["Agent", "One"],
+        ["obj-0", "subj-0"], ["obj-0", "subj-0"],
+    )
+
+
+def test_overlay_object_and_subject_sharing_an_id_both_fold(pg_sdk,
+                                                              monkeypatch):
+    """#16472 P1 (review) — ids are per-label, not global (#9974), so an
+    Object and a Subject can share one id. `event_fold_nodes` is keyed by
+    (label, id); the second `_bind_node` must not overwrite the first, so BOTH
+    fold their own label's events."""
+    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
+
+    conn = _FakeRecordConn("org-16472")
+    conn.nodes.setdefault("point", {})["p0"] = {
+        "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
+    conn.nodes.setdefault("object", {})["obj-shared"] = {
+        "node_key": "obj-shared", "id": "shared", "name": "One",
+        "object_kind": "service"}
+    conn.nodes.setdefault("subject", {})["subj-shared"] = {
+        "node_key": "subj-shared", "id": "shared", "name": "Agent",
+        "subject_kind": "other"}
+    conn.incident_rows = [
+        ("IMPL", "Object", "obj-shared", "Point", "p0", 1, None, None, None,
+         None),
+        ("IMPL", "Subject", "subj-shared", "Point", "p0", 2, None, None, None,
+         None),
+    ]
+    conn.lifecycle_rows = [
+        {"seq": 1, "event_type": "EntityMutated", "event_kind": None,
+         "object_name": None, "about_entities": None,
+         "about_entities_camel": None, "label": "Object",
+         "node_id": "shared", "restatus_status": "archived",
+         "birth_status": None},
+        {"seq": 2, "event_type": "EntityMutated", "event_kind": None,
+         "object_name": None, "about_entities": None,
+         "about_entities_camel": None, "label": "Subject",
+         "node_id": "shared", "restatus_status": "archived",
+         "birth_status": None},
+    ]
+    _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
+
+    overlay = pg_sdk._record_scenario_overlay(["p0"])
+    assert overlay is not None
+    assert overlay["nodes"]["obj-shared"]["status"] == "archived", (
+        "the Object sharing an id with a Subject was not folded: "
+        f"{overlay['nodes']['obj-shared']}")
+    assert overlay["nodes"]["subj-shared"]["status"] == "archived", (
+        "the Subject sharing an id with an Object was not folded: "
+        f"{overlay['nodes']['subj-shared']}")
+
+
+def test_lifecycle_events_batch_targets_and_ids():
+    """#16472: the batch form narrows by names and ids in ONE read, dedupes its
+    inputs, and returns ``()`` without touching the cursor when both axes are
+    empty."""
+    from tortoise.cache_projection import _lifecycle_events
+
+    class _Cur:
+        def __init__(self, rows=()):
+            self.rows = list(rows)
+            self.calls: list[tuple[str, tuple]] = []
+
+        def execute(self, sql, params=()):
+            self.calls.append((sql, params))
+
+        def fetchall(self):
+            return list(self.rows)
+
+    rows = [
+        {"seq": 1, "event_type": "EntityMutated", "event_kind": None,
+         "object_name": None, "about_entities": None,
+         "about_entities_camel": None, "label": "Object",
+         "node_id": "obj-0", "restatus_status": "archived",
+         "birth_status": None},
+    ]
+    cur = _Cur(rows)
+    got = _lifecycle_events(
+        cur, org_id="o", graph_id="g",
+        targets=["One", "One", "", None], target_ids=["obj-0", "obj-0", None],
+    )
+    assert [e.restatus_status for e in got] == ["archived"]
+    assert [e.target_id for e in got] == ["obj-0"]
+    (sql, params), = cur.calls
+    flat = " ".join(sql.split())
+    assert "= ANY(%s::text[])" in flat
+    assert "?| %s::text[]" in flat
+    # #16224: the fifth arm binds the same id set for the `targetObjectId`
+    # coordinate, so the batch carries a second `ids` parameter.
+    assert params == ("o", "g", ["One"], ["One"], ["One"],
+                      ["obj-0"], ["obj-0"])
+
+    # Both axes empty (nothing but non-strings) -> zero reads.
+    empty = _Cur()
+    assert _lifecycle_events(
+        empty, org_id="o", graph_id="g",
+        targets=["", None], target_ids=[None, 3]) == ()
+    assert empty.calls == []
+
+
 
 
 # ── 4. `_rank_options` with `interior != menu` hydrates the overlay ONCE ────

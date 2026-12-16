@@ -21796,10 +21796,11 @@ class FalkorProjection(
         *,
         skos_rels: tuple[dict, ...],
         kept_nodes: set[tuple[str, str]] | None = None,
-    ) -> None:
+    ) -> int:
         from tortoise.cache_projection import KEY_PROPERTY
         from tortoise.concept_cache import TOPIC_ENTITY_LABELS
 
+        selected = 0
         for raw_rel in skos_rels:
             rel = dict(raw_rel)
             src_label = rel.get("src_label")
@@ -21808,11 +21809,13 @@ class FalkorProjection(
             src_key = rel.get("src_key")
             tgt_key = rel.get("tgt_key")
             if src_label == "Concept" and tgt_label == "Concept":
+                selected += 1
                 self._fold_concept_linked(
                     {
                         "src_id": src_key,
                         "tgt_id": tgt_key,
                         "rel_type": rel_type,
+                        "props": rel.get("props") or {},
                     }
                 )
                 continue
@@ -21825,14 +21828,15 @@ class FalkorProjection(
             ):
                 if kept_nodes is not None and (src_label, src_key) not in kept_nodes:
                     continue
+                selected += 1
                 src_kp = KEY_PROPERTY[src_label]
                 idx = rel["idx"]
                 props_dict = rel["props"]
-                if rel_type == "TAGGED":
+                if rel_type in ("TAGGED", "HAS_KIND", "HAS_GENRE"):
                     cypher = (
                         f"MATCH (src:{src_label} {{{src_kp}:$src_key}}), "
                         "(tgt:Concept {id:$tgt_key}) "
-                        "MERGE (src)-[r:TAGGED]->(tgt) "
+                        f"MERGE (src)-[r:{rel_type}]->(tgt) "
                         "SET r += $props"
                     )
                     cypher_params = {
@@ -21854,6 +21858,7 @@ class FalkorProjection(
                         "props": props_dict,
                     }
                 self._exec_skos_cypher(self.g, cypher, cypher_params)
+        return selected
 
     def _project_record_view(self, view, *, confirm_destructive: bool = False,
                             declare: bool = True, scope: str = "",
@@ -22038,7 +22043,7 @@ class FalkorProjection(
                     "rebuild_from_record: re-derived EP pairs from the record's "
                     "baseline triple — %s (#13207)",
                     self._hydrated_baselines)
-            self._materialize_skos_edges(
+            skos_relations_selected = self._materialize_skos_edges(
                 skos_rels=tuple(skos_rels),
                 kept_nodes=(
                     {(n.label, n.key) for n in nodes} if limit is not None else None
@@ -22154,7 +22159,7 @@ class FalkorProjection(
             # The plan's own size, stated as such: it is what the projection
             # SELECTED from the record, and it is NOT a write count.
             "nodes_selected": len(nodes),
-            "relations_selected": len(relations),
+            "relations_selected": len(relations) + skos_relations_selected,
             # #9604 review P2: the rows this projection DECLINED to project, so
             # the `nodes_selected` denominator is auditable instead of merely
             # asserted. This is the set behind the "a refused row is not a

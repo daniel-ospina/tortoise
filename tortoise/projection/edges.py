@@ -23,6 +23,7 @@ from tortoise.projection.entities import (
     has_usable_mitigation_strength,
     is_non_operator_payload,
 )
+from tortoise.record_projection import JOURNAL_ENVELOPE_KEYS
 from tortoise.source_identity import (
     SourceKey,
     resolve_source,
@@ -413,10 +414,12 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
         return (rows[0][0], str(rows[0][1]) if rows[0][1] else name)
 
 
-_SOURCE_GRAPH_CONCEPT_CACHE: weakref.WeakKeyDictionary[Any, tuple[Any, set[str]]] = (
-    weakref.WeakKeyDictionary()
-)
-_SOURCE_NONWEAK_CONCEPT_CACHE: dict[int, tuple[Any, set[str]]] = {}
+_SOURCE_GRAPH_CONCEPT_CACHE: weakref.WeakKeyDictionary[
+    Any, tuple[Any, Any, set[str]]
+] = weakref.WeakKeyDictionary()
+_SOURCE_NONWEAK_CONCEPT_CACHE: dict[int, tuple[Any, Any, set[str]]] = {}
+# Sentinel revision for graphs that cannot answer the Meta token query (mocks).
+_NO_SKOS_REVISION = object()
 
 
 def _clear_source_kind_concept_cache(g: Any | None = None) -> None:
@@ -461,34 +464,36 @@ def _resolve_source_kind_concept_id(g: Any, raw_kind: str | None) -> str | None:
         use_weak = False
         entry = _SOURCE_NONWEAK_CONCEPT_CACHE.get(id(g))
 
-    if entry is not None:
-        graph_cc, misses = entry
-        cid = resolve_kind_concept_id(
-            cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
-        )
-        if cid is not None:
-            misses.discard(miss_key)
-            return cid
-        if miss_key in misses:
-            return None
+    from tortoise.concept_cache import ConceptCache
+
+    try:
+        token = ConceptCache.graph_revision(g)
+    except Exception:
+        # A minimal/mock graph that cannot answer the revision query keeps the
+        # legacy cached-until-cleared behaviour instead of breaking resolution.
+        token = _NO_SKOS_REVISION
+
+    if entry is not None and entry[0] == token:
+        _, graph_cc, misses = entry
     else:
         try:
-            from tortoise.concept_cache import ConceptCache
-
             graph_cc = ConceptCache.load_from_graph(g)
         except Exception:
             return None
         misses = set()
-        entry = (graph_cc, misses)
+        entry = (token, graph_cc, misses)
         if use_weak:
             _SOURCE_GRAPH_CONCEPT_CACHE[g] = entry
         else:
             _SOURCE_NONWEAK_CONCEPT_CACHE[id(g)] = entry
-        cid = resolve_kind_concept_id(
-            cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
-        )
-        if cid is not None:
-            return cid
+    cid = resolve_kind_concept_id(
+        cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
+    )
+    if cid is not None:
+        misses.discard(miss_key)
+        return cid
+    if miss_key in misses:
+        return None
     misses.add(miss_key)
     return None
 
@@ -3817,6 +3822,34 @@ class _EdgeHandlers:
             return 0, "malformed"
         validate_rel_type(rel_type)
 
+        # Strip event-envelope, recording-audit, and placement keys so live,
+        # journal-replayed, and record-rebuilt edges carry identical properties
+        # (2026-12-09 owner ruling: recorded_by / actor_user_id never land on
+        # graph nodes or edges).
+        envelope_and_audit_keys = frozenset({
+            *JOURNAL_ENVELOPE_KEYS,
+            "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
+            "rel_type", "edge_type", "relType", "props",
+            "actor_user_id", "agent_id", "recorded_by", "recording_context",
+            "cache_tier", "embedding_width", "contains_session",
+            "embedding",
+        })
+        # `_norm` splices a nested `point` payload over the event
+        # (`{**ev, **ev["point"]}`), so its keys reach the fold as top-level
+        # names. They are envelope payload, never edge properties.
+        point_payload = ev.get("point")
+        if isinstance(point_payload, Mapping):
+            envelope_and_audit_keys = envelope_and_audit_keys | frozenset(point_payload)
+        edge_props: dict[str, Any] = {}
+        raw_props = ev.get("props")
+        if isinstance(raw_props, Mapping):
+            for k, v in raw_props.items():
+                if isinstance(k, str) and k not in envelope_and_audit_keys and v is not None:
+                    edge_props[k] = v
+        for k, v in ev.items():
+            if isinstance(k, str) and k not in envelope_and_audit_keys and v is not None:
+                edge_props[k] = v
+
         if rel_type == "BROADER":
             if src_id == tgt_id:
                 if replay_window_open():
@@ -3845,21 +3878,31 @@ class _EdgeHandlers:
                 raise BroaderCycleError(
                     f"SKOS BROADER cycle refused: adding {src_id!r} -> {tgt_id!r} creates a cycle"
                 )
+        if edge_props:
+            import json as _json
+
+            def _falkor_edge_val(val: Any) -> Any:
+                if isinstance(val, Mapping):
+                    return _json.dumps(val, sort_keys=True)
+                if isinstance(val, (list, tuple)):
+                    if any(isinstance(item, (Mapping, list, tuple, set)) for item in val):
+                        return _json.dumps(list(val), sort_keys=True)
+                    return list(val)
+                return val
+
+            clean_props = {k: _falkor_edge_val(v) for k, v in edge_props.items()}
             cypher = (
                 "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
-                "MERGE (s)-[:BROADER]->(t) RETURN count(s)"
+                f"MERGE (s)-[r:{rel_type}]->(t) SET r += $props RETURN count(s)"
             )
-        elif rel_type == "RELATED":
-            cypher = (
-                "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
-                "MERGE (s)-[:RELATED]->(t) RETURN count(s)"
-            )
+            params: dict[str, Any] = {"sid": src_id, "tid": tgt_id, "props": clean_props}
         else:
             cypher = (
                 "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
-                "MERGE (s)-[:EXACT_MATCH]->(t) RETURN count(s)"
+                f"MERGE (s)-[:{rel_type}]->(t) RETURN count(s)"
             )
-        r = self._write_taxonomy(self.g, cypher, {"sid": src_id, "tid": tgt_id})
+            params = {"sid": src_id, "tid": tgt_id}
+        r = self._write_taxonomy(self.g, cypher, params)
         matched = int(r.result_set[0][0]) if r.result_set else 0
         if matched > 0:
             inv = getattr(self, "_invalidate_graph_concept_cache", None)

@@ -1218,6 +1218,70 @@ def _read_row(conn: Any, *, org_id: str, graph_id: str, table: str,
     return rows[0] if rows else None
 
 
+def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
+                             label: str, nodes: Any, events: Any) -> tuple:
+    """The carrier population a #16224 replay decision needs.
+
+    A legacy connector event (no `targetObjectId`) folds by display name and
+    the replay refuses an AMBIGUOUS name; an id-pinned event is honoured only
+    when its carried id exists (the live fold's `_object_id_exists` gate) and
+    falls back to name resolution when stale. Both decisions are properties of
+    the record's whole Object population, NOT of the subset of nodes a read
+    door happened to request — so a door holding a subset fetches the rows the
+    events reference (by name AND by stable id) before folding.
+
+    Only `:Object` carries the connector fold; other labels pass through.
+    """
+    from .cache_projection import node_from_row
+
+    nodes = tuple(nodes)
+    if label != "Object" or not events:
+        return nodes
+    node_keys = {n.key for n in nodes if isinstance(n.key, str)}
+    needs_population = False
+    for event in events:
+        if event.about_names:
+            needs_population = True
+            break
+        if event.target_object_id is not None:
+            if event.target_object_id not in node_keys:
+                needs_population = True
+                break
+        elif (event.target_id is None and not event.is_birth
+                and event.object_name):
+            needs_population = True
+            break
+    if not needs_population:
+        return nodes
+    names = {n.props.get("name") for n in nodes
+             if isinstance(n.props.get("name"), str)}
+    ids = set(node_keys)
+    for event in events:
+        if isinstance(event.object_name, str) and event.object_name:
+            names.add(event.object_name)
+        for about in event.about_names:
+            if isinstance(about, str) and about:
+                names.add(about)
+        if isinstance(event.target_object_id, str) and event.target_object_id:
+            ids.add(event.target_object_id)
+    wanted_names = sorted(n for n in names if n)
+    wanted_ids = sorted(i for i in ids if i)
+    rows = _rows(
+        cur,
+        "SELECT * FROM public.object "
+        "WHERE org_id = %s AND graph_id = %s "
+        "AND (name = ANY(%s) OR id = ANY(%s))",
+        (org_id, graph_id, wanted_names, wanted_ids),
+    )
+    by_key: dict[str, Any] = {}
+    for row in rows:
+        sibling = node_from_row("Object", row)
+        by_key[sibling.key] = sibling
+    for node in nodes:
+        by_key[node.key] = node
+    return tuple(by_key.values())
+
+
 def read_node(conn: Any, *, org_id: str, graph_id: str, label: str,
               key: str) -> dict[str, Any] | None:
     """ONE node, from the record, by its interface-E coordinate.
@@ -1307,17 +1371,28 @@ def read_node(conn: Any, *, org_id: str, graph_id: str, label: str,
     # nameless row — only against the empty one. `key` is required non-empty
     # above, so the fold always has a coordinate.
     if label in EVENT_STREAM_FOLDS:
-        node = apply_event_stream_folds(
-            (node,),
-            read_lifecycle_events(conn, org_id=org_id, graph_id=graph_id,
-                                  # #9974: the second coordinate. A `restatus`
-                                  # names its target by the stable id, so a
-                                  # name-only narrowing would filter out the
-                                  # record that carries the value and this door
-                                  # would answer a status the rebuild does not.
-                                  target=target if isinstance(target, str) and target else None,
-                                  target_id=key),
-        )[0]
+        events = read_lifecycle_events(
+            conn, org_id=org_id, graph_id=graph_id,
+            # #9974: the second coordinate. A `restatus` names its target by
+            # the stable id, so a name-only narrowing would filter out the
+            # record that carries the value and this door would answer a status
+            # the rebuild does not.
+            target=target if isinstance(target, str) and target else None,
+            target_id=key)
+        fold_nodes = (node,)
+        if label == "Object":
+            # #16224: anchor the ambiguity / stale-id decisions on the record's
+            # carrier population, not on the single node this door happened to
+            # read — otherwise `read_node` folds a legacy same-name event the
+            # rebuild refuses, splitting the two doors.
+            from .record_projection import scope_connection
+
+            cur = scope_connection(conn, org_id)
+            fold_nodes = carrier_population_nodes(
+                cur, org_id=org_id, graph_id=graph_id, label=label,
+                nodes=fold_nodes, events=events)
+        folded = apply_event_stream_folds(fold_nodes, events)
+        node = next(n for n in folded if n.key == node.key)
     return dict(node.props)
 
 
@@ -1390,8 +1465,32 @@ def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
     if label in EVENT_STREAM_FOLDS:
         events = lifecycle_events
         if events is None:
-            events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id)
-        nodes = list(apply_event_stream_folds(tuple(nodes), events))
+            # #16472: narrow the read to THIS batch's coordinates (the names
+            # and ids the fold could name) instead of an unfiltered
+            # tenant-wide `journal_event` scan — the batch SQL is an index seek
+            # where the single-row form was a post-scan filter.
+            targets: list[str] = []
+            target_ids: list[str] = []
+            for key, node in keyed:
+                name = node.props.get("name")
+                if isinstance(name, str) and name:
+                    targets.append(name)
+                for coord in (key, str(node.key), node.props.get("id")):
+                    if isinstance(coord, str) and coord:
+                        target_ids.append(coord)
+            events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,
+                                       targets=targets, target_ids=target_ids)
+        fold_nodes = tuple(nodes)
+        if label == "Object":
+            # #16224: same guard as `read_node` — the batched subset must not
+            # fold an ambiguous legacy name (or trust a stale id) the rebuild
+            # refuses.
+            fold_nodes = carrier_population_nodes(
+                cur, org_id=org_id, graph_id=graph_id, label=label,
+                nodes=fold_nodes, events=events)
+        folded_by_key = {
+            n.key: n for n in apply_event_stream_folds(fold_nodes, events)}
+        nodes = [folded_by_key[node.key] for node in nodes]
     return {key: dict(node.props) for (key, _orig), node in zip(keyed, nodes, strict=True)}
 
 

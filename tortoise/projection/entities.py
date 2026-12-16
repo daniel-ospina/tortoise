@@ -2567,6 +2567,13 @@ class _EntityHandlers:
         "agent_id",
         "actor_user_id",
         "corrects",
+        # #16224: the connector event's stable Object id (`targetObjectId`) is
+        # a replay coordinate the live fold and record replay READ; it is not
+        # Event content. A payload key that decides replay behaviour is
+        # server-managed, not a node property — same home as `_stub_completion`.
+        # It must stay in the durable journal payload (`_LIFECYCLE_EVENTS_SQL`
+        # reads it), so it is deliberately NOT in `ENVELOPE_KEYS`.
+        "targetObjectId",
     })
 
     # Keys explicitly handled by each _upsert_* method.
@@ -7127,6 +7134,22 @@ class _EntityHandlers:
         )
         return _g_res
 
+    def _object_id_exists(self, object_id: str) -> bool:
+        """True when an :Object with this id exists (ANY status).
+
+        #16224: the gate a carried ``targetObjectId`` must clear before the fold
+        trusts it. An exact-id address is unambiguous even when the carrier is
+        terminal; the only way it fails is when the producer's id is stale (an
+        Object that was never registered, or deleted). Returning False there
+        routes the caller back to the name-resolve path, which refuses an
+        ambiguous name rather than guessing.
+        """
+        rows = self.g.ro_query(
+            "MATCH (o:Object {id:$id}) RETURN count(o) AS n",
+            params={"id": object_id},
+        ).result_set
+        return bool(rows and rows[0][0])
+
     def _fold_object_status(self, name: str | None, event_kind: str, *,
                             about_names=(), object_id: str | None = None,
                             object_is_entity: bool = True) -> None:
@@ -7931,9 +7954,26 @@ class _EntityHandlers:
             # stays unwired and a fail-closed record is entered; the producer
             # registers what it references (D9).
             from tortoise.entity_identity import resolve_fold_name
-            stub_id = resolve_fold_name(self.g, "Object", obj,
-                                        context="EventRecorded.object",
-                                        mention=True)
+            # #16224: a producer that KNOWS the stable id carries it as
+            # `targetObjectId` (the id `issue_to_object` registers). Honor it so
+            # the produces edge and the status fold address that Object by id —
+            # never by display name, which a same-named manual `pm:issue`
+            # shares. The id wins ONLY when it names an existing Object; a stale
+            # or absent id falls back to `resolve_fold_name`, which refuses an
+            # ambiguous LIVE name (#3590 D9). Its known boundary: in the
+            # import-first order (the imported Object is terminal, a same-named
+            # manual one is live) only one live holder exists, so the fallback
+            # resolves to that manual item — the pre-existing name-resolution
+            # semantics, not changed by the id-pinned path.
+            target_object_id = inner.get("targetObjectId")
+            if (_writable_id(target_object_id)
+                    and isinstance(target_object_id, str)
+                    and self._object_id_exists(target_object_id)):
+                stub_id = target_object_id
+            else:
+                stub_id = resolve_fold_name(self.g, "Object", obj,
+                                            context="EventRecorded.object",
+                                            mention=True)
             if stub_id:
                 self.g.query(
                     "MATCH (o:Object {id:$id}), (e:Event {eventId:$eid}) "
@@ -9697,6 +9737,7 @@ class _EntityHandlers:
     def _invalidate_graph_concept_cache(self) -> None:
         self._graph_concept_cache = None
         self._merged_concept_cache = None
+        self._topic_snapshot = None
         self._unresolved_kind_misses = set()
         try:
             from tortoise.projection.edges import _clear_source_kind_concept_cache
@@ -9706,7 +9747,13 @@ class _EntityHandlers:
             pass
 
     def _active_concept_cache(self, *, refresh: bool = False):
-        """Return a merged ConceptCache covering loaded packs and graph :Concept nodes."""
+        """Return a merged ConceptCache covering loaded packs and graph :Concept nodes.
+
+        Projection-backed reads go through ``snapshot_for_projection`` so the cache
+        is keyed on the graph's ``Meta {key:'skos_revision'}.token`` and therefore
+        refreshes when another worker writes taxonomy state. ``refresh=True`` drops
+        the local snapshot first and forces a fresh load.
+        """
         reg_cc = None
         try:
             from tortoise.domain_loader import _get_registry
@@ -9716,12 +9763,24 @@ class _EntityHandlers:
                 reg_cc = reg.concept_cache
         except Exception:
             reg_cc = None
-        graph_cc = None if refresh else getattr(self, "_graph_concept_cache", None)
-        if graph_cc is None and getattr(self, "g", None) is not None:
+        graph_cc = None
+        if getattr(self, "g", None) is not None:
             try:
                 from tortoise.concept_cache import ConceptCache
 
-                graph_cc = ConceptCache.load_from_graph(self.g)
+                if refresh:
+                    self._topic_snapshot = None
+                    self._merged_concept_cache = None
+                try:
+                    graph_cc = ConceptCache.snapshot_for_projection(self)
+                except Exception:
+                    # Minimal fake graphs in unit tests may not answer the Meta
+                    # token query; preserve the direct-load fallback there.
+                    graph_cc = None if refresh else getattr(
+                        self, "_graph_concept_cache", None,
+                    )
+                    if graph_cc is None:
+                        graph_cc = ConceptCache.load_from_graph(self.g)
                 self._graph_concept_cache = graph_cc
             except Exception:
                 graph_cc = None

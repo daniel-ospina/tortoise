@@ -22,7 +22,7 @@ relative to the current directory, and this README itself lives inside
 ```bash
 cd "$(git rev-parse --show-toplevel)"
 STAGE="$(mktemp -d)/pages-upload" && mkdir -p "$STAGE"
-rsync -a --exclude='/apps/' --exclude='/migrations/' \
+rsync -a --include='/setup.md' --exclude='/apps/' --exclude='/migrations/' \
   --exclude='node_modules/' --exclude='/.wranglerignore' --exclude='*.md' \
   website/ "$STAGE/"
 # wrangler resolves `functions/` from the CWD, so run FROM the upload root.
@@ -48,7 +48,7 @@ What the stage excludes, and why:
 |---|---|
 | `apps/` | Dashboard + blog-admin sources. The dashboard deploys separately to `tortoise-dashboard` (`app.premiselabs.co`). (#3768: its `node_modules` tree used to be committed and was publicly served; it is now neither tracked nor deployed.) |
 | `migrations/` | The auth session DDL — internal. |
-| `*.md` | Internal docs (`README.md` — this file, `website_architecture.md`, the re-auth plan). |
+| `*.md` | Internal docs (`README.md` — this file, `website_architecture.md`, the re-auth plan). Top-level `setup.md` is allowlisted with `--include='/setup.md'` AHEAD of `--exclude='*.md'` because it is a public discovery endpoint (#15902). |
 | `node_modules/` | Dependency tree (belt-and-braces; `/apps/` already prunes it). |
 | `.wranglerignore` | Deleted; excluded too, so a re-added file cannot be served. |
 

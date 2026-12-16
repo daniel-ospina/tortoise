@@ -324,6 +324,13 @@ def issue_to_event(issue: dict, repo: str,
         # `object` references the pm:issue Object by NAME — the projection's
         # produces-edge wiring matches Object.name (#1155).
         "object": f"{repo}#{n['number']}",
+        # #16224: the Object's STABLE id, so the projection folds this lifecycle
+        # onto the imported issue Object by id rather than by display name. Two
+        # same-named Objects (an imported issue and a manual `pm:issue`) share a
+        # name, and a name-keyed fold would move BOTH; the id `issue_to_object`
+        # registers is unambiguous. Older records without this key keep the
+        # name-based path (backward compat, still refusing an ambiguous name).
+        "targetObjectId": f"github-issue-{repo}-{n['number']}",
         # #8019: the digest's input is the canonical item-state projection, not
         # the producer-shaped event envelope — so the title/labels/assignees
         # content rides HERE and the record id / action label never do. #8010:

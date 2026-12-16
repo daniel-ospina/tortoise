@@ -4325,11 +4325,12 @@ def recover_from_log(events_dir: str, projection) -> dict:
         from tortoise.skos_type_seeder import journal_needs_shipped_type_schemes
 
         _needs_shipped = journal_needs_shipped_type_schemes(events)
-        if _has_concept_events and _needs_shipped and callable(getattr(projection, "_fold_concept_linked", None)):
-            from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
-
+        if _has_concept_events and callable(getattr(projection, "_fold_concept_linked", None)):
             with _replay_write_scope():
-                ensure_graph_type_schemes_seeded(projection)
+                if _needs_shipped:
+                    from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+                    ensure_graph_type_schemes_seeded(projection)
                 for _cev in events:
                     if not isinstance(_cev, dict):
                         continue

@@ -32,7 +32,7 @@
 // "the target is a 200" is a claim about files that exist, not about a string.
 
 import { onRequest } from "../website/functions/_middleware.ts";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, sep } from "node:path";
 
@@ -133,6 +133,11 @@ const ROOT_ASSETS = new Set([
     .filter((f) => f.endsWith(".xml") && isSitemapDocument(f))
     .map((f) => `/${f}`),
   "/robots.txt",
+  // Agent-native discovery root files (#15902): served from the same root, so
+  // they leave the retired host in one hop like the crawler surface.
+  ...["llms.txt", "llms-full.txt", "setup.md", ".well-known/mcp.json"]
+    .filter((f) => existsSync(join(WEBSITE, f)))
+    .map((f) => `/${f}`),
 ]);
 
 // …and a sitemap can be a PAGES FUNCTION rather than a file (`/blog/sitemap.xml` is

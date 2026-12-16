@@ -826,3 +826,368 @@ def test_ep_never_traverses_skos_edges() -> None:
     engine.run(["p1"])
     p4_row = proj.g.ro_query("MATCH (p:Point {id:'p4'}) RETURN p.ep_alpha, p.ep_beta").result_set
     assert p4_row and p4_row[0][0] > 1.0
+
+
+# ── 10. Cross-worker skos_revision cache coherence (#16039 Item 4) ──────────
+
+def test_active_concept_cache_refreshes_across_workers_on_skos_revision(
+    tmp_path: Path,
+) -> None:
+    """Two workers on one graph see each other's taxonomy writes via skos_revision."""
+    from tortoise.ids import deterministic_concept_id, deterministic_scheme_id
+    from tortoise.projection import FalkorProjection
+
+    db_path = str(tmp_path / "shared_active_cache.db")
+    scheme_id = deterministic_scheme_id("shared-workers")
+    concept_id = deterministic_concept_id("shared-workers", "alpha")
+    worker_a = FalkorProjection(db_path, graph_name="test")
+    worker_b = FalkorProjection(db_path, graph_name="test")
+    try:
+        worker_a.apply({
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "shared-workers",
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Shared Workers",
+        })
+        worker_a.apply({
+            "type": "ConceptCreated",
+            "id": concept_id,
+            "scheme_id": scheme_id,
+            "scheme_role": "topic",
+            "scheme_slug": "shared-workers",
+            "slug": "alpha",
+            "pref_label": "Alpha",
+            "origin": "runtime",
+            "status": "live",
+        })
+
+        first = worker_a._active_concept_cache()
+        assert first.get_scheme(scheme_id).governance_mode == "open"
+        assert first.get_concept(concept_id).pref_label == "Alpha"
+        token_before = ConceptCache.graph_revision(worker_a.g)
+
+        # Worker B (separate FalkorProjection on the same graph) mutates the
+        # scheme governance mode and renames the concept, bumping skos_revision.
+        worker_b.apply({
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "shared-workers",
+            "role": "topic",
+            "governance_mode": "governed",
+            "title": "Shared Workers",
+        })
+        worker_b.apply({
+            "type": "ConceptUpdated",
+            "id": concept_id,
+            "pref_label": "Alpha Renamed",
+        })
+        assert ConceptCache.graph_revision(worker_a.g) != token_before
+
+        # Worker A must see the update without refresh=True or a process restart.
+        second = worker_a._active_concept_cache()
+        assert second is not first
+        assert second.get_scheme(scheme_id).governance_mode == "governed"
+        assert second.get_concept(concept_id).pref_label == "Alpha Renamed"
+    finally:
+        worker_a.close()
+        worker_b.close()
+
+
+def test_source_kind_graph_cache_refreshes_across_workers_on_skos_revision(
+    tmp_path: Path,
+) -> None:
+    """Source-kind negative misses invalidate when another worker bumps skos_revision."""
+    from tortoise.ids import deterministic_concept_id, deterministic_scheme_id
+    from tortoise.projection import FalkorProjection
+    from tortoise.projection.edges import _resolve_source_kind_concept_id
+
+    db_path = str(tmp_path / "shared_source_cache.db")
+    scheme_id = deterministic_scheme_id("core:sourceTypes")
+    concept_id = deterministic_concept_id("core:sourceTypes", "custom:unknown_src")
+    worker_a = FalkorProjection(db_path, graph_name="test")
+    worker_b = FalkorProjection(db_path, graph_name="test")
+    try:
+        worker_a.apply({
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "core:sourceTypes",
+            "role": "kind",
+            "governance_mode": "open",
+            "title": "Source Types",
+        })
+        # Warm Worker A's per-graph cache and memoize a negative miss.
+        assert _resolve_source_kind_concept_id(worker_a.g, "custom_unknown_src") is None
+        assert _resolve_source_kind_concept_id(worker_a.g, "custom_unknown_src") is None
+        token_before = ConceptCache.graph_revision(worker_a.g)
+
+        # Worker B adds the missing source kind -> skos_revision token advances.
+        worker_b.apply({
+            "type": "ConceptCreated",
+            "id": concept_id,
+            "scheme_id": scheme_id,
+            "scheme_role": "kind",
+            "scheme_slug": "core:sourceTypes",
+            "slug": "custom_unknown_src",
+            "pref_label": "Custom Unknown Src",
+            "origin": "runtime",
+            "status": "live",
+        })
+        assert ConceptCache.graph_revision(worker_a.g) != token_before
+
+        # Worker A's cached miss must be discarded and the new concept resolve.
+        assert _resolve_source_kind_concept_id(worker_a.g, "custom_unknown_src") == concept_id
+    finally:
+        worker_a.close()
+        worker_b.close()
+
+
+def test_dream_topic_consolidation_does_not_poison_shared_snapshot_on_fold_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#16039 Item 4: dream merges must stage on a copy so a failed fold leaves `_topic_snapshot` intact."""
+    from contextlib import closing
+
+    from tortoise.dream import Dreamer
+    from tortoise.sdk import TortoiseSDK
+
+    db_path = str(tmp_path / "dream_snapshot_isolation.db")
+    with closing(TortoiseSDK(db_path, event_log_path=str(tmp_path / "events.jsonl"), _skip_embed_warmup=True)) as sdk:
+        proj = sdk._get_proj()
+        # Seed two distinct runtime Topic Concepts via the sanctioned SDK write door.
+        sdk._create_point("statement", "alpha billing alert", tags=["alpha-billing"])
+        sdk._create_point("statement", "beta invoice alert", tags=["beta-invoicing"])
+
+        # Warm the shared projection snapshot before dream runs.
+        warmed = ConceptCache.snapshot_for_projection(proj)
+        topic_ids = sorted(
+            rec.id for rec in warmed._concepts.values()
+            if rec.scheme_role == "topic" and rec.origin == "runtime" and rec.status == "live"
+        )
+        assert len(topic_ids) == 2
+
+        # Present identical embeddings to dream + force _fold_concept_superseded to fail mid-merge.
+        sdk._concept_vectors = {cid: [1.0, 0.0] for cid in topic_ids}
+
+        def _boom(*_a, **_kw):
+            raise RuntimeError("simulated FalkorDB write fault")
+
+        monkeypatch.setattr(proj, "_fold_concept_superseded", _boom)
+        engine = Dreamer(sdk)
+        with pytest.raises(RuntimeError, match="simulated FalkorDB write fault"):
+            engine.consolidate_topics()
+
+        # Shared snapshot must remain unpoisoned under the unchanged skos_revision token.
+        after = ConceptCache.snapshot_for_projection(proj)
+        for cid in topic_ids:
+            assert after.get_concept(cid).status == "live"
+            assert after.get_concept(cid).superseded_by is None
+
+
+# ── 11. Pre-SKOS public.point.tags Postgres backfill & rebuild_from_record (#16497) ─
+
+def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tmp_path: Path) -> None:
+    """#16497: Postgres backfill of pre-SKOS point.tags into core:topics & rebuild_from_record."""
+    import shutil
+    import subprocess
+
+    from tortoise.ids import deterministic_tag_id
+
+    mig_name = "20261216235959_record_skos_topics_backfill.sql"
+    assert mig_name in rp.RECORD_MIGRATIONS
+
+    expected_ai = deterministic_tag_id("  AI\u00a0Safety\t")
+    expected_ops = deterministic_tag_id("\u2003Data\u202fOps\u205f")
+    expected_clean = deterministic_tag_id("Clean Tag")
+    existing_ulid = "cpt_18f0a1b2c3-ulidruntime1"
+    existing_det = deterministic_tag_id("Existing-Topic")
+    sup_live = "cpt_sup_live"
+    sup_old = "cpt_sup_old"
+    greek_runtime = "cpt_greek_runtime"
+    expected_istanbul = deterministic_tag_id("İstanbul")
+    expected_odos = deterministic_tag_id("ΟΔΟΣ")
+    expected_istanbul_sigma = deterministic_tag_id("İΣ")
+    expected_cjk_sigma = deterministic_tag_id("中Σ")
+    expected_circled_a = deterministic_tag_id("Ⓐ")
+    expected_multi_ignorable = deterministic_tag_id("A\u0301\u0302\u03A3")
+
+    pglite_mod = REPO_ROOT / "supabase" / "tests" / "pglite" / "node_modules" / "@electric-sql" / "pglite"
+    node_bin = shutil.which("node")
+
+    if node_bin and pglite_mod.exists():
+        # Execute the real record migration chain + backfill (twice, proving idempotency)
+        # in PGlite and feed the exact resulting rows into FalkorProjection.rebuild_from_record.
+        script = r"""
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const [migDir, filesJson] = process.argv.slice(1);
+const files = JSON.parse(filesJson);
+const db = new PGlite();
+await db.exec(`
+  CREATE ROLE anon NOLOGIN;
+  CREATE ROLE authenticated NOLOGIN;
+  CREATE ROLE service_role NOLOGIN BYPASSRLS;
+  GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+  CREATE TABLE public.organizations (id text PRIMARY KEY, name text NOT NULL, graph_name text);
+  CREATE TABLE public.graphs (
+    id text PRIMARY KEY, org_id text NOT NULL REFERENCES public.organizations(id),
+    name text NOT NULL, namespace text, UNIQUE (org_id, id)
+  );
+`);
+const backfillName = '20261216235959_record_skos_topics_backfill.sql';
+for (const name of files) {
+  if (name === backfillName) break;
+  const sql = readFileSync(join(migDir, name), 'utf8');
+  const uncommented = sql.replace(/--[^\n]*/g, '');
+  if (/\bCREATE\s+EXTENSION\b[^;]*\bvector\b/i.test(uncommented)) continue;
+  if (/\bvector\(\d+\)/i.test(uncommented) && !/\bIF\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+pg_extension\b/i.test(uncommented)) continue;
+  await db.exec(sql);
+}
+await db.exec(`
+  INSERT INTO public.organizations (id, name, graph_name) VALUES ('o1', 'o1', 'org_o1');
+  INSERT INTO public.graphs (id, org_id, name, namespace) VALUES ('g1', 'o1', 'g1', 'org_o1_g1');
+  INSERT INTO public.concept_scheme (org_id, graph_id, id, slug, role, governance_mode, title)
+    VALUES ('o1', 'g1', 'cs_core:topics', 'core:topics', 'topic', 'open', 'Topics');
+  INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) VALUES
+    ('o1', 'g1', 'Concept', 'cpt_18f0a1b2c3-ulidruntime1'),
+    ('o1', 'g1', 'Concept', 'cpt_sup_live'),
+    ('o1', 'g1', 'Concept', 'cpt_sup_old'),
+    ('o1', 'g1', 'Concept', 'cpt_greek_runtime'),
+    ('o1', 'g1', 'Point', 'pt-ws'),
+    ('o1', 'g1', 'Point', 'pt-dirty'),
+    ('o1', 'g1', 'Point', 'pt-nonarray'),
+    ('o1', 'g1', 'Point', 'pt-reuse'),
+    ('o1', 'g1', 'Point', 'pt-unicode');
+  INSERT INTO public.concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, status, origin, superseded_by) VALUES
+    ('o1', 'g1', 'cpt_18f0a1b2c3-ulidruntime1', 'cpt_18f0a1b2c3-ulidruntime1', 'cs_core:topics', 'existing-topic', 'Existing Topic', 'live', 'runtime', NULL),
+    ('o1', 'g1', 'cpt_sup_live', 'cpt_sup_live', 'cs_core:topics', 'machine learning', 'Machine Learning', 'live', 'runtime', NULL),
+    ('o1', 'g1', 'cpt_sup_old', 'cpt_sup_old', 'cs_core:topics', 'legacy-ml', 'Legacy ML', 'superseded', 'runtime', 'cpt_sup_live'),
+    ('o1', 'g1', 'cpt_greek_runtime', 'cpt_greek_runtime', 'cs_core:topics', 'greek-topic', 'ΟΣ', 'live', 'runtime', NULL);
+  INSERT INTO public.point (org_id, graph_id, node_key, id, content, point_kind, status, is_operator, cache_tier, tags) VALUES
+    ('o1', 'g1', 'pt-ws', 'pt-ws', 'Whitespace point', 'statement', 'live', false, 'graph',
+     jsonb_build_array(E'  AI\u00a0Safety\t', E'\u3000ai   safety\n', E'\u2003Data\u202fOps\u205f')),
+    ('o1', 'g1', 'pt-dirty', 'pt-dirty', 'Dirty tags point', 'statement', 'live', false, 'graph',
+     jsonb_build_array('', E' \t\u3000\u00a0', 42, true, NULL, '{"x":1}'::jsonb, 'Clean Tag')),
+    ('o1', 'g1', 'pt-nonarray', 'pt-nonarray', 'Non-array tags', 'statement', 'live', false, 'graph',
+     '{"not":"an-array"}'::jsonb),
+    ('o1', 'g1', 'pt-reuse', 'pt-reuse', 'Reuse point', 'statement', 'live', false, 'graph',
+     '["Existing-Topic", "LEGACY-ML"]'::jsonb),
+    ('o1', 'g1', 'pt-unicode', 'pt-unicode', 'Unicode point', 'statement', 'live', false, 'graph',
+     '["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ", "A\u0301\u0302\u03A3"]'::jsonb);
+`);
+const backfillSql = readFileSync(join(migDir, backfillName), 'utf8');
+const runBackfill = async () => {
+  await db.exec('BEGIN');
+  await db.exec(backfillSql);
+  await db.exec('COMMIT');
+};
+await runBackfill();
+const snap = async () => ({
+  schemes: (await db.query(`SELECT id, slug, role, governance_mode, title, description FROM public.concept_scheme ORDER BY id`)).rows,
+  identities: (await db.query(`SELECT node_key FROM public.node_identity WHERE node_label = 'Concept' ORDER BY node_key`)).rows.map((r) => r.node_key),
+  concepts: (await db.query(`SELECT id, scheme_id, slug, pref_label, alt_labels, definition, status, origin, pack_id, behavior, superseded_by, props FROM public.concept ORDER BY node_key`)).rows,
+  points: (await db.query(`SELECT id, content, point_kind, status, is_operator, tags, props FROM public.point ORDER BY node_key`)).rows,
+  relations: (await db.query(`SELECT rel_type, src_label, src_key, tgt_label, tgt_key, idx, props FROM public.relation WHERE rel_type = 'TAGGED' ORDER BY src_key, tgt_key`)).rows,
+});
+const first = await snap();
+await runBackfill();
+const second = await snap();
+console.log(JSON.stringify({ first, second }));
+await db.close();
+"""
+        proc = subprocess.run(
+            [
+                node_bin,
+                "--input-type=module",
+                "-e",
+                script,
+                str(REPO_ROOT / "supabase" / "migrations"),
+                json.dumps(sorted(rp.RECORD_MIGRATIONS)),
+            ],
+            cwd=str(REPO_ROOT / "supabase" / "tests" / "pglite"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"PGlite backfill script failed:\n{proc.stderr}"
+        payload = json.loads(proc.stdout)
+        first, second = payload["first"], payload["second"]
+        assert first == second, "re-running backfill migration must be 100% idempotent"
+
+        # Zero orphan node_identity rows (deterministic ID for existing ULID slug was never inserted).
+        concept_ids = {c["id"] for c in first["concepts"]}
+        assert set(first["identities"]) == concept_ids
+        assert existing_det not in concept_ids
+        assert deterministic_tag_id("ΟΣ") not in concept_ids
+        assert {expected_ai, expected_ops, expected_clean, existing_ulid, sup_live, sup_old,
+                greek_runtime, expected_istanbul, expected_odos, expected_istanbul_sigma,
+                expected_cjk_sigma, expected_circled_a, expected_multi_ignorable} == concept_ids
+        slug_by_id = {c["id"]: c["slug"] for c in first["concepts"]}
+        assert slug_by_id[expected_istanbul] == "i\u0307stanbul"
+        assert slug_by_id[expected_odos] == "οδος"
+        assert slug_by_id[expected_istanbul_sigma] == "i\u0307ς"
+        assert slug_by_id[expected_cjk_sigma] == "中σ"
+        assert slug_by_id[expected_circled_a] == "ⓐ"
+        assert slug_by_id[expected_multi_ignorable] == "a\u0301\u0302ς"
+
+        tagged_pairs = [(r["src_key"], r["tgt_key"]) for r in first["relations"]]
+        assert tagged_pairs == sorted([
+            ("pt-dirty", expected_clean),
+            ("pt-reuse", existing_ulid),
+            ("pt-reuse", sup_live),
+            ("pt-unicode", greek_runtime),
+            ("pt-unicode", expected_istanbul),
+            ("pt-unicode", expected_odos),
+            ("pt-unicode", expected_istanbul_sigma),
+            ("pt-unicode", expected_cjk_sigma),
+            ("pt-unicode", expected_circled_a),
+            ("pt-unicode", expected_multi_ignorable),
+            ("pt-ws", expected_ai),
+            ("pt-ws", expected_ops),
+        ])
+
+        view = cp.RecordView(
+            nodes=tuple(
+                cp.node_from_row(
+                    "Point",
+                    {"node_key": p["id"], "node_label": "Point", **p},
+                )
+                for p in first["points"]
+            ),
+            relations=(),
+            skos_schemes=tuple(first["schemes"]),
+            skos_concepts=tuple(first["concepts"]),
+            skos_relations=tuple(first["relations"]),
+        )
+    else:
+        pytest.skip(
+            "pglite node_modules not installed; migration is executed by "
+            "supabase/tests/pglite/validate.mjs and test_9078 live Postgres job"
+        )
+
+    proj = FalkorProjection(str(tmp_path / "rebuild_16497.db"), graph_name="test")
+    try:
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        projected = proj.g.ro_query(
+            "MATCH (p:Point)-[:TAGGED]->(c:Concept) "
+            "RETURN p.id, c.id, c.slug ORDER BY p.id, c.id"
+        ).result_set
+        assert projected == sorted([
+            ["pt-dirty", expected_clean, "clean tag"],
+            ["pt-reuse", existing_ulid, "existing-topic"],
+            ["pt-reuse", sup_live, "machine learning"],
+            ["pt-unicode", greek_runtime, "greek-topic"],
+            ["pt-unicode", expected_istanbul, "i\u0307stanbul"],
+            ["pt-unicode", expected_odos, "οδος"],
+            ["pt-unicode", expected_istanbul_sigma, "i\u0307ς"],
+            ["pt-unicode", expected_cjk_sigma, "中σ"],
+            ["pt-unicode", expected_circled_a, "ⓐ"],
+            ["pt-unicode", expected_multi_ignorable, "a\u0301\u0302ς"],
+            ["pt-ws", expected_ai, "ai safety"],
+            ["pt-ws", expected_ops, "data ops"],
+        ])
+    finally:
+        proj.close()
