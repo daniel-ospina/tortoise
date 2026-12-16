@@ -139,7 +139,7 @@ from typing import Any
 
 import httpx
 
-from tortoise import github_map
+from tortoise import github_map, session_link
 from tortoise.commit_ops import OBJECT_TERMINAL_STATUSES
 from tortoise.live import (
     TERMINAL_EXCLUDED_STATUSES,
@@ -1871,19 +1871,46 @@ class GitHubIndexer:
                     "oid": f"github-issue-{repo}-{number}"},
         )
 
-    def _project_pr(self, sdk, proj, repo: str, pr: dict) -> dict:
+    def _project_pr(self, sdk, proj, repo: str, pr: dict, *,
+                    defer_links: bool = False) -> dict:
         ev = github_map.pr_to_event(pr, repo)
         if ev is None:
-            return {"events_minted": 0}
+            return {"events_minted": 0, "event_id": None, "closing_ids": []}
         # PR events share one deterministic id — the MERGE updates the node
         # in place (state changes keep it current), but the count must be
         # honest: events_minted counts GENUINE mints only (P2, PR #1792).
         # #7951: the node write goes through the SDK's live entity door, but
         # only a GENUINE mint is journaled — a re-run that merely refreshes
         # an existing PR Event must not grow the journal on every poll.
+        closing_ids = github_map.pr_closing_issue_ids(pr, repo)
         minted = 0 if self._event_exists(proj, ev["eventId"]) else 1
         sdk._apply_and_journal(proj, ev, journal=bool(minted))
-        return {"events_minted": minted}
+        # #1843 (Slice 1b): link the PR's closing-keyword targets as
+        # ``(Event)-[:aboutObject]->(Object)`` edges. Runs on new AND re-polled
+        # (edited) PRs — `link_entity` is an idempotent MERGE that fails soft
+        # when a target issue Object is absent (unindexed) and journals an
+        # ``EntityLinked`` record per CREATED edge so ``rebuild_all`` reproduces
+        # the link. ZERO new Cypher query sites: the only queries are
+        # ``session_link.link_entity``'s own probe + MERGE.
+        #
+        # ``defer_links``: the per-item walk iterates the fetched stream in
+        # ``updated_at`` DESC order, so a PR projected before the issue Object
+        # it references (a fresh index, or a PR opened before the referenced
+        # issue is first indexed) would link against a target that does not
+        # exist yet — `link_entity` fails soft, journals nothing, and the PR is
+        # never re-projected (it sits at the cursor's boundary second).
+        # ``_project_items`` therefore projects every PR with
+        # ``defer_links=True`` and runs ONE post-walk pass over the collected
+        # (event_id, closing_ids) pairs AFTER every item of the walk —
+        # including a quota-cut prefix — has been projected, so the issue
+        # Objects (projected in the same walk) exist by then.
+        if not defer_links:
+            for oid in closing_ids:
+                session_link.link_entity(
+                    proj, "Event", ev["eventId"], oid, edge_type="aboutObject",
+                    target_label="Object", sdk=sdk)
+        return {"events_minted": minted, "event_id": ev["eventId"],
+                "closing_ids": closing_ids}
 
     # ── Backfill (T1-P1 + T2-P3) ────────────────────────────────────
 
@@ -2090,6 +2117,13 @@ class GitHubIndexer:
         # idempotently on the next DIFF). Capped/quota-cut runs still mint
         # from ``last`` (the cut boundary is exact-once).
         newest: dict | None = None
+        # #1843 (Slice 1b): PR closing-keyword links are DEFERRED to a single
+        # post-walk pass — the stream is walked ``updated_at`` DESC, so a PR
+        # projected before the issue Object it references has no target yet;
+        # collecting (event_id, closing_ids) here and linking after the whole
+        # walk (quota-cut prefix included) means the same-walk issue Objects
+        # exist by the time the links run.
+        pending_pr_links: list[tuple[str, list[str]]] = []
         for item in items:
             if quota_check is not None:
                 try:
@@ -2105,7 +2139,12 @@ class GitHubIndexer:
                     raise
             n = github_map._norm_issue(item)
             if "pull_request" in item:
-                stats["events_minted"] += self._project_pr(sdk, proj, repo, item)["events_minted"]
+                pr_result = self._project_pr(
+                    sdk, proj, repo, item, defer_links=True)
+                stats["events_minted"] += pr_result["events_minted"]
+                if pr_result["closing_ids"]:
+                    pending_pr_links.append(
+                        (pr_result["event_id"], pr_result["closing_ids"]))
             else:
                 # #16224: open a non-folded-event collector so a lifecycle
                 # write the projection REFUSES (an `ambiguous-entity-name` /
@@ -2159,6 +2198,18 @@ class GitHubIndexer:
                             and n["number"] > newest["number"])):
                     newest = {"updated_at": n["updated_at"],
                               "number": n["number"]}
+        # #1843 (Slice 1b): the deferred post-walk link pass. Runs AFTER every
+        # item of the walk — a quota-cut prefix included, since the break
+        # above still leaves the collected pairs below the cut — so the
+        # same-walk issue Objects exist by the time these links run. ZERO new
+        # Cypher query sites: the only queries are `session_link.link_entity`'s
+        # own probe + MERGE (idempotent; a PR with no closing keywords, or an
+        # ``ev is None`` projection, contributes no pair).
+        for pr_eid, oids in pending_pr_links:
+            for oid in oids:
+                session_link.link_entity(
+                    proj, "Event", pr_eid, oid, edge_type="aboutObject",
+                    target_label="Object", sdk=sdk)
         # Honest truncation (P1-3): "N issues beyond window" from the
         # rel="last" upper-bound estimate — 0 when nothing is known to
         # remain beyond the cap window. #1990: a DIFF walk that stopped at
