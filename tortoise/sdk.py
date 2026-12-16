@@ -46726,9 +46726,13 @@ class TortoiseSDK:
                 ).result_set:
                     if row[0] and row[0] not in interior:
                         interior.append(row[0])
-                # #16472: the PG 1-hop is a lightweight indexed walk (no overlay
-                # hydration), so the overlay is hydrated for the FULL interior
-                # exactly once below — never once per menu + once per interior.
+                # #16472: on Postgres the 1-hop is a lightweight indexed walk
+                # (no overlay hydration), so the overlay is hydrated for the
+                # FULL interior exactly once below. (The JSONL/fallback arm
+                # still hydrates the menu overlay inside
+                # _record_rank_one_hop_and_overlay and discards it — a
+                # non-hot-path shaping redundancy, not a correctness
+                # difference: the journal fold is shared by the scope.)
                 for _cid in self._record_rank_one_hop(menu):
                     if _cid and _cid not in interior:
                         interior.append(_cid)
