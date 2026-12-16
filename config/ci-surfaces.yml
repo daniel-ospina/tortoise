@@ -4342,6 +4342,7 @@ surfaces:
   - test_16461_batched_scenario_overlay.py
   - test_16472_rank_options_fast_path.py
   - test_16499_skos_restore_retype_rebuild_parity.py
+  - test_16504_dream_consolidate_topics_pg_denial.py
   - test_business_mapping_extractor.py
   - test_ci_cache_restore_bounds_14515.py
   - test_fix_python_runpath.py
