@@ -3109,6 +3109,7 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
             "Fixed #404\n"
             "```\nCloses #777\n```\n"
             "~~~\nFixes #777\n~~~\n"
+            "    Closes #777\n"
             "\n"
             "    Resolves #777\n"
             "and `fixes #777` inline\n"
@@ -3147,6 +3148,24 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
         assert _edge("github-pr-acme/repo1-9",
                      "github-issue-acme/repo1-1") == 1
 
+        # CRLF body (#1843 review): a `\r` on a fenced line must neither break
+        # the closing-fence match nor be swallowed by the opener — the
+        # reference AFTER the fence still links.
+        pr_crlf = gh_pr(10)
+        pr_crlf["body"] = "```\r\ncode\r\n```\r\nCloses #1\r\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_crlf])), sdk)
+        assert _edge("github-pr-acme/repo1-10",
+                     "github-issue-acme/repo1-1") == 1
+
+        # List continuation (#1843 review): a blank-line-separated indented
+        # line inside a list item is a paragraph, NOT an indented code block —
+        # the reference still links.
+        pr_list = gh_pr(11)
+        pr_list["body"] = "- item\n\n    Closes #42\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_list])), sdk)
+        assert _edge("github-pr-acme/repo1-11",
+                     "github-issue-acme/repo1-42") == 1
+
         # Re-poll with an EDITED body: `Fixes #42` appears WITHOUT re-minting
         # the PR Event (minted stays 0 — the Event is frozen at first observe).
         pr2 = gh_pr(7)
@@ -3171,6 +3190,10 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
         assert _edge(pid8, "github-issue-acme/repo1-88") == 1
         assert _edge("github-pr-acme/repo1-9",
                      "github-issue-acme/repo1-1") == 1
+        assert _edge("github-pr-acme/repo1-10",
+                     "github-issue-acme/repo1-1") == 1
+        assert _edge("github-pr-acme/repo1-11",
+                     "github-issue-acme/repo1-42") == 1
         assert _jdoor_one(proj, "MATCH (p:Point) RETURN count(p)") == 0
     finally:
         sdk.close()

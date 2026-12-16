@@ -409,19 +409,20 @@ def _strip_markdown_code(text: str) -> str:
       backtick fence's info string must not itself contain a backtick), closed
       by the SAME char, at least as long as the opening fence, with trailing
       spaces/tabs only;
-    - indented code blocks — a 4-space or tab-indented line that is
-      blank-line- (or start-) preceded, plus its consecutive indented lines;
+    - indented code blocks — a 4-space or tab-indented line that is NOT a
+      paragraph or list-item continuation (it follows a blank line, the start,
+      a fenced block, or a heading), plus its consecutive indented lines;
     - inline code spans — a run of ``n`` backticks closes at the next run of
       EXACTLY ``n`` backticks on the SAME line (never crossing a newline); the
       span is replaced by a single space, and a stray/unclosed backtick run
       stays literal.
 
-    Every stripped line is replaced by an empty line so the remaining text's
-    line structure is preserved (a same-line keyword and reference are removed
-    together when either sits inside code; the keyword-and-reference form
-    GitHub honors is a single line, and no link is synthesized across a
-    stripped block boundary beyond what the keyword regex's ``\\s*`` itself
-    spans).
+    CRLF bodies are normalized to ``\n`` first, so a ``\r`` on a fenced
+    line can neither break the closing-fence match nor be swallowed by the
+    opener. Every stripped line is replaced by an empty line so the remaining
+    text's line structure is preserved (a same-line keyword and reference are
+    removed together when either sits inside code; the keyword-and-reference
+    form GitHub honors is a single line).
     """
     def _strip_inline(line: str) -> str:
         out: list[str] = []
@@ -459,10 +460,18 @@ def _strip_markdown_code(text: str) -> str:
                 i = j
         return "".join(out)
 
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = text.split("\n")
     out: list[str] = []
     i = 0
-    prev_blank = True  # document start counts as blank-line-preceded
+    # ``in_paragraph``: the previous content line was paragraph text, so an
+    # indented line is a lazy paragraph continuation, NOT an indented code
+    # block (CommonMark: an indented code block cannot interrupt a paragraph).
+    # ``in_list``: the previous content line opened a list item, so a
+    # blank-line-separated indented line is a list-item continuation paragraph
+    # (aligned with the item's content column), not an indented code block.
+    in_paragraph = False
+    in_list = False
     while i < len(lines):
         line = lines[i]
         # (a) fenced block opener.
@@ -483,21 +492,45 @@ def _strip_markdown_code(text: str) -> str:
                     i += 1
                     if close:
                         break
-                prev_blank = False
+                # A fenced block ends any open paragraph.
+                in_paragraph = False
                 continue
-        # (b) blank-line-/start-preceded indented code block (+ its
-        # consecutive indented lines).
-        if prev_blank and re.match(r"^( {4}|\t)", line):
+        # (b) blank line: closes any open paragraph.
+        if line.strip() == "":
+            out.append("")
+            in_paragraph = False
+            i += 1
+            continue
+        indented = bool(re.match(r"^( {4}|\t)", line))
+        # (c) indented code block — only when it cannot be a paragraph or
+        # list-item continuation.
+        if indented and not in_paragraph and not in_list:
             out.append("")
             i += 1
             while i < len(lines) and re.match(r"^( {4}|\t)", lines[i]):
                 out.append("")
                 i += 1
-            prev_blank = False
+            in_paragraph = False
             continue
-        # (c) everything else: strip inline code spans on this line only.
+        # (d) content line: strip inline code spans on this line only, then
+        # update the block-context state for the NEXT line's classification.
         out.append(_strip_inline(line))
-        prev_blank = line.strip() == ""
+        if re.match(r"^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)", line):
+            # list item — its own text is paragraph content, and the item
+            # stays open for a following blank-line-separated indented line.
+            in_paragraph = True
+            in_list = True
+        elif re.match(r"^ {0,3}#{1,6}(?:[ \t]+|$)", line):
+            # ATX heading — a block element, not paragraph text.
+            in_paragraph = False
+            in_list = False
+        elif indented:
+            # lazy paragraph continuation (inside a list item or a paragraph).
+            in_paragraph = True
+        else:
+            # ordinary paragraph text at the left margin.
+            in_paragraph = True
+            in_list = False
         i += 1
     return "\n".join(out)
 
