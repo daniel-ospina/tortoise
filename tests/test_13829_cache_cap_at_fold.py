@@ -2443,7 +2443,7 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
     - Armed Postgres truth-store readers never fall back to local JSONL on
       transient Postgres errors.
     """
-    import contextlib
+    import json
 
     from tortoise import record_serve, record_writer
     from tortoise.log import EventLog
@@ -2584,20 +2584,28 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
             return None
 
     class _PgConn:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
+        def __init__(self):
+            self.closed = False
 
         def cursor(self):
             return _PgCur()
 
-    @contextlib.contextmanager
+        def close(self):
+            self.closed = True
+
+    opened_pg_conns: list[_PgConn] = []
+
     def _open_pg_stub():
-        yield _PgConn()
+        conn = _PgConn()
+        opened_pg_conns.append(conn)
+        return conn
 
     def _read_pg_node(conn, *, org_id, graph_id, label, key):
+        if label == "Point" and org_id == "org-mcp" and graph_id == "graph-mcp":
+            if key == "mcp-pt-1":
+                return {"id": "mcp-pt-1", "content": "MCP claim 1", "status": "live"}
+            if key == "mcp-pt-2":
+                return {"id": "mcp-pt-2", "content": "MCP claim 2", "status": "live"}
         if label == "Point" and key == pg_mit_id:
             return {
                 "id": pg_mit_id,
@@ -2665,13 +2673,30 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
             r.get("type") == "ConfidenceChanged" and r.get("id") == pg_mit_nobase_id
             for r in new_recs_nb
         ), new_recs_nb
+        assert opened_pg_conns and all(c.closed for c in opened_pg_conns)
+
+        # 6a. Hosted MCP ambient tenant (`use_record_tenant` with `sdk._record_tenant = None`)
+        #     resolves Postgres-only Points and closes every borrowed `_PgConn`.
+        opened_pg_conns.clear()
+        with monkeypatch.context() as mp_mcp:
+            mp_mcp.setattr(sdk, "_record_tenant", None)
+            with record_writer.use_record_tenant("org-mcp", "graph-mcp"):
+                before_mcp = len(_journal(events_path))
+                _arm()
+                op_mcp = sdk._create_operator("IMPL", "mcp-pt-1", ["mcp-pt-2"])
+                assert cache_fold_denial() is None
+                assert op_mcp["is_operator"] is True
+                assert any(
+                    r.get("type") == "OperatorAdded"
+                    and (r.get("point") or {}).get("id") == op_mcp["id"]
+                    for r in _journal(events_path)[before_mcp:]
+                )
+                assert opened_pg_conns and all(c.closed for c in opened_pg_conns)
 
         # 6. P2/P3 Armed-Postgres fail-closed on transient outage (propagates,
         #    never silently answers empty or consults local JSONL)
-        @contextlib.contextmanager
         def _broken_pg():
             raise RuntimeError("transient pg outage")
-            yield
 
         mp.setattr(record_serve, "open_record", _broken_pg)
         with pytest.raises(RuntimeError, match="transient pg outage"):
@@ -2749,6 +2774,13 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
             "operator": {"op_type": "IMPL", "inputs": [jsonl_op_5b]},
         },
     })
+    with events_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "type": "PointRevised",
+            "id": jsonl_mit_5b,
+            "seq": 999,
+            "recorded_ts": "2026-01-01T00:00:00Z",
+        }) + "\n")
     before_5b = len(_journal(events_path))
     _arm()
     remit_5b = sdk._mitigate_operator(
