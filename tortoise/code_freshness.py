@@ -394,16 +394,18 @@ def _disk_digest(name: str, path: str, st: tuple[int, int] | None) -> str | None
     return fresh
 
 
-def _drifted(*, hash_missing_baselines: bool = True) -> tuple[list[dict], int]:
+def _drifted(*, hash_content: bool = True) -> tuple[list[dict], int]:
     """The FULL drift list (never capped) plus the content-identical count.
 
     ``check()`` caps what it publishes; ``staleness_hint()`` needs the whole set
     to decide whether a failure's named module is one that actually drifted.
 
-    ``hash_missing_baselines`` selects whether an UNCHANGED module whose loaded
-    bytes were never hashed gets its deferred digest computed now. The cold
-    ``stamp()`` path passes ``False`` so it never reads a source file on the
-    event loop; the exact ``check()`` passes ``True`` so it fills the digest in.
+    ``hash_content`` selects whether this pass may read source files. The cold
+    ``stamp()`` path passes ``False`` so the event loop performs no disk read at
+    all — an unchanged module whose loaded bytes were never hashed stays
+    unverified, and a CHANGED module is reported stale from its stat alone (a
+    content-identical rewrite is not re-armed on that pass; the worker's exact
+    sweep settles it off-loop). The exact ``check()`` passes ``True``.
     """
     observe()
     with _lock:
@@ -413,7 +415,7 @@ def _drifted(*, hash_missing_baselines: bool = True) -> tuple[list[dict], int]:
     for name, (path, mtime_ns, size, blake) in items:
         st = _stat(path)
         if st == (mtime_ns, size):
-            if blake is None and hash_missing_baselines:
+            if blake is None and hash_content:
                 # Deferred: establish the baseline digest now. The stat still
                 # matches, so these bytes ARE the bytes that were loaded.
                 fresh = _stable_digest(path, (mtime_ns, size))
@@ -424,7 +426,7 @@ def _drifted(*, hash_missing_baselines: bool = True) -> tuple[list[dict], int]:
                                 and current[2] == size and current[3] is None):
                             _baseline[name] = (path, mtime_ns, size, fresh)
             continue
-        if st is not None and blake is not None:
+        if st is not None and blake is not None and hash_content:
             disk_digest = _disk_digest(name, path, st)
             if disk_digest == blake:
                 # A content-identical rewrite (git checkout / stash round-trip /
@@ -451,16 +453,16 @@ def _drifted(*, hash_missing_baselines: bool = True) -> tuple[list[dict], int]:
     return changed, mtime_only
 
 
-def _check(*, hash_missing_baselines: bool = True) -> dict:
+def _check(*, hash_content: bool = True) -> dict:
     """The drift measurement, shared by :func:`check` and the cold :func:`stamp`.
 
-    ``check()`` passes ``hash_missing_baselines=True`` — its exact contract. The
-    cold ``stamp()`` path passes ``False`` so the event loop performs no
-    source-file read: an unchanged module whose loaded bytes were never hashed is
-    left unverified rather than read now. Everything else — the drift list, the
-    warning channel, the capped payload — is identical.
+    ``check()`` passes ``hash_content=True`` — its exact contract. The cold
+    ``stamp()`` path passes ``False`` so the event loop performs no source-file
+    read at all (neither a deferred digest nor a drifted module's disk digest).
+    Everything else — the drift list, the warning channel, the capped payload —
+    is identical.
     """
-    changed, mtime_only = _drifted(hash_missing_baselines=hash_missing_baselines)
+    changed, mtime_only = _drifted(hash_content=hash_content)
     with _lock:
         tracked_count = len(_baseline)
     for row in changed:
@@ -525,7 +527,7 @@ def check() -> dict:
     rewrite that left the bytes identical is reported as such instead of being
     either a false alarm or a silent pass.
     """
-    return _check(hash_missing_baselines=True)
+    return _check(hash_content=True)
 
 
 def _copy_report(report: dict) -> dict:
@@ -626,17 +628,20 @@ def stamp(*, fresh: bool = False) -> dict:
 
     ``fresh=True`` measures now and refreshes the cache — for a caller that must
     not serve a reused verdict, and for tests that need the cadence itself to be
-    the only variable.
+    the only variable. ⛔ It is an EXPLICIT opt-in that runs a synchronous
+    ``check()`` (a full package hash) even on the event loop; it has no
+    serving-path caller.
 
-    ⛔ NEVER HASH THE PACKAGE ON THE EVENT LOOP. ``check()`` reads source files
-    (a stale process re-reads drifted modules, up to 2 MB each; measured 5.5 s ->
-    a 504). The MCP seam is one event loop, so an on-loop ``stamp()`` serves a
-    reused or shallow report and hands the exact sweep to ONE daemon thread
-    (stale-while-revalidate): the cold path answers from a stat-only
-    ``_check(hash_missing_baselines=False)`` (zero disk reads) and forces a
-    background digest; an expired-cache hit returns the old report and schedules
-    a refresh behind the single-flight gate. Off the loop the sweep is
-    synchronous — there is no loop to block.
+    ⛔ THE DEFAULT HOT PATH NEVER READS A SOURCE FILE ON THE EVENT LOOP.
+    ``check()`` reads source files (a stale process re-reads drifted modules, up
+    to 2 MB each; measured 5.5 s -> a 504). The MCP seam is one event loop, so an
+    on-loop ``stamp()`` serves a reused or stat-only report and hands the exact
+    sweep to ONE daemon thread (stale-while-revalidate): the cold path answers
+    from ``_check(hash_content=False)`` (zero disk reads — no deferred digest
+    and no drifted module's disk digest) and forces a background digest; an
+    expired-cache hit returns the old report and schedules a refresh behind the
+    single-flight gate. Off the loop the sweep is synchronous — there is no loop
+    to block.
     """
     global _stamp
     if fresh:
@@ -669,11 +674,11 @@ def stamp(*, fresh: bool = False) -> dict:
         _trigger_background_refresh()
         return _copy_report(cached[1])
 
-    # Cold: no report exists to serve. Answer from a STAT-ONLY sweep (no content
-    # hashing — modules whose bytes were never hashed stay unverified), then
-    # force the worker to establish the digests off the loop.
+    # Cold: no report exists to serve. Answer from a STAT-ONLY sweep (zero disk
+    # reads — no content hashing at all), then force the worker to establish the
+    # digests off the loop.
     started = time.monotonic()
-    report = _check(hash_missing_baselines=False)
+    report = _check(hash_content=False)
     with _lock:
         if _stamp is None:
             _stamp = (started, report)
@@ -741,7 +746,10 @@ def _reset_for_tests() -> None:
         thread = _refresh_thread
         _refresh_thread = None
     if thread is not None and thread is not threading.current_thread():
-        thread.join(timeout=5.0)  # let it finish so it cannot repopulate after
+        # Bounded: a worker that outlives the timeout is a test-only edge (tiny
+        # probe files make it ~impossible), and the next test's reset self-heals
+        # any repopulation by clearing again.
+        thread.join(timeout=5.0)
     with _lock:
         _refresh_in_flight = False
         _baseline.clear()

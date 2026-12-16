@@ -998,17 +998,25 @@ async def test_stamp_never_blocks_event_loop_with_digest_or_slow_refresh(
     or stat-only report and hand the exact sweep to a single daemon thread. This
     pins both halves:
 
-    1. the COLD call (no stamp yet) performs zero content hashes on the loop,
-       while the worker it spawns establishes every deferred digest off-loop;
+    1. the COLD call (no stamp yet) performs zero content hashes on the loop —
+       including for a DRIFTED module whose baseline digest is already
+       established (the branch that would otherwise re-read the module on the
+       loop) — while the worker it spawns settles the exact verdict off-loop;
     2. a burst of EXPIRED stamps returns at once (never running the slow sweep on
-       the loop) and gates the refresh to exactly one worker, which then
-       republishes the drifted verdict.
+       the loop) and gates the refresh to exactly one worker.
     """
     import asyncio
     import threading
 
     module, path = _probe_module(tmp_path)
     monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    # Establish a verified baseline digest for the probe module (what boot's
+    # `observe(deep=True)` does for the startup graph), THEN drift it — so the
+    # cold call exercises the drifted-baselined branch, not only the
+    # deferred-digest branch a shallow baseline would hit.
+    code_freshness.check()
+    _rewrite(path)
 
     loop_thread = threading.get_ident()
 
@@ -1035,18 +1043,15 @@ async def test_stamp_never_blocks_event_loop_with_digest_or_slow_refresh(
     result = await served_tool.mcp.call_tool("probe_9494", {"note": "cold"})
     stamp = _server_code_of(result)
     assert stamp is not None, "a cold call still carries a stamp"
-    assert stamp["stale"] is False
+    assert stamp["stale"] is True  # the drift is reported from stat alone
     assert digested_on_loop == [], (
         f"the event loop hashed {digested_on_loop} — a sweep ran on the loop")
 
     await _wait_for_refresh()
     with code_freshness._lock:
         assert code_freshness._last_refresh_finished is not None
-        assert code_freshness._baseline[module.__name__][3] is not None, (
-            "the worker did not populate the deferred digest off-loop")
 
     # ── 2. expired stamps return fast and gate to ONE slow worker ────────
-    _rewrite(path)  # the module drifts
     monkeypatch.setattr(code_freshness, "STAMP_TTL_S", 0.0)  # every cache expired
 
     total_checks: list[int] = []
@@ -1063,7 +1068,7 @@ async def test_stamp_never_blocks_event_loop_with_digest_or_slow_refresh(
     monkeypatch.setattr(code_freshness, "check", _slow_check)
 
     for _ in range(10):
-        assert code_freshness.stamp()["stale"] is False  # serves the old report
+        assert code_freshness.stamp()["stale"] is True  # serves the cached report
     assert checks_on_loop == [], "a stamp ran the sweep on the event loop"
     with code_freshness._lock:
         assert code_freshness._refresh_in_flight is True, (
@@ -1073,7 +1078,6 @@ async def test_stamp_never_blocks_event_loop_with_digest_or_slow_refresh(
     assert len(total_checks) == 1, (
         f"10 expired stamps bought {len(total_checks)} sweeps — the single-flight "
         "gate is gone from the dispatch path")
-    assert code_freshness.stamp()["stale"] is True
 
 
 @pytest.mark.asyncio
