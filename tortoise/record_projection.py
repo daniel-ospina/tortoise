@@ -4344,11 +4344,16 @@ def _split_properties(
     cols = columns[table]
     # Resolve aliases before snake() collapses them into the same column.
     # Leave the journal and any properties without a typed column untouched.
-    if table in _LEGACY_KIND_COLUMN_BY_TABLE and "kind_concept_id" in cols:
-        from tortoise.skos_kind_resolver import _normalize_type_ids
+    if table in _LEGACY_KIND_COLUMN_BY_TABLE:
+        from tortoise.skos_kind_resolver import _normalize_type_ids, normalize_kind_aliases
 
         normalized = dict(props)
-        _normalize_type_ids(normalized, axes=("kind", "genre") if "genre_concept_id" in cols else ("kind",))
+        normalize_kind_aliases(normalized)
+        if "kind_concept_id" in cols:
+            _normalize_type_ids(
+                normalized,
+                axes=("kind", "genre") if "genre_concept_id" in cols else ("kind",),
+            )
         props = normalized
     refused_here = refused.get(table, frozenset())
     # ⚠️ PER-TABLE, because §17.5 places `actor_user_id` as a PRIMARY property of

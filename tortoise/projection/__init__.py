@@ -11507,18 +11507,19 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 from tortoise.skos_kind_resolver import (
                     _normalize_type_ids,
                     explicit_type_ids,
+                    normalize_kind_aliases,
                 )
 
                 patch = dict(ev["state"])
                 _normalize_type_ids(patch)
+                normalize_kind_aliases(patch)
                 if pinned_kinds is not None:
                     if "kind" in explicit_type_ids(patch, ev.get("_skos_inferred")):
                         pinned_kinds.add(_srid)
                     elif _srid in pinned_kinds:
                         patch.pop("kindConceptId", None)
                     elif "kindConceptId" not in patch:
-                        cid = _fold_point_kind(
-                            patch.get("pointKind", patch.get("point_kind")), concept_cache)
+                        cid = _fold_point_kind(patch.get("pointKind"), concept_cache)
                         if cid:
                             patch["kindConceptId"] = cid
                 if derived_kcid_ids is not None and "kindConceptId" in patch:
@@ -26180,13 +26181,21 @@ class FalkorProjection(
             # value escape into the journal view `fold()` compares against, which
             # is the #331 parity rule this fold exists to keep.
             state = dict(state)
+            from tortoise.skos_kind_resolver import (
+                _normalize_type_ids,
+                normalize_kind_aliases,
+            )
+
             if label in ("Point", "Subject", "Object", "Source", "Event"):
                 # Prior SDK journals can contain null or blank type IDs.
                 # They supplied no assignment and must not clear an existing
                 # mapping through SET += while leaving its edge behind.
-                from tortoise.skos_kind_resolver import _normalize_type_ids
-
                 _normalize_type_ids(state)
+            # Equivalent snake_case/camelCase kind spellings collapse onto the
+            # graph's canonical camelCase property before `SET n += $s`, so an
+            # imported revision can never leave a stale `point_kind` (or
+            # sibling) node property behind the replacement snapshot (#16207).
+            normalize_kind_aliases(state)
             # ``aliases[]`` and its derived flat mirror. A record written before
             # #15708 (an `#12047` merge journal, say) carries the array and no
             # mirror, so the DERIVATION here is what makes an existing graph's
