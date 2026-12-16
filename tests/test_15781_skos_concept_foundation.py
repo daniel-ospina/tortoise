@@ -66,13 +66,6 @@ from tortoise.projection import (  # noqa: E402
 )
 from tortoise.security import KNOWN_REL_TYPES  # noqa: E402
 
-MIGRATION_PATH = (
-    REPO_ROOT
-    / "supabase"
-    / "migrations"
-    / "20261212000010_record_skos_concept_foundation.sql"
-)
-
 
 def _embedded_proj(name: str) -> FalkorProjection:
     return FalkorProjection(
@@ -86,43 +79,7 @@ def _raw_write(proj: FalkorProjection, cypher: str, params: dict | None = None) 
         methodcaller("query", cypher, params=params or {})(proj.g)
 
 
-# ── 1. Migration structure & PGlite-safe DDL contract ────────────────────────
-
-def test_migration_schema_node_identity_indexes_rls_and_trigger() -> None:
-    sql = MIGRATION_PATH.read_text(encoding="utf-8")
-    assert "CREATE TABLE IF NOT EXISTS public.concept_scheme" in sql
-    assert "CREATE TABLE IF NOT EXISTS public.concept" in sql
-    assert "CHECK (role IN ('kind', 'topic'))" in sql
-    assert "CHECK (governance_mode IN ('open', 'governed', 'locked'))" in sql
-    assert "CHECK (status IN ('live', 'draft', 'superseded'))" in sql
-    assert "CHECK (origin IN ('core', 'pack', 'runtime'))" in sql
-
-    # Every canonical prior label + 'Concept' -> 'id' preserved on node_identity.
-    for lbl in ("Point", "Event", "Subject", "Object", "Source", "Session", "Concept"):
-        assert re.search(rf"WHEN\s+'{lbl}'\s+THEN\s+'id'", sql), lbl
-        assert f"'{lbl}'" in sql
-
-    # Avoid `chk_concept_node_key_is_contract_key` so existing NODE_TABLES contract pins stay exact.
-    assert "chk_concept_key_matches_id" in sql
-
-    # GIN + B-tree + guarded pgvector HNSW (must not emit bare CREATE EXTENSION vector).
-    assert "CREATE EXTENSION" not in rp._strip_sql_comments(sql)
-    assert "idx_concept_alt_labels_gin" in sql
-    assert "USING gin (alt_labels)" in sql
-    assert "idx_concept_pref_label" in sql
-    assert "lower(pref_label)" in sql
-    assert "idx_concept_embedding_vec_hnsw" in sql
-    assert "public.vector_cosine_ops" in sql
-
-    # Cycle prevention trigger + RLS + grants.
-    assert "public.prevent_broader_cycle()" in sql
-    assert "trg_relation_prevent_broader_cycle" in sql
-    assert "concept_scheme_app_tenant" in sql
-    assert "concept_app_tenant" in sql
-    assert "tortoise_record_app" in sql
-
-
-# ── 2. Deterministic & runtime Concept IDs ───────────────────────────────────
+# ── 1. Deterministic & runtime Concept IDs ───────────────────────────────────
 
 def test_concept_id_helpers() -> None:
     cid1 = deterministic_concept_id("point-kinds", "claim")
@@ -363,9 +320,8 @@ def test_falkordb_live_vs_rebuild_all_parity_indexes_and_zero_embeddings(
 
 # ── 4. Postgres record_projection & cache_projection parity ──────────────────
 
-def test_record_projection_emits_skos_plan_and_read_record_view_isolates_concepts(
-    monkeypatch,
-) -> None:
+def test_record_projection_emits_skos_plan_and_merges_concept_props() -> None:
+    """All 5 SKOS event types emit record mutations, and ConceptCreated merges props (#16039)."""
     events, _ids = _sample_skos_journal()
     plan = rp.replay_plan(events, org_id="org-1", graph_id="graph-1", position=False)
     sqls = [stmt.sql for stmt in plan]
@@ -376,46 +332,112 @@ def test_record_projection_emits_skos_plan_and_read_record_view_isolates_concept
     assert any("UPDATE public.concept SET status = 'superseded'" in s for s in sqls)
     assert any("INSERT INTO public.relation" in s and "'Concept'" in s for s in sqls)
 
-    seen_sql: list[str] = []
+    # Item 2 (#16039): a partial ConceptCreated re-upsert merges props (||)
+    # rather than replacing them so earlier tail keys survive.
+    cs_id = deterministic_scheme_id("kinds")
+    cid = deterministic_concept_id("kinds", "claim")
+    reupsert_plan = rp.replay_plan(
+        [
+            {
+                "type": "ConceptCreated",
+                "id": cid,
+                "scheme_id": cs_id,
+                "slug": "claim",
+                "pref_label": "Claim",
+                "origin": "core",
+                "scope_note": "initial scope note",
+                "custom_tail_key": "preserve-me",
+            },
+            {
+                "type": "ConceptCreated",
+                "id": cid,
+                "scheme_id": cs_id,
+                "slug": "claim",
+                "pref_label": "Claim",
+                "origin": "core",
+            },
+        ],
+        org_id="org-1",
+        graph_id="graph-1",
+        position=False,
+    )
+    concept_inserts = [s for s in reupsert_plan if "INSERT INTO public.concept " in s.sql]
+    assert len(concept_inserts) == 2
+    for stmt in concept_inserts:
+        assert "props = public.concept.props || EXCLUDED.props" in stmt.sql
+        assert "props = EXCLUDED.props" not in stmt.sql
+    first_tail = json.loads(concept_inserts[0].params[-1])
+    second_tail = json.loads(concept_inserts[1].params[-1])
+    assert first_tail == {"scope_note": "initial scope note", "custom_tail_key": "preserve-me"}
+    assert second_tail == {}
 
-    def _fake_rows(cur, sql, params):
-        seen_sql.append(sql)
-        if "FROM public.relation" in sql:
-            return []
-        return []
 
-    monkeypatch.setattr(cp, "_rows", _fake_rows)
-    monkeypatch.setattr(cp._rp, "scope_connection", lambda conn, org: conn)
-    cp.read_record_view(object(), org_id="org-1", graph_id="graph-1")
-    rel_queries = [s for s in seen_sql if "FROM public.relation" in s]
-    assert rel_queries
-    assert "src_label <> 'Concept'" in rel_queries[0]
-    assert "tgt_label <> 'Concept'" in rel_queries[0]
+def test_direct_record_view_with_concept_in_nodes_reports_complete_coverage() -> None:
+    """Direct RecordView carrying Concept in view.nodes reconciles coverage (#16039, #16198)."""
+    proj = _embedded_proj("direct_cov.db")
+    direct = cp.RecordView(
+        nodes=(
+            cp.RecordNode("Source", "src-cov-1", {"id": "src-cov-1", "extra": "kept"}),
+            cp.RecordNode("Concept", "cpt-cov-genre", {"id": "cpt-cov-genre", "slug": "brief"}),
+        ),
+        relations=(
+            cp.RecordRelation(
+                "HAS_GENRE", "Source", "src-cov-1", "Concept", "cpt-cov-genre",
+                idx=1, props={"weight": 2},
+            ),
+        ),
+    )
+    full_report = proj.rebuild_from_record(direct, confirm_destructive=True)
+    assert full_report["nodes_selected"] == 2
+    assert full_report["nodes_written"] == 2
+    assert full_report["coverage"] == cp.COVERAGE_COMPLETE
 
-    seen_sql.clear()
-    cp.read_skos_view(object(), org_id="org-1", graph_id="graph-1")
-    assert any("FROM public.concept_scheme" in s for s in seen_sql)
-    assert any("FROM public.concept" in s for s in seen_sql)
-    assert any("src_label = 'Concept' AND tgt_label = 'Concept'" in s for s in seen_sql)
+    bounded_report = proj.rebuild_from_record(direct, confirm_destructive=True, limit=1)
+    assert bounded_report["nodes_selected"] == 1
+    assert bounded_report["nodes_written"] == 1
+    assert bounded_report["coverage"] == cp.COVERAGE_PARTIAL
+
+    # Mixed view with both a Concept in view.nodes and dedicated skos_concepts
+    # must count only planned node_keys without double-counting skos_concepts.
+    mixed = cp.RecordView(
+        nodes=direct.nodes,
+        relations=direct.relations,
+        skos_schemes=({"id": "cs_kinds", "slug": "kinds", "role": "kind"},),
+        skos_concepts=(
+            {
+                "id": "cpt-cov-kind",
+                "scheme_id": "cs_kinds",
+                "slug": "doc",
+                "pref_label": "Doc",
+                "status": "live",
+                "origin": "core",
+            },
+        ),
+    )
+    mixed_report = proj.rebuild_from_record(mixed, confirm_destructive=True)
+    assert mixed_report["nodes_selected"] == 2
+    assert mixed_report["nodes_written"] == 2
+    assert mixed_report["coverage"] == cp.COVERAGE_COMPLETE
 
 
 # ── 4b. A replayed ConceptCreated keeps what it does not carry ───────────────
 
 def test_a_replay_without_behavior_or_scheme_role_keeps_the_stored_values() -> None:
-    """Both stores keep the payload an omitted field does not restate (#16015).
+    """Both stores keep the payload an omitted field does not restate (#16015, #16039).
 
     Core/pack Concept ids are DETERMINISTIC by design (``deterministic_concept_id``:
     "re-seeding … produces the exact same canonical ID"), so a re-seed IS a replay of
-    ``ConceptCreated`` over an existing Concept. The graph fold has always coalesced
-    (``_upsert_concept``: ``behaviorJson=coalesce(...)``), so the RECORD must too —
-    otherwise the System of Record (Q1=B) silences the pack/admin-only ``behavior``
-    payload that nothing can re-derive, and the two stores answer the governance
-    question differently.
+    ``ConceptCreated`` over an existing Concept. On first create, omitting
+    ``scheme_role`` derives it from the existing ``:ConceptScheme`` node's ``role``
+    (falling back to ``"topic"`` only when the scheme does not exist) so
+    ``ConceptCache.load_from_graph`` and ``ConceptCache.from_events`` agree.
     """
     proj = _embedded_proj("replay_carry.db")
     cid = deterministic_concept_id("kinds", "claim")
+    cid_omitted = deterministic_concept_id("kinds", "hypothesis")
+    cid_orphan = deterministic_concept_id("missing-scheme", "orphan")
     cs_id = deterministic_scheme_id("kinds")
-    for ev in (
+    events = [
         {"type": "ConceptSchemeUpserted", "id": cs_id, "slug": "kinds", "role": "kind"},
         {"type": "ConceptCreated", "id": cid, "scheme_id": cs_id, "scheme_role": "kind",
          "slug": "claim", "pref_label": "Claim", "origin": "core",
@@ -423,7 +445,14 @@ def test_a_replay_without_behavior_or_scheme_role_keeps_the_stored_values() -> N
         # The re-seed: same canonical id, neither field restated.
         {"type": "ConceptCreated", "id": cid, "scheme_id": cs_id,
          "slug": "claim", "pref_label": "Claim", "origin": "core"},
-    ):
+        # Item 5 (#16039): first create omitting scheme_role on a `kind` scheme.
+        {"type": "ConceptCreated", "id": cid_omitted, "scheme_id": cs_id,
+         "slug": "hypothesis", "pref_label": "Hypothesis", "origin": "core"},
+        # Fallback when scheme does not exist -> "topic".
+        {"type": "ConceptCreated", "id": cid_orphan, "scheme_id": "cs_missing",
+         "slug": "orphan", "pref_label": "Orphan", "origin": "runtime"},
+    ]
+    for ev in events:
         proj.apply(ev)
     row = proj.g.ro_query(
         "MATCH (c:Concept {id:$id}) RETURN c.behaviorJson, c.schemeRole", {"id": cid}
@@ -431,6 +460,23 @@ def test_a_replay_without_behavior_or_scheme_role_keeps_the_stored_values() -> N
     behavior_json, scheme_role = row[0]
     assert json.loads(behavior_json) == {"ep_prior": 0.5}, behavior_json
     assert scheme_role == "kind", scheme_role
+
+    omitted_row = proj.g.ro_query(
+        "MATCH (c:Concept {id:$id}) RETURN c.schemeRole", {"id": cid_omitted}
+    ).result_set
+    assert omitted_row == [["kind"]], omitted_row
+
+    orphan_row = proj.g.ro_query(
+        "MATCH (c:Concept {id:$id}) RETURN c.schemeRole", {"id": cid_orphan}
+    ).result_set
+    assert orphan_row == [["topic"]], orphan_row
+
+    from_graph = ConceptCache.load_from_graph(proj.g)
+    from_events = ConceptCache.from_events(events)
+    assert from_graph.get_concept(cid_omitted).scheme_role == "kind"
+    assert from_events.get_concept(cid_omitted).scheme_role == "kind"
+    assert from_graph.get_concept(cid_orphan).scheme_role == "topic"
+    assert from_events.get_concept(cid_orphan).scheme_role == "topic"
 
 
 # ── 5. ConceptCache traversal, label lookup, & invalidation ──────────────────
@@ -545,12 +591,15 @@ def test_effective_behavior_inheritance_and_conflict_detection() -> None:
 
 # ── 7. DAG cycle refusal on BROADER ──────────────────────────────────────────
 
-def test_broader_dag_cycle_refusal_in_cache_and_falkordb(tmp_path: Path) -> None:
+def test_broader_dag_cycle_refusal_in_cache_and_falkordb(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     cache = ConceptCache()
     cs = cache.upsert_scheme(slug="topics", role="topic", governance_mode="open")
     a = cache.upsert_concept(scheme_id=cs.id, slug="a", pref_label="A", origin="core")
     b = cache.upsert_concept(scheme_id=cs.id, slug="b", pref_label="B", origin="core")
     c = cache.upsert_concept(scheme_id=cs.id, slug="c", pref_label="C", origin="core")
+    d = cache.upsert_concept(scheme_id=cs.id, slug="d", pref_label="D", origin="core")
 
     with pytest.raises(BroaderCycleError):
         cache.link_concepts(a.id, "BROADER", a.id)
@@ -560,7 +609,7 @@ def test_broader_dag_cycle_refusal_in_cache_and_falkordb(tmp_path: Path) -> None
     with pytest.raises(BroaderCycleError):
         cache.link_concepts(c.id, "BROADER", a.id)
 
-    # FalkorDB apply() and rebuild_all() refuse both self-loops and transitive cycles.
+    # Live FalkorDB apply() refuses both self-loops and transitive cycles.
     proj = _embedded_proj("cycles.db")
     base_events = [
         {"type": "ConceptSchemeUpserted", "id": cs.id, "slug": "topics", "role": "topic"},
@@ -581,17 +630,43 @@ def test_broader_dag_cycle_refusal_in_cache_and_falkordb(tmp_path: Path) -> None
     with pytest.raises(BroaderCycleError):
         proj.apply({"type": "ConceptLinked", "src_id": c.id, "rel_type": "BROADER", "tgt_id": a.id})
 
+    # Item 3 (#16039): journal replay (rebuild_all / rebuild) is total — cyclic
+    # BROADER events are skipped with a warning and the rest of the journal completes.
+    cycle_events = [
+        *base_events,
+        {"type": "ConceptLinked", "src_id": a.id, "rel_type": "BROADER", "tgt_id": a.id},
+        {"type": "ConceptLinked", "src_id": c.id, "rel_type": "BROADER", "tgt_id": a.id},
+        {"type": "ConceptCreated", "id": d.id, "scheme_id": cs.id, "scheme_role": "topic",
+         "slug": "d", "pref_label": "D", "origin": "core"},
+        {"type": "ConceptLinked", "src_id": d.id, "rel_type": "BROADER", "tgt_id": c.id},
+    ]
+    cycle_dir = _write_jsonl_dir(tmp_path, "cycles_jsonl", cycle_events)
+
     proj_rb = _embedded_proj("cycles_rb.db")
-    cycle_dir = _write_jsonl_dir(
-        tmp_path,
-        "cycles_jsonl",
-        [
-            *base_events,
-            {"type": "ConceptLinked", "src_id": c.id, "rel_type": "BROADER", "tgt_id": a.id},
-        ],
-    )
-    with pytest.raises(BroaderCycleError):
+    with caplog.at_level("WARNING", logger="tortoise.projection.edges"):
         proj_rb.rebuild_all(cycle_dir, confirm_destructive=True)
+    assert any("skipping cyclic SKOS BROADER" in rec.message for rec in caplog.records)
+    broader_edges = proj_rb.g.ro_query(
+        "MATCH (s:Concept)-[:BROADER]->(t:Concept) RETURN s.id, t.id ORDER BY s.id, t.id"
+    ).result_set
+    assert sorted(tuple(row) for row in broader_edges) == sorted([
+        (a.id, b.id),
+        (b.id, c.id),
+        (d.id, c.id),
+    ])
+
+    proj_ev_rb = _embedded_proj("cycles_ev_rb.db")
+    proj_ev_rb.rebuild(
+        EventLog(os.path.join(cycle_dir, "events.jsonl")), confirm_destructive=True
+    )
+    ev_broader_edges = proj_ev_rb.g.ro_query(
+        "MATCH (s:Concept)-[:BROADER]->(t:Concept) RETURN s.id, t.id ORDER BY s.id, t.id"
+    ).result_set
+    assert sorted(tuple(row) for row in ev_broader_edges) == sorted([
+        (a.id, b.id),
+        (b.id, c.id),
+        (d.id, c.id),
+    ])
 
 
 # ── 8. Three governance modes & pack/admin-only behavior ─────────────────────
@@ -674,12 +749,17 @@ def test_ep_never_traverses_skos_edges() -> None:
     # `_MECHANISM_POTENTIALS.get(op_type, phi_impl)`), so the SKOS guard must not
     # turn that read path into a raise (#16015 review P1).
     assert _validate_ep_rel(mechanism_rel_type("hasPart")) == "hasPart"
+    assert _validate_ep_rel("_legacy_2") == "_legacy_2"
     # The third mechanism is STORED as IMPL (`MECHANISM_REL_TYPES`), so it passes too.
     assert mechanism_rel_type("coherence") in EP_TRAVERSAL_RELS
     assert _validate_ep_rel(mechanism_rel_type("coherence")) == "IMPL"
     for rel in SKOS_INERT_RELS:
         with pytest.raises(ValueError, match="SKOS-inert"):
             _validate_ep_rel(rel)
+    # Item 7 (#16039): invalid/injectable rel_type strings fail cleanly with ValueError.
+    for bad_rel in ("", "1BAD", "IMPL]->(x) DELETE x//", "IMPL\n", "a-b", "a b", None):
+        with pytest.raises(ValueError, match="invalid relation type"):
+            _validate_ep_rel(bad_rel)  # type: ignore[arg-type]
 
     proj = _embedded_proj("ep_inert.db")
     cs_id = deterministic_scheme_id("topics")

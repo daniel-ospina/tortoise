@@ -90,12 +90,17 @@ def mechanism_rel_type(op_type: str) -> str:
 #: unconditionally EP-inert (#15781).
 EP_TRAVERSAL_RELS: frozenset[str] = frozenset({"IMPL", "NAND"})
 SKOS_INERT_RELS: frozenset[str] = frozenset({"BROADER", "RELATED", "EXACT_MATCH", "TAGGED"})
+_EP_REL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 def _validate_ep_rel(rel_type: str) -> str:
-    """Refuse a SKOS taxonomy edge as an EP message slot (#15781, #15782).
+    """Validate an EP relationship type before Cypher interpolation (#15781, #15782, #16039).
 
-    ⛔ This is NOT an allowlist over ``EP_TRAVERSAL_RELS``, and the difference is
+    Enforces a bare Cypher identifier allowlist (``^[A-Za-z_][A-Za-z0-9_]*$``)
+    so malformed or injectable ``op_type`` values fail cleanly with ``ValueError``
+    rather than producing Cypher syntax errors, AND refuses SKOS taxonomy edges.
+
+    ⛔ This is NOT a closed allowlist over ``EP_TRAVERSAL_RELS``, and the difference is
     load-bearing: ``mechanism_rel_type`` deliberately KEEPS an unknown ``op_type``'s
     own spelling (the historical IMPL-potential fallback at
     ``_MECHANISM_POTENTIALS.get(op_type, phi_impl)``, and its own docstring says so),
@@ -109,6 +114,11 @@ def _validate_ep_rel(rel_type: str) -> str:
     ``_compute_confidence`` passes ``rel_filter="IMPL|NAND"``); what is refused here is
     the distinct mistake of asking EP to STORE a belief message on a taxonomy edge.
     """
+    if not isinstance(rel_type, str) or not _EP_REL_IDENTIFIER_RE.match(rel_type):
+        raise ValueError(
+            f"EP refuses invalid relation type {rel_type!r}: must be a bare Cypher "
+            "identifier matching ^[A-Za-z_][A-Za-z0-9_]*$"
+        )
     if rel_type in SKOS_INERT_RELS:
         raise ValueError(
             f"EP refuses the SKOS-inert relation type {rel_type!r}: BROADER/RELATED/"
