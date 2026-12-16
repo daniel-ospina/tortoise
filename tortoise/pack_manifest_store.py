@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
+from typing import Any
 
 import yaml
 
@@ -439,10 +440,173 @@ def validate_manifest_for_tenant(
     return validate_manifest(manifest_yaml, installed_manifests=available)
 
 
+def _seed_tenant_manifest_skos(
+    sdk,
+    manifest_data: Mapping[str, Any],
+    *,
+    record_conn: Any | None = None,
+    record_tenant: tuple[str, str] | None = None,
+    available_manifests: Mapping[str, str] | None = None,
+) -> None:
+    """Best-effort SKOS Concept seeding for a just-installed tenant manifest (#16502).
+
+    Seeds the custom manifest's concepts/links into BOTH the FalkorDB hot cache
+    (after core schemes are ensured) and the Postgres record (after core schemes
+    are ensured, with ``HAS_KIND``/``HAS_GENRE`` backfilled).  Failures are
+    logged, never raised: the manifest install itself has already landed.
+    """
+    import contextlib
+
+    proj = None
+    try:
+        proj = sdk._get_proj()
+    except Exception as exc:  # noqa: BLE001, RUF100
+        log.warning("pack manifest %s: graph projection unavailable for SKOS "
+                    "seeding (%s)", manifest_data.get("namespace"), exc)
+    if proj is not None:
+        try:
+            from tortoise.projection import _live_write_scope
+            from tortoise.skos_type_seeder import (
+                ensure_graph_type_schemes_seeded,
+                seed_custom_manifest_to_store,
+            )
+
+            with _live_write_scope("pack_manifest_seed"):
+                ensure_graph_type_schemes_seeded(proj)
+            seed_custom_manifest_to_store(
+                manifest_data, projection=proj,
+                available_manifests=available_manifests,
+            )
+        except Exception as exc:  # noqa: BLE001, RUF100
+            log.warning(
+                "pack manifest %s: FalkorDB SKOS seeding did not run (%s: %s) "
+                "— the manifest is installed; re-upload or restore the pack to retry",
+                manifest_data.get("namespace"), type(exc).__name__, exc,
+            )
+
+    scope = record_tenant
+    if scope is None:
+        try:
+            scope_fn = getattr(sdk, "_pg_record_scope", None)
+            if callable(scope_fn):
+                scope = scope_fn()
+        except Exception:  # noqa: BLE001, RUF100
+            scope = None
+    # Only fall back to a carried `sdk._record_tenant` when the caller
+    # explicitly handed in `record_conn`: when both `record_conn` and
+    # `record_tenant` are omitted, `sdk._pg_record_scope()` is the single
+    # authority so an unarmed SDK (`TORTOISE_RECORD_DSN` unset) exits cleanly
+    # without opening Postgres or logging spurious warnings.
+    if scope is None and record_conn is not None:
+        try:
+            carried = getattr(sdk, "_record_tenant", None)
+            if (isinstance(carried, tuple) and len(carried) == 2
+                    and all(isinstance(x, str) and x for x in carried)):
+                scope = (carried[0], carried[1])
+        except Exception:  # noqa: BLE001, RUF100
+            scope = None
+
+    if (isinstance(scope, (tuple, list)) and len(scope) == 2
+            and isinstance(scope[0], str) and isinstance(scope[1], str)
+            and scope[0] and scope[1]):
+        org_id, graph_id = scope[0], scope[1]
+    else:
+        try:
+            from tortoise import record_writer
+
+            armed = record_writer.record_dsn() is not None
+        except Exception:  # noqa: BLE001, RUF100
+            armed = False
+        if armed:
+            log.warning(
+                "pack manifest %s: Postgres SKOS seeding skipped — no record "
+                "tenant (org_id/graph_id) was resolved for this route",
+                manifest_data.get("namespace"),
+            )
+        return
+
+    def _apply_record(conn: Any, *, owns_conn: bool) -> None:
+        from tortoise.skos_type_seeder import (
+            ensure_record_type_schemes_seeded,
+            mark_record_type_schemes_seeded,
+            seed_custom_manifest_to_store,
+        )
+
+        cache_key = "pack_manifest"
+        try:
+            from tortoise import record_writer
+
+            cache_key = record_writer.record_dsn() or cache_key
+        except Exception:  # noqa: BLE001, RUF100
+            pass
+        core_seeded_ok = False
+        try:
+            try:
+                ensure_record_type_schemes_seeded(
+                    conn, org_id=org_id, graph_id=graph_id,
+                    cache_key=cache_key, defer_mark=True,
+                )
+                core_seeded_ok = True
+            except Exception as seed_exc:  # noqa: BLE001, RUF100
+                # Best-effort core seeding: a stub/fake connection cannot seed,
+                # but the manifest's own seeding below is still attempted (and
+                # is itself idempotent). `core_seeded_ok` stays False so the
+                # tenant is NEVER marked seeded when core seeding failed.
+                log.warning(
+                    "pack manifest %s: core SKOS seeding did not run for %s/%s "
+                    "(%s: %s)",
+                    manifest_data.get("namespace"), org_id, graph_id,
+                    type(seed_exc).__name__, seed_exc,
+                )
+            seed_custom_manifest_to_store(
+                manifest_data, record_conn=conn, org_id=org_id,
+                graph_id=graph_id, backfill_relations=True,
+                available_manifests=available_manifests,
+            )
+            if owns_conn:
+                conn.commit()
+        except Exception:
+            if owns_conn:
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+            raise
+        else:
+            if owns_conn and core_seeded_ok:
+                with contextlib.suppress(Exception):
+                    mark_record_type_schemes_seeded(
+                        org_id=org_id, graph_id=graph_id, cache_key=cache_key,
+                    )
+
+    if record_conn is not None:
+        try:
+            _apply_record(record_conn, owns_conn=False)
+        except Exception as exc:  # noqa: BLE001, RUF100
+            log.warning(
+                "pack manifest %s: Postgres SKOS seeding did not run (%s: %s) "
+                "— the manifest is installed; re-upload or restore the pack to retry",
+                manifest_data.get("namespace"), type(exc).__name__, exc,
+            )
+        return
+    opener = getattr(sdk, "_open_pg_record", None)
+    if not callable(opener):
+        return
+    try:
+        with opener() as conn:
+            _apply_record(conn, owns_conn=True)
+    except Exception as exc:  # noqa: BLE001, RUF100
+        log.warning(
+            "pack manifest %s: Postgres SKOS seeding did not run (%s: %s) "
+            "— the manifest is installed; re-upload or restore the pack to retry",
+            manifest_data.get("namespace"), type(exc).__name__, exc,
+        )
+
+
 def upsert_tenant_manifest(
     sdk, manifest_yaml: str, *,
     extra_manifests: Mapping[str, str] | None = None,
     status: str = "active",
+    record_conn: Any | None = None,
+    record_tenant: tuple[str, str] | None = None,
 ) -> dict:
     """Validate + store a tenant manifest and record its activation state.
 
@@ -471,6 +635,12 @@ def upsert_tenant_manifest(
     ns = result.namespace
     assert ns is not None
     raw = yaml.safe_load(manifest_yaml)
+    # Other installed tenant manifests + this import's siblings are link
+    # targets for the custom manifest's SKOS edges; exclude this namespace so
+    # it is compiled fresh below.
+    available_manifests = dict(_get_tenant_manifest_yamls(sdk))
+    available_manifests.update(extra_manifests or {})
+    available_manifests.pop(ns, None)
     g = _target_graph(sdk, None)
     lock_graph = _resolved_graph_name(sdk, None)
     sha = _sha256(manifest_yaml)
@@ -503,6 +673,13 @@ def upsert_tenant_manifest(
     # Invalidate the tenant-view memo (#1154/#1350).
     with _TENANT_VIEWS_GUARD:
         _TENANT_VIEW_DIRTY.add(_graph_identity(sdk))
+    # #16502: seed the custom manifest's SKOS Concepts/links into both stores
+    # so a custom pack kind's HAS_KIND edge is never silently dropped in
+    # Postgres and the graph cache resolves the custom vocabulary immediately.
+    _seed_tenant_manifest_skos(
+        sdk, raw, record_conn=record_conn, record_tenant=record_tenant,
+        available_manifests=available_manifests,
+    )
     return {"namespace": ns, "version": str(raw.get("version", "0.1.0")),
             "status": status, "source": "custom"}
 
