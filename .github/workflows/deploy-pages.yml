@@ -304,6 +304,7 @@ jobs:
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
           rsync -a \
+            --include='/setup.md' \
             --exclude='/apps/' \
             --exclude='/migrations/' \
             --exclude='node_modules/' \

@@ -45,9 +45,9 @@ from tests.e2e.dialog_tile_key import ARIA_LABEL_SEPARATOR, tile_key_for_dialog_
 #: `website/apps/dashboard/src/integrationsGrid.js` renders
 #: ``<name> <em dash> <state word>``.
 RENDERED = [
-    ("supabase_org", "Supabase \u2014 coming soon"),
-    ("slack", "Slack \u2014 coming soon"),
-    ("linear", "Linear \u2014 coming soon"),
+    ("supabase_org", "Supabase \u2014 Show interest"),
+    ("slack", "Slack \u2014 Show interest"),
+    ("linear", "Linear \u2014 Show interest"),
 ]
 
 

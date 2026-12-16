@@ -201,7 +201,7 @@ test('#8670: each of the six dialogs makes the background inert while open', () 
     ['captured-session delete', 'sessionDeleteDialogRef', 'applyBackgroundInert(el, document)', 'sessionDeleteArmed'],
     ['key-create', 'keyModalDialogRef', 'applyBackgroundInert(el, document)', 'keyModalOpen'],
     ['graph delete', 'graphDeleteDialogRef', 'applyBackgroundInert(el, document)', 'graphDeleteArmed'],
-    ['integration coming-soon', 'comingSoonDialogRef', 'applyBackgroundInert(el, document)', 'comingSoonKey'],
+    ['integration coming-soon', 'comingSoonDialogRef', 'applyBackgroundInert(el, document)', 'dialogArmed'],
     ['integration source modal', 'sourceModalDialogRef', 'applyBackgroundInert(el, document)', 'sourceModalArmed'],
   ]
   for (const [name, ref, call, dep] of inline) {
@@ -464,7 +464,7 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
   }
   // The three whose close helpers are arrow functions (not declarations).
   assert.match(mainJsx,
-    /const closeComingSoon = \(\) => \{[\s\S]{0,600}?comingSoonInertRef\.current\(\)[\s\S]{0,300}?requestAnimationFrame\(\(\) => restoreFocus\(comingSoonRestoreRef\)\)/,
+    /const closeComingSoon = \(\) => \{[\s\S]{0,500}?comingSoonInertRef\.current\(\)[\s\S]{0,220}?requestAnimationFrame\(\(\) => \{[\s\S]{0,140}?restoreFocus\(comingSoonRestoreRef\)/,
     'integration coming-soon: release before the deferred restore')
   assert.match(mainJsx,
     /onCancel=\{\(\) => \{[\s\S]{0,700}?deleteAccountInertRef\.current\(\)[\s\S]{0,200}?restoreFocus\(deleteAccountRestoreRef\)/,

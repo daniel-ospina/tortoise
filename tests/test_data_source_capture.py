@@ -43,8 +43,11 @@ import ast
 import asyncio
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -53,6 +56,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests._verdict import verdict_async_client, verdict_client
+from tests.fake_control_plane import FakeControlPlane
 from tortoise import demand, hosted_api
 from tortoise.hosted_api import app
 from tortoise.telegram_push import TelegramPushError
@@ -1205,3 +1209,242 @@ def test_the_e2e_poll_pumps_the_dispatcher_and_never_sleeps() -> None:
         "the exactly-once pin must survive as an ASSERT, with the observed count "
         "in its message (the pre-fix message read `False`, which named neither "
         "0 nor 2)")
+
+# ── #15900: real session membership resolution + Organization isolation ──
+
+def _signup_org(client) -> str:
+    response = client.post("/v1/agent/signup", json={})
+    assert response.status_code == 200, response.text
+    return response.json()["org_id"]
+
+
+@pytest.fixture
+def session_orgs(tmp_path, monkeypatch, telegram):
+    """Real get_current_org_session_ungated + _session_pinned_org over an
+    isolated control plane. Only the session identity, backing data and
+    Telegram transport are fixtures; the demand routes and membership gate are
+    the real ones."""
+    import tortoise.notify as notify_mod
+    import tortoise.session_auth as sa
+    import tortoise.supabase_control as sc
+
+    monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "supabase")
+    monkeypatch.setenv("RATE_LIMIT_DISABLED", "1")
+    monkeypatch.setenv("TORTOISE_SIGNUP_IP_LIMIT", "10")
+    for name in (*_ENV_KEYS, "FASTAPI_INTERNAL_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(hosted_api, "_ANALYTICS_FALLBACK_PATH",
+                        str(tmp_path / "analytics_fallback.jsonl"))
+    fake = FakeControlPlane()
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
+    monkeypatch.setattr(hosted_api, "_org_node_sync_limits", lambda oid: {})
+    async def _noop(*args, **kwargs):
+        return None
+    monkeypatch.setattr(hosted_api, "_abuse_post_auth", _noop)
+    monkeypatch.setattr(notify_mod, "notify_abuse", lambda *args, **kwargs: None)
+    hosted_api._SIGNUP_BUCKETS.clear()
+    demand.DEMAND_MARKERS.reset()
+    user_id = str(uuid.uuid4())
+    second_member = str(uuid.uuid4())
+    current = {"user_id": user_id}
+
+    async def _fake_session(request):
+        uid = current["user_id"]
+        return {"user_id": uid, "email": f"{uid}@example.com", "sub": uid}
+    monkeypatch.setattr(sa, "verify_session_jwt", _fake_session)
+
+    def as_user(uid: str) -> None:
+        current["user_id"] = uid
+
+    with verdict_client(app) as client:
+        org_a = _signup_org(client)
+        org_b = _signup_org(client)
+        for org_id in (org_a, org_b):
+            fake.tables.setdefault("org_memberships", []).append({
+                "id": str(uuid.uuid4()), "org_id": org_id, "user_id": user_id,
+                "role": "owner", "status": "active",
+                "created_at": "2026-01-01T00:00:00Z",
+                "identity": None, "lookup_hash": None,
+            })
+        # A second, fresh member of org_a only (not org_b).
+        fake.tables["org_memberships"].append({
+            "id": str(uuid.uuid4()), "org_id": org_a, "user_id": second_member,
+            "role": "member", "status": "active",
+            "created_at": "2026-01-01T00:00:00Z",
+            "identity": None, "lookup_hash": None,
+        })
+        client._jsonl = tmp_path / "analytics_fallback.jsonl"
+        yield client, org_a, org_b, telegram, as_user, second_member
+    hosted_api._SIGNUP_BUCKETS.clear()
+    demand.DEMAND_MARKERS.reset()
+
+
+def test_session_membership_pins_both_verbs_and_isolates_organizations(session_orgs):
+    client, org_a, org_b, (tg_calls, _tg_state), as_user, second_member = session_orgs
+    org_c = "zz-nonmember-org"
+    headers = {"Authorization": "Bearer eyJ.sess"}
+    body = {"integration_key": KEY_A, "action": "click", "surface": "settings"}
+
+    # Both real verbs resolve memberships[?org_id=] for A and B.
+    assert client.get(f"/v1/data-sources/demand?org_id={org_a}", headers=headers).json()["demand"] == []
+    assert client.get(f"/v1/data-sources/demand?org_id={org_b}", headers=headers).json()["demand"] == []
+
+    posted = client.post(
+        f"/v1/data-sources/demand?org_id={org_b}", headers=headers, json=body)
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["ok"] is True
+
+    # Only B has the interest; A and a nonmember C see none.
+    b_rows = client.get(f"/v1/data-sources/demand?org_id={org_b}", headers=headers).json()["demand"]
+    a_rows = client.get(f"/v1/data-sources/demand?org_id={org_a}", headers=headers).json()["demand"]
+    assert [row["integration_key"] for row in b_rows] == [KEY_A]
+    assert b_rows[0]["click_count"] == 1
+    assert a_rows == []
+
+    # A's own write stays in A and does not leak to B.
+    posted_a = client.post(
+        f"/v1/data-sources/demand?org_id={org_a}", headers=headers,
+        json={**body, "integration_key": KEY_B})
+    assert posted_a.status_code == 200, posted_a.text
+    a_rows = client.get(f"/v1/data-sources/demand?org_id={org_a}", headers=headers).json()["demand"]
+    b_rows = client.get(f"/v1/data-sources/demand?org_id={org_b}", headers=headers).json()["demand"]
+    assert [row["integration_key"] for row in a_rows] == [KEY_B]
+    assert [row["integration_key"] for row in b_rows] == [KEY_A]
+
+    # A confirmed replay for B records once for that Organization.
+    replay_body = {**body, "integration_key": KEY_B}
+    replay = client.post(
+        f"/v1/data-sources/demand?org_id={org_b}", headers={**headers, "X-Idempotency-Key": "idem-b"},
+        json=replay_body)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["replayed"] is False
+    replay2 = client.post(
+        f"/v1/data-sources/demand?org_id={org_b}", headers={**headers, "X-Idempotency-Key": "idem-b"},
+        json=replay_body)
+    assert replay2.status_code == 200, replay2.text
+    assert replay2.json()["replayed"] is True
+    b_rows = client.get(f"/v1/data-sources/demand?org_id={org_b}", headers=headers).json()["demand"]
+    assert {row["integration_key"]: row["click_count"] for row in b_rows} == {KEY_A: 1, KEY_B: 1}
+
+    # Nonmember C is refused by the REAL membership gate on both verbs, with
+    # no record row and no notification.
+    rows_before = len(_demand_events(client))
+    calls_before = len(tg_calls)
+    denied_get = client.get(f"/v1/data-sources/demand?org_id={org_c}", headers=headers)
+    denied_post = client.post(
+        f"/v1/data-sources/demand?org_id={org_c}", headers=headers, json=body)
+    assert denied_get.status_code == 403, denied_get.text
+    assert denied_post.status_code == 403, denied_post.text
+    assert len(_demand_events(client)) == rows_before
+    assert len(tg_calls) == calls_before
+
+    # A fresh member of org_a sees the Organization's admitted rows and their
+    # own intentional click records independently (distinct key -> second row),
+    # while org_b still refuses them — Org history never grants membership.
+    as_user(second_member)
+    visible = client.get(f"/v1/data-sources/demand?org_id={org_a}", headers=headers)
+    assert visible.status_code == 200, visible.text
+    assert {row["integration_key"]: row["click_count"] for row in visible.json()["demand"]} == {
+        KEY_B: 1}
+    fresh_click = client.post(
+        f"/v1/data-sources/demand?org_id={org_a}",
+        headers={**headers, "X-Idempotency-Key": "member-two-click"},
+        json={**body, "integration_key": KEY_B})
+    assert fresh_click.status_code == 200, fresh_click.text
+    assert fresh_click.json()["replayed"] is False
+    assert fresh_click.json()["click_count"] == 2
+    denied_other_org = client.get(f"/v1/data-sources/demand?org_id={org_b}", headers=headers)
+    assert denied_other_org.status_code == 403, denied_other_org.text
+
+def test_isolated_store_reader_measures_marker_expiry_restart_and_distinct_intent(
+        tmp_path, monkeypatch):
+    """Measure real records through the demand reader with an isolated store.
+
+    Processes:
+      * a lost reply is replayed with the same request identity inside the
+        marker window -> one record;
+      * past the 300 s marker window the same identity records again (the
+        process-local marker's documented limit);
+      * a distinct intentional request (new identity) records a separate row;
+      * a REAL child-process restart against the same store loses the
+        process-local marker too, so the same identity records again
+    All measured by the real GET reader over a synthetic local JSONL store.
+    """
+    monkeypatch.setattr(hosted_api, "_ANALYTICS_FALLBACK_PATH",
+                        str(tmp_path / "analytics_fallback.jsonl"))
+    for name in (*_ENV_KEYS, "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
+                 "FASTAPI_INTERNAL_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    import tortoise.telegram_push as tp
+    monkeypatch.setattr(tp, "send_message", lambda *a, **kw: {"ok": True})
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(demand.DEMAND_MARKERS, "_clock", lambda: clock["now"])
+    demand.DEMAND_MARKERS.reset()
+    app.dependency_overrides[hosted_api.get_current_org_session_ungated] = (
+        lambda: TEAM)
+    headers = {"X-Idempotency-Key": "isolated-click-1"}
+    try:
+        with verdict_client(app) as c:
+            # Lost reply replayed within the window -> still one record.
+            assert _post(c, headers=headers).json()["replayed"] is False
+            replay = _post(c, headers=headers)
+            assert replay.status_code == 200, replay.text
+            assert replay.json()["replayed"] is True
+            assert replay.json()["click_count"] == 1
+
+            # Marker expiry (>300 s): same identity records a second row.
+            clock["now"] += demand.DEMAND_IDEMPOTENCY_WINDOW_S + 1.0
+            expired = _post(c, headers=headers)
+            assert expired.status_code == 200, expired.text
+            assert expired.json()["replayed"] is False
+            assert expired.json()["click_count"] == 2
+
+            # Distinct intentional request -> a third row.
+            distinct = _post(c, headers={"X-Idempotency-Key": "isolated-click-2"})
+            assert distinct.status_code == 200, distinct.text
+            assert distinct.json()["click_count"] == 3
+
+            # Real process restart: a child Python process with a fresh
+            # process-local marker set and the SAME isolated store posts the
+            # same identity, so the marker loss records a fourth row.
+            store = tmp_path / "analytics_fallback.jsonl"
+            out_path = tmp_path / "restart-result.json"
+            script = (
+                "import json, sys\n"
+                "from fastapi.testclient import TestClient\n"
+                "from tortoise import hosted_api\n"
+                "from tortoise.hosted_api import app\n"
+                "hosted_api._ANALYTICS_FALLBACK_PATH = sys.argv[1]\n"
+                "team = {'org_id': 'test-team-3514', 'tier': 'free', 'key_id': 'k1'}\n"
+                "app.dependency_overrides[hosted_api.get_current_org_session_ungated] = lambda: team\n"
+                "with TestClient(app) as c:\n"
+                "    post = c.post('/v1/data-sources/demand',\n"
+                "        json={'integration_key': 'slack', 'action': 'click', 'surface': 'grid'},\n"
+                "        headers={'X-Idempotency-Key': 'isolated-click-2'})\n"
+                "    read = c.get('/v1/data-sources/demand')\n"
+                "    json.dump({'post': post.json(), 'read': read.json()}, open(sys.argv[2], 'w'))\n"
+            )
+            child_env = os.environ.copy()
+            child_env.pop("TORTOISE_API_KEY", None)
+            child_env["TORTOISE_SECRET_PEPPER"] = "test-static-pepper"
+            subprocess.run(
+                [sys.executable, "-c", script, str(store), str(out_path)],
+                cwd=str(Path(__file__).resolve().parents[1]),
+                env=child_env, check=True, capture_output=True, text=True,
+                timeout=60,
+            )
+            child = json.loads(out_path.read_text())
+            assert child["post"]["replayed"] is False, child["post"]
+            assert child["post"]["click_count"] == 4, child["post"]
+            assert {row["integration_key"]: row["click_count"]
+                    for row in child["read"]["demand"]} == {KEY_A: 4}
+
+            # The parent process's reader over the same isolated store agrees.
+            rows = c.get("/v1/data-sources/demand").json()["demand"]
+            assert {row["integration_key"]: row["click_count"] for row in rows} == {KEY_A: 4}
+            assert rows[0]["org_count"] == 1
+    finally:
+        app.dependency_overrides.pop(
+            hosted_api.get_current_org_session_ungated, None)
+        demand.DEMAND_MARKERS.reset()
