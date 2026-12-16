@@ -52433,10 +52433,13 @@ class TortoiseSDK:
         the ordinary positive summary and neutral repository fields (#16155);
         a proven-empty repo (a complete `count()` of 0) -> repo_not_indexed. An
         out-of-domain `limit` (not a positive int) is REFUSED with `ValueError`
-        before any work — the ONE input this method refuses ITSELF. Every other
-        failure, including a graph-service fault, PROPAGATES: this body has no
-        try/except. Conversion is the BOUNDARY's job (_safe → dict, REST → 500).
-        data_points never exceeds `limit` rows (repo-stage append is capped).
+        before any work — the ONE input this method refuses ITSELF. The optional
+        absence-proof checks (fallback snapshot state, record probe, scope and
+        record configuration resolution) catch their own failures and decline
+        to the ordinary search; every real failure — including a graph-service
+        fault and a repository-read fault — PROPAGATES. Conversion is the
+        BOUNDARY's job (_safe → dict, REST → 500). data_points never exceeds
+        `limit` rows (repo-stage append is capped).
 
         #8447 — every reply carries `truncated`, true when `data_points` are NOT
         the whole set this read matched. THREE seams make it true and the caller
@@ -52474,11 +52477,112 @@ class TortoiseSDK:
             raise ValueError(
                 f"issue_insight: limit must be a positive int, got {limit!r}")
         proj = self._get_proj()
-        count_rows = proj.g.query(
-            "MATCH (n:Point) WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-            "RETURN count(n)"
-        ).result_set
-        total_points = int(count_rows[0][0]) if count_rows else 0
+
+        # #16154: decide BEFORE the mandatory graph count whether this request
+        # may use the proven-absence shortcut. Malformed arguments are never
+        # evaluated early: an ineligible input keeps its original failure site
+        # and the original graph read below.
+        _absence_valid = False
+        _absence_text = None
+        _absence_repo_key = None
+        _absence_scope = None
+        _absence_dsn = None
+        _absence_probe = None
+        _absence_fallback_mod = None
+        _absence_fb_token = None
+        _absence_namespace = getattr(self, "_namespace", None)
+        if (isinstance(title, str) and title.strip()
+                and (body is None or isinstance(body, str))
+                and isinstance(repo, str)):
+            _repo_key_try = repo.strip().rstrip("/") or None
+            if _repo_key_try and max(limit * 5, 20) <= 10000:
+                _absence_repo_key = _repo_key_try
+                _absence_text = " ".join(
+                    p for p in (title or "", body or "")
+                    if p and p.strip()).strip()
+                _absence_valid = True
+        if _absence_valid:
+            try:
+                from .state_intent import detect_state_question
+                if detect_state_question(_absence_text).population is not None:
+                    _absence_valid = False
+            except Exception:
+                _absence_valid = False
+        if _absence_valid:
+            try:
+                from .embeddings import EmbeddingModel
+                if EmbeddingModel._embedder_required():
+                    _absence_valid = False
+            except Exception:
+                _absence_valid = False
+        if _absence_valid:
+            try:
+                from . import fallback_snapshot as _fb_mod
+                _absence_fallback_mod = _fb_mod
+                _absence_fb_token = _fb_mod._absence_proof_token(
+                    proj, _absence_namespace)
+                if _absence_fb_token is None:
+                    _absence_valid = False
+            except Exception:
+                _absence_valid = False
+        if _absence_valid:
+            try:
+                from . import record_vector as _record_vector
+                from . import record_writer as _record_writer
+                _dsn_try = _record_writer.record_dsn()
+                if _dsn_try is None:
+                    _absence_dsn = None
+                elif isinstance(_dsn_try, str) and _dsn_try.strip():
+                    _absence_dsn = _dsn_try
+                    _scope_try = _record_vector._resolve_scope(
+                        carried=getattr(self, "_record_tenant", None))
+                    _org = getattr(_scope_try, "org_id", None)
+                    _graph = getattr(_scope_try, "graph_id", None)
+                    if (isinstance(_org, str) and _org
+                            and isinstance(_graph, str) and _graph):
+                        _absence_scope = (_org, _graph)
+                    else:
+                        _absence_valid = False
+                else:
+                    _absence_valid = False
+            except Exception:
+                _absence_valid = False
+        _absence_configured = _absence_dsn is not None
+        _absence_use_combined = False
+        if _absence_valid:
+            if _absence_configured:
+                from .issue_insight_absence import start_record_absence_probe
+                _absence_probe = start_record_absence_probe(
+                    _absence_dsn, _absence_scope[0], _absence_scope[1])
+                if _absence_probe is None:
+                    _absence_valid = False
+                elif _absence_probe.wait_first():
+                    _absence_use_combined = True
+                else:
+                    _absence_probe.abort()
+                    _absence_probe = None
+                    _absence_valid = False
+            else:
+                _absence_use_combined = True
+
+        if _absence_use_combined:
+            try:
+                count_rows = proj._ro_query(
+                    "MATCH (n:Point) RETURN "
+                    "count(CASE WHEN n.is_operator IS NULL OR "
+                    "n.is_operator = false THEN 1 ELSE NULL END), count(n)"
+                ).result_set
+                total_points = int(count_rows[0][0]) if count_rows else 0
+            except BaseException:
+                if _absence_probe is not None:
+                    _absence_probe.abort()
+                raise
+        else:
+            count_rows = proj.g.query(
+                "MATCH (n:Point) WHERE (n.is_operator IS NULL OR n.is_operator = false) "
+                "RETURN count(n)"
+            ).result_set
+            total_points = int(count_rows[0][0]) if count_rows else 0
 
         # #8447: the TRUNCATION marker's sink for THIS response. Seeded COMPLETE
         # so every return below is a POSITIVE claim rather than an un-marked
@@ -52501,6 +52605,76 @@ class TortoiseSDK:
             response.update(_truncation_field(_trunc_out))
             return response
 
+        # #16154: close the proven-absence bracket around the graph count.
+        # Every uncertain observation declines to ordinary search; no negative
+        # is cached for a later request.
+        _absence_skipped_search = False
+        _absence_repo_stats = None
+        if _absence_use_combined:
+            _absence_ok = False
+            try:
+                if (isinstance(count_rows, (list, tuple))
+                        and len(count_rows) == 1):
+                    _row = count_rows[0]
+                    if (isinstance(_row, (tuple, list))
+                            and len(_row) == 2):
+                        _non_op, _all_points = _row
+                        _absence_ok = (
+                            type(_non_op) is int
+                            and type(_all_points) is int
+                            and _non_op == 0 and _all_points == 0)
+            except Exception:
+                _absence_ok = False
+            if _absence_ok:
+                try:
+                    _fb_after = _absence_fallback_mod._absence_proof_token(
+                        proj, _absence_namespace)
+                except Exception:
+                    _fb_after = None
+                if _fb_after is None or _fb_after != _absence_fb_token:
+                    _absence_ok = False
+            if _absence_ok:
+                try:
+                    if (self._get_proj() is not proj
+                            or getattr(self, "_namespace", None)
+                            != _absence_namespace):
+                        _absence_ok = False
+                except Exception:
+                    _absence_ok = False
+            if _absence_ok:
+                try:
+                    from . import record_vector as _record_vector
+                    from . import record_writer as _record_writer
+                    _dsn2 = _record_writer.record_dsn()
+                    if _dsn2 != _absence_dsn:
+                        _absence_ok = False
+                    elif _absence_configured:
+                        _scope2 = _record_vector._resolve_scope(
+                            carried=getattr(self, "_record_tenant", None))
+                        _org2 = getattr(_scope2, "org_id", None)
+                        _graph2 = getattr(_scope2, "graph_id", None)
+                        if (_org2, _graph2) != _absence_scope:
+                            _absence_ok = False
+                except Exception:
+                    _absence_ok = False
+            if _absence_probe is not None:
+                if _absence_ok:
+                    _absence_probe.signal_count_done()
+                    if not _absence_probe.wait_second():
+                        _absence_ok = False
+                else:
+                    _absence_probe.abort()
+                _absence_probe = None
+            if _absence_ok:
+                _absence_repo_stats = self._issue_insight_repo_issues(
+                    proj, _absence_repo_key)
+                try:
+                    from .issue_insight_absence import valid_positive_history
+                    _absence_skipped_search = valid_positive_history(
+                        _absence_repo_stats, _absence_repo_key)
+                except Exception:
+                    _absence_skipped_search = False
+
         text = " ".join(p for p in (title or "", body or "") if p and p.strip()).strip()
         semantic_hits: list[dict] = []
         #: hits that cleared the relevance gate, BEFORE the `[:limit]` cut — the
@@ -52517,7 +52691,15 @@ class TortoiseSDK:
         #: the marker — the round-2 defect, and what this variable must not
         #: reintroduce (#8447 review round 5, P3).
         _exact = False
-        if text:
+        if _absence_skipped_search:
+            # Complete proof: no Point can match, so the repository evidence
+            # already obtained is reused and the assembly below runs unchanged
+            # with no Point hits. The sink is already seeded with the normal
+            # COMPLETE marker; no hit was dropped and no total is invented, so
+            # this branch is a no-op and `_exact` (read only by the `elif text`
+            # arm below) needs no assignment here.
+            pass
+        elif text:
             # Fetch a wider candidate pool than `limit` (review P3): the gate
             # below filters post-retrieval, so a relevant hit ranked just past
             # the limit would otherwise be invisible at small limits.
@@ -52595,8 +52777,11 @@ class TortoiseSDK:
         # produce `repo_not_indexed` over a stage that never ran — that would be
         # a fabricated zero, the exact polarity this fix removes (#16155 review).
         repo_key = (repo or "").strip().rstrip("/") or None
-        repo_stats = (self._issue_insight_repo_issues(proj, repo_key)
-                      if repo_key else None)
+        if repo_key and _absence_repo_stats is not None:
+            repo_stats = _absence_repo_stats
+        else:
+            repo_stats = (self._issue_insight_repo_issues(proj, repo_key)
+                          if repo_key else None)
         repo_prior = bool(repo_stats and repo_stats["prior_issues"])
 
         # #16155: the old empty reply may not erase a hit the caller already
