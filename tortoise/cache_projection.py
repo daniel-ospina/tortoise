@@ -1375,6 +1375,13 @@ class LifecycleEvent:
     #: per-label, not global).
     target_id: str | None = None
     target_label: str | None = None
+    #: #16224 — a connector event's carried stable Object id (``targetObjectId``).
+    #: When present the event folds by THIS id, never by its ``object_name`` (a
+    #: same-named manual `pm:issue` shares the name and must stay untouched).
+    #: Distinct from ``target_id``: that is the state-op/birth coordinate, matched
+    #: WITH a label; this is an Object id carried by an EventRecorded and needs no
+    #: label test (ids are per-label, and the connector leg is `:Object`-only).
+    target_object_id: str | None = None
     #: #9974 — the FOURTH `status` writer: the CREATION record's own payload.
     #: `ObjectRegistered` / `SubjectAdded` is a `NodeSnapshot` (`record_projection`)
     #: whose `status` reaches neither a column (there is none) nor the props tail
@@ -3225,6 +3232,11 @@ _LIFECYCLE_EVENTS_SQL = (
     "SELECT seq, event_type, "
     f"       {_PAYLOAD_EVENT} ->> 'eventKind' AS event_kind, "
     f"       {_PAYLOAD_EVENT} ->> 'object'    AS object_name, "
+    # #16224: the stable id a connector event carries so the replay folds the
+    # lifecycle onto ONE Object by id rather than by display name (which a
+    # same-named manual `pm:issue` shares). Older records leave this NULL and
+    # keep the name-keyed path below.
+    f"       {_PAYLOAD_EVENT} ->> 'targetObjectId' AS target_object_id, "
     f"       {_PAYLOAD_EVENT} -> 'about_entities' AS about_entities, "
     f"       {_PAYLOAD_EVENT} -> 'aboutEntities'  AS about_entities_camel, "
     # #9974: the OTHER `status` writer. `EntityMutated op=restatus` is a
@@ -3520,6 +3532,13 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
             # (review P2, same reader).
             about_names=(_as_names(row.get("about_entities"))
                          or _as_names(row.get("about_entities_camel"))),
+            # #16224: the carried stable Object id — present only on records a
+            # newer producer minted. NULL here keeps the name-keyed fold below.
+            target_object_id=(
+                row.get("target_object_id")
+                if isinstance(row.get("target_object_id"), str)
+                and row.get("target_object_id")
+                else None),
         ))
     out.sort(key=lambda e: e.seq)
     return tuple(out)
@@ -3655,12 +3674,26 @@ def apply_event_stream_folds(
         return nodes_t
     by_target: dict[str, list[LifecycleEvent]] = {}
     by_id: dict[str, list[LifecycleEvent]] = {}
+    # #16224: connector events that carry a stable Object id fold by THAT id,
+    # never by their display name (a same-named manual `pm:issue` shares the
+    # name and must stay untouched). Distinct from `by_id` (state ops + birth,
+    # label-matched) — this coordinate is an EventRecorded's own target id.
+    by_object_id: dict[str, list[LifecycleEvent]] = {}
     for event in sorted(events, key=lambda e: e.seq):
-        for name, _explicit in event.targets():
-            by_target.setdefault(name, []).append(event)
+        if event.target_object_id:
+            by_object_id.setdefault(event.target_object_id, []).append(event)
+            # `about_entities` stay loose by-name mentions (the live fold's
+            # `about_names` arm folds them by name); only the explicit `object`
+            # is pinned to the stable id.
+            for _about in event.about_names:
+                if isinstance(_about, str) and _about:
+                    by_target.setdefault(_about, []).append(event)
+        else:
+            for name, _explicit in event.targets():
+                by_target.setdefault(name, []).append(event)
         if event.target_id:
             by_id.setdefault(event.target_id, []).append(event)
-    if not by_target and not by_id:
+    if not by_target and not by_id and not by_object_id:
         return nodes_t
 
     if index is None:
@@ -3701,10 +3734,18 @@ def apply_event_stream_folds(
                   if e.target_label == node.label)
             if isinstance(node.key, str) else ()
         )
-        if not events_for and not by_id_for:
+        # #16224: the id-pinned connector coordinate — no label test, because
+        # `target_object_id` is an Object id carried by an EventRecorded and the
+        # connector leg below is `:Object`-only.
+        by_object_id_for = (
+            tuple(by_object_id.get(node.key, ()))
+            if isinstance(node.key, str) else ()
+        )
+        if not events_for and not by_id_for and not by_object_id_for:
             out.append(node)
             continue
-        evs = sorted(list(events_for or ()) + list(by_id_for),
+        evs = sorted(list(events_for or ()) + list(by_id_for)
+                     + list(by_object_id_for),
                      key=lambda e: e.seq)
         # The record can carry ONE terminal value of its own (`superseded`, from
         # DERIVED_FROM_RECORD's carriers), and a supersession beats any stream
@@ -3979,7 +4020,14 @@ def apply_event_stream_folds(
                         continue
                     if not _is_terminal_object_word(status):
                         status = fold_target.target
-            if event.object_name == name:
+            # #16224: an id-pinned connector event folds THIS node when its
+            # carried stable id names it — even when the display name differs,
+            # and never when only the name matches (the name is no longer the
+            # coordinate for an id-pinned event).
+            matches_by_id = (
+                event.target_object_id is not None
+                and event.target_object_id == node.key)
+            if event.object_name == name or matches_by_id:
                 builtin_stage = builtin_fold_stage(event.event_kind)
                 # The same STATUS-terminal latch the live built-in arm applies
                 # (`entities.py::_fold_object_status`: a terminal stored word

@@ -7127,6 +7127,22 @@ class _EntityHandlers:
         )
         return _g_res
 
+    def _object_id_exists(self, object_id: str) -> bool:
+        """True when an :Object with this id exists (ANY status).
+
+        #16224: the gate a carried ``targetObjectId`` must clear before the fold
+        trusts it. An exact-id address is unambiguous even when the carrier is
+        terminal; the only way it fails is when the producer's id is stale (an
+        Object that was never registered, or deleted). Returning False there
+        routes the caller back to the name-resolve path, which refuses an
+        ambiguous name rather than guessing.
+        """
+        rows = self.g.query(
+            "MATCH (o:Object {id:$id}) RETURN count(o) AS n",
+            params={"id": object_id},
+        ).result_set
+        return bool(rows and rows[0][0])
+
     def _fold_object_status(self, name: str | None, event_kind: str, *,
                             about_names=(), object_id: str | None = None,
                             object_is_entity: bool = True) -> None:
@@ -7931,9 +7947,22 @@ class _EntityHandlers:
             # stays unwired and a fail-closed record is entered; the producer
             # registers what it references (D9).
             from tortoise.entity_identity import resolve_fold_name
-            stub_id = resolve_fold_name(self.g, "Object", obj,
-                                        context="EventRecorded.object",
-                                        mention=True)
+            # #16224: a producer that KNOWS the stable id carries it as
+            # `targetObjectId` (the id `issue_to_object` registers). Honor it so
+            # the produces edge and the status fold address that Object by id —
+            # never by display name, which a same-named manual `pm:issue`
+            # shares. The id wins ONLY when it names an existing Object; a stale
+            # or absent id falls back to the name resolve, which refuses an
+            # ambiguous name rather than guessing.
+            target_object_id = inner.get("targetObjectId")
+            if (_writable_id(target_object_id)
+                    and isinstance(target_object_id, str)
+                    and self._object_id_exists(target_object_id)):
+                stub_id = target_object_id
+            else:
+                stub_id = resolve_fold_name(self.g, "Object", obj,
+                                            context="EventRecorded.object",
+                                            mention=True)
             if stub_id:
                 self.g.query(
                     "MATCH (o:Object {id:$id}), (e:Event {eventId:$eid}) "

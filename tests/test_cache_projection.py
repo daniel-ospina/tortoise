@@ -2082,6 +2082,7 @@ def _project_journal_rows(sql: str, rows, params):
             row["event_type"] = row.get("event_type") or src.get("type")
             row["event_kind"] = src.get("eventKind")
             row["object_name"] = src.get("object")
+            row["target_object_id"] = src.get("targetObjectId")
             row["about_entities"] = src.get("about_entities")
             row["about_entities_camel"] = src.get("aboutEntities")
             row["label"] = src.get("label")
@@ -2929,6 +2930,38 @@ def test_the_record_folds_a_connector_lifecycle_onto_the_objects_status():
                              "object_kind": "issue"})
     assert "pipelineStageId" not in cp.apply_event_stream_folds(
         [other], [_lifecycle("issue-1", "github.issue.closed", 1)])[0].props
+
+
+def test_a_carried_stable_id_folds_the_one_object_not_every_same_named_carrier():
+    """#16224: the record-replay coordinate `target_object_id` pins a connector
+    close to ONE Object by id — a same-named manual `pm:issue` stays untouched.
+
+    Two Objects share the display name `example/widgets-2#7`: the imported issue
+    carries the stable id `github-issue-example/widgets-2-7` while a manual
+    `pm:issue` mints an opaque id. The close event carries `target_object_id`,
+    so the replay folds ONLY the imported Object by id — never the name-matched
+    carrier (the live fold's id-address rule, replayed).
+    """
+    imported = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7", "object_kind": "pm:issue",
+                   "props": {}})
+    manual = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "example/widgets-2#7",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(
+        seq=1, event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="github-issue-example/widgets-2-7")
+    folded = cp.apply_event_stream_folds((imported, manual), (close,))
+    by_key = {n.key: n.props for n in folded}
+    _assert_folded_stage(
+        by_key["github-issue-example/widgets-2-7"], "done",
+        closed=True, outcome="completed")
+    assert "pipelineStageId" not in by_key["manual-1"], (
+        "the same-named manual `pm:issue` was folded by the imported issue's "
+        "close — `target_object_id` must pin the fold to the imported Object")
+
 
 
 def test_read_record_view_folds_the_event_stream_onto_the_object():

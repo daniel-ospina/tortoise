@@ -2042,9 +2042,21 @@ class GitHubIndexer:
             if "pull_request" in item:
                 stats["events_minted"] += self._project_pr(sdk, proj, repo, item)["events_minted"]
             else:
+                # #16224: open a non-folded-event collector so a lifecycle
+                # write the projection REFUSES (an `ambiguous-entity-name` /
+                # `unregistered-reference` identity miss) is surfaced as an
+                # explicit per-issue error instead of a silent 0-error run.
+                # The collector is a thread-local ContextVar opened on THIS
+                # worker thread, and `_project_issue` folds synchronously on
+                # the same thread, so every refusal it records lands here.
+                from tortoise.projection.nonfolded import (
+                    collect_non_folded,
+                    refused_events,
+                )
                 try:
-                    s_stats = self._project_issue(
-                        sdk, proj, repo, item, journal_ids=journal_ids)
+                    with collect_non_folded() as non_folded:
+                        s_stats = self._project_issue(
+                            sdk, proj, repo, item, journal_ids=journal_ids)
                 except UnapprovedKindNamespace:
                     # #5475: a refused KIND is not a per-issue failure. The pack
                     # this connector writes (``github_map.issue_to_object`` mints
@@ -2058,6 +2070,9 @@ class GitHubIndexer:
                 except Exception as e:
                     stats["errors"].append(f"{repo}#{n['number']}: {e}")
                     continue
+                for _refused in refused_events(non_folded):
+                    stats["errors"].append(
+                        f"{repo}#{n['number']}: {_refused}")
                 stats["points_created"] += s_stats["points_created"]
                 stats["statements_superseded"] += s_stats["statements_superseded"]
                 stats["events_minted"] += s_stats["events_minted"]

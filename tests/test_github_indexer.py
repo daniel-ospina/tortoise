@@ -3359,3 +3359,94 @@ def test_7951_registration_probe_failure_fails_open(tmp_path, monkeypatch):
         sdk.close()
 
 
+def test_name_collision_import_targets_only_the_imported_object_by_stable_id(sdk):
+    """#16224: a closed-issue import folds ONLY the imported issue Object by its
+    stable id — a same-named manual `pm:issue` stays untouched in BOTH creation
+    orders, a repeat import is idempotent, a real reopen restores open state, and
+    neighboring names stay isolated.
+
+    The collision is the display name `{repo}#7`: the imported Object carries
+    `id=github-issue-{repo}-7` while a manual `pm:issue` mints an unrelated
+    opaque id. A name-keyed lifecycle fold would move BOTH (or refuse); the
+    carried `targetObjectId` pins the fold to the imported Object only.
+    """
+    proj = sdk._get_proj()
+
+    def _state(oid):
+        rows = proj.g.query(
+            "MATCH (o:Object {id:$id}) "
+            "RETURN o.isClosed, o.pipelineStageId, o.pipelineSlot",
+            params={"id": oid}).result_set
+        return rows[0] if rows else None
+
+    def _is_closed(oid):
+        st = _state(oid)
+        return bool(st) and st[0] is True and st[1] == "done" \
+            and st[2] == "terminal"
+
+    def _not_closed(oid):
+        st = _state(oid)
+        if not st:
+            return True
+        return st[0] is not True and st[1] != "done" and st[2] != "terminal"
+
+    def _import(sdk, repo, issue):
+        t = MockGitHubTransport(issues_by_repo={repo: [issue]})
+        return _run(_indexer(t), sdk, repo=repo), t
+
+    _closed = gh_issue(7, state="closed",
+                       closed_at="2026-07-20T08:00:00Z",
+                       updated_at="2026-07-20T08:00:00Z")
+
+    # ── manual-first: the manual item exists BEFORE the import ──
+    repo = "example/widgets-2"
+    gh_oid = "github-issue-example/widgets-2-7"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#7", objectKind="pm:issue")["node"]["id"]
+    assert manual_id != gh_oid, "the manual item must mint a distinct id"
+    stats, _t = _import(sdk, repo, _closed)
+    assert not stats["errors"], stats["errors"]
+    assert _is_closed(gh_oid), "the imported issue was not closed"
+    assert _not_closed(manual_id), "the manual item was closed by the import"
+
+    # ── repeat import is idempotent (no duplicate close event) ──
+    stats2, _t = _import(sdk, repo, _closed)
+    assert stats2["events_minted"] == 0, stats2
+    assert not stats2["errors"], stats2["errors"]
+    assert _is_closed(gh_oid) and _not_closed(manual_id)
+
+    # ── a real reopen restores open state; the manual item stays untouched ──
+    stats3, _t = _import(sdk, repo, gh_issue(
+        7, state="open", closed_at=None,
+        updated_at="2026-07-21T08:00:00Z"))
+    assert not stats3["errors"], stats3["errors"]
+    assert _not_closed(gh_oid), "the reopen did not restore the imported issue"
+    assert _not_closed(manual_id)
+
+    # ── import-first: import, THEN create the same-named manual item (the
+    # closed imported Object is terminal, so the manual create mints a fresh
+    # live Object — the exact repro's second creation order) ──
+    repo2 = "example/widgets-2-importfirst"
+    gh_oid2 = "github-issue-example/widgets-2-importfirst-7"
+    stats4, _t = _import(sdk, repo2, _closed)
+    assert not stats4["errors"], stats4["errors"]
+    assert _is_closed(gh_oid2)
+    manual_id2 = sdk.create_entity(
+        "object", f"{repo2}#7", objectKind="pm:issue")["node"]["id"]
+    assert manual_id2 != gh_oid2, "the manual create must mint a distinct id"
+    assert _is_closed(gh_oid2), "the manual create un-closed the imported issue"
+    assert _not_closed(manual_id2), "the manual item was closed after import"
+
+    # ── neighboring names stay isolated ──
+    neighbor_repo = "example/widgets-2-7"
+    neighbor_oid = "github-issue-example/widgets-2-7-7"
+    _import(sdk, neighbor_repo, _closed)
+    assert _is_closed(neighbor_oid)
+    assert _not_closed(gh_oid), "the neighbor repo import disturbed the first"
+    feedback_oid = sdk.create_entity(
+        "object", f"{repo}#7-feedback", objectKind="pm:issue")["node"]["id"]
+    assert _not_closed(feedback_oid), "`#7-feedback` was closed by the `#7` import"
+    assert _not_closed(gh_oid)
+
+
+
