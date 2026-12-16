@@ -3199,16 +3199,15 @@ def _write_lane_status(query_backing: str) -> dict:
     if collector is not None:
         with collector._wakeup:
             queued = len(collector._write_queue)
-    view = {
+    return {
         "backing": write_backing,
         "independent": write_backing != query_backing,
         "chunk_size": resolve_write_chunk_size(),
         "host_backpressure": resolve_write_host_backpressure(),
         "yield_ms": resolve_write_yield_ms(),
         "queued": queued,
+        **_write_stats.snapshot(),
     }
-    view.update(_write_stats.snapshot())
-    return view
 
 
 def seam_status() -> dict:
