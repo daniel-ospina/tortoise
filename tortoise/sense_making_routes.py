@@ -221,7 +221,12 @@ def _prepare_draft_entity(spec: Mapping[str, Any], role_name: str) -> tuple[str,
     return dlayer, dtitle, kw
 
 
-def _create_draft_entity(sdk: Any, prepared: tuple[str, str, dict[str, Any]]) -> tuple[str, bool]:
+def _create_draft_entity(
+    sdk: Any,
+    prepared: tuple[str, str, dict[str, Any]],
+    *,
+    visibility: ReadVisibilityPolicy | None = None,
+) -> tuple[str, bool]:
     dlayer, dtitle, kw = prepared
     if dlayer == "document":
         url = str(kw.get("url") or dtitle)
@@ -229,7 +234,10 @@ def _create_draft_entity(sdk: Any, prepared: tuple[str, str, dict[str, Any]]) ->
             "MATCH (s:Source) WHERE s.url = $u RETURN s.id LIMIT 1", params={"u": url}
         ).result_set
         if rows and rows[0] and rows[0][0]:
-            return str(rows[0][0]), False
+            existing_id = str(rows[0][0])
+            if not _admit_node(visibility, existing_id):
+                raise SenseMakingNotFoundError("Source not accessible")
+            return existing_id, False
     if dlayer in ("point", "diary"):
         kw = {**kw, "dedup": False}
     result = sdk.create_entity(dlayer, dtitle, **kw)
@@ -259,10 +267,18 @@ def _existing_mitigation_terms(sdk: Any, operator_id: str) -> dict[str, Any]:
     mid = first[0] if isinstance(first, (list, tuple)) and first else None
     if not isinstance(mid, str) or not mid:
         return {}
+    point: Any = None
     try:
-        point = sdk._get_point(mid) or {}
+        point = sdk._get_point(mid)
     except Exception:
-        return {}
+        point = None
+    if not point or not isinstance(point, Mapping) or not point.get("id"):
+        try:
+            rec = sdk._lookup_nodes_in_record([mid], labels=("Point",)).get(mid)
+        except Exception:
+            rec = None
+        if rec is not None:
+            point = rec[1]
     if not isinstance(point, Mapping):
         return {}
     if point.get("mitigation_charge") and point.get("mitigation_magnitude"):
@@ -275,13 +291,24 @@ def _existing_mitigation_terms(sdk: Any, operator_id: str) -> dict[str, Any]:
     return {}
 
 
-def _create_object_or_conflict(sdk: Any, name: str, *, conflict_label: str, **kw: Any) -> str:
+def _create_object_or_conflict(
+    sdk: Any,
+    name: str,
+    *,
+    conflict_label: str,
+    visibility: ReadVisibilityPolicy | None = None,
+    **kw: Any,
+) -> str:
     pre_id, pre_created = sdk._entity_identity_decision_for("Object", name)
     if not pre_created:
-        raise HTTPException(
-            status_code=409,
-            detail=f"{conflict_label} {name!r} already exists as {pre_id!r}; pass its id instead of creating a new one.",
-        )
+        if _admit_node(visibility, pre_id):
+            detail = (
+                f"{conflict_label} {name!r} already exists as {pre_id!r}; "
+                "pass its id instead of creating a new one."
+            )
+        else:
+            detail = f"{conflict_label} {name!r} could not be created; choose another name."
+        raise HTTPException(status_code=409, detail=detail)
     result = sdk.create_entity("object", name, **kw)
     node_id = str((result.get("node") or {}).get("id") or "")
     if not node_id:
@@ -289,10 +316,12 @@ def _create_object_or_conflict(sdk: Any, name: str, *, conflict_label: str, **kw
     identity = result.get("identity") or {}
     outcome = identity.get("outcome")
     if outcome is not None and outcome != "minted":
-        raise HTTPException(
-            status_code=409,
-            detail=f"{conflict_label} {name!r} resolved to an existing entity {node_id!r}.",
+        detail = (
+            f"{conflict_label} {name!r} resolved to an existing entity {node_id!r}."
+            if _admit_node(visibility, node_id)
+            else f"{conflict_label} {name!r} could not be created; choose another name."
         )
+        raise HTTPException(status_code=409, detail=detail)
     return node_id
 
 
@@ -589,7 +618,7 @@ async def post_sense_making_goal(
     graph_id: str | None = Query(default=None),
     org: dict = Depends(_session_org_dep),  # noqa: B008
 ):
-    scoped_org, _, _ = await _authorize_workspace_access(
+    scoped_org, _, visibility = await _authorize_workspace_access(
         org, "write", "sense_making.goal_create", graph_id=req.graph_id or graph_id
     )
     title = (req.title or "").strip()
@@ -598,8 +627,15 @@ async def post_sense_making_goal(
     kind = (req.kind or "core:goal").strip() or "core:goal"
 
     def _do(sdk):
-        created = sdk.create_entity("object", title, objectKind=kind, status="live", goalState="active")
-        gid = created["node"]["id"]
+        gid = _create_object_or_conflict(
+            sdk,
+            title,
+            conflict_label="Goal",
+            visibility=visibility,
+            objectKind=kind,
+            status="live",
+            goalState="active",
+        )
         return (
             {
                 "goal_id": gid,
@@ -937,7 +973,7 @@ async def post_relations_link(
         created_nodes = 0
         try:
             if prepared_src is not None:
-                from_id, created_src = _create_draft_entity(sdk, prepared_src)
+                from_id, created_src = _create_draft_entity(sdk, prepared_src, visibility=visibility)
                 if not created_src:
                     raise HTTPException(
                         status_code=409,
@@ -946,7 +982,7 @@ async def post_relations_link(
                 created_ids.append(from_id)
                 created_nodes += 1
             if prepared_dst is not None:
-                to_id, created_dst = _create_draft_entity(sdk, prepared_dst)
+                to_id, created_dst = _create_draft_entity(sdk, prepared_dst, visibility=visibility)
                 if not created_dst:
                     raise HTTPException(
                         status_code=409,
@@ -1092,6 +1128,7 @@ async def post_goal_target(
                 sdk,
                 tgt_name,
                 conflict_label="Target",
+                visibility=visibility,
                 objectKind="core:target",
                 comparator=comp,
                 threshold=req.threshold,
@@ -1118,7 +1155,7 @@ async def post_goal_target(
                 if req.feed_slug is not None:
                     ind_kw["feedSlug"] = req.feed_slug
                 ind_id = _create_object_or_conflict(
-                    sdk, ind_name, conflict_label="Indicator", **ind_kw
+                    sdk, ind_name, conflict_label="Indicator", visibility=visibility, **ind_kw
                 )
                 created_ids.append(ind_id)
                 created_nodes += 1
@@ -1780,7 +1817,11 @@ async def post_promote_decision_option(
             else:
                 init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
                 initiative_id = _create_object_or_conflict(
-                    sdk, init_title, conflict_label="Initiative", objectKind=req.kind
+                    sdk,
+                    init_title,
+                    conflict_label="Initiative",
+                    visibility=visibility,
+                    objectKind=req.kind,
                 )
                 created_initiative_id = initiative_id
                 created_nodes += 1

@@ -46894,6 +46894,14 @@ class TortoiseSDK:
                 return values
             return [v for v in values if _admitted(v)]
 
+        boundary_filtered = scenario.get("boundary")
+        if visibility is not None and isinstance(boundary_filtered, dict):
+            boundary_filtered = dict(boundary_filtered)
+            filtered_boundary_ids = _filter_id_list(boundary_filtered.get("ids"))
+            boundary_filtered["ids"] = filtered_boundary_ids
+            if isinstance(filtered_boundary_ids, list):
+                boundary_filtered["count"] = len(filtered_boundary_ids)
+
         return {
             "decision_id": decision_id,
             # ⛔ ``selected`` IS A LIST (#15195): the selection is one ``selectedIn``
@@ -46906,7 +46914,7 @@ class TortoiseSDK:
                 "selected_not_in_menu": _filter_id_list(roles_result["selected_not_in_menu"]),
             },
             "basis": scenario_basis,
-            "boundary": scenario.get("boundary"),
+            "boundary": boundary_filtered,
             "scope": _filter_id_list(scenario.get("scope")),
             "non_participating": _filter_id_list(scenario.get("non_participating")),
             "unresolved": _filter_id_list(scenario.get("unresolved")),
