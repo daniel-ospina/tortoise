@@ -20,6 +20,14 @@ from tortoise.hosted_api import app, _make_sdk
 from tortoise.sdk import TortoiseSDK
 
 
+def _seed_registry_team(org_id: str, state: str = "{}") -> None:
+    """Create a Team node in the registry control plane for onboarding tests."""
+    _make_sdk(namespace="registry")._get_registry().query(
+        "CREATE (t:Team {id:$id, onboarding_state:$st})",
+        params={"id": org_id, "st": state},
+    )
+
+
 def _detail_sentence(detail: object) -> str:
     """The refusal's human SENTENCE, whichever envelope it arrives in (#14700).
 
@@ -293,11 +301,8 @@ def _invoke_session_recording_tool(tmp_path, org_id: str, enabled: bool):
     TortoiseSDK.__init__ = _patched
     from tortoise.hosted_api import _FALLBACK_KEEPALIVE
     _FALLBACK_KEEPALIVE.clear()
-    from tortoise.hosted_api import _get_onboarding_state, _make_sdk
-    _make_sdk(namespace="registry")._get_registry().query(
-        "CREATE (t:Team {id:$id, onboarding_state:$st})",
-        params={"id": org_id, "st": "{}"},
-    )
+    from tortoise.hosted_api import _get_onboarding_state
+    _seed_registry_team(org_id)
     tok = _current_org_id.set(org_id)
     try:
         result = tortoise_onboarding_session_recording(enabled=enabled)
@@ -1369,12 +1374,8 @@ def test_install_probe_scope_lifecycle_and_backward_compat(client):
         _PROBE_SCOPES_MAX_WORKSPACES,
         _apply_install_probe_state,
         _get_onboarding_state,
-        _make_sdk,
     )
-    _make_sdk(namespace="registry")._get_registry().query(
-        "CREATE (t:Team {id:$id, onboarding_state:$st})",
-        params={"id": "test-team-1", "st": "{}"},
-    )
+    _seed_registry_team("test-team-1")
     probe = lambda **kw: client.post("/v1/sessions/install-probe", json=kw)  # noqa: E731
 
     # ── legacy unscoped compat: additive response fields, global semantics ──
