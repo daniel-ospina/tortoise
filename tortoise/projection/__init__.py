@@ -11548,7 +11548,7 @@ def _apply_one(points: dict[str, dict], ev: dict,
 
                 patch = dict(ev["state"])
                 _normalize_type_ids(patch)
-                normalize_kind_aliases(patch)
+                normalize_kind_aliases(patch, clear_alias=True)
                 if pinned_kinds is not None:
                     if "kind" in explicit_type_ids(patch, ev.get("_skos_inferred")):
                         pinned_kinds.add(_srid)
@@ -26463,9 +26463,11 @@ class FalkorProjection(
                 _normalize_type_ids(state)
             # Equivalent snake_case/camelCase kind spellings collapse onto the
             # graph's canonical camelCase property before `SET n += $s`, so an
-            # imported revision can never leave a stale `point_kind` (or
-            # sibling) node property behind the replacement snapshot (#16207).
-            normalize_kind_aliases(state)
+            # imported revision cannot ADD a stale `point_kind` (or sibling)
+            # node property — and, with the alias kept as an explicit null, a
+            # node that already carried one has it REMOVED by the same map
+            # merge (#16207).
+            normalize_kind_aliases(state, clear_alias=True)
             # ``aliases[]`` and its derived flat mirror. A record written before
             # #15708 (an `#12047` merge journal, say) carries the array and no
             # mirror, so the DERIVATION here is what makes an existing graph's
@@ -26532,8 +26534,23 @@ class FalkorProjection(
                 # a copy" guarantee cannot be retired by fixing the live writer:
                 # the bytes are already in the journal on any deployment that
                 # ran one. Denied keys are DROPPED and WARNED, never silently.
+                # #16207: the explicit-null kind alias entries normalization
+                # added are REMOVALS of a legacy snake spelling, not new
+                # properties — keep them out of the closed filter (they would
+                # be denied+reported) and re-attach them to the SET map below.
+                from tortoise.skos_kind_resolver import kind_alias_spellings
+
+                _alias_clears = {
+                    k: v for k, v in state.items()
+                    if v is None and k in kind_alias_spellings()
+                }
+                if _alias_clears:
+                    state = {k: v for k, v in state.items()
+                             if k not in _alias_clears}
                 state, _denied = filter_source_props(state)
                 state = _source_revision_props(state)
+                if _alias_clears:
+                    state.update(_alias_clears)
             # The SERVER-MANAGED keys are dropped on EVERY label the table names
             # (#3998 review round 5 for `:Source`; #10389 review P2 for the
             # `:Event` half, whose deny set is `_EVENT_SERVER_MANAGED_PROPS`).

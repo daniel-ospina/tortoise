@@ -349,7 +349,12 @@ from .session_source_display import (
     SESSION_SOURCE_SUMMARY_PREFIX as _SESSION_SOURCE_SUMMARY_PREFIX,
 )
 from .security import redact_secrets
-from .skos_kind_resolver import _normalize_type_ids, normalize_kind_aliases
+from .skos_kind_resolver import (
+    _normalize_type_ids,
+    drop_null_kind_aliases,
+    kind_alias_spellings,
+    normalize_kind_aliases,
+)
 import threading
 from datetime import UTC
 
@@ -22602,6 +22607,16 @@ class TortoiseSDK:
         # widened a `dev`-only graph. Gate the whole mined key set, exactly as
         # the entity funnel does.
         self._refuse_unapproved_kinds_in_props(props)
+        # #16207: collapse equivalent snake_case kind spellings onto the
+        # canonical camelCase property here — BEFORE the layer advisory below
+        # reads the effective kind, and before the CREATE map is built, so a
+        # snake `point_kind` overrides the positional `kind` exactly as the
+        # camel `pointKind` always did. After the spelling-sensitive gates
+        # above (the #9287 invisible-kind screen and the #5475 approval gate
+        # read the caller's original aliases).
+        if any(_ka in props for _ka in kind_alias_spellings()):
+            props = dict(props)
+            normalize_kind_aliases(props)
         # #9964: NOW the effective kind is final — the positional `kind`, then
         # the props passthrough (which WINS over it, #5475/#9287), then the
         # nested MCP `props={…}` flatten. Report the layer disagreement from
@@ -29664,6 +29679,17 @@ class TortoiseSDK:
                                 # endpoint and not the other.
                                 goal_ending=lambda: _stored_goal_ending_view(
                                     proj, id, label="Point"))
+        # #16207: collapse equivalent snake_case kind spellings onto the
+        # canonical camelCase property before the write, the kind-ID resolution
+        # below and the journal emit, so live/replay/consistency agree and no
+        # stale `point_kind` lands beside `pointKind`. After the
+        # spelling-sensitive gates above (the #9287 invisible-kind screen and
+        # the #5475 approval gate read the caller's original aliases). The
+        # alias stays as an explicit null so the live `SET n += $props` also
+        # removes a stale snake property already on the node.
+        if any(_ka in props for _ka in kind_alias_spellings()):
+            props = dict(props)
+            normalize_kind_aliases(props, clear_alias=True)
         # ⛔ #11702 (review cycle 12, P2): THIS is the THIRD writer that moves a
         # belief pair, and it was the one that left the `n.confidence` mirror
         # behind. `reject_belief_props` refuses `credibility` and the baseline
@@ -30359,6 +30385,10 @@ class TortoiseSDK:
             and not (_derived_embedding and k == "embedding")
             and not (_derived_search_keys and k == "search_keys")
         }
+        # #16207: keep the alias entries normalization left as explicit nulls
+        # out of the PointRevised record — that null is for the live `SET` map
+        # only, and a journal-generic reader would copy it into a point dict.
+        emit_props = drop_null_kind_aliases(emit_props)
         _promote_arm = 'status' in props
         _has_tags_update = "tags" in props
         _sync_raw_tags = (props["tags"] or []) if _has_tags_update else None
@@ -30543,8 +30573,14 @@ class TortoiseSDK:
                         [id], labels=("Point",)).get(id)
                     _base_pt = dict(_rec_pt[1]) if _rec_pt is not None else {"id": id}
                     _base_pt.setdefault("id", id)
-                return _with_end_receipt(
-                    {**_base_pt, **emit_props}, _end_receipt)
+                _receipt_pt = {**_base_pt, **emit_props}
+                # #16207: the null alias entries dropped from emit_props still
+                # cleared the stale snake property in the live `SET` map —
+                # drop them from the served point too.
+                for _ak, _av in props.items():
+                    if _av is None and _ak in kind_alias_spellings():
+                        _receipt_pt.pop(_ak, None)
+                return _with_end_receipt(_receipt_pt, _end_receipt)
 
         # #7405: the property writes below ride the bounded write retry —
         # `update_point` is the SDK's most common mutation door
@@ -69135,7 +69171,12 @@ class TortoiseSDK:
             # seen the caller's original spelling (e.g. the #5140
             # `document_kind` second-home refusal), so the live write, the
             # journaled state, and every replay path agree on one property.
-            normalize_kind_aliases(props)
+            # The alias is kept as an explicit null (clear_alias) so the live
+            # `SET n += $props` also removes a stale snake property already on
+            # the node.
+            if any(_ka in props for _ka in kind_alias_spellings()):
+                props = dict(props)
+                normalize_kind_aliases(props, clear_alias=True)
             _props_base = props
             if _ue_cache_denial is not None:
                 # #16385 Slice 2: commit EntityMutated / PointRevised to the
@@ -69209,16 +69250,28 @@ class TortoiseSDK:
                             _content_rendered = lifecycle_props_by_rendering(
                                 _pt_p, ("content",))
                             _pr_has_content = "content" in _content_rendered
-                            if "point_kind" in _pr_updates and "pointKind" not in _pr_updates:
+                            # An explicit-null alias only clears that alias —
+                            # never reassign the clear to the canonical key.
+                            if ("point_kind" in _pr_updates
+                                    and "pointKind" not in _pr_updates
+                                    and _pr_updates["point_kind"] is not None):
                                 _pr_updates["pointKind"] = _pr_updates.pop("point_kind")
                             if "kind_concept_id" in _pr_updates and "kindConceptId" not in _pr_updates:
                                 _pr_updates["kindConceptId"] = _pr_updates.pop("kind_concept_id")
                             _other_pt_keys = keys_rendering_as(
                                 _pt_p, (*_PR_POINT_FIELDS, "content"))
+                            # #16207: the alias entries normalization left as
+                            # explicit nulls belong to the live `SET` map only —
+                            # PointRevised carries no snake kind field.
+                            _pr_updates.pop("point_kind", None)
+                            _pr_updates.pop("kind_concept_id", None)
                             _other_pt_p = {
                                 k: v for k, v in _pt_p.items()
                                 if k not in _other_pt_keys
                             }
+                            # #16207: no explicit-null alias entry belongs in a
+                            # journal state — that null is for the live `SET` map.
+                            _other_pt_p = drop_null_kind_aliases(_other_pt_p)
                             if _pr_updates or _pr_has_content:
                                 _pr_committed = self._emit_event(
                                     "PointRevised", id=_tjid,
@@ -69268,6 +69321,7 @@ class TortoiseSDK:
                                 _ue_result = _merged_pt
                     else:
                         _lp = _source_revision_props(_props_base) if _tlbl == "Source" else dict(_props_base)
+                        _lp = drop_null_kind_aliases(_lp)
                         _mk_tuple = {
                             "Object": ("objectKind", "object_kind"),
                             "Subject": ("subjectKind", "subject_kind"),
@@ -69330,6 +69384,12 @@ class TortoiseSDK:
                                 _merged_e.pop(_norm_k, None)
                             else:
                                 _merged_e[_norm_k] = _v
+                        # #16207: the null alias entries dropped from the
+                        # journal state still cleared the stale snake property
+                        # live — drop them from the returned entity too.
+                        for _ak, _av in _props_base.items():
+                            if _av is None and _ak in kind_alias_spellings():
+                                _merged_e.pop(_ak, None)
                         if _ue_result is None:
                             _ue_result = _merged_e
                 if _ue_result is not None:
@@ -69637,7 +69697,9 @@ class TortoiseSDK:
                                 point_props["kindConceptId"] = _rk_pt_cid
                     if "pointKind" in point_props:
                         journaled_updates["pointKind"] = point_props["pointKind"]
-                    elif "point_kind" in point_props:
+                    elif point_props.get("point_kind") is not None:
+                        # An explicit-null alias only clears that alias — it is
+                        # not an assignment to the canonical kind.
                         journaled_updates["pointKind"] = point_props["point_kind"]
                     _pt_kcid = point_props.get("kindConceptId") or point_props.get("kind_concept_id")
                     if isinstance(_pt_kcid, str) and _pt_kcid.strip():
@@ -69907,7 +69969,8 @@ class TortoiseSDK:
                             )
                     self._journal_entity_mutation(
                         label, _journal_id, classify_entity_mutation_op(props),
-                        state=dict(zip(keys, vals, strict=False)),
+                        state=drop_null_kind_aliases(
+                            dict(zip(keys, vals, strict=False))),
                         provenance={
                             "_skos_inferred": _inferred_type_axes(props, label_props),
                             **({"_source_id_bound": True} if label == "Source" else {}),
