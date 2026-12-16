@@ -2223,6 +2223,7 @@ def test_hosted_tortoise_export_refuses_a_tenant_that_is_not_the_authenticated_o
     monkeypatch.setattr(
         "tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn)
     )
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
     monkeypatch.setattr(
         "tortoise.event_record.record_recent_events",
         lambda _conn, *, org_id, graph_id, limit: (
@@ -2242,6 +2243,11 @@ def test_hosted_tortoise_export_refuses_a_tenant_that_is_not_the_authenticated_o
             else ([], 0)
         ),
     )
+    # ⛔ Force the RESOLVER branch: with a control-plane answer in hand the code
+    # takes the supplied-id branch, where the tenant is the authenticated org by
+    # construction (the #16501 record path now resolves the default graph id the
+    # same way the portable arm above does).
+    monkeypatch.setattr(ha_mod, "_resolve_default_record_graph_id_sync", lambda _org: None)
     app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
 
     # The resolved (ambient) tenant belongs to ANOTHER org — must refuse.
@@ -2251,11 +2257,18 @@ def test_hosted_tortoise_export_refuses_a_tenant_that_is_not_the_authenticated_o
     )
     for url in (
         f"/v1/organizations/{ORG_ID}/export?format=tortoise",
-        f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}",
+        f"/v1/graphs/default/export?org_id={ORG_ID}",
     ):
         r = tc.get(url)
         assert r.status_code == 500, r.text
         assert "another org event" not in r.text
+
+    # A NAMED custom graph never consults the ambient resolver at all (#16501): its
+    # tenant is the authenticated (org_id, graph_id) pair by construction, so the
+    # wrong ambient pair above cannot leak its rows either.
+    r_named = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}")
+    assert r_named.status_code == 200, r_named.text
+    assert "another org event" not in r_named.text
 
     # Control: a tenant that IS the authenticated org still exports identically.
     monkeypatch.setattr(

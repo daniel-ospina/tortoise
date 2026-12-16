@@ -419,8 +419,8 @@ def test_the_record_only_lifecycle_serves_every_reader_from_the_record(
         "the choice-set journal must see its own rows on the record home — an "
         "empty fold would report every set as empty")
 
-    # the org export's snapshot: events from the record, residual graph nodes
-    # not double-counted
+    # the org export's snapshot: nodes AND events from the record (#16501), with
+    # ZERO FalkorDB scans on the record-reading rung
     from tortoise import hosted_api
 
     fake_sdk = SimpleNamespace(
@@ -429,31 +429,27 @@ def test_the_record_only_lifecycle_serves_every_reader_from_the_record(
     )
     monkeypatch.setattr(hosted_api, "_make_sdk",
                         lambda **kw: fake_sdk)
-    monkeypatch.setattr(proj.g, "query", _export_graph_query(proj.g))
-    summary, _points, _entities, events, _edges = \
+    monkeypatch.setattr(
+        "tortoise.export.export_snapshot_from_record",
+        lambda *_a, **_k: {
+            "nodes": [
+                {"dump_id": 1, "labels": ["Point"],
+                 "props": {"id": "p-1", "pointKind": "statement"}},
+            ],
+            "edges": [],
+            "skos_schemes": [],
+        },
+    )
+    queries_before = len(proj.g.queries)
+    summary, points, _entities, events, _edges = \
         hosted_api._export_graph_snapshot("cutover-graph")
+    assert len(proj.g.queries) == queries_before, (
+        "a record-reading rung must not scan the FalkorDB cache")
+    assert [p["id"] for p in points] == ["p-1"]
     assert [e["event_id"] for e in events] == ["ev-4", "ev-3", "ev-2", "ev-1"], (
         "the export must ship the record's newest-first window")
     assert summary["events"] == 4
     assert "GraphEvent" not in summary, "events_total must not appear when nothing was cut"
-
-
-def _export_graph_query(graph: _Graph):
-    """The export walks `MATCH (n)` / `MATCH (a)-[r]->(b)`; answer both, with a
-    RESIDUAL `:GraphEvent` node present to prove it is not double-counted."""
-    def query(cypher, params=None, timeout=None):
-        if cypher.strip().startswith("MATCH (n) RETURN labels(n), properties(n)"):
-            return _Rows([
-                (["Point"], {"id": "p-1", "pointKind": "statement"}),
-                # a pre-strip leftover: the record already answered the events
-                (["GraphEvent"], {"seq": 1, "event_id": "ev-1",
-                                  "type": "PointAdded", "payload": "{}"}),
-                (["GraphEventMeta"], {"last_seq": 4}),
-            ])
-        if cypher.startswith("MATCH (a)-[r]->(b)"):
-            return _Rows([])
-        return graph.query(cypher, params=params, timeout=timeout)
-    return query
 
 
 # ── 1b. the ladder's WRITE half: every mirroring rung really mirrors ───────
