@@ -19116,8 +19116,12 @@ class TortoiseSDK:
             self._pg_scope_stack = pg_stack
         pg_holder = {"conn": None, "cur": None, "org_id": None,
                       # #16472: one lazy ``_lifecycle_events`` fold shared by
-                      # every PG reader in the scope (not re-scanned per reader).
-                      "lifecycle_cache": {"loaded": False, "events": ()}}
+                      # every PG reader in the scope (not re-scanned per
+                      # reader), keyed by tenant so a mismatched tenant never
+                      # reuses another tenant's folded events.
+                      "lifecycle_cache": {
+                          "loaded": False, "events": (),
+                          "org_id": None, "graph_id": None}}
         pg_stack.append(pg_holder)
         stack.append({})
         try:
@@ -19811,18 +19815,26 @@ class TortoiseSDK:
             _pg_holder["lifecycle_cache"]
             if isinstance(_pg_holder, dict)
             and "lifecycle_cache" in _pg_holder
-            else {"loaded": False, "events": ()}
+            else {"loaded": False, "events": (), "org_id": None,
+                  "graph_id": None}
         )
 
         with self._scoped_pg_record(org_id) as (conn, cur):
 
             def _lifecycle_events_once():
-                if not lifecycle_cache["loaded"]:
+                # Keyed by tenant: the holder spans one scope, and a different
+                # tenant read inside the same scope must re-fold rather than
+                # reuse events folded for the previous tenant.
+                if (not lifecycle_cache["loaded"]
+                        or lifecycle_cache.get("org_id") != org_id
+                        or lifecycle_cache.get("graph_id") != graph_id):
                     from .cache_projection import _lifecycle_events
 
                     lifecycle_cache["events"] = _lifecycle_events(
                         cur, org_id=org_id, graph_id=graph_id)
                     lifecycle_cache["loaded"] = True
+                    lifecycle_cache["org_id"] = org_id
+                    lifecycle_cache["graph_id"] = graph_id
                 return lifecycle_cache["events"]
 
             def _bind_node(key, label, props):
@@ -19859,29 +19871,44 @@ class TortoiseSDK:
                         uniq = sorted(
                             {k for k in keys_in if isinstance(k, str) and k})
                         if uniq:
-                            cached_status: dict[str, Any] = {}
+                            # The live cache holds BOTH the lifecycle `status`
+                            # AND — for :Object — the connector/pack STAGE
+                            # position props (#11824: isClosed/pipelineSlot/…) the
+                            # event-stream replay would otherwise derive. Reading
+                            # them from FalkorDB keeps parity without a journal
+                            # scan (the record row carries none of them — they
+                            # are projection-owned).
+                            cached: dict[str, list[Any]] = {}
                             try:
                                 if label == "Object":
                                     rows = proj.g.ro_query(
                                         "MATCH (n:Object) WHERE n.id IN $ids "
-                                        "RETURN n.id, n.status",
+                                        "RETURN n.id, n.status, n.isClosed, "
+                                        "n.pipelineSlot, n.pipelineOutcome, "
+                                        "n.pipelineStageSince, "
+                                        "n.pipelineStageKey, n.pipelineStageId",
                                         params={"ids": uniq},
                                     ).result_set
+                                    cols = ("status", "isClosed",
+                                            "pipelineSlot", "pipelineOutcome",
+                                            "pipelineStageSince",
+                                            "pipelineStageKey",
+                                            "pipelineStageId")
                                 else:
                                     rows = proj.g.ro_query(
                                         "MATCH (n:Subject) WHERE n.id IN $ids "
                                         "RETURN n.id, n.status",
                                         params={"ids": uniq},
                                     ).result_set
-                                cached_status = {
-                                    row[0]: row[1]
-                                    for row in rows
-                                    if row and isinstance(row[0], str)
-                                }
+                                    cols = ("status",)
+                                for row in rows:
+                                    if row and isinstance(row[0], str):
+                                        cached[row[0]] = list(
+                                            row[1:1 + len(cols)])
                             except Exception:
-                                cached_status = {}
-                            resident = [k for k in uniq if k in cached_status]
-                            absent = [k for k in uniq if k not in cached_status]
+                                cached = {}
+                            resident = [k for k in uniq if k in cached]
+                            absent = [k for k in uniq if k not in cached]
                             if resident or absent:
                                 out: dict[str, dict] = {}
                                 if resident:
@@ -19890,10 +19917,12 @@ class TortoiseSDK:
                                         label=label, keys=resident, cur=cur,
                                         lifecycle_events=(),
                                     ).items():
-                                        if cached_status[k] is not None:
-                                            props["status"] = cached_status[k]
-                                        else:
-                                            props.pop("status", None)
+                                        for name, val in zip(
+                                                cols, cached[k], strict=False):
+                                            if val is not None:
+                                                props[name] = val
+                                            else:
+                                                props.pop(name, None)
                                         out[k] = props
                                 if absent:
                                     out.update(record_serve.read_nodes_batch(
@@ -20154,6 +20183,13 @@ class TortoiseSDK:
                 return next(iter(row.values()), None)
             return row[0]
 
+        def _row_values(row):
+            if not row:
+                return ()
+            if isinstance(row, Mapping):
+                return tuple(row.values())
+            return tuple(row)
+
         with self._scoped_pg_record(org_id) as (_conn, cur):
             # Operators whose output side reaches a menu member.
             cur.execute(
@@ -20185,32 +20221,55 @@ class TortoiseSDK:
             })
             if not op_ids:
                 return []
-            # Their outgoing non-operator claim ids.
+            # Their outgoing non-operator claim ids, LABEL-AWARE: an operator
+            # is a :Point, so only a target whose relation label is 'Point' can
+            # be a nested operator — a Subject/Object/Event/Source target that
+            # happens to share a key with an operator Point is a genuine claim
+            # and must be kept (keys are per-label, not global).
             cur.execute(
-                "SELECT DISTINCT tgt_key FROM public.relation "
+                "SELECT DISTINCT tgt_label, tgt_key FROM public.relation "
                 "WHERE org_id = %s AND graph_id = %s "
                 "AND rel_type IN ('IMPL', 'NAND') "
                 "AND src_label = 'Point' AND src_key = ANY(%s)",
                 (org_id, graph_id, op_ids),
             )
-            cand_claims = sorted({
-                c for c in (_first_col(r) for r in cur.fetchall())
-                if isinstance(c, str) and c
-            })
+            cand_claims: list[tuple[str, str]] = []
+            _seen: set[tuple[str, str]] = set()
+            for row in cur.fetchall():
+                vals = _row_values(row)
+                if len(vals) < 2:
+                    continue
+                tgt_label, tgt_key = vals[0], vals[1]
+                if not isinstance(tgt_key, str) or not tgt_key:
+                    continue
+                pair = (str(tgt_label), tgt_key) if tgt_label else ("", tgt_key)
+                if pair in _seen:
+                    continue
+                _seen.add(pair)
+                cand_claims.append(pair)
             if not cand_claims:
                 return []
-            # Strip nested operators (an operator-shaped claim is not a claim).
-            cur.execute(
-                "SELECT node_key FROM public.point "
-                "WHERE org_id = %s AND graph_id = %s "
-                "AND node_key = ANY(%s) AND is_operator = true",
-                (org_id, graph_id, cand_claims),
-            )
-            nested_ops = {
-                c for c in (_first_col(r) for r in cur.fetchall())
-                if isinstance(c, str) and c
-            }
-            return [cid for cid in cand_claims if cid not in nested_ops]
+            # Strip nested operators (an operator-shaped Point claim is not a
+            # claim) — but only among the :Point targets.
+            point_targets = sorted({
+                key for (lbl, key) in cand_claims if lbl == "Point"
+            })
+            nested_ops: set[str] = set()
+            if point_targets:
+                cur.execute(
+                    "SELECT node_key FROM public.point "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND node_key = ANY(%s) AND is_operator = true",
+                    (org_id, graph_id, point_targets),
+                )
+                nested_ops = {
+                    c for c in (_first_col(r) for r in cur.fetchall())
+                    if isinstance(c, str) and c
+                }
+            return [
+                key for (lbl, key) in cand_claims
+                if not (lbl == "Point" and key in nested_ops)
+            ]
 
     def _lookup_active_mitigation_in_record(self, op_id: str) -> list[list[str]]:
         """Return ``[[mid]]`` for a live (non-terminal) mitigation on *op_id* in the truth store (#16385)."""

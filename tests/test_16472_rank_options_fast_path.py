@@ -24,11 +24,11 @@ import types
 
 import pytest
 
+from tortoise.live import _live_only
 from tortoise.weights import (
     MITIGATION_CHARGE_DECREASE,
     MITIGATION_CHARGE_INCREASE,
     compute_operator_weight,
-    compute_operator_weight_from_props,
     compute_operator_weights_batch,
 )
 
@@ -110,10 +110,11 @@ class TestBatchWeightParity:
         }
 
     def test_live_mitigation_modulates_and_strongest_wins(self):
-        # increase×strong (×2.0) out-displaces decrease×slight (×0.80).
+        # The WEAKER displacement is listed FIRST so the test distinguishes
+        # "strongest governs" from "first wins": ×0.80 first, ×2.0 second.
         mitigations = [
-            _mit(None, MITIGATION_CHARGE_INCREASE, "strong", 0.5),
             _mit(None, MITIGATION_CHARGE_DECREASE, "slight", 0.5),
+            _mit(None, MITIGATION_CHARGE_INCREASE, "strong", 0.5),
         ]
         proj, _ = _batch_proj(
             [["op-m", "IMPL", *_neutral_rating()]], [], [
@@ -125,17 +126,19 @@ class TestBatchWeightParity:
         }
 
     def test_retracted_mitigations_are_excluded_by_the_query(self):
-        # The mitigations query must carry the SAME `_live_only` predicate the
-        # single form's `_mitigation_modulators` uses — a retracted mitigation
-        # is excluded by the graph, not re-admitted here.
+        # The mitigations query must carry the SAME canonical `_live_only`
+        # predicate the single form's `_mitigation_modulators` uses — a
+        # hand-rolled `status <> 'retracted'` re-admits the other terminal
+        # words (#9962/#2901), so the predicate is asserted VERBATIM, not by
+        # substring. It must also exclude DRAFT (the non-terminal half).
         proj, queries = _batch_proj(
             [["op-r", "IMPL", *_neutral_rating()]], [], [])
         compute_operator_weights_batch(proj, ["op-r"])
         mit_sql = queries[2][0]
         assert "mitigated_by" in mit_sql
-        assert "m.status" in mit_sql
-        assert "draft" in mit_sql, (
-            "the batched mitigations query dropped the draft exclusion")
+        assert _live_only("m.status") in mit_sql, (
+            "the batched mitigations query dropped the canonical live-only "
+            "predicate")
 
     def test_missing_operator_is_neutral(self):
         proj, _ = _batch_proj([], [], [])
@@ -175,24 +178,27 @@ class TestBatchWeightParity:
             raise AssertionError(f"unexpected query: {q}")
 
         proj = types.SimpleNamespace(g=types.SimpleNamespace(query=query))
-        # use_dynamic=True cannot batch; it delegates (4 queries per operator:
-        # props + count + mitigations + 2 dynamic rels).
+        # use_dynamic=True cannot batch; it delegates per id (5 queries per
+        # operator: props + count + 2 dynamic rels + mitigations). With
+        # msg_alpha=0.0 the dynamic multiplier is 0.5 × 0.5 = 0.25.
         got = compute_operator_weights_batch(proj, ["a", "b"], use_dynamic=True)
-        assert set(got) == {"a", "b"}
+        assert got == {"a": pytest.approx(0.25), "b": pytest.approx(0.25)}
 
 
 # ── 2. `_affected_factors` prices resident operators in ONE batch ──────────
 
 
-def _fake_ep_proj(n_operators):
+def _fake_ep_proj(n_operators, *, op_type="IMPL", rating=None,
+                  input_op_count=0, mitigations=()):
     """A fake ``proj.g`` answering `_affected_factors`'s batch walks.
 
     Batch 1 returns ``n_operators`` operators, Batch 2 returns two live Point
     inputs per operator (idx 0/1), Batch 3 returns no direct edges, and the
-    weight batch returns neutral props / no nested ops / no mitigations. Every
-    query is recorded so the caller can count the weight-batch ones.
+    weight batch returns the configured props / nested-op count / mitigations.
+    Every query is recorded so the caller can count the weight-batch ones.
     """
-    op_rows = [[f"op-{i}", "IMPL", None, None] for i in range(n_operators)]
+    rating = _neutral_rating() if rating is None else rating
+    op_rows = [[f"op-{i}", op_type, None, None] for i in range(n_operators)]
     input_rows = []
     for i in range(n_operators):
         for j in (0, 1):
@@ -206,13 +212,15 @@ def _fake_ep_proj(n_operators):
         if "coalesce(o.annotator_bias" in q:
             weight_queries.append(q)
             ids = params.get("ids", [])
-            return _q([[oid, "IMPL", *_neutral_rating()] for oid in ids])
+            return _q([[oid, op_type, *rating] for oid in ids])
         if "AND p.is_operator = true" in q:
             weight_queries.append(q)
-            return _q([])
+            ids = params.get("ids", [])
+            return _q([[oid, input_op_count] for oid in ids])
         if "mitigated_by" in q and "o.id IN $ids" in q:
             weight_queries.append(q)
-            return _q([])
+            ids = params.get("ids", [])
+            return _q([[oid, *m] for oid in ids for m in mitigations])
         if "RETURN DISTINCT o.id, o.op_type, o.label, o.direction" in q:
             return _q(list(op_rows))
         if "RETURN o.id, c.id, r.idx" in q:
@@ -226,7 +234,6 @@ def _fake_ep_proj(n_operators):
 def test_affected_factors_weight_query_count_is_constant_across_5_and_40():
     from tortoise.ep import TortoiseEP
 
-    counts = {}
     for n in (5, 40):
         proj, weight_queries = _fake_ep_proj(n)
         ep = TortoiseEP(proj)
@@ -237,27 +244,26 @@ def test_affected_factors_weight_query_count_is_constant_across_5_and_40():
         assert len(weight_queries) == 3, (
             f"{n} operators cost {len(weight_queries)} weight queries; "
             "the resident batch must be O(1)")
-        counts[n] = len(weight_queries)
-    assert counts[5] == counts[40]
 
 
 def test_affected_factors_weight_matches_single_form():
     from tortoise.ep import TortoiseEP
 
-    proj, _ = _fake_ep_proj(1)
+    rating = (0.2, 0.9, 0.8, 0.7)
+    mitigations = [_mit(None, MITIGATION_CHARGE_INCREASE, "strong", 0.5)]
+    proj, _ = _fake_ep_proj(
+        1, op_type="NAND", rating=rating, input_op_count=1,
+        mitigations=mitigations)
     factors = TortoiseEP(proj)._affected_factors({"claim-0-0"})
     assert len(factors) == 1
-    op_id = factors[0][0]
+    assert factors[0][0] == "op-0"
     weight = factors[0][3]
-    assert op_id == "op-0"
-    assert weight == pytest.approx(
-        compute_operator_weight_from_props(
-            {"op_type": "IMPL", "annotator_bias": 0.5,
-             "annotator_precision": 0.5, "annotator_consistency": 0.5,
-             "annotator_directness": 0.5},
-            input_ops_count=0, modulator_factors=[], dynamic_multiplier=1.0,
-        ))
-    assert weight == pytest.approx(1.0)
+    # The batch result must equal the single-form oracle on the same shape.
+    expected = compute_operator_weight(
+        _single_proj(op_type="NAND", rating=rating, op_targets=1,
+                     mitigations=mitigations), "op")
+    assert weight == pytest.approx(expected)
+    assert expected != pytest.approx(1.0)
 
 
 # ── 3. `_record_scenario_overlay` mixed FalkorDB residency ─────────────────
@@ -276,10 +282,15 @@ class _FakeGraph:
         self.ro_calls.append(q)
         label = "Object" if "n:Object" in q else "Subject"
         ids = (params or {}).get("ids", [])
-        rows = [
-            [k, self.resident_status[label].get(k)]
-            for k in ids if k in self.resident_status[label]
-        ]
+        rows = []
+        for k in ids:
+            if k not in self.resident_status[label]:
+                continue
+            val = self.resident_status[label][k]
+            # A bare value is the `status`; a sequence is (status, *position
+            # cols) for :Object's stage fold (isClosed/pipelineSlot/…).
+            cols = list(val) if isinstance(val, (list, tuple)) else [val]
+            rows.append([k, *cols])
         return _q(rows)
 
     def query(self, q, params=None):
@@ -315,12 +326,6 @@ def pg_sdk(tmp_path):
         yield sdk
     finally:
         sdk.close()
-
-
-def _pg_conn():
-    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
-
-    return _FakeRecordConn("org-16472")
 
 
 def test_overlay_resident_objects_skip_lifecycle_scan(pg_sdk, monkeypatch):
@@ -384,6 +389,44 @@ def test_overlay_resident_object_with_no_status_keeps_status_absent(
     assert conn.lifecycle_scans == 0
 
 
+def test_overlay_resident_object_preserves_stage_position_props(
+        pg_sdk, monkeypatch):
+    """#16472 P1: a resident Object's connector/pack STAGE props are
+    projection-owned and live ONLY in FalkorDB (not in the record row), so the
+    resident fast path must read them from the cache — or a stage-closed Object
+    re-reads as live. ``#9974``/``#10198`` parity for the position axis."""
+    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
+
+    conn = _FakeRecordConn("org-16472")
+    conn.nodes.setdefault("point", {})["p0"] = {
+        "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
+    conn.nodes.setdefault("object", {})["obj-0"] = {
+        "node_key": "obj-0", "id": "obj-0", "name": "One",
+        "object_kind": "service"}
+    conn.incident_rows = [
+        ("IMPL", "Object", "obj-0", "Point", "p0", 1, None, None, None, None),
+    ]
+    _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
+    # status + the six STAGE position props, all resident in FalkorDB.
+    proj, _graph = _fake_proj({
+        "Object": {"obj-0": ("archived", True, "terminal", "done",
+                             "2026-01-01", "pipeline-key", "stage-id")},
+        "Subject": {},
+    })
+    pg_sdk._proj = proj
+
+    overlay = pg_sdk._record_scenario_overlay(["p0"])
+    assert overlay is not None
+    node = overlay["nodes"]["obj-0"]
+    assert node["status"] == "archived"
+    assert node["isClosed"] is True, (
+        "the stage-closed position prop was not read from FalkorDB")
+    assert node["pipelineSlot"] == "terminal"
+    assert node["pipelineStageId"] == "stage-id"
+    assert conn.lifecycle_scans == 0, (
+        "a resident Object with stage props still triggered a journal scan")
+
+
 def test_overlay_mixed_residency_folds_only_the_absent_key(
         pg_sdk, monkeypatch):
     from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
@@ -439,6 +482,7 @@ def test_rank_options_one_hop_hydrates_overlay_once(pg_sdk, monkeypatch):
     opt_a, opt_b = "opt-a", "opt-b"
     claim_1 = "claim-1"
     op_1 = "op-1"
+    op_2 = "op-2"  # a nested operator among the 1-hop candidates, to strip
 
     executed: list[tuple[str, tuple | None]] = []
     lifecycle_scans: list[int] = []
@@ -479,8 +523,13 @@ def test_rank_options_one_hop_hydrates_overlay_once(pg_sdk, monkeypatch):
                     # (b) operators whose output reaches a menu member.
                     self._rows = [(op_1,)]
                 elif has_src:
-                    # (d1) operators' outgoing claim ids.
-                    self._rows = [(opt_a,), (claim_1,)]
+                    # (d1) operators' outgoing claim ids, LABEL-AWARE, with a
+                    # nested operator (op-2) among the Point targets to strip.
+                    self._rows = [
+                        ("Point", opt_a),
+                        ("Point", claim_1),
+                        ("Point", op_2),
+                    ]
                 else:
                     self._rows = []
                 self._one = None
@@ -490,8 +539,10 @@ def test_rank_options_one_hop_hydrates_overlay_once(pg_sdk, monkeypatch):
             elif "FROM public.point" in norm and "is_operator = true" in norm:
                 keys = (params[2] if len(params) > 2
                         and isinstance(params[2], (list, tuple)) else [])
-                # (c)/(d2): only op-1 is a genuine operator.
-                self._rows = [(op_1,)] if op_1 in keys else []
+                # (c)/(d2): op-1 and op-2 are the genuine operators.
+                self._rows = [
+                    (op,) for op in (op_1, op_2) if op in keys
+                ]
                 self._one = None
             elif "FROM public." in norm:
                 self._rows = []
@@ -568,6 +619,9 @@ def test_rank_options_one_hop_hydrates_overlay_once(pg_sdk, monkeypatch):
         "1-hop must not hydrate a menu overlay first")
     assert claim_1 in overlay_calls[0], (
         f"the 1-hop claim was not added to the interior: {overlay_calls[0]}")
+    assert op_2 not in overlay_calls[0], (
+        f"a nested operator was not stripped from the 1-hop interior: "
+        f"{overlay_calls[0]}")
     assert len(opened) == 1, (
         f"_rank_options opened {len(opened)} record connections, expected 1")
     assert all(c.closed for c in opened), (
