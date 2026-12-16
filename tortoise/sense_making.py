@@ -91,6 +91,23 @@ _SKOS_EXCLUDED_RELS: tuple[str, ...] = (
 )
 _SKOS_REL_CYPHER = ", ".join(f"'{r}'" for r in _SKOS_EXCLUDED_RELS)
 
+# Direct/operatorized epistemic argument predicates accepted by
+# ``decision_argument_graph``. Structural relations (``addresses``,
+# ``measuredBy``, ``hasTarget``, ``hasPart``, ``dependsOn`` ...) are stored as
+# direct ``IMPL`` edges too; they are ontology links, not support/refute
+# evidence, so they must never be priced into an option's argument signal.
+_ARGUMENT_PREDICATES: frozenset[str] = frozenset(
+    {
+        "IMPL",
+        "NAND",
+        "coherence",
+        "supports",
+        "refutes",
+        "mutuallySupportive",
+        "mutuallyExclusive",
+    }
+)
+
 _SEARCH_LAYER_ORDER: tuple[str, ...] = ("Object", "Subject", "Event", "Point")
 _NON_OPERATOR_CLAUSE = (
     "coalesce(n.is_operator, false) = false AND n.op_type IS NULL"
@@ -552,7 +569,13 @@ def _edge_signal_label(
     """Weighted epistemic signal label (NEVER raw +2/-1 counts)."""
     if mechanism == "related":
         return "Related", 0.0
-    base = float(src_belief) if isinstance(src_belief, (int, float)) else 0.5
+    if not isinstance(src_belief, (int, float)):
+        # EP-state honesty: an unmeasured/absent source has no belief to
+        # weigh. Never fabricate the neutral 0.5 as a support/refute weight.
+        if mechanism == "coherence":
+            return "Necessary condition", 0.0
+        return "Unmeasured", 0.0
+    base = float(src_belief)
     mod_factor = 1.0
     if mitigations:
         import math
@@ -1284,40 +1307,64 @@ def _fetch_parent_contexts(
     parents: list[dict[str, Any]] = []
     seen = {root_id} | set(exclude_ids or ())
     frontier = [root_id]
+    structural_out, structural_in = _allowed_cascade_predicates(registry)
     for _depth in range(3):
         next_frontier: list[str] = []
         for nid in frontier:
-            rows = g.ro_query(
-                "MATCH (c)-[r:addresses]->(p) "
-                "WHERE (c.id = $nid OR c.eventId = $nid) AND coalesce(r.direction, '->') <> '-' "
-                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p) "
-                "UNION ALL "
-                "MATCH (c)-[r:IMPL]->(p) "
+            candidates: list[tuple[Any, Any, Any]] = []
+            # 1. Mirror ``_cascade_children_step`` step 1 (operator-mediated link
+            #    where nid is the input-0 child and the operator points at a parent).
+            op_rows = g.ro_query(
+                "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) "
                 "WHERE (c.id = $nid OR c.eventId = $nid) "
-                "AND r.label IN ['addresses', 'supports'] AND coalesce(r.direction, '->') <> '-' "
-                "AND coalesce(p.is_operator, false) = false "
-                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p) "
-                "UNION ALL "
-                "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r:IMPL]->(p) "
-                "WHERE (c.id = $nid OR c.eventId = $nid) "
-                "AND coalesce(op.label, r.label, '') IN ['addresses', 'supports', 'IMPL'] "
                 "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                 "AND coalesce(op.direction, r.direction, '->') <> '-' "
                 "AND coalesce(r.idx, 1) >= 1 AND c <> p "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p) "
-                "UNION ALL "
-                "MATCH (p)-[r:hasPart|decomposesInto]->(c) "
-                "WHERE (c.id = $nid OR c.eventId = $nid) "
-                "AND coalesce(r.direction, '->') <> '-' "
-                "AND coalesce(p.is_operator, false) = false "
-                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p)",
+                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
+                "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred",
                 params={"nid": nid},
             ).result_set
-            for pid, plbls, pprops in rows:
+            for pid, plbls, pprops, pred in op_rows:
+                if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
+                    continue
+                candidates.append((pid, plbls, pprops))
+            # 2. Mirror step 2: direct/IMPL incoming child->parent (structural_in).
+            in_rows = g.ro_query(
+                "MATCH (c)-[r]->(p) "
+                "WHERE (c.id = $nid OR c.eventId = $nid) "
+                "AND coalesce(c.is_operator, false) = false "
+                f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+                "AND coalesce(r.direction, '->') <> '-' "
+                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
+                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
+                "       coalesce(r.label, type(r)) AS pred",
+                params={"nid": nid},
+            ).result_set
+            for pid, plbls, pprops, pred in in_rows:
+                if pred in ("measuredBy", "hasTarget", "consideredIn", "selectedIn"):
+                    continue
+                if pred not in structural_in:
+                    continue
+                candidates.append((pid, plbls, pprops))
+            # 3. Mirror step 3 walked upward: parent --structural_out--> child.
+            out_rows = g.ro_query(
+                "MATCH (p)-[r]->(c) "
+                "WHERE (c.id = $nid OR c.eventId = $nid) "
+                "AND coalesce(p.is_operator, false) = false "
+                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
+                "AND coalesce(r.direction, '->') <> '-' "
+                "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
+                "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred",
+                params={"nid": nid},
+            ).result_set
+            for pid, plbls, pprops, rtype, pred in out_rows:
+                if rtype == "INPUT":
+                    continue
+                if pred not in structural_out:
+                    continue
+                candidates.append((pid, plbls, pprops))
+            for pid, plbls, pprops in candidates:
                 if not pid or pid in seen or not _admit_node(visibility, pid):
                     continue
                 props = dict(pprops or {})
@@ -1710,6 +1757,8 @@ def decision_argument_graph(
                 continue
             if pred in _SKOS_EXCLUDED_RELS or direction == "-":
                 continue
+            if pred not in _ARGUMENT_PREDICATES:
+                continue
             raw_edge_records.append({
                 "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
                 "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
@@ -1736,6 +1785,8 @@ def decision_argument_graph(
         ).result_set
         for sid, slbls, sprops, tid, tlbls, tprops, mech, pred, direction in dir_rows:
             if not _admit_edge(visibility, sid, tid) or direction == "-":
+                continue
+            if pred not in _ARGUMENT_PREDICATES:
                 continue
             raw_edge_records.append({
                 "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),

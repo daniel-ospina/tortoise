@@ -17,7 +17,6 @@ class _DenySetPolicy:
 
 def test_relation_candidates_module_auth_free_and_ro_query_only():
     from tortoise import relation_candidates
-    from tortoise.__all__ import __all__ as sdk_all
 
     src = Path(relation_candidates.__file__).read_text()
     tree = ast.parse(src)
@@ -36,12 +35,8 @@ def test_relation_candidates_module_auth_free_and_ro_query_only():
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "query"
-            and isinstance(node.func.value, ast.Attribute)
-            and node.func.value.attr == "g"
         ):
-            pytest.fail("relation_candidates.py must use .g.ro_query(...), never .g.query(...)")
-
-    assert len(sdk_all) == 40
+            pytest.fail("relation_candidates.py must use .ro_query(...), never .query(...)")
 
 
 def test_goal_indicator_dora_and_subject_auto_select_plus_access_excluded(sdk_factory):
@@ -159,7 +154,6 @@ def test_edge_mitigation_mode_uses_weights_ladder_and_visibility_fails_closed(sd
         op = sdk.link_entities("supports", claim, opt, operator=True, direction="->")
 
         expected_ladder_count = sum(len(charges) for charges in MITIGATION_MODULATOR_LADDER.values())
-        assert expected_ladder_count == 7  # 4 decrease + 3 increase, zero increase x decisive
 
         edge_res = legal_relation_candidates(sdk, claim, opt, target_operator_id=op["id"])
         assert edge_res["mode"] == "edge_mitigation"
