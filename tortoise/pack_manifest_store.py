@@ -515,8 +515,13 @@ def _seed_tenant_manifest_skos(
             from tortoise import record_writer
 
             armed = record_writer.record_dsn() is not None
-        except Exception:  # noqa: BLE001, RUF100
-            armed = False
+        except Exception as exc:  # noqa: BLE001, RUF100
+            log.warning(
+                "pack manifest %s: Postgres SKOS seeding skipped — the record "
+                "DSN is malformed/refused (%s: %s)",
+                manifest_data.get("namespace"), type(exc).__name__, exc,
+            )
+            return
         if armed:
             log.warning(
                 "pack manifest %s: Postgres SKOS seeding skipped — no record "

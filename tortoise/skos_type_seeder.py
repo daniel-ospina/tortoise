@@ -24,7 +24,7 @@ import contextlib
 import copy
 import logging
 import threading
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -1537,7 +1537,6 @@ def seed_custom_manifest_to_store(
     record_conn: Any = None,
     org_id: str = "",
     graph_id: str = "",
-    journal: Any = None,
     backfill_relations: bool = True,
     available_manifests: Mapping[str, str] | None = None,
 ) -> dict[str, int]:
@@ -1560,9 +1559,6 @@ def seed_custom_manifest_to_store(
         return summary
     applied = 0
     backfilled_relations = 0
-    if journal is not None:
-        for ev in events:
-            journal.append(ev)
     if projection is not None:
         from tortoise.projection import _live_write_scope
 
@@ -1602,7 +1598,6 @@ def seed_quiet_record_tenants(
     conn: Any,
     *,
     org_id: str | None = None,
-    tenants: Sequence[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Idempotently seed SKOS Type Schemes for quiet Postgres tenant graphs (#16502).
 
@@ -1615,16 +1610,10 @@ def seed_quiet_record_tenants(
     grant on ``public.graphs`` and reads ``public.record_cursor`` /
     ``public.concept_scheme`` under ``FORCE ROW LEVEL SECURITY``:
 
-    * When ``tenants`` is supplied explicitly (for multi-org control-plane
-      sweeps where ``org_id`` may be ``None``), each ``(row_org, row_graph)``
-      is scoped via :func:`tortoise.record_projection.scope_connection` before
-      checking ``public.concept_scheme`` and seeded when
-      ``cs_core:objectTypes`` is absent.
-    * When ``tenants`` is ``None``, ``org_id`` is required (``ValueError`` if
-      omitted, because ``tortoise_record_app`` cannot enumerate across orgs
-      under RLS), the connection is scoped to ``org_id``, and provisioned
-      graphs missing ``cs_core:objectTypes`` are read from
-      ``public.record_cursor``.
+    * ``org_id`` is required (``ValueError`` if omitted, because
+      ``tortoise_record_app`` cannot enumerate across orgs under RLS), the
+      connection is scoped to ``org_id``, and provisioned graphs missing
+      ``cs_core:objectTypes`` are read from ``public.record_cursor``.
     """
     from tortoise.record_projection import scope_connection
 
@@ -1655,41 +1644,10 @@ def seed_quiet_record_tenants(
         summary["seeded_graphs"] += 1
         summary["seeded"].append((row_org, row_graph))
 
-    if tenants is not None:
-        seen_tenants: set[tuple[str, str]] = set()
-        for entry in tenants:
-            if not entry or len(entry) < 2:
-                continue
-            row_org, row_graph = str(entry[0]), str(entry[1])
-            if not row_org or not row_graph:
-                continue
-            if org_id is not None and row_org != org_id:
-                continue
-            pair = (row_org, row_graph)
-            if pair in seen_tenants:
-                continue
-            seen_tenants.add(pair)
-            cur = scope_connection(conn, row_org)
-            try:
-                cur.execute(
-                    "SELECT 1 FROM public.concept_scheme "
-                    "WHERE org_id = %s AND graph_id = %s AND id = %s LIMIT 1",
-                    (row_org, row_graph, scheme_id),
-                )
-                already_seeded = cur.fetchone() is not None
-            finally:
-                close = getattr(cur, "close", None)
-                if callable(close):
-                    close()
-            if not already_seeded:
-                _seed_one(row_org, row_graph)
-        return summary
-
     if not org_id:
         raise ValueError(
-            "seed_quiet_record_tenants requires org_id when tenants is not "
-            "explicitly supplied (tortoise_record_app cannot enumerate "
-            "across orgs under RLS)"
+            "seed_quiet_record_tenants requires org_id "
+            "(tortoise_record_app cannot enumerate across orgs under RLS)"
         )
 
     sql = (

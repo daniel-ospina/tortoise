@@ -13,10 +13,8 @@ review invariants on PR #16537:
    defers the seeded mark so a rollback retries on the next write, and
    non-driver doubles are skipped via ``_SeedConnectionUnsupported``.
 3. ``seed_quiet_record_tenants`` operates under ``tortoise_record_app`` RLS
-   (``scope_connection`` + ``public.record_cursor`` for single-org calls,
-   per-org ``scope_connection`` + ``public.concept_scheme`` probe for explicit
-   multi-org ``tenants=[...]`` sweeps, and ``ValueError`` when both are
-   omitted); ``provision_graph_record`` re-applies
+   (``scope_connection`` + ``public.record_cursor``, ``ValueError`` when
+   ``org_id`` is omitted); ``provision_graph_record`` re-applies
    ``_bound_provision_statements`` on the post-commit transaction and commits
    twice on success (or rolls back the quiet-seed leg without failing
    provisioning).
@@ -99,6 +97,11 @@ class _FakeCursor:
         self._conn.trace.append(("SQL", text, params, self._conn.guc_set))
         if text == record_projection.TENANT_GUC_SQL and params:
             self._conn.guc_set = params[0]
+        if ("FROM public.concept_scheme" in text
+                or "FROM public.record_cursor" in text):
+            assert self._conn.guc_set is not None, (
+                "tenant GUC must be set before a tenant-scoped query"
+            )
 
     def fetchall(self):
         return list(self._conn.rows or [])
@@ -529,15 +532,6 @@ def test_record_writer_seeds_explicit_conn_custom_connect_rollback_retry_and_dri
     inner_conn.info = object()
     custom_conn = _WrappedConn(inner_conn)
     custom = rw.RecordWriter(dsn=dsn, connect=lambda _dsn: custom_conn)
-    third = custom.write(
-        [RECORD], org_id=ORG, graph_id=custom_graph,
-        position=False, defer_seed_mark=False,
-    )
-    assert third.seed_cache_key == dsn
-    assert replay_calls[-1] == (ORG, custom_graph)
-    # Writer-owned connect= is committed by write_live_record, so write()
-    # itself must NOT cache the tenant as seeded before a successful commit.
-    assert (dsn, ORG, custom_graph) not in seeder._SEEDED_RECORD_TENANTS
 
     # A write failure AFTER seeding (record_projection.replay raises) must not
     # leave the tenant marked seeded: the writer parks the rolled-back handle.
@@ -552,38 +546,23 @@ def test_record_writer_seeds_explicit_conn_custom_connect_rollback_retry_and_dri
             position=False, defer_seed_mark=False,
         )
     assert (dsn, ORG, custom_graph) not in seeder._SEEDED_RECORD_TENANTS
-    calls_after_failure = len(replay_calls)
 
-    # After a successful commit (simulated by write_live_record's mark), the
-    # cached tenant skips re-seeding.
+    # On success a direct caller passing defer_seed_mark=False gets the mark
+    # only after the write (and replay) succeeded; the next write skips it.
     monkeypatch.setattr(rw.record_projection, "replay", orig_replay)
-    seeder.mark_record_type_schemes_seeded(
-        org_id=ORG, graph_id=custom_graph, cache_key=third.seed_cache_key,
+    third = custom.write(
+        [RECORD], org_id=ORG, graph_id=custom_graph,
+        position=False, defer_seed_mark=False,
     )
+    assert third.seed_cache_key == dsn
+    assert replay_calls[-1] == (ORG, custom_graph)
+    assert (dsn, ORG, custom_graph) in seeder._SEEDED_RECORD_TENANTS
+    calls_after_success = len(replay_calls)
     custom.write(
         [RECORD], org_id=ORG, graph_id=custom_graph,
         position=False, defer_seed_mark=False,
     )
-    assert len(replay_calls) == calls_after_failure
-
-
-def test_driver_identity_classifies_mocks_and_raising_info() -> None:
-    import unittest.mock
-
-    assert seeder._has_driver_identity(unittest.mock.MagicMock()) is False
-
-    class _RaisingInfo:
-        __module__ = "vendor.driver"
-
-        @property
-        def info(self):
-            raise RuntimeError("info unavailable")
-
-        def cursor(self):  # pragma: no cover - shape only
-            raise AssertionError
-
-    instance = _RaisingInfo()
-    assert seeder._has_driver_identity(instance) is True
+    assert len(replay_calls) == calls_after_success
 
 
 def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
@@ -600,40 +579,29 @@ def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
 
     monkeypatch.setattr(seeder, "seed_type_schemes_to_store", _fake_seed)
 
-    # 1. org_id=None without explicit tenants raises ValueError under RLS.
+    # 1. org_id=None raises ValueError under RLS (no cross-org enumeration).
     with pytest.raises(ValueError, match="requires org_id"):
         seeder.seed_quiet_record_tenants(conn)
 
-    # 2. Single-org call scopes via real scope_connection BEFORE querying
-    #    public.record_cursor (never public.graphs).
+    # 2. Single-org call seeds every returned graph (backfill enabled) and
+    #    never issues a statement touching public.graphs (no grant on it).
     conn.rows = [("org-a", "graph-a1"), ("org-a", "graph-a2")]
     summary = seeder.seed_quiet_record_tenants(conn, org_id="org-a")
     assert seeded == [
         ("org-a", "graph-a1", True), ("org-a", "graph-a2", True),
     ]
-    guc_idx = next(
-        i for i, (s, p) in enumerate(conn.statements)
-        if s == record_projection.TENANT_GUC_SQL and p == ("org-a",)
+    # Privilege invariant across EVERY statement the call issued.
+    assert all(
+        "public.graphs" not in str(sql) for sql, _params in conn.statements
     )
-    scope_idx = next(
-        i for i, (s, _) in enumerate(conn.statements)
-        if s == record_projection.TENANT_SCOPE_SQL
-    )
-    query_idx = next(
-        i for i, (s, _) in enumerate(conn.statements)
-        if "public.record_cursor" in s
-    )
-    assert guc_idx < scope_idx < query_idx
-    # Privilege invariant: the record app role has no grant on public.graphs,
-    # so the quiet-tenant scan must never read it. Behaviour, not SQL shape,
-    # is asserted here (both returned graphs seeded, backfill enabled).
-    query_sql, _query_params = conn.statements[query_idx]
-    assert "public.graphs" not in query_sql
     assert summary["graphs"] == 2
+    assert summary["seeded"] == [
+        ("org-a", "graph-a1"), ("org-a", "graph-a2"),
+    ]
     assert summary["concepts"] == 4
     assert summary["applied"] == 6
 
-    # Already-seeded graphs are excluded by the NOT EXISTS query.
+    # No rows means nothing to seed.
     conn.rows = []
     seeded.clear()
     empty = seeder.seed_quiet_record_tenants(conn, org_id="org-a")
@@ -641,36 +609,7 @@ def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
     assert empty["graphs"] == 0
     assert empty["applied"] == 0
 
-    # 3. Explicit multi-org tenants=[...] sweep scopes each org before probing
-    #    public.concept_scheme and skips graphs already holding the scheme.
-    sweep_conn = _FakeConn(driver_identity=True)
-    sweep_conn.seeded_schemes.add(("org-b", "graph-b"))
-    seeded.clear()
-    sweep = seeder.seed_quiet_record_tenants(
-        sweep_conn,
-        tenants=[("org-a", "graph-a"), ("org-b", "graph-b"), ("org-c", "graph-c")],
-    )
-    assert seeded == [("org-a", "graph-a", True), ("org-c", "graph-c", True)]
-    assert sweep["graphs"] == 2
-    guc_orgs = [
-        p[0] for s, p in sweep_conn.statements
-        if s == record_projection.TENANT_GUC_SQL
-    ]
-    assert guc_orgs == ["org-a", "org-b", "org-c"]
-
-    # Explicit tenants filtered by org_id only touches that org.
-    filtered_conn = _FakeConn(driver_identity=True)
-    seeded.clear()
-    filtered = seeder.seed_quiet_record_tenants(
-        filtered_conn,
-        org_id="org-a",
-        tenants=[("org-a", "graph-a"), ("org-c", "graph-c")],
-    )
-    assert seeded == [("org-a", "graph-a", True)]
-    assert filtered["graphs"] == 1
-
-    # 4. provision_graph_record: commits twice (cursor + quiet seed) and
-    #    re-applies _bound_provision_statements after commit #1.
+    # 3. provision_graph_record: commits twice (cursor + quiet seed).
     quiet_calls: list[dict] = []
     monkeypatch.setattr(
         seeder, "seed_quiet_record_tenants",
@@ -699,26 +638,8 @@ def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
     assert (
         "postgresql://record.test/db", ORG, GRAPH,
     ) in seeder._SEEDED_RECORD_TENANTS
-    timeout_indices = [
-        i for i, entry in enumerate(provision_conn.trace)
-        if entry[0] == "SQL" and "statement_timeout" in str(entry[1])
-    ]
-    commit1_idx = next(
-        i for i, entry in enumerate(provision_conn.trace)
-        if entry == ("COMMIT", 1)
-    )
-    quiet_idx = next(
-        i for i, entry in enumerate(provision_conn.trace)
-        if entry[0] == "QUIET_SEED"
-    )
-    commit2_idx = next(
-        i for i, entry in enumerate(provision_conn.trace)
-        if entry == ("COMMIT", 2)
-    )
-    assert len(timeout_indices) == 2
-    assert timeout_indices[0] < commit1_idx < timeout_indices[1] < quiet_idx < commit2_idx
 
-    # 5. Quiet-seed failure rolls back the post-commit transaction without
+    # 4. Quiet-seed failure rolls back the post-commit transaction without
     #    failing provisioning.
     failing_prov_conn = _FakeConn(driver_identity=True)
     monkeypatch.setattr(

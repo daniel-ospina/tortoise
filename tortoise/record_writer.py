@@ -2386,20 +2386,18 @@ class RecordWriter:
             )
 
             seed_cache_key = dsn
-            # Defer the cache mark whenever the connection's transaction is
-            # not committed by THIS call: an injected conn is the caller's,
-            # and a writer-owned connection is committed by write_live_record
-            # AFTER this returns (which marks on success via seed_cache_key).
-            # Marking early left a rolled-back/failed seed cached as seeded.
-            effective_defer_mark = (
-                True if (conn is not None or opened is not None)
-                else defer_seed_mark
-            )
+            # Always defer the cache mark out of the seeder itself: marking
+            # before replay/commit left a failed or rolled-back seed cached as
+            # seeded. The mark lands either in write_live_record AFTER its
+            # commit (via seed_cache_key), by the caller for an injected conn,
+            # or right below once this write succeeds when a direct caller
+            # explicitly passed defer_seed_mark=False on a writer-owned conn.
+            mark_on_success = conn is None and not defer_seed_mark
             try:
                 ensure_record_type_schemes_seeded(
                     target, org_id=org_id, graph_id=graph_id,
                     cache_key=seed_cache_key,
-                    defer_mark=effective_defer_mark,
+                    defer_mark=True,
                 )
                 seeded_cache_key = seed_cache_key
             except _SeedConnectionUnsupported as seed_exc:
@@ -2428,6 +2426,13 @@ class RecordWriter:
                 carried_positions=carried_positions,
                 derived=derived or None,
             )
+            if mark_on_success and seeded_cache_key:
+                from .skos_type_seeder import mark_record_type_schemes_seeded
+
+                mark_record_type_schemes_seeded(
+                    org_id=org_id, graph_id=graph_id,
+                    cache_key=seeded_cache_key,
+                )
         except Exception as exc:
             # Totality (an undeclared/refused record type raises before the
             # first statement) and execution failures share one catchable class
