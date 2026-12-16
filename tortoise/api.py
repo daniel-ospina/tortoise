@@ -10,6 +10,7 @@ attached) applies it incrementally, so the store never drifts from the log.
 from __future__ import annotations
 
 import functools
+import inspect
 import logging
 
 # #13447/#13456: `derived_embedding` is the one derive-and-encode seam this door
@@ -1713,34 +1714,49 @@ def _serialized_event_api_reading_write(fn):
     """
 
     @functools.wraps(fn)
-    def _locked(self, type_, *record, corrects=None, actor=None, **payload):
+    def _locked(self, *args, **kwargs):
+        # #16297 review 5 (P1): resolve the reading target id from the WRAPPED
+        # method's OWN signature (`bind_partial`), never from a hand-written
+        # `(self, type_, *record, corrects=None, actor=None, **payload)` slot.
+        # The earlier signature bound `corrects`/`actor` as NAMED params, so a
+        # caller's `corrects=`/`actor=` filed under `**payload` was peeled off
+        # before `emit_belief`'s funnel-key refusal could see it — the same
+        # bypass the door itself carried one call earlier. `bind_partial`
+        # resolves `type_`/`record`/`payload` however they were supplied, and
+        # `fn(self, *args, **kwargs)` forwards them untouched.
+        _bound = inspect.signature(fn).bind_partial(self, *args, **kwargs)
+        _args = _bound.arguments
+        type_ = _plain_str(_args.get("type_"))
+        payload = _args.get("payload")
+        record = _args.get("record")
         # Resolve the reading target id the SAME way the guard and the fold do:
-        # splice the positional record over the envelope (`_norm`), unwrap a
-        # nested `event` map ONLY for `EventRecorded` (the fold's own
+        # splice the positional record over the envelope, unwrap a nested
+        # `event` map ONLY for `EventRecorded` (the fold's own
         # `event.get("event", event)` read), then read `id` / `eventId` through
         # the `_event_target_id` fallback. A payload/record id conflict targets
         # the SPLICED id (record wins), and a nested `event` record targets the
         # inner id — neither may run the write with no lock (or the wrong one).
-        type_ = _plain_str(type_)
         _merged = dict(payload) if isinstance(payload, dict) else {}
         if record and type(record[0]) is dict:
             _merged = {**_merged, **record[0]}
         _target = _merged
-        # #16297 review 4 (P2): unwrap a nested `event` map ONLY for
-        # `EventRecorded` — the one record type `_upsert_event` reads through
+        # #16297 review 4 (P2) + review 5 (P2): unwrap a nested `event` map ONLY
+        # for `EventRecorded` — the one record type `_upsert_event` reads through
         # `event.get("event", event)`. A `PointRevised` carrying
-        # `event={"id": "decoy"}` must lock the POINT, not the decoy.
+        # `event={"id": "decoy"}` must lock the POINT, not the decoy. Use
+        # `isinstance` (not `type(...) is dict`) so an `OrderedDict` nested
+        # `event` — which `_emit`, `emit_belief`, `_journal_event_value_state`
+        # and `_upsert_event` all unwrap via `isinstance` / `.get("event", event)`
+        # — acquires the lock instead of skipping it.
         if type_ == "EventRecorded":
             _inner = _merged.get("event")
-            if type(_inner) is dict:
+            if isinstance(_inner, dict):
                 _target = _inner
         _id = _event_target_id(_target)
         if _id is not None:
             with reading_event_lock_for(_id):
-                return fn(self, type_, *record, corrects=corrects, actor=actor,
-                          **payload)
-        return fn(self, type_, *record, corrects=corrects, actor=actor,
-                  **payload)
+                return fn(self, *args, **kwargs)
+        return fn(self, *args, **kwargs)
 
     return _locked
 
@@ -1957,7 +1973,7 @@ class EventAPI:
                 key in props
                 for key in READING_MUTATION_FIELDS | frozenset(QUANTITY_VALUE_FIELDS)):
             return
-        _id = record_map.get("id") if isinstance(record_map, dict) else None
+        _id = _plain_str(record_map.get("id")) if isinstance(record_map, dict) else None
         if not isinstance(_id, str):
             return
         g = getattr(getattr(self, "projection", None), "g", None)
@@ -2011,7 +2027,7 @@ class EventAPI:
             return
         if not isinstance(record_map, dict):
             return
-        rid = record_map.get("id")
+        rid = _plain_str(record_map.get("id"))
         label = record_map.get("label")
         if not isinstance(rid, str) or not isinstance(label, str):
             return
@@ -2818,7 +2834,7 @@ class EventAPI:
         return event
 
     @_serialized_event_api_reading_write
-    def emit_belief(self, type_: str, corrects=None, actor=None, **payload) -> None:
+    def emit_belief(self, type_: str, **payload) -> None:
         """#2884 A6: best-effort journal append for the EP/dream belief write-back.
 
         The ingest CLI's lazy EP propagation passes its ``EventAPI`` here
@@ -3041,7 +3057,7 @@ class EventAPI:
                 payload, payload, door="EventAPI.emit_belief",
                 degrade_read=True)
         try:
-            self._emit(type_, corrects=corrects, actor=actor, **payload)
+            self._emit(type_, **payload)
         except Exception as exc:  # noqa: BLE001, RUF100
             # ⛔ A DETERMINISTIC PAYLOAD REFUSAL IS NOT THE I/O FAILURE THIS ARM
             # EXISTS TO SWALLOW. The approval half of the kind gate is the one
