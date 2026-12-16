@@ -1405,7 +1405,14 @@ button.ghost.integration-catalog-chip-active {
 .harness-status.status-active .capture-state { color: var(--green, #4ade80); border-color: rgba(74, 222, 128, 0.4); }
 .harness-status.status-waiting .capture-state { color: var(--accent, #06b6d4); border-color: rgba(6, 182, 212, 0.4); }
 .harness-status.status-install-pending .capture-state { color: #facc15; border-color: rgba(196, 167, 60, 0.4); }
-.harness-status-head > .capture-state { margin-left: auto; }
+.harness-status-badges {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .capture-scope {
   font-size: 11px;
   padding: 2px 7px;

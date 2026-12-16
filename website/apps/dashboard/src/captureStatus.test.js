@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   CAPTURE_ACTION_START,
+  CAPTURE_ACTION_START_BOTH,
   CAPTURE_ACTION_START_REPO,
   CAPTURE_ACTION_START_REPOS,
   CAPTURE_ACTION_STOP,
@@ -565,13 +566,36 @@ test('#16076: install scope derivation, badge labels, and scope-aware stop actio
     + '`tortoise record off --harness antigravity --scope workspace --dir <repo>` '
     + 'for each repo-only install. Leave the MCP connection in place.',
   )
+  assert.equal(captureActionLabel('on', bothOneScope), CAPTURE_ACTION_START_BOTH)
+  assert.equal(
+    captureCopySentence('antigravity', 'on', bothOneScope),
+    'Start recording Tortoise sessions (global and repo-only): run '
+    + '`tortoise record on --harness antigravity` for global and '
+    + '`tortoise record on --harness antigravity --scope workspace --dir <repo>` '
+    + 'for each repo-only install.',
+  )
 
   const bothTwo = {
     ...unscoped,
     probe_scopes: { antigravity: { global: t1, workspaces: { ws_aaa111: t1, ws_bbb222: t2 } } },
   }
-  assert.deepEqual(captureScopeForHarness(bothTwo, 'antigravity'), { kind: 'both', workspaceCount: 2 })
+  const bothTwoScope = captureScopeForHarness(bothTwo, 'antigravity')
+  assert.deepEqual(bothTwoScope, { kind: 'both', workspaceCount: 2 })
   assert.equal(captureScopeLabelForHarness(bothTwo, 'antigravity'), 'installed: both (global + 2 repos)')
+  assert.equal(
+    captureCopySentence('antigravity', 'off', bothTwoScope),
+    'Stop recording Tortoise sessions (global and repo-only): run '
+    + '`tortoise record off --harness antigravity` for global and '
+    + '`tortoise record off --harness antigravity --scope workspace --dir <repo>` '
+    + 'for each of the 2 repos. Leave the MCP connection in place.',
+  )
+  assert.equal(
+    captureCopySentence('antigravity', 'on', bothTwoScope),
+    'Start recording Tortoise sessions (global and repo-only): run '
+    + '`tortoise record on --harness antigravity` for global and '
+    + '`tortoise record on --harness antigravity --scope workspace --dir <repo>` '
+    + 'for each of the 2 repos.',
+  )
 
   // Global turned off while a repo seam remains transitions both -> repo-only
   // (no record_off_antigravity stamped while workspaces remain).
@@ -606,4 +630,9 @@ test('#16076: install scope derivation, badge labels, and scope-aware stop actio
     probe_scopes: { antigravity: { global: 1234567890, workspaces: [t1] } },
   }
   assert.equal(captureScopeForHarness(nonstringTs, 'antigravity'), null)
+  const malformedStrings = {
+    ...unscoped,
+    probe_scopes: { antigravity: { global: 'not-a-date', workspaces: { a: 'garbage', b: '   ' } } },
+  }
+  assert.equal(captureScopeForHarness(malformedStrings, 'antigravity'), null)
 })

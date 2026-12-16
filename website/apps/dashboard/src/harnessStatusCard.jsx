@@ -211,8 +211,12 @@ export function HarnessStatusCard({ state, surface = 'wizard' }) {
               <span className="harness-status-name" id={`harness-note-${h}`}>
                 <strong>{HARNESS_NAMES[h]}</strong>
               </span>
-              {supported && <span className="capture-state">{statusWord(h)}</span>}
-              {supported && scopeLabel && <span className="capture-scope dim small">{scopeLabel}</span>}
+              {supported && (
+                <span className="harness-status-badges">
+                  <span className="capture-state">{statusWord(h)}</span>
+                  {scopeLabel && <span className="capture-scope dim small">{scopeLabel}</span>}
+                </span>
+              )}
             </div>
             {!supported && <p className="dim small">{HARNESS_CAPTURE_REASON[h]}</p>}
             {/* #14907: the one real action. `mode === null` covers the `off`

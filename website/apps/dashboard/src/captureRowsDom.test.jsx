@@ -74,6 +74,7 @@ import {
 } from './harnesses.js'
 import {
   CAPTURE_ACTION_START,
+  CAPTURE_ACTION_START_BOTH,
   CAPTURE_ACTION_START_REPOS,
   CAPTURE_ACTION_STOP,
   CAPTURE_ACTION_STOP_BOTH,
@@ -960,7 +961,7 @@ test('#16076: Antigravity scope badge renders beside plain .capture-state and dr
         + 'for each of the 2 repos.',
     },
     {
-      name: 'both (2 repos)',
+      name: 'both (active, 2 repos)',
       state: {
         session_recording: true,
         session_capture_receipt_antigravity: t2,
@@ -973,7 +974,23 @@ test('#16076: Antigravity scope badge renders beside plain .capture-state and dr
         'Stop recording Tortoise sessions (global and repo-only): run '
         + '`tortoise record off --harness antigravity` for global and '
         + '`tortoise record off --harness antigravity --scope workspace --dir <repo>` '
-        + 'for each repo-only install. Leave the MCP connection in place.',
+        + 'for each of the 2 repos. Leave the MCP connection in place.',
+    },
+    {
+      name: 'both (waiting, 2 repos)',
+      state: {
+        session_recording: true,
+        install_probe_antigravity: t2,
+        probe_scopes: { antigravity: { global: t1, workspaces: { ws_aaa111: t1, ws_bbb222: t2 } } },
+      },
+      stateWord: 'No sessions yet',
+      scopeBadge: 'installed: both (global + 2 repos)',
+      actionText: CAPTURE_ACTION_START_BOTH,
+      expectedCopy:
+        'Start recording Tortoise sessions (global and repo-only): run '
+        + '`tortoise record on --harness antigravity` for global and '
+        + '`tortoise record on --harness antigravity --scope workspace --dir <repo>` '
+        + 'for each of the 2 repos.',
     },
     {
       name: 'stopped (record_off clears scope)',
