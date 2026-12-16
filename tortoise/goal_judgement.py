@@ -1072,6 +1072,7 @@ def latest_readings(
     event_kind: str | None = "measurement",
     limit: int = 100,
     since: Any = None,
+    admit_node: Callable[[object], bool] | None = None,
 ) -> list[Reading]:
     """Up to ``limit`` readings recorded about ``indicator_id``, newest first.
 
@@ -1288,7 +1289,7 @@ def latest_readings(
     # `e.id`.
     cypher = (
         f"{where} AND id(e) >= $cursor "
-        "RETURN id(e), e.id, e.value, e.unit, e.startedAt, e.createdAt, "
+        "RETURN id(e), coalesce(e.id, e.eventId), e.value, e.unit, e.startedAt, e.createdAt, "
         "       e.amountMinor, e.minorUnitExponent, e.currency, e.basisPoints, "
         "       e.quantityMinor, e.quantityExponent "
         "ORDER BY id(e) LIMIT $batch"
@@ -1318,11 +1319,11 @@ def latest_readings(
     # a truncated page set that reported nothing, and `tools/turn_parity_census.py`
     # names the consequence ("silence, not an error"). One row, so a result-set
     # cap cannot truncate it to a lie.
-    expected = int(g.query(f"{where} RETURN count(e)", params=params).result_set[0][0])
+    expected = int(g.ro_query(f"{where} RETURN count(e)", params=params).result_set[0][0])
     rows: list[Any] = []
     cursor = 0
     while True:
-        page = g.query(
+        page = g.ro_query(
             cypher, params={**params, "cursor": cursor, "batch": batch}
         ).result_set
         # `if not page` FIRST (the order `_paged_rows` uses): an empty tail must
@@ -1394,6 +1395,8 @@ def latest_readings(
         )
     if since is not None:
         out = [r for r in out if instant_at_or_after(r.started_at, since)]
+    if admit_node is not None:
+        out = [r for r in out if r.reading_id and admit_node(r.reading_id)]
     out.sort(key=_newest_first_key, reverse=True)
     return out[:limit]
 
@@ -1444,7 +1447,7 @@ def live_judgements(
         " RETURN properties(p) ORDER BY coalesce(p.evaluatedAt, p.createdAt, '') DESC,"
         " p.id DESC LIMIT $lim"
     )
-    rows = sdk._get_proj().g.query(cypher, params=params).result_set
+    rows = sdk._get_proj().g.ro_query(cypher, params=params).result_set
     return [row[0] for row in rows]
 
 
@@ -1698,7 +1701,7 @@ def _ensure_judgement_edge(sdk: Any, point_id: str, goal_id: str) -> str | None:
     empty). The result names the operator the goal's belief actually flows
     through.
     """
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (p:Point {id:$i})-[:INPUT]->(op:Point)-[:IMPL]->(g) "
         "WHERE g.id = $goal RETURN op.id LIMIT 5",
         params={"i": point_id, "goal": goal_id},
@@ -1764,7 +1767,7 @@ def _extra_operators(
     sdk: Any, point_id: str, goal_id: str, chosen: str | None
 ) -> list[str]:
     """The other IMPL operators this judgement has into ``goal_id``, if any."""
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (p:Point {id:$i})-[:INPUT]->(op:Point)-[:IMPL]->(g) "
         "WHERE g.id = $goal RETURN op.id",
         params={"i": point_id, "goal": goal_id},
@@ -1865,7 +1868,7 @@ def _supersession_evidence(
         return None if guard_class else reason
 
     try:
-        edges = sdk._get_proj().g.query(
+        edges = sdk._get_proj().g.ro_query(
             "MATCH (p:Point {id:$i})-[r]-() "
             "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
             "RETURN type(r) LIMIT 1",
@@ -1913,6 +1916,7 @@ def record_judgement(
     subject: str | None = None,
     strength: float = DEFAULT_STRENGTH,
     evaluated_at: str | None = None,
+    admit_node: Callable[[object], bool] | None = None,
 ) -> dict:
     """Write the judgement as a claim and let the engine take it from there.
 
@@ -1997,6 +2001,17 @@ def record_judgement(
             "could never hold one judgement per target."
         )
 
+    def _visible_latest() -> dict | None:
+        found = latest_judgement(sdk, goal_id=goal_id,
+                                 indicator_id=indicator_id,
+                                 target_id=target.target_id)
+        if found is None or admit_node is None:
+            return found
+        pid = found.get("id")
+        if not (isinstance(pid, str) and pid and admit_node(pid)):
+            return None
+        return found
+
     if judgement.state == "unknown":
         # ⛔ A MISSING READING IS NOT A STATE CHANGE. It mints no claim, retires
         # nothing and touches no cache: the last real measurement is still the
@@ -2012,9 +2027,7 @@ def record_judgement(
             # ONLY the live read: a caller-supplied `previous_point_id` may name a
             # claim that is already terminal, and echoing it as "the judgement's
             # point" would report a dead claim as the current state.
-            "point_id": (latest_judgement(sdk, goal_id=goal_id,
-                                          indicator_id=indicator_id,
-                                          target_id=target.target_id) or {}).get("id"),
+            "point_id": (_visible_latest() or {}).get("id"),
             "operator_id": None,
             "superseded_id": None,
             "goalState": None,
@@ -2030,9 +2043,30 @@ def record_judgement(
     # `met` and overwrote the cache to contradict it — a state change that never
     # got recorded, reachable through the seam and a plain TOCTOU under
     # concurrency.
-    prior_point = latest_judgement(sdk, goal_id=goal_id,
-                                   indicator_id=indicator_id,
-                                   target_id=target.target_id)
+    raw_prior = latest_judgement(sdk, goal_id=goal_id,
+                                 indicator_id=indicator_id,
+                                 target_id=target.target_id)
+    prior_point = raw_prior
+    hidden_prior = False
+    if raw_prior is not None and admit_node is not None:
+        raw_pid = raw_prior.get("id")
+        if not (isinstance(raw_pid, str) and raw_pid and admit_node(raw_pid)):
+            prior_point = None
+            hidden_prior = True
+    if previous_point_id is not None and admit_node is not None and not admit_node(previous_point_id):
+        previous_point_id = None
+        hidden_prior = True
+    if hidden_prior and previous_point_id is None:
+        return {
+            "written": False,
+            "point_id": None,
+            "operator_id": None,
+            "extraOperators": [],
+            "superseded_id": None,
+            "goalState": None,
+            "judgement": {"state": judgement.state, "reason": judgement.reason},
+            "prior": None,
+        }
     if previous_point_id is None:
         previous_point_id = (prior_point or {}).get("id")
     # ⛔ THE SCOPE IS ASSERTED ON THE RESOLVED ID, WHICHEVER BRANCH PRODUCED IT.

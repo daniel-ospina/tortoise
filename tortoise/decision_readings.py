@@ -196,6 +196,8 @@ only link did not exist — the exact false-accept this module exists to remove.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from .lifecycle_vocabulary import is_decision_finished, names_a_decision
@@ -462,7 +464,25 @@ def _unlinked_options(sdk, recorded: dict[str, str]) -> list[str]:
         if not reading_id or not _about_linked(sdk, reading_id, option_id))
 
 
-def close_readings(sdk, decision_id: str, *, if_absent: bool = True) -> dict:
+_CURRENT_VISIBILITY: ContextVar[Any] = ContextVar("decision_readings_visibility", default=None)
+
+
+@contextmanager
+def visibility_scope(visibility: Any):
+    """Bind a visibility policy for selection-triggered close readings."""
+    token = _CURRENT_VISIBILITY.set(visibility)
+    try:
+        yield
+    finally:
+        _CURRENT_VISIBILITY.reset(token)
+
+
+def current_visibility() -> Any:
+    return _CURRENT_VISIBILITY.get()
+
+
+def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
+                   visibility: Any = None) -> dict:
     """Write ONE reading per option of a CONCLUDED decision.
 
     Returns ``{decision_id, as_of, written, skipped, unlinked,
@@ -503,6 +523,8 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True) -> dict:
     per-option presence test makes the retry a COMPLETION rather than a
     duplicate.
     """
+    if visibility is None:
+        visibility = _CURRENT_VISIBILITY.get()
     proj = sdk._get_proj()
     found = proj.g.ro_query(
         "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
@@ -527,8 +549,20 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True) -> dict:
             "weighed so far are a READ (`tortoise_rank_options`), not a record; "
             "concluding it (a `selectedIn` edge) writes them")
 
+    def _admitted_option(oid: object) -> bool:
+        if visibility is None:
+            return True
+        if not isinstance(oid, str) or not oid:
+            return False
+        allowed_ids = getattr(visibility, "allowed_ids", None)
+        if allowed_ids is not None and oid not in allowed_ids:
+            return False
+        return bool(visibility.allows_node(oid))
+
     recorded: dict[str, str] = (_recorded_readings(sdk, resolved)
                                if if_absent else {})
+    if visibility is not None:
+        recorded = {k: v for k, v in recorded.items() if _admitted_option(k)}
     source_url = f"{SOURCE_URL_PREFIX}{resolved}"
     # ⛔ GAP REPORTING READS THE ROWS THAT EXIST, ON BOTH ARMS. On
     # `if_absent=False` `recorded` is empty BY DESIGN (every option is rewritten),
@@ -541,6 +575,8 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True) -> dict:
     # fixed-but-unreported defect invisible. No existing rows costs one lookup.
     existing: dict[str, str] = (recorded if if_absent
                                 else _recorded_readings(sdk, resolved))
+    if visibility is not None:
+        existing = {k: v for k, v in existing.items() if _admitted_option(k)}
     recorded_unlinked: list[str] = _unlinked_options(sdk, existing)
     recorded_provenance: list[str] = sorted(
         reading_id for reading_id in existing.values()
@@ -550,6 +586,8 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True) -> dict:
         # ⛔ COVERAGE, not cardinality: every option the decision WEIGHED must
         # have a reading. Equal counts are not that answer.
         menu_ids = _menu_option_ids(sdk, resolved)
+        if visibility is not None:
+            menu_ids = [oid for oid in menu_ids if _admitted_option(oid)]
         if menu_ids and set(menu_ids) <= set(recorded):
             # Nothing left to write — the common re-issued-selection case,
             # answered without paying for a scenario run.
@@ -564,7 +602,7 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True) -> dict:
     # number is the number that was on screen rather than a second calculation
     # that could drift from it. A ranking writes NOTHING (design §5 invariant 1),
     # which is what makes it safe to call here.
-    ranking = sdk._rank_options(resolved)
+    ranking = sdk._rank_options(resolved, visibility=visibility)
     if not ranking.get("selected"):
         # Ended without choosing (called off / replaced before concluding). ⚠️ The
         # gaps are still reported: rows can exist here only if the decision was

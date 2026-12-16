@@ -13555,7 +13555,7 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     _gate_limits = await _cp_offload(
         lambda: _org_node_sync_limits(org_id), op="org_node_limits")
     org = {
-        "org_id": org_id, "tier": row.get("tier") or "free",
+        "org_id": org_id, "tier": row.get("tier") or "free", "membership_role": _membership_role_for(memberships, org_id),
         "max_users": row.get("max_users") or lim["max_users_per_team"],
         "max_graphs": row.get("max_graphs") or lim["max_graphs_per_team"],
         "max_points": int(_mp) if _mp is not None else lim["max_graph_nodes"],
@@ -62877,3 +62877,14 @@ def _gotrue_path_segment(user_id: str) -> str:
     if "/" in user_id or "\\" in user_id or user_id in (".", ".."):
         raise RuntimeError("auth-service user id is not a single path segment")
     return quote(user_id, safe="")
+
+
+# ── Sense-Making UI (#15703): end-of-module mount (zero cite-census shift) ─────
+from tortoise.sense_making_routes import (  # noqa: E402
+    _membership_role_for,
+)
+from tortoise.sense_making_routes import (  # noqa: E402
+    router as _sense_making_router,
+)
+
+app.include_router(_sense_making_router)

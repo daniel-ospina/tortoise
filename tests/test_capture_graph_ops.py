@@ -245,14 +245,15 @@ def test_capture_reports_nonzero_phase_attributed_ops(tmp_path, monkeypatch, *, 
     own = {"scope": None}
     issued = {"n": 0, "unmetered": 0, "foreign": 0}
     _real_query = _GuardedGraph.query
+    _real_ro_query = _GuardedGraph.ro_query
 
-    def _counting_query(self, cypher, *args, **kwargs):
+    def _count_issued(self, real, cypher, *args, **kwargs):
         if own["scope"] is not None and _metered_scope(self) != own["scope"]:
             # ANOTHER (store, graph)'s op: not this capture's work, and no
             # capture meters it. Counted apart so a busy process can never be
             # mistaken for a double count (see the docstring).
             issued["foreign"] += 1
-            return _real_query(self, cypher, *args, **kwargs)
+            return real(self, cypher, *args, **kwargs)
         issued["n"] += 1
         if graph_ops._ACTIVE.get() is None:
             # On OUR graph but with no counter in context: the op is issued
@@ -260,9 +261,16 @@ def test_capture_reports_nonzero_phase_attributed_ops(tmp_path, monkeypatch, *, 
             # ``bind_metering_context`` exists to prevent). Separated out so
             # the message names it instead of blaming a phantom double count.
             issued["unmetered"] += 1
-        return _real_query(self, cypher, *args, **kwargs)
+        return real(self, cypher, *args, **kwargs)
+
+    def _counting_query(self, cypher, *args, **kwargs):
+        return _count_issued(self, _real_query, cypher, *args, **kwargs)
+
+    def _counting_ro_query(self, cypher, *args, **kwargs):
+        return _count_issued(self, _real_ro_query, cypher, *args, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", _counting_query)
+    monkeypatch.setattr(_GuardedGraph, "ro_query", _counting_ro_query)
 
     sdk = TortoiseSDK(db_path=str(tmp_path / "gops.db"))
     try:

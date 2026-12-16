@@ -548,7 +548,8 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
                                target_id: str, label: str | None,
                                cache: dict[tuple[str, str, str, str], str],
                                *, any_label: bool = False,
-                               create_kwargs: dict | None = None
+                               create_kwargs: dict | None = None,
+                               admit_node=None,
                                ) -> tuple[str, bool, str | None]:
     """Write the edge idempotently — ONE operator per single-pair bridge.
 
@@ -577,6 +578,12 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
     key = (source_id, op_type, target_id, "" if any_label else (label or ""))
     if key in cache:
         return cache[key], True, None
+    if admit_node is not None:
+        all_on_triple = find_operators(
+            proj, op_type, source_id, target_id, None, any_label=True
+        )
+        if any(not admit_node(row.get("id")) for row in all_on_triple):
+            return None, True, "operator not accessible"
     matches = find_operators(proj, op_type, source_id, target_id, label,
                              any_label=any_label)
     single = single_pair(matches)
@@ -610,7 +617,8 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
         # file.
         others = [row for row in find_operators(
             proj, op_type, source_id, target_id, label, any_label=True)
-            if row["label"] != (label or "")]
+            if row["label"] != (label or "")
+            and (admit_node is None or admit_node(row.get("id")))]
         if others:
             named = ", ".join(
                 f'{row["id"]} ({row["label"] or "unlabelled"})'
