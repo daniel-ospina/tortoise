@@ -3114,6 +3114,8 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
             "    Resolves #777\n"
             "and `fixes #777` inline\n"
             "and ``Closes #777`` multi-backtick inline\n"
+            "> ```\n> Closes #777\n> ```\n"
+            "- item\n    ```\n    Closes #777\n    ```\n"
         )
         stats = _run(_indexer(MockGitHubTransport(issues=[pr])), sdk)
         assert stats["events_minted"] == 1
