@@ -310,7 +310,7 @@ def test_record_graphs_binds_every_active_graph_and_refuses_duplicates(monkeypat
 
 
 def test_cleanly_promoted_twice_drifted_and_pre_graphs_fallback_shapes():
-    from tortoise.backup_sweep import _sweep_graph_list
+    from tortoise.backup_sweep import _sweep_graph_list, resolve_active_graph
     from tortoise.graph_storage import _active_graph_names
 
     def row(gid, ns, kind="custom"):
@@ -329,5 +329,31 @@ def test_cleanly_promoted_twice_drifted_and_pre_graphs_fallback_shapes():
     fb = _sweep_graph_list(_SupabaseSource(org_graph_name=PROMOTED_NS, default_rows=[], custom_rows=[]), ORG)
     assert not any(x.get("_invalid") for x in fb) and [(x["graph_id"], x["namespace"]) for x in fb] == [("default", PROMOTED_NS)]
 
+    # The alias row's real id still resolves to the default surface (#2376) so a
+    # graph-bound key on the promoted row is not turned into 403 GRAPH_NOT_FOUND.
+    assert resolve_active_graph(_supabase_source(), ORG, PROMOTED_GID)["graph_id"] == "default"
+    assert resolve_active_graph(clean, ORG, PROMOTED_GID)["graph_id"] == "default"
+
+    # Duplicate default-namespace rows fail closed everywhere — both the
+    # active_rows caller and the plain enumeration.
+    dup_src = _SupabaseSource(
+        org_graph_name=LEGACY_NS,
+        default_rows=[row(LEGACY_GID, LEGACY_NS, "default")],
+        custom_rows=[row(SIB2_GID, LEGACY_NS)])
+    dup_rows = _sweep_graph_list(dup_src, ORG)
+    bad = [x for x in dup_rows if x.get("_invalid")]
+    assert len(bad) == 1 and bad[0]["namespace"] == "" and bad[0]["graph_name"] == ""
+    assert "Duplicate active graph namespace" in bad[0]["_invalid_reason"]
     with pytest.raises(ValueError, match="Duplicate active graph namespace"):
-        _active_graph_names(_SupabaseSource(org_graph_name=LEGACY_NS, default_rows=[], custom_rows=[]), ORG, active_rows=[row(LEGACY_GID, LEGACY_NS, "default"), row(SIB2_GID, LEGACY_NS)])
+        _active_graph_names(dup_src, ORG)
+    with pytest.raises(ValueError, match="Duplicate active graph namespace"):
+        _active_graph_names(dup_src, ORG, active_rows=[
+            row(LEGACY_GID, LEGACY_NS, "default"), row(SIB2_GID, LEGACY_NS)])
+
+    # A default row with no stable id whose namespace drifted from the pointer
+    # (torn read) is refused rather than colliding on graph_id="default".
+    torn = _sweep_graph_list(_supabase_source(), ORG, active_rows=[
+        {"graph_id": "default", "kind": "default", "namespace": LEGACY_NS}])
+    torn_bad = [x for x in torn if x.get("_invalid")]
+    assert len(torn_bad) == 1 and torn_bad[0]["namespace"] == ""
+    assert len({x["graph_id"] for x in torn}) == len(torn)  # no graph_id collision
