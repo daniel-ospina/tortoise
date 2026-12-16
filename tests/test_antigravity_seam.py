@@ -701,6 +701,13 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
     """`SessionStart` output is parsed as JSON, and this half INJECTS nothing —
     so its stdout is the empty injection step list and nothing else.
 
+    #16076 (Slice 2b): the probe also CARRIES its scope. The seam root is the
+    hook's own parent dir — `<repo>/.agents` for a workspace install,
+    `~/.gemini/config` for a global one — so a global seam probes
+    `--scope global` (no `--dir`) and a workspace seam probes
+    `--scope workspace --dir <repo>/.agents` (the W-7 opaque id is derived
+    server-side from that root, never a raw path over the wire).
+
     Mutation: print the probe's output or a diagnostic (or go back to printing
     NOTHING and rely on the client tolerating an empty stdout) — the first
     corrupts the conversation's first turn, the second poses a parse question
@@ -713,7 +720,10 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
         "transcriptPath": str(tmp_path / "t.jsonl"),
         "cwd": str(tmp_path),
     })
-    proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path)
+
+    # GLOBAL: the checkout's hook resolves a non-`.agents` seam root
+    # (`<repo>/tortoise`), so it probes `--scope global` and no `--dir`.
+    proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path / "g")
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == {"injectSteps": []}, (
         f"SessionStart must emit the empty injection list and nothing else: "
@@ -722,6 +732,24 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
     argv = log.read_text().split()
     assert argv[:2] == ["session", "probe"], argv
     assert argv[argv.index("--harness") + 1] == "antigravity"
+    assert "--scope" in argv and argv[argv.index("--scope") + 1] == "global", argv
+    assert "--dir" not in argv, argv
+
+    # WORKSPACE: an installed seam under `<repo>/.agents/hooks/` resolves a
+    # `.agents` root, so it probes `--scope workspace --dir <repo>/.agents`.
+    ws_hook = tmp_path / "wsrepo" / ".agents" / "hooks" / "session-start.sh"
+    ws_hook.parent.mkdir(parents=True)
+    shutil.copy(START_HOOK, ws_hook)
+    proc2, log2 = _run(ws_hook, payload, home=home, tmp_path=tmp_path / "w")
+    assert proc2.returncode == 0, proc2.stderr
+    assert json.loads(proc2.stdout) == {"injectSteps": []}, (
+        f"SessionStart must emit the empty injection list and nothing else: "
+        f"{proc2.stdout!r}")
+    _wait_for(log2, "DONE")
+    argv2 = log2.read_text().split()
+    assert argv2[:2] == ["session", "probe"], argv2
+    assert argv2[argv2.index("--scope") + 1] == "workspace", argv2
+    assert argv2[argv2.index("--dir") + 1] == str(ws_hook.parent.parent), argv2
 
 
 # ── uninstall / drift ─────────────────────────────────────────────────────
@@ -1566,15 +1594,23 @@ def test_the_workspace_readers_resolve_the_same_root_the_installer_wrote(tmp_pat
 
 def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
         tmp_path, monkeypatch):
-    """#16017: `record off` posts no install-probe; `record on` does.
+    """#16076 (Slice 2b): the probe now CARRIES its scope, so a workspace
+    toggle no longer suppresses `off` (#16054) and no longer claims a
+    machine-wide stop. Each direction sends a SCOPED probe — `workspace` with
+    the opaque W-7 ``ws_<16-hex>`` id (derived, never a raw path), `global`
+    with none — and the server evaluates the stop atomically against the
+    recorded scopes.
 
     The endpoint is install TELEMETRY (`install_probe_<h>` / `record_off_<h>`
-    on the org's onboarding row), so `on` is true of this machine whatever the
-    scope. `off` is not: for antigravity both scopes remove ONE of two roots,
-    and neither proves no repository still carries a `.agents` seam — a
-    `record_off_` row there would say "stopped" over a capture that continues
-    (#16054 review rounds 4/7; residual #16076).
+    plus `probe_scopes` on the org's onboarding row), so `on` is true of this
+    machine whatever the scope; `off` is now PROVABLE per scope because the
+    server knows which workspace rows exist and stamps `record_off_<h>` only
+    when both `global` and `workspaces` are empty (#16054 reviews; residual
+    closed by #16076).
     """
+    import re
+    from types import SimpleNamespace
+
     import tortoise.__main__ as cli
 
     home = tmp_path / "home"
@@ -1582,27 +1618,82 @@ def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
     repo = tmp_path / "repo"
     repo.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    calls: list[tuple[str, bool]] = []
-    monkeypatch.setattr(cli, "_post_install_probe",
-                        lambda harness, *, active: calls.append((harness, active)))
+    calls: list[tuple[str, bool, object, object]] = []
+    monkeypatch.setattr(
+        cli, "_post_install_probe",
+        lambda harness, *, active, scope=None, workspace_id=None:
+            calls.append((harness, active, scope, workspace_id)))
+    ws_id = re.compile(r"ws_[0-9a-f]{16}$")
 
-    # The endpoint is INSTALL telemetry: `on` is true of this machine whatever
-    # the scope (a seam was just installed here), so it is reported.
+    # `on` workspace: scope + the opaque workspace id (never a raw path).
     assert cli.main(["record", "on", "--harness", "antigravity",
                      "--scope", "workspace", "--dir", str(repo)]) == 0
-    assert calls == [("antigravity", True)], calls
+    assert len(calls) == 1, calls
+    assert calls[0][:3] == ("antigravity", True, "workspace"), calls
+    assert ws_id.match(calls[0][3]), calls
+    assert str(repo) not in calls[0][3], calls
 
-    # …but NO run of this verb can assert the machine STOPPED: `off` removes
-    # ONE of two roots, and neither scope proves no repository still carries a
-    # `.agents` seam (#16054 review rounds 4 and 7).
+    # `off` workspace now SENDS the scoped stop (it used to be suppressed).
     assert cli.main(["record", "off", "--harness", "antigravity",
                      "--scope", "workspace", "--dir", str(repo)]) == 0
-    assert calls == [("antigravity", True)], calls
+    assert calls[-1][:3] == ("antigravity", False, "workspace"), calls
+    assert ws_id.match(calls[-1][3]), calls
+
+    # `on` global: scope only, no workspace id.
     assert cli.main(["record", "on", "--harness", "antigravity",
                      "--scope", "global"]) == 0
-    assert calls == [("antigravity", True), ("antigravity", True)], calls
+    assert calls[-1][:3] == ("antigravity", True, "global"), calls
+    assert calls[-1][3] is None, calls
+
+    # `off` (default global): scope global, no workspace id.
     assert cli.main(["record", "off", "--harness", "antigravity"]) == 0
-    assert calls.count(("antigravity", False)) == 0, calls
+    assert calls[-1][:3] == ("antigravity", False, "global"), calls
+    assert calls[-1][3] is None, calls
+
+    # `install antigravity --uninstall` emits a scoped active=False probe per
+    # hook root it ACTUALLY removed.
+    assert cli.main(["install", "antigravity", "--scope", "workspace",
+                     "--dir", str(repo)]) == 0
+    before = len(calls)
+    assert cli.main(["install", "antigravity", "--uninstall",
+                     "--scope", "workspace", "--dir", str(repo)]) == 0
+    assert len(calls) == before + 1, calls
+    assert calls[-1][:3] == ("antigravity", False, "workspace"), calls
+    assert ws_id.match(calls[-1][3]), calls
+    assert str(repo) not in calls[-1][3], calls
+
+    # `session probe --scope workspace` sends the scope + opaque id over the
+    # wire — the hook's own invocation path (W-7: never a raw path).
+    import urllib.request as _urllib
+
+    sent_probe: dict = {}
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return (b'{"harness": "antigravity", "probe_at": '
+                    b'"2026-01-01T00:00:00Z"}')
+
+    def _capture_urlopen(req, timeout=15):
+        sent_probe.update(json.loads(req.data.decode("utf-8")))
+        return _FakeResp()
+
+    monkeypatch.setattr(_urllib, "urlopen", _capture_urlopen)
+    assert cli._cmd_session_probe(
+        SimpleNamespace(harness="antigravity", scope="workspace",
+                        dir=str(repo)),
+        api_key="k", api_url="https://api.example") == 0
+    assert sent_probe["harness"] == "antigravity", sent_probe
+    assert sent_probe["scope"] == "workspace", sent_probe
+    assert ws_id.match(sent_probe["workspace_id"]), sent_probe
+    assert str(repo) not in sent_probe["workspace_id"], sent_probe
 
 
 def test_a_scope_the_primitives_cannot_honour_is_refused_not_silently_narrowed():

@@ -1107,8 +1107,10 @@ def test_record_verb_syncs_install_probe_active_flag(monkeypatch, tmp_path):
     import tortoise.__main__ as m
 
     calls = []
-    monkeypatch.setattr(m, "_post_install_probe",
-                        lambda harness, *, active: calls.append((harness, active)) or True)
+    monkeypatch.setattr(
+        m, "_post_install_probe",
+        lambda harness, *, active, scope=None, workspace_id=None:
+            calls.append((harness, active)) or True)
     # dry-run posts nothing
     rc = m._cmd_record(SimpleNamespace(state="on", harness="claude", dir=str(tmp_path), dry_run=True))
     assert rc == 0

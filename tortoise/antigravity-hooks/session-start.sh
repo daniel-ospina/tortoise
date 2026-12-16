@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 2
+# tortoise-hook-version: 3
 # Tortoise session capture for Google Antigravity — SessionStart hook (#15607).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -444,7 +444,16 @@ _probe() {
   # channel and carried the notice of a failed probe nowhere. Both streams go
   # to /dev/null: stdout because this half never writes to it, stderr because a
   # failed beacon is not worth a user-visible line.
-  ARGS=(session probe --harness antigravity)
+  # #16076 (Slice 2b): the probe CARRIES its scope, so a workspace seam and a
+  # global seam stamp different rows. The seam root is the hook's own
+  # parent dir (`<repo>/.agents` for a workspace install, `~/.gemini/config`
+  # for a global one) — resolved here, never from the payload.
+  _SEAM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd || true)"
+  if [ -n "$_SEAM_ROOT" ] && [ "$(basename "$_SEAM_ROOT" 2>/dev/null || true)" = ".agents" ]; then
+    ARGS=(session probe --harness antigravity --scope workspace --dir "$_SEAM_ROOT")
+  else
+    ARGS=(session probe --harness antigravity --scope global)
+  fi
   if [ -n "$TORTOISE_BIN" ]; then
     "$TORTOISE_BIN" "${ARGS[@]}" >/dev/null 2>&1 || true
   else

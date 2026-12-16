@@ -7544,6 +7544,18 @@ def _cmd_install_antigravity(args) -> int:
             # (#3808 R13).
             print("(dry run — nothing was changed)")
             return 0
+        # #16076 (Slice 2b): `--uninstall` removes capture hooks per scope, so
+        # emit a scoped `active=False` probe for each root that was ACTUALLY
+        # removed — the server clears only that scope (a global seam still
+        # recorded keeps `record_off_<h>` unstamped, per #16054). The workspace
+        # probe carries the opaque W-7 ``ws_<16-hex>`` id, never a raw path.
+        if rc == 0:
+            for h_scope in changed_hook_scopes:
+                _post_install_probe(
+                    "antigravity", active=False, scope=h_scope,
+                    workspace_id=(
+                        _antigravity_workspace_id(workspace)
+                        if h_scope == "workspace" else None))
         if rc == 0 and not (capture_changed or entry.changed):
             print("Nothing to uninstall — no Antigravity recorder or MCP entry "
                   "was found in this scope.")
@@ -8436,14 +8448,19 @@ def _install_capture_seam(args, install_capture) -> int:
     return 0
 
 
-def _post_install_probe(harness: str, *, active: bool) -> bool:
+def _post_install_probe(harness: str, *, active: bool, scope=None,
+                        workspace_id=None) -> bool:
     """Best-effort server sync for `tortoise record on|off --harness <h>` (#14958 / #15764).
 
     Posts ``{"harness": harness, "active": active}`` to
     ``POST /v1/sessions/install-probe`` when hosted credentials are resolved.
-    Offline or self-hosted machines have no hosted endpoint, and transient
-    network errors must never fail a local recorder toggle — returns True when
-    the server acknowledged the probe, False otherwise.
+    ``scope`` (``"global"`` / ``"workspace"``) and ``workspace_id`` (the
+    opaque W-7 ``ws_<16-hex>``) are OPTIONAL and additive (#16076): each is
+    omitted from the payload when ``None``, so a single-root harness (or a
+    legacy caller) sends exactly the original two-field body. Offline or
+    self-hosted machines have no hosted endpoint, and transient network errors
+    must never fail a local recorder toggle — returns True when the server
+    acknowledged the probe, False otherwise.
     """
     import json as _json
     from urllib.error import HTTPError, URLError
@@ -8455,10 +8472,15 @@ def _post_install_probe(harness: str, *, active: bool) -> bool:
         return False
     if not (api_key and api_url):
         return False
-    payload = _json.dumps({"harness": harness, "active": active}).encode("utf-8")
+    payload = {"harness": harness, "active": active}
+    if scope is not None:
+        payload["scope"] = scope
+    if workspace_id is not None:
+        payload["workspace_id"] = workspace_id
+    body = _json.dumps(payload).encode("utf-8")
     req = Request(
         f"{api_url.rstrip('/')}/v1/sessions/install-probe",
-        data=payload,
+        data=body,
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -8470,6 +8492,27 @@ def _post_install_probe(harness: str, *, active: bool) -> bool:
             return 200 <= getattr(resp, "status", 200) < 300
     except (HTTPError, URLError, OSError, ValueError):
         return False
+
+
+def _antigravity_workspace_id(dir_arg) -> str:
+    """The opaque W-7 workspace id for an Antigravity ``--dir`` seam root (#16076).
+
+    ``ws_<16-hex>`` over the resolved seam root, so a raw repository path never
+    leaves the machine. Never-throw: an unresolvable root (a literal ``~``
+    ``$HOME`` or a symlink loop — the same class ``record``/``install`` already
+    refuse) falls back to the raw dir's realpath, so the probe is best-effort
+    rather than a traceback.
+    """
+    from pathlib import Path as _P
+
+    from tortoise.capture_install import antigravity_workspace_root
+    from tortoise.session_attribution import derive_workspace_id
+
+    try:
+        seam_root = antigravity_workspace_root(_P(dir_arg)).resolve()
+    except (OSError, RuntimeError, ValueError):
+        seam_root = _P(dir_arg)
+    return derive_workspace_id(seam_root)
 
 
 def _cmd_record(args) -> int:
@@ -8501,36 +8544,25 @@ def _cmd_record(args) -> int:
     harness = args.harness
     dry_run = bool(getattr(args, "dry_run", False))
     scope = getattr(args, "scope", None)
-    # ⛔ The install-probe is a MACHINE-WIDE signal (#14958/#15764): it carries
-    # `{harness, active}` and nothing else, and the server keys Settings → Memory
-    # sources off it (a `record_off_` row is what stops Settings offering STOP
-    # permanently). Antigravity has TWO roots, and neither direction of a
-    # one-root toggle is that fact (#16054 review rounds 1 and 4, P1):
+    # ⛔ #16076 (Slice 2b): the install-probe NOW CARRIES the scope, so
+    # antigravity's `off` no longer needs the #16054 suppression. The server
+    # evaluates the stop atomically against the recorded scopes
+    # (`_apply_install_probe_state`), so `off --scope workspace` clears only
+    # that workspace row, and `off --scope global` stamps `record_off_<h>` only
+    # when no recorded repo seam remains. The payload carries the OPAQUE
+    # ``ws_<16-hex>`` workspace id (W-7) — never a raw path.
     #
-    # * `on --scope workspace` claims a machine-wide start from ONE checkout;
-    # * `on --scope global` (and `on` with no scope) IS machine-wide for this
-    #   user, because a global hook fires in every workspace;
-    # * `off` cannot be machine-wide AT ALL. Both scopes remove one root, and
-    #   NEITHER proves no repository still carries a `.agents/hooks.json` seam
-    #   (measured: `on --scope workspace` in repoA, then `on` global, then
-    #   `off` global, and repoA's pair is still installed and firing while the
-    #   probe says `active: false`). The roots are not enumerable — every
-    #   checkout on the disk is one — so this verb has no run that can assert
-    #   the machine stopped; it says nothing rather than something false.
-    # ⛔ ONE RULE, BY WHAT THE RUN CAN PROVE (rounds 4/7). The endpoint is
-    # install TELEMETRY (`record_off_<h>` / `install_probe_<h>` on the org's
-    # onboarding state, `hosted_api.session_install_probe`), so:
-    #   * `on` is always true of THIS machine, whatever the scope — a seam was
-    #     just installed here, and clearing `record_off_<h>` is right;
-    #   * `off` is provable only for the single-root harnesses. For antigravity
-    #     both scopes remove ONE of two roots and neither proves no repository
-    #     still carries a `.agents` seam (measured: repoA still firing while the
-    #     probe said `active: false`), so this verb asserts nothing there.
-    #     Residual, stated rather than hidden: the dashboard keeps offering a
-    #     STOP that now no-ops — the safer error than a row that says "stopped"
-    #     over a machine that is still filing (payload has no scope field; see
-    #     #16076).
-    machine_wide_probe = not (harness == "antigravity" and args.state == "off")
+    # Single-root harnesses keep their legacy unscoped probes (`on`/`off` both
+    # carry `{harness, active}` and nothing else), because the global row is
+    # the only row they have.
+    if harness == "antigravity":
+        probe_scope = "workspace" if scope == "workspace" else "global"
+        probe_workspace_id = (
+            _antigravity_workspace_id(getattr(args, "dir", "."))
+            if probe_scope == "workspace" else None)
+    else:
+        probe_scope = None
+        probe_workspace_id = None
 
     if args.state == "on":
         from tortoise.capture_install import install_capture
@@ -8679,8 +8711,8 @@ def _cmd_record(args) -> int:
                   "so captures from it are filed.")
         if harness == "pi" and result.changed:
             print(_PI_RESTART_GUIDANCE)
-        if machine_wide_probe:
-            _post_install_probe(harness, active=True)
+        _post_install_probe(harness, active=True, scope=probe_scope,
+                            workspace_id=probe_workspace_id)
     else:
         # ⛔ The still-loading warnings `_remove_pi` raises are a VERDICT, not
         # decoration (#14907 stage 5 review, P1): a box whose install failed at
@@ -8691,8 +8723,8 @@ def _cmd_record(args) -> int:
         still_loading = [a for a in result.actions if a.startswith("⚠️")]
         if result.changed and not still_loading:
             print(f"{harness} no longer records Tortoise sessions{off_phrase}.")
-            if machine_wide_probe:
-                _post_install_probe(harness, active=False)
+            _post_install_probe(harness, active=False, scope=probe_scope,
+                                workspace_id=probe_workspace_id)
         elif result.changed:
             print(f"Removed the {harness} recorder this verb owns, but this "
                   "machine may STILL record — see the warning above.")
@@ -12262,7 +12294,17 @@ def _cmd_session_probe(args, api_key: str, api_url: str) -> int:
     from urllib.error import URLError, HTTPError
 
     harness = getattr(args, "harness", None) or "claude"
+    scope = getattr(args, "scope", None)
     payload = {"harness": harness}
+    # #16076 (Slice 2b): the hook carries its scope, and a workspace probe adds
+    # the OPAQUE W-7 ``ws_<16-hex>`` id (derived from the resolved seam root)
+    # — never a raw path. A legacy caller (no `--scope`) sends the original
+    # two-field body and keeps the legacy global behaviour.
+    if scope is not None:
+        payload["scope"] = scope
+        if scope == "workspace":
+            payload["workspace_id"] = _antigravity_workspace_id(
+                getattr(args, "dir", None) or ".")
     try:
         data = _json.dumps(payload).encode("utf-8")
         req = Request(
@@ -21287,6 +21329,18 @@ def main(argv: list[str] | None = None) -> int:
     session_probe.add_argument(
         "--harness", default="claude",
         help="Harness that installed the hook (default: claude)")
+    # #16076 (Slice 2b): the probe carries its scope, so a workspace seam and
+    # a global seam stamp different rows. `--scope workspace` derives the OPAQUE
+    # ``ws_<16-hex>`` workspace id from `--dir` (W-7: never a raw path).
+    session_probe.add_argument(
+        "--scope", default=None, choices=["global", "workspace"],
+        help="Hook scope: `global` (the machine-wide ~/.gemini/config seam) or "
+             "`workspace` (the <dir>/.agents seam). Omit for the legacy "
+             "unscoped (global) probe.")
+    session_probe.add_argument(
+        "--dir", default=None,
+        help="Workspace root for `--scope workspace` (resolved to "
+             "<dir>/.agents).")
     # #3963: the replay opportunity. An interrupted/laptop-closed session left
     # its turns in the local spool; the SessionStart hook calls this to file
     # them. Best-effort, always exits 0.
