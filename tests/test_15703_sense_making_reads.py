@@ -1,9 +1,9 @@
 """Task 1 tests (#15703): core auth-free sense-making read projections."""
 from __future__ import annotations
 
-import ast
+import subprocess
+import sys
 from operator import methodcaller
-from pathlib import Path
 
 import pytest
 
@@ -40,29 +40,55 @@ class _DenySetPolicy:
         return entity_id not in self._denied
 
 
-def test_sense_making_module_has_zero_hosted_auth_imports_and_preserves_sdk_surface():
-    from tortoise import sense_making
+def test_core_read_modules_import_without_hosted_auth():
+    code = (
+        "import sys\n"
+        "import tortoise.sense_making, tortoise.relation_candidates\n"
+        "forbid = ('tortoise.hosted_api', 'tortoise.session_auth', "
+        "'tortoise.mcp_auth', 'tortoise.supabase_control')\n"
+        "loaded = [m for m in forbid if m in sys.modules]\n"
+        "assert not loaded, loaded\n"
+    )
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
 
-    src = Path(sense_making.__file__).read_text()
-    tree = ast.parse(src)
-    forbidden = {"hosted_api", "supabase_control", "session_auth", "oauth", "mcp_auth"}
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported |= set(alias.name.split("."))
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported |= set(node.module.split("."))
-    assert not (imported & forbidden), f"Core sense_making imported hosted modules: {imported & forbidden}"
 
-    # Every direct Cypher call in sense_making.py must use ro_query, never query().
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "query"
-        ):
-            pytest.fail("sense_making.py must use .ro_query(...), never .query(...)")
+def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeypatch):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import (
+            decision_argument_graph,
+            entity_history_and_sources,
+            goal_cascade_projection,
+            search_entities,
+        )
+
+        goal = sdk.create_entity("object", "Read-only Goal", objectKind="core:goal")["node"]["id"]
+        init = sdk.create_entity("object", "Read-only Initiative", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("addresses", init, goal, direction="->")
+        dec = sdk.create_entity("event", "Read-only Decision", eventKind="decision")["node"]["id"]
+        opt = sdk.create_entity("object", "Read-only Option", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt, dec)
+        claim = sdk.create_entity("point", "Read-only claim", status="live")["node"]["id"]
+
+        from tortoise.projection import _GuardedGraph
+
+        orig_query = _GuardedGraph.query
+        write_markers = ("CREATE ", "MERGE ", "SET ", "DELETE ", "DETACH ", "REMOVE ")
+
+        def _read_only_query(self, cypher, *a, **kw):
+            upper = str(cypher).upper()
+            if any(m in upper for m in write_markers):
+                raise AssertionError(f"read projection attempted a write: {cypher[:80]}")
+            return orig_query(self, cypher, *a, **kw)
+
+        monkeypatch.setattr(_GuardedGraph, "query", _read_only_query)
+        assert goal_cascade_projection(sdk, goal)["root"]["id"] == goal
+        assert decision_argument_graph(sdk, dec)["decision"]["id"] == dec
+        assert any(i["id"] == goal for i in search_entities(sdk, "Read-only Goal")["items"])
+        assert entity_history_and_sources(sdk, claim)["entity"]["id"] == claim
+    finally:
+        sdk.close()
 
 
 def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_factory, monkeypatch):

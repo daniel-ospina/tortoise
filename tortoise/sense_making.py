@@ -2125,37 +2125,27 @@ def entity_history_and_sources(
             tenant = event_record.resolve_tenant_for_proj(proj)
             if tenant is not None:
                 org_id, gid = tenant
+                event_record.require_record_coverage(proj, tenant=tenant)
                 conn = event_record.open_record_for_read()
                 try:
-                    events: list[dict[str, Any]] = []
-                    scan_left = max(cap * 20, cap)
-                    after_seq = -1
-                    max_page = int(getattr(event_record, "MAX_PAGE", 500) or 500)
-                    while scan_left > 0 and len(events) < cap:
-                        page = event_record.record_rows(
-                            conn,
-                            org_id=org_id,
-                            graph_id=gid,
-                            after_seq=after_seq,
-                            types=("ConfidenceChanged",),
-                            limit=max(1, min(max_page, scan_left)),
+                    scan_bound = max(cap * 20, cap)
+                    rows, total = event_record.record_recent_events(
+                        conn, org_id=org_id, graph_id=gid, limit=scan_bound
+                    )
+                    for row in rows:
+                        if row.get("type") != "ConfidenceChanged":
+                            continue
+                        payload = row.get("payload")
+                        if isinstance(payload, Mapping) and payload.get("id") == eid:
+                            confidence_history.append(row)
+                            if len(confidence_history) >= cap:
+                                break
+                    if len(confidence_history) < cap and total > len(rows):
+                        confidence_history_unavailable = True
+                        confidence_history_note = (
+                            "Showing only the newest confidence changes within the bounded "
+                            "record scan; older history may exist."
                         )
-                        if not page:
-                            break
-                        for row in page:
-                            payload = row.get("payload")
-                            if isinstance(payload, Mapping) and payload.get("id") == eid:
-                                events.append(row)
-                                if len(events) >= cap:
-                                    break
-                        last_seq = int(page[-1].get("seq") or 0)
-                        if last_seq <= after_seq:
-                            break
-                        after_seq = last_seq
-                        scan_left -= len(page)
-                    confidence_history = sorted(
-                        events, key=lambda r: int(r.get("seq") or 0), reverse=True
-                    )[:cap]
                 finally:
                     conn.close()
             else:

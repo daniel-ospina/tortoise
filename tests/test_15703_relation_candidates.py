@@ -1,9 +1,6 @@
 """Task 2 tests (#15703): entity-first relation oracle & Jev/LLM suggester."""
 from __future__ import annotations
 
-import ast
-from pathlib import Path
-
 import pytest
 
 
@@ -15,28 +12,29 @@ class _DenySetPolicy:
         return entity_id not in self._denied
 
 
-def test_relation_candidates_module_auth_free_and_ro_query_only():
-    from tortoise import relation_candidates
+def test_relation_candidates_work_when_write_query_is_disabled(sdk_factory, monkeypatch):
+    sdk = sdk_factory()
+    try:
+        from tortoise.relation_candidates import legal_relation_candidates
 
-    src = Path(relation_candidates.__file__).read_text()
-    tree = ast.parse(src)
-    forbidden = {"hosted_api", "supabase_control", "session_auth", "oauth", "mcp_auth"}
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported |= set(alias.name.split("."))
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported |= set(node.module.split("."))
-    assert not (imported & forbidden)
+        goal = sdk.create_entity("object", "Oracle Goal", objectKind="core:goal")["node"]["id"]
+        claim = sdk.create_entity("point", "Oracle claim", status="live")["node"]["id"]
+        from tortoise.projection import _GuardedGraph
 
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "query"
-        ):
-            pytest.fail("relation_candidates.py must use .ro_query(...), never .query(...)")
+        orig_query = _GuardedGraph.query
+        write_markers = ("CREATE ", "MERGE ", "SET ", "DELETE ", "DETACH ", "REMOVE ")
+
+        def _read_only_query(self, cypher, *a, **kw):
+            upper = str(cypher).upper()
+            if any(m in upper for m in write_markers):
+                raise AssertionError(f"relation oracle attempted a write: {cypher[:80]}")
+            return orig_query(self, cypher, *a, **kw)
+
+        monkeypatch.setattr(_GuardedGraph, "query", _read_only_query)
+        res = legal_relation_candidates(sdk, claim, goal)
+        assert res["from"]["id"] == claim
+    finally:
+        sdk.close()
 
 
 def test_goal_indicator_dora_and_subject_auto_select_plus_access_excluded(sdk_factory):
