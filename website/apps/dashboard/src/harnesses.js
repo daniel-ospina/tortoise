@@ -935,6 +935,28 @@ export const HARNESS_CAPTURE_STATUS_LABEL = {
   active: 'Recording',
 }
 
+// #16076: per-harness install-scope badge labels rendered beside `.capture-state`
+// (never inside it — the plain state words above stay untouched per #14907).
+export const HARNESS_CAPTURE_SCOPE_LABEL = Object.freeze({
+  global: 'installed: global',
+  'repo-only': 'installed: repo-only',
+  both: 'installed: both',
+})
+
+export function formatCaptureScopeLabel(scope) {
+  if (!scope || !scope.kind) return null
+  const base = HARNESS_CAPTURE_SCOPE_LABEL[scope.kind]
+  if (!base) return null
+  const count = Number.isFinite(scope.workspaceCount) ? scope.workspaceCount : 0
+  if (scope.kind === 'repo-only' && count > 1) {
+    return `${base} (${count} repos)`
+  }
+  if (scope.kind === 'both' && count > 1) {
+    return `${base} (global + ${count} repos)`
+  }
+  return base
+}
+
 // #3700: the per-harness FAILURE sub-line's wording — the sibling of the labels
 // above, kept in this module (the
 // derivation reads state and guards the null case; it authors no copy). No

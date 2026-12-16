@@ -15,6 +15,7 @@ import {
   HARNESS_CAPTURE_STATUS_LABEL,
   HARNESS_CAPTURE_SUPPORT,
   HARNESS_RECORDER,
+  formatCaptureScopeLabel,
 } from './harnesses.js'
 
 // Canonical state vocabulary (Task 16): the SAME names the wizard step-1,
@@ -63,6 +64,18 @@ export const CAPTURE_ACTION_START =
   'Start recording Tortoise sessions on this machine.'
 export const CAPTURE_ACTION_STOP =
   'Stop recording Tortoise sessions on this machine.'
+export const CAPTURE_ACTION_START_BOTH =
+  'Start recording Tortoise sessions (global and repo-only).'
+export const CAPTURE_ACTION_START_REPO =
+  'Start recording Tortoise sessions in that repository.'
+export const CAPTURE_ACTION_START_REPOS =
+  'Start recording Tortoise sessions in those repositories.'
+export const CAPTURE_ACTION_STOP_REPO =
+  'Stop recording Tortoise sessions in that repository.'
+export const CAPTURE_ACTION_STOP_REPOS =
+  'Stop recording Tortoise sessions in those repositories.'
+export const CAPTURE_ACTION_STOP_BOTH =
+  'Stop recording Tortoise sessions (global and repo-only).'
 
 //: The verb the action sentence carries. Declared once so the sentence, the
 //: legend under the rows and the CLI cannot spell it three ways.
@@ -71,12 +84,68 @@ export const CAPTURE_RECORD_VERB = 'tortoise record'
 export const captureRecordCommand = (harness, mode) =>
   `${CAPTURE_RECORD_VERB} ${mode} --harness ${harness}`
 
-//: The COPIED sentence — the row's visible action plus the command the agent
-//: runs. `mode` is 'on' | 'off'.
-export function captureCopySentence(harness, mode) {
+const _repoScopePlural = (scope) => (scope?.workspaceCount ?? 0) > 1
+
+function _repoActionLabel(mode, scope) {
   if (mode === 'off') {
+    return _repoScopePlural(scope) ? CAPTURE_ACTION_STOP_REPOS : CAPTURE_ACTION_STOP_REPO
+  }
+  return _repoScopePlural(scope) ? CAPTURE_ACTION_START_REPOS : CAPTURE_ACTION_START_REPO
+}
+
+function _repoCopyTail(scope) {
+  return _repoScopePlural(scope) ? ` for each of the ${scope.workspaceCount} repos` : ''
+}
+
+function _bothCopyTail(scope) {
+  return _repoScopePlural(scope)
+    ? `for each of the ${scope.workspaceCount} repos`
+    : 'for the repo-only install'
+}
+
+//: The visible action sentence for a row, derived from the same mode + optional
+//: scope (`captureScopeForHarness`) that `captureCopySentence` carries.
+export function captureActionLabel(mode, scope = null) {
+  if (scope?.kind === 'repo-only') return _repoActionLabel(mode, scope)
+  if (mode !== 'off') {
+    return scope?.kind === 'both' ? CAPTURE_ACTION_START_BOTH : CAPTURE_ACTION_START
+  }
+  if (scope?.kind === 'both') return CAPTURE_ACTION_STOP_BOTH
+  return CAPTURE_ACTION_STOP
+}
+
+//: The COPIED sentence — the row's visible action plus the command the agent
+//: runs. `mode` is 'on' | 'off'; `scope` is the optional output of
+//: `captureScopeForHarness` (defaults to null for backward compatibility).
+export function captureCopySentence(harness, mode, scope = null) {
+  if (scope?.kind === 'repo-only') {
+    const label = _repoActionLabel(mode, scope)
+    const cmd = captureRecordCommand(harness, mode === 'off' ? 'off' : 'on')
+    if (mode === 'off') {
+      return `${label.slice(0, -1)}: run `
+        + `\`${cmd} --scope workspace --dir <repo>\`${_repoCopyTail(scope)}. `
+        + 'Leave the MCP connection in place.'
+    }
+    return `${label.slice(0, -1)}: run `
+      + `\`${cmd} --scope workspace --dir <repo>\`${_repoCopyTail(scope)}.`
+  }
+  if (scope?.kind === 'both') {
+    const globalCmd = captureRecordCommand(harness, mode === 'off' ? 'off' : 'on')
+    const bothTail = _bothCopyTail(scope)
+    if (mode === 'off') {
+      return `${CAPTURE_ACTION_STOP_BOTH.slice(0, -1)}: run `
+        + `\`${globalCmd}\` for global and `
+        + `\`${globalCmd} --scope workspace --dir <repo>\` ${bothTail}. `
+        + 'Leave the MCP connection in place.'
+    }
+    return `${CAPTURE_ACTION_START_BOTH.slice(0, -1)}: run `
+      + `\`${globalCmd}\` for global and `
+      + `\`${globalCmd} --scope workspace --dir <repo>\` ${bothTail}.`
+  }
+  if (mode === 'off') {
+    const globalCmd = captureRecordCommand(harness, 'off')
     return `${CAPTURE_ACTION_STOP.slice(0, -1)}: run `
-      + `\`${captureRecordCommand(harness, 'off')}\`. `
+      + `\`${globalCmd}\`. `
       + 'Leave the MCP connection in place.'
   }
   return `${CAPTURE_ACTION_START.slice(0, -1)}: run `
@@ -96,7 +165,8 @@ export function captureCopySentence(harness, mode) {
 export const CAPTURE_RECORD_LEGEND =
   'Copy hands your agent the command: tortoise record on --harness <harness> '
   + 'starts the recorder on this machine, tortoise record off --harness <harness> '
-  + 'stops it.'
+  + 'stops it. When a row shows an install scope, the copied command follows it '
+  + '(a repo-only install adds --scope workspace --dir <repo>).'
 
 //: Copy control labels. Three states, so a refused clipboard write can never
 //: read as a success (the #2935 contract the product's other copy buttons keep).
@@ -190,6 +260,37 @@ export function captureStatusForHarness(state, harness) {
 // observed' (no idea wtf that means)".
 export function captureStatusLabelForHarness(state, harness) {
   return HARNESS_CAPTURE_STATUS_LABEL[captureStatusForHarness(state, harness)]
+}
+
+// #16076: per-harness active install scope derived from server-owned
+// `probe_scopes[harness]` (`{ global: ts | null, workspaces: { [wid]: ts } }`).
+// Filters each timestamp against `record_off_<harness>` via `_recordedOffAfter`
+// so a newer stop clears stale scope entries. Returns `null` when absent or
+// empty (backward-compatible before the server populates `probe_scopes`).
+export function captureScopeForHarness(state, harness) {
+  if (!state || !harness) return null
+  const raw = state.probe_scopes?.[harness]
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const offAt = state[`record_off_${harness}`]
+  const isScopeTs = (ts) =>
+    typeof ts === 'string' && ts.length > 0 && !Number.isNaN(Date.parse(ts))
+  const hasGlobal = isScopeTs(raw.global) && !_recordedOffAfter(offAt, raw.global)
+  let workspaceCount = 0
+  if (raw.workspaces && typeof raw.workspaces === 'object' && !Array.isArray(raw.workspaces)) {
+    for (const ts of Object.values(raw.workspaces)) {
+      if (isScopeTs(ts) && !_recordedOffAfter(offAt, ts)) {
+        workspaceCount += 1
+      }
+    }
+  }
+  if (hasGlobal && workspaceCount > 0) return { kind: 'both', workspaceCount }
+  if (hasGlobal) return { kind: 'global', workspaceCount: 0 }
+  if (workspaceCount > 0) return { kind: 'repo-only', workspaceCount }
+  return null
+}
+
+export function captureScopeLabelForHarness(state, harness) {
+  return formatCaptureScopeLabel(captureScopeForHarness(state, harness))
 }
 
 // #14907: which ACTION a row offers, derived from the same status the state word
