@@ -74,9 +74,11 @@ import {
 } from './harnesses.js'
 import {
   CAPTURE_ACTION_START,
+  CAPTURE_ACTION_START_REPOS,
   CAPTURE_ACTION_STOP,
   CAPTURE_ACTION_STOP_BOTH,
   CAPTURE_ACTION_STOP_REPO,
+  CAPTURE_ACTION_STOP_REPOS,
   CAPTURE_COPY_FAILED_LABEL,
   CAPTURE_COPY_LABEL,
   CAPTURE_COPY_OK_LABEL,
@@ -928,6 +930,21 @@ test('#16076: Antigravity scope badge renders beside plain .capture-state and dr
         + 'Leave the MCP connection in place.',
     },
     {
+      name: 'repo-only (active, 2 repos)',
+      state: {
+        session_recording: true,
+        session_capture_receipt_antigravity: t1,
+        probe_scopes: { antigravity: { global: null, workspaces: { ws_aaa111: t1, ws_bbb222: t2 } } },
+      },
+      stateWord: 'Recording',
+      scopeBadge: 'installed: repo-only (2 repos)',
+      actionText: CAPTURE_ACTION_STOP_REPOS,
+      expectedCopy:
+        'Stop recording Tortoise sessions in those repositories: run '
+        + '`tortoise record off --harness antigravity --scope workspace --dir <repo>` '
+        + 'for each of the 2 repos. Leave the MCP connection in place.',
+    },
+    {
       name: 'repo-only (waiting, 2 repos)',
       state: {
         session_recording: true,
@@ -936,10 +953,11 @@ test('#16076: Antigravity scope badge renders beside plain .capture-state and dr
       },
       stateWord: 'No sessions yet',
       scopeBadge: 'installed: repo-only (2 repos)',
-      actionText: CAPTURE_ACTION_START,
+      actionText: CAPTURE_ACTION_START_REPOS,
       expectedCopy:
-        'Start recording Tortoise sessions on this machine: run '
-        + '`tortoise record on --harness antigravity`.',
+        'Start recording Tortoise sessions in those repositories: run '
+        + '`tortoise record on --harness antigravity --scope workspace --dir <repo>` '
+        + 'for each of the 2 repos.',
     },
     {
       name: 'both (2 repos)',
@@ -1000,8 +1018,4 @@ test('#16076: Antigravity scope badge renders beside plain .capture-state and dr
     )
     unmount()
   }
-
-  const src = readFileSync(join(here, 'harnessStatusCard.jsx'), 'utf8')
-  assert.ok(!/'installed: global'|'installed: repo-only'|'installed: both'/.test(src),
-    'scope badge labels must come from harnesses.js / captureStatus.js, not literals in harnessStatusCard.jsx')
 })

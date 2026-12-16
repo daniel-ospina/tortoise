@@ -64,8 +64,14 @@ export const CAPTURE_ACTION_START =
   'Start recording Tortoise sessions on this machine.'
 export const CAPTURE_ACTION_STOP =
   'Stop recording Tortoise sessions on this machine.'
+export const CAPTURE_ACTION_START_REPO =
+  'Start recording Tortoise sessions in that repository.'
+export const CAPTURE_ACTION_START_REPOS =
+  'Start recording Tortoise sessions in those repositories.'
 export const CAPTURE_ACTION_STOP_REPO =
   'Stop recording Tortoise sessions in that repository.'
+export const CAPTURE_ACTION_STOP_REPOS =
+  'Stop recording Tortoise sessions in those repositories.'
 export const CAPTURE_ACTION_STOP_BOTH =
   'Stop recording Tortoise sessions (global and repo-only).'
 
@@ -76,11 +82,24 @@ export const CAPTURE_RECORD_VERB = 'tortoise record'
 export const captureRecordCommand = (harness, mode) =>
   `${CAPTURE_RECORD_VERB} ${mode} --harness ${harness}`
 
+const _repoScopePlural = (scope) => (scope?.workspaceCount ?? 0) > 1
+
+function _repoActionLabel(mode, scope) {
+  if (mode === 'off') {
+    return _repoScopePlural(scope) ? CAPTURE_ACTION_STOP_REPOS : CAPTURE_ACTION_STOP_REPO
+  }
+  return _repoScopePlural(scope) ? CAPTURE_ACTION_START_REPOS : CAPTURE_ACTION_START_REPO
+}
+
+function _repoCopyTail(scope) {
+  return _repoScopePlural(scope) ? ` for each of the ${scope.workspaceCount} repos` : ''
+}
+
 //: The visible action sentence for a row, derived from the same mode + optional
 //: scope (`captureScopeForHarness`) that `captureCopySentence` carries.
 export function captureActionLabel(mode, scope = null) {
+  if (scope?.kind === 'repo-only') return _repoActionLabel(mode, scope)
   if (mode !== 'off') return CAPTURE_ACTION_START
-  if (scope?.kind === 'repo-only') return CAPTURE_ACTION_STOP_REPO
   if (scope?.kind === 'both') return CAPTURE_ACTION_STOP_BOTH
   return CAPTURE_ACTION_STOP
 }
@@ -89,13 +108,19 @@ export function captureActionLabel(mode, scope = null) {
 //: runs. `mode` is 'on' | 'off'; `scope` is the optional output of
 //: `captureScopeForHarness` (defaults to null for backward compatibility).
 export function captureCopySentence(harness, mode, scope = null) {
-  if (mode === 'off') {
-    const globalCmd = captureRecordCommand(harness, 'off')
-    if (scope?.kind === 'repo-only') {
-      return `${CAPTURE_ACTION_STOP_REPO.slice(0, -1)}: run `
-        + `\`${globalCmd} --scope workspace --dir <repo>\`. `
+  if (scope?.kind === 'repo-only') {
+    const label = _repoActionLabel(mode, scope)
+    const cmd = captureRecordCommand(harness, mode === 'off' ? 'off' : 'on')
+    if (mode === 'off') {
+      return `${label.slice(0, -1)}: run `
+        + `\`${cmd} --scope workspace --dir <repo>\`${_repoCopyTail(scope)}. `
         + 'Leave the MCP connection in place.'
     }
+    return `${label.slice(0, -1)}: run `
+      + `\`${cmd} --scope workspace --dir <repo>\`${_repoCopyTail(scope)}.`
+  }
+  if (mode === 'off') {
+    const globalCmd = captureRecordCommand(harness, 'off')
     if (scope?.kind === 'both') {
       return `${CAPTURE_ACTION_STOP_BOTH.slice(0, -1)}: run `
         + `\`${globalCmd}\` for global and `
@@ -229,11 +254,12 @@ export function captureScopeForHarness(state, harness) {
   const raw = state.probe_scopes?.[harness]
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const offAt = state[`record_off_${harness}`]
-  const hasGlobal = Boolean(raw.global) && !_recordedOffAfter(offAt, raw.global)
+  const hasGlobal = typeof raw.global === 'string' && raw.global.length > 0
+    && !_recordedOffAfter(offAt, raw.global)
   let workspaceCount = 0
   if (raw.workspaces && typeof raw.workspaces === 'object' && !Array.isArray(raw.workspaces)) {
     for (const ts of Object.values(raw.workspaces)) {
-      if (Boolean(ts) && !_recordedOffAfter(offAt, ts)) {
+      if (typeof ts === 'string' && ts.length > 0 && !_recordedOffAfter(offAt, ts)) {
         workspaceCount += 1
       }
     }

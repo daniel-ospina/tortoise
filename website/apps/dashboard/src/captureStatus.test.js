@@ -4,9 +4,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   CAPTURE_ACTION_START,
+  CAPTURE_ACTION_START_REPO,
+  CAPTURE_ACTION_START_REPOS,
   CAPTURE_ACTION_STOP,
   CAPTURE_ACTION_STOP_BOTH,
   CAPTURE_ACTION_STOP_REPO,
+  CAPTURE_ACTION_STOP_REPOS,
   CAPTURE_STATES,
   captureActionForHarness,
   captureActionLabel,
@@ -500,15 +503,37 @@ test('#16076: install scope derivation, badge labels, and scope-aware stop actio
     + '`tortoise record off --harness antigravity --scope workspace --dir <repo>`. '
     + 'Leave the MCP connection in place.',
   )
+  assert.equal(captureActionLabel('on', repoOneScope), CAPTURE_ACTION_START_REPO)
+  assert.equal(
+    captureCopySentence('antigravity', 'on', repoOneScope),
+    'Start recording Tortoise sessions in that repository: run '
+    + '`tortoise record on --harness antigravity --scope workspace --dir <repo>`.',
+  )
 
   const repoTwo = {
     ...unscoped,
     probe_scopes: { antigravity: { global: null, workspaces: { ws_aaa111: t1, ws_bbb222: t2 } } },
   }
-  assert.deepEqual(captureScopeForHarness(repoTwo, 'antigravity'), { kind: 'repo-only', workspaceCount: 2 })
+  const repoTwoScope = captureScopeForHarness(repoTwo, 'antigravity')
+  assert.deepEqual(repoTwoScope, { kind: 'repo-only', workspaceCount: 2 })
   assert.equal(captureScopeLabelForHarness(repoTwo, 'antigravity'), 'installed: repo-only (2 repos)')
+  assert.equal(captureActionLabel('off', repoTwoScope), CAPTURE_ACTION_STOP_REPOS)
+  assert.equal(
+    captureCopySentence('antigravity', 'off', repoTwoScope),
+    'Stop recording Tortoise sessions in those repositories: run '
+    + '`tortoise record off --harness antigravity --scope workspace --dir <repo>` '
+    + 'for each of the 2 repos. Leave the MCP connection in place.',
+  )
+  assert.equal(captureActionLabel('on', repoTwoScope), CAPTURE_ACTION_START_REPOS)
+  assert.equal(
+    captureCopySentence('antigravity', 'on', repoTwoScope),
+    'Start recording Tortoise sessions in those repositories: run '
+    + '`tortoise record on --harness antigravity --scope workspace --dir <repo>` '
+    + 'for each of the 2 repos.',
+  )
 
-  // Waiting (probe only, no receipt) still offers 'on' even with a workspace scope.
+  // Waiting (probe only, no receipt) still offers 'on' even with a workspace scope,
+  // and the START copy stays repo-scoped so it does not broaden capture globally.
   const waitingRepo = {
     session_recording: true,
     install_probe_antigravity: t1,
@@ -516,6 +541,13 @@ test('#16076: install scope derivation, badge labels, and scope-aware stop actio
   }
   assert.equal(captureStatusForHarness(waitingRepo, 'antigravity'), 'waiting')
   assert.equal(captureActionForHarness(waitingRepo, 'antigravity'), 'on')
+  const waitingScope = captureScopeForHarness(waitingRepo, 'antigravity')
+  assert.equal(captureActionLabel('on', waitingScope), CAPTURE_ACTION_START_REPO)
+  assert.equal(
+    captureCopySentence('antigravity', 'on', waitingScope),
+    'Start recording Tortoise sessions in that repository: run '
+    + '`tortoise record on --harness antigravity --scope workspace --dir <repo>`.',
+  )
 
   // Both (1 repo + 2 repos) carries both stop commands in one sentence.
   const bothOne = {
@@ -561,4 +593,17 @@ test('#16076: install scope derivation, badge labels, and scope-aware stop actio
   assert.equal(captureScopeLabelForHarness(allStopped, 'antigravity'), null)
   assert.equal(captureStatusForHarness(allStopped, 'antigravity'), 'install-pending')
   assert.equal(captureActionForHarness(allStopped, 'antigravity'), 'on')
+
+  // Malformed/non-string probe_scopes entries are ignored (same timestamp contract
+  // as _recordedOffAfter: only ISO strings count as an installed scope).
+  const malformed = {
+    ...unscoped,
+    probe_scopes: { antigravity: { global: {}, workspaces: { a: {}, b: 0, c: null } } },
+  }
+  assert.equal(captureScopeForHarness(malformed, 'antigravity'), null)
+  const nonstringTs = {
+    ...unscoped,
+    probe_scopes: { antigravity: { global: 1234567890, workspaces: [t1] } },
+  }
+  assert.equal(captureScopeForHarness(nonstringTs, 'antigravity'), null)
 })
