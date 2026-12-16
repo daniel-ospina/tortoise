@@ -17,6 +17,8 @@ coarsest grain that can still fail, rather than one assertion per declaration:
 5. `api` is NOT a peer kind for `interface`: `dev:api` stays declared under SKOS
    (`broader: [product-strategy:interface]`, superseding the dropped `typeValues` key per the
    #15643 owner decision) and declares no `kindDef`, so the offered-label list cannot carry it.
+   The `broader` link itself is pinned in `tests/test_15783_skos_type_schemes.py`
+   (`test_type_schemes_seeded_and_all_10_owner_rulings_applied`), not in this file.
 
 Lane-agnostic pure logic (manifest + registry reads; no DB, no model).
 """
@@ -198,8 +200,8 @@ class TestTheNewKindsAreConnectable:
             assert row["toKind"] in declared
 
 
-class TestApiIsATypeValueNotAKind:
-    """Functionality: `api` is a value of `interface`, never a peer kind."""
+class TestApiIsASpecialisationNotAPeerKind:
+    """Functionality: `dev:api` specialises `interface` via SKOS `broader`, never a peer kind."""
 
     def test_api_has_no_kinddef_so_the_s2_menu_cannot_offer_it(
             self, registry, master):
