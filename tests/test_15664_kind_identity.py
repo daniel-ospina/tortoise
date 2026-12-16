@@ -6,6 +6,9 @@ concepts, decided by their DEFINITIONS, not their names:
 - Different definitions -> keep both, even when the bare name is shared
   (e.g. ``dev:issue`` vs ``pm:issue``).
 
+Asserts on the chooser the model is actually offered — the rendered S2 prompt —
+never on which section a master carries (#14936's sibling test makes the same
+choice: the section is the implementation, the offered menu is the behaviour).
 Lane-agnostic pure logic (manifest + menu compilation; no DB, no model).
 """
 
@@ -18,22 +21,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tortoise.extractor_v2 import build_master_list
+from tortoise import extractor_v2 as v2
 
-# The kind chooser the model is actually offered: the sections the master
-# render puts in the prompt (see ``_render_master_*``). ``document_kinds`` is
-# deliberately NOT here — #14936 moved document kinds out of the chooser, so
-# they are never a choice the model can be asked to make.
-_MENU_SECTIONS = ("objects", "subjects", "points", "events", "pack_kinds")
-
-_EDITORIAL_EQUIV_RE = re.compile(r"\s*(?:\(≡[^)]*\)|—\s*≡.*|\b≡\s*\S+)")
+_EDITORIAL_EQUIV_RE = re.compile(r"\s*(?:\(≡[^)]*\)|—\s*≡.*|≡\s*\S+)")
+_CHOOSER_LINE_RE = re.compile(r"^- (\S+) — (.+)$")
 
 
 def _normalize_definition(text: str) -> str:
     """Normalize a kind definition for exact-identity comparison.
 
-    Strips cross-reference pointers (``(≡ pm:issue)``) and whitespace/case so
-    two kinds with the same definition cannot hide behind a pointer suffix.
+    Strips cross-reference pointers (``(≡ pm:issue)``, ``— ≡ dev:issue``, a bare
+    ``≡ token``) and whitespace/case so two kinds with the same definition
+    cannot hide behind a pointer suffix.
     """
     cleaned = _EDITORIAL_EQUIV_RE.sub("", text or "")
     return " ".join(cleaned.lower().split())
@@ -52,20 +51,31 @@ def find_same_menu_duplicate_definitions(
     return {norm: kinds for norm, kinds in by_def.items() if len(kinds) > 1}
 
 
-def test_same_menu_kinds_have_distinct_definitions_and_different_definitions_stay_separate():
-    """No two kinds in the same extractor menu share an identical definition,
+def _rendered_chooser() -> dict[str, str]:
+    """Every kind the S2 prompt offers, with its rendered description, parsed
+    from the prompt the model actually reads (the verbose render carries each
+    kind's gloss; the chooser stops at the CHAINS section)."""
+    prompt = v2.render_s2_prompt(v2.build_master_list(), core_only=False)
+    start = prompt.index("MASTER LIST — the closed vocabulary")
+    block = prompt[start:].split("\nCHAINS", 1)[0]
+    menu: dict[str, str] = {}
+    for line in block.splitlines():
+        m = _CHOOSER_LINE_RE.match(line)
+        if m:
+            menu[m.group(1)] = m.group(2)
+    return menu
+
+
+def test_same_menu_kinds_have_distinct_definitions_and_different_definitions_stay_separate(
+    monkeypatch,
+):
+    """No two kinds in the same extractor chooser share an identical definition,
     while differing-definition same-name pairs (dev:issue vs pm:issue) both stay.
     """
-    master = build_master_list()
-
-    # The live chooser as ONE menu: every section the model is offered, compared
-    # across sections too (a duplicate across two sections is the same coin flip).
-    menu: dict[str, dict | str] = {}
-    for section in _MENU_SECTIONS:
-        entries = master.get(section)
-        assert isinstance(entries, dict), f"master list has no {section!r} section"
-        assert entries, f"master list section {section!r} is empty"
-        menu.update(entries)
+    monkeypatch.delenv("TORTOISE_EXTRACTOR_PROMPT", raising=False)
+    menu = _rendered_chooser()
+    assert len(menu) > 10, f"the rendered chooser parsed nearly empty: {sorted(menu)[:5]}"
+    assert {"core:Project", "statement", "core:decision", "dev:issue", "pm:issue"} <= set(menu)
 
     dups = find_same_menu_duplicate_definitions(menu)
     assert not dups, (
@@ -82,13 +92,9 @@ def test_same_menu_kinds_have_distinct_definitions_and_different_definitions_sta
     flagged = find_same_menu_duplicate_definitions(synthetic_same)
     assert list(flagged.values()) == [["pack_a:widget", "pack_b:gadget"]]
 
-    # Owner-ruled keep-separate pair: both kinds stay offered in the live menu
+    # Owner-ruled keep-separate pair: both kinds are offered in the live chooser
     # with distinct definitions (a shared bare name is not a shared concept).
-    assert "dev:issue" in master["pack_kinds"]
-    assert "pm:issue" in master["pack_kinds"]
-    dev_desc = master["pack_kinds"]["dev:issue"]
-    pm_desc = master["pack_kinds"]["pm:issue"]
-    assert _normalize_definition(dev_desc) != _normalize_definition(pm_desc)
+    assert _normalize_definition(menu["dev:issue"]) != _normalize_definition(menu["pm:issue"])
     assert not find_same_menu_duplicate_definitions(
-        {"dev:issue": dev_desc, "pm:issue": pm_desc}
+        {"dev:issue": menu["dev:issue"], "pm:issue": menu["pm:issue"]}
     )
