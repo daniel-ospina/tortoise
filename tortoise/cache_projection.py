@@ -288,6 +288,13 @@ __all__ = [
     "PLACEMENT_DOC",
     "RELATIONSHIP_TARGET_PREFIX",
     "RELATION_TABLE",
+    "SKOS_CONCEPT_CONCEPT_REL_TYPES",
+    "SKOS_CONCEPT_PROPS",
+    "SKOS_CONCEPT_SCHEME_PROPS",
+    "SKOS_ENTITY_CONCEPT_REL_TYPES",
+    "SKOS_ENTITY_LABELS",
+    "SKOS_NODE_LABELS",
+    "SKOS_TAXONOMY_REL_TYPES",
     "UNSERVED_VECTOR_LABELS",
     "AmbiguousRecordColumn",
     "CacheProjectionError",
@@ -307,7 +314,10 @@ __all__ = [
     "apply_event_stream_folds",
     "bookkeeping_columns",
     "cache_forbidden_columns",
+    "canonical_concept_props",
+    "canonical_concept_scheme_props",
     "canonical_property",
+    "canonical_skos_edge_props",
     "declaration_for",
     "declaration_is_sound",
     "declared_key",
@@ -317,6 +327,7 @@ __all__ = [
     "is_relationship_target",
     "node_from_row",
     "node_statement",
+    "normalize_skos_alt_labels",
     "parse_placement_rows",
     "placement_columns",
     "placement_spellings",
@@ -331,6 +342,7 @@ __all__ = [
     "relation_vector_declined_properties",
     "relationship_target",
     "served_vector_labels",
+    "skos_edge_key",
     "stored_vector_props",
     "unserved_vector_declined_properties",
 ]
@@ -4904,3 +4916,240 @@ def declaration_is_sound(record_keys: Iterable[tuple[str, str]],
 def write_declaration(g: Any, declaration: ResidencyDeclaration) -> None:
     """Write the known-hot set — ONE declaration format (reused from #7952)."""
     declare_residency(g, declaration)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Shared SKOS node & taxonomy-edge canonicalization (#16503)
+# ════════════════════════════════════════════════════════════════════════════
+
+#: SKOS node labels materialized alongside ``NODE_TABLES`` (#15781, #16503).
+SKOS_NODE_LABELS: tuple[str, ...] = ("ConceptScheme", "Concept")
+
+#: All SKOS taxonomy relationship types verified across Postgres/FalkorDB/journal.
+SKOS_TAXONOMY_REL_TYPES: tuple[str, ...] = (
+    "TAGGED", "HAS_KIND", "HAS_GENRE", "BROADER", "RELATED", "EXACT_MATCH",
+)
+SKOS_ENTITY_CONCEPT_REL_TYPES: frozenset[str] = frozenset({
+    "TAGGED", "HAS_KIND", "HAS_GENRE",
+})
+SKOS_CONCEPT_CONCEPT_REL_TYPES: frozenset[str] = frozenset({
+    "BROADER", "RELATED", "EXACT_MATCH",
+})
+SKOS_ENTITY_LABELS: frozenset[str] = frozenset({
+    "Point", "Object", "Subject", "Event", "Source",
+})
+
+#: Canonical FalkorDB property names placed for ``:ConceptScheme`` and ``:Concept``.
+SKOS_CONCEPT_SCHEME_PROPS: frozenset[str] = frozenset({
+    "id", "slug", "role", "governanceMode", "title", "description",
+})
+SKOS_CONCEPT_PROPS: frozenset[str] = frozenset({
+    "id", "schemeId", "schemeRole", "slug", "prefLabel", "altLabels",
+    "status", "origin", "packId", "definition", "scopeNote",
+    "behaviorJson", "supersededBy",
+})
+
+_SKOS_EDGE_STRIP_KEYS: frozenset[str] = frozenset({
+    *_rp.JOURNAL_ENVELOPE_KEYS,
+    "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
+    "rel_type", "edge_type", "relType", "props",
+    "actor_user_id", "agent_id", "recorded_by", "recording_context",
+    "cache_tier", "embedding_width", "contains_session",
+    "embedding",
+})
+
+
+def normalize_skos_alt_labels(raw: Any) -> list[str]:
+    """Normalize SKOS ``altLabels`` (JSON string / list / scalar) matching ``_upsert_concept``."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                return [stripped]
+            if isinstance(parsed, list):
+                raw = parsed
+            else:
+                return [stripped]
+        else:
+            return [stripped]
+    if isinstance(raw, (list, tuple)):
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in raw:
+            if isinstance(item, str):
+                s = item.strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    out.append(s)
+        return out
+    return []
+
+
+def _canonical_behavior_json(raw: Mapping[str, Any]) -> str | None:
+    """Canonical ``behaviorJson`` string matching ``entities.py::_upsert_concept``."""
+    if "behaviorJson" in raw and raw["behaviorJson"] is not None:
+        val = raw["behaviorJson"]
+        if isinstance(val, Mapping):
+            return json.dumps(dict(val), sort_keys=True) if val else None
+        if isinstance(val, str):
+            stripped = val.strip()
+            if not stripped:
+                return None
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                return stripped
+            if isinstance(parsed, Mapping):
+                return json.dumps(dict(parsed), sort_keys=True) if parsed else None
+            return stripped
+    beh = raw.get("behavior")
+    if isinstance(beh, str):
+        stripped = beh.strip()
+        if not stripped:
+            return None
+        try:
+            beh = json.loads(stripped)
+        except Exception:
+            return stripped
+    if isinstance(beh, Mapping) and beh:
+        return json.dumps(dict(beh), sort_keys=True)
+    return None
+
+
+def canonical_concept_scheme_props(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Canonical ``:ConceptScheme`` property map (Postgres ↔ FalkorDB ↔ journal)."""
+    from .ids import deterministic_scheme_id
+
+    slug = raw.get("slug")
+    sid = raw.get("id")
+    if not sid and isinstance(slug, str) and slug.strip():
+        sid = deterministic_scheme_id(slug)
+    role = raw.get("role") or "topic"
+    gov = raw.get("governanceMode") or raw.get("governance_mode") or "open"
+    title = raw.get("title") or slug
+    desc = raw.get("description")
+    out: dict[str, Any] = {
+        "id": sid,
+        "slug": slug,
+        "role": role,
+        "governanceMode": gov,
+        "title": title,
+        "description": desc,
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def canonical_concept_props(
+    raw: Mapping[str, Any],
+    *,
+    scheme_roles: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Canonical ``:Concept`` property map (Postgres ↔ FalkorDB ↔ journal).
+
+    Matches ``entities.py::_upsert_concept``: omits ``None`` values, omits empty
+    ``behavior``, never includes ``embedding`` / ``embedding_vec``, and resolves
+    ``schemeRole`` from *scheme_roles* when omitted on a Postgres ``concept`` row.
+    """
+    from .ids import concept_id_for_origin
+
+    scheme_id = raw.get("schemeId") if "schemeId" in raw else raw.get("scheme_id")
+    slug = raw.get("slug")
+    origin = raw.get("origin") or "runtime"
+    scheme_slug = raw.get("schemeSlug") or raw.get("scheme_slug") or ""
+    cid = raw.get("id") or raw.get("node_key")
+    if not cid and isinstance(slug, str) and slug.strip() and isinstance(scheme_slug, str) and scheme_slug.strip():
+        cid = concept_id_for_origin(str(origin), str(scheme_slug), slug)
+    pref_label = raw.get("prefLabel") or raw.get("pref_label") or slug
+    scheme_role = raw.get("schemeRole") or raw.get("scheme_role")
+    if not scheme_role and scheme_roles and scheme_id is not None:
+        scheme_role = scheme_roles.get(str(scheme_id))
+    if not scheme_role:
+        scheme_role = "topic"
+
+    raw_alts = raw.get("altLabels") if "altLabels" in raw else raw.get("alt_labels")
+    alt_labels = normalize_skos_alt_labels(raw_alts)
+    status = raw.get("status") or "live"
+    pack_id = raw.get("packId") if "packId" in raw else raw.get("pack_id")
+    definition = raw.get("definition")
+    scope_note = raw.get("scopeNote") if "scopeNote" in raw else raw.get("scope_note")
+    if scope_note is None:
+        tail = raw.get("props")
+        if isinstance(tail, str):
+            try:
+                tail = json.loads(tail)
+            except Exception:
+                tail = None
+        if isinstance(tail, Mapping):
+            scope_note = tail.get("scope_note") if "scope_note" in tail else tail.get("scopeNote")
+    behavior_json = _canonical_behavior_json(raw)
+    superseded_by = raw.get("supersededBy") if "supersededBy" in raw else raw.get("superseded_by")
+
+    out: dict[str, Any] = {
+        "id": cid,
+        "schemeId": scheme_id,
+        "schemeRole": scheme_role,
+        "slug": slug,
+        "prefLabel": pref_label,
+        "altLabels": alt_labels,
+        "status": status,
+        "origin": origin,
+        "packId": pack_id,
+        "definition": definition,
+        "scopeNote": scope_note,
+        "behaviorJson": behavior_json,
+        "supersededBy": superseded_by,
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def skos_edge_key(
+    rel_type: str,
+    src_label: str,
+    src_key: str,
+    tgt_label: str,
+    tgt_key: str,
+    *,
+    scope: str = "",
+) -> str:
+    """Canonical coordinate for a SKOS taxonomy edge."""
+    return _declared_key(scope, f"{rel_type}:{src_label}:{src_key}->{tgt_label}:{tgt_key}")
+
+
+def _canonical_skos_edge_val(val: Any) -> Any:
+    if isinstance(val, Mapping):
+        return json.dumps(dict(val), sort_keys=True)
+    if isinstance(val, (list, tuple)):
+        if any(isinstance(item, (Mapping, list, tuple, set)) for item in val):
+            return json.dumps(list(val), sort_keys=True)
+        return list(val)
+    return val
+
+
+def canonical_skos_edge_props(
+    rel_type: str,
+    raw_props: Mapping[str, Any] | None,
+    *,
+    extra_strip: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Canonicalize SKOS taxonomy edge properties matching ``_fold_concept_linked`` (#16499)."""
+    if rel_type in SKOS_ENTITY_CONCEPT_REL_TYPES:
+        return {}
+    if not isinstance(raw_props, Mapping):
+        return {}
+    strip = _SKOS_EDGE_STRIP_KEYS | extra_strip
+    out: dict[str, Any] = {}
+    nested = raw_props.get("props")
+    if isinstance(nested, Mapping):
+        for k, v in nested.items():
+            if isinstance(k, str) and k not in strip and v is not None:
+                out[k] = _canonical_skos_edge_val(v)
+    for k, v in raw_props.items():
+        if isinstance(k, str) and k not in strip and v is not None:
+            out[k] = _canonical_skos_edge_val(v)
+    return out

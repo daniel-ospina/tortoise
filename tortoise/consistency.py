@@ -48,9 +48,23 @@ import math
 import os
 import re
 import stat
+from collections import deque
+from collections.abc import Mapping
 from contextlib import suppress
 from datetime import datetime, timezone
+from functools import lru_cache
+from typing import Any
 
+from .cache_projection import (
+    SKOS_CONCEPT_CONCEPT_REL_TYPES,
+    SKOS_ENTITY_LABELS,
+    SKOS_TAXONOMY_REL_TYPES,
+    canonical_concept_props,
+    canonical_concept_scheme_props,
+    canonical_skos_edge_props,
+    normalize_skos_alt_labels,
+    skos_edge_key,
+)
 from .cypher_guard import tolerates_altered_numbers
 from .exceptions import UnrepresentableNumberError
 
@@ -1145,7 +1159,10 @@ def _entity_node_view(props: dict) -> dict:
 
 def _graph_fingerprint(graph_view: dict,
                       uncarried: dict | None = None,
-                      retracted: dict | None = None) -> dict:
+                      retracted: dict | None = None,
+                      skos_view: dict | None = None,
+                      *,
+                      optional_shipped_skos: bool = False) -> dict:
     """Pure GRAPH-only canonical view — the baseline a later run compares to.
 
     ``graph_view`` is the ONE ``(label, id)`` graph index (:func:`_graph_view`),
@@ -1224,6 +1241,31 @@ def _graph_fingerprint(graph_view: dict,
         if isinstance(props.get("embedding"), list):
             view["embedding"] = props["embedding"]
         out.setdefault(label, {})[nid] = view
+    if isinstance(skos_view, Mapping):
+        if optional_shipped_skos:
+            base_s, base_c, base_e = _shipped_skos_baseline()
+            fp_schemes = {
+                k: v for k, v in (skos_view.get("schemes") or {}).items()
+                if base_s.get(k) != v
+            }
+            fp_concepts = {
+                k: v for k, v in (skos_view.get("concepts") or {}).items()
+                if base_c.get(k) != v
+            }
+            fp_edges = {
+                k: v for k, v in (skos_view.get("edges") or {}).items()
+                if base_e.get(k) != v
+            }
+        else:
+            fp_schemes = dict(skos_view.get("schemes") or {})
+            fp_concepts = dict(skos_view.get("concepts") or {})
+            fp_edges = dict(skos_view.get("edges") or {})
+        if fp_schemes:
+            out["ConceptScheme"] = fp_schemes
+        if fp_concepts:
+            out["Concept"] = fp_concepts
+        if fp_edges:
+            out["SKOS_EDGES"] = fp_edges
     return out
 
 
@@ -1325,7 +1367,12 @@ _PROJECTION_STATE_SUFFIX = ".projection-state.json"
 # Same consequence and same answer as every bump above: append the format, so a
 # v5 sidecar is a KNOWN predecessor that migrates on the next healthy recording
 # run.
-_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5, 6)
+# v6 → v7 (#16503): SKOS taxonomy state (``ConceptScheme``, ``Concept``, and
+# taxonomy edges ``TAGGED``/``HAS_KIND``/``HAS_GENRE``/``BROADER``/``RELATED``/
+# ``EXACT_MATCH``) joined ``_graph_fingerprint`` so unrecorded SKOS graph writes
+# move ``db_hash``. Append format 7 so existing healthy v6 sidecars auto-migrate
+# cleanly as ``state_superseded_format=6`` rather than false ``unrecorded-mutation``.
+_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7)
 _PROJECTION_STATE_FORMAT: int = _PROJECTION_STATE_FORMAT_HISTORY[-1]
 _PROJECTION_STATE_SUPERSEDED_FORMATS: frozenset[int] = frozenset(
     _PROJECTION_STATE_FORMAT_HISTORY[:-1])
@@ -3058,6 +3105,940 @@ def _compare_entities(journal_entities, graph_entities,
     return mismatches, count, excluded_ambiguous
 
 
+# ── #16503: SKOS ConceptScheme, Concept, and taxonomy edge parity ────────────
+
+
+def _skos_edge_src_tgt(edge_key: str) -> tuple[str, str, str, str] | None:
+    """Parse ``rel_type:src_label:src_key->Concept:tgt_key`` -> ``(rel, src_label, src_key, tgt_key)``."""
+    lhs, sep, rhs = edge_key.partition("->")
+    if not sep:
+        return None
+    tgt_label, tgt_sep, tgt_key = rhs.partition(":")
+    if not tgt_sep or tgt_label != "Concept" or not tgt_key:
+        return None
+    rel_type, rel_sep, rest = lhs.partition(":")
+    if not rel_sep or rel_type not in SKOS_TAXONOMY_REL_TYPES:
+        return None
+    src_label, src_sep, src_key = rest.partition(":")
+    if not src_sep or not src_key:
+        return None
+    return rel_type, src_label, src_key, tgt_key
+
+
+def _broader_reachable(edges: Mapping[str, Any], start: str, target: str) -> bool:
+    """True if *target* is reachable from *start* along directed ``BROADER`` edges."""
+    if start == target:
+        return True
+    adj: dict[str, list[str]] = {}
+    for ek in edges:
+        if not ek.startswith("BROADER:Concept:"):
+            continue
+        parsed = _skos_edge_src_tgt(ek)
+        if parsed is not None:
+            adj.setdefault(parsed[2], []).append(parsed[3])
+    visited = {start}
+    q = deque([start])
+    while q:
+        cur = q.popleft()
+        for nxt in adj.get(cur, ()):
+            if nxt == target:
+                return True
+            if nxt not in visited:
+                visited.add(nxt)
+                q.append(nxt)
+    return False
+
+
+def _broader_hops(edges: Mapping[str, Any], start: str, *, reverse: bool = False, max_hops: int = 16) -> set[str]:
+    """Nodes reachable within *max_hops* ``BROADER`` steps from *start* (or reverse)."""
+    adj: dict[str, list[str]] = {}
+    for ek in edges:
+        if not ek.startswith("BROADER:Concept:"):
+            continue
+        parsed = _skos_edge_src_tgt(ek)
+        if parsed is not None:
+            src, tgt = parsed[2], parsed[3]
+            if reverse:
+                adj.setdefault(tgt, []).append(src)
+            else:
+                adj.setdefault(src, []).append(tgt)
+    visited: set[str] = set()
+    q = deque([(start, 0)])
+    while q:
+        cur, depth = q.popleft()
+        if depth >= max_hops:
+            continue
+        for nxt in adj.get(cur, ()):
+            if nxt not in visited:
+                visited.add(nxt)
+                q.append((nxt, depth + 1))
+    return visited
+
+
+def _apply_skos_concept_node_event(
+    ev: dict,
+    schemes: dict[str, dict],
+    concepts: dict[str, dict],
+) -> None:
+    """Fold one SKOS node event (``ConceptSchemeUpserted`` / ``ConceptCreated`` / ``ConceptUpdated`` / status-only ``ConceptSuperseded``)."""
+    from tortoise.ids import concept_id_for_origin, deterministic_scheme_id
+
+    t = ev.get("type")
+    if t == "ConceptSchemeUpserted":
+        slug = ev.get("slug")
+        sid = ev.get("id") or (
+            deterministic_scheme_id(slug) if isinstance(slug, str) and slug.strip() else None
+        )
+        if not _writable_id(sid) or not _writable_id(slug):
+            return
+        schemes[str(sid)] = canonical_concept_scheme_props({**ev, "id": sid})
+        return
+
+    if t == "ConceptCreated":
+        scheme_id = ev.get("scheme_id") or ev.get("schemeId")
+        slug = ev.get("slug")
+        origin = ev.get("origin") or "runtime"
+        scheme_slug = ev.get("scheme_slug") or ev.get("schemeSlug") or ""
+        cid = ev.get("id")
+        if not cid and isinstance(slug, str) and slug.strip() and isinstance(scheme_slug, str) and scheme_slug.strip():
+            cid = concept_id_for_origin(str(origin), str(scheme_slug), slug)
+        pref_label = ev.get("pref_label") or ev.get("prefLabel") or slug
+        if not _writable_id(cid) or not _writable_id(scheme_id) or not _writable_id(slug) or not _writable_id(pref_label):
+            return
+        scheme_roles = {k: str(v.get("role") or "topic") for k, v in schemes.items()}
+        incoming = canonical_concept_props({**ev, "id": cid}, scheme_roles=scheme_roles)
+        cid_s = str(cid)
+        if cid_s not in concepts:
+            concepts[cid_s] = incoming
+        else:
+            existing = dict(concepts[cid_s])
+            scheme_role_stated = ev.get("scheme_role") or ev.get("schemeRole") or None
+            existing["id"] = cid_s
+            existing["schemeId"] = incoming["schemeId"]
+            if scheme_role_stated:
+                existing["schemeRole"] = scheme_role_stated
+            existing["slug"] = incoming["slug"]
+            existing["prefLabel"] = incoming["prefLabel"]
+            existing["altLabels"] = list(incoming.get("altLabels", []))
+            for opt_key in ("status", "origin", "packId", "definition", "scopeNote", "behaviorJson"):
+                if opt_key in incoming and incoming[opt_key] is not None:
+                    existing[opt_key] = incoming[opt_key]
+            concepts[cid_s] = existing
+        return
+
+    if t == "ConceptUpdated":
+        cid = ev.get("id")
+        if not _writable_id(cid) or str(cid) not in concepts:
+            return
+        c = dict(concepts[str(cid)])
+        pref_label = ev.get("pref_label", ev.get("prefLabel"))
+        if pref_label is not None:
+            c["prefLabel"] = pref_label
+        if "alt_labels" in ev or "altLabels" in ev:
+            c["altLabels"] = normalize_skos_alt_labels(ev.get("alt_labels", ev.get("altLabels")))
+        status = ev.get("status")
+        if status is not None:
+            c["status"] = status
+        definition = ev.get("definition")
+        if definition is not None:
+            c["definition"] = definition
+        scope_note = ev.get("scope_note") or ev.get("scopeNote")
+        if scope_note is not None:
+            c["scopeNote"] = scope_note
+        behavior = ev.get("behavior")
+        if isinstance(behavior, Mapping):
+            if behavior:
+                c["behaviorJson"] = json.dumps(dict(behavior), sort_keys=True)
+            else:
+                c.pop("behaviorJson", None)
+        concepts[str(cid)] = c
+        return
+
+    if t == "ConceptSuperseded":
+        cid = ev.get("id")
+        if not _writable_id(cid) or str(cid) not in concepts:
+            return
+        merged_into = ev.get("merged_into") or ev.get("mergedInto")
+        sup_by = ev.get("superseded_by", ev.get("supersededBy")) or merged_into
+        c = dict(concepts[str(cid)])
+        c["status"] = "superseded"
+        if isinstance(sup_by, str) and sup_by:
+            c["supersededBy"] = sup_by
+        concepts[str(cid)] = c
+
+
+def _apply_skos_concept_linked(
+    raw_ev: dict,
+    ev: dict,
+    concepts: Mapping[str, dict],
+    edges: dict[str, dict],
+) -> None:
+    """Fold one ``ConceptLinked`` event into *edges* (matching ``_fold_concept_linked``)."""
+    src_id = ev.get("src_id") or ev.get("srcId") or ev.get("src")
+    tgt_id = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
+    rel_type = ev.get("rel_type") or ev.get("edge_type") or ev.get("relType")
+    if (
+        not isinstance(rel_type, str)
+        or rel_type not in SKOS_CONCEPT_CONCEPT_REL_TYPES
+        or not _writable_id(src_id)
+        or not _writable_id(tgt_id)
+        or str(src_id) not in concepts
+        or str(tgt_id) not in concepts
+    ):
+        return
+    src_s, tgt_s = str(src_id), str(tgt_id)
+    if rel_type == "BROADER" and _broader_reachable(edges, tgt_s, src_s):
+        return
+    point_payload = raw_ev.get("point")
+    extra_strip = frozenset(point_payload) if isinstance(point_payload, Mapping) else frozenset()
+    props = canonical_skos_edge_props(rel_type, ev, extra_strip=extra_strip)
+    key = skos_edge_key(rel_type, "Concept", src_s, "Concept", tgt_s)
+    if key in edges:
+        merged = dict(edges[key])
+        merged.update(props)
+        edges[key] = merged
+    else:
+        edges[key] = props
+
+
+def _apply_skos_superseded_repoint(
+    ev: dict,
+    concepts: dict[str, dict],
+    edges: dict[str, dict],
+) -> None:
+    """Mirror ``entities.py::_repoint_superseded_concept_tags`` onto *concepts*/*edges*."""
+    cid = ev.get("id")
+    if not _writable_id(cid) or str(cid) not in concepts:
+        return
+    cid_s = str(cid)
+    merged_into = ev.get("merged_into") or ev.get("mergedInto")
+    sup_by = ev.get("superseded_by", ev.get("supersededBy")) or merged_into
+    has_merge_fields = (
+        merged_into is not None
+        or "absorbed_alt_labels" in ev
+        or "absorbedAltLabels" in ev
+    )
+    if not (has_merge_fields and isinstance(sup_by, str) and _writable_id(sup_by) and sup_by != cid_s and sup_by in concepts):
+        return
+    target_id = sup_by
+
+    # 1. Absorb alt_labels onto target Concept (whitespace/case-insensitive dedup, excl prefLabel).
+    extra_alts = normalize_skos_alt_labels(
+        ev.get("absorbed_alt_labels", ev.get("absorbedAltLabels"))
+    )
+    if extra_alts:
+        t_concept = dict(concepts[target_id])
+        t_pref = " ".join(str(t_concept.get("prefLabel") or "").strip().lower().split())
+        existing_alts = normalize_skos_alt_labels(t_concept.get("altLabels"))
+        merged_alts: list[str] = []
+        seen: set[str] = set()
+        for lbl in (*existing_alts, *extra_alts):
+            norm = " ".join(lbl.strip().lower().split())
+            if norm and norm != t_pref and norm not in seen:
+                seen.add(norm)
+                merged_alts.append(lbl)
+        t_concept["altLabels"] = merged_alts
+        concepts[target_id] = t_concept
+
+    # 2. Re-point TAGGED edges from cid_s -> target_id.
+    for ek in list(edges):
+        if not ek.startswith("TAGGED:"):
+            continue
+        parsed = _skos_edge_src_tgt(ek)
+        if parsed is None or parsed[3] != cid_s:
+            continue
+        edges.pop(ek, None)
+        new_key = skos_edge_key("TAGGED", parsed[1], parsed[2], "Concept", target_id)
+        edges.setdefault(new_key, {})
+
+    # 3. Re-point incoming BROADER edges (c2 -> cid_s) with cycle prevention.
+    blocked_parents = _broader_hops(edges, target_id, reverse=False, max_hops=16) | {target_id}
+    for ek in list(edges):
+        if not ek.startswith("BROADER:Concept:"):
+            continue
+        parsed = _skos_edge_src_tgt(ek)
+        if parsed is None or parsed[3] != cid_s:
+            continue
+        edges.pop(ek, None)
+        if parsed[2] not in blocked_parents:
+            edges.setdefault(skos_edge_key("BROADER", "Concept", parsed[2], "Concept", target_id), {})
+
+    # 4. Re-point outgoing BROADER edges (cid_s -> c2) with cycle prevention.
+    blocked_children = _broader_hops(edges, target_id, reverse=True, max_hops=16) | {target_id}
+    for ek in list(edges):
+        if not ek.startswith("BROADER:Concept:"):
+            continue
+        parsed = _skos_edge_src_tgt(ek)
+        if parsed is None or parsed[2] != cid_s:
+            continue
+        edges.pop(ek, None)
+        if parsed[3] not in blocked_children:
+            edges.setdefault(skos_edge_key("BROADER", "Concept", target_id, "Concept", parsed[3]), {})
+
+    # 5. Re-point RELATED and EXACT_MATCH edges (avoiding self-loops).
+    for rel in ("RELATED", "EXACT_MATCH"):
+        prefix = f"{rel}:Concept:"
+        for ek in list(edges):
+            if not ek.startswith(prefix):
+                continue
+            parsed = _skos_edge_src_tgt(ek)
+            if parsed is None:
+                continue
+            _, _, s_id, t_id = parsed
+            if t_id == cid_s:
+                edges.pop(ek, None)
+                if s_id != target_id:
+                    edges.setdefault(skos_edge_key(rel, "Concept", s_id, "Concept", target_id), {})
+            elif s_id == cid_s:
+                edges.pop(ek, None)
+                if t_id != target_id:
+                    edges.setdefault(skos_edge_key(rel, "Concept", target_id, "Concept", t_id), {})
+
+
+@lru_cache(maxsize=1)
+def _shipped_skos_baseline() -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
+    """Cached canonical SKOS baseline produced by ``build_type_scheme_seed_events()``."""
+    from tortoise.skos_type_seeder import build_type_scheme_seed_events
+
+    schemes: dict[str, dict] = {}
+    concepts: dict[str, dict] = {}
+    edges: dict[str, dict] = {}
+    seed_events = build_type_scheme_seed_events()
+    for ev in seed_events:
+        if ev.get("type") == "ConceptLinked":
+            _apply_skos_concept_linked(ev, ev, concepts, edges)
+        else:
+            _apply_skos_concept_node_event(ev, schemes, concepts)
+    return schemes, concepts, edges
+
+
+def _resolve_superseded_concept_id(concepts: Mapping[str, dict], cid: str) -> str:
+    """Follow ``supersededBy`` chain (up to 10 hops) matching ``_fold_entity_tagged``."""
+    cur = cid
+    seen = {cur}
+    for _ in range(10):
+        c = concepts.get(cur)
+        if not isinstance(c, Mapping):
+            break
+        sup_by = c.get("supersededBy")
+        if c.get("status") == "superseded" and isinstance(sup_by, str) and sup_by and sup_by not in seen:
+            seen.add(sup_by)
+            cur = sup_by
+        else:
+            break
+    return cur
+
+
+def _fold_journal_skos(
+    events: list[dict],
+    *,
+    journal_points: Mapping[str, dict] | None = None,
+    journal_entities: Mapping[tuple[str, str], dict] | None = None,
+    has_graph_skos_schemes: bool = False,
+) -> tuple[dict[str, dict[str, dict]], set[tuple[str, str]]]:
+    """Fold SKOS ``ConceptScheme``, ``Concept``, and taxonomy edges from *events* (#16503).
+
+    Returns ``({"schemes": ..., "concepts": ..., "edges": ...}, modeled_entities)``
+    where ``modeled_entities`` is the set of ``(label, id)`` entities explicitly
+    modeled by the journal (used to scope ``HAS_KIND``/``HAS_GENRE`` extra-edge
+    checks so implicitly minted ``extractedFrom`` ``:Source`` nodes with random
+    projection-time ULIDs never cause false positives).
+    """
+    from tortoise.concept_cache import (
+        DEFAULT_TOPIC_SCHEME_ID,
+        DEFAULT_TOPIC_SCHEME_SLUG,
+        TOPIC_ENTITY_LABELS,
+        ConceptCache,
+    )
+    from tortoise.ids import deterministic_concept_id, normalize_tag_name
+    from tortoise.skos_kind_resolver import explicit_type_ids, resolve_kind_concept_id
+    from tortoise.skos_type_seeder import (
+        _shipped_vocabulary_ids,
+        build_type_scheme_seed_events,
+        journal_needs_shipped_type_schemes,
+    )
+
+    schemes: dict[str, dict] = {}
+    concepts: dict[str, dict] = {}
+    edges: dict[str, dict] = {}
+
+    needs_shipped = journal_needs_shipped_type_schemes(events)
+    shipped_ids = _shipped_vocabulary_ids()
+    has_explicit_shipped_concept = False
+    for raw in events:
+        if not isinstance(raw, dict):
+            continue
+        ev = _norm(raw)
+        if ev.get("type") in (
+            "ConceptSchemeUpserted", "ConceptCreated", "ConceptUpdated",
+            "ConceptSuperseded", "ConceptLinked",
+        ):
+            for k in ("id", "scheme_id", "schemeId", "src_id", "srcId", "tgt_id", "tgtId"):
+                v = ev.get(k)
+                if isinstance(v, str) and v in shipped_ids:
+                    has_explicit_shipped_concept = True
+                    break
+
+    # Pre-scan surviving entities to decide whether `only_if_entities=True` seeds
+    # shipped Type Schemes (matching `recover_from_log` / `rebuild_all` / `apply`).
+    hard_delete_seqs = journal_hard_delete_seqs(events)
+
+    def _is_suppressed(label: str, eid: str, seq: int) -> bool:
+        entry = hard_delete_seqs.get(eid)
+        if not isinstance(entry, Mapping):
+            return False
+        del_seq = entry.get(label)
+        return isinstance(del_seq, int) and del_seq >= seq
+
+    # Build ConceptCache including shipped vocabulary so kind resolution mirrors
+    # the live/replay writers, while deciding separately whether shipped nodes
+    # are materialized in the graph (matching `only_if_entities=True`).
+    cc_events: list[dict] = list(build_type_scheme_seed_events()) if needs_shipped else []
+    for raw in events:
+        if not isinstance(raw, dict):
+            continue
+        ev = _norm(raw)
+        if ev.get("type") in (
+            "ConceptSchemeUpserted", "ConceptCreated", "ConceptUpdated",
+            "ConceptSuperseded", "ConceptLinked",
+        ):
+            cc_events.append(ev)
+    concept_cache = ConceptCache.from_events(cc_events) if cc_events else ConceptCache()
+
+    # Pass 1: Track surviving modeled entities, HAS_KIND / HAS_GENRE, and Point.tags timeline.
+    modeled_entities: set[tuple[str, str]] = set()
+    entity_kind_ids: dict[tuple[str, str], str] = {}
+    source_genre_ids: dict[str, str] = {}
+    event_id_aliases: dict[str, str] = {}
+    source_url_to_id: dict[str, str] = {}
+    edge_timeline: list[tuple[int, str, dict, dict]] = []
+
+    if journal_points:
+        for pid, pprops in journal_points.items():
+            if not isinstance(pid, str) or not pid:
+                continue
+            modeled_entities.add(("Point", pid))
+            if isinstance(pprops, Mapping):
+                kcid = pprops.get("kindConceptId")
+                if isinstance(kcid, str) and kcid.strip():
+                    entity_kind_ids[("Point", pid)] = kcid
+
+    if journal_entities:
+        for key in journal_entities:
+            if isinstance(key, tuple) and len(key) == 2:
+                modeled_entities.add(key)
+
+    for seq, raw in enumerate(events):
+        if not isinstance(raw, dict):
+            continue
+        ev = _norm(raw)
+        t = ev.get("type")
+
+        if t == "ObjectRegistered":
+            oid = ev.get("id")
+            if not isinstance(oid, str) or not _writable_id(oid) or _is_suppressed("Object", oid, seq):
+                continue
+            modeled_entities.add(("Object", oid))
+            if ("Object", oid) not in entity_kind_ids:
+                raw_kind = ev.get("object_kind") or ev.get("objectKind")
+                kcid = explicit_type_ids(ev).get("kind") or (
+                    resolve_kind_concept_id(
+                        raw_kind, table="object", concept_cache=concept_cache, fallback_to_other=False,
+                    )
+                    if isinstance(raw_kind, str) and raw_kind.strip()
+                    else None
+                )
+                if isinstance(kcid, str) and kcid.strip():
+                    entity_kind_ids[("Object", oid)] = kcid
+
+        elif t == "SubjectAdded":
+            sid = ev.get("id")
+            if not isinstance(sid, str) or not _writable_id(sid) or _is_suppressed("Subject", sid, seq):
+                continue
+            modeled_entities.add(("Subject", sid))
+            if ("Subject", sid) not in entity_kind_ids:
+                raw_kind = ev.get("subject_kind") or ev.get("subjectKind")
+                kcid = explicit_type_ids(ev).get("kind") or (
+                    resolve_kind_concept_id(
+                        raw_kind, table="subject", concept_cache=concept_cache, fallback_to_other=False,
+                    )
+                    if isinstance(raw_kind, str) and raw_kind.strip()
+                    else None
+                )
+                if isinstance(kcid, str) and kcid.strip():
+                    entity_kind_ids[("Subject", sid)] = kcid
+
+        elif t == "EventRecorded":
+            inner = ev.get("event") if isinstance(ev.get("event"), Mapping) else ev
+            eid = inner.get("id") or inner.get("eventId") or ev.get("id") or ev.get("eventId")
+            ev_alias = inner.get("eventId") or ev.get("eventId")
+            if not isinstance(eid, str) or not _writable_id(eid) or _is_suppressed("Event", eid, seq):
+                continue
+            modeled_entities.add(("Event", eid))
+            if isinstance(ev_alias, str) and ev_alias:
+                event_id_aliases[ev_alias] = eid
+            if ("Event", eid) not in entity_kind_ids:
+                raw_kind = inner.get("eventKind") or inner.get("event_kind") or ev.get("eventKind")
+                kcid = (
+                    explicit_type_ids(inner).get("kind")
+                    or explicit_type_ids(ev).get("kind")
+                    or (
+                        resolve_kind_concept_id(
+                            raw_kind, table="event", concept_cache=concept_cache, fallback_to_other=False,
+                        )
+                        if isinstance(raw_kind, str) and raw_kind.strip()
+                        else None
+                    )
+                )
+                if isinstance(kcid, str) and kcid.strip():
+                    entity_kind_ids[("Event", eid)] = kcid
+
+        elif t in ("SourceCreated", "DocumentCreated"):
+            sid = ev.get("id")
+            if not isinstance(sid, str) or not _writable_id(sid) or _is_suppressed("Source", sid, seq):
+                continue
+            modeled_entities.add(("Source", sid))
+            url = ev.get("url")
+            if isinstance(url, str) and url:
+                source_url_to_id[url] = sid
+            if ("Source", sid) not in entity_kind_ids:
+                raw_kind = (
+                    "document"
+                    if t == "DocumentCreated"
+                    else (ev.get("sourceKind") or ev.get("source_kind"))
+                )
+                kcid = explicit_type_ids(ev).get("kind") or (
+                    resolve_kind_concept_id(
+                        raw_kind, table="source", concept_cache=concept_cache, fallback_to_other=False,
+                    )
+                    if isinstance(raw_kind, str) and raw_kind.strip()
+                    else None
+                )
+                if isinstance(kcid, str) and kcid.strip():
+                    entity_kind_ids[("Source", sid)] = kcid
+            if sid not in source_genre_ids:
+                raw_genre = ev.get("documentKind") or ev.get("document_kind")
+                gcid = explicit_type_ids(ev).get("genre") or (
+                    resolve_kind_concept_id(
+                        raw_genre, table="document", concept_cache=concept_cache, fallback_to_other=False,
+                    )
+                    if isinstance(raw_genre, str) and raw_genre.strip()
+                    else None
+                )
+                if isinstance(gcid, str) and gcid.strip():
+                    source_genre_ids[sid] = gcid
+
+        elif t == "EntityKindSet":
+            elbl = ev.get("entity_label") or ev.get("entityLabel") or ev.get("label")
+            eid = ev.get("entity_id") or ev.get("entityId") or ev.get("id") or ev.get("key")
+            if not isinstance(elbl, str) or elbl not in SKOS_ENTITY_LABELS or not isinstance(eid, str) or not eid.strip():
+                continue
+            if elbl == "Source" and eid in source_url_to_id:
+                eid = source_url_to_id[eid]
+            elif elbl == "Event" and eid in event_id_aliases:
+                eid = event_id_aliases[eid]
+            if _is_suppressed(elbl, eid, seq) or (elbl, eid) not in modeled_entities:
+                continue
+            tids = explicit_type_ids(ev)
+            kcid = tids.get("kind")
+            if not (isinstance(kcid, str) and kcid.strip()):
+                raw_kind = (
+                    ev.get("kind") or ev.get("objectKind") or ev.get("subjectKind")
+                    or ev.get("pointKind") or ev.get("eventKind") or ev.get("sourceKind")
+                )
+                kcid = (
+                    resolve_kind_concept_id(
+                        raw_kind, table=elbl.lower(), concept_cache=concept_cache, fallback_to_other=False,
+                    )
+                    if isinstance(raw_kind, str) and raw_kind.strip()
+                    else None
+                )
+            if isinstance(kcid, str) and kcid.strip():
+                entity_kind_ids[(elbl, eid)] = kcid
+            if elbl == "Source":
+                gcid = tids.get("genre")
+                if not (isinstance(gcid, str) and gcid.strip()):
+                    raw_genre = ev.get("genre") or ev.get("documentKind") or ev.get("document_kind")
+                    gcid = (
+                        resolve_kind_concept_id(
+                            raw_genre, table="document", concept_cache=concept_cache, fallback_to_other=False,
+                        )
+                        if isinstance(raw_genre, str) and raw_genre.strip()
+                        else None
+                    )
+                if isinstance(gcid, str) and gcid.strip():
+                    source_genre_ids[eid] = gcid
+
+        elif t in ("PointAdded", "PointRevised", "PointPromoted"):
+            p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
+            pid = p.get("id") or ev.get("id")
+            if not isinstance(pid, str) or not pid or _is_suppressed("Point", pid, seq):
+                continue
+            tag_payload = p if "tags" in p else ev
+            wrote_tags, stated_tags = entities._stated_tags(tag_payload)
+            if wrote_tags and isinstance(stated_tags, (list, tuple)):
+                if stated_tags or t == "PointRevised":
+                    edge_timeline.append((seq, "point_tags", raw, {"id": pid, "tags": list(stated_tags)}))
+            elif t == "PointRevised" and "tags" in tag_payload and tag_payload["tags"] is None:
+                edge_timeline.append((seq, "point_tags", raw, {"id": pid, "tags": []}))
+
+    # Seed shipped Type Schemes when explicit Concept events reference shipped
+    # IDs OR any surviving entity carries a resolved kind/genre Concept ID
+    # (matching `ensure_graph_type_schemes_seeded(..., only_if_entities=True)`).
+    # When no surviving entity carries a kind/genre Concept ID (e.g. legacy
+    # kind-less fixtures or all-deleted journals), align with the graph's
+    # seeded presence so both `apply()` and `rebuild_all()` read clean.
+    has_surviving_typed_entities = bool(entity_kind_ids) or bool(source_genre_ids)
+    optional_shipped_skos = (
+        needs_shipped
+        and not has_explicit_shipped_concept
+        and not has_surviving_typed_entities
+    )
+    seed_shipped = needs_shipped and (
+        has_explicit_shipped_concept
+        or has_surviving_typed_entities
+        or has_graph_skos_schemes
+    )
+    if seed_shipped:
+        base_s, base_c, base_e = _shipped_skos_baseline()
+        schemes = {k: dict(v) for k, v in base_s.items()}
+        concepts = {
+            k: {**v, "altLabels": list(v.get("altLabels", []))}
+            for k, v in base_c.items()
+        }
+        edges = {k: dict(v) for k, v in base_e.items()}
+
+    # Pass 2: Fold SKOS node definitions (ConceptSchemeUpserted, ConceptCreated,
+    # ConceptUpdated, and status/supersededBy of ConceptSuperseded) and queue
+    # ConceptLinked / EntityTagged / EntityUntagged / ConceptSuperseded repoints.
+    for seq, raw in enumerate(events):
+        if not isinstance(raw, dict):
+            continue
+        ev = _norm(raw)
+        t = ev.get("type")
+        if t in ("ConceptSchemeUpserted", "ConceptCreated", "ConceptUpdated"):
+            _apply_skos_concept_node_event(ev, schemes, concepts)
+        elif t == "ConceptSuperseded":
+            _apply_skos_concept_node_event(ev, schemes, concepts)
+            edge_timeline.append((seq, "supersede", raw, ev))
+        elif t == "ConceptLinked":
+            edge_timeline.append((seq, "link", raw, ev))
+        elif t == "EntityTagged":
+            edge_timeline.append((seq, "tag", raw, ev))
+        elif t == "EntityUntagged":
+            edge_timeline.append((seq, "untag", raw, ev))
+
+    # Materialize HAS_KIND and HAS_GENRE for surviving modeled entities whose target Concept exists.
+    for (elbl, eid), kcid in entity_kind_ids.items():
+        if (elbl, eid) in modeled_entities and kcid in concepts:
+            edges[skos_edge_key("HAS_KIND", elbl, eid, "Concept", kcid)] = {}
+    for sid, gcid in source_genre_ids.items():
+        if ("Source", sid) in modeled_entities and gcid in concepts:
+            edges[skos_edge_key("HAS_GENRE", "Source", sid, "Concept", gcid)] = {}
+
+    # Pass 3: Replay ConceptLinked, EntityTagged, EntityUntagged, Point.tags, and
+    # ConceptSuperseded repointing in chronological order.
+    def _find_topic_concept_for_tag(norm_slug: str, raw_lower: str) -> str | None:
+        candidates: list[tuple[int, int, str]] = []
+        for cid_cand, c in concepts.items():
+            if c.get("schemeId") != DEFAULT_TOPIC_SCHEME_ID:
+                continue
+            st = c.get("status") or "live"
+            if st not in ("live", "draft", "superseded"):
+                continue
+            slug = str(c.get("slug") or "")
+            pref = str(c.get("prefLabel") or "").lower()
+            alts = {str(a).lower() for a in (c.get("altLabels") or ()) if isinstance(a, str)}
+            if slug == norm_slug or pref in (norm_slug, raw_lower) or norm_slug in alts or raw_lower in alts:
+                st_rank = 0 if st == "live" else (1 if st == "draft" else 2)
+                slug_rank = 0 if slug == norm_slug else 1
+                candidates.append((st_rank, slug_rank, cid_cand))
+        if not candidates:
+            return None
+        candidates.sort()
+        return _resolve_superseded_concept_id(concepts, candidates[0][2])
+
+    for seq, kind, raw_ev, ev in sorted(edge_timeline, key=lambda item: item[0]):
+        if kind == "link":
+            _apply_skos_concept_linked(raw_ev, ev, concepts, edges)
+        elif kind == "supersede":
+            _apply_skos_superseded_repoint(ev, concepts, edges)
+        elif kind == "point_tags":
+            pid = ev["id"]
+            if ("Point", pid) not in modeled_entities:
+                continue
+            wanted_cids: set[str] = set()
+            for tag in ev["tags"]:
+                if not isinstance(tag, (str, int, float, bool)):
+                    continue
+                pref_label = str(tag).strip()
+                norm_slug = normalize_tag_name(tag)
+                if not pref_label or not norm_slug:
+                    continue
+                cid = _find_topic_concept_for_tag(norm_slug, pref_label.lower())
+                if cid is None:
+                    cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_slug)
+                    if DEFAULT_TOPIC_SCHEME_ID not in schemes:
+                        schemes[DEFAULT_TOPIC_SCHEME_ID] = {
+                            "id": DEFAULT_TOPIC_SCHEME_ID,
+                            "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                            "role": "topic",
+                            "governanceMode": "open",
+                            "title": "Topics",
+                        }
+                    if cid not in concepts:
+                        concepts[cid] = {
+                            "id": cid,
+                            "schemeId": DEFAULT_TOPIC_SCHEME_ID,
+                            "schemeRole": "topic",
+                            "slug": norm_slug,
+                            "prefLabel": pref_label,
+                            "altLabels": [],
+                            "status": "live",
+                            "origin": "runtime",
+                        }
+                wanted_cids.add(cid)
+                edges[skos_edge_key("TAGGED", "Point", pid, "Concept", cid)] = {}
+            # Remove stale TAGGED edges on this Point not in wanted_cids (no Concept GC).
+            prefix = f"TAGGED:Point:{pid}->Concept:"
+            for ek in list(edges):
+                if ek.startswith(prefix):
+                    tgt_cid = ek[len(prefix):]
+                    if tgt_cid not in wanted_cids:
+                        edges.pop(ek, None)
+        elif kind == "tag":
+            elbl = ev.get("entity_label") or ev.get("entityLabel")
+            eid = ev.get("entity_id") or ev.get("entityId")
+            cid = ev.get("concept_id") or ev.get("conceptId")
+            if (
+                not isinstance(elbl, str) or elbl not in TOPIC_ENTITY_LABELS
+                or not isinstance(eid, str) or not _writable_id(eid)
+                or not isinstance(cid, str) or not _writable_id(cid)
+            ):
+                continue
+            if elbl == "Event" and eid in event_id_aliases:
+                eid = event_id_aliases[eid]
+            elif elbl == "Source" and eid in source_url_to_id:
+                eid = source_url_to_id[eid]
+            if _is_suppressed(elbl, eid, seq) or (elbl, eid) not in modeled_entities:
+                continue
+            resolved_cid = _resolve_superseded_concept_id(concepts, cid)
+            if resolved_cid not in concepts:
+                continue
+            edges[skos_edge_key("TAGGED", elbl, eid, "Concept", resolved_cid)] = {}
+            # Reconcile speculative deterministic placeholder Concept minted by PointAdded/Revised.
+            raw_labels = ev.get("tag_labels") or ev.get("tagLabels") or ev.get("tag_label") or ev.get("tagLabel")
+            labels_list: list[str] = []
+            if isinstance(raw_labels, str) and raw_labels.strip():
+                labels_list = [raw_labels.strip()]
+            elif isinstance(raw_labels, (list, tuple)):
+                labels_list = [str(x).strip() for x in raw_labels if isinstance(x, str) and x.strip()]
+            for lbl in labels_list:
+                norm_lbl = normalize_tag_name(lbl)
+                if not norm_lbl:
+                    continue
+                det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_lbl)
+                if not det_cid or det_cid == resolved_cid:
+                    continue
+                det_c = concepts.get(det_cid)
+                if not det_c:
+                    continue
+                if (
+                    (det_c.get("origin") or "runtime") == "runtime"
+                    and not det_c.get("definition")
+                    and not det_c.get("scopeNote")
+                    and not det_c.get("altLabels")
+                    and not any(
+                        ek.startswith(("BROADER:", "RELATED:", "EXACT_MATCH:"))
+                        and (f":Concept:{det_cid}->" in ek or ek.endswith(f"->Concept:{det_cid}"))
+                        for ek in edges
+                    )
+                ):
+                    edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", det_cid), None)
+                    still_tagged = any(
+                        ek.startswith("TAGGED:") and ek.endswith(f"->Concept:{det_cid}")
+                        for ek in edges
+                    )
+                    if not still_tagged:
+                        concepts.pop(det_cid, None)
+        elif kind == "untag":
+            elbl = ev.get("entity_label") or ev.get("entityLabel")
+            eid = ev.get("entity_id") or ev.get("entityId")
+            cid = ev.get("concept_id") or ev.get("conceptId")
+            if (
+                not isinstance(elbl, str) or elbl not in TOPIC_ENTITY_LABELS
+                or not isinstance(eid, str) or not _writable_id(eid)
+                or not isinstance(cid, str) or not _writable_id(cid)
+            ):
+                continue
+            if elbl == "Event" and eid in event_id_aliases:
+                eid = event_id_aliases[eid]
+            elif elbl == "Source" and eid in source_url_to_id:
+                eid = source_url_to_id[eid]
+            if _is_suppressed(elbl, eid, seq):
+                continue
+            edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", cid), None)
+
+    return {
+        "schemes": schemes,
+        "concepts": concepts,
+        "edges": edges,
+        "optional_shipped_skos": optional_shipped_skos,
+    }, modeled_entities
+
+
+def _graph_skos_view(projection) -> dict[str, dict[str, dict]]:
+    """Read live SKOS ``:ConceptScheme``, ``:Concept``, and taxonomy edges from *projection* (#16503)."""
+    schemes: dict[str, dict] = {}
+    concepts: dict[str, dict] = {}
+    edges: dict[str, dict] = {}
+
+    scheme_rows = projection.query(
+        "MATCH (s:ConceptScheme) RETURN properties(s)"
+    ).result_set or []
+    for row in scheme_rows:
+        if not row or not isinstance(row[0], Mapping):
+            continue
+        props = canonical_concept_scheme_props(row[0])
+        sid = props.get("id")
+        if isinstance(sid, str) and sid:
+            schemes[sid] = props
+
+    scheme_roles = {sid: str(s.get("role") or "topic") for sid, s in schemes.items()}
+    concept_rows = projection.query(
+        "MATCH (c:Concept) RETURN properties(c)"
+    ).result_set or []
+    for row in concept_rows:
+        if not row or not isinstance(row[0], Mapping):
+            continue
+        props = canonical_concept_props(row[0], scheme_roles=scheme_roles)
+        cid = props.get("id")
+        if isinstance(cid, str) and cid:
+            concepts[cid] = props
+
+    edge_rows = projection.query(
+        "MATCH (a)-[r:TAGGED|HAS_KIND|HAS_GENRE|BROADER|RELATED|EXACT_MATCH]->(b:Concept) "
+        "WHERE a:Concept OR a:Point OR a:Object OR a:Subject OR a:Event OR a:Source "
+        "RETURN labels(a), a.id, a.eventId, type(r), properties(r), b.id"
+    ).result_set or []
+    for row in edge_rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        a_labels, a_id, a_event_id, rel_type, r_props, b_id = row[:6]
+        if (
+            not isinstance(a_labels, (list, tuple))
+            or not isinstance(rel_type, str)
+            or rel_type not in SKOS_TAXONOMY_REL_TYPES
+            or not isinstance(b_id, str)
+            or not b_id
+        ):
+            continue
+        for src_label in a_labels:
+            if not isinstance(src_label, str):
+                continue
+            if rel_type in SKOS_CONCEPT_CONCEPT_REL_TYPES:
+                if src_label != "Concept":
+                    continue
+            elif rel_type == "HAS_GENRE":
+                if src_label != "Source":
+                    continue
+            elif src_label not in SKOS_ENTITY_LABELS:
+                continue
+            src_key = a_id if isinstance(a_id, str) and a_id else (
+                a_event_id if src_label == "Event" and isinstance(a_event_id, str) and a_event_id
+                else None
+            )
+            if not src_key:
+                continue
+            ek = skos_edge_key(rel_type, src_label, src_key, "Concept", b_id)
+            edges[ek] = canonical_skos_edge_props(
+                rel_type, r_props if isinstance(r_props, Mapping) else None,
+            )
+
+    return {"schemes": schemes, "concepts": concepts, "edges": edges}
+
+
+def _compare_skos(
+    journal_skos: Mapping[str, Mapping[str, dict]],
+    graph_skos: Mapping[str, Mapping[str, dict]],
+    modeled_entities: set[tuple[str, str]],
+) -> tuple[list[dict], int]:
+    """Compare folded SKOS schemes, concepts, and taxonomy edges against the graph (#16503)."""
+    mismatches: list[dict] = []
+    count = 0
+
+    def _record(entry: dict) -> None:
+        nonlocal count
+        count += 1
+        if len(mismatches) < _MAX_DIVERGENT_POINTS:
+            mismatches.append(entry)
+
+    for kind, bucket in (("ConceptScheme", "schemes"), ("Concept", "concepts")):
+        j_map = journal_skos.get(bucket, {})
+        g_map = graph_skos.get(bucket, {})
+        for nid in sorted(set(j_map) | set(g_map)):
+            jv = j_map.get(nid)
+            gv = g_map.get(nid)
+            if jv is None:
+                _record({
+                    "kind": kind, "id": nid, "field": "presence",
+                    "expected": "absent-from-journal", "found": "present-in-graph",
+                })
+                continue
+            if gv is None:
+                _record({
+                    "kind": kind, "id": nid, "field": "presence",
+                    "expected": "present-in-journal", "found": "absent-from-graph",
+                })
+                continue
+            diff_fields = [
+                f for f in sorted(set(jv) | set(gv))
+                if not _values_equal(jv.get(f), gv.get(f)) or (f in jv) != (f in gv)
+            ]
+            if diff_fields:
+                _record({
+                    "kind": kind, "id": nid, "fields": diff_fields,
+                    "expected": {f: jv.get(f) for f in diff_fields},
+                    "found": {f: gv.get(f) for f in diff_fields},
+                })
+
+    j_edges = journal_skos.get("edges", {})
+    g_edges = graph_skos.get("edges", {})
+    for ek in sorted(set(j_edges) | set(g_edges)):
+        jv = j_edges.get(ek)
+        gv = g_edges.get(ek)
+        if jv is None:
+            parsed = _skos_edge_src_tgt(ek)
+            # Implicitly-minted entities not modeled by the journal (e.g., an
+            # `extractedFrom` Source minted with a random ULID at projection time)
+            # carry HAS_KIND/HAS_GENRE in the graph that cannot be predicted by ID;
+            # those edges still enter `_graph_fingerprint` (`db_hash`).
+            if (
+                parsed is not None
+                and parsed[0] in ("HAS_KIND", "HAS_GENRE")
+                and (parsed[1], parsed[2]) not in modeled_entities
+            ):
+                continue
+            _record({
+                "kind": "edge", "key": ek, "field": "presence",
+                "expected": "absent-from-journal", "found": "present-in-graph",
+            })
+            continue
+        if gv is None:
+            _record({
+                "kind": "edge", "key": ek, "field": "presence",
+                "expected": "present-in-journal", "found": "absent-from-graph",
+            })
+            continue
+        if jv != gv:
+            _record({
+                "kind": "edge", "key": ek, "field": "props",
+                "expected": jv, "found": gv,
+            })
+
+    return mismatches, count
+
+
 def check_consistency(log_path: str, projection, *,
                       record_state: bool = True) -> dict:
     """Fold the event log and compare the projection against `replay(journal)`.
@@ -3212,6 +4193,7 @@ def check_consistency(log_path: str, projection, *,
     graph_view = _graph_view(projection)
     graph_by_id = {nid: props for (label, nid), props in graph_view.items()
                    if label == "Point"}
+    graph_skos = _graph_skos_view(projection)
 
     log_count = len(journal_by_id)
     uncarried = _uncarried(journal_by_id)
@@ -3220,7 +4202,23 @@ def check_consistency(log_path: str, projection, *,
                                       projection, retracted,
                                       derived_kcid_ids=derived_kcid_ids)
     counts_ok = log_count == db_count
-    hash_ok = not mismatches
+    # #16503: SKOS ConceptScheme, Concept, and taxonomy edges leg.
+    from tortoise.skos_kind_resolver import CORE_OBJECT_TYPES_SCHEME, SCHEME_IDS
+
+    has_shipped_type_schemes = (
+        SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME] in graph_skos.get("schemes", {})
+    )
+    journal_skos, modeled_skos_entities = _fold_journal_skos(
+        events,
+        journal_points=journal_by_id,
+        journal_entities=journal_entities,
+        has_graph_skos_schemes=has_shipped_type_schemes,
+    )
+    skos_mismatches, skos_divergent_count = _compare_skos(
+        journal_skos, graph_skos, modeled_skos_entities,
+    )
+    skos_ok = not skos_mismatches
+    hash_ok = (not mismatches) and skos_ok
     # #3585: the non-Point leg. `_fold_journal`/`_compare_views` above are
     # Point-only, so an Object/Subject burial would be invisible; this compares
     # the journal's entity reference against the graph's entity nodes.
@@ -3230,11 +4228,16 @@ def check_consistency(log_path: str, projection, *,
                           entity_deleted, entity_ambiguous))
     entities_ok = not entity_mismatches
     # `db_hash` is a pure function of the GRAPH — the fields the verdict covers
-    # PLUS the embedding, so a vector-only rewrite of an otherwise-identical
-    # graph still moves the baseline (and so cannot hide under `hash_match`).
+    # PLUS the embedding and SKOS taxonomy state, so a vector-only or SKOS-only
+    # rewrite of an otherwise-identical graph still moves the baseline (and so
+    # cannot hide under `hash_match`).
     # Being graph-only, it is storable and comparable across runs; the verdict
     # itself is the field-aware comparison above, never a digest equality.
-    db_hash = _digest(_graph_fingerprint(graph_view, uncarried, retracted))
+    db_hash = _digest(_graph_fingerprint(
+        graph_view, uncarried, retracted,
+        skos_view=graph_skos,
+        optional_shipped_skos=bool(journal_skos.get("optional_shipped_skos")),
+    ))
 
     stored, state_error, state_superseded_format = (
         read_projection_state_detail(log_path))
@@ -3268,7 +4271,7 @@ def check_consistency(log_path: str, projection, *,
         # content comparison vacuously incomplete on BOTH sides. This is the
         # first-class failure R9 exists for — it outranks the content classes.
         divergence = "non-folded"
-    elif not counts_ok or not hash_ok or unrecorded_mutation or not entities_ok:
+    elif not counts_ok or not hash_ok or unrecorded_mutation or not entities_ok or not skos_ok:
         # Divergence, classified by WHICH side moved since the baseline. Each
         # cause names a different root cause:
         #   journal moved, graph did not → the projection is behind (a dropped
@@ -3355,6 +4358,10 @@ def check_consistency(log_path: str, projection, *,
         # ── #3585 non-Point leg + the non-folded set (R8/R9) ───────────
         "divergent_entities": entity_mismatches,
         "divergent_entity_count": entity_divergent_count,
+        # ── #16503 SKOS ConceptScheme / Concept / taxonomy edges leg ───
+        "skos_ok": skos_ok,
+        "divergent_skos": skos_mismatches,
+        "divergent_skos_count": skos_divergent_count,
         # #3585 review: the bounds are REPORTED, not silent. `…ambiguous` names
         # the Objects the ambiguity rule excluded (so `ok` states what it did
         # not compare), and `…bounds` states the direction and the compared
