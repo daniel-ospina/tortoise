@@ -75,10 +75,10 @@ same sweep would be a per-call tax on the whole surface — measured at ~0.55 ms
 and 1.5 ms (the wait-bound seam). So a hot path calls :func:`stamp`, which reuses
 a report for :data:`STAMP_TTL_S`; the published value is then at most one second
 old, and — for a single caller — the sweep runs at most once a second instead
-of once a call. Concurrent callers may each run their own sweep (there is no
-single-flight); stated rather than hidden, because today's only caller is the
-tool-dispatch path on one event loop, and a second lock to serialise a 0.5 ms
-sweep would be machinery bought for a caller that does not exist.
+of once a call. The on-loop sweep is single-flight: :func:`stamp` hands the
+expensive exact sweep to ONE background daemon thread (stale-while-revalidate)
+rather than running it per caller, so a burst of concurrent tool replies buys one
+sweep, not one each.
 
 Scope, stated so it is not assumed: the HOSTED app builds its own ``/health``
 dict (``hosted_api``) and does not route through ``monitoring.metrics()``, so that
@@ -154,7 +154,8 @@ _stamp: tuple[float, dict] | None = None
 #: seam is one event loop, and ``check()`` hashes the package synchronously — so
 #: a sweep on the loop blocks every other tool call (measured: 5.5 s -> a 504).
 #: A stale-while-revalidate refresh hands the expensive sweep to ONE daemon
-#: thread, so event-loop callers pay zero disk reads and zero loop hops. The
+#: thread, so event-loop callers pay zero source-file content reads and zero loop
+#: hops (they still ``stat`` each tracked file). The
 #: published stamp is at most ``STAMP_TTL_S`` old in the common fast-sweep case
 #: and up to one sweep duration older in the transient where a sweep re-reads a
 #: drifted module — the loop is never blocked either way.
@@ -402,12 +403,13 @@ def _drifted(*, hash_content: bool = True) -> tuple[list[dict], int]:
     ``check()`` caps what it publishes; ``staleness_hint()`` needs the whole set
     to decide whether a failure's named module is one that actually drifted.
 
-    ``hash_content`` selects whether this pass may read source files. The cold
-    ``stamp()`` path passes ``False`` so the event loop performs no disk read at
-    all — an unchanged module whose loaded bytes were never hashed stays
-    unverified, and a CHANGED module is reported stale from its stat alone (a
-    content-identical rewrite is not re-armed on that pass; the worker's exact
-    sweep settles it off-loop). The exact ``check()`` passes ``True``.
+    ``hash_content`` selects whether this pass may read source-file CONTENT. The
+    cold ``stamp()`` path passes ``False`` so the event loop performs no content
+    hash (it still ``stat``s every tracked file) — an unchanged module whose
+    loaded bytes were never hashed stays unverified, and a CHANGED module is
+    reported stale from its stat alone (a content-identical rewrite is not
+    re-armed on that pass; the worker's exact sweep settles it off-loop). The
+    exact ``check()`` passes ``True``.
     """
     observe()
     with _lock:
@@ -460,9 +462,9 @@ def _check(*, hash_content: bool = True) -> dict:
 
     ``check()`` passes ``hash_content=True`` — its exact contract. The cold
     ``stamp()`` path passes ``False`` so the event loop performs no source-file
-    read at all (neither a deferred digest nor a drifted module's disk digest).
-    Everything else — the drift list, the warning channel, the capped payload —
-    is identical.
+    CONTENT read (neither a deferred digest nor a drifted module's disk digest);
+    it still ``stat``s every tracked file. Everything else — the drift list, the
+    warning channel, the capped payload — is identical.
     """
     changed, mtime_only = _drifted(hash_content=hash_content)
     with _lock:
@@ -642,16 +644,16 @@ def stamp(*, fresh: bool = False) -> dict:
     ``check()`` (a full package hash) even on the event loop; it has no
     serving-path caller.
 
-    ⛔ THE DEFAULT HOT PATH NEVER READS A SOURCE FILE ON THE EVENT LOOP.
-    ``check()`` reads source files (a stale process re-reads drifted modules, up
-    to 2 MB each; measured 5.5 s -> a 504). The MCP seam is one event loop, so an
-    on-loop ``stamp()`` serves a reused or stat-only report and hands the exact
-    sweep to ONE daemon thread (stale-while-revalidate): the cold path answers
-    from ``_check(hash_content=False)`` (zero disk reads — no deferred digest
-    and no drifted module's disk digest) and forces a background digest; an
-    expired-cache hit returns the old report and schedules a refresh behind the
-    single-flight gate. Off the loop the sweep is synchronous — there is no loop
-    to block.
+    ⛔ THE DEFAULT HOT PATH NEVER READS SOURCE-FILE CONTENT ON THE EVENT LOOP.
+    ``check()`` reads source-file content (a stale process re-reads drifted
+    modules, up to 2 MB each; measured 5.5 s -> a 504). The MCP seam is one event
+    loop, so an on-loop ``stamp()`` serves a reused or stat-only report and hands
+    the exact sweep to ONE daemon thread (stale-while-revalidate): the cold path
+    answers from ``_check(hash_content=False)`` (zero content hashes — no
+    deferred digest and no drifted module's disk digest) and forces a background
+    digest; an expired-cache hit returns the old report and schedules a refresh
+    behind the single-flight gate. Off the loop the sweep is synchronous — there
+    is no loop to block.
     """
     global _stamp
     if fresh:
@@ -676,7 +678,7 @@ def stamp(*, fresh: bool = False) -> dict:
             _stamp = (started, report)
         return _copy_report(report)
 
-    # On the event loop: never read a source file here.
+    # On the event loop: never read source-file CONTENT here.
     if cached is not None:
         # Expired cache: serve the last-known report and hand the exact sweep to
         # the worker. The loop returns at once; the worker's finish republishes
@@ -684,9 +686,9 @@ def stamp(*, fresh: bool = False) -> dict:
         _trigger_background_refresh()
         return _copy_report(cached[1])
 
-    # Cold: no report exists to serve. Answer from a STAT-ONLY sweep (zero disk
-    # reads — no content hashing at all), then force the worker to establish the
-    # digests off the loop.
+    # Cold: no report exists to serve. Answer from a STAT-ONLY sweep (zero
+    # content hashes), then force the worker to establish the digests off the
+    # loop.
     started = time.monotonic()
     report = _check(hash_content=False)
     with _lock:
