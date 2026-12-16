@@ -1,0 +1,48 @@
+{
+  "name": "tortoise",
+  "display_name": "Tortoise by Premise Labs",
+  "description": "Epistemic, semantic, episodic, and procedural graph memory engine for AI agents.",
+  "homepage": "https://premiselabs.co/tortoise",
+  "documentation": "https://premiselabs.co/tortoise/docs",
+  "setup_url": "https://premiselabs.co/setup.md",
+  "llms_txt": "https://premiselabs.co/llms.txt",
+  "llms_full_txt": "https://premiselabs.co/llms-full.txt",
+  "dashboard_url": "https://app.premiselabs.co",
+  "mcp": {
+    "endpoint": "https://api.premiselabs.co/mcp",
+    "transport": "streamable-http",
+    "client_config_type": "http"
+  },
+  "authentication": {
+    "preferred": "oauth2",
+    "methods": [
+      "oauth2",
+      "bearer_api_key"
+    ],
+    "credential_safety": {
+      "secrets_never_through_llm": true,
+      "oauth_browser_handoff": true,
+      "dashboard_url": "https://app.premiselabs.co"
+    },
+    "oauth": {
+      "protected_resource_metadata": "https://api.premiselabs.co/.well-known/oauth-protected-resource/mcp",
+      "protected_resource_metadata_root": "https://api.premiselabs.co/.well-known/oauth-protected-resource",
+      "authorization_server_metadata": "https://api.premiselabs.co/.well-known/oauth-authorization-server/mcp",
+      "authorization_server_metadata_root": "https://api.premiselabs.co/.well-known/oauth-authorization-server",
+      "authorization_endpoint": "https://api.premiselabs.co/oauth/authorize",
+      "token_endpoint": "https://api.premiselabs.co/oauth/token",
+      "registration_endpoint": "https://api.premiselabs.co/register",
+      "revocation_endpoint": "https://api.premiselabs.co/oauth/revoke",
+      "code_challenge_methods_supported": [
+        "S256"
+      ],
+      "dynamic_client_registration": true
+    },
+    "bearer_api_key": {
+      "env_var": "TORTOISE_API_KEY",
+      "header": "Authorization",
+      "scheme": "Bearer",
+      "obtain_url": "https://app.premiselabs.co"
+    }
+  }
+}

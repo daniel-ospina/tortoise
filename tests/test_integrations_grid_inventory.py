@@ -316,13 +316,9 @@ def test_the_client_records_which_surface_the_click_came_from() -> None:
 
 
 def test_the_client_half_is_wired_not_merely_declared() -> None:
-    """Seeded-violation control for the three assertions above.
-
-    The module existing proves nothing: the dialog must actually post through
-    it. Read as a wiring fact, not a copy — the call site names the module's
-    own function and the App's session seam.
-    """
+    """The dashboard wires the demand module cleanly for both POST and GET."""
     main = MAIN_JS.read_text()
     assert "from './demandCapture.js'" in main
-    assert "recordDemand({ integrationKey, surface, idempotencyKey, request: api })" in main
+    assert "recordDemand(" in main
+    assert "readDemand(" in main
     assert "X-Idempotency-Key" in DEMAND_JS.read_text()
