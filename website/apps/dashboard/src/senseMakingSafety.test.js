@@ -48,6 +48,22 @@ test('sense-making-ui modules exist and contain zero raw HTML DOM injection sink
   }
 })
 
+test('MCP App card entries read the allowed origin from the served <meta>, never from the payload', () => {
+  for (const name of ['decision-card-entry.jsx', 'goal-cascade-card-entry.jsx']) {
+    const src = readFileSync(join(uiDir, 'mcp-apps', name), 'utf8')
+    assert.doesNotMatch(
+      src,
+      /workspaceOrigin|workspace_origin/,
+      `${name} must not authorize a workspace origin from the message payload`,
+    )
+    assert.match(
+      src,
+      /configuredWorkspaceOrigins\s*\(/,
+      `${name} must read the server-injected configured origins`,
+    )
+  }
+})
+
 test('sense-making-ui vocabulary emits user-facing labels free of backend jargon and banned words', () => {
   const vocabPath = join(uiDir, 'vocabulary.js')
   assert.ok(existsSync(vocabPath), 'vocabulary.js must exist')

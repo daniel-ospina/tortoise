@@ -235,13 +235,20 @@ export function ConnectComposer({
   async function handleSubmitMitigation(e) {
     e.preventDefault()
     if (!selectedCand || !mitigationReason.trim() || typeof onMitigate !== 'function') return
+    const mechanism = targetEdge?.mechanism
+    if (mechanism != null && mechanism !== 'IMPL' && mechanism !== 'NAND') {
+      // `/v1/relations/mitigate` only accepts IMPL|NAND; posting IMPL for a
+      // coherence edge would mint/reuse a second operator on that pair.
+      setErrorMsg('This relationship does not support a relevance adjustment.')
+      return
+    }
     setSubmitBusy(true)
     setErrorMsg('')
     try {
       await onMitigate({
         source_id: targetEdge.from_id,
         target_id: targetEdge.to_id,
-        mechanism: targetEdge.mechanism === 'NAND' ? 'NAND' : 'IMPL',
+        mechanism: mechanism === 'NAND' ? 'NAND' : 'IMPL',
         reason: mitigationReason.trim(),
         charge: selectedCand.charge || 'decrease',
         magnitude: selectedCand.magnitude || 'moderate',

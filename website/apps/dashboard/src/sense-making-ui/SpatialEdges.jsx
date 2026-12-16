@@ -8,6 +8,16 @@ function isEpistemicEdge(edge) {
   )
 }
 
+// `/v1/relations/mitigate` accepts mechanism Literal["IMPL", "NAND"] only. A
+// coherence edge has no mitigable carrier, so offering the adjustment on it would
+// post mechanism "IMPL" and mint/reuse an IMPL operator on the pair instead of
+// touching the coherence bridge (wrong edge). An absent mechanism defaults to
+// IMPL, matching the request model's default.
+function isMitigableEdge(edge) {
+  const mechanism = edge?.mechanism
+  return mechanism == null || mechanism === 'IMPL' || mechanism === 'NAND'
+}
+
 function edgeStroke(edge) {
   if (edge?.mechanism === 'NAND') return '#f87171'
   if (edge?.mechanism === 'coherence') return '#fbbf24'
@@ -116,7 +126,7 @@ export function SpatialEdges({
       <div className="sm-edge-list">
         {rendered.map((item) => {
           const label = displayPredicateLabel(item.edge)
-          const showMitigate = canWrite && isEpistemicEdge(item.edge) && typeof onMitigateEdge === 'function'
+          const showMitigate = canWrite && isEpistemicEdge(item.edge) && isMitigableEdge(item.edge) && typeof onMitigateEdge === 'function'
           return (
             <span key={item.key} className="sm-edge-pill">
               <span>{label}</span>

@@ -14046,11 +14046,46 @@ _UI_ENRICHED_TOOLS = frozenset({
 })
 
 
+def _workspace_origin(ws_url: str | None) -> str | None:
+    """Return the ``scheme://host[:port]`` origin of a server-built workspace URL."""
+    if not ws_url:
+        return None
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(ws_url)
+    if not parts.scheme or not parts.netloc:
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _ui_bundle_with_configured_origin(name: str) -> str:
+    """Serve a UI bundle with the deployment's dashboard origin in a trusted <meta>.
+
+    The card's URL allowlist must NOT be authorized by the message payload it
+    validates: a payload that names its own ``workspaceOrigin`` would make the
+    allowlist self-authorizing. The served HTML document is the trusted channel
+    (CSP-locked iframe, no payload-driven HTML sinks), so the ``TORTOISE_DASHBOARD_URL``
+    origin is injected here and the bundle reads it from ``meta[name=tortoise-workspace-origin]``.
+    """
+    from html import escape as _html_escape
+
+    from tortoise.ui_bundles import load_ui_bundle
+
+    html = load_ui_bundle(name)
+    origin = _workspace_origin((os.environ.get("TORTOISE_DASHBOARD_URL") or "").strip() or None)
+    meta = (
+        '<meta name="tortoise-workspace-origin" '
+        f'content="{_html_escape(origin or "", quote=True)}" />'
+    )
+    marker = '<meta name="viewport"'
+    if marker in html:
+        return html.replace(marker, f"{meta}\n{marker}", 1)
+    return html.replace("<head>", f"<head>\n{meta}", 1)
+
+
 def _register_mcp_app_resources() -> None:
     """Register static tenant-free ui:// HTML bundles with deny-all ResourceCSP."""
     from fastmcp.apps import UI_MIME_TYPE, AppConfig, ResourceCSP
-
-    from tortoise.ui_bundles import load_ui_bundle
 
     deny_csp = ResourceCSP(
         connect_domains=[],
@@ -14065,7 +14100,7 @@ def _register_mcp_app_resources() -> None:
         app=AppConfig(csp=deny_csp),
     )
     def _decision_card_resource() -> str:
-        return load_ui_bundle("decision-card")
+        return _ui_bundle_with_configured_origin("decision-card")
 
     @mcp.resource(
         "ui://tortoise/goal-cascade-card.html",
@@ -14073,7 +14108,7 @@ def _register_mcp_app_resources() -> None:
         app=AppConfig(csp=deny_csp),
     )
     def _goal_cascade_card_resource() -> str:
-        return load_ui_bundle("goal-cascade-card")
+        return _ui_bundle_with_configured_origin("goal-cascade-card")
 
 
 _register_mcp_app_resources()
@@ -14085,18 +14120,6 @@ def _resolve_ui_visibility(org_id: str | None, graph_id: str | None):
     from tortoise.sense_making_routes import _resolve_read_visibility
 
     return _resolve_read_visibility({"org_id": org_id, "graph_id": graph_id})
-
-
-def _workspace_origin(ws_url: str | None) -> str | None:
-    """Return the ``scheme://host[:port]`` origin of a server-built workspace URL."""
-    if not ws_url:
-        return None
-    from urllib.parse import urlsplit
-
-    parts = urlsplit(ws_url)
-    if not parts.scheme or not parts.netloc:
-        return None
-    return f"{parts.scheme}://{parts.netloc}"
 
 
 def _build_ui_enrichment_sync(
@@ -14126,7 +14149,6 @@ def _build_ui_enrichment_sync(
             **arg_graph,
             "kind": "decision_ranking",
             "workspaceUrl": ws_url,
-            "workspaceOrigin": _workspace_origin(ws_url),
         }, ws_url
 
     if name == "tortoise_get_entity":
@@ -14174,7 +14196,6 @@ def _build_ui_enrichment_sync(
                 **cascade,
                 "kind": "goal_cascade",
                 "workspaceUrl": ws_url,
-                "workspaceOrigin": _workspace_origin(ws_url),
             }, ws_url
         route_kind: Any = (
             "decision"
@@ -14188,7 +14209,6 @@ def _build_ui_enrichment_sync(
             "kind": "entity_summary",
             "entity": projected,
             "workspaceUrl": ws_url,
-            "workspaceOrigin": _workspace_origin(ws_url),
         }, ws_url
 
     if name == "tortoise_write_question":
@@ -14275,12 +14295,10 @@ async def _dispatch_with_ui_enrichment(
         updates["meta"] = merged_meta
 
     if ws_url is not None:
-        ws_origin = _workspace_origin(ws_url)
         if isinstance(raw_sc, dict):
             updates["structured_content"] = {
                 **raw_sc,
                 "workspace_url": ws_url,
-                "workspace_origin": ws_origin,
             }
         content_list = list(getattr(res, "content", None) or ())
         if content_list and getattr(content_list[0], "type", None) == "text":
@@ -14295,7 +14313,6 @@ async def _dispatch_with_ui_enrichment(
                                     {
                                         **parsed_txt,
                                         "workspace_url": ws_url,
-                                        "workspace_origin": ws_origin,
                                     }
                                 )
                             }

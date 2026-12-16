@@ -15,8 +15,8 @@ from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import Browser, expect
 
 from tortoise import hosted_api as ha
+from tortoise import mcp_server
 from tortoise.sdk import TortoiseSDK
-from tortoise.ui_bundles import load_ui_bundle
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DIST_DIR = REPO_ROOT / "website" / "apps" / "dashboard" / "dist"
@@ -65,6 +65,7 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
 
         return await anyio.to_thread.run_sync(_locked)
 
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com")
     monkeypatch.setattr(ha, "_data_sdk", lambda org, attach_projection=False: sdk_map.get(org.get("org_id"), shared_sdk))
     monkeypatch.setattr(shared_sdk, "close", lambda: None)
     monkeypatch.setattr(day1_sdk, "close", lambda: None)
@@ -181,7 +182,9 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
 
     @wrapper.get("/_test/mcp-app-frame")
     async def mcp_app_frame():
-        html = load_ui_bundle("decision-card")
+        # Serve through the production helper: the deployment's configured origin is
+        # injected into the document's <meta>, never taken from the payload.
+        html = mcp_server._ui_bundle_with_configured_origin("decision-card")
         return HTMLResponse(
             content=html,
             headers={
@@ -209,14 +212,12 @@ window.addEventListener('message', (ev) => {
             options: [
               { id: 'opt-csp', option_id: 'opt-csp', rank: 1, title: 'Canary Cutover', ep_state: 'measured', belief_label: '88% scenario confidence', signal_label: 'Strong weighted support' }
             ],
-            workspaceUrl: 'https://dash.example.com/#/map/decision/dec-csp',
-            workspaceOrigin: 'https://dash.example.com'
+            workspaceUrl: 'https://dash.example.com/#/map/decision/dec-csp'
           }
         },
         structuredContent: {
           decision_id: 'dec-csp',
-          workspace_url: 'https://dash.example.com/#/map/decision/dec-csp',
-          workspace_origin: 'https://dash.example.com'
+          workspace_url: 'https://dash.example.com/#/map/decision/dec-csp'
         }
       }
     }, '*');

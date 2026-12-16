@@ -331,4 +331,51 @@ describe('MapView', () => {
     expect(screen.queryByText(/retracted and archived/i)).toBeNull()
     expect(screen.getByRole('button', { name: 'Confirm retract' })).toBeTruthy()
   })
+
+  test('renders a #/map/entity/<id> deep link as an item view, never the Goal Cascade focal-goal view', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Visible Goal', kind_label: 'Goal' }], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      if (s.includes('/sense-making/entities/claim-9/history')) {
+        return jsonResponse({
+          entity: {
+            id: 'claim-9',
+            title: 'Automated rollback cuts MTTR',
+            kind_label: 'Claim',
+            status: 'live',
+            ep_state: 'absent',
+            belief_label: 'Unmeasured',
+          },
+          sources: [],
+          revisions: [],
+          readings: [],
+          confidence_history: [],
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-1"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'entity', id: 'claim-9', graphId: 'default' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Automated rollback cuts MTTR' })).toBeTruthy())
+    expect(screen.getByRole('region', { name: 'Item view' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Focal goal' })).toBeNull()
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/entities/claim-9/history'))).toBe(true)
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals/claim-9'))).toBe(false)
+  })
 })

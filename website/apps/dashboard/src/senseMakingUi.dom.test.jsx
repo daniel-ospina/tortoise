@@ -5,6 +5,7 @@ import {
   DecisionArgumentGraph,
   ConnectComposer,
   HistoryDrawer,
+  SpatialEdges,
   DecisionRankingCard,
   GoalCascadeCard,
   EntitySummaryCard,
@@ -346,6 +347,15 @@ describe('GoalCascadeMap', () => {
     expect(screen.queryByText(/retracted and archived/i)).toBeNull()
     expect(screen.getByRole('button', { name: 'Confirm retract' })).toBeTruthy()
   })
+
+  test('renders the backend no_target measurement status as honest copy, never the raw token', () => {
+    const fixture = makeCascadeFixture({ measurement_status: 'no_target' })
+    fixture.root = { ...fixture.root, measurement_status: 'no_target' }
+    const { container } = render(<GoalCascadeMap cascade={fixture} canWrite={false} />)
+
+    expect(screen.getAllByText('No target yet').length).toBeGreaterThan(0)
+    expect(container.textContent).not.toContain('no_target')
+  })
 })
 
 describe('DecisionArgumentGraph', () => {
@@ -392,6 +402,29 @@ describe('DecisionArgumentGraph', () => {
     // Read-only hides write buttons
     rerender(<DecisionArgumentGraph decisionGraph={makeDecisionFixture()} canWrite={false} />)
     expect(screen.queryByRole('button', { name: /Create Initiative under Goal/i })).toBeNull()
+  })
+})
+
+describe('SpatialEdges', () => {
+  test('offers Adjust relevance only on mechanisms /v1/relations/mitigate can carry (IMPL/NAND), never coherence', () => {
+    const onMitigateEdge = vi.fn()
+    render(
+      <SpatialEdges
+        edges={[
+          { id: 'e-impl', from_id: 'a', to_id: 'b', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
+          { id: 'e-coh', from_id: 'a', to_id: 'c', mechanism: 'coherence', display_label: 'Coheres with', mitigations: [] },
+        ]}
+        positions={{ a: { x: 10, y: 10 }, b: { x: 200, y: 10 }, c: { x: 200, y: 90 } }}
+        canWrite={true}
+        onMitigateEdge={onMitigateEdge}
+      />,
+    )
+
+    expect(screen.getByText('Coheres with')).toBeTruthy()
+    const buttons = screen.getAllByRole('button', { name: /Adjust relevance/i })
+    expect(buttons).toHaveLength(1)
+    fireEvent.click(buttons[0])
+    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ mechanism: 'IMPL' }))
   })
 })
 
@@ -489,6 +522,42 @@ describe('ConnectComposer', () => {
     await waitFor(() =>
       expect(screen.getByText(/Add claim to mitigate \/ boost relevance of Automated rollback on Argo Rollouts/)).toBeTruthy(),
     )
+  })
+
+  test('refuses a relevance adjustment on a coherence edge instead of posting mechanism IMPL', async () => {
+    const onMitigate = vi.fn().mockResolvedValue({ ok: true })
+    render(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: 'op-coh-1',
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'coherence',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+      />,
+    )
+
+    const reason = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reason, { target: { value: 'Coherence is not a mitigable carrier' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/does not support a relevance adjustment/i))
+    expect(onMitigate).not.toHaveBeenCalled()
   })
 
   test('promote/pre-selected target fetches relationship candidates on mount and renders the radiogroup', async () => {

@@ -18,8 +18,15 @@ def _seed_calibrated_point(sdk: TortoiseSDK, content: str, *, kind: str = "state
     return pid
 
 
+def _expected_served_bundle(bundle_name: str, origin: str = "") -> str:
+    html = load_ui_bundle(bundle_name)
+    meta = f'<meta name="tortoise-workspace-origin" content="{origin}" />'
+    return html.replace('<meta name="viewport"', f"{meta}\n<meta name=\"viewport\"", 1)
+
+
 @pytest.mark.anyio
 async def test_mcp_tool_ui_meta_and_resources_list_and_read(monkeypatch):
+    monkeypatch.delenv("TORTOISE_DASHBOARD_URL", raising=False)
     tools = await mcp_server.mcp.list_tools()
     by_name = {t.name: t for t in tools}
     assert len(mcp_server.TOOL_REGISTRY) == 29
@@ -57,7 +64,17 @@ async def test_mcp_tool_ui_meta_and_resources_list_and_read(monkeypatch):
         contents = getattr(read_res, "contents", None) or read_res
         first = contents[0]
         text = getattr(first, "content", None) or getattr(first, "text", None)
-        assert text == load_ui_bundle(bundle_name)
+        # The served HTML carries the server-configured dashboard origin in a <meta>
+        # (the card's allowlist authority is the served document, never the payload).
+        assert text == _expected_served_bundle(bundle_name)
+
+    # A configured custom / self-host dashboard origin is served in the meta.
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com/team")
+    read_res = await mcp_server.mcp.read_resource("ui://tortoise/decision-card.html")
+    contents = getattr(read_res, "contents", None) or read_res
+    first = contents[0]
+    text = getattr(first, "content", None) or getattr(first, "text", None)
+    assert text == _expected_served_bundle("decision-card", origin="https://dash.example.com")
 
 
 def test_http_app_resource_access_and_deleg0_rejection(tmp_path, monkeypatch):
@@ -197,31 +214,28 @@ async def test_mcp_dispatch_enrichment_deep_links_polymorphism_and_errors(tmp_pa
             assert "ns_secret_internal_123" not in rank_payload["workspace_url"]
             assert json.loads(hosted_rank.content[0].text)["workspace_url"] == rank_payload["workspace_url"]
             assert hosted_rank.meta["ui"]["workspaceUrl"] == rank_payload["workspace_url"]
-            # The server threads the origin it built the deep link for, so the bundle's
-            # URL guard can accept a custom / self-host TORTOISE_DASHBOARD_URL origin.
-            assert rank_payload["workspace_origin"] == "https://tortoise.premiselabs.co"
-            assert hosted_rank.meta["ui"]["workspaceOrigin"] == "https://tortoise.premiselabs.co"
-            assert json.loads(hosted_rank.content[0].text)["workspace_origin"] == "https://tortoise.premiselabs.co"
+            # No payload-carried origin: the card's allowlist comes from the served
+            # document's server-injected meta, so a payload cannot authorize its own origin.
+            assert "workspace_origin" not in rank_payload
+            assert "workspaceOrigin" not in hosted_rank.meta["ui"]
+            assert "workspace_origin" not in json.loads(hosted_rank.content[0].text)
 
-            # Custom / self-host dashboard origin is emitted verbatim for the card guard
+            # Custom / self-host dashboard origin is emitted verbatim in the deep link
             monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com/team")
             custom_rank = await mcp_server._wrapped_call_tool("tortoise_rank_options", {"decision": dec_id})
             assert custom_rank.structured_content["workspace_url"].startswith("https://dash.example.com/team/#/map/decision/")
-            assert custom_rank.structured_content["workspace_origin"] == "https://dash.example.com"
-            assert custom_rank.meta["ui"]["workspaceOrigin"] == "https://dash.example.com"
+            assert "workspace_origin" not in custom_rank.structured_content
             monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://tortoise.premiselabs.co/team")
 
             # Polymorphic tortoise_get_entity: Goal -> goal_cascade
             goal_res = await mcp_server._wrapped_call_tool("tortoise_get_entity", {"id": goal_id, "type": "entity"})
             assert goal_res.meta["ui"]["kind"] == "goal_cascade"
             assert "#/map/goal/" in goal_res.structured_content["workspace_url"]
-            assert goal_res.meta["ui"]["workspaceOrigin"] == "https://tortoise.premiselabs.co"
 
             # Polymorphic tortoise_get_entity: Plain Claim -> entity_summary
             claim_res = await mcp_server._wrapped_call_tool("tortoise_get_entity", {"id": claim_id, "type": "point"})
             assert claim_res.meta["ui"]["kind"] == "entity_summary"
             assert "#/map/entity/" in claim_res.structured_content["workspace_url"]
-            assert claim_res.meta["ui"]["workspaceOrigin"] == "https://tortoise.premiselabs.co"
 
             # List-returning arm (type='events') -> skipped cleanly, no crash
             events_res = await mcp_server._wrapped_call_tool("tortoise_get_entity", {"id": "events", "type": "events"})

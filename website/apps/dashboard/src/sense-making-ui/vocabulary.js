@@ -31,6 +31,7 @@ const BANNED_UI_LABEL_TOKENS = new Set([
   'opposes',
   'challenges',
   'workspace',
+  'notarget',
 ])
 
 const MEASUREMENT_LABELS = {
@@ -39,6 +40,9 @@ const MEASUREMENT_LABELS = {
   failing: 'Off target',
   unknown: 'Pending reading',
   unmeasured: 'No target yet',
+  // `_measurement_status_for_goal` returns "no_target" for a goal with no target;
+  // without this key the raw backend token rendered on every fresh goal.
+  no_target: 'No target yet',
 }
 
 export const DRAFT_KIND_OPTIONS = [

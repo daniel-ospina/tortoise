@@ -94,6 +94,31 @@ def test_baseline_exists_and_is_a_frozen_snapshot():
     assert doc["rows"], "the baseline cannot be empty"
 
 
+def test_manifest_has_no_duplicate_keys():
+    """#16468 review P2: a merge resolution resurrected an older `cut_at_commit:` line,
+    leaving the manifest with TWO provenance commits. `yaml.safe_load` is last-wins, so
+    the check read only one of them and stayed green while a strict parser rejects the
+    file and the document records two contradictory cuts."""
+
+    class _UniqueKeyLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_mapping(loader, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise AssertionError(f"duplicate YAML key {key!r} in {MANIFEST}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    _UniqueKeyLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
+    )
+    with MANIFEST.open() as fh:
+        yaml.load(fh, Loader=_UniqueKeyLoader)
+
+
 def test_every_registered_tool_is_in_the_baseline():
     from tortoise.tool_registry import TOOL_REGISTRY
 

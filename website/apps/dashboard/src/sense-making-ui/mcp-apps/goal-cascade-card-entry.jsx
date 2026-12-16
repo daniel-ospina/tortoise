@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './card.css'
 import { EntitySummaryCard, GoalCascadeCard } from '../InlineCards.jsx'
-import { safeWorkspaceUrl, subscribeHostToolResults } from './hostBridge.js'
+import { configuredWorkspaceOrigins, safeWorkspaceUrl, subscribeHostToolResults } from './hostBridge.js'
 
 function GoalCascadeCardApp() {
   const [payload, setPayload] = useState(null)
@@ -17,7 +17,7 @@ function GoalCascadeCardApp() {
     )
   }
 
-  const extraOrigins = [payload.workspaceOrigin ?? payload.workspace_origin].filter(Boolean)
+  const extraOrigins = configuredWorkspaceOrigins()
   const workspaceUrl = safeWorkspaceUrl(
     payload.workspaceUrl ?? payload.workspace_url,
     extraOrigins,

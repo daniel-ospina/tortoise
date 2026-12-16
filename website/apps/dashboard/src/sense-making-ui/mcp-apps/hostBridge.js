@@ -6,6 +6,19 @@ const ALLOWED_HOSTNAMES = new Set([
   'localhost',
 ])
 
+// The deployment's dashboard origin is configured by the SERVER and injected into
+// the served bundle HTML as a <meta> — never read from the message payload being
+// validated (a payload that names its own origin would make this allowlist
+// self-authorizing). See `_ui_bundle_with_configured_origin` in tortoise/mcp_server.py.
+export const WORKSPACE_ORIGIN_META_NAME = 'tortoise-workspace-origin'
+
+export function configuredWorkspaceOrigins(doc = typeof document !== 'undefined' ? document : null) {
+  if (!doc || typeof doc.querySelector !== 'function') return []
+  const el = doc.querySelector(`meta[name="${WORKSPACE_ORIGIN_META_NAME}"]`)
+  const raw = el && typeof el.getAttribute === 'function' ? el.getAttribute('content') || '' : ''
+  return raw.split(',').map((origin) => origin.trim()).filter(Boolean)
+}
+
 function isPlainObject(val) {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val)
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { extractToolResultPayload, safeWorkspaceUrl, subscribeHostToolResults } from './sense-making-ui/mcp-apps/hostBridge.js'
+import { configuredWorkspaceOrigins, extractToolResultPayload, safeWorkspaceUrl, subscribeHostToolResults, WORKSPACE_ORIGIN_META_NAME } from './sense-making-ui/mcp-apps/hostBridge.js'
 
 test('extractToolResultPayload parses valid ui/notifications/tool-result JSON-RPC 2.0 messages only', () => {
   assert.equal(extractToolResultPayload(null), null)
@@ -101,7 +101,8 @@ test('safeWorkspaceUrl accepts allowlisted https origins or localhost test origi
     'http://127.0.0.1:4173/team#/map/decision/d1',
   )
   // Custom / self-host dashboard domains are accepted only when threaded as an
-  // explicit configured origin (as the card entry does from workspaceOrigin).
+  // explicit configured origin (the card entry reads it from the served document's
+  // <meta name="tortoise-workspace-origin">, never from the payload).
   assert.equal(safeWorkspaceUrl('https://dash.example.com/#/map/decision/d1'), null)
   assert.equal(
     safeWorkspaceUrl('https://dash.example.com/#/map/decision/d1', ['https://dash.example.com']),
@@ -112,4 +113,28 @@ test('safeWorkspaceUrl accepts allowlisted https origins or localhost test origi
     safeWorkspaceUrl('https://evil.example.com/#/map/decision/d1', ['https://dash.example.com']),
     null,
   )
+})
+
+test('configuredWorkspaceOrigins reads the server-injected <meta>, never a payload field', () => {
+  assert.deepEqual(configuredWorkspaceOrigins(null), [])
+  assert.deepEqual(configuredWorkspaceOrigins({}), [])
+
+  const fakeDoc = {
+    querySelector(selector) {
+      assert.equal(selector, `meta[name="${WORKSPACE_ORIGIN_META_NAME}"]`)
+      return { getAttribute: (name) => (name === 'content' ? 'https://dash.example.com' : null) }
+    },
+  }
+  assert.deepEqual(configuredWorkspaceOrigins(fakeDoc), ['https://dash.example.com'])
+  // A custom origin is accepted only when the served document configures it.
+  assert.equal(
+    safeWorkspaceUrl('https://dash.example.com/#/map/decision/d1', configuredWorkspaceOrigins(fakeDoc)),
+    'https://dash.example.com/#/map/decision/d1',
+  )
+  // An unconfigured deployment (empty meta) rejects the custom origin.
+  const emptyDoc = {
+    querySelector: () => ({ getAttribute: () => '' }),
+  }
+  assert.deepEqual(configuredWorkspaceOrigins(emptyDoc), [])
+  assert.equal(safeWorkspaceUrl('https://dash.example.com/#/map/decision/d1', configuredWorkspaceOrigins(emptyDoc)), null)
 })

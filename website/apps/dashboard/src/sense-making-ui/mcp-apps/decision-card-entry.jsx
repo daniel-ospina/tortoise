@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './card.css'
 import { DecisionRankingCard } from '../InlineCards.jsx'
-import { safeWorkspaceUrl, subscribeHostToolResults } from './hostBridge.js'
+import { configuredWorkspaceOrigins, safeWorkspaceUrl, subscribeHostToolResults } from './hostBridge.js'
 
 function DecisionCardApp() {
   const [payload, setPayload] = useState(null)
@@ -17,10 +17,10 @@ function DecisionCardApp() {
     )
   }
 
-  // The server emits the origin it built the deep link for (`TORTOISE_DASHBOARD_URL`
-  // custom / self-host domains included); thread it as an explicit allowlist entry so
-  // the URL guard keeps rejecting anything that is not an allowlisted or configured origin.
-  const extraOrigins = [payload.workspaceOrigin ?? payload.workspace_origin].filter(Boolean)
+  // The server injects its configured dashboard origin into this document's
+  // <meta name="tortoise-workspace-origin">; the payload cannot authorize its own
+  // origin (see hostBridge.js).
+  const extraOrigins = configuredWorkspaceOrigins()
 
   return (
     <DecisionRankingCard

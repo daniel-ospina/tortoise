@@ -4,6 +4,8 @@ import {
   DecisionArgumentGraph,
   GoalCascadeMap,
   HistoryDrawer,
+  confidenceBadgeForNode,
+  statusBadgeForNode,
 } from './sense-making-ui/index.js'
 import { createWorkspaceApi } from './workspaceApi.js'
 import { buildMapHash } from './workspaceRoute.js'
@@ -17,12 +19,17 @@ export function MapView({
   onOpenDataSources = null,
 }) {
   const [graphId, setGraphId] = useState(initialRoute?.graphId || 'default')
-  const [mode, setMode] = useState(initialRoute?.kind === 'decision' ? 'decision' : 'goal')
+  const [mode, setMode] = useState(
+    initialRoute?.kind === 'decision' ? 'decision' : (initialRoute?.kind === 'entity' ? 'entity' : 'goal'),
+  )
   const [selectedGoalId, setSelectedGoalId] = useState(
-    initialRoute?.kind === 'goal' || initialRoute?.kind === 'entity' ? initialRoute.id : null,
+    initialRoute?.kind === 'goal' ? initialRoute.id : null,
   )
   const [selectedDecisionId, setSelectedDecisionId] = useState(
     initialRoute?.kind === 'decision' ? initialRoute.id : null,
+  )
+  const [selectedEntityId, setSelectedEntityId] = useState(
+    initialRoute?.kind === 'entity' ? initialRoute.id : null,
   )
 
   const [goals, setGoals] = useState([])
@@ -49,13 +56,23 @@ export function MapView({
     if (initialRoute.kind === 'decision' && initialRoute.id) {
       setMode('decision')
       setSelectedDecisionId(initialRoute.id)
-    } else if ((initialRoute.kind === 'goal' || initialRoute.kind === 'entity') && initialRoute.id) {
+      setSelectedEntityId(null)
+    } else if (initialRoute.kind === 'goal' && initialRoute.id) {
       setMode('goal')
       setSelectedGoalId(initialRoute.id)
+      setSelectedEntityId(null)
+    } else if (initialRoute.kind === 'entity' && initialRoute.id) {
+      // `#/map/entity/<id>` is a non-goal entity deep link (claims, items): render
+      // the item view, not the Goal Cascade Map focal-goal view.
+      setMode('entity')
+      setSelectedEntityId(initialRoute.id)
+      setSelectedGoalId(null)
+      setSelectedDecisionId(null)
     } else {
       setMode('goal')
       setSelectedGoalId(null)
       setSelectedDecisionId(null)
+      setSelectedEntityId(null)
     }
   }, [initialRoute])
 
@@ -111,6 +128,25 @@ export function MapView({
         } else {
           setDecisionGraph(null)
         }
+      } else if (mode === 'entity') {
+        setCascade(null)
+        setDecisionGraph(null)
+        if (selectedEntityId) {
+          setHistoryState({ data: null, loading: true, error: '' })
+          try {
+            const hist = await api.getEntityHistory(selectedEntityId)
+            if (loadSeqRef.current !== seq) return
+            setHistoryState({ data: hist, loading: false, error: '' })
+          } catch (err) {
+            if (loadSeqRef.current !== seq) return
+            setHistoryState({ data: null, loading: false, error: '' })
+            if (err?.status === 403 || err?.status === 404) {
+              setUnavailableError('Requested item is not found or unavailable in this graph.')
+            } else {
+              setActionError(err?.message || 'Could not load item.')
+            }
+          }
+        }
       } else {
         const targetGid = selectedGoalId || gList[0]?.id || null
         if (targetGid) {
@@ -142,7 +178,7 @@ export function MapView({
     } finally {
       if (loadSeqRef.current === seq) setLoading(false)
     }
-  }, [api, orgId, mode, selectedGoalId, selectedDecisionId])
+  }, [api, orgId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
 
   useEffect(() => {
     setCascade(null)
@@ -203,8 +239,8 @@ export function MapView({
   }
 
   async function handleCopyShareLink() {
-    const activeKind = mode === 'decision' ? 'decision' : (cascade ? 'goal' : 'index')
-    const activeId = mode === 'decision' ? selectedDecisionId : selectedGoalId
+    const activeKind = mode === 'decision' ? 'decision' : (mode === 'entity' ? 'entity' : (cascade ? 'goal' : 'index'))
+    const activeId = mode === 'decision' ? selectedDecisionId : (mode === 'entity' ? selectedEntityId : selectedGoalId)
     const hash = buildMapHash({ kind: activeKind, id: activeId, graphId })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
     const fullUrl =
@@ -247,6 +283,8 @@ export function MapView({
               setGraphId(g)
               setSelectedGoalId(null)
               setSelectedDecisionId(null)
+              setSelectedEntityId(null)
+              setMode('goal')
               syncRoute('index', null, g)
             }}
           >
@@ -268,6 +306,7 @@ export function MapView({
                 if (!gid) return
                 setMode('goal')
                 setSelectedGoalId(gid)
+                setSelectedEntityId(null)
                 syncRoute('goal', gid)
               }}
             >
@@ -288,6 +327,7 @@ export function MapView({
                 if (!did) return
                 setMode('decision')
                 setSelectedDecisionId(did)
+                setSelectedEntityId(null)
                 syncRoute('decision', did)
               }}
             >
@@ -352,6 +392,26 @@ export function MapView({
             </form>
           )}
         </div>
+      )}
+
+      {mode === 'entity' && (
+        <section className="sm-card" aria-label="Item view">
+          <div className="sm-card-header">
+            <div>
+              <span className="sm-dim">{historyState.data?.entity?.kind_label || 'Item'}</span>
+            </div>
+          </div>
+          {historyState.data?.entity && (
+            <div className="sm-pill-group">
+              <span className={`sm-pill ${statusBadgeForNode(historyState.data.entity).tone}`}>
+                {statusBadgeForNode(historyState.data.entity).label}
+              </span>
+              <span className={`sm-pill ${confidenceBadgeForNode(historyState.data.entity).tone}`}>
+                {confidenceBadgeForNode(historyState.data.entity).label}
+              </span>
+            </div>
+          )}
+        </section>
       )}
 
       {connectState && canWrite && (
