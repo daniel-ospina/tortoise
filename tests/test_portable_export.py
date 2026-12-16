@@ -1233,6 +1233,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                     "status": "live",
                     "content": "Durable claim referencing a kept session",
                     "sessionId": "sess-durable-1",
+                    "provenanceSource": "docs/spec.md",
                     "extractedFrom": "session:sess-durable-1",
                 },
             },
@@ -1284,6 +1285,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
         assert "sess-doc-coord" in text, fmt
         assert "session:sess-durable-1" in text, fmt
         assert "session:sess-durable-1#turn-2" in text, fmt
+        assert "docs/spec.md" in text, fmt
 
     # The `format=tortoise` dump arm carries raw props — same scrub, same answer.
     dump_bytes, _stats = serialize_export(snap, fmt="tortoise", exclude_episodic=True)
@@ -1297,6 +1299,10 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
     assert point["extractedFrom"] == [citation]
     assert point["sourceVersionTransit"] == [[citation, "sha256-spec"]]
     assert dump["edges"][0]["props"]["extractedFrom"] == [citation]
+    durable_ref = next(
+        n for n in dump["nodes"] if n["props"].get("id") == "pt-durable-ref"
+    )["props"]
+    assert durable_ref["provenanceSource"] == "docs/spec.md"
 
     # The hosted `format=tortoise` filter is the same flag on the same endpoint.
     h_pts, _h_ents, _h_evs, h_edges, _h_summary = ha_mod._filter_tortoise_export_snapshot(
