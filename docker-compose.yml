@@ -53,6 +53,7 @@ services:
     restart: "no"
     environment:
       FALKORDB_PASSWORD: "${FALKORDB_PASSWORD:-}"
+      FALKORDB_HOST: "${FALKORDB_HOST:-}"
       ADOPT_DB_URI: "${TORTOISE_DB_URI:-}"
       ADOPT_API_KEY: "${TORTOISE_API_KEY:-}"
     volumes:
@@ -85,17 +86,17 @@ services:
 
         # ── FalkorDB password: existing > adopted > generated ──────────────
         pw = read_secret("falkordb_password")
-        if not pw:
+        # A `FALKORDB_*` / `TORTOISE_DB_URI` value in the host `.env` may describe
+        # an EXTERNAL database (its own host, its own password/charset) — such a
+        # value must never become the LOCAL sidecar's password nor abort this
+        # stack. Adoption therefore only applies to a LOCAL target: FALKORDB_HOST
+        # unset/localhost/127.0.0.1/falkordb, and a docker:// URI to one of those.
+        local_host = os.environ.get("FALKORDB_HOST", "").strip().lower()
+        local_target = local_host in ("", "localhost", "127.0.0.1", "falkordb")
+        if not pw and local_target:
             pw = os.environ.get("FALKORDB_PASSWORD", "").strip()
         if not pw:
             uri = os.environ.get("ADOPT_DB_URI", "")
-            # Adopt ONLY a LOCAL compose-sidecar URI (docker:// to localhost /
-            # 127.0.0.1 / the `falkordb` service). A host `.env` may point at an
-            # unrelated external/cloud database — its password must never
-            # become the LOCAL sidecar's password, nor abort this stack with a
-            # charset refusal. Percent-decoding uses the SAME rule as
-            # tortoise/config.py::parse_uri_userinfo (redis.from_url decodes
-            # userinfo).
             try:
                 parsed = urlsplit(uri)
                 host = (parsed.hostname or "").lower()

@@ -203,8 +203,8 @@ class OllamaModel:
         # BYO-LLM detection probes) when no explicit base_url is given, so an
         # `ollama:<model>` spec actually reaches the server detection reported
         # (e.g. the compose `--profile ollama` sidecar at http://ollama:11434).
-        resolved = (base_url or os.environ.get("OLLAMA_HOST")
-                    or "http://localhost:11434").strip()
+        host_env = (os.environ.get("OLLAMA_HOST") or "").strip()
+        resolved = (base_url or host_env or "http://localhost:11434").strip()
         if "://" not in resolved:
             resolved = "http://" + resolved
         self.id = id

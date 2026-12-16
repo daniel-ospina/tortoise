@@ -191,9 +191,38 @@ class TestInitSecretsProgram:
 
         monkeypatch.setenv("OLLAMA_HOST", "http://ollama:11434/")
         assert OllamaModel(id="m").base_url == "http://ollama:11434"
+        # a whitespace-only value is unset, not "http://"
+        monkeypatch.setenv("OLLAMA_HOST", "   ")
+        assert OllamaModel(id="m").base_url == "http://localhost:11434"
         # explicit base_url still wins
         assert OllamaModel(id="m", base_url="http://127.0.0.1:9999").base_url == (
             "http://127.0.0.1:9999")
+
+    def test_external_falkordb_password_is_not_adopted_for_the_local_sidecar(
+            self, tmp_path):
+        r = self._run(tmp_path, {"FALKORDB_HOST": "db.example.com",
+                                 "FALKORDB_PASSWORD": "ext$pw with space"})
+        assert r.returncode == 0, r.stderr
+        pw = (tmp_path / "falkordb_password").read_text().strip()
+        assert pw != "ext$pw with space"
+        assert len(pw) >= 32
+
+    def test_local_falkordb_password_is_still_adopted(self, tmp_path):
+        r = self._run(tmp_path, {"FALKORDB_HOST": "localhost",
+                                 "FALKORDB_PASSWORD": "legacy-pw"})
+        assert r.returncode == 0, r.stderr
+        assert (tmp_path / "falkordb_password").read_text().strip() == "legacy-pw"
+
+    def test_detection_never_raises_when_the_registry_is_unavailable(
+            self, monkeypatch, capsys):
+        def _boom():
+            raise ImportError("registry unavailable")
+        monkeypatch.setattr(llm, "hosted_providers", _boom)
+        assert llm.detect_hosted_provider({"OPENAI_API_KEY": "k"}) is None
+        # and the none-signal still builds, without the key list
+        message = llm.byo_llm_signal({"provider": None, "model": None,
+                                      "source": None})
+        assert "none detected" in message.lower()
 
     def test_emit_fails_open_even_if_the_registry_breaks(self, monkeypatch, capsys):
         def _boom():

@@ -15,6 +15,7 @@ Hosted headers use env expansion (${TORTOISE_API_KEY} / ${env:TORTOISE_API_KEY})
 """
 from __future__ import annotations
 
+import html
 import io
 import json
 import os
@@ -925,7 +926,9 @@ class TestDocsPageAndSkillConfig:
     def _json_block(fragment: str) -> dict:
         m = re.search(r"<pre><code>(\{.*?\})</code></pre>", fragment, re.S)
         assert m, f"no JSON config block found in: {fragment[:80]!r}"
-        cfg = json.loads(m.group(1))["mcpServers"]["tortoise"]
+        # the served page HTML-unescapes the block, so parse what the reader
+        # actually gets (an unescaped `<placeholder>` tag would evaporate there)
+        cfg = json.loads(html.unescape(m.group(1)))["mcpServers"]["tortoise"]
         assert "tt_" not in json.dumps(cfg), f"literal key in config block: {cfg}"
         return cfg
 

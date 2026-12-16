@@ -101,9 +101,16 @@ def detect_hosted_provider(env: dict | None = None) -> dict | None:
 
     A key cannot be validated without a billable call, so detection is key
     presence — the same rule ``model_adapters._provider_keys_present`` uses.
+    Never raises: a registry that cannot be imported means there is nothing
+    to report (the caller's fail-open path still builds a message).
     """
     e = os.environ if env is None else env
-    for name, key_env in hosted_providers():
+    try:
+        providers = hosted_providers()
+    except Exception:
+        _logger.warning("BYO-LLM: provider registry unavailable", exc_info=True)
+        return None
+    for name, key_env in providers:
         if (e.get(key_env) or "").strip():
             return {"provider": name, "model": None, "source": key_env}
     return None
@@ -198,9 +205,13 @@ def byo_llm_signal(result: dict | None = None) -> str:
     if provider:
         return (f"BYO-LLM: {provider} detected ({source} set) — configured for "
                 "the daemon's LLM lanes (extraction / analyze).")
-    keys = ", ".join(key for _name, key in hosted_providers())
+    try:
+        keys = ", ".join(key for _name, key in hosted_providers())
+        key_hint = f"set one of {keys}"
+    except Exception:  # registry unavailable — still name the action
+        key_hint = "set a hosted provider API key"
     return (
-        f"BYO-LLM: none detected — set one of {keys} or run a local Ollama "
+        f"BYO-LLM: none detected — {key_hint}, or run a local Ollama "
         "server (see docs/quickstart-selfhosted.md); the daemon still boots "
         "and serves."
     )
