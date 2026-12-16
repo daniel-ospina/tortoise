@@ -13,6 +13,7 @@ from typing import Any
 
 from . import llm_choice, s2_decision_seam
 from .decision_lifecycle import names_a_decision
+from .live import _terminal_excluded, direction_flows
 from .pack_registry import CORE_ALIASED_KINDS, bare_edge_refusal
 from .relation_guards import declared_write_plan, orient_declared_pair, relation_pair_verdict
 from .relation_write import RELATION_DIRECT, RELATION_STRUCTURAL, _direction_for
@@ -204,13 +205,44 @@ def _existing_pair_state(
         "MATCH (a)-[:INPUT]->(op:Point {is_operator:true})<-[:INPUT]-(b) "
         "WHERE ((coalesce(a.id, a.eventId) = $aid AND coalesce(b.id, b.eventId) = $bid) "
         "    OR (coalesce(a.id, a.eventId) = $bid AND coalesce(b.id, b.eventId) = $aid)) "
-        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        f"AND {_terminal_excluded('op.status')} "
         "AND coalesce(op.direction, '->') <> '-' "
-        "RETURN coalesce(op.op_type, 'IMPL') AS mech LIMIT 1",
+        "RETURN DISTINCT op.id, coalesce(op.op_type, 'IMPL'), coalesce(op.direction, '->')",
         params={"aid": from_id, "bid": to_id},
     ).result_set
-    if op_rows and op_rows[0] and op_rows[0][0]:
-        existing_mech = str(op_rows[0][0])
+    if op_rows:
+        op_ids = [r[0] for r in op_rows if r and r[0]]
+        input_rows = g.ro_query(
+            "MATCH (x)-[ri:INPUT]->(op:Point) WHERE op.id IN $oids "
+            "RETURN op.id, coalesce(x.id, x.eventId, x.url), ri.idx",
+            params={"oids": op_ids},
+        ).result_set
+        inputs_by_op: dict[str, dict[str, int | None]] = {}
+        for oid, xid, idx in input_rows:
+            if not oid or not xid:
+                continue
+            inputs_by_op.setdefault(oid, {})[xid] = idx
+        for oid, otype, odir in op_rows:
+            slots = inputs_by_op.get(oid) or {}
+            if from_id not in slots or to_id not in slots:
+                continue
+            if any(v is None for v in slots.values()):
+                existing_mech = str(otype)
+                break
+            ordered = [k for k, _ in sorted(slots.items(), key=lambda kv: (kv[1], kv[0]))]
+            if len(ordered) == 2:
+                existing_mech = str(otype)
+                break
+            fwd, bwd = direction_flows(odir)
+            mutual = bool(fwd and bwd)
+            if otype == "IMPL" or not mutual:
+                source_id = ordered[0]
+                if (from_id == source_id) != (to_id == source_id):
+                    existing_mech = str(otype)
+                    break
+            else:
+                existing_mech = str(otype)
+                break
     else:
         dir_rows = g.ro_query(
             "MATCH (a)-[r:IMPL|NAND|coherence]-(b) "

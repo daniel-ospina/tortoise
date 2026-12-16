@@ -1438,7 +1438,7 @@ def _collect_related_decisions(
         if not names_a_decision(props.get("eventKind")):
             continue
         seen.add(did)
-        sel_cnt = selected_count(g, did)
+        sel_cnt = _visible_selected_count(g, did, visibility)
         decisions.append({
             "decision_id": did,
             "title": props.get("name") or did,
