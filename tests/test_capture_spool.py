@@ -2302,8 +2302,9 @@ def test_an_unreadable_meta_is_kept_and_retried_never_quarantined(tmp_path):
     """
     entries = tmp_path / "entries"
     entries.mkdir(parents=True)
-    meta_path = entries / "locked.meta.json"
-    log_path = entries / "locked.turns.jsonl"
+    from tortoise.capture_spool import entry_key
+    meta_path = entries / f"{entry_key('sess-locked')}.meta.json"
+    log_path = entries / f"{entry_key('sess-locked')}.turns.jsonl"
     body = json.dumps({"version": 1, "session_id": "sess-locked", "harness": "pi"})
     meta_path.write_text(body, encoding="utf-8")
     log_path.write_text('{"role":"user","content":"keep me"}\n', encoding="utf-8")
@@ -5497,8 +5498,12 @@ def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(t
     the same write's prune then evicts a FILED entry to pay for bytes that are
     not on disk.
 
-    MUTATION THAT REDS THIS: sum `_entry_bytes(root, m["session_id"])` once per
-    meta instead of once per distinct session_id (in either predicate).
+    A disagreeing meta is an UNUSABLE meta (every reader addresses entries by
+    `entry_key(session_id)`), so it is counted through the unreadable class and
+    repaired — never treated as a second entry for that session.
+
+    MUTATION THAT REDS THIS: treat a meta whose file stem disagrees with its
+    `session_id` as a readable meta, or drop its bytes from the ceiling.
     """
     from tortoise.capture_spool import (
         _entries_dir,
@@ -5517,6 +5522,10 @@ def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(t
         encoding="utf-8",
     )
     on_disk = sum(p.stat().st_size for p in _entries_dir(unfiled_root).iterdir())
+    assert spool_saturated(
+        unfiled_root, Bounds(max_total_bytes=on_disk - 1), repair=False
+    ) is True, (
+        "the health read must see the disagreeing meta's bytes on disk")
     assert spool_saturated(
         unfiled_root, Bounds(max_total_bytes=on_disk + 1)) is False, (
         "a duplicate meta must not make the spool read as over its byte ceiling")

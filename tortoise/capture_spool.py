@@ -2917,9 +2917,20 @@ def _scan_spool(
             meta = json.loads(raw)
         except json.JSONDecodeError:
             meta = None
-        if not isinstance(meta, dict) or not isinstance(meta.get("session_id"), str) \
-                or not meta["session_id"]:
-            stem = path.name[: -len(".meta.json")]
+        stem = path.name[: -len(".meta.json")]
+        # #14359 shape 2: every reader/writer addresses an entry by
+        # `entry_key(session_id)`, so a meta whose file stem disagrees with its
+        # own `session_id` names an entry that is NOT the file on disk. Treating
+        # it as a second meta for that session both under-counted the duplicate
+        # file's bytes against the byte ceiling and inflated the entry count
+        # (`prune_spool` could evict a real filed entry for the phantom slot).
+        # It is an unusable meta, counted through the unreadable class like any
+        # other corrupt stem — never a duplicate entry.
+        usable = (isinstance(meta, dict)
+                  and isinstance(meta.get("session_id"), str)
+                  and bool(meta["session_id"])
+                  and stem == entry_key(meta["session_id"]))
+        if not usable:
             # ⛔ COLLECTED WHATEVER `repair` IS — the same rule the read class
             # above follows, for the same reason (#14347 review, cycle 2,
             # finding 2). A corrupt meta is an entry that occupies disk and that
@@ -2932,11 +2943,17 @@ def _scan_spool(
             corrupt.append(stem)
             if not repair:
                 continue
+            if not isinstance(meta, dict) or not isinstance(meta.get("session_id"), str) \
+                    or not meta["session_id"]:
+                why = ("meta has no usable session_id" if meta is not None
+                       else "meta is not valid JSON")
+            else:
+                why = ("meta session_id disagrees with its file name "
+                       f"({meta['session_id']!r} != stem)")
             discards.append(record_discard(root, {
                 "session_id": f"unreadable:{stem}",
                 "reason": DISCARD_CORRUPT,
-                "detail": ("meta has no usable session_id" if meta is not None
-                           else "meta is not valid JSON") + f": {path}",
+                "detail": f"{why}: {path}",
             }))
             # The corrupt META is removed (the ledger line is its evidence), but
             # the turn log is QUARANTINED, not deleted (#7708): the transcript

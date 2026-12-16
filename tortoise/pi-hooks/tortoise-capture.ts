@@ -2425,7 +2425,18 @@ export function listSpoolEntries(
       // Now this really IS a parse failure: the bytes were read and rejected.
       meta = undefined;
     }
-    if (!meta || typeof meta.session_id !== "string" || !meta.session_id) {
+    // #14359 shape 2: every reader/writer addresses an entry by
+    // `entryKey(session_id)`, so a meta whose file stem disagrees with its own
+    // `session_id` names an entry that is NOT the file on disk — treating it as
+    // a second meta for that session under-counted its bytes and inflated the
+    // entry count. It is an unusable meta, counted through the unreadable class
+    // like any other corrupt stem, never a duplicate entry.
+    if (
+      !meta ||
+      typeof meta.session_id !== "string" ||
+      !meta.session_id ||
+      name !== `${entryKey(meta.session_id)}.meta.json`
+    ) {
       const stem = name.replace(/\.meta\.json$/, "");
       // ⛔ COLLECTED WHATEVER `repair` IS — the same rule the read class above
       // follows. A corrupt meta is an entry that occupies disk and that
@@ -2436,11 +2447,17 @@ export function listSpoolEntries(
       // quarantine below are.
       corrupt.push(stem);
       if (!repair) continue;
+      const why =
+        meta && typeof meta.session_id === "string" && meta.session_id
+          ? `meta session_id disagrees with its file name (${JSON.stringify(meta.session_id)} != stem): ${path}`
+          : meta
+            ? `meta has no usable session_id: ${path}`
+            : `meta is not valid JSON: ${path}`;
       discards.push(
         recordDiscard(dir, {
           session_id: `unreadable:${stem}`,
           reason: DISCARD_CORRUPT,
-          detail: meta ? `meta has no usable session_id: ${path}` : `meta is not valid JSON: ${path}`,
+          detail: why,
         }),
       );
       // Remove the corrupt META, but QUARANTINE the turn log, not delete it

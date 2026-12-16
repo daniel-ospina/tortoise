@@ -4733,8 +4733,8 @@ test("an UNREADABLE meta is kept and retried, never quarantined or unlinked (#11
   // quarantine/unlink.
   const spool = tmpSpool();
   mkdirSync(join(spool, "entries"), { recursive: true });
-  const metaPath = join(spool, "entries", "locked.meta.json");
-  const logPath = join(spool, "entries", "locked.turns.jsonl");
+  const metaPath = join(spool, "entries", `${entryKey("sess-locked")}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey("sess-locked")}.turns.jsonl`);
   const meta = JSON.stringify({ version: 1, session_id: "sess-locked", harness: "pi" });
   writeFileSync(metaPath, meta);
   const turns = '{"role":"user","content":"keep me"}\n';
@@ -10991,8 +10991,12 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
   // admits a write and the same write's prune evicts a FILED entry to pay for
   // a copy that does not exist.
   //
-  // MUTATION THAT REDS THIS: sum per meta instead of per distinct session_id
-  // (in either `saturatedForMetas` or `pruneSpool`).
+  // A disagreeing meta is an UNUSABLE meta (every reader addresses entries by
+  // `entryKey(session_id)`), so it is counted through the unreadable class and
+  // repaired — never treated as a second entry for that session.
+  //
+  // MUTATION THAT REDS THIS: treat a meta whose file stem disagrees with its
+  // `session_id` as a readable meta, or drop its bytes from the ceiling.
   const saturatedSpool = tmpSpool();
   const unfiled = "sess-duplicate-meta";
   writeSpoolEntry(saturatedSpool, snapshot(unfiled));
@@ -11002,6 +11006,21 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
     readFileSync(unfiledMeta, "utf8"),
   );
   const unfiledSize = spoolEntryBytes(saturatedSpool, unfiled);
+  const entriesDir = join(saturatedSpool, "entries");
+  const diskBytes = readdirSync(entriesDir).reduce(
+    (sum, n) => sum + statSync(join(entriesDir, n)).size,
+    0,
+  );
+  assert.equal(
+    spoolSaturated(
+      saturatedSpool,
+      { maxEntries: 10, maxTotalBytes: diskBytes - 1 },
+      {},
+      { repair: false },
+    ),
+    true,
+    "the health read must see the disagreeing meta's bytes on disk",
+  );
   assert.equal(
     spoolSaturated(saturatedSpool, { maxEntries: 10, maxTotalBytes: unfiledSize + 1 }),
     false,
