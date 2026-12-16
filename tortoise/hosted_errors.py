@@ -263,6 +263,46 @@ def has_internal_error_markers(
                 or _EXCEPTION_NAME_RE.search(value))
 
 
+#: The customer-safe sentence a hosted intake-status read falls back to when a
+#: stored reason still carries infrastructure shapes (a legacy row written before
+#: the drain recorded CLASSES). The full text is in the server log.
+_HOSTED_INTAKE_REASON_FALLBACK = (
+    "capture processing failed — details are in the server log")
+
+#: Shapes a curated intake failure CLASS never carries. A reason that still has
+#: one after redaction is a raw exception message from an older writer, so it is
+#: replaced rather than published.
+_UNSAFE_REASON_SHAPES = re.compile(r"[/\\:{}\[\]'\"\n\r\x00]")
+
+
+def sanitize_hosted_intake_reason(raw: object) -> str | None:
+    """The PUBLIC form of an intake row's ``last_error`` (#14707 review F1).
+
+    ``GET /v1/sessions/{id}`` is the 202's advertised ``status_url`` and
+    ``/health`` is unauthenticated, so neither may carry a raw exception
+    message: the drain's own faults name a staged filesystem path, a graph id or
+    a driver/provider message (#16026). The drain now records a curated CLASS
+    (``code (status)``); this boundary scrubs a legacy/raw value on the way out
+    and falls back to a generic sentence when any infrastructure shape survives.
+    """
+    if raw is None:
+        return None
+    try:
+        text = raw if isinstance(raw, str) else str(raw)
+    except Exception:  # noqa: BLE001, RUF100 — hostile __str__ is not our failure
+        return _HOSTED_INTAKE_REASON_FALLBACK
+    if not text:
+        return text
+    with contextlib.suppress(Exception):
+        from tortoise.security import redact_for_publication
+
+        text = redact_for_publication(text, redact_paths=True)
+    if (has_internal_error_markers(text)
+            or _UNSAFE_REASON_SHAPES.search(text)):
+        return _HOSTED_INTAKE_REASON_FALLBACK
+    return text[:200]
+
+
 # ── hosted capture: errors, warnings, the dashboard sub-line ─────────────────
 
 
