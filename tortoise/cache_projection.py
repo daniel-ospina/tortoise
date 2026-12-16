@@ -3731,38 +3731,48 @@ def apply_event_stream_folds(
     # name and must stay untouched). Distinct from `by_id` (state ops + birth,
     # label-matched) — this coordinate is an EventRecorded's own target id.
     by_object_id: dict[str, list[LifecycleEvent]] = {}
-    # #16224: how many Objects hold each display name in the node set this
-    # fold is given. A LEGACY connector event (no `targetObjectId`) is keyed by
-    # name; a name held by more than one Object is ambiguous, and the replay
-    # refuses to fold it rather than folding every carrier (the live fold's
-    # `resolve_fold_name` refuses too). Count ALL carriers, not live ones: an
-    # imported Object closed earlier and a live manual `pm:issue` still collide
-    # on the name, and folding the lone live one would be the exact unrelated-
-    # item damage #16224 reports.
-    # #16224: count only LIVE Object carriers, matching the live resolver's
-    # `resolve_fold_name` (which excludes terminal holders: a name held by one
-    # terminal and one live carrier resolves the live one). Counting terminal
-    # carriers too would make the replay refuse a name the live fold resolves —
-    # a live/replay split. `object_keys` still includes every Object (the
-    # stale-id existence test is ANY-status, like `_object_id_exists`).
+    # #16224: count LIVE Object carriers by display name in the node set this
+    # fold is given, mirroring the live resolver (`resolve_fold_name` uses
+    # `live._terminal_excluded`: status in TERMINAL_EXCLUDED_STATUSES, an
+    # `outdated` flag, `isClosed`, or a terminal pipeline slot). A legacy or
+    # stale-id connector event resolves only when the name has exactly one live
+    # holder; the ONE exception is a REOPENING fold (`builtin_fold_reopens`),
+    # whose live arm also targets a single registered closed incarnation
+    # (`reopen` + one any-status holder, status word not terminal).
+    from tortoise.live import (
+        TERMINAL_EXCLUDED_STATUSES,
+        TERMINAL_STAGE_SLOT,
+    )
+    from tortoise.status_folds import builtin_fold_reopens
+
     def _object_is_live(node: Any) -> bool:
         props = node.props
-        return not (
-            _is_terminal_object_word(props.get("status"))
-            or props.get("outdated") is True
-            or props.get("isClosed") is True
-            or props.get("pipelineSlot") == "terminal"
-        )
+        status = props.get("status")
+        if isinstance(status, str) and status in TERMINAL_EXCLUDED_STATUSES:
+            return False
+        outdated = props.get("outdated")
+        if outdated is not None and outdated is not False:
+            return False
+        is_closed = props.get("isClosed")
+        if is_closed is not None and is_closed is not False:
+            return False
+        slot = props.get("pipelineSlot")
+        return not (isinstance(slot, str) and slot == TERMINAL_STAGE_SLOT)
 
     object_name_counts: dict[str, int] = {}
+    object_name_all_counts: dict[str, int] = {}
     object_keys: set[str] = set()
     for _node in nodes_t:
         if _node.label == "Object":
             if isinstance(_node.key, str):
                 object_keys.add(_node.key)
             _nm = _node.props.get("name")
-            if isinstance(_nm, str) and _nm and _object_is_live(_node):
-                object_name_counts[_nm] = object_name_counts.get(_nm, 0) + 1
+            if isinstance(_nm, str) and _nm:
+                object_name_all_counts[_nm] = (
+                    object_name_all_counts.get(_nm, 0) + 1)
+                if _object_is_live(_node):
+                    object_name_counts[_nm] = (
+                        object_name_counts.get(_nm, 0) + 1)
     for event in sorted(events, key=lambda e: e.seq):
         # #16224: the live fold honours a carried `targetObjectId` ONLY when
         # that Object exists (`_object_id_exists`) and falls back to name
@@ -3775,14 +3785,22 @@ def apply_event_stream_folds(
             by_object_id.setdefault(event.target_object_id, []).append(event)
             # `about_entities` stay loose by-name mentions (the live fold's
             # `about_names` arm folds them by name); only the explicit `object`
-            # is pinned to the stable id.
+            # is pinned to the stable id. Live `_targets()` skips `about ==
+            # name` (`entities.py::_fold_object_status`), so a repeated name
+            # must not hand the event to a same-named manual carrier.
             for _about in event.about_names:
                 if isinstance(_about, str) and _about \
+                        and _about != event.object_name \
                         and object_name_counts.get(_about, 0) == 1:
                     by_target.setdefault(_about, []).append(event)
         else:
+            _reopens = builtin_fold_reopens(event.event_kind)
             for name, _explicit in event.targets():
-                if object_name_counts.get(name, 0) == 1:
+                _live = object_name_counts.get(name, 0)
+                _all = object_name_all_counts.get(name, 0)
+                _resolvable = (_live == 1) or (
+                    _explicit and _reopens and _live == 0 and _all == 1)
+                if _resolvable:
                     by_target.setdefault(name, []).append(event)
         if event.target_id:
             by_id.setdefault(event.target_id, []).append(event)
@@ -3796,7 +3814,6 @@ def apply_event_stream_folds(
         BUILTIN_CONNECTOR_PIPELINE,
         BUILTIN_CONNECTOR_PIPELINE_KEY,
         FOLD_AXIS_STAGE,
-        builtin_fold_reopens,
         builtin_fold_stage,
     )
 
@@ -3816,7 +3833,16 @@ def apply_event_stream_folds(
         # id-coordinated events (by_id_for / by_object_id_for) remain
         # addressable regardless of terminal state.
         if node.label == "Object" and not _object_is_live(node):
-            events_for = None
+            # A non-live carrier keeps only a REOPENING name-keyed event and
+            # only when it is the sole registered carrier (the live
+            # `_reopen_targets_closed` arm). Every other name-keyed fold folds
+            # live holders only.
+            _all = (object_name_all_counts.get(name, 0)
+                    if isinstance(name, str) else 0)
+            events_for = tuple(
+                e for e in (events_for or ())
+                if _all == 1 and builtin_fold_reopens(e.event_kind)
+            ) or None
         # #9974: the id-keyed half — an explicit `restatus` names its target by the
         # stable id (`MATCH (n:$label {id:$rid}) SET n += $state`), and so does a
         # CREATION record (its snapshot key is the `id`) — not by name —

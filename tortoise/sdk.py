@@ -10322,7 +10322,10 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # (or forge one onto a victim Object), so it is server-managed like the two
     # discriminators above: hard-reject, never strip. The indexer writes it
     # through `_apply_and_journal`, which never re-enters this intake.
-    if "targetObjectId" in props:
+    # ⛔ equality-by-iteration, not `"targetObjectId" in props`: a `str`
+    # subclass can override `__hash__` so membership misses while JSON
+    # serializes the key as the plain string the fold then reads.
+    if any(k == "targetObjectId" for k in props):
         raise ValueError(
             "'targetObjectId' is a server-managed connector replay coordinate "
             "and cannot be set via props."

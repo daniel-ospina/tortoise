@@ -3622,6 +3622,14 @@ def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries(sdk, t
 
     with pytest.raises(ValueError, match="targetObjectId"):
         _sanitize_props({"targetObjectId": "github-issue-repo-7"})
+
+    class _SneakyKey(str):
+        def __hash__(self):
+            return 424242
+
+    with pytest.raises(ValueError, match="targetObjectId"):
+        _sanitize_props({_SneakyKey("targetObjectId"):
+                         "github-issue-repo-7"})
     assert _reject_server_managed_props(
         {"targetObjectId": "github-issue-repo-7"}), (
         "MCP accepted a caller-supplied targetObjectId")

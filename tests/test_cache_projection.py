@@ -3074,6 +3074,91 @@ def test_a_carried_stable_id_folds_the_one_object_not_every_same_named_carrier()
         "close — `target_object_id` must pin the fold to the imported Object")
 
 
+def test_a_lone_position_terminal_carrier_is_reopened_by_a_legacy_reopen_event():
+    """#16224 review 6: live's `_reopen_targets_closed` arm is mirrored.
+
+    A single registered closed incarnation (isClosed/terminal slot, status not
+    terminal) is reopened by a legacy `github.issue.reopened` event even with no
+    live holder — the live fold explicitly makes that name reachable.
+    """
+    terminal = cp.node_from_row(
+        "Object", {"id": "github-issue-r-7", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {
+                       "isClosed": True, "pipelineSlot": "terminal",
+                       "pipelineStageId": "done",
+                       "pipelineKey": "core:workitem"}})
+    reopen = cp.LifecycleEvent(seq=1, event_kind="github.issue.reopened",
+                               object_name="repo#7")
+    folded = cp.apply_event_stream_folds((terminal,), (reopen,))
+    _assert_folded_stage(folded[0].props, "in_progress", closed=False)
+
+
+def test_replay_liveness_matches_strict_boolean_position_and_outdated_status():
+    """#16224 review 6: strict boolean `isClosed`/`outdated` and `outdated`
+    status match the live predicate (`coalesce(n.isClosed, false) = false`).
+
+    A non-boolean `1` and a terminal-excluded status word make a carrier
+    non-live, so a legacy close folds only the truly live same-named carrier.
+    """
+    not_live = cp.node_from_row(
+        "Object", {"id": "o-not-live", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {"isClosed": 1}})
+    live = cp.node_from_row(
+        "Object", {"id": "o-live", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                              object_name="repo#7")
+    folded = cp.apply_event_stream_folds((not_live, live), (close,))
+    by_key = {n.key: n.props for n in folded}
+    _assert_folded_stage(by_key["o-live"], "done", closed=True,
+                         outcome="completed")
+    assert "pipelineStageId" not in by_key["o-not-live"], (
+        "a non-boolean isClosed=1 carrier was treated as live")
+    # A status in TERMINAL_EXCLUDED_STATUSES but not the Object word list
+    # (`outdated`) is non-live to the resolver too.
+    outdated = cp.RecordNode(
+        label="Object", key="o-outdated",
+        props={"id": "o-outdated", "name": "solo#7",
+               "object_kind": "pm:issue", "status": "outdated"})
+    close_solo = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                                   object_name="solo#7")
+    folded_solo = cp.apply_event_stream_folds((outdated,), (close_solo,))
+    assert "pipelineStageId" not in folded_solo[0].props, (
+        "a status='outdated' carrier was folded by a legacy name event")
+
+
+def test_an_id_pinned_event_does_not_fold_a_same_named_carrier_via_repeated_about():
+    """#16224 review 6: live `_targets()` skips `about == object_name`.
+
+    An id-pinned event whose `about_entities` repeats its display name must not
+    hand a same-named live carrier to the pack-declared fold.
+    """
+    from tortoise.status_folds import StatusFoldIndex
+
+    index = StatusFoldIndex()
+    index.by_event = {"disbursement": [("venture:tranche", "released")]}
+    index.statuses_by_kind = {"venture:tranche": ("pending", "released")}
+    index.lifecycle_kinds = frozenset(index.statuses_by_kind)
+    index.kind_forms = frozenset({"venture:tranche", "tranche"})
+    target = cp.node_from_row(
+        "Object", {"id": "github-issue-r-7", "name": "repo#7",
+                   "object_kind": "tranche",
+                   "props": {"isClosed": True, "pipelineSlot": "terminal"}})
+    manual = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "repo#7",
+                   "object_kind": "tranche", "props": {}})
+    event = cp.LifecycleEvent(
+        seq=1, event_kind="disbursement", object_name="repo#7",
+        about_names=("repo#7",),
+        target_object_id="github-issue-r-7")
+    folded = cp.apply_event_stream_folds(
+        (target, manual), (event,), index=index)
+    by_key = {n.key: n.props for n in folded}
+    assert by_key["github-issue-r-7"].get("status") == "released"
+    assert "status" not in by_key["manual-1"], (
+        "a repeated about name folded the same-named manual carrier")
+
+
 def test_a_position_terminal_carrier_is_not_reopened_by_a_legacy_name_fold():
     """#16224 review 5: terminal-by-position carriers are excluded from
     legacy name-keyed folds and the fold is idempotent on re-fold.
