@@ -88,6 +88,15 @@ from tortoise.state_intent import (
 # `ERR_UNAUTHORIZED` one 12 lines down — a name the archived tool needs at RUNTIME, not
 # the tool itself. Delete both this import and the archive record together, or neither.
 from tortoise.live import is_terminal_status as _is_terminal_status  # noqa: F401  (archived-handler dependency)  # #12502/#13034
+from tortoise.write_idempotency import (
+    WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S as _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
+    IdempotencyAmbiguous as _IdempotencyAmbiguous,
+    IdempotencyInFlight as _IdempotencyInFlight,
+    IdempotencyStoreUnavailable as _IdempotencyStoreUnavailable,
+    execute_idempotent as _execute_idempotent,
+    graph_identity_for_sdk as _graph_identity_for_sdk,
+    normalize_idempotency_key as _normalize_idempotency_key,
+)
 from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
                                _current_scopes, _current_legacy_full_access,
                                _current_graph_id, _transport_mode, _tool_group,
@@ -1684,6 +1693,12 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
     missing from it. The default is FAIL-CLOSED — a name the registry cannot
     resolve is never advertised as safe to repeat.
     """
+    # #13173 Step 2: an explicit idempotency_key arms the write-surface replay
+    # contract, so repeating a keyed call is safe even where the operation's
+    # own idempotent_hint is false (e.g. operator writes have no dedup). Only
+    # honoured where the handler's signature actually accepts the parameter.
+    if _arguments_carry_idempotency_key(name, arguments):
+        return True
     entry = get_tool_by_name().get(name)
     if entry is None:
         return False
@@ -4838,6 +4853,14 @@ ERR_BUNDLE_INVALID = -32008
 # reaches the SDK): invalid granularity / promotion_policy on tortoise_ingest
 # return {error, code: ERR_INVALID} naming the valid values (E2E-8.3 pin).
 ERR_INVALID = -32003
+# #13173 Step 2: a same-key write is still in flight — retryable conflict, NOT
+# a malformed-argument refusal (ERR_INVALID would tell clients not to retry).
+ERR_IDEMPOTENCY_IN_FLIGHT = -32010
+# The idempotency ledger's cross-process lock could not be established (fail
+# closed) — retryable, never a successful unkeyed fallback.
+ERR_IDEMPOTENCY_STORE_UNAVAILABLE = -32011
+# A stale primary claim has an unknown commit outcome — NOT retryable blindly.
+ERR_IDEMPOTENCY_AMBIGUOUS = -32012
 
 
 # #1486 (code-review P1): server-managed node properties tenant props must
@@ -5100,6 +5123,109 @@ def _parse(v: Any) -> Any:
     return v
 
 
+def _idempotency_scope(sdk) -> tuple[str, str]:
+    """The ``(org_id, graph_id)`` scope for a keyed MCP write.
+
+    Reads the request's resolved context (set by the auth middleware / graph
+    resolver), falling back to the SDK's own graph identity. Never client input.
+    """
+    org_id = _current_org_id.get() or "base"
+    graph_ref = _mcp_auth._current_graph_namespace.get() or None
+    graph_id = _graph_identity_for_sdk(sdk, graph_ref=graph_ref)
+    return str(org_id), graph_id
+
+
+def _trim_idempotent_mcp_result(result):
+    """Drop bulky derived fields (e.g. the 384-float embedding) from a cached
+    replay result so the ledger stays small; the keyed call and its replay both
+    return the trimmed result."""
+    if isinstance(result, dict) and isinstance(result.get("embedding"), list):
+        return {k: v for k, v in result.items() if k != "embedding"}
+    return result
+
+
+def _run_idempotent_write(operation: str, idempotency_key: str, sdk,
+                          write_fn):
+    """Run an MCP write under an explicit idempotency key (#13173 Step 2).
+
+    An empty/None key is a direct pass-through so unkeyed calls keep their
+    existing semantics. A cached result replays verbatim; an in-flight peer
+    raises ``_IdempotencyInFlight``, surfaced as a retryable refusal rather
+    than minting a duplicate. Do NOT cache ``_SafeError`` results — a failed
+    write must remain retryable under the same key.
+    """
+    org_id, graph_id = _idempotency_scope(sdk)
+    try:
+        return _execute_idempotent(
+            org_id=org_id,
+            graph_id=graph_id,
+            operation=operation,
+            idempotency_key=idempotency_key,
+            write_fn=write_fn,
+            should_cache=lambda result: not isinstance(result, _SafeError),
+            cache_transform=_trim_idempotent_mcp_result,
+        )
+    except _IdempotencyAmbiguous as exc:
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_AMBIGUOUS,
+            "retryable": False,
+        })
+    except _IdempotencyInFlight as exc:
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_IN_FLIGHT,
+            "retryable": True,
+            "retry_after": _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
+        })
+    except _IdempotencyStoreUnavailable as exc:
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_STORE_UNAVAILABLE,
+            "retryable": True,
+            "retry_after": _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
+        })
+    except ValueError as exc:
+        # confirm()/mark_pending() refuse a claim that is no longer owned
+        # (stale reclaim) with ValueError; never let that escape the handler's
+        # structured-dict contract.
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_AMBIGUOUS,
+            "retryable": False,
+        })
+
+
+def _arguments_carry_idempotency_key(name: str, arguments) -> bool:
+    """Whether this call supplies a non-empty ``idempotency_key`` to a door
+    whose signature actually accepts one.
+
+    Used by :func:`_write_retry_safety`: an explicit key makes a keyed write
+    safe to repeat ONLY where the handler honours it. The signature read keeps
+    this from advertising retry safety for a parameter the handler drops.
+    """
+    if not isinstance(arguments, dict):
+        return False
+    value = arguments.get("idempotency_key")
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        if not _normalize_idempotency_key(value):
+            return False
+    except (TypeError, ValueError):
+        # An invalid/oversized key is refused by the handler before any write,
+        # so the call is not a keyed write whose repeat is replay-safe.
+        return False
+    fn = globals().get(name)
+    if fn is None:
+        return False
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "idempotency_key" in params
+
+
 def _tag_gate(props: dict | None) -> dict | None:
     """The #329 tag batch cap + value validation — ONE spelling (#11609).
 
@@ -5175,7 +5301,8 @@ def tortoise_create_point(kind: str, content: str,
                           credibility: str | int | float | None = None,
                           props: Any = None,
                           dedup: bool = True,
-                          goalState: str | None = None) -> dict:
+                          goalState: str | None = None,
+                          idempotency_key: str | None = None) -> dict:
     """Create a Point node (statement, decision, vision, hypothesis, etc.).
 
     On a successful write from an incomplete org, records the onboarding
@@ -5204,11 +5331,21 @@ def tortoise_create_point(kind: str, content: str,
 
     → See /skill:tortoise-graph-reasoning for pointKind guidance:
       evidence is a role (not a kind), use Source for provenance.
+
+    idempotency_key (#13173 Step 2, owner-approved 2026-12-16) — optional
+    client key scoped per (org, graph, operation). A replay with the same key
+    returns the originally created Point without minting a duplicate, even if
+    the first attempt was refused at the transport wait bound. Omitted/blank
+    keeps the pre-existing behaviour unchanged (including dedup=False).
     """
     props = _parse(props)
     _reject = _reject_server_managed_props(props)
     if _reject:
         return _SafeError({"error": _reject, "code": ERR_INVALID})
+    try:
+        _idem_key = _normalize_idempotency_key(idempotency_key)
+    except (TypeError, ValueError) as exc:
+        return _SafeError({"error": str(exc), "code": ERR_INVALID})
     merged = dict(props or {})
     if authoredBy:
         merged["authoredBy"] = authoredBy
@@ -5252,24 +5389,33 @@ def tortoise_create_point(kind: str, content: str,
     # A door is opted in with its own proof, never by inheriting this one;
     # `tests/test_13829_cache_cap_at_fold.py` enumerates the opted-in call sites
     # so a future consolidation cannot orphan the declaration again.
-    result = _safe(_quota_gated(_get_org_sdk()._create_point, "points",
-                                abuse_weight=1, truth_carried=True), kind, content, **merged)
-    # #3926: gate on the typed failure result, never on key presence — a user
-    # prop named "error" must not suppress the onboarding observation.
-    if not isinstance(result, _SafeError):
-        # #3784/#3916: only a decision-shaped write observes the decision
-        # step. Read the PERSISTED pointKind when the write returned one (the
-        # server must observe what was recorded, not what was asked for), then
-        # match the set BOTH documented decide protocols file — `decision` or
-        # `option` (see DECISION_SHAPED_POINT_KINDS). Any other kind observes
-        # no decision: `criterion`/`evidence` are reasons for the choice, not
-        # the choice, and a plain `statement` is the setup prompt (#3784).
-        _recorded_kind = (result.get("pointKind") if isinstance(result, dict)
-                          else kind)
-        _maybe_onboarding_auto_complete(
-            decision_observed=(str(_recorded_kind or kind).strip().lower()
-                               in DECISION_SHAPED_POINT_KINDS))
-    return result
+    sdk = _get_org_sdk()
+    _gated_create_point = _quota_gated(
+        sdk._create_point, "points", abuse_weight=1, truth_carried=True)
+
+    def _write() -> dict:
+        result = _safe(_gated_create_point, kind, content, **merged)
+        # #3926: gate on the typed failure result, never on key presence — a user
+        # prop named "error" must not suppress the onboarding observation.
+        if not isinstance(result, _SafeError):
+            # #3784/#3916: only a decision-shaped write observes the decision
+            # step. Read the PERSISTED pointKind when the write returned one (the
+            # server must observe what was recorded, not what was asked for), then
+            # match the set BOTH documented decide protocols file — `decision` or
+            # `option` (see DECISION_SHAPED_POINT_KINDS). Any other kind observes
+            # no decision: `criterion`/`evidence` are reasons for the choice, not
+            # the choice, and a plain `statement` is the setup prompt (#3784).
+            _recorded_kind = (result.get("pointKind") if isinstance(result, dict)
+                              else kind)
+            _maybe_onboarding_auto_complete(
+                decision_observed=(str(_recorded_kind or kind).strip().lower()
+                                   in DECISION_SHAPED_POINT_KINDS))
+        return result
+
+    if not _idem_key:
+        return _write()
+    return _run_idempotent_write(
+        "mcp.tortoise_create_point", _idem_key, sdk, _write)
 
 
 #: The SDK keyword-only switches a remote caller must never set. Named
@@ -8566,7 +8712,8 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                            batch_id: str | None = None,
                            entity_label: str | None = None,
                            source_kind: str | None = None,
-                           promote_source: bool = True) -> dict:
+                           promote_source: bool = True,
+                           idempotency_key: str | None = None) -> dict:
     """Connect two nodes — **the relation decides how** (#11609 lane P7, row 19).
 
     ONE linking verb absorbing `tortoise_create_edge` and `tortoise_create_operator`
@@ -8610,7 +8757,18 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
     `unidirectional` for a directed attack). `operator` is the ONE explicit
     override, because IMPL/NAND is the only relation with two legitimate
     storages; `None` means "decide from the relation".
+
+    idempotency_key (#13173 Step 2, owner-approved 2026-12-16) — optional
+    client key scoped per (org, graph, operation). A replay with the same key
+    returns the originally created operator/edge without minting a duplicate,
+    including on the operator arm (`operator=True`/list targets) which has no
+    content dedup of its own. Omitted/blank keeps the pre-existing behaviour
+    unchanged (distinct unkeyed operators are never folded together).
     """
+    try:
+        _idem_key = _normalize_idempotency_key(idempotency_key)
+    except (TypeError, ValueError) as exc:
+        return _SafeError({"error": str(exc), "code": ERR_INVALID})
     parsed_to = _parse(target_ids if target_ids is not None else to_id)
     if parsed_to is None:
         return _SafeError({"error": (
@@ -8701,12 +8859,21 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                     "meaning separately."),
                     "code": ERR_INVALID})
             op_type, semantics = SEMANTICS_MECHANISMS[door_meaning], door_meaning
-        return _safe(
-            _quota_gated(sdk._create_operator, "points",
-                         abuse_weight=1, truth_carried=True),
-            op_type, from_id, targets, label=label,
-            direction=direction or "bidirectional",
-            promote_source=promote_source, semantics=semantics)
+        _gated_create_operator = _quota_gated(
+            sdk._create_operator, "points",
+            abuse_weight=1, truth_carried=True)
+
+        def _write_operator():
+            return _safe(
+                _gated_create_operator,
+                op_type, from_id, targets, label=label,
+                direction=direction or "bidirectional",
+                promote_source=promote_source, semantics=semantics)
+        if not _idem_key:
+            return _write_operator()
+        return _run_idempotent_write(
+            "mcp.tortoise_link_entities.operator", _idem_key, sdk,
+            _write_operator)
 
     # ── The single-target arm: the SDK's own dispatch ──────────────────────
     # ⛔ QUOTA-GATED LIKE THE OPERATOR ARM ABOVE (#11609 P7 review, P1). The door
@@ -8733,14 +8900,22 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
     # is the whole live rule here. Passing a flat 1 would over-count the plain-edge
     # majority; passing none under-counts the operator half. The helper reads the SDK's
     # own dispatch table, so the two spellings cannot drift.
-    return _safe(_quota_gated(sdk.link_entities, "points",
-                              abuse_weight=_link_entities_scalar_abuse_weight,
-                              truth_carried=_link_entities_truth_carried),
-                 relation, from_id, targets[0],
-                 operator=op_flag, direction=direction, confidence=confidence,
-                 weight=weight, label=label, batch_id=batch_id,
-                 entity_label=entity_label, source_kind=source_kind,
-                 promote_source=promote_source)
+    _gated_scalar = _quota_gated(
+        sdk.link_entities, "points",
+        abuse_weight=_link_entities_scalar_abuse_weight,
+        truth_carried=_link_entities_truth_carried)
+
+    def _write_scalar():
+        return _safe(_gated_scalar,
+                     relation, from_id, targets[0],
+                     operator=op_flag, direction=direction, confidence=confidence,
+                     weight=weight, label=label, batch_id=batch_id,
+                     entity_label=entity_label, source_kind=source_kind,
+                     promote_source=promote_source)
+    if not _idem_key:
+        return _write_scalar()
+    return _run_idempotent_write(
+        "mcp.tortoise_link_entities.edge", _idem_key, sdk, _write_scalar)
 
 
 def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict:

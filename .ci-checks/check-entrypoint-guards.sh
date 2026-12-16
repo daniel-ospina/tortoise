@@ -62,7 +62,7 @@ echo ""
 echo "== check: present cache + no override exits 0 (guards don't over-reject) =="
 mkdir -p "$TMPHF/models--BAAI--bge-small-en-v1.5"
 HF_HOME="$TMPHF" SENTENCE_TRANSFORMERS_HOME="$TMPHF" run_case \
-  "present cache exits 0" 0 "skipping embedding pre-warm"
+  "present cache exits 0" 0 "skipping embedder boot pre-warm"
 
 echo ""
 if [ "$FAIL" -gt 0 ]; then

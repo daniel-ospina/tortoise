@@ -373,6 +373,10 @@ export TORTOISE_INGEST_BASE_DIR="${TORTOISE_INGEST_BASE_DIR:-/data/ingest}"
 # {TORTOISE_EVENT_LOG_BASE_DIR}/{graph}/events.jsonl.
 export TORTOISE_EVENT_LOG_BASE_DIR="${TORTOISE_EVENT_LOG_BASE_DIR:-/data/events}"
 
+# #13173 Step 2: write-surface idempotency ledger on the persistent volume so
+# a post-restart replay returns the original result instead of minting again.
+export TORTOISE_WRITE_IDEMPOTENCY_DIR="${TORTOISE_WRITE_IDEMPOTENCY_DIR:-/data/idempotency}"
+
 # ── #12926: the two embedding switches, as BOOT defaults ──────────────────
 # This entrypoint is executed by the image and its exports ARE the process
 # environment for a hosted boot, so it is a deployment channel in its own right:
