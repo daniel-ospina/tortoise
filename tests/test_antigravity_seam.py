@@ -41,6 +41,7 @@ that payload are not.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -1217,6 +1218,85 @@ def test_an_unreadable_transcript_is_a_named_failure(tmp_path):
     with pytest.raises(ValueError) as excinfo:
         parse_antigravity(tmp_path / "nope.jsonl")
     assert "cannot read session file" in str(excinfo.value)
+
+
+def test_the_parser_unwraps_the_user_request_envelope(tmp_path):
+    """#16033: live `USER_INPUT.content` is an envelope, not the prompt. The
+    user's actual words are the `<USER_REQUEST>` body; `<ADDITIONAL_METADATA>`
+    and `<USER_SETTINGS_CHANGE>` blocks are scaffold and must be dropped, a
+    metadata/settings-only turn has no prompt and is dropped, and a literal
+    `<USER_REQUEST>` the user typed inside plain prose must survive.
+    """
+    path = tmp_path / "transcript.jsonl"
+    path.write_text("\n".join([
+        json.dumps({"type": "USER_INPUT",
+                    "content":
+                        "<USER_REQUEST>How should we proceed?</USER_REQUEST>"
+                        "<ADDITIONAL_METADATA>env</ADDITIONAL_METADATA>"
+                        "<USER_SETTINGS_CHANGE>theme</USER_SETTINGS_CHANGE>"}),
+        json.dumps({"type": "USER_INPUT",
+                    "content":
+                        "<ADDITIONAL_METADATA>env</ADDITIONAL_METADATA>"
+                        "<USER_SETTINGS_CHANGE>theme</USER_SETTINGS_CHANGE>"}),
+        json.dumps({"type": "USER_INPUT",
+                    "content": "explain the literal <USER_REQUEST> tag please"}),
+        json.dumps({"type": "PLANNER_RESPONSE",
+                    "content": "Here is the plan."}),
+    ]), encoding="utf-8")
+    assert parse_antigravity(path) == [
+        {"role": "user", "content": "How should we proceed?"},
+        {"role": "user",
+         "content": "explain the literal <USER_REQUEST> tag please"},
+        {"role": "assistant", "content": "Here is the plan."},
+    ]
+
+
+def test_the_parser_prefers_the_full_sibling_transcript(tmp_path):
+    """#16033: the hook payload names the COMPACT `transcript.jsonl`, whose
+    long content is clipped and flagged in `truncated_fields`. When a sibling
+    `transcript_full.jsonl` exists it is read instead — full text, no
+    truncation notice.
+    """
+    compact = tmp_path / "transcript.jsonl"
+    full = tmp_path / "transcript_full.jsonl"
+    compact.write_text(json.dumps({
+        "type": "USER_INPUT",
+        "content": "<USER_REQUEST>clipped mid-sent</USER_REQUEST>",
+        "truncated_fields": ["content"],
+    }) + "\n", encoding="utf-8")
+    full.write_text(json.dumps({
+        "type": "USER_INPUT",
+        "content": "<USER_REQUEST>the complete user prompt</USER_REQUEST>",
+    }) + "\n", encoding="utf-8")
+    assert parse_antigravity(compact) == [
+        {"role": "user", "content": "the complete user prompt"},
+    ]
+
+
+def test_the_parser_surfaces_truncated_content_without_a_full_sibling(
+        tmp_path, caplog):
+    """#16033: when only the COMPACT `transcript.jsonl` exists, a kept record
+    whose `truncated_fields` names `content` is filed with an explicit notice
+    and a warning — never silently as if complete.
+    """
+    path = tmp_path / "transcript.jsonl"
+    path.write_text("\n".join([
+        json.dumps({"type": "USER_INPUT",
+                    "content": "<USER_REQUEST>clipped mid-sent</USER_REQUEST>",
+                    "truncated_fields": ["content"]}),
+        json.dumps({"type": "PLANNER_RESPONSE",
+                    "content": "a full assistant reply"}),
+    ]), encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="tortoise.session_import"):
+        turns = parse_antigravity(path)
+    assert turns == [
+        {"role": "user",
+         "content": ("clipped mid-sent\n[truncated in compact transcript.jsonl; "
+                     "sibling transcript_full.jsonl unavailable]")},
+        {"role": "assistant", "content": "a full assistant reply"},
+    ]
+    assert any("truncated content" in rec.getMessage()
+               for rec in caplog.records), caplog.records
 
 
 def test_the_cli_dry_run_uninstall_claims_nothing(tmp_path):
