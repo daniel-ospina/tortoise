@@ -46577,22 +46577,35 @@ class TortoiseSDK:
             rank += 1
             row["rank"] = rank
 
+        def _filter_id_list(values):
+            if visibility is None or not isinstance(values, list):
+                return values
+            return [v for v in values if _admitted(v)]
+
+        boundary_filtered = scenario.get("boundary")
+        if visibility is not None and isinstance(boundary_filtered, dict):
+            boundary_filtered = dict(boundary_filtered)
+            filtered_boundary_ids = _filter_id_list(boundary_filtered.get("ids"))
+            boundary_filtered["ids"] = filtered_boundary_ids
+            if isinstance(filtered_boundary_ids, list):
+                boundary_filtered["count"] = len(filtered_boundary_ids)
+
         return {
             "decision_id": decision_id,
             # ⛔ ``selected`` IS A LIST (#15195): the selection is one ``selectedIn``
             # edge per chosen option, so a decision that ratified a pool reports
             # all of them. The old single ``outcome`` string could not.
-            "selected": list(roles_result["selected"]),
+            "selected": [oid for oid in roles_result["selected"] if _admitted(oid)],
             "options": options,
             "menu": {
                 "size": len(menu),
-                "selected_not_in_menu": roles_result["selected_not_in_menu"],
+                "selected_not_in_menu": _filter_id_list(roles_result["selected_not_in_menu"]),
             },
             "basis": scenario_basis,
-            "boundary": scenario.get("boundary"),
-            "scope": scenario.get("scope"),
-            "non_participating": scenario.get("non_participating"),
-            "unresolved": scenario.get("unresolved"),
+            "boundary": boundary_filtered,
+            "scope": _filter_id_list(scenario.get("scope")),
+            "non_participating": _filter_id_list(scenario.get("non_participating")),
+            "unresolved": _filter_id_list(scenario.get("unresolved")),
         }
 
     # ── Lifecycle ─────────────────────────────────────────────────

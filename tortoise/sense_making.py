@@ -49,6 +49,7 @@ from .goal_judgement import (
 )
 from .live import (
     EPISTEMIC_LABELS,
+    direction_flows,
     is_terminal_status,
     status_as_reported,
 )
@@ -582,10 +583,13 @@ def _edge_signal_label(
     mechanism: str,
     src_belief: float | None,
     mitigations: Sequence[Mapping[str, Any]],
+    predicate: str | None = None,
 ) -> tuple[str, float]:
     """Weighted epistemic signal label (NEVER raw +2/-1 counts)."""
     if mechanism == "related":
         return "Related", 0.0
+    if predicate and predicate not in _ARGUMENT_PREDICATES and mechanism != "coherence":
+        return _edge_display_label(predicate, mechanism=mechanism), 0.0
     if not isinstance(src_belief, (int, float)):
         # EP-state honesty: an unmeasured/absent source has no belief to
         # weigh. Never fabricate the neutral 0.5 as a support/refute weight.
@@ -960,16 +964,12 @@ def _collect_indicator_surface(
     *,
     registry: Any = None,
     visibility: ReadVisibilityPolicy | None = None,
+    include_drafts: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     indicator_kinds = (
         set(registry.read_filter_kinds("indicator"))
         if registry is not None
         else {"indicator", "core:indicator", "dev:doraMetric"}
-    )
-    target_kinds = (
-        set(registry.read_filter_kinds("target"))
-        if registry is not None
-        else {"target", "core:target", "portfolio:allocationTarget"}
     )
 
     ind_rows = g.ro_query(
@@ -1006,47 +1006,45 @@ def _collect_indicator_surface(
         props = dict(raw_props or {})
         labels_list = list(lbls or [])
         node = _project_node(props, labels_list, registry=registry)
-        if node["is_terminal"]:
+        if node["is_terminal"] or (not include_drafts and node["is_draft"]):
             continue
         seen_ind.add(iid)
 
-        # Targets attached via hasTarget from indicator or goal
+        # Targets attached via hasTarget to this indicator only (goal-level
+        # targets are collected by the standalone query below).
         tgt_rows = g.ro_query(
             "MATCH (src)-[r:hasTarget]->(t) "
-            "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
+            "WHERE (src.id = $iid OR src.eventId = $iid) "
             "AND coalesce(r.direction, '->') <> '-' "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t) "
+            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), null AS op_id "
             "UNION ALL "
             "MATCH (src)-[r:IMPL]->(t) "
-            "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
+            "WHERE (src.id = $iid OR src.eventId = $iid) "
             "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(t.is_operator, false) = false "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t) "
+            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), null AS op_id "
             "UNION ALL "
             "MATCH (src)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-            "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
+            "WHERE (src.id = $iid OR src.eventId = $iid) "
             "AND coalesce(op.label, r.label, '') = 'hasTarget' "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(r.idx, 1) >= 1 AND src <> t "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t)",
-            params={"iid": iid, "gid": goal_id},
+            "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), op.id AS op_id",
+            params={"iid": iid},
         ).result_set
         targets: list[dict[str, Any]] = []
         seen_tgt: set[str] = set()
-        for tid, tlbls, tprops in tgt_rows:
-            if not tid or tid in seen_tgt or not _admit_node(visibility, tid):
+        for tid, tlbls, tprops, op_id in tgt_rows:
+            if not tid or tid in seen_tgt or not _admit_edge(visibility, iid, tid, operator_id=op_id):
                 continue
             t_dict = dict(tprops or {})
             t_proj = _extract_target_payload(t_dict, list(tlbls or []), registry=registry)
-            if t_proj["is_terminal"]:
+            if t_proj["is_terminal"] or (not include_drafts and t_proj["is_draft"]):
                 continue
-            if t_proj["kind"] and t_proj["kind"] not in target_kinds and f"core:{t_proj['kind']}" not in target_kinds:
-                # Still admit explicit hasTarget link
-                pass
             seen_tgt.add(tid)
             targets.append(t_proj)
 
@@ -1127,14 +1125,14 @@ def _collect_indicator_surface(
         "MATCH (g)-[r:hasTarget]->(t) "
         "WHERE (g.id = $gid OR g.eventId = $gid) AND coalesce(r.direction, '->') <> '-' "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t) "
+        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t), null AS op_id "
         "UNION ALL "
         "MATCH (g)-[r:IMPL]->(t) "
         "WHERE (g.id = $gid OR g.eventId = $gid) "
         "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
         "AND coalesce(t.is_operator, false) = false "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t) "
+        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t), null AS op_id "
         "UNION ALL "
         "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
         "WHERE (g.id = $gid OR g.eventId = $gid) "
@@ -1143,15 +1141,15 @@ def _collect_indicator_surface(
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
         "AND coalesce(r.idx, 1) >= 1 AND g <> t "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t)",
+        "RETURN coalesce(t.id, t.eventId), labels(t), properties(t), op.id AS op_id",
         params={"gid": goal_id},
     ).result_set
     seen_attached = {t["id"] for ind in indicators for t in ind["targets"]}
-    for tid, tlbls, tprops in standalone_rows:
-        if not tid or tid in seen_attached or not _admit_node(visibility, tid):
+    for tid, tlbls, tprops, op_id in standalone_rows:
+        if not tid or tid in seen_attached or not _admit_edge(visibility, goal_id, tid, operator_id=op_id):
             continue
         t_proj = _extract_target_payload(dict(tprops or {}), list(tlbls or []), registry=registry)
-        if not t_proj["is_terminal"]:
+        if not t_proj["is_terminal"] and (include_drafts or not t_proj["is_draft"]):
             orphan_targets.append(t_proj)
 
     return indicators, orphan_targets
@@ -1186,7 +1184,7 @@ def _allowed_cascade_predicates(registry: Any) -> tuple[set[str], set[str]]:
             continue
         if item.predicate in ("measuredBy", "hasTarget", "consideredIn", "selectedIn"):
             continue
-        if getattr(item, "semantics", None) == "addresses" or item.predicate in ("addresses", "partOf"):
+        if item.predicate in ("addresses", "partOf"):
             structural_in.add(item.predicate)
         else:
             structural_out.add(item.predicate)
@@ -1329,6 +1327,7 @@ def _fetch_parent_contexts(
     registry: Any = None,
     visibility: ReadVisibilityPolicy | None = None,
     exclude_ids: set[str] | None = None,
+    include_drafts: bool = True,
 ) -> list[dict[str, Any]]:
     """Walk upward from ``root_id`` so zoom-in pins parent goals + indicators/targets."""
     parents: list[dict[str, Any]] = []
@@ -1349,13 +1348,15 @@ def _fetch_parent_contexts(
                 "AND coalesce(r.idx, 1) >= 1 AND c <> p "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                 "RETURN coalesce(p.id, p.eventId), labels(p), properties(p), "
-                "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred",
+                "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id",
                 params={"nid": nid},
             ).result_set
-            for pid, plbls, pprops, pred in op_rows:
+            for pid, plbls, pprops, pred, op_id in op_rows:
                 if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
                     continue
                 if pred not in structural_in and pred != "coherence":
+                    continue
+                if not _admit_edge(visibility, nid, pid, operator_id=op_id):
                     continue
                 candidates.append((pid, plbls, pprops))
             # 2. Mirror step 2: direct/IMPL incoming child->parent (structural_in).
@@ -1400,12 +1401,17 @@ def _fetch_parent_contexts(
                 if is_operator_node(props):
                     continue
                 proj_node = _project_node(props, list(plbls or []), registry=registry)
-                if proj_node["is_terminal"]:
+                if proj_node["is_terminal"] or (not include_drafts and proj_node["is_draft"]):
                     continue
                 seen.add(pid)
                 next_frontier.append(pid)
                 inds, orphans = _collect_indicator_surface(
-                    sdk, g, pid, registry=registry, visibility=visibility
+                    sdk,
+                    g,
+                    pid,
+                    registry=registry,
+                    visibility=visibility,
+                    include_drafts=include_drafts,
                 )
                 why_map = assemble_why_blocks(sdk._get_proj(), [pid])
                 filtered_why = _filter_why_block(why_map.get(pid), pid, visibility)
@@ -1487,7 +1493,12 @@ def goal_cascade_projection(
     why_blocks = assemble_why_blocks(proj, [canonical_root_id])
     root_why = _filter_why_block(why_blocks.get(canonical_root_id), canonical_root_id, visibility)
     indicators, orphan_targets = _collect_indicator_surface(
-        sdk, g, canonical_root_id, registry=registry, visibility=visibility
+        sdk,
+        g,
+        canonical_root_id,
+        registry=registry,
+        visibility=visibility,
+        include_drafts=include_drafts,
     )
     measurement_status, assessments = _measurement_status_for_goal(
         root_why, indicators, orphan_targets
@@ -1534,6 +1545,7 @@ def goal_cascade_projection(
                 mechanism=step["mechanism"],
                 src_belief=step_source_belief,
                 mitigations=step["mitigations"],
+                predicate=step["predicate"],
             )
             ekey = (step["from_id"], step["to_id"], step["predicate"], step["operator_id"])
             if ekey not in seen_edge_keys:
@@ -1615,7 +1627,13 @@ def goal_cascade_projection(
 
     tier_1_children = {nid for nid, item in nodes_by_id.items() if item.get("tier") == 1}
     parent_contexts = _fetch_parent_contexts(
-        sdk, g, canonical_root_id, registry=registry, visibility=visibility, exclude_ids=tier_1_children
+        sdk,
+        g,
+        canonical_root_id,
+        registry=registry,
+        visibility=visibility,
+        exclude_ids=tier_1_children,
+        include_drafts=include_drafts,
     )
     related_decisions = _collect_related_decisions(
         g, [canonical_root_id, *nodes_by_id.keys()], visibility=visibility
@@ -1699,10 +1717,35 @@ def _visible_selected_count(g: Any, decision_id: str, visibility: ReadVisibility
     return sum(1 for r in rows if r and r[0] and _admit_node(visibility, r[0]))
 
 
+def _edge_signal_targets(edge: Mapping[str, Any]) -> tuple[str, ...]:
+    """The endpoint(s) the edge's signal flows INTO, per its declared direction.
+
+    ``direction_flows`` is the ONE read-side direction normalizer (``->`` forward,
+    ``<-`` backward, ``<->`` both, ``-`` neither), so a ``<-`` support/refute edge
+    credits its FLOW target rather than the stored ``to_id`` — the stored from/to
+    of a ``<-`` edge is the reverse of where the confidence travels.
+    """
+    fwd, bwd = direction_flows(edge.get("direction"))
+    targets: list[str] = []
+    if fwd and edge.get("to_id"):
+        targets.append(str(edge["to_id"]))
+    if bwd and edge.get("from_id"):
+        targets.append(str(edge["from_id"]))
+    return tuple(targets)
+
+
 def _weighted_option_signal(opt_id: str, edges: Sequence[Mapping[str, Any]]) -> str:
-    sup_w = sum(float(e.get("signal_weight") or 0.0) for e in edges if e["to_id"] == opt_id and e["mechanism"] == "IMPL")
-    ref_w = sum(float(e.get("signal_weight") or 0.0) for e in edges if e["to_id"] == opt_id and e["mechanism"] == "NAND")
-    has_mit = any(e.get("mitigations") for e in edges if e["to_id"] == opt_id or e["from_id"] == opt_id)
+    sup_w = sum(
+        float(e.get("signal_weight") or 0.0)
+        for e in edges
+        if opt_id in _edge_signal_targets(e) and e["mechanism"] == "IMPL"
+    )
+    ref_w = sum(
+        float(e.get("signal_weight") or 0.0)
+        for e in edges
+        if opt_id in _edge_signal_targets(e) and e["mechanism"] == "NAND"
+    )
+    has_mit = any(e.get("mitigations") for e in edges if opt_id in _edge_signal_targets(e))
     if sup_w == 0 and ref_w == 0:
         return "No direct evidence yet"
     if sup_w > 0 and ref_w > 0:
@@ -1866,10 +1909,16 @@ def decision_argument_graph(
             continue
         seen_edges.add(ekey)
         mits = mit_by_op.get(rec["operator_id"], []) if rec["operator_id"] else []
+        # The belief that carries the signal is the FLOW source: a `<-` edge's
+        # confidence travels from `to` to `from`, so its source belief is the
+        # target node's; `->` (and the mutual default) keeps the `from` node's.
+        fwd, bwd = direction_flows(rec["direction"])
+        flow_src_belief = tnode["belief"] if (bwd and not fwd) else snode["belief"]
         sig_label, w_score = _edge_signal_label(
             mechanism=rec["mechanism"],
-            src_belief=snode["belief"],
+            src_belief=flow_src_belief,
             mitigations=mits,
+            predicate=rec["predicate"],
         )
         edges.append({
             "id": rec["operator_id"] or f"{sid}::{rec['predicate']}::{tid}",

@@ -256,6 +256,13 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"from_id": draft_init, "to_id": goal, "predicate": "hasPart", "weight": 0.5},
     )
     assert bad_param.status_code == 422, bad_param.text
+    # A structural predicate's direction is fixed by the declaration (`hasPart` is
+    # `<->`); an explicit conflicting direction is refused, never dropped.
+    bad_struct_dir = client.post(
+        "/v1/relations/link",
+        json={"from_id": draft_init, "to_id": goal, "predicate": "hasPart", "direction": "->"},
+    )
+    assert bad_struct_dir.status_code == 422, bad_struct_dir.text
     lnk = client.post(
         "/v1/relations/link",
         json={"from_id": draft_init, "to_id": goal, "predicate": "addresses", "direction": "->"},
@@ -703,3 +710,72 @@ def test_draft_source_and_diary_layers_create_through_link_endpoint(sense_making
         assert diary_rows[0][1].get("pointKind") == "diary" and diary_rows[0][1].get("status") == "draft"
     finally:
         sdk_chk.close()
+
+
+def test_operator_mediated_relations_refuse_explicit_operator_false(sense_making_client):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Op false goal", objectKind="core:goal")["node"]["id"]
+        opt = sdk.create_entity("object", "Op false option", objectKind="core:Project")["node"]["id"]
+        claim = sdk.create_entity("point", "Op false claim", status="live")["node"]["id"]
+    finally:
+        sdk.close()
+
+    for predicate, (src, dst) in (
+        ("supports", (claim, opt)),
+        ("refutes", (claim, opt)),
+        ("mutuallySupportive", (goal, opt)),
+        ("mutuallyExclusive", (goal, opt)),
+        ("coherence", (goal, opt)),
+    ):
+        resp = client.post(
+            "/v1/relations/link",
+            json={"from_id": src, "to_id": dst, "predicate": predicate, "operator": False},
+        )
+        assert resp.status_code == 422, (predicate, resp.text)
+
+
+def test_retracting_non_goal_object_retires_derived_judgements(sense_making_client):
+    """Archiving an indicator/target retires the live judgements it was part of.
+
+    `goal_judgement.live_judgements` ANDs every supplied dimension, so one id
+    supplied to all three fields matches no judgement; the sweep must be scoped
+    per dimension or the retraction silently invalidates nothing.
+    """
+    from tortoise import goal_judgement
+
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Retract goal", objectKind="core:goal")["node"]["id"]
+        ind_id = sdk.create_entity("object", "Retract indicator", objectKind="dev:doraMetric")["node"]["id"]
+        sdk.create_entity(
+            "event", "Reading 0", eventKind="measurement",
+            aboutObject=ind_id, value=0.0, unit="count", startedAt="2026-12-15T10:00:00Z",
+        )
+    finally:
+        sdk.close()
+
+    created = client.post(
+        f"/v1/sense-making/goals/{goal}/targets",
+        json={"indicator_id": ind_id, "comparator": "<=", "threshold": 1.0, "dwell": 1},
+    )
+    assert created.status_code == 200, created.text
+
+    sdk = seed_sdk()
+    try:
+        assert goal_judgement.live_judgements(sdk, indicator_id=ind_id), "judgement should exist before retract"
+    finally:
+        sdk.close()
+
+    retracted = client.post(f"/v1/sense-making/entities/{ind_id}/retract", json={})
+    assert retracted.status_code == 200, retracted.text
+
+    sdk = seed_sdk()
+    try:
+        assert goal_judgement.live_judgements(sdk, indicator_id=ind_id) == []
+    finally:
+        sdk.close()

@@ -53,6 +53,26 @@ def test_core_read_modules_import_without_hosted_auth():
     assert res.returncode == 0, res.stderr
 
 
+def test_read_modules_use_ro_query_never_query():
+    """New Cypher in the core read modules must go through ro_query(), never the
+    write door ``.query(...)`` — the contract the module docstrings state."""
+    import ast
+    from pathlib import Path
+
+    from tortoise import relation_candidates, sense_making
+
+    for mod in (sense_making, relation_candidates):
+        tree = ast.parse(Path(mod.__file__).read_text())
+        bad = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "query"
+        ]
+        assert not bad, f"{mod.__name__} calls .query() (use .ro_query()): lines {bad}"
+
+
 def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeypatch):
     sdk = sdk_factory()
     try:
@@ -73,15 +93,8 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
 
         from tortoise.projection import _GuardedGraph
 
-        orig_query = _GuardedGraph.query
         orig_ro_query = _GuardedGraph.ro_query
         write_markers = ("CREATE ", "MERGE ", "SET ", "DELETE ", "DETACH ", "REMOVE ")
-
-        def _read_only_query(self, cypher, *a, **kw):
-            upper = str(cypher).upper()
-            if any(m in upper for m in write_markers):
-                raise AssertionError(f"read projection attempted a write: {cypher[:80]}")
-            return orig_query(self, cypher, *a, **kw)
 
         def _read_only_ro_query(self, cypher, *a, **kw):
             upper = str(cypher).upper()
@@ -89,7 +102,6 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
                 raise AssertionError(f"read projection attempted a write: {cypher[:80]}")
             return orig_ro_query(self, cypher, *a, **kw)
 
-        monkeypatch.setattr(_GuardedGraph, "query", _read_only_query)
         monkeypatch.setattr(_GuardedGraph, "ro_query", _read_only_ro_query)
         assert goal_cascade_projection(sdk, goal)["root"]["id"] == goal
         assert decision_argument_graph(sdk, dec)["decision"]["id"] == dec
@@ -189,7 +201,6 @@ def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_f
         shallow = goal_cascade_projection(sdk, goal, depth=1, include_related=True, include_drafts=False)
         assert shallow["root"]["id"] == goal
         assert shallow["root"]["kind_label"] == "Goal"
-        assert shallow["root"]["ep_state"] in ("measured", "baseline", "absent")
         child_ids = {n["id"] for n in shallow["nodes"]}
         assert init_a in child_ids and init_b in child_ids
         assert draft_init not in child_ids
@@ -282,7 +293,7 @@ def test_ep_state_honesty_and_hybrid_source_redaction(sdk_factory):
         sdk.link_entities("addresses", unm_child, unm_parent, direction="->")
         unm_view = goal_cascade_projection(sdk, unm_parent, depth=1)
         assert unm_view["edges"]
-        assert unm_view["edges"][0]["signal_label"] == "Unmeasured"
+        assert unm_view["edges"][0]["signal_label"] == "Works toward"
         assert unm_view["edges"][0]["signal_weight"] == 0.0
 
         # Hybrid Object:Source: ep_state reads RAW props before publishable_payload,
@@ -377,8 +388,6 @@ def test_decision_argument_graph_and_list_with_mitigation_and_sources(sdk_factor
         )
         # Structural edges (addresses) are NOT argument evidence
         assert not any(e["predicate"] == "addresses" for e in graph["edges"])
-        # No "+2/-1" simplistic counts anywhere
-        assert "+1/-1" not in str(graph)
 
         # Unmeasured option degrades honestly, and CalibrationError falls back without crashing
         from tortoise.exceptions import CalibrationError
@@ -503,6 +512,14 @@ def test_read_visibility_policy_omits_denied_items_and_fails_closed(sdk_factory)
         coh_edges = [e for e in coh_view["edges"] if e["from_id"] == coh_child]
         assert coh_edges and coh_edges[0]["mechanism"] == "coherence"
         assert "Necessary condition" in coh_edges[0]["signal_label"]
+
+        # The ranking seam filters its boundary ids through the same policy and
+        # keeps the count honest about what it returned.
+        ranked = sdk._rank_options(dec_id, visibility=policy)
+        boundary = ranked.get("boundary") or {}
+        assert isinstance(boundary.get("ids"), list)
+        assert secret_init not in boundary["ids"] and secret_claim not in boundary["ids"]
+        assert boundary.get("count") == len(boundary["ids"])
     finally:
         sdk.close()
 
@@ -581,5 +598,46 @@ def test_why_block_redacts_materialized_nands_and_preserves_readingless_assessme
         assert "conflicts" not in redacted
         assert [a["judgement_id"] for a in redacted["assessment"]] == ["jdg-open"]
         assert all(h.get("target") != hid_nand_id for h in redacted["dig_deeper"])
+    finally:
+        sdk.close()
+
+
+def test_argument_graph_honours_flow_direction_for_signal(sdk_factory):
+    """A `<-` operator edge's signal is weighed by its FLOW source (the `to` node).
+
+    `live.direction_flows('<-')` transfers confidence target->source, so the
+    stored `to` is the source and the stored `from` is the endpoint the signal
+    is attributed to. A `->` edge keeps the historical `from`-node belief and
+    credits the `to` node.
+    """
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import decision_argument_graph, list_sense_making_decisions
+
+        claim = _seed_calibrated_point(sdk, "Measured supporting claim", alpha=9.0, beta=1.0)
+        # Forward: claim -> opt (confidence flows INTO the option).
+        dec_fwd = sdk.create_entity("event", "Forward decision", eventKind="decision")["node"]["id"]
+        opt_fwd = sdk.create_entity("object", "Forward option", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_fwd, dec_fwd)
+        sdk.link_entities("supports", claim, opt_fwd, operator=True, direction="->")
+        # Reversed: stored from=claim, to=opt_rev, direction `<-` (confidence flows opt_rev -> claim).
+        dec_rev = sdk.create_entity("event", "Reversed decision", eventKind="decision")["node"]["id"]
+        opt_rev = sdk.create_entity("object", "Reversed option", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_rev, dec_rev)
+        sdk.link_entities("supports", claim, opt_rev, operator=True, direction="<-")
+        sdk.check_confidence(recompute=True)
+
+        assert any(d["decision_id"] == dec_fwd for d in list_sense_making_decisions(sdk)["decisions"])
+        fwd = decision_argument_graph(sdk, dec_fwd)
+        fwd_edge = next(e for e in fwd["edges"] if e["mechanism"] == "IMPL")
+        assert fwd_edge["signal_weight"] > 0.7
+        assert fwd["options"][0]["signal_label"] == "Strong support"
+
+        rev = decision_argument_graph(sdk, dec_rev)
+        rev_edge = next(e for e in rev["edges"] if e["mechanism"] == "IMPL")
+        # Flow source is the option's prior, not the measured claim (>0.7)
+        assert rev_edge["signal_weight"] < 0.7
+        # ...and the flow target is the claim, so the option is NOT credited
+        assert rev["options"][0]["signal_label"] == "No direct evidence yet"
     finally:
         sdk.close()

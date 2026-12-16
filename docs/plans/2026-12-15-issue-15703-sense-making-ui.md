@@ -36,7 +36,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 | **Goal readings, targets, invalidation & feeds (`#11934` / `#15900`)** | `tortoise/goal_judgement.py` (`latest_readings`, `definition_boundary`, `canonical_comparator`, `judge_and_record`), `tortoise/derived_invalidation.py::invalidate_stale`, `tortoise/why.py::assemble_why_blocks`, `tortoise/hosted_api.py::list_connectors` (`GET /v1/connectors`), `tortoise/demand.py::demand_tile_inventory`, `config/connector_manifest.yaml` | Reuse `goal_judgement.latest_readings(sdk, indicator_id, limit=12, since=definition_boundary(...))`. Read canonical `comparator`/`threshold`/`dwell` on `target` Objects and `value`/`unit`/`startedAt` on reading Events first, with `amountMinor`/`currency`, `basisPoints`, `quantity`, and `verbatim` fallback (`#15910`/`#15899` seam). Because `#7860` D13 has no automatic trigger, target create/update handlers explicitly invoke `derived_invalidation.invalidate_stale` + `goal_judgement.judge_and_record(...)` when readings exist. |
 | **Decision listing, ranking & wiring** | `tortoise/decision_lifecycle.py` (`_KIND_PREFILTER`, `names_a_decision`, `concluded_decisions`, `finished_decisions`, `selected_count`), `tortoise/decide_wiring.py` (`SELECTION_PREDICATE`, `participation_roles`, `resolve_or_create_operator`), `tortoise/sdk.py:42851::_rank_options` | Decisions are `:Event {eventKind: 'decision'}` (`consideredIn`/`selectedIn`), never legacy `pointKind: decision` Points. Ranking is read-only what-if (`TortoiseEP.scenario`) with mandatory `basis` marker — never persisted to `n.confidence`. Handle retired `pointKind: 'decision'` `ValueError` and `UnaddressableClaimError` / `CalibrationError` cleanly. Upstream `#15824` seam: statement-level EP scoping inside `_rank_options` belongs to `#15824`. |
 | **Relation legality, SKOS kinds & orientation (`#15705`)** | `tortoise/declared_relations.py::declared_relations`, `tortoise/relation_guards.py` (`declared_write_plan`, `relation_pair_verdict`, `orient_declared_pair`, `canonical_predicate`), `tortoise/pack_hierarchy.py::declared_hierarchy`, `tortoise/pack_registry.py` (`read_filter_kinds`, `expand_kind`, `CORE_ALIASED_KINDS`, `bare_edge_refusal`, `SEMANTICS_DIRECTIONS`), `tortoise/relation_write.py::_direction_for` | Read paths use `PackRegistry.read_filter_kinds(...)` (backed by `#16068` `ConceptCache` — respects detached `feature`/`requirement` and `Subject`-typed `customer`/`competitor` and survives `#15784` Phase 4 cutover). Resolve kind display labels via SKOS Type Concept `prefLabel` first. Pair probing normalizes bare `CORE_ALIASED_KINDS` to `core:<k>`, passes `from_label`/`to_label`, and walks upward ancestors (`dev:doraMetric` → `core:indicator`). Exclude `bare_edge_refusal` predicates (`access`). Enforce all 3 closed mechanisms (`IMPL`, `NAND`, `coherence`) AND `serves`/`dependsOn` inverse suppression. |
-| **Mitigation ladder & read-side math** | `tortoise/weights.py` (`MITIGATION_MODULATOR_LADDER`, `mitigation_multiplier`, `mitigation_modulator_for_row`) | Single source of truth for §3.9 geometric ladder (`decrease`: slight/moderate/strong/decisive; `increase`: slight/moderate/strong; `increase × decisive` refused), confidence attenuation `ε = clamp(2 × c, 0, 1)`, legacy `mitigation_strength`, and `max |ln m|` winner selection. |
+| **Mitigation ladder & read-side math** | `tortoise/weights.py` (`MITIGATION_MODULATOR_LADDER`, `mitigation_multiplier`, `mitigation_modulator_for_row`) | Single source of truth for §3.9 geometric ladder (`decrease`: slight/moderate/strong/decisive; `increase`: slight/moderate/strong; `increase × decisive` refused), confidence attenuation `ε = clamp(2 × c, 0, 1)`, legacy `mitigation_strength`, and `max \|ln m\|` winner selection. |
 | **Fast closed-choice suggestion (Jev + LLM)** | `tortoise/s2_decision_seam.py` (`dispatch_decider`, `nli_choose`, `_decide`, `_choice`, `UNTRUSTED_STATE_FRAMING`) + `tortoise/llm_choice.py` (`as_escalate`, `ask`, `NLI_OFFERED`) + `tortoise/model_adapters.py::build_reader_model` | **No new LLM client and no hardcoded vendor/model.** Claim↔claim uses `NLI_OFFERED` on `dispatch_decider()` mapped into `legal_ids`; non-NLI declared relations use a focused `relation_choose` helper in `s2_decision_seam.py` (`batch_size=1`, avoiding `#10176` & `classify_tail`). LLM fallback uses `llm_choice.as_escalate(confirm_on_write=False)` with `item_id="declared:..."` / `"nli:..."`. |
 | **Canonical write doors & retract/delete** | `tortoise/sdk.py` (`link_entities`, `_create_operator`, `_mitigate_operator`, `adjust_relationship`, `create_entity`, `update_knowledge`, `_promote_point`, `delete_knowledge`) | `link_entities` **refuses `direction=` on structural/`create_edge` arms** — pass explicit `direction` ONLY on `create_direct_edge`/`create_operator` arms and `direction=None` on structural predicates (`ownedBy`, `hasPart`, `dependsOn`, `related`, `selectedIn`). For carrying operators: `link_entities(mechanism, ..., operator=True, label=verb, direction=dir)` for `IMPL`/`NAND` and `_create_operator("coherence", ...)` for `coherence`. Draft Points MUST promote via `_promote_point` (quarantine + R16 incident operator promotion); Objects/Subjects via `update_knowledge(status="live")`. Claims/mitigations retract via `update_knowledge(valid_until=now_iso)`; operator links delete via `delete_knowledge(operator_id)`. *(Honest SDK boundary: plain structural edges have no `EdgeRemoved` journal primitive in `sdk.py:26480-26483`; UI-created `addresses`/`measuredBy` links mint carrying operators up front so they are cleanly removable.)* **0 new public SDK methods.** |
 | **Hosted-only authorization & `#15824` seam (zero permission UI)** | `docs/authorization-architecture.md`, `tortoise/hosted_api.py` (`_session_user_org`, `get_current_org_session_ungated`, `_require_scope`, `_data_sdk_offloaded`, `_resolve_graph_data_namespace`, `_async_audit`), `tortoise/mcp_auth.py` (`OrgResolutionMiddleware`) | Permission management (`#15824`) is hosted-only (`TORTOISE_ACL_LAYER="off"`, app-layer isolation). `sense_making.py` & `relation_candidates.py` stay 100% free of hosted-auth imports, accepting only an optional core-neutral `visibility: ReadVisibilityPolicy \| None = None`. All hosted REST routes route through **one** `_authorize_workspace_access` seam (stamping `org["membership_role"]` in `_session_user_org` with 0 extra DB queries; denying non-write roles like future `"viewer"` with `403 INSUFFICIENT_ROLE`; locking bound `tk_` keys with `403 GRAPH_SCOPE_LOCKED`; resolving `graph_id` via async `_resolve_graph_data_namespace`; returning `capabilities: {"can_write": bool}`; passing server-resolved `actor_user_id` to `_async_audit`). Never leak internal storage namespaces (`org_{org_id}_{gid}`) in responses or URLs. |
@@ -44,6 +44,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 | **MCP Apps (`ui://`) & self-host boundary (`#15905`)** | `fastmcp==4.2.7` (`fastmcp.apps`), `tortoise/tool_registry.py::FastMCPAdapter`, `tortoise/mcp_server.py` (`_scoped_dispatch`, `_await_under_mcp_wait_bound`), `tortoise/selfhost.py` | Pass `meta={"ui": app_config_to_meta_dict(AppConfig(resource_uri=...))}` in `FastMCPAdapter.register_all`. Build `_meta["ui"]` and `workspace_url` inside `_scoped_dispatch` / `_await_under_mcp_wait_bound` while `graph_ref` ContextVars and wait deadline are active — leaving tool handler bodies 100% untouched (`surface_manifest.py check` & `surface-guard.py` GREEN, 29 tools). Emit `workspace_url` / `_meta.ui.workspaceUrl` ONLY in hosted mode or when `TORTOISE_DASHBOARD_URL` is explicitly configured (return `None` in unconfigured self-host/stdio so local users aren't sent to `app.premiselabs.co`). `tortoise/sense_making_routes.py` is router-ready for future `#15905` self-host UI mounting. |
 
 ### Legacy Surface Disposition
+
 - `apps/graph-viz/` (`ForceGraphView.jsx`, `react-force-graph-2d`, `d3-force`): Retired as the default visualization surface per `#15703` & owner UX sign-off. Do not extend `apps/graph-viz/`.
 
 ---
@@ -75,6 +76,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 | **Hosted Workspace & MCP App E2E** | Browser → built `website/apps/dashboard/dist/` + `ui://` bundles | Full Goal Cascade (with indicator feed + target), Decision Argument Graph (mitigate + promote option → initiative), inline edit/promote/retract/undo, Sources & History drawer, strict-CSP XSS verification | Zero console errors; zero CSP violations; zero unescaped markup | Playwright E2E |
 
 ### Verification Plan
+
 - **Python integration & contract gates:**
   - `uv run pytest tests/test_15703_*.py tests/test_read_routes_loop_responsiveness.py tests/test_14592_read_parity.py tests/test_pages_bindings.py -v`
   - `uv run python tools/surface_manifest.py check`
@@ -91,22 +93,26 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 ## 4. Journey Test Map
 
 ### Journey 1: Navigate, Measure & Edit a Recursive Goal Cascade
+
 1. **Open Map on a Goal** (`#/map/goal/<id>?graph=<g>`) → Renders 3 orthogonal axes (Lifecycle, Measurement via `goal_judgement`/`why`, Belief via `ep_state_resolve`), embedded linked indicators + readings + targets, `related_decisions`, expandable **Sources & History** drawer, and toggleable dashed `Related` items with zero backend jargon → `test_goal_cascade_projection_and_zoom`
 2. **Zoom into an initiative** (`Zoom ↗`) → Re-centers map on the initiative as its own delivery goal while pinning `parent_contexts` above (D5 no roll-up) → `test_goal_cascade_projection_and_zoom`
 3. **Connect existing indicator OR create indicator + set target + connect data feed** → Cross-layer `GET /v1/sense-making/search` auto-selects `"Measured by"` (`measuredBy`, 0 Jev/LLM calls); creating a target (`comparator`/`threshold`/`dwell`) via `POST /v1/sense-making/goals/{id}/targets` invokes `derived_invalidation` + `goal_judgement.judge_and_record` and binds an org connector from `GET /v1/sense-making/indicators/feeds` (or hands off to `Settings → Data sources`) → `test_indicator_target_and_feed_binding`
 4. **Inline rename, publish draft, promote `Related`, and undo/retract** → `PATCH /v1/sense-making/entities/{id}` renames inline; `POST .../promote` publishes `draft` → `live`; promoting `Related` moves card to committed branch; Undo toast (`DELETE /v1/operators/{id}` / `POST .../retract`) cleanly reverts mistaken links/claims → `test_direct_edit_promote_and_undo`
 
 ### Journey 2: Weigh a Decision, Mitigate Relevance & Promote Winner to Initiative
+
 1. **Open a Decision** (`#/map/decision/<id>?graph=<g>`) → Shows ranked options from `sdk._rank_options` (what-if scenario, never mutating committed belief) with weighted epistemic pills (no `+2/-1` counts) → `test_decision_argument_graph_ranking`
 2. **Open Option's Argument Graph & mitigate relevance on an edge** → Clicking `+` on a connecting line opens *"Add claim to mitigate / boost relevance of X on Y"*; `POST /v1/operators/{id}/adjust` (or lazy promotion `POST /v1/relations/mitigate` neutralizing the superseded direct edge) calls `sdk._mitigate_operator` and recalculates scenario score → `test_add_relevance_mitigation_on_edge`
 3. **Refute a claim with free text (Jev/LLM suggestion)** → Oracle returns legal epistemic relations; non-blocking Jev/LLM suggests `Refutes` with 1-line preview + `⇄ Flip`; confirming creates claim + canonical edge → `test_jev_relation_suggestion_and_fallback`
 4. **Choose option & promote to active Initiative** → `POST /v1/decisions/{id}/select` writes additive `selectedIn`; clicking **"Create Initiative under Goal →"** calls `POST /v1/decisions/{id}/promote-option`, preserving `selectedIn` provenance and navigating to `#/map/goal/<goal_id>` → `test_decision_select_and_promote_option`
 
 ### Journey 3: Inline MCP App (`ui://`) & Direct Deep Links
+
 1. **Agent calls `tortoise_rank_options(decision)` / `tortoise_get_entity(id)`** → Existing JSON fields stay unchanged plus 1 concise additive `workspace_url` (when hosted or `TORTOISE_DASHBOARD_URL` is configured; omitted on unconfigured self-host stdio), and `_meta["ui"]` carries `resourceUri`, `workspaceUrl`, and visual payload alongside `_meta["tortoise"]` (scoped to custom `graph=` when passed) → `test_mcp_app_rank_options_and_deep_links`
 2. **Host reads `ui://` resource** → Serves static tenant-free HTML (`UI_MIME_TYPE`) with deny-all `ResourceCSP`; validates `postMessage` source/schema and escapes adversarial XSS → `test_mcp_app_csp_and_xss_safety`
 
 ### Failure Modes
+
 - **Read-only user (`membership_role="viewer"` or `graphs:read`-only key)** → GET returns `capabilities.can_write: false`, UI hides write actions cleanly, POST write routes return `403 INSUFFICIENT_ROLE` / `403` → `test_readonly_viewer_and_scope_enforcement`
 - **Multi-org user switched to Org B** → `workspaceApi.js` appends `?org_id=orgB` on all GET/POST calls and discards stale Org A responses → `test_multi_org_pinning_and_staleness`
 - **Restricted entity denied by `ReadVisibilityPolicy` (`#15824` seam)** → Omitted from cascades/graphs/search; denied root/endpoint fails closed as `404` without invoking Jev/LLM → `test_visibility_policy_fail_closed`
@@ -125,10 +131,12 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 ### Task 1: Core Auth-Free Sense-Making Read Projections (`tortoise/sense_making.py`)
 
 **Files:**
+
 - Create: `tortoise/sense_making.py`
 - Test: `tests/test_15703_sense_making_reads.py`
 
 **Design contract (zero duplication, zero hosted-auth imports):**
+
 - **Zero imports** from `hosted_api`, `supabase_control`, `session_auth`, `oauth`, or `mcp_auth` (`#15824` hosted-only boundary).
 - Define a lightweight core-neutral `ReadVisibilityPolicy` protocol (`allows_node(entity_id: str) -> bool`, optional `allowed_ids: frozenset[str] | None = None`) accepted as `visibility: ReadVisibilityPolicy | None = None` (default `None` = allow all) by every projection function via centralized `_admit_node` / `_admit_edge` helpers (failing closed as not-found when a root/decision is denied).
 - All new Cypher uses `proj.g.ro_query(...)` exclusively, returns `coalesce(n.id, n.eventId, n.url)` (`#15702`), matches `WHERE d.id = $id OR d.eventId = $id` on `:Event`, and excludes the 5 `#15705` SKOS rels from `entity_reads.py:713-714` (`['HAS_KIND','HAS_GENRE','BROADER','RELATED','EXACT_MATCH']`) plus `TAGGED` (`AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag`).
@@ -147,6 +155,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
   7. `entity_history_and_sources(sdk, entity_id: str, *, limit=25, visibility=None) -> dict`: returns `:Source` provenance (`title`, `url`, `credibilityTier`), `CORRECTS` revision chain `[validFrom, validTo]`, indicator reading series (`goal_judgement.latest_readings`), and durable `ConfidenceChanged` journal rows (reading from Postgres record log / JSONL journal when present, else honest `confidence_history_unavailable: true`).
 
 **TDD Steps:**
+
 1. Write failing live-FalkorDB integration tests in `tests/test_15703_sense_making_reads.py` covering: 3-level Goal Cascade + cycle/multi-parent DAG + `related_decisions` + SKOS `:Concept`/`HAS_KIND`/`RELATED` isolation + legacy `:Event {eventId}` fallback; `ep_state` `absent`/`baseline`/hybrid `(:Object:Source)`; cross-layer `search_entities`; `decision_argument_graph`; `entity_history_and_sources`; `build_workspace_url` hosted vs self-host `None`; and stub `ReadVisibilityPolicy` omitting denied children/claims & failing closed on denied root.
 2. Run `uv run pytest tests/test_15703_sense_making_reads.py -v` → verify FAIL.
 3. Implement `tortoise/sense_making.py`.
@@ -158,11 +167,13 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 ### Task 2: Entity-First Relation Oracle & Jev/LLM Suggester (`tortoise/relation_candidates.py`)
 
 **Files:**
+
 - Modify: `tortoise/s2_decision_seam.py` (add compact `relation_choose(from_desc, to_desc, criteria: dict[str, str], *, timeout_s: float = 1.5)` using `_decide`/`_choice` with `batch_size=1` and `UNTRUSTED_STATE_FRAMING`)
 - Create: `tortoise/relation_candidates.py`
 - Test: `tests/test_15703_relation_candidates.py`
 
 **Design contract (zero ontology divergence, zero hosted-auth imports):**
+
 - **Deterministic Oracle (`legal_relation_candidates(sdk, from_id, to_id=None, *, target_operator_id=None, draft_target=None, context_view=None, visibility=None)`):**
   - Checks `visibility` FIRST on `from_id`, `to_id`, and `target_operator_id` endpoints — failing closed (`not_found`) before inspecting edges or returning summaries (ensuring denied nodes never reach Jev/LLM).
   - **Edge-target mode (`target_operator_id`):** Imports `MITIGATION_MODULATOR_LADDER` directly from `tortoise/weights.py` (4 `decrease` + 3 `increase`; `increase × decisive` absent). Queries operator endpoints `(X, Y)` and any active mitigation for `"Add claim to mitigate / boost relevance of {X} on {Y}"` (or `"Update relevance adjustment"`).
@@ -177,6 +188,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
   - Fail-closed exact-match validation (`{"suggested_id": None, "degraded_reason": "..."}` on timeout/out-of-set/missing key).
 
 **TDD Steps:**
+
 1. Write failing tests in `tests/test_15703_relation_candidates.py` (real `pack_registry` loaded from `packs/`): `goal + indicator`/`dev:doraMetric` (`auto_selected`, `"Measured by"`), `goal + Subject` (`ownedBy`), `claim + claim` (4 §8 meanings + `related`, zero `challenges`/`opposes`), `access` excluded, `serves`/`dependsOn` inverse, 3-mechanism (`IMPL`/`NAND`/`coherence`) conflict suppression, 7-step `weights.MITIGATION_MODULATOR_LADDER`, mocked Jev/LLM valid/invented/timeout, and denied `visibility` blocking Jev/LLM calls.
 2. Run `uv run pytest tests/test_15703_relation_candidates.py -v` → verify FAIL.
 3. Implement `s2_decision_seam.relation_choose` and `tortoise/relation_candidates.py`.
@@ -188,6 +200,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 ### Task 3: Hosted Sense-Making Router (`tortoise/sense_making_routes.py`) & End-of-File Mount
 
 **Files:**
+
 - Create: `tortoise/sense_making_routes.py` (`APIRouter(prefix="/v1")`, keeping all route code out of `hosted_api.py`'s cite-census range and reusable by future `#15905` `selfhost_api.py`)
 - Modify: `tortoise/hosted_api.py`:
   1. On existing line `L11806` inside `_session_user_org` (`L11711-11925`, `org = {...}` at `L11805-11852`): perform a **net-0-line** inline edit adding `"membership_role": _membership_role_for(memberships, org_id)` alongside `"org_id": org_id, "tier": ...` (defining `_membership_role_for` in `sense_making_routes.py` or after `L60173`), preserving 0 line shifts above `L32153` and 0 extra DB queries.
@@ -195,6 +208,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 - Test: `tests/test_15703_hosted_api_sense_making.py`
 
 **Hosted authorization & async offload invariants:**
+
 - **Single hosted auth seam (`_authorize_workspace_access(org, action, surface, *, graph_id=None)`):**
   - Uses `Depends(get_current_org_session_ungated)` (dual-auth: Session JWT + API key, honouring `?org_id=`).
   - Calls `_require_scope(org, "graphs:write" if action == "write" else "graphs:read", surface)`.
@@ -207,6 +221,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 - **Async offload & write guardrails:** Open SDK via `_data_sdk_offloaded(scoped_org, attach_projection=True)` with `finally: sdk.close()`, execute reads in `_read_offload` and writes in `_graph_offload`; run `suggest_relation` via `asyncio.wait_for(asyncio.to_thread(...), timeout=1.5)` **after** closing the SDK. All write routes enforce `_check_org_limit_off_loop`, `_require_approved_kind`, `_record_write_op`, `_async_audit(..., actor_user_id=org.get("actor_user_id"))`, and background dream enqueue.
 
 **Routes in `tortoise/sense_making_routes.py`:**
+
 - **Reads (`action="read"`):**
   - `GET /v1/sense-making/search` → `sense_making.search_entities`
   - `GET /v1/sense-making/goals` & `GET /v1/sense-making/goals/{entity_id}` → `list_sense_making_goals` / `goal_cascade_projection` (+ `capabilities`)
@@ -227,6 +242,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
   - `POST /v1/decisions/{decision_id}/promote-option` → ensures `selectedIn`, promotes existing `:Object` option to `live` (or creates `:Object` initiative for a `:Point` option + links `selectedIn -> decision` & `related -> option`), links `addresses` (`IMPL ->`) to `goal_id`, and returns `{initiative_id, workspace_url}`.
 
 **TDD Steps:**
+
 1. Write failing tests in `tests/test_15703_hosted_api_sense_making.py` covering Session JWT auth, `?org_id=`, `membership_role="viewer"` (`can_write=False` + `403 INSUFFICIENT_ROLE`), `graphs:read`-only key, `tk_` `403 GRAPH_SCOPE_LOCKED`, target create/update triggering `goal_judgement`, inline `PATCH`, draft `promote` (`_promote_point` R16 + quarantine), `retract` & `DELETE /v1/operators/{id}`, `promote-option`, lazy-promotion direct-edge neutralization, and `history` + `feeds`.
 2. Run `uv run pytest tests/test_15703_hosted_api_sense_making.py -v` → verify FAIL.
 3. Implement `tortoise/sense_making_routes.py` and mount at end of `tortoise/hosted_api.py` (`>L60173`) + stamp `org["membership_role"]` in `_session_user_org`.
@@ -238,6 +254,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 ### Task 4: Shared Sense-Making React Module (`website/apps/dashboard/src/sense-making-ui/`)
 
 **Files:**
+
 - Create: `website/apps/dashboard/src/sense-making-ui/tokens.css`
 - Create: `website/apps/dashboard/src/sense-making-ui/vocabulary.js` (canonical plain-English glosses + SKOS `prefLabel` passthrough; zero backend jargon, zero `opposes`/`challenges`, zero `"workspace"` copy)
 - Create: `website/apps/dashboard/src/sense-making-ui/SpatialEdges.jsx` (SVG cubic-Bezier connector layer with fanned directional arrowheads, edge-midpoint pills with `+` cue, and dashed amber edge-to-edge mitigation arrows)
@@ -250,6 +267,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 - Test: `website/apps/dashboard/src/senseMakingSafety.test.js` (`node --test` static tripwire forbidding `dangerouslySetInnerHTML`/`innerHTML`/`outerHTML` in `src/sense-making-ui/`, leaving frozen 2-rule `eslint.config.js` untouched) + `website/apps/dashboard/src/senseMakingUi.dom.test.jsx`
 
 **TDD Steps:**
+
 1. Write failing `senseMakingSafety.test.js` and `senseMakingUi.dom.test.jsx` covering: 3 orthogonal axes, `absent`/`baseline` never `"50%"`, multi-parent `Zoom ↗`, `related_decisions`, Indicator+Target+Feed picker, `HistoryDrawer`, Decision Argument Graph fanned arrows & edge-attached mitigations, `canWrite={false}` read-only mode (write controls hidden), inline Rename / Publish / Retract + Undo toast, ConnectComposer auto-select & suggestion fallback, zero forbidden jargon, and adversarial XSS inert text rendering.
 2. Run `cd website/apps/dashboard && npm test && npm run test:dom` → verify FAIL.
 3. Implement `website/apps/dashboard/src/sense-making-ui/` modules.
@@ -261,6 +279,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 ### Task 5: Hosted Dashboard **`Map`** Tab & Deep-Link Integration (`website/apps/dashboard/`)
 
 **Files:**
+
 - Create: `website/apps/dashboard/src/workspaceRoute.js` (`parseMapHash`, `buildMapHash`, `savePendingMapHash`, `consumePendingMapHash` — matches `#/map/(goal|decision|entity)/:id?graph=:g` and aliases legacy `#/workspace/...`, RFC 3986 `[A-Za-z0-9._~:%+-]+`, `try/catch` `decodeURIComponent`, safe `sessionStorage` auth-bounce restore)
 - Create: `website/apps/dashboard/src/workspaceApi.js` (same-origin fetch client over `/api/v1/sense-making/*`, `/api/v1/relations/*`, `/api/v1/operators/*`, `/api/v1/decisions/*` **always appending `?org_id=${encodeURIComponent(orgId)}`** + active `graph_id` + org-switch staleness guard)
 - Create: `website/apps/dashboard/src/MapView.jsx` (Goal & Decision selector, graph switcher, shareable URL copy `#/map/(goal|decision|entity)/:id?graph=:g`, threads `capabilities.can_write` into canvas components, non-destructive `403` refusal banner, non-leaking `403`/`404` shared-link state, Day-1 empty-graph CTAs: **"+ Create your first Goal"** & **"Connect Data sources →"**)
@@ -272,6 +291,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 - Test: `website/apps/dashboard/src/workspaceRoute.test.js` (`node --test`), `website/apps/dashboard/src/mapView.dom.test.jsx` (Vitest DOM)
 
 **TDD Steps:**
+
 1. Write failing `workspaceRoute.test.js` (RFC 3986 IDs, malformed `%` rejection, `#/workspace/...` alias, `/auth` bounce restore) and `mapView.dom.test.jsx` (`?org_id=` forwarding on GET & POST, org-switch staleness guard, `can_write=false` read-only mode, `403` banner, Day-1 empty-graph CTAs, `#1997` copy compliance).
 2. Run `cd website/apps/dashboard && npm test && npm run test:dom` → verify FAIL.
 3. Implement `workspaceRoute.js`, `workspaceApi.js`, `MapView.jsx`, and integrate into `main.jsx`.
@@ -283,6 +303,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 ### Task 6: Single-File MCP App (`ui://`) HTML Bundles & Wheel Packaging
 
 **Files:**
+
 - Create: `website/apps/dashboard/src/sense-making-ui/mcp-apps/hostBridge.js` (validates `event.source === window.parent` + JSON-RPC 2.0 `ui/notifications/tool-result` schema + safe `"Open full map ↗"` URL check enforcing `encodeURIComponent` and allowlisted `https://` origin)
 - Create: `website/apps/dashboard/src/sense-making-ui/mcp-apps/{decision-card,goal-cascade-card}.html` & `*-entry.jsx`
 - Create: `website/apps/dashboard/scripts/build-mcp-apps.mjs` (zero-dep Vite sequential single-file build with `cssCodeSplit: false`, `inlineDynamicImports: true`, and `generateBundle` inliner writing static, tenant-free HTML to `tortoise/ui_bundles/{decision-card,goal-cascade-card}.html`)
@@ -292,6 +313,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 - Test: `tests/test_15703_ui_bundles.py` + `website/apps/dashboard/src/hostBridge.test.js`
 
 **TDD Steps:**
+
 1. Write failing `tests/test_15703_ui_bundles.py` (HTML AST check for zero external `<script src>`/`<link href>`/`@import`, `<200 KB`, `pyproject.toml` wheel package-data check) and `hostBridge.test.js` (`event.source` guard, `javascript:` rejection, absent `workspaceUrl` hides link).
 2. Run `uv run pytest tests/test_15703_ui_bundles.py -v` → verify FAIL.
 3. Implement entrypoints, `build-mcp-apps.mjs`, `tortoise/ui_bundles/__init__.py`, and packaging entries; run `cd website/apps/dashboard && npm run build:mcp-apps`.
@@ -303,6 +325,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 ### Task 7: FastMCP 4.2.7 MCP Apps & Deep-Link Wiring (`tortoise/tool_registry.py` & `tortoise/mcp_server.py`)
 
 **Files:**
+
 - Modify: `tortoise/tool_registry.py` (`ToolDefinition`: add optional `app_resource_uri: str | None = None`; `FastMCPAdapter.register_all`: merge `meta={"ui": app_config_to_meta_dict(AppConfig(resource_uri=entry.app_resource_uri))}` into `FunctionTool.from_function(..., meta=...)` — never passing `app=`)
 - Modify: `tortoise/mcp_server.py`:
   - Register static tenant-free `@mcp.resource("ui://tortoise/decision-card.html", mime_type=UI_MIME_TYPE, app=AppConfig(csp=ResourceCSP(connect_domains=[], resource_domains=[], frame_domains=[], base_uri_domains=[])))` and `@mcp.resource("ui://tortoise/goal-cascade-card.html", ...)`.
@@ -314,6 +337,7 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 - Test: `tests/test_15703_mcp_apps.py`
 
 **TDD Steps:**
+
 1. Write failing tests in `tests/test_15703_mcp_apps.py`:
    - `list_tools()` == 29; `tortoise_rank_options` & `tortoise_get_entity` advertise `meta.ui.resourceUri`; `tortoise_check_confidence` has none.
    - `list_resources()` & `read_resource()` serve both `ui://` bundles with `UI_MIME_TYPE` and deny-all `ResourceCSP` (including over `create_http_app()` with `OrgResolutionMiddleware` for `graphs:read`-only keys, rejecting `deleg=0` keys without data scopes `403`).
@@ -329,14 +353,17 @@ Every capability below was verified against the live codebase (`HEAD`) and sibli
 ### Task 8: End-to-End Live-Graph, Role & Security Verification
 
 **Files:**
+
 - Create: `tests/e2e/test_15703_sense_making_ui.py` (Playwright E2E booting built `website/apps/dashboard/dist/` against live local `hosted_api` + embedded FalkorDB seeded with a 3-level Goal Cascade, an Open Decision with `mitigated_by`, a neutral `related` item, an unmeasured goal, SKOS `:Concept` nodes, and an XSS-payload claim)
 
 **Verification Scenarios (coarsest sensible grain per `AGENTS.md`):**
+
 1. **Goal Cascade journey:** Load `#/map/goal/<id>` → assert 3-tier map + 3 orthogonal axes + SKOS isolation, zoom into initiative (`parent_contexts` pinned), create indicator + target (`comparator`/`threshold`) + bind feed, inline rename, publish draft, promote `related`, open Sources & History drawer, verify zero console errors and zero backend jargon.
 2. **Decision Argument Graph & Promote journey:** Load `#/map/decision/<id>` → assert weighted options (no `+2/-1` counts), open Argument Graph, click `+` on a supporting line → mitigate relevance, verify live recalculation, choose option, click **"Create Initiative under Goal →"** and verify navigation to `#/map/goal/<goal_id>`.
 3. **Read-only role, XSS, Unmeasured honesty & strict CSP:** Verify `viewer` session renders read-only UI (`canWrite=false`), adversarial `<script>`/`<img onerror>` renders as inert text, unmeasured goal renders `"Unmeasured"`, and `ui://tortoise/decision-card.html` under `Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'` renders live `postMessage` payload with zero CSP violations and zero network requests.
 
 **TDD Steps:**
+
 1. Write `tests/e2e/test_15703_sense_making_ui.py`.
 2. Run `uv run pytest tests/e2e/test_15703_sense_making_ui.py -v` and fix any discovered integration defects.
 3. Run full targeted verification sweep:
