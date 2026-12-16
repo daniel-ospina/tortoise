@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CREDIBILITY_TIERS,
   DRAFT_KIND_OPTIONS,
@@ -57,6 +57,7 @@ export function ConnectComposer({
   const [credibility, setCredibility] = useState('')
   const [submitBusy, setSubmitBusy] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const pairSeqRef = useRef(0)
 
   useEffect(() => {
     setSelectedTarget(initialToEntity || null)
@@ -136,9 +137,13 @@ export function ConnectComposer({
 
   async function loadPairCandidates(targetObj, draftObj = null) {
     if (!fromEntity?.id || typeof onFetchCandidates !== 'function') return
+    const seq = ++pairSeqRef.current
     setErrorMsg('')
     setFlipped(false)
     setShowMoreRelations(false)
+    setCandidatesPayload(null)
+    setSelectedCandidateId(null)
+    setSuggestStatus('idle')
     const req = {
       from_id: fromEntity.id,
       to_id: targetObj?.id || undefined,
@@ -147,6 +152,7 @@ export function ConnectComposer({
     }
     try {
       const det = await onFetchCandidates({ ...req, suggest: false })
+      if (pairSeqRef.current !== seq) return
       setCandidatesPayload(det)
       const list = Array.isArray(det?.candidates) ? det.candidates : []
       const initialPick =
@@ -161,6 +167,7 @@ export function ConnectComposer({
         setSuggestStatus('loading')
         try {
           const sug = await onFetchCandidates({ ...req, suggest: true })
+          if (pairSeqRef.current !== seq) return
           if (sug?.suggested_id && list.some((c) => c.id === sug.suggested_id)) {
             setCandidatesPayload((prev) => ({ ...(prev || {}), suggested_id: sug.suggested_id }))
             if (!defaultPredicate) setSelectedCandidateId(sug.suggested_id)
@@ -169,12 +176,14 @@ export function ConnectComposer({
             setSuggestStatus('unavailable')
           }
         } catch {
+          if (pairSeqRef.current !== seq) return
           setSuggestStatus('unavailable')
         }
       } else {
         setSuggestStatus('idle')
       }
     } catch (err) {
+      if (pairSeqRef.current !== seq) return
       setErrorMsg(err?.message || 'Could not load allowed connections.')
     }
   }
@@ -182,10 +191,11 @@ export function ConnectComposer({
   // A composer mounted with a pre-selected target (the Related-links Promote action)
   // must fetch its relationship candidates immediately instead of waiting for a search pick.
   useEffect(() => {
-    if (isEdgeMode) return
-    if (!initialToEntity?.id || !fromEntity?.id) return
-    if (typeof onFetchCandidates !== 'function') return
+    if (isEdgeMode) return undefined
+    if (!initialToEntity?.id || !fromEntity?.id) return undefined
+    if (typeof onFetchCandidates !== 'function') return undefined
     loadPairCandidates(initialToEntity, null)
+    return () => { pairSeqRef.current += 1 }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isEdgeMode, initialToEntity, fromEntity?.id, onFetchCandidates])
 

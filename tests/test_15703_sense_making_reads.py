@@ -748,3 +748,54 @@ def test_goal_cascade_omits_nested_operator_children(sdk_factory):
         assert op1 not in {n["id"] for n in proj["nodes"]}
     finally:
         sdk.close()
+
+
+def test_decision_argument_graph_omits_nested_operator_children(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import decision_argument_graph
+
+        dec = sdk.create_entity("event", "Nested decision", eventKind="decision")["node"]["id"]
+        opt = sdk.create_entity("object", "Nested option", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt, dec)
+        p1 = sdk.create_entity("point", "Nested arg source", status="live")["node"]["id"]
+        p2 = sdk.create_entity("point", "Nested arg mid", status="live")["node"]["id"]
+        op0 = sdk._create_operator("IMPL", p1, [p2], direction="->")["id"]
+        sdk._create_operator("IMPL", op0, [opt], direction="->")
+        graph = decision_argument_graph(sdk, dec)
+        assert op0 not in {n["id"] for n in graph["nodes"]}
+    finally:
+        sdk.close()
+
+
+def test_indicator_surface_excludes_operator_shaped_children(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import goal_cascade_projection
+
+        goal = sdk.create_entity("object", "Operator indicator goal", objectKind="core:goal")["node"]["id"]
+        p1 = sdk.create_entity("point", "Op indicator a", status="live")["node"]["id"]
+        p2 = sdk.create_entity("point", "Op indicator b", status="live")["node"]["id"]
+        fake_ind = sdk._create_operator("IMPL", p1, [p2], direction="->")["id"]
+        sdk._create_operator("IMPL", goal, [fake_ind], label="measuredBy", direction="->")
+        proj = goal_cascade_projection(sdk, goal, include_related=False)
+        assert fake_ind not in {i["id"] for i in proj["indicators"]}
+    finally:
+        sdk.close()
+
+
+def test_entity_history_flags_unavailable_readings(sdk_factory, monkeypatch):
+    sdk = sdk_factory()
+    try:
+        from tortoise import sense_making
+
+        ind = sdk.create_entity("object", "Unreadable indicator", objectKind="dev:doraMetric")["node"]["id"]
+
+        def _boom(*_a, **_kw):
+            raise RuntimeError("readings read failed")
+
+        monkeypatch.setattr(sense_making, "latest_readings", _boom)
+        hist = sense_making.entity_history_and_sources(sdk, ind)
+        assert hist["readings_unavailable"] is True
+    finally:
+        sdk.close()

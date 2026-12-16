@@ -1064,6 +1064,8 @@ def _collect_indicator_surface(
         if not iid or iid in seen_ind or not _admit_edge(visibility, goal_id, iid, operator_id=op_id):
             continue
         props = dict(raw_props or {})
+        if is_operator_node(props):
+            continue
         labels_list = list(lbls or [])
         node = _project_node(props, labels_list, registry=registry)
         if node["is_terminal"] or (not include_drafts and node["is_draft"]):
@@ -1102,6 +1104,8 @@ def _collect_indicator_surface(
             if not tid or tid in seen_tgt or not _admit_edge(visibility, iid, tid, operator_id=op_id):
                 continue
             t_dict = dict(tprops or {})
+            if is_operator_node(t_dict):
+                continue
             t_proj = _extract_target_payload(t_dict, list(tlbls or []), registry=registry)
             if t_proj["is_terminal"] or (not include_drafts and t_proj["is_draft"]):
                 continue
@@ -1112,6 +1116,7 @@ def _collect_indicator_surface(
         boundary = definition_boundary(sdk, iid)
         boundary_unreadable = boundary is BOUNDARY_UNREADABLE
         readings_list: list[dict[str, Any]] = []
+        readings_unavailable = False
         if not boundary_unreadable:
             try:
                 raw_readings = latest_readings(
@@ -1121,6 +1126,7 @@ def _collect_indicator_surface(
             except Exception as exc:
                 logger.warning("Failed latest_readings for indicator %s: %s", iid, exc)
                 raw_readings = []
+                readings_unavailable = True
             fallbacks = _supplement_reading_fallbacks(
                 g, iid, [r.reading_id for r in raw_readings if r.reading_id and _admit_node(visibility, r.reading_id)]
             )
@@ -1181,6 +1187,7 @@ def _collect_indicator_surface(
             "operator_id": op_id,
             "definition_changed_at": props.get("definitionChangedAt"),
             "boundary_unreadable": boundary_unreadable,
+            "readings_unavailable": readings_unavailable,
             "targets": targets,
             "readings": readings_list,
             "feed": {
@@ -1973,6 +1980,8 @@ def decision_argument_graph(
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(r.idx, 1) >= 1 AND src <> dst "
+            "AND coalesce(src.is_operator, false) = false "
+            "AND coalesce(dst.is_operator, false) = false "
             "AND NOT src:Concept AND NOT src:ConceptScheme AND NOT src:Tag "
             "AND NOT dst:Concept AND NOT dst:ConceptScheme AND NOT dst:Tag "
             "RETURN coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
@@ -1983,6 +1992,8 @@ def decision_argument_graph(
         ).result_set
         for sid, slbls, sprops, tid, tlbls, tprops, op_id, mech, pred, direction in op_rows:
             if not _admit_edge(visibility, sid, tid, operator_id=op_id):
+                continue
+            if is_operator_node(dict(sprops or {})) or is_operator_node(dict(tprops or {})):
                 continue
             if pred in _SKOS_EXCLUDED_RELS or direction == "-":
                 continue
@@ -2004,6 +2015,7 @@ def decision_argument_graph(
             "MATCH (src)-[r:IMPL|NAND]->(dst) "
             "WHERE (coalesce(src.id, src.eventId) IN $ids OR coalesce(dst.id, dst.eventId) IN $ids) "
             "AND coalesce(src.is_operator, false) = false "
+            "AND coalesce(dst.is_operator, false) = false "
             "AND coalesce(r.direction, '->') <> '-' "
             "AND NOT src:Concept AND NOT src:ConceptScheme AND NOT src:Tag "
             "AND NOT dst:Concept AND NOT dst:ConceptScheme AND NOT dst:Tag "
@@ -2014,6 +2026,8 @@ def decision_argument_graph(
         ).result_set
         for sid, slbls, sprops, tid, tlbls, tprops, mech, pred, direction in dir_rows:
             if not _admit_edge(visibility, sid, tid) or direction == "-":
+                continue
+            if is_operator_node(dict(sprops or {})) or is_operator_node(dict(tprops or {})):
                 continue
             if pred not in _ARGUMENT_PREDICATES:
                 continue
@@ -2303,6 +2317,7 @@ def entity_history_and_sources(
 
     # 3. Indicator readings when entity is an indicator (or has linked indicators)
     readings: list[dict[str, Any]] = []
+    readings_unavailable = False
     ind_kinds = (
         set(registry.read_filter_kinds("indicator"))
         if registry is not None
@@ -2329,6 +2344,7 @@ def entity_history_and_sources(
                 ]
             except Exception as exc:
                 logger.warning("Failed readings history for %s: %s", eid, exc)
+                readings_unavailable = True
 
     # 4. Confidence history — read durable record when available, else honest notice
     confidence_history: list[dict[str, Any]] = []
@@ -2410,6 +2426,7 @@ def entity_history_and_sources(
         "sources": sources,
         "revisions": revisions,
         "readings": readings,
+        "readings_unavailable": readings_unavailable,
         "confidence_history": confidence_history,
         "confidence_history_unavailable": confidence_history_unavailable,
         "confidence_history_note": confidence_history_note,

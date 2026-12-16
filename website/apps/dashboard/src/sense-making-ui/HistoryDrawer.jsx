@@ -1,5 +1,23 @@
 import { safeExternalUrl } from './vocabulary.js'
 
+function describeConfidenceEvent(ev) {
+  if (ev?.summary) return ev.summary
+  const payload = ev?.payload || {}
+  const parts = []
+  if (payload.confidence !== undefined && payload.confidence !== null) {
+    parts.push(`confidence ${payload.confidence}`)
+  }
+  if (payload.reason) parts.push(String(payload.reason))
+  if (payload.validTo || payload.valid_to) {
+    parts.push(`until ${payload.validTo || payload.valid_to}`)
+  }
+  if (parts.length > 0) {
+    const ts = ev?.ts || payload.ts
+    return ts ? `${parts.join(' · ')} · ${ts}` : parts.join(' · ')
+  }
+  return ev?.type || 'Confidence updated'
+}
+
 export function HistoryDrawer({
   history = null,
   loading = false,
@@ -95,7 +113,7 @@ export function HistoryDrawer({
               <ul>
                 {confidenceHistory.map((ev, idx) => (
                   <li key={ev.event_id || idx} className="sm-dim">
-                    {ev.summary || ev.type || 'Confidence updated'}
+                    {describeConfidenceEvent(ev)}
                   </li>
                 ))}
               </ul>

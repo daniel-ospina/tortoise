@@ -1371,7 +1371,19 @@ async def post_relations_link(
                 )
                 op_id = res.get("id")
             elif is_structural and not req.operator:
-                res = _link_with_visibility(sdk, visibility, pred, from_id, to_id, direction=None)
+                structural_kwargs: dict[str, Any] = {"direction": None}
+                if pred == "references":
+                    ref_resolved = _ro_resolve_entity(g, to_id)
+                    ref_labels = set(ref_resolved[0]) if ref_resolved else set()
+                    ref_label = next(
+                        (lbl for lbl in ("Event", "Object", "Subject", "Source") if lbl in ref_labels),
+                        None,
+                    )
+                    if ref_label is not None:
+                        structural_kwargs["entity_label"] = ref_label
+                res = _link_with_visibility(
+                    sdk, visibility, pred, from_id, to_id, **structural_kwargs
+                )
                 op_id = None
             elif pred in ("mutuallySupportive", "mutuallyExclusive"):
                 res = _link_with_visibility(sdk, visibility, 

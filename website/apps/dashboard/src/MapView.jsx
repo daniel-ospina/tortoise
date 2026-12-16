@@ -52,6 +52,16 @@ export function MapView({
   const [createGoalOpen, setCreateGoalOpen] = useState(false)
 
   const loadSeqRef = useRef(0)
+  const historySeqRef = useRef(0)
+
+  useEffect(() => {
+    historySeqRef.current += 1
+    setHistoryState((prev) => (
+      prev.data || prev.loading || prev.error
+        ? { data: null, loading: false, error: '' }
+        : prev
+    ))
+  }, [graphId])
 
   useEffect(() => {
     if (!initialRoute) return
@@ -271,11 +281,14 @@ export function MapView({
   }
 
   async function handleOpenHistory(entityId) {
+    const seq = ++historySeqRef.current
     setHistoryState({ data: null, loading: true, error: '' })
     try {
       const data = await api.getEntityHistory(entityId)
+      if (historySeqRef.current !== seq) return
       setHistoryState({ data, loading: false, error: '' })
     } catch (err) {
+      if (historySeqRef.current !== seq) return
       setHistoryState({ data: null, loading: false, error: err?.message || 'Could not load history.' })
     }
   }
