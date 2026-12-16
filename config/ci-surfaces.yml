@@ -4312,6 +4312,7 @@ surfaces:
   core:
   - test_15664_kind_identity.py
   - test_15674_relation_rules.py
+  - test_15703_hosted_api_sense_making.py
   - test_15703_relation_candidates.py
   - test_15703_sense_making_reads.py
   - test_16154_empty_issue_lookup.py

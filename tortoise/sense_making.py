@@ -622,7 +622,7 @@ def search_entities(
         allowed_kinds = set()
         for k in kinds:
             if registry is not None:
-                allowed_kinds.update(registry.read_filter_kinds(k))
+                allowed_kinds |= set(registry.read_filter_kinds(k))
             else:
                 allowed_kinds.add(k)
 
