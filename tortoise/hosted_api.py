@@ -18676,7 +18676,17 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 target_label="Object")
             return out
 
-        def _write_with_idem() -> tuple[dict, object, list]:
+        _write_gate = threading.Lock()
+        _write_state = {"v": "scheduled"}
+
+        def _write_with_idem() -> tuple[dict, object, list] | None:
+            # Handshake with the cancellation path: if the request was
+            # cancelled before this worker actually started, the claim has
+            # already been released and this worker must NOT write.
+            with _write_gate:
+                if _write_state["v"] == "cancelled":
+                    return None
+                _write_state["v"] = "started"
             # The write + confirm/release sequence runs in ONE worker thread,
             # so cancelling the HTTP coroutine cannot strand the claim while
             # the thread may still commit the write. Ownership of any claim was
@@ -18719,8 +18729,32 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             _idem_store.confirm(_idem_fp, out, owner=owner)
             return out, cache_fold, list(sdk._dirty_roots)
 
-        result, _cache_fold, _dream_roots = await asyncio.to_thread(
-            _write_with_idem)
+        _write_task = asyncio.ensure_future(
+            asyncio.to_thread(_write_with_idem))
+        try:
+            result, _cache_fold, _dream_roots = await asyncio.shield(_write_task)
+        except asyncio.CancelledError:
+            # If the worker had NOT started yet (e.g. executor saturation),
+            # release the claim now and cancel the task; if it already started,
+            # let it finish and settle the claim itself.
+            with _write_gate:
+                _not_started = _write_state["v"] == "scheduled"
+                if _not_started:
+                    _write_state["v"] = "cancelled"
+            if _not_started:
+                if _idem_pending is not None:
+                    own = str(_idem_pending[0])
+                    _idem_store.release(_idem_fp, own)
+                elif _idem_owner:
+                    _idem_store.release(_idem_fp, _idem_owner)
+                _write_task.cancel()
+            else:
+                def _consume_write_error(t):
+                    if not t.cancelled():
+                        with contextlib.suppress(Exception):
+                            t.exception()
+                _write_task.add_done_callback(_consume_write_error)
+            raise
     except IdempotencyInFlight:
         raise HTTPException(
             status_code=409,

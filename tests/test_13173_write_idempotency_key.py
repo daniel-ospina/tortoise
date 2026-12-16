@@ -541,6 +541,39 @@ def test_partial_record_completion_is_claimed_by_exactly_one_retry(tmp_path):
     assert waited["payload"] == {"id": "p-1"}
 
 
+def test_torn_ledger_tail_is_repaired_before_new_claim(tmp_path):
+    import json
+
+    ledger = open_store(tmp_path / "idem")
+    ledger.path.parent.mkdir(parents=True, exist_ok=True)
+    # Simulate a crash mid-write: a torn trailing line with no newline.
+    ledger.path.write_text('{"fingerprint": "deadbeef", "state": "clai',
+                           encoding="utf-8")
+    fp = fingerprint_for_write(
+        org_id="org-1", graph_id="graph-1", operation="op",
+        idempotency_key="torn-key")
+    state, owner = ledger.acquire(fp)
+    assert state == "acquired"
+    lines = [line for line in ledger.path.read_text().splitlines()
+             if line.strip()]
+    records = [json.loads(line) for line in lines]
+    assert any(r.get("fingerprint") == fp and r.get("state") == "claimed"
+               for r in records), records
+    ledger.confirm(fp, {"id": "ok"}, owner=owner)
+
+
+def test_release_compacts_ledger_tombstones(tmp_path):
+    ledger = open_store(tmp_path / "idem")
+    fp = fingerprint_for_write(
+        org_id="org-1", graph_id="graph-1", operation="op",
+        idempotency_key="released-key")
+    state, owner = ledger.acquire(fp)
+    assert state == "acquired"
+    assert fp in ledger.path.read_text(encoding="utf-8")
+    assert ledger.release(fp, owner) is True
+    assert fp not in ledger.path.read_text(encoding="utf-8")
+
+
 def test_expired_resolved_records_are_compacted_from_disk(tmp_path, monkeypatch):
     from tortoise import write_idempotency as wi
 

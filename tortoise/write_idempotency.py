@@ -266,7 +266,10 @@ class WriteIdempotencyStore:
         if current == self._disk_sig:
             return
         self._disk_sig = current
-        self._load_records_locked()
+        dropped = self._load_records_locked()
+        pruned = self._prune_locked(time.time())
+        if dropped or pruned:
+            self._rewrite_locked()
 
     def _load_records_locked(self) -> bool:
         """Read the log into memory; returns True if non-current lines existed."""
@@ -301,7 +304,7 @@ class WriteIdempotencyStore:
         self._records = records
         return dropped
 
-    def _rewrite_locked(self) -> None:
+    def _rewrite_locked(self, *, strict: bool = False) -> None:
         """Compact the append-only file to the live record set (best effort)."""
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -315,16 +318,33 @@ class WriteIdempotencyStore:
             os.replace(tmp, self.path)
             self._disk_sig = self._stat_sig()
         except OSError as exc:
+            if strict:
+                raise IdempotencyStoreUnavailable(
+                    f"idempotency ledger rewrite unavailable: {exc}") from exc
             _logger.warning("write-idempotency ledger compaction failed: %s", exc)
 
     def _append_locked(self, rec: dict[str, Any], *,
                        strict: bool = False) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # A crash can leave a torn trailing line (no newline). Appending
+            # directly would concatenate the next record onto it and lose BOTH
+            # lines on reload — including a fresh CLAIMED record. Repair the
+            # tail first (strict path rewrites; non-strict isolates with a
+            # leading newline so the new record still parses).
+            prefix = ""
+            if self.path.exists() and self.path.stat().st_size > 0:
+                with self.path.open("rb") as prober:
+                    prober.seek(-1, os.SEEK_END)
+                    if prober.read(1) != b"\n":
+                        if strict:
+                            self._rewrite_locked(strict=True)
+                        else:
+                            prefix = "\n"
             fd = os.open(str(self.path),
                          os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
+                fh.write(prefix + json.dumps(rec, sort_keys=True, default=str) + "\n")
                 fh.flush()
             self._disk_sig = self._stat_sig()
         except OSError as exc:
@@ -558,8 +578,13 @@ class WriteIdempotencyStore:
                 })
             else:
                 self._records.pop(fingerprint, None)
-                self._append_locked({"fingerprint": fingerprint,
-                                     "state": _STATE_RELEASED})
+                # Rewrite away the claimed line rather than leaving a released
+                # tombstone that grows the log forever in a long-lived process.
+                try:
+                    self._rewrite_locked(strict=True)
+                except IdempotencyStoreUnavailable:
+                    self._append_locked({"fingerprint": fingerprint,
+                                         "state": _STATE_RELEASED})
                 self._condition.notify_all()
             return True
 
