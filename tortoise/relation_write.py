@@ -413,20 +413,6 @@ def _predicate_in_plan(edges: list[RelationEdge], *,
         for e in edges)
 
 
-def _predicate_in_plan_by_ids(edges: list[RelationEdge], *,
-                              predicate: str, src_id: str, dst_id: str) -> bool:
-    """Did a ``predicate`` edge survive PLANNING with these ORIENTED ids?
-
-    The endpoint identity the guard must use: the declared-orientation leg
-    swaps ``src_id``/``dst_id`` while leaving the STATED names untouched, so a
-    stated-name comparison misses a reoriented twin (#15674 review P2).
-    """
-    return any(
-        (e.stated_predicate == predicate or predicate in e.folded)
-        and e.src_id == src_id and e.dst_id == dst_id
-        for e in edges)
-
-
 def _relation_meaning(predicate: object, semantics: object) -> str | None:
     """The #15674 meaning for the realises/produces family, or ``None``.
 
@@ -445,18 +431,44 @@ def _relation_meaning(predicate: object, semantics: object) -> str | None:
     return None
 
 
+def _produces_is_active(predicate: object) -> bool:
+    """Is this the ACTIVE `produces` word (producer -> product as stated)?
+
+    Every other produces-meaning spelling (the pack's passive `producedBy`, or
+    a semantics-only gloss) follows the meaning's STATED orientation
+    (product -> producer); only the active `produces` word is stated the other
+    way, so its stored order is target -> source (ONTOLOGY §8 `<-`).
+    """
+    return str(predicate or "").strip().casefold() == "produces"
+
+
 def _meaning_orientation_outcome(predicate: object, semantics: object,
                                  src_kind: str | None,
                                  dst_kind: str | None) -> str | None:
-    """The declaration's verdict on this pair for the relation's meaning.
+    """The meaning's verdict on this STATED pair.
 
-    Returns ``as_asked`` / ``reversed_orientation`` / ``abstain`` (or ``None``
-    when no declaration covers the pair). Mirrors `_declared_orientation`'s
-    meaning fallback so the guard can compare the endpoints the planner WILL
-    write, not a predicate-word heuristic (#15674 review P2).
+    Returns ``as_asked`` / ``reversed_orientation`` (or ``None`` when nothing
+    declares the pair). Mirrors `_declared_orientation`'s meaning fallback so
+    the guard can compare the endpoints the planner WILL write, not a
+    predicate-word heuristic (#15674 review P2).
+
+    ⛔ THE ACTIVE `produces` WORD IS ALWAYS REVERSED. ONTOLOGY §8 records the
+    meaning's edge `<-` (target -> source: "the TARGET is the producer and
+    brought the source into existence"), while the only shipped pack row that
+    declares the meaning spells it PASSIVE (`venture:producedBy`, semantics
+    `produces`, `venture:asset -> venture:program` = product -> producer).
+    Feeding that passive kind placement to the active word unswapped stored
+    `Asset produces Program` and `Program produces Asset` as ONE edge — two
+    opposite assertions collapsing, with the first stored inverted — and made
+    the twin guard drop a SAME-DIRECTION `produces` as an "inverse spelling"
+    against a planned `realises` (#15674 review P2). The active word states
+    producer -> product, so the stored order is the reverse of the stated one
+    for EVERY stated order — a voice rule, not a kind-placement one.
     """
     try:
         from .relation_guards import (
+            ORIENTATION_AS_ASKED,
+            ORIENTATION_REVERSED,
             declared_relation_pairs_by_meaning,
             orient_declared_pair,
         )
@@ -464,25 +476,49 @@ def _meaning_orientation_outcome(predicate: object, semantics: object,
         meaning = _relation_meaning(predicate, semantics)
         if meaning is None:
             return None
+        if meaning == "produces" and _produces_is_active(predicate):
+            return ORIENTATION_REVERSED
         pairs = (declared_relation_pairs_by_meaning() or {}).get(meaning)
         if not pairs:
             return None
         verdict = orient_declared_pair(
             predicate, src_kind, dst_kind, declared={predicate: pairs})
-        return verdict.outcome
+        if verdict.outcome in (ORIENTATION_AS_ASKED, ORIENTATION_REVERSED):
+            return verdict.outcome
+        return None
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
 
 
-def _produces_is_active(predicate: object) -> bool:
-    """Is this the ACTIVE `produces` word (producer -> product as stated)?
+def _meaning_reversal_payload(predicate: str, src_kind: str | None,
+                              dst_kind: str | None,
+                              pairs: tuple = ()) -> dict | None:
+    """The AX echo for a reversal driven by the relation's MEANING.
 
-    Every other produces-meaning spelling (the pack's passive `producedBy`, or
-    a semantics-only gloss) follows the meaning's stored orientation
-    (product -> producer), so its stated order already matches the realises
-    fact's endpoints; only the active `produces` word is stated the other way.
+    Shape-identical to `relation_guards.orient_declared_pair`'s reversal
+    payload, so the receipt, the warning and ``reoriented`` cannot tell the two
+    legs apart (``__init__``'s warning loop reads ``predicate``/``stated``/
+    ``message``; the guard reads ``outcome``).
     """
-    return str(predicate or "").strip().casefold() == "produces"
+    try:
+        from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    return {
+        "outcome": ORIENTATION_REVERSED,
+        "predicate": predicate,
+        "stated": {"from": src_kind, "to": dst_kind},
+        "written": {"from": dst_kind, "to": src_kind},
+        "rule": RULE_ORIENTATION,
+        "evidence": "meaning-direction",
+        "declaredFor": [{"fromKind": one, "toKind": two}
+                        for one, two in pairs],
+        "message": (
+            f"relation {predicate!r} was STATED as {src_kind} -> {dst_kind}; "
+            f"the meaning records the edge {dst_kind} -> {src_kind} "
+            "(target -> source, ONTOLOGY §8) — the ends were swapped, not the "
+            "predicate, and nothing was dropped"),
+    }
 
 
 def _realises_in_plan_by_ids(edges: list[RelationEdge], *,
@@ -840,7 +876,11 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                           dst_kind: str | None,
                           declared: dict | None = None,
                           *,
-                          semantics: str | None = None) -> dict | None:
+                          semantics: str | None = None,
+                          stated_kinds: tuple[str | None, str | None] | None = None,
+                          stated_names: tuple[str | None, str | None] | None = None,
+                          pair_names: tuple[str | None, str | None] | None = None
+                          ) -> dict | None:
     """The DECLARED-orientation correction for this stated pair, or ``None``.
 
     The predicate's own declared pairs are read first; when it has none (a
@@ -906,14 +946,41 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                 (known for known in ("realises", "produces")
                  if pred.casefold() == known), None)
         if canonical_meaning is not None and not direct_pairs:
-            by_meaning = declared_relation_pairs_by_meaning()
-            pairs = (by_meaning or {}).get(canonical_meaning)
-            if pairs:
-                verdict = orient_declared_pair(
-                    predicate, src_kind, dst_kind,
-                    declared={predicate: pairs})
-                if verdict.outcome == ORIENTATION_REVERSED:
-                    return verdict.payload
+            # The MEANING's verdict is computed from the STATED order — the
+            # extractor already emits the ORIENTED order plus
+            # `stated_src`/`stated_dst`, so re-applying a voice rule to the
+            # emitted order would flip an already-oriented pair back. Compare
+            # the desired STORED order with the CURRENT one and return a
+            # correction only when they differ (idempotent across the two
+            # doors).
+            _st_src, _st_dst = (
+                stated_kinds if stated_kinds is not None
+                else (src_kind, dst_kind))
+            outcome = _meaning_orientation_outcome(
+                predicate, semantics, _st_src, _st_dst)
+            if outcome == ORIENTATION_REVERSED:
+                # The current pair is either the STATED order (the usual case)
+                # or the already-swapped one (an extractor-preoriented record
+                # carrying `stated_src`/`stated_dst`): flip only the former.
+                # ⛔ Decide this on endpoint IDENTITIES, never on their KINDS:
+                # two same-kind endpoints have equal kinds under EITHER
+                # orientation, so a kind comparison read an
+                # already-preoriented same-kind pair as STATED and reversed it
+                # a second time, undoing the extractor's orientation
+                # (#16469 review P2).
+                _in_stated_order = (
+                    stated_names is None
+                    or pair_names is None
+                    or tuple(pair_names) == tuple(stated_names))
+                if _in_stated_order:
+                    pairs = ((declared_relation_pairs_by_meaning() or {})
+                             .get(canonical_meaning)) or ()
+                    if _produces_is_active(predicate):
+                        # the passive row's pair is stated product -> producer;
+                        # the active word places producer -> product.
+                        pairs = tuple((to, frm) for frm, to in pairs)
+                    return _meaning_reversal_payload(
+                        predicate, src_kind, dst_kind, pairs)
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
     return None
@@ -1570,24 +1637,21 @@ def plan_relation_edges(
         _guard_dst = (_stated_dst.strip()
                       if isinstance(_stated_dst, str) and _stated_dst.strip()
                       else dst)
-        _guard_src_id = _entity_kind(entity_index, _guard_src)[0]
-        _guard_dst_id = _entity_kind(entity_index, _guard_dst)[0]
+        _guard_src_id, _guard_src_kind = _entity_kind(entity_index, _guard_src)
+        _guard_dst_id, _guard_dst_kind = _entity_kind(entity_index, _guard_dst)
         _is_produces = _relation_meaning(predicate, semantics) == "produces"
         if _is_produces:
-            _prod_src_id, _prod_src_kind = _entity_kind(entity_index, src)
-            _prod_dst_id, _prod_dst_kind = _entity_kind(entity_index, dst)
+            # The twin identity is the STORED direction of the produces row —
+            # the order the orientation leg below writes. Computed from the
+            # STATED pair so an extractor-preoriented record (which carries
+            # `stated_src`/`stated_dst`) answers the same question as a direct
+            # plan (#15674 review P2).
             _orient_outcome = _meaning_orientation_outcome(
-                predicate, semantics, _prod_src_kind, _prod_dst_kind)
-            if _orient_outcome in ("as_asked", "reversed_orientation"):
-                _expected_realises = (
-                    (_prod_dst_id, _prod_src_id)
-                    if _orient_outcome == "reversed_orientation"
-                    else (_prod_src_id, _prod_dst_id))
-            else:
-                _expected_realises = (
-                    (_guard_dst_id, _guard_src_id)
-                    if _produces_is_active(predicate)
-                    else (_guard_src_id, _guard_dst_id))
+                predicate, semantics, _guard_src_kind, _guard_dst_kind)
+            _expected_realises = (
+                (_guard_dst_id, _guard_src_id)
+                if _orient_outcome == "reversed_orientation"
+                else (_guard_src_id, _guard_dst_id))
         if (_is_produces
                 and (dst, src) in realised_pairs
                 and _realises_in_plan_by_ids(
@@ -1632,7 +1696,12 @@ def plan_relation_edges(
             predicate, src_kind, dst_kind)
         orientation = (_declared_orientation(predicate, src_kind, dst_kind,
                                              declared_pairs,
-                                             semantics=semantics)
+                                             semantics=semantics,
+                                             stated_kinds=(_guard_src_kind,
+                                                           _guard_dst_kind),
+                                             stated_names=(_guard_src,
+                                                           _guard_dst),
+                                             pair_names=(src, dst))
                        if (declared_pairs is not None and not _abstain_ownership)
                        else None)
         if orientation is not None:

@@ -180,7 +180,7 @@ Connector entities (GitHub/Linear/Slack) get Source nodes at the projection chok
 | Predicate | From → To | Direction | Cardinality | Standard alignment | Meaning |
 |-----------|-----------|-----------|-------------|--------------------|---------|
 | `performs` | Subject → Event | unidirectional | N-ary | **`schema:agent` inverse** (we go Agent→Activity) | X **did** this. |
-| `produces` | **any → Object or Point** | unidirectional | 1→many | `schema:result` / `prov:wasGeneratedBy` inverse | Output artifact the source created — an Object, or a decision Point (`humanApproval`, §3.8). Event→artifact is the encouraged pattern, not a restriction. |
+| `produces` | **any → Object or Point** | unidirectional | 1→many | `schema:result` / `prov:wasGeneratedBy` inverse | Output artifact the source created — an Object, or a decision Point (`humanApproval`, §3.8). Event→artifact is the encouraged pattern, not a restriction. ⚠️ This STRUCTURAL Event→artifact row is a separate layer from the Layer-2 meaning `produces` (§8 records that meaning `<-`, target→source) — the two do not conflict (§8, `causes` row). |
 | `uses` (alias of `access(read)`) | Event → Object | unidirectional | N-ary | **`prov:used`** (direction-identical) / `schema:instrument` | Input the event consumed — **including the mechanism** (skill/tool/workflow Object) that produced the output. `uses` is an ALIAS of `access(read)`: writers normalise it to the `access` edge (with implicit `read`), never a separate `:uses` edge. The actor who performed the event is a Subject, not a mechanism Object. |
 | `wasDerivedFrom` | Object → Object | unidirectional | N-ary | `prov:wasDerivedFrom` | Entity derivation (distinct from Source provenance). |
 

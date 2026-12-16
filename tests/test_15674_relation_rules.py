@@ -265,7 +265,7 @@ def test_realises_suppresses_inverse_produces_order_independently_unless_refused
     # order, since the declaration orients them onto the same stored pair.
     realises_vp = {"src": "Asset A", "dst": "Program P", "predicate": "realises"}
     for produces_row in (
-        {"src": "Asset A", "dst": "Program P", "predicate": "produces"},
+        {"src": "Program P", "dst": "Asset A", "predicate": "produces"},
         {"src": "Asset A", "dst": "Program P", "predicate": "producedBy"},
         {"src": "Program P", "dst": "Asset A", "predicate": "producedBy"},
         {"src": "Asset A", "dst": "Program P", "predicate": "producedBy",
@@ -280,6 +280,38 @@ def test_realises_suppresses_inverse_produces_order_independently_unless_refused
             assert edges_vp2[0].predicate == "realises"
             assert len(drops_vp2) == 1, (produces_row, drops_vp2)
             assert drops_vp2[0].predicate == produces_row["predicate"]
+
+    # ⛔ THE ACTIVE `produces` WORD IS STATED producer -> product and stored
+    # target -> source (`<-`, ONTOLOGY §8), so `Asset A produces Program P` is
+    # NOT the inverse spelling of `Asset A realises Program P` — it is the
+    # inverse of `Program P realises Asset A` (a DIFFERENT fact). It must keep
+    # BOTH edges, never collapse onto the realises edge by kind placement
+    # (#15674 review P2: the passive `producedBy` pair was read onto the active
+    # word unswapped, which stored both opposite statements as ONE asset ->
+    # program edge and made this guard drop a same-direction twin).
+    same_direction = [
+        realises_vp,
+        {"src": "Asset A", "dst": "Program P", "predicate": "produces"},
+    ]
+    for rels_sd in (same_direction, list(reversed(same_direction))):
+        edges_sd, drops_sd = plan_relation_edges(rels_sd, idx_vp)
+        assert not drops_sd, [d.reason for d in drops_sd]
+        assert len(edges_sd) == 2, edges_sd
+        realises_edges = [e for e in edges_sd if e.predicate == "realises"]
+        produces_edges = [e for e in edges_sd
+                          if e.stated_predicate == "produces"]
+        assert len(realises_edges) == 1 and len(produces_edges) == 1, edges_sd
+        # the two opposite stored orders: realises asset -> program, the
+        # produces statement written target -> source (program -> asset).
+        assert (realises_edges[0].src_id, realises_edges[0].dst_id) == (
+            "id-a", "id-p")
+        assert (produces_edges[0].src_id, produces_edges[0].dst_id) == (
+            "id-p", "id-a")
+        # Over this kind pair the packs' declared hierarchy
+        # (venture: Program -> Asset, hasPart) re-predicates the statement —
+        # but it stays a DISTINCT edge carrying its own stated verb, never
+        # collapsed into the realises edge as an "inverse spelling".
+        assert produces_edges[0].predicate != "realises"
 
     # Same one-fact identity when the realises side is a pack verb carrying
     # `semantics: realises`: it is planned on the direct arm (label=protects),
@@ -345,6 +377,58 @@ def test_realises_produces_endpoint_orientation_is_declaration_driven():
     assert edges_p[0].dst_id == "id-prog"
     assert edges_p[0].orientation["outcome"] == "reversed_orientation"
 
+    # ⛔ THE ACTIVE WORD'S VOICE: `Asset produces Program` states the ASSET as
+    # producer, so the stored edge is target -> source = program -> asset. The
+    # passive pack pair (`asset -> program`) must NOT be read onto the active
+    # word unswapped: that stored both opposite assertions as ONE asset ->
+    # program edge (#15674 review P2).
+    edges_act, drops_act = plan_relation_edges(
+        [{"src": "Asset", "dst": "Program", "predicate": "produces"}],
+        idx_produces)
+    assert not drops_act
+    assert len(edges_act) == 1
+    assert edges_act[0].stated_predicate == "produces"
+    assert edges_act[0].src_id == "id-prog"
+    assert edges_act[0].dst_id == "id-asset"
+    assert edges_act[0].orientation["outcome"] == "reversed_orientation"
+
+    # ⛔ SAME-KIND endpoints (#16469 review P2): the voice rule is applied
+    # ONCE across both doors. The extractor already reverses the stated pair
+    # and records `stated_src`/`stated_dst`; the planner must recognise that
+    # preoriented record by its endpoint IDENTITIES (equal kinds cannot tell
+    # stated from swapped) and not reverse it a second time. So `Cap A
+    # produces Cap B` stores target -> source = Cap B -> Cap A.
+    entities_sk = [
+        {"name": "Cap A", "kind": "core:capability"},
+        {"name": "Cap B", "kind": "core:capability"},
+    ]
+    warnings_sk: list[str] = []
+    kept_sk, dropped_sk = _assemble_relations(
+        {"entities": entities_sk,
+         "relations": [{"src": "Cap A", "dst": "Cap B",
+                        "predicate": "produces"}]},
+        entities_sk, warnings_sk)
+    assert dropped_sk == 0, warnings_sk
+    assert len(kept_sk) == 1
+    assert (kept_sk[0]["src"], kept_sk[0]["dst"]) == ("Cap B", "Cap A")
+    idx_sk = {"Cap A": [("id-a", "core:capability")],
+              "Cap B": [("id-b", "core:capability")]}
+    edges_sk, drops_sk = plan_relation_edges(kept_sk, idx_sk)
+    assert not drops_sk
+    assert len(edges_sk) == 1
+    assert (edges_sk[0].src_id, edges_sk[0].dst_id) == ("id-b", "id-a")
+
+    # Direct planner door (no extractor): the same same-kind pair is
+    # reversed exactly once, onto the same stored order.
+    edges_sk_direct, drops_sk_direct = plan_relation_edges(
+        [{"src": "Cap A", "dst": "Cap B", "predicate": "produces"}],
+        idx_sk)
+    assert not drops_sk_direct
+    assert len(edges_sk_direct) == 1
+    assert (edges_sk_direct[0].src_id, edges_sk_direct[0].dst_id) == (
+        "id-b", "id-a")
+    assert edges_sk_direct[0].orientation["outcome"] == "reversed_orientation"
+
     # The meaning match folds case like the rest of the semantics handling,
     # and falls back to the predicate when the gloss is not recognised.
     for extra in ({"semantics": "Produces"}, {"semantics": "production"}):
@@ -357,3 +441,52 @@ def test_realises_produces_endpoint_orientation_is_declaration_driven():
         assert edges_c[0].src_id == "id-asset"
         assert edges_c[0].dst_id == "id-prog"
         assert edges_c[0].orientation["outcome"] == "reversed_orientation"
+
+
+def test_event_access_edge_keeps_the_prov_used_export_alignment():
+    """#15674: the writers store `(Event)-[:access]->(Object)` for the `uses`
+    alias, so the PROV-O / schema.org alignment (`prov:used`,
+    `schema:instrument`) must ride the canonical `access` spelling — the
+    ONTOLOGY PROV-O row this change edits claims `uses` (alias of
+    `access(read)`) = `prov:used` (#15674 review P2).
+    """
+    from tortoise.export_formats import _build_rdf_model, normalize_snapshot
+
+    snapshot = {
+        "format": "tortoise-logical-dump-v1",
+        "graph_name": "org_test",
+        "nodes": [
+            {"dump_id": 1, "labels": ["Event"],
+             "props": {"id": "ev-1", "eventId": "evt-1",
+                       "eventKind": "sessionCaptured"}},
+            {"dump_id": 2, "labels": ["Object"],
+             "props": {"id": "obj-1", "name": "tortoise-capture",
+                       "objectKind": "skill"}},
+        ],
+        "edges": [
+            {"src": 1, "dst": 2, "type": "access", "props": {}},
+        ],
+    }
+    model = _build_rdf_model(normalize_snapshot(snapshot))
+    direct = {s["predicate"] for s in model["statements"]
+              if s["kind"] == "direct"}
+    assert "prov:used" in direct, sorted(direct)
+    assert "schema:instrument" in direct, sorted(direct)
+    assert "tortoise:access" in direct, sorted(direct)
+
+
+def test_meaning_declaration_pairs_fold_the_semantics_case(monkeypatch):
+    """#15674 review P3: the meaning-keyed declaration read is asked for the
+    lowercase meaning (`"produces"`/`"realises"`), so a pack row spelled
+    `semantics: Produces` must reach the same pairs as `semantics: produces`
+    (the record-level path already case-folds the gloss).
+    """
+    from tortoise import relation_guards
+
+    rows = [{"predicate": "producedBy", "semantics": "Produces",
+             "fromKind": "venture:asset", "toKind": "venture:program"}]
+    monkeypatch.setattr(relation_guards, "declared_relation_rows", lambda: rows)
+    pairs = relation_guards.declared_relation_pairs_by_meaning()
+    assert pairs is not None
+    assert pairs.get("produces") == (
+        ("venture:asset", "venture:program"),), pairs
