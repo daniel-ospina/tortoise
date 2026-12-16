@@ -7276,6 +7276,10 @@ function claimIntentInFlight() {
     setPacksHomeGraphId(null)
     setPacksHomeStatus('idle')
     setPacksHomeBody(null)
+    setMapRoute(null)
+    if (tab === 'map' && window.location.hash !== '#/map') {
+      window.history.replaceState({ tab: 'map' }, '', '#/map')
+    }
     setPacksHomeError(null)
     setRevealKey(null)
     setTeam(null)          // Fix B: clear key-scoped overview state too
@@ -14253,6 +14257,8 @@ function claimIntentInFlight() {
             key={currentOrgId || orgIdRef.current || team.org_id || team.id || 'no-org'}
             orgId={currentOrgId || orgIdRef.current || team.org_id || team.id || ''}
             graphs={graphs}
+            graphsStatus={graphsStatus}
+            onRetryGraphs={() => loadGraphs(currentOrgId || orgIdRef.current || team.org_id || team.id || '')}
             initialRoute={mapRoute}
             onNavigateHash={(nextHash) => {
               const parsed = parseMapHash(nextHash)

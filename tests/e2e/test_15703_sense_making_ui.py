@@ -56,9 +56,21 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
     orig_close = TortoiseSDK.close
     shared_sdk = TortoiseSDK(db_path=db_file, namespace=role_state["graph_ns"])
     day1_sdk = TortoiseSDK(db_path=db_file, namespace="test_team_e2e_day1")
+    day1_dec_sdk = TortoiseSDK(db_path=db_file, namespace="test_team_e2e_day1_dec")
     shared_sdk._get_proj()
     day1_sdk._get_proj()
-    sdk_map = {"team-e2e-sm": shared_sdk, "team-e2e-day1": day1_sdk}
+    day1_dec_sdk._get_proj()
+    dec_only_id = day1_dec_sdk.create_entity("event", "Choose telemetry sink", eventKind="decision")["node"]["id"]
+    dec_opt_1 = day1_dec_sdk.create_entity("object", "ClickHouse", objectKind="core:Project")["node"]["id"]
+    dec_opt_2 = day1_dec_sdk.create_entity("object", "BigQuery", objectKind="core:Project")["node"]["id"]
+    day1_dec_sdk.link_entities("consideredIn", dec_opt_1, dec_only_id)
+    day1_dec_sdk.link_entities("consideredIn", dec_opt_2, dec_only_id)
+
+    sdk_map = {
+        ("team-e2e-sm", None): shared_sdk,
+        ("team-e2e-day1", None): day1_sdk,
+        ("team-e2e-day1", "g_dec_only"): day1_dec_sdk,
+    }
     e2e_sdk_lock = threading.Lock()
 
     async def _noop_async(*_a, **_kw):
@@ -73,10 +85,22 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
 
         return await anyio.to_thread.run_sync(_locked)
 
+    async def _fake_resolve_graph_ns(org_id: str, graph_id: str) -> str | None:
+        if org_id == "team-e2e-day1" and graph_id == "g_dec_only":
+            return "test_team_e2e_day1_dec"
+        return None
+
     monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com")
-    monkeypatch.setattr(ha, "_data_sdk", lambda org, attach_projection=False: sdk_map.get(org.get("org_id"), shared_sdk))
+    monkeypatch.setattr(ha, "_resolve_graph_data_namespace", _fake_resolve_graph_ns)
+    monkeypatch.setattr(
+        ha,
+        "_data_sdk",
+        lambda org, attach_projection=False: sdk_map.get((org.get("org_id"), org.get("graph_id")))
+        or sdk_map.get((org.get("org_id"), None), shared_sdk),
+    )
     monkeypatch.setattr(shared_sdk, "close", lambda: None)
     monkeypatch.setattr(day1_sdk, "close", lambda: None)
+    monkeypatch.setattr(day1_dec_sdk, "close", lambda: None)
     monkeypatch.setattr(ha, "_cp_offload", _serialized_offload)
     monkeypatch.setattr(ha, "_graph_offload", _serialized_offload)
     monkeypatch.setattr(ha, "_read_offload", _serialized_offload)
@@ -156,6 +180,11 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
 
     @wrapper.get("/api/v1/graphs")
     async def api_graphs():
+        if role_state["org_id"] == "team-e2e-day1":
+            return [
+                {"graph_id": "default", "name": "Default", "kind": "default"},
+                {"graph_id": "g_dec_only", "name": "Architecture Decisions", "kind": "custom"},
+            ]
         return [{"graph_id": "default", "name": "Default", "is_default": True}]
 
     @wrapper.get("/api/v1/onboarding/state")
@@ -267,6 +296,7 @@ window.addEventListener('message', (ev) => {
     finally:
         server.should_exit = True
         thread.join(timeout=5.0)
+        orig_close(day1_dec_sdk)
         orig_close(day1_sdk)
         orig_close(shared_sdk)
         if orig_override is None:
@@ -426,6 +456,18 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         day1_page.on("pageerror", lambda err: day1_errors.append(str(err)))
         day1_page.on("console", lambda m: day1_errors.append(m.text) if m.type == "error" else None)
         day1_page.goto(f"{base_url}/#/map", wait_until="domcontentloaded", timeout=20_000)
+        expect(day1_page.get_by_label("Active graph")).to_be_visible(timeout=15_000)
+        expect(day1_page.get_by_text("No goals or decisions found in")).to_be_visible()
+        expect(day1_page.get_by_role("button", name="+ Create your first Goal")).to_be_visible(timeout=15_000)
+
+        # Multi-graph empty-state quick-switch into a decision-only custom graph -> auto-opens Decision
+        day1_page.get_by_role("button", name="Architecture Decisions").click()
+        expect(day1_page).to_have_url(re.compile(r"#/map\?graph=g_dec_only"), timeout=10_000)
+        expect(day1_page.get_by_role("heading", name="Choose telemetry sink")).to_be_visible(timeout=15_000)
+        expect(day1_page.get_by_role("heading", name="ClickHouse")).to_be_visible()
+
+        # Switch back to default via the labeled Graph dropdown & create the first goal
+        day1_page.get_by_label("Active graph").select_option("default")
         expect(day1_page.get_by_role("button", name="+ Create your first Goal")).to_be_visible(timeout=15_000)
         day1_page.get_by_role("button", name="+ Create your first Goal").click()
         day1_page.get_by_label("Goal title").fill("Zero-defect deploys")
