@@ -1290,7 +1290,7 @@ def seed_type_schemes_to_store(
                 record_conn, org_id=org_id, graph_id=graph_id,
             )
     return {
-        "schemes": len(SCHEME_SPECS),
+        "schemes": sum(1 for e in events if e["type"] == "ConceptSchemeUpserted"),
         "concepts": sum(1 for e in events if e["type"] == "ConceptCreated"),
         "links": sum(1 for e in events if e["type"] == "ConceptLinked"),
         "events": len(events),

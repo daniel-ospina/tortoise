@@ -12,7 +12,7 @@ Ref: #15705 Phase 4 — verifies:
    of inert ``statuses``/``folds`` inside hosted ``ontology.concepts``.
 4. Downward-only SKOS ``kindConceptId`` read-path cutover across ``sdk._query``,
    ``sdk._paginated_query``, ``sdk._tortoise_fts_query``, ``run_structural_query``,
-   ``entity_reads.list_layer``, and hosted/selfhost ``list_points`` (#11679).
+   ``entity_reads.list_layer``, ``selfhost_api.list_points``, and ``record_lexical`` (#11679).
 5. ``docs/ONTOLOGY.md`` and ``docs/ONTOLOGY-CHANGELOG.md`` SKOS sync draft checks.
 """
 
@@ -278,6 +278,20 @@ def test_read_paths_expand_runtime_narrower_kind_concept_id_downward_only(tmp_pa
         sdk._create_point("statement", "Plain root statement")
         sub_only = sdk._query(kind="subStatement")
         assert [r["content"] for r in sub_only] == ["Sub-statement claim alpha"]
+
+        # selfhost_api.list_points honors downward-only SKOS kindConceptId filtering
+        import asyncio
+
+        import tortoise.selfhost_api as sh_api
+
+        orig_sdk_fn = sh_api._sdk
+        sh_api._sdk = lambda: sdk
+        try:
+            sh_res = asyncio.run(sh_api.list_points(kind="statement", limit=20))
+        finally:
+            sh_api._sdk = orig_sdk_fn
+        sh_points = sh_res.get("points", []) if isinstance(sh_res, dict) else sh_res
+        assert any(p.get("content") == "Sub-statement claim alpha" for p in sh_points)
     finally:
         sdk.close()
 
@@ -741,4 +755,141 @@ def test_falkordb_and_postgres_sor_export_complete_skos_taxonomies(tmp_path, mon
     assert [(str(r[0]), str(r[1])) for r in pg_rows] == [
         ("Artificial Intelligence", "Narrower generative model"),
     ]
+
+
+def test_topic_concepts_subject_broader_record_lexical_and_deprecated_dict_of_lists(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """Regressions from Phase 4 review:
+    1. schemeRole=topic concepts load cleanly without bogus kindDefs or leaking into kind expansions;
+       seed_type_schemes_to_store counts custom topic schemes accurately.
+    2. Subject concepts with broader:[core:organization] & core:organization links validate cleanly.
+    3. Record-lexical SQL + _HIT_FIELDS + _record_lexical_searcher thread kind_concept_ids/genreConceptId.
+    4. value_extractor filters deprecated concepts in dict-of-lists ontology.concepts shape.
+    """
+    from tortoise.record_lexical import _HIT_FIELDS, _POINT_FIELDS, text_statement
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+    from tortoise.value_extractor import compile_value_brief
+
+    # 1 & 2: Pack with schemeRole: topic + Subject broader: [core:organization] + core:organization customization
+    pack_dir = tmp_path / "packs" / "acme"
+    pack_dir.mkdir(parents=True)
+    (pack_dir / "manifest.yaml").write_text(
+        """\
+name: Acme
+namespace: acme
+version: "0.1.0"
+tier: free
+description: Topic and subject hierarchy pack
+ontology:
+  extends: core
+  concepts:
+    - slug: acme:security
+      scheme: acme:topics
+      schemeRole: topic
+      prefLabel: Security
+      altLabels: [sec, legacy:secAlias]
+      definition: Security topic
+    - slug: acme:appsec
+      scheme: acme:topics
+      schemeRole: topic
+      prefLabel: Application Security
+      broader: [acme:security]
+      definition: Narrower security topic
+    - slug: acme:vendor
+      scheme: core:subjectTypes
+      schemeRole: kind
+      prefLabel: Vendor
+      broader: [core:organization]
+      definition: External supplier organization
+    - slug: core:organization
+      scheme: core:subjectTypes
+      schemeRole: kind
+      altLabels: [Company]
+      definition: Core organization extended by acme
+""",
+        encoding="utf-8",
+    )
+
+    reg = PackRegistry(tmp_path / "packs")
+    loaded = reg.load_all()
+    assert loaded == 1, f"Expected pack to load cleanly, got errors={reg.errors}"
+    assert reg.errors == {}
+    acme = reg.packs["acme"]
+    assert "security" not in acme.kind_defs
+    assert "vendor" in acme.subject_kinds
+    assert "vendor" not in acme.kind_subclasses
+    # Topic-role concept altLabels must NOT leak into entity kind expansions
+    assert "legacy:secAlias" not in reg.expand_kind("security")
+
+    # Seed summary counts custom topic scheme alongside the 6 core schemes
+    from tortoise.projection import _replay_write_scope
+
+    sdk = TortoiseSDK(str(tmp_path / "seed_count"), event_log_path=str(tmp_path / "seed_count.jsonl"))
+    try:
+        with _replay_write_scope():
+            summary = seed_type_schemes_to_store(
+                projection=sdk._get_proj(), packs=reg.packs,
+            )
+        assert summary["schemes"] == 7
+    finally:
+        sdk.close()
+
+    # 3: Record-lexical SQL & _HIT_FIELDS carry kind_concept_id / genre_concept_id
+    assert "kindConceptId" in _POINT_FIELDS
+    assert "kindConceptId" in _HIT_FIELDS["event"]
+    assert "kindConceptId" in _HIT_FIELDS["source"]
+    assert "genreConceptId" in _HIT_FIELDS["document"]
+
+    class _Scope:
+        org_id = "org-1"
+        graph_id = "graph-1"
+
+    stmt = text_statement(
+        "point", _Scope(), "latency", 10,
+        kinds=["statement"],
+        kind_concept_ids=["cpt_stmt", "cpt_runtime_substatement"],
+    )
+    assert stmt is not None
+    sql, params = stmt
+    assert "(t.point_kind = ANY(%s) OR t.kind_concept_id = ANY(%s))" in sql
+    assert ["statement"] in params
+    assert ["cpt_stmt", "cpt_runtime_substatement"] in params
+
+    doc_stmt = text_statement(
+        "document", _Scope(), "architecture", 10,
+        kinds=["spec"],
+        kind_concept_ids=["cpt_spec"],
+    )
+    assert doc_stmt is not None
+    assert "(t.document_kind = ANY(%s) OR t.genre_concept_id = ANY(%s))" in doc_stmt[0]
+
+    # 4: value_extractor filters deprecated concepts in dict-of-lists concepts shape
+    dep_dir = tmp_path / "dep_packs" / "deptest"
+    dep_dir.mkdir(parents=True)
+    (dep_dir / "manifest.yaml").write_text(
+        """\
+name: DepTest
+namespace: deptest
+version: "0.1.0"
+tier: free
+description: Deprecated dict-of-lists test
+ontology:
+  extends: core
+  concepts:
+    core:objectTypes:
+      - slug: deptest:liveItem
+        prefLabel: Live Item
+        definition: Active kind
+      - slug: deptest:oldItem
+        prefLabel: Old Item
+        status: deprecated
+        definition: Retired kind
+""",
+        encoding="utf-8",
+    )
+    brief = compile_value_brief(packs_dir=tmp_path / "dep_packs")
+    assert "deptest:liveItem" in brief
+    assert "deptest:oldItem" not in brief
+
 

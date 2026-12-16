@@ -1358,7 +1358,8 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
 
 
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
-                            out=None, kinds=None, hit_props=None):
+                            out=None, kinds=None, kind_concept_ids=None,
+                            hit_props=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1513,6 +1514,7 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                 return None
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
                           timeout_ms=timeout_ms, kinds=kinds,
+                          kind_concept_ids=kind_concept_ids,
                           hit_props=hit_props, nominate_resident_tiers=True)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
@@ -56153,7 +56155,9 @@ class TortoiseSDK:
         _text_props: dict[str, dict] = {}
         _pg_text = _record_lexical_searcher(
             self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route,
-            kinds=tuple(expanded_kinds or ()), hit_props=_text_props)
+            kinds=tuple(expanded_kinds or ()),
+            kind_concept_ids=tuple(_filter_kcids or ()),
+            hit_props=_text_props)
         if _asked_legs["fts"]:
             _text_miss_marker = _text_route.get("miss_marker")
         # A record-backed Point search needs the graph fallback's verdict even

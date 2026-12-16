@@ -310,6 +310,31 @@ def _value_fields_entry(
     return {"values": values} if values else {}
 
 
+def _collect_deprecated_concept_slugs(raw_concepts: object) -> set[str]:
+    """Extract bare slugs of deprecated concepts across list, dict, or dict-of-lists shapes."""
+    deprecated: set[str] = set()
+    if isinstance(raw_concepts, list):
+        for entry in raw_concepts:
+            if isinstance(entry, dict) and entry.get("status") == "deprecated":
+                cs = str(entry.get("slug") or "").strip()
+                if cs:
+                    deprecated.add(cs.split(":", 1)[-1])
+    elif isinstance(raw_concepts, dict):
+        for key, entry in raw_concepts.items():
+            if isinstance(entry, dict):
+                if entry.get("status") == "deprecated":
+                    cs = str(entry.get("slug") or key or "").strip()
+                    if cs:
+                        deprecated.add(cs.split(":", 1)[-1])
+            elif isinstance(entry, list):
+                for item in entry:
+                    if isinstance(item, dict) and item.get("status") == "deprecated":
+                        cs = str(item.get("slug") or "").strip()
+                        if cs:
+                            deprecated.add(cs.split(":", 1)[-1])
+    return deprecated
+
+
 def compile_value_brief(packs_dir: Path | str | None = None,
                         tenant_manifests: dict[str, str] | None = None,
                         installed_namespaces: Collection[str] | None = None) -> dict:
@@ -447,18 +472,9 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         _obj = {str(k) for k in (onto.get("objectKinds") or [])}
         document_axis[ns] = {str(k) for k in (onto.get("documentKinds") or [])} - _obj
         kd = onto.get("kindDefs") or {}
-        _concepts_raw = raw_onto.get("concepts") if isinstance(raw_onto, dict) else None
-        _deprecated_slugs: set[str] = set()
-        if isinstance(_concepts_raw, list):
-            for _c in _concepts_raw:
-                if isinstance(_c, dict) and _c.get("status") == "deprecated":
-                    _cs = str(_c.get("slug") or "").strip()
-                    if _cs:
-                        _deprecated_slugs.add(_cs.split(":", 1)[-1])
-        elif isinstance(_concepts_raw, dict):
-            for _cs, _c in _concepts_raw.items():
-                if isinstance(_c, dict) and _c.get("status") == "deprecated":
-                    _deprecated_slugs.add(str(_cs).split(":", 1)[-1])
+        _deprecated_slugs = _collect_deprecated_concept_slugs(
+            raw_onto.get("concepts") if isinstance(raw_onto, dict) else None
+        )
         for k, spec in kd.items():
             if k in _deprecated_slugs:
                 continue
@@ -543,18 +559,7 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 kd = onto.get("kindDefs") or {}
                 if not isinstance(kd, dict):
                     kd = {}
-                _t_concepts_raw = raw_onto.get("concepts")
-                _t_deprecated: set[str] = set()
-                if isinstance(_t_concepts_raw, list):
-                    for _c in _t_concepts_raw:
-                        if isinstance(_c, dict) and _c.get("status") == "deprecated":
-                            _cs = str(_c.get("slug") or "").strip()
-                            if _cs:
-                                _t_deprecated.add(_cs.split(":", 1)[-1])
-                elif isinstance(_t_concepts_raw, dict):
-                    for _cs, _c in _t_concepts_raw.items():
-                        if isinstance(_c, dict) and _c.get("status") == "deprecated":
-                            _t_deprecated.add(str(_cs).split(":", 1)[-1])
+                _t_deprecated = _collect_deprecated_concept_slugs(raw_onto.get("concepts"))
                 declared: set[str] = set()
                 for attr in _DECLARED_KIND_ATTRS:
                     for k in (onto.get(attr) or []):

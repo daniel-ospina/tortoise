@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import functools
 import logging
 import os
 import re
@@ -2316,6 +2317,28 @@ def _iter_concepts_entries(
         yield key_slug, raw_slug, full_slug, scheme_slug, scheme_role, item
 
 
+@functools.lru_cache(maxsize=1)
+def _core_seeded_concept_names() -> frozenset[str]:
+    """Bare slugs of all core concepts seeded across the six core Type Schemes."""
+    names: set[str] = set(CORE_KINDS) | set(CORE_ENTITY_TYPES)
+    try:
+        from tortoise.skos_type_seeder import build_type_scheme_seed_events
+
+        for ev in build_type_scheme_seed_events(packs_dir=None):
+            if ev.get("type") == "ConceptCreated":
+                slug = str(ev.get("slug") or "")
+                if slug.startswith("core:"):
+                    names.add(slug.split(":", 1)[1])
+    except Exception:
+        # Fallback if seeder cannot be imported during early bootstrap.
+        names |= {
+            "Object", "Subject", "Point", "Event", "Source", "Document",
+            "budget", "spec", "research", "brief", "statement",
+            "T0", "T1", "T2", "T3", "T4",
+        }
+    return frozenset(names)
+
+
 def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:
     """Project unified ``ontology.concepts:`` into legacy axis/kindDefs views.
 
@@ -2355,7 +2378,7 @@ def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:
         else {}
     )
 
-    canonical_parents = CANONICAL_OBJECT_KINDS | set(CORE_SUBCLASSES.get("Subject", ()))
+    canonical_object_parents = CANONICAL_OBJECT_KINDS
 
     for _ks, _raw_slug, full_slug, scheme_slug, scheme_role, item in _iter_concepts_entries(
         raw_concepts, ns
@@ -2365,13 +2388,19 @@ def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:
         if not bare or (not is_core_customization and c_ns != ns):
             continue
 
+        # Topic-role concepts live exclusively in SKOS topic schemes and must
+        # never emit legacy entity kind lists, kindDefs, subclassOf, or equivalentTo.
+        if scheme_role != "kind":
+            continue
+
         raw_bhv = item.get("behavior")
         behavior: dict[str, Any] = dict(raw_bhv) if isinstance(raw_bhv, dict) else {}
         for bk in _PROMOTED_CONCEPT_BEHAVIOR_KEYS:
             if bk in item and item[bk] is not None and bk not in behavior:
                 behavior[bk] = item[bk]
 
-        if not is_core_customization and scheme_role == "kind":
+        axis: str | None = None
+        if not is_core_customization:
             axis = (
                 "pointKinds"
                 if behavior.get("storeAs") == "claim"
@@ -2412,7 +2441,7 @@ def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:
             if k in VALID_KINDDEF_KEYS and v is not None:
                 kd_spec.setdefault(k, v)
 
-        if kd_spec:
+        if kd_spec and (not is_core_customization or bare in CORE_KINDS):
             existing_kd = out["kindDefs"].get(bare)
             if isinstance(existing_kd, dict):
                 out["kindDefs"][bare] = {**kd_spec, **existing_kd}
@@ -2420,6 +2449,10 @@ def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:
                 out["kindDefs"][bare] = kd_spec
 
         if not is_core_customization:
+            # Legacy `subclassOf` only accepts canonical Object parents
+            # (`CANONICAL_OBJECT_KINDS`); Subject/Event/Point/Document/Source
+            # broader links are preserved natively in `ontology.concepts` and
+            # seeded as SKOS `BROADER` edges.
             raw_broader = item.get("broader") or item.get("subclassOf") or []
             if isinstance(raw_broader, str):
                 raw_broader = [raw_broader]
@@ -2429,7 +2462,7 @@ def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:
                         continue
                     p_str = p.strip()
                     p_bare = p_str.split(":", 1)[1] if p_str.startswith("core:") else p_str
-                    if p_bare in canonical_parents and bare not in out["subclassOf"]:
+                    if p_bare in canonical_object_parents and bare not in out["subclassOf"]:
                         out["subclassOf"][bare] = p_bare
                         break
 
@@ -3871,6 +3904,7 @@ class PackRegistry:
                 else:
                     errs.append(f"ontology.concepts.{k}: expected mapping or list, got {type(v).__name__}")
 
+        _core_names = _core_seeded_concept_names()
         seen_slugs: set[tuple[str, str]] = set()
         for key_slug, entry in items:
             raw_slug = entry.get("slug") or key_slug
@@ -3884,10 +3918,7 @@ class PackRegistry:
             if ":" in cleaned_slug:
                 c_ns, bare = cleaned_slug.split(":", 1)
                 if c_ns == "core":
-                    if bare not in CORE_KINDS and bare not in {
-                        "Object", "Subject", "Point", "Event", "Source", "Document",
-                        "budget", "spec", "research", "brief",
-                    }:
+                    if bare not in _core_names:
                         errs.append(
                             f"ontology.concepts '{cleaned_slug}': unknown core concept '{bare}'"
                         )
@@ -4800,11 +4831,17 @@ class PackRegistry:
 
             # Phase 4 (#15784): validate unified ontology.concepts SKOS links
             if pack.concepts:
-                _core_concept_names = set(CORE_KINDS) | {
-                    "Object", "Subject", "Point", "Event", "Source", "Document",
-                    "budget", "spec", "research", "brief", "statement",
-                    "T0", "T1", "T2", "T3", "T4",
-                }
+                _core_concept_names = _core_seeded_concept_names()
+                # Topic-role concepts declared in loaded packs are valid SKOS link targets too.
+                _all_declared_concepts: set[str] = set()
+                _pack_declared_concepts: set[str] = set()
+                for _p_ns, _p in self.packs.items():
+                    if _p.concepts:
+                        for _, _, _pfs, _, _, _ in _iter_concepts_entries(_p.concepts, _p_ns):
+                            _all_declared_concepts.add(_pfs)
+                            if _p_ns == ns:
+                                _pack_declared_concepts.add(_pfs)
+                                _pack_declared_concepts.add(_pfs.split(":", 1)[-1])
                 for _ks, _rs, _fs, _sc, _sr, _item in _iter_concepts_entries(pack.concepts, ns):
                     for link_field in ("broader", "related", "exactMatch", "subclassOf"):
                         raw_targets = _item.get(link_field)
@@ -4824,6 +4861,8 @@ class PackRegistry:
                                     ns, f"concepts '{_fs}': {link_field} target '{tgt_clean}'",
                                     tgt_clean, loaded, missing_deps[ns],
                                 )
+                                continue
+                            if tgt_clean in _pack_declared_concepts or tgt_clean in _all_declared_concepts:
                                 continue
                             status = self._resolve_kind_ref(
                                 tgt_clean, pack_kinds, all_known, bare_index
@@ -5469,8 +5508,9 @@ class PackRegistry:
         # ``product-strategy:component``), plus any bare tail altLabel pairing it
         # (``architecture``), bridges pre-migration stored spellings symmetrically
         # without hardcoding aliases in Python.
-        concept_slugs = {c.slug for c in cache._concepts.values()}
-        for rec in cache._concepts.values():
+        kind_concepts = [c for c in cache._concepts.values() if c.scheme_role == "kind"]
+        concept_slugs = {c.slug for c in kind_concepts}
+        for rec in kind_concepts:
             ns_alts = [
                 a for a in rec.alt_labels
                 if ":" in a and a != rec.slug and a not in concept_slugs
@@ -5495,22 +5535,21 @@ class PackRegistry:
                     _equivalent(new_kind, old_kind)
         # Compatibility bridge for legacy (non-concepts:) YAML fixtures such as
         # historical backup manifests or pack_v3 test fixtures (#1936): only add
-        # an entry from LEGACY_KIND_ALIASES if the registry didn't already derive
-        # that alias from SKOS Concept.altLabels above.
-        for new_kind, legacy_kinds in LEGACY_KIND_ALIASES.items():
-            target_is_legacy = (new_kind in expansions) or any(
-                not getattr(p, "concepts", None) for p in self.packs.values()
-            )
-            if not target_is_legacy:
-                continue
-            bucket = expansions.setdefault(new_kind, [new_kind])
-            for old_kind in legacy_kinds:
-                if old_kind not in bucket:
-                    bucket.append(old_kind)
-                old_bucket = expansions.setdefault(old_kind, [old_kind])
-                if new_kind not in old_bucket:
-                    old_bucket.append(new_kind)
-                _equivalent(new_kind, old_kind)
+        # entries from LEGACY_KIND_ALIASES when at least one loaded pack uses
+        # legacy (non-concepts:) YAML or no packs are loaded at all.
+        _has_legacy_or_empty = (not self.packs) or any(
+            not getattr(p, "concepts", None) for p in self.packs.values()
+        )
+        if _has_legacy_or_empty:
+            for new_kind, legacy_kinds in LEGACY_KIND_ALIASES.items():
+                bucket = expansions.setdefault(new_kind, [new_kind])
+                for old_kind in legacy_kinds:
+                    if old_kind not in bucket:
+                        bucket.append(old_kind)
+                    old_bucket = expansions.setdefault(old_kind, [old_kind])
+                    if new_kind not in old_bucket:
+                        old_bucket.append(new_kind)
+                    _equivalent(new_kind, old_kind)
 
         # ── THE CLOSURE (#11000 R6): DIRECTIONAL, not a bucket union ───────
         # The declaration model is depth 2, not depth 1. `_validate` restricts a

@@ -485,6 +485,7 @@ def _resolve_scope(carried: tuple[str, str] | None = None):
 _POINT_FIELDS = {
     "content": "t.content",
     "pointKind": "t.point_kind",
+    "kindConceptId": "t.kind_concept_id",
     "status": "t.status",
     "outdated": "t.outdated",
     "isClosed": "t.props->'isClosed'",
@@ -513,10 +514,13 @@ _POINT_FIELDS = {
 _HIT_FIELDS = {
     "point": _POINT_FIELDS,
     "event": {"name": "t.name", "subject": "t.subject", "eventKind": "t.event_kind",
+              "kindConceptId": "t.kind_concept_id",
               "status": "t.props->>'status'", "supersededBy": "t.props->>'supersededBy'"},
     "source": {"id": "t.node_key", "title": "t.title", "sourceKind": "t.source_kind",
+               "kindConceptId": "t.kind_concept_id",
                "createdAt": "t.created_at", "updatedAt": "t.updated_at"},
     "document": {"id": "t.node_key", "title": "t.title", "documentKind": "t.document_kind",
+                 "genreConceptId": "t.genre_concept_id",
                  "topics": "t.topics", "summary": "t.summary", "sessionId": "t.session_id",
                  "eventId": "t.event_id", "sourcePath": "t.source_path"},
 }
@@ -602,6 +606,15 @@ _KIND_COLUMNS = {
     "document": "t.document_kind",
 }
 
+_KIND_CONCEPT_COLUMNS = {
+    "point": "t.kind_concept_id",
+    "object": "t.kind_concept_id",
+    "subject": "t.kind_concept_id",
+    "event": "t.kind_concept_id",
+    "source": "t.kind_concept_id",
+    "document": "t.genre_concept_id",
+}
+
 
 def text_statement(
     entity_type: str,
@@ -613,6 +626,7 @@ def text_statement(
     key_params: Sequence[Any] = (),
     excluded_statuses: tuple | None = None,
     kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
     include_hit_props: bool = False,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
@@ -652,9 +666,22 @@ def text_statement(
         where = [*where, f"NOT ({_terminal_position_sql('t')})"]
     # A full window of other kinds can displace every matching row.
     # Each side of the Source/Document partition contains multiple kinds.
-    if kinds and (column := _KIND_COLUMNS.get(entity_type)):
-        where = [*where, f"{column} = ANY(%s)"]
-        key_params = (*key_params, list(kinds))
+    kind_col = _KIND_COLUMNS.get(entity_type)
+    kcid_col = _KIND_CONCEPT_COLUMNS.get(entity_type)
+    if (kinds or kind_concept_ids) and (kind_col or kcid_col):
+        k_preds: list[str] = []
+        k_params: list[Any] = []
+        if kinds and kind_col:
+            k_preds.append(f"{kind_col} = ANY(%s)")
+            k_params.append(list(kinds))
+        if kind_concept_ids and kcid_col:
+            k_preds.append(f"{kcid_col} = ANY(%s)")
+            k_params.append(list(kind_concept_ids))
+        if len(k_preds) == 1:
+            where = [*where, k_preds[0]]
+        elif k_preds:
+            where = [*where, f"({' OR '.join(k_preds)})"]
+        key_params = (*key_params, *k_params)
     if extra:
         # The label's own fixed predicate (the D10 split). Appended to the
         # caller's list rather than replacing it: a label can need both.
@@ -769,6 +796,7 @@ def text_search(
     record_dsn: str | None = None,
     excluded_statuses: tuple | None = None,
     kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
     hit_props: dict[str, dict] | None = None,
     nominate_resident_tiers: bool = False,
     timeout_ms: int | None = None,
@@ -860,12 +888,13 @@ def text_search(
                                   where=where, key_params=key_params,
                                   excluded_statuses=excluded_statuses,
                                   kinds=kinds,
+                                  kind_concept_ids=kind_concept_ids,
                                   include_hit_props=hit_props is not None,
                                   keep_numeric=keep_numeric,
                                   expansion_terms=expansion_terms)
         if statement is None:  # unreachable — LABEL_SERVED was checked above
             return []
-        if (nominate_resident_tiers and kinds and hit_props is not None
+        if (nominate_resident_tiers and (kinds or kind_concept_ids) and hit_props is not None
                 and entity_type in _KIND_COLUMNS and (named or entity_type == "source")):
             # A resident can have a newer kind than the record. Give these
             # candidates a separate bounded window so they cannot crowd out
@@ -873,13 +902,23 @@ def text_search(
             secondary = None
             if named:
                 column = _KIND_COLUMNS[entity_type]
-                secondary = text_statement(
-                    entity_type, scope, query, limit,
-                    where=[*(where or []), f"{column} <> ALL(%s)"],
-                    key_params=(*key_params, list(kinds)), include_hit_props=True,
-                    keep_numeric=keep_numeric, expansion_terms=expansion_terms)
+                kcid_col = _KIND_CONCEPT_COLUMNS.get(entity_type)
+                neg_preds: list[str] = []
+                neg_params: list[Any] = []
+                if kinds:
+                    neg_preds.append(f"{column} <> ALL(%s)")
+                    neg_params.append(list(kinds))
+                if kind_concept_ids and kcid_col:
+                    neg_preds.append(f"({kcid_col} IS NULL OR {kcid_col} <> ALL(%s))")
+                    neg_params.append(list(kind_concept_ids))
+                if neg_preds:
+                    secondary = text_statement(
+                        entity_type, scope, query, limit,
+                        where=[*(where or []), *neg_preds],
+                        key_params=(*key_params, *neg_params), include_hit_props=True,
+                        keep_numeric=keep_numeric, expansion_terms=expansion_terms)
                 tie = "coalesce(created_at, '') DESC, key DESC"
-            else:
+            elif kinds:
                 from .source_credibility import TIER_PRIORS
 
                 others = TIER_PRIORS.keys() - set(kinds)
@@ -931,6 +970,7 @@ def searcher(
     carried: tuple[str, str] | None = None,
     timeout_ms: int | None = None,
     kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
     hit_props: dict[str, dict] | None = None,
     nominate_resident_tiers: bool = False,
 ) -> TextSearcher | None:
@@ -970,6 +1010,7 @@ def searcher(
             record_dsn=record_dsn,
             excluded_statuses=excluded_statuses,
             kinds=kinds,
+            kind_concept_ids=kind_concept_ids,
             # Only the SDK rechecks each candidate's resident or cold kind.
             nominate_resident_tiers=nominate_resident_tiers,
             hit_props=hit_props,
