@@ -1049,7 +1049,9 @@ jobs:
       # cold key (the first run after this lands, and every `uv.lock` bump) — which
       # is why the bound is 7 m and not 30.
       - name: Restore pip dependency cache (#7612, read-only — #11063)
+        id: pip-cache
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pip
@@ -1059,6 +1061,7 @@ jobs:
       - name: Restore uv dependency cache (#7612, read-only — #11063)
         id: uv-cache
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/uv
@@ -1091,14 +1094,24 @@ jobs:
           # prefix then dies `uninstall-no-record-file`, which no retry can clear. See
           # `.github/scripts/pip-wedge.sh` (sibling of `npm-global-wedge.sh`, #10523).
           bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
+          pip_install_t0=$(date +%s)
           pip install -c .github/ci-constraints.txt -e '.[test,embeddings]' uv==0.12.3
+          pip_install_t1=$(date +%s)
           # #1917 (CI unblock): some ubuntu-latest runner images ship a stale
           # workspace .venv that uv refuses to touch (uv #13986 / #9423 —
           # "failed to create directory .venv: File exists"), failing every
           # PR's fast-test legs at setup. Remove it so uv sync recreates the
           # pre-warmed env (same result, tolerant of the stale dir).
           rm -rf .venv
+          uv_sync_t0=$(date +%s)
           uv sync --frozen
+          uv_sync_t1=$(date +%s)
+          pip_cache_bytes=$(du -sb "${HOME}/.cache/pip" 2>/dev/null | awk '{print $1}' || echo 0)
+          uv_cache_bytes=$(du -sb "${HOME}/.cache/uv" 2>/dev/null | awk '{print $1}' || echo 0)
+          echo "CI_CACHE_TIMING runner_env=${RUNNER_ENVIRONMENT:-unknown} runner_name=${RUNNER_NAME:-unknown} pip_hit=${PIP_CACHE_HIT:-unknown} uv_hit=${UV_CACHE_HIT:-unknown} pip_cache_bytes=${pip_cache_bytes:-0} uv_cache_bytes=${uv_cache_bytes:-0} pip_install_s=$((pip_install_t1 - pip_install_t0)) uv_sync_s=$((uv_sync_t1 - uv_sync_t0))"
+        env:
+          PIP_CACHE_HIT: ${{ steps.pip-cache.outputs.cache-hit }}
+          UV_CACHE_HIT: ${{ steps.uv-cache.outputs.cache-hit }}
       - name: Reap ABANDONED redislite litter (#1005 / #3653)
         # #1005: leaky runners accumulate redislite tempdirs from every failed
         # embedded-redis run — discover() then skips its stale-socket walk
@@ -1169,6 +1182,7 @@ jobs:
         # is the fail-open case (the provision step below downloads the pinned
         # model, and its own failure mode is already named, #2573/#4387).
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/huggingface
@@ -1348,6 +1362,7 @@ jobs:
         # cache is the fail-open case the pre-phase already handles.
         if: github.event_name == 'pull_request'
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/cache/restore@v4
         with:
           path: .pytest_cache
@@ -2945,6 +2960,7 @@ jobs:
         # is its unconditional writer (saving on a MISS), `test-slow` only under `slow_run`.
         uses: actions/cache/restore@v4
         continue-on-error: true
+        timeout-minutes: 3
         with:
           path: ~/.cache/pip
           key: pip-${{ runner.os }}-${{ hashFiles('uv.lock') }}
@@ -3510,6 +3526,7 @@ jobs:
         # red this leg — a miss is the fail-open case, and install-cpu-torch
         # downloads the pinned CPU wheel either way.
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pip
@@ -4833,6 +4850,7 @@ jobs:
         # `.pytest_cache` and `~/.cache/uv`. This job only ever READ the key.
         uses: actions/cache/restore@v4
         continue-on-error: true
+        timeout-minutes: 3
         with:
           path: ~/.cache/pip
           key: pip-${{ runner.os }}-${{ hashFiles('uv.lock') }}
