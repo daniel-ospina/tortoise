@@ -587,7 +587,7 @@ established cause — no A/B was run here.
 
 Inspecting the committed `rep1..rep5/narrative.json` payloads shows why `operators / point` read as `0.00` on 4 of 5 runs:
 
-| run | points | entities | events | operators (Point↔Point) | kept entity relations | unbound refs (dropped links) |
+| run | points | entities | events | operators (emitted) | kept entity relations | unbound refs (dropped links) |
 |---|---|---|---|---|---|---|
 | `rep1` | 12 | 17 | 15 | 12 | **14** | 27 |
 | `rep2` | 6 | 24 | 12 | 0 | **23** | 18 |
@@ -596,7 +596,9 @@ Inspecting the committed `rep1..rep5/narrative.json` payloads shows why `operato
 | `rep5` | 10 | 23 | 12 | 0 | **20** | 18 |
 
 1. **Connectivity did not vanish — it moved onto entity relations.** Every run emitted **14–23 entity-to-entity relations** (median 18, 100 % kept by `_assemble_relations`). Measuring connectivity via `operators / point` alone misses entity-to-entity structure after #15995 routed rules, targets, and risks out of `points[]` into `entities[]` and `events[]`.
+   `emitted_operators` (`_operator_count`) counts operators wired to **points or events**, not Point↔Point only — the payload commits the count, not the endpoint buckets.
 2. **Real link loss lives in `unbound_refs` (128 dropped links across 5 runs):**
    - **74 / 128 (58 %):** Events trying to link to entities via `about_entities`, dropped because the topic channel is points-only (`#8653`).
-   - **47 / 128 (37 %):** References rejected because the target kind is not a Subject kind (`dev:epic`, `dev:risk`, `core:workflow`).
-   - **7 / 128 (5 %):** Subject-kind binder notes.
+   - **47 / 128 (37 %):** References rejected because the target kind is not a Subject kind — dominant kinds `product-strategy:component` (11), `dev:risk` (10), `core:rule` (9), `core:standard` (7), then `dev:epic` (3), `core:workflow` (3), and single `core:other` / `core:plan` / `dev:bug` / `core:target`.
+   - **5 / 128 (4 %):** Subject-kind binder notes (`the binder owns that edge and reads slots, not about_entities`).
+   - **2 / 128 (2 %):** `the target is a :Subject node — the object-role lookup is label-scoped to :Object`.

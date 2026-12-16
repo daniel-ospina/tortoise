@@ -19,9 +19,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tortoise.extractor_v2 import build_master_list
-from tortoise.pack_registry import PackRegistry
 
-REPO_PACKS_DIR = Path(__file__).resolve().parents[1] / "packs"
+# The kind chooser the model is actually offered: the sections the master
+# render puts in the prompt (see ``_render_master_*``). ``document_kinds`` is
+# deliberately NOT here — #14936 moved document kinds out of the chooser, so
+# they are never a choice the model can be asked to make.
+_MENU_SECTIONS = ("objects", "subjects", "points", "events", "pack_kinds")
 
 _EDITORIAL_EQUIV_RE = re.compile(r"\s*(?:\(≡[^)]*\)|—\s*≡.*|\b≡\s*\S+)")
 
@@ -54,31 +57,38 @@ def test_same_menu_kinds_have_distinct_definitions_and_different_definitions_sta
     while differing-definition same-name pairs (dev:issue vs pm:issue) both stay.
     """
     master = build_master_list()
-    for section in ("points", "entities", "events", "pack_kinds"):
-        entries = master.get(section)
-        if not isinstance(entries, dict):
-            continue
-        dups = find_same_menu_duplicate_definitions(entries)
-        assert not dups, (
-            f"Same-menu kinds in {section!r} share identical definitions "
-            f"(collapse per #15664): {dups}"
-        )
 
-    # Positive control: a synthetic identical-definition pair MUST be flagged.
+    # The live chooser as ONE menu: every section the model is offered, compared
+    # across sections too (a duplicate across two sections is the same coin flip).
+    menu: dict[str, dict | str] = {}
+    for section in _MENU_SECTIONS:
+        entries = master.get(section)
+        assert isinstance(entries, dict), f"master list has no {section!r} section"
+        assert entries, f"master list section {section!r} is empty"
+        menu.update(entries)
+
+    dups = find_same_menu_duplicate_definitions(menu)
+    assert not dups, (
+        f"Kinds offered in the same extractor menu share identical definitions "
+        f"(collapse per #15664): {dups}"
+    )
+
+    # Positive control, in the LIVE entry shape (plain strings): a synthetic
+    # identical-definition pair MUST be flagged.
     synthetic_same = {
-        "pack_a:widget": {"description": "A deployable unit of functionality"},
-        "pack_b:gadget": {"description": "  a deployable unit of functionality (≡ pack_a:widget) "},
+        "pack_a:widget": "A deployable unit of functionality",
+        "pack_b:gadget": "  a deployable unit of functionality (≡ pack_a:widget) ",
     }
     flagged = find_same_menu_duplicate_definitions(synthetic_same)
     assert list(flagged.values()) == [["pack_a:widget", "pack_b:gadget"]]
 
-    # Owner-ruled keep-separate pair: dev:issue and pm:issue share the bare
-    # name `issue` but carry distinct definitions, so both stay declared.
-    reg = PackRegistry(REPO_PACKS_DIR)
-    reg.load_all()
-    dev_desc = reg.get_pack("dev").kind_defs["issue"]["description"]
-    pm_desc = reg.get_pack("pm").kind_defs["issue"]["description"]
+    # Owner-ruled keep-separate pair: both kinds stay offered in the live menu
+    # with distinct definitions (a shared bare name is not a shared concept).
+    assert "dev:issue" in master["pack_kinds"]
+    assert "pm:issue" in master["pack_kinds"]
+    dev_desc = master["pack_kinds"]["dev:issue"]
+    pm_desc = master["pack_kinds"]["pm:issue"]
     assert _normalize_definition(dev_desc) != _normalize_definition(pm_desc)
     assert not find_same_menu_duplicate_definitions(
-        {"dev:issue": {"description": dev_desc}, "pm:issue": {"description": pm_desc}}
+        {"dev:issue": dev_desc, "pm:issue": pm_desc}
     )

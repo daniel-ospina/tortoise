@@ -18,10 +18,15 @@ Measured against unified SKOS pack manifests on `main` (`626ea9b0b6`, 2026-12-15
 |---|---|---|---|---|---|
 | `initiative` / `workstream` | `dev:theme` | `A strategic investment area that groups epics (e.g. scalability, reliability, developer friction)` | `venture:program` | `A multi-milestone initiative under an investment that produces deliverables — an R&D programme, product line, platform or brand. Lifecycle: proposed → prioritized → active → paused / deprioritized.` | **Keep separate** (different definitions) |
 | `product` | `product-strategy:product` | `A marketable offering the company sells` | `venture:asset` | `A produced or protected thing a programme owns — a product, technology, dataset, patent family or other intellectual property. Lifecycle: idea → developing → validated → protected → licensed.` | **Keep separate** (different definitions) |
-| `requirement` | `product-strategy:requirement` | `A stated need a feature must satisfy` | `venture:condition` | `A gating requirement attached to a tranche (or a funding agreement) that must be satisfied before it may advance — for example a spend threshold that unlocks the next parcel. Lifecycle: unmet → met. Satisfaction is recorded as the dated conditionMet event; this Object holds the current position.` | **Keep separate** (different definitions) |
-| `task` | `dev:issue` / `pm:issue` | `A tracked unit of work` / `A tracked work item (GitHub Issue, Linear issue, Asana task)` | `venture:actionItem` | `An owned, dated commitment produced by a meeting or a review — the "next steps" list. Lifecycle: open → in-progress → done. Completion is recorded as the dated actionItemCompleted event.` | **Keep separate** (different definitions) |
+| `requirement` | `product-strategy:requirement` | `A stated need a feature must satisfy` | `venture:condition` | `A gating requirement attached to a tranche (or a funding agreement) that must be satisfied before it may advance — for example a spend threshold that unlocks the next parcel. Lifecycle: unmet → met. Satisfaction is recorded as the dated \`conditionMet\` event; this Object holds the current position.` | **Keep separate** (different definitions) |
+| `task` | `dev:issue` / `pm:issue` | `A tracked unit of work (≡ pm:issue)` / `A tracked work item (GitHub Issue, Linear issue, Asana task) — ≡ dev:issue` | `venture:actionItem` | `An owned, dated commitment produced by a meeting or a review — the "next steps" list. Lifecycle: open → in-progress → done. Completion is recorded as the dated \`actionItemCompleted\` event.` | **Keep separate** (different definitions) |
+| `issue` (`prefLabel`) / `ticket` (`altLabel`) | `dev:issue` | `A tracked unit of work (≡ pm:issue)` | `pm:issue` | `A tracked work item (GitHub Issue, Linear issue, Asana task) — ≡ dev:issue` | **Keep separate** (same pair as §1 — owner-ruled #15664) |
 
 ## 3. Identical-definition check across the live extractor menu
 
-- **0** pairs of kinds offered in the same extractor menu (`build_master_list()`) share an identical normalized definition.
+- **0** pairs among the **80** kinds offered in the extractor chooser (`build_master_list()` sections `objects`, `subjects`, `points`, `events`, `pack_kinds`, compared as ONE menu) share an identical normalized definition. `document_kinds` is excluded by #14936 (document kinds are not in the chooser).
 - Enforced continuously by `tests/test_15664_kind_identity.py`.
+
+## Pending
+
+- #15664's first Done-when bullet — `docs/ONTOLOGY.md` carries the kind-identity rule — is **not done here**: `docs/ONTOLOGY.md` is owner-gated (no modification without Daniel Ospina's explicit approval of the exact diff). This PR lands the inventory + the test and leaves #15664 open (`Refs #15664`) for that bullet.
