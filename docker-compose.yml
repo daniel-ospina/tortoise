@@ -61,25 +61,33 @@ services:
     command:
       - |
         import os
+        import re
         import secrets
         from pathlib import Path
-        from urllib.parse import unquote, urlsplit
+        from urllib.parse import quote, unquote, urlsplit
 
-        root = Path("/secrets")
-        root.mkdir(mode=0o700, exist_ok=True)
+        # umask BEFORE mkdir/write: the volume root and every secret file are
+        # created private (0700 / 0600) from the first syscall — no window where
+        # a secret file exists world-readable before a later chmod.
+        os.umask(0o077)
+        root = Path(os.environ.get("SECRETS_DIR") or "/secrets")
+        root.mkdir(parents=True, exist_ok=True)
+        root.chmod(0o700)
 
-        def adopt_or_generate(name, adopted):
+        def read_secret(name):
             p = root / name
-            if p.exists() and p.read_text().strip():
-                return
-            value = (adopted or "").strip()
-            if not value:
-                value = secrets.token_urlsafe(32)
+            return p.read_text().strip() if p.exists() else ""
+
+        def write_secret(name, value):
+            p = root / name
             p.write_text(value + "\n")
             p.chmod(0o600)
 
-        adopted_pw = os.environ.get("FALKORDB_PASSWORD", "").strip()
-        if not adopted_pw:
+        # ── FalkorDB password: existing > adopted > generated ──────────────
+        pw = read_secret("falkordb_password")
+        if not pw:
+            pw = os.environ.get("FALKORDB_PASSWORD", "").strip()
+        if not pw:
             uri = os.environ.get("ADOPT_DB_URI", "")
             # Decode through urlsplit + unquote — the SAME percent-decoding
             # rule tortoise/config.py::parse_uri_userinfo applies (redis.from_url
@@ -89,11 +97,34 @@ services:
             try:
                 parsed = urlsplit(uri)
                 if parsed.password:
-                    adopted_pw = unquote(parsed.password)
+                    pw = unquote(parsed.password)
             except ValueError:
-                adopted_pw = ""
-        adopt_or_generate("falkordb_password", adopted_pw)
-        adopt_or_generate("tortoise_api_key", os.environ.get("ADOPT_API_KEY", ""))
+                pw = ""
+        if not pw:
+            pw = secrets.token_urlsafe(32)
+        # The falkordb image expands REDIS_ARGS UNQUOTED (word split + glob),
+        # so an adopted password with whitespace or glob/shell metacharacters
+        # cannot be carried safely. Refuse loudly instead of shipping a broken
+        # stack; generated token_urlsafe values always pass.
+        if (not re.fullmatch(r"[A-Za-z0-9._~!@%+=:,/^-]+", pw)
+                or pw.startswith("-")):
+            raise SystemExit(
+                "init-secrets: the adopted FalkorDB password contains characters "
+                "the falkordb image's unquoted REDIS_ARGS expansion cannot carry "
+                "(whitespace, quotes, glob or shell metacharacters, leading '-'). "
+                "Adopt a URL-safe password (A-Za-z0-9._~-), or blank it to let "
+                "init-secrets generate one.")
+        write_secret("falkordb_password", pw)
+        # Percent-encoded form for URI interpolation: the daemon percent-decodes
+        # userinfo (config.parse_uri_userinfo), so embedding the RAW password in
+        # a docker:// URI corrupts any password with '@' ':' '/' '#' '%'.
+        write_secret("falkordb_password_uri", quote(pw, safe=""))
+
+        # ── API key: existing > adopted > generated ─────────────────────────
+        key = read_secret("tortoise_api_key") or os.environ.get("ADOPT_API_KEY", "").strip()
+        if not key:
+            key = secrets.token_urlsafe(32)
+        write_secret("tortoise_api_key", key)
 
   tortoise:
     build:
@@ -103,14 +134,18 @@ services:
     ports:
       - "127.0.0.1:8000:8000"   # loopback by default — expose deliberately
     # #15905: build TORTOISE_DB_URI from the generated /secrets/falkordb_password
-    # when it is unset (so the shipped config has no hardcoded password); set
-    # TORTOISE_DB_URI in `environment` below to point at a different FalkorDB
-    # instead.
+    # (percent-encoded, since the daemon percent-decodes URI userinfo) when it
+    # is unset. This stack's daemon ALWAYS targets the `falkordb` sidecar here.
+    # ⛔ A host `.env` TORTOISE_DB_URI is deliberately NOT forwarded: `.env` is
+    # written for HOST-side clients (localhost:6379), and an `.env` copied from
+    # a pre-#15905 `.env.example` ships the hardcoded `falkordb` URI — inside
+    # the container that would point the daemon at ITSELF. To use an external
+    # FalkorDB, replace the URI below explicitly.
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         if [ -z "$${TORTOISE_DB_URI}" ]; then
-          export TORTOISE_DB_URI="docker://:$$(cat /secrets/falkordb_password)@falkordb:6379/tortoise"
+          export TORTOISE_DB_URI="docker://:$$(cat /secrets/falkordb_password_uri)@falkordb:6379/tortoise"
         fi
         exec uvicorn tortoise.selfhost:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 5
     environment:
@@ -120,12 +155,6 @@ services:
       # TORTOISE_API_KEY to its value in `.env` — the interpolation below
       # forwards it into the container; compose `.env` is interpolation-only).
       TORTOISE_API_KEY: "${TORTOISE_API_KEY:-}"
-      # #15905: an operator's existing URI (adopted by init-secrets on first
-      # upgrade) must reach the daemon. When unset/empty the entrypoint wrapper
-      # builds it from /secrets/falkordb_password; when set here it is used
-      # verbatim — forwarding it stops a documented `.env` setting from silently
-      # doing nothing.
-      TORTOISE_DB_URI: "${TORTOISE_DB_URI:-}"
       # ── #15905: BYO-LLM knobs — forwarded from `.env`, empty by default ────
       # Compose `.env` is INTERPOLATION-ONLY: a key or URL set there reaches the
       # container only through a `${VAR}` line in this map. Detection order is

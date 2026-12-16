@@ -125,6 +125,7 @@ Next: connect your agent (step 4)
     </div>
     <pre id="mcp-config-text"></pre>
     <button class="copy-btn" onclick="copyText('mcp-config-text')">Copy config</button>
+    <p class="dim">Replace <code>&lt;generated-password&gt;</code> in the copied config with the sidecar password — retrieve it with <code>docker compose exec falkordb cat /secrets/falkordb_password</code>.</p>
     <p class="dim"><strong>No Docker / single-agent eval:</strong> run <code class="cmd">python -m tortoise.mcp_server</code> with <code>TORTOISE_DB_PATH</code> set — embedded FalkorDBLite is <strong>single-writer, eval only</strong>; concurrent writers lose data, so one agent only.</p>
   </div>
 

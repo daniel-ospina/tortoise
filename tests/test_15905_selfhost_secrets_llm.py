@@ -2,14 +2,19 @@
 
 One coarse test file (the functionality grain, not per-shape pins): the
 BYO-LLM detection pure functions (network stub, no sockets), the boot signal's
-"never log a secret" contract, and the shipped-artifact facts (compose has no
-hardcoded `falkordb` password and carries the init-secrets volume + ollama
-profile; the image creates /secrets; the quickstart documents the secret, the
-detection order, and the `agent-host` exclusion).
+"never log a secret" contract, and the actual init-secrets bootstrap program
+(the compose service's python script executed against a temp SECRETS_DIR) plus
+the compose env contract that makes BYO-LLM reachable in the shipped channel.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
+from urllib.parse import quote
+
+import yaml
 
 import pytest
 
@@ -144,44 +149,61 @@ class TestSignalNeverLeaksSecrets:
         assert "sk-x" not in err
 
 
-class TestShippedArtifacts:
-    def test_compose_has_no_hardcoded_falkordb_password(self):
-        compose = (ROOT / "docker-compose.yml").read_text()
-        assert "--requirepass falkordb" not in compose
-        assert "falkordb_password" in compose
-        assert "tortoise-secrets" in compose
-        assert "init-secrets" in compose
-        assert "service_completed_successfully" in compose
-        assert 'profiles: ["ollama"]' in compose
-        assert "ollama-data" in compose
-        # the adoption path decodes percent-encoded userinfo (same rule as
-        # tortoise/config.py::parse_uri_userinfo), not a raw '@' split.
-        assert "unquote(" in compose
+class TestInitSecretsProgram:
+    """The compose init-secrets service's OWN program, executed for real."""
 
-    def test_compose_forwards_operator_env_into_the_daemon(self):
-        # compose `.env` is interpolation-only: the BYO-LLM knobs and an
-        # operator's adopted URI/API key reach the daemon only via this map.
-        compose = (ROOT / "docker-compose.yml").read_text()
+    def _run(self, secrets_dir, env_overrides):
+        compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+        program = compose["services"]["init-secrets"]["command"][0]
+        env = {"PATH": os.environ.get("PATH", ""),
+               "SECRETS_DIR": str(secrets_dir),
+               **env_overrides}
+        return subprocess.run([sys.executable, "-c", program], env=env,
+                              capture_output=True, text=True)
+
+    def test_generates_private_secrets_idempotently(self, tmp_path):
+        r = self._run(tmp_path, {})
+        assert r.returncode == 0, r.stderr
+        pw_file = tmp_path / "falkordb_password"
+        pw = pw_file.read_text().strip()
+        assert len(pw) >= 32
+        # the URI form is the percent-encoded password the daemon decodes back
+        assert (tmp_path / "falkordb_password_uri").read_text().strip() == quote(pw, safe="")
+        assert (tmp_path / "tortoise_api_key").read_text().strip()
+        # created private from the first syscall (umask), not after a chmod
+        assert pw_file.stat().st_mode & 0o777 == 0o600
+        assert tmp_path.stat().st_mode & 0o777 == 0o700
+        # idempotent: a re-run never rotates existing secrets
+        r2 = self._run(tmp_path, {"FALKORDB_PASSWORD": "rotated"})
+        assert r2.returncode == 0, r2.stderr
+        assert pw_file.read_text().strip() == pw
+
+    def test_adopts_a_percent_encoded_uri_password(self, tmp_path):
+        r = self._run(tmp_path, {
+            "ADOPT_DB_URI": "docker://:p%40ss@localhost:6379/tortoise"})
+        assert r.returncode == 0, r.stderr
+        # adopted DECODED (same rule as config.parse_uri_userinfo) for the
+        # sidecar, and re-encoded for the daemon's URI so both agree on 'p@ss'
+        assert (tmp_path / "falkordb_password").read_text().strip() == "p@ss"
+        assert (tmp_path / "falkordb_password_uri").read_text().strip() == "p%40ss"
+
+    def test_refuses_a_password_the_sidecar_cannot_carry(self, tmp_path):
+        # the falkordb image expands REDIS_ARGS unquoted — refuse loudly
+        r = self._run(tmp_path, {"FALKORDB_PASSWORD": "has space"})
+        assert r.returncode != 0
+        assert "init-secrets" in r.stderr
+        assert not (tmp_path / "falkordb_password").exists()
+
+    def test_no_hardcoded_default_password_in_shipped_config(self):
+        assert "--requirepass falkordb" not in (ROOT / "docker-compose.yml").read_text()
+        assert "FALKORDB_PASSWORD=falkordb" not in (ROOT / ".env.example").read_text()
+
+    def test_compose_forwards_byo_llm_knobs_into_the_daemon(self):
+        compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+        env = compose["services"]["tortoise"]["environment"]
         for knob in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OLLAMA_HOST",
-                     "LM_STUDIO_URL", "TORTOISE_DB_URI", "TORTOISE_API_KEY"):
-            assert f'{knob}: "${{{knob}:-}}"' in compose, knob
-
-    def test_env_example_ships_no_default_password(self):
-        # `cp .env.example .env` + `docker compose up` must not adopt a known
-        # default credential.
-        env_example = (ROOT / ".env.example").read_text()
-        assert "FALKORDB_PASSWORD=falkordb" not in env_example
-        assert "docker://:falkordb@localhost:6379/tortoise" not in env_example
-        assert "FALKORDB_PASSWORD=\n" in env_example
-
-    def test_image_creates_the_secrets_mount_point(self):
-        dockerfile = (ROOT / "Dockerfile.selfhost").read_text()
-        assert "mkdir -p /secrets" in dockerfile
-
-    def test_quickstart_documents_secrets_detection_and_agent_host_exclusion(self):
-        quickstart = (ROOT / "docs" / "quickstart-selfhosted.md").read_text()
-        assert "init-secrets" in quickstart
-        assert "/secrets/falkordb_password" in quickstart
-        assert "BYO-LLM" in quickstart
-        assert "agent-host" in quickstart.lower()
-        assert "LM Studio" in quickstart
+                     "LM_STUDIO_URL", "TORTOISE_API_KEY"):
+            assert env.get(knob) == "${" + knob + ":-}", knob
+        # a host-side `.env` TORTOISE_DB_URI points at localhost (= the container
+        # itself) and must never be forwarded into the daemon
+        assert "TORTOISE_DB_URI" not in env

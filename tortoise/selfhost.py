@@ -1016,11 +1016,14 @@ async def _lifespan(app: FastAPI):
     refresher = asyncio.get_running_loop().create_task(_health_probe_loop())
     # #15905 Slice 1: the BYO-LLM boot signal, run once per daemon START rather
     # than at module import (bounded network probes — an importer or reload must
-    # not pay them). Off the event loop, and fail-open: the daemon serves even
+    # not pay them). A BACKGROUND task on a worker thread: the probes (up to
+    # 4 × 1.5 s) must not delay the bind, and fail-open — the daemon serves even
     # when no provider is found.
     from tortoise.selfhost_llm import emit_byo_llm_signal
 
-    await asyncio.to_thread(emit_byo_llm_signal)
+    byo_llm_task = asyncio.get_running_loop().create_task(
+        asyncio.to_thread(emit_byo_llm_signal)
+    )
     # #8544: arm the off-box backup DRIVER when the setup decision is
     # CONFIGURED — the same resolved state the boot signal reports, so the two
     # cannot disagree about whether this deployment claims an off-box copy.
@@ -1044,6 +1047,12 @@ async def _lifespan(app: FastAPI):
         refresher.cancel()
         with suppress(asyncio.CancelledError):
             await refresher
+        # Same discipline for the BYO-LLM signal task: cancel + await so a
+        # pending task is never destroyed at loop close (a running probe thread
+        # is bounded and daemon-side, so the cancel settles promptly).
+        byo_llm_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await byo_llm_task
         # Order matters only in that this runs at all: the backup thread is a
         # daemon, so a missed stop leaves it holding a graph handle past
         # interpreter teardown (the #2203 orphan class).
