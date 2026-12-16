@@ -79,7 +79,7 @@ async def test_mcp_tool_ui_meta_and_resources_list_and_read(monkeypatch):
 
 def test_http_app_resource_access_and_deleg0_rejection(tmp_path, monkeypatch):
     reg_db = tmp_path / "reg.db"
-    reg_sdk = TortoiseSDK(db_path=str(reg_db), namespace="reg-ns")
+    reg_sdk = TortoiseSDK(db_path=str(reg_db), namespace="test_reg_ns")
     read_org = {
         "org_id": "org-ui-test",
         "key_id": "k-read",
@@ -166,7 +166,7 @@ def test_http_app_resource_access_and_deleg0_rejection(tmp_path, monkeypatch):
 @pytest.mark.anyio
 async def test_mcp_dispatch_enrichment_deep_links_polymorphism_and_errors(tmp_path, monkeypatch):
     db_file = tmp_path / "mcp_ui.db"
-    sdk = TortoiseSDK(db_path=str(db_file), namespace="team_mcp_ui")
+    sdk = TortoiseSDK(db_path=str(db_file), namespace="test_team_mcp_ui")
 
     orig_sdk = mcp_server.sdk
     orig_cached = mcp_server._sdk
@@ -276,7 +276,7 @@ async def test_mcp_selfhost_org_and_fail_closed_visibility(tmp_path, monkeypatch
     from tortoise import sense_making_routes
 
     db_file = tmp_path / "mcp_ui_sec.db"
-    sdk = TortoiseSDK(db_path=str(db_file), namespace="team_mcp_sec")
+    sdk = TortoiseSDK(db_path=str(db_file), namespace="test_team_mcp_sec")
 
     monkeypatch.setattr(mcp_server, "sdk", sdk)
     monkeypatch.setattr(mcp_server, "_sdk", sdk)

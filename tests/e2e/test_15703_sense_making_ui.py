@@ -55,7 +55,7 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
     # so concurrent browser requests never close/unlink the shared redislite socket mid-flight.
     orig_close = TortoiseSDK.close
     shared_sdk = TortoiseSDK(db_path=db_file, namespace=role_state["graph_ns"])
-    day1_sdk = TortoiseSDK(db_path=db_file, namespace="team_e2e_day1")
+    day1_sdk = TortoiseSDK(db_path=db_file, namespace="test_team_e2e_day1")
     shared_sdk._get_proj()
     day1_sdk._get_proj()
     sdk_map = {"team-e2e-sm": shared_sdk, "team-e2e-day1": day1_sdk}
@@ -413,7 +413,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
 
         # ── Scenario 3d: Day-1 empty graph "+ Create your first Goal" ─────────
         role_state["org_id"] = "team-e2e-day1"
-        role_state["graph_ns"] = "team_e2e_day1"
+        role_state["graph_ns"] = "test_team_e2e_day1"
         role_state["role"] = "owner"
         day1_page = context.new_page()
         day1_errors: list[str] = []
