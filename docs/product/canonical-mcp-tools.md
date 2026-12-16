@@ -851,7 +851,10 @@ REST `POST /v1/points` (body field or `X-Idempotency-Key` header). An unkeyed ca
 (`idempotency_key=None`) keeps 100% of its existing behavior, including distinct
 unkeyed operators; only calls carrying the same key fold/replay. No tool or public SDK
 method was added or removed, and the parameter is defaulted `None`, so the target
-surface and counts are unchanged.
+surface and counts are unchanged. The keyed point-creation door is the
+retired-forward shim `tortoise_create_point` (the name the owner approved, served
+through the #3883 shim); the live `tortoise_create_entity` point arm is unchanged in
+Step 2.
 
 **Amended 2026-12-07** (owner ruling, granted in session and relayed here by **PR #15519**) —
 **the target grows 27 → 28.** Two approvals:
