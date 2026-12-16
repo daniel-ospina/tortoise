@@ -5482,21 +5482,28 @@ async def _dispatch_webhooks(org_id: str, graph_namespace: str | None = None,
 # owes a delivery right now, and dispatch only the graphs that do.
 #
 # COST (the indicator this had to be measured against). Per pass: ONE
-# `list_graphs()` + ONE `MATCH (m:GraphEventMeta) RETURN max(m.last_seq)` + ONE
-# `MATCH (s:ContextSubscription) WHERE <due> AND <behind> RETURN count(s)` per
-# EXISTING tenant graph, plus one SDK open ONLY for the graphs that answered
-# yes. A no-subscription graph therefore costs two node/label reads that create
-# NO node and NO index (`webhook_delivery.due_subscription_count` takes a raw
-# graph handle for exactly this reason — see its docstring), and a tenant that
-# has never registered a webhook never gets an SDK, a projection, a journal bind
-# or an embedder warm-up from this path at all.
+# `list_graphs()` + per EXISTING tenant graph ONE time-only
+# `MATCH (s:ContextSubscription) WHERE <due> RETURN count(s)` (the #16399
+# early-out) — and ONLY for a graph with something temporally due,
+# `MATCH (m:GraphEventMeta) RETURN max(m.last_seq)` (the head) plus the
+# two-clause `WHERE <due> AND <behind> RETURN count(s)`; plus one SDK open ONLY
+# for the graphs that answered yes. A no-subscription graph therefore costs ONE
+# label read (no head read at all) that creates NO node and NO index
+# (`webhook_delivery.due_subscription_count` takes a raw graph handle for
+# exactly this reason — see its docstring), and a tenant that has never
+# registered a webhook never gets an SDK, a projection, a journal bind or an
+# embedder warm-up from this path at all.
 #
-# ⚠️ ONE CONDITIONAL THIRD READ. A graph whose `:GraphEventMeta.last_seq` is
+# ⚠️ ONE CONDITIONAL EXTRA READ. A graph whose `:GraphEventMeta.last_seq` is
 # ABSENT or not a trustworthy position (a non-number — including a numeric
 # string, which `event_store.next_seq` refuses to coerce — a negative, a
-# `bool`, or a non-integral float) makes the head fall back to
-# `MATCH (e:GraphEvent) RETURN max(e.seq)` — the label aggregate the steady path
-# deliberately avoids — so a broken graph pays a scan per pass, and it keeps
+# `bool`, or a non-integral float) makes the head fall back — on the `graph` /
+# `mirror` rungs — to `MATCH (e:GraphEvent) RETURN max(e.seq)`, the label
+# aggregate the steady path deliberately avoids; on the record-reading rungs
+# (`record_read` / `record_only`) it is `_record_head_seq(tenant, graph)`
+# instead, which never scans `:GraphEvent` and can RAISE (#16399 — the
+# time-only early-out above skips that read when nothing is due). So a broken
+# graph pays a scan per pass, and it keeps
 # paying it, and the counter does not become trustworthy on its own:
 # `next_seq` REFUSES a non-number, a `bool`, a negative and one at/above
 # `event_store.MAX_SEQ`, and leaves them unchanged; only a non-integral float is
