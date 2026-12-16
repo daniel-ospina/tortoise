@@ -11757,6 +11757,8 @@ def tortoise_session_capture(conversation: list[dict],
         _capture_lane,
         _capture_session_impl,
         _capture_session_key,
+        _count_capacity_refusal,
+        _is_capture_capacity_refusal,
         _is_capture_in_flight_refusal,
         _observed_capture_harness,
         _record_capture_last_error,
@@ -11869,6 +11871,14 @@ def tortoise_session_capture(conversation: list[dict],
         # action behind it. Foreign exceptions are no longer classifiable.
         status = e.status_code
         detail = e.detail
+        # ⛔ THE ANSWER IS WHAT COUNTS (#14707 review P2). `_reserve_capture_slot`
+        # raises this 429 and this surface ANSWERS it as an error, so the refusal
+        # is real here and is recorded here. The REST door does the same when it
+        # ANSWERS a capacity refusal (its `capture_session` counts before
+        # re-raising the 429); the converted arm (the #14342 intake's `202`)
+        # does not, which is the whole point of moving the count out of the gate.
+        if _is_capture_capacity_refusal(e):
+            _count_capacity_refusal()
         # #3060: the capacity 429 is a SERVER condition, not an org capture
         # failure — never paint it on the dashboard (REST does the same).
         # #3129: likewise the in-flight 409.

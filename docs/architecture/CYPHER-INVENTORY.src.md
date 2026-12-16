@@ -34,7 +34,7 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **355** files scanned |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **356** files scanned |
 | files carrying at least one statement site | **111** |
 | **statement sites (this census)** | **1439** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **949** (648 read, 301 write) |
@@ -1275,7 +1275,7 @@ remain outside the static count, as tracked in #16039.
 
 <!-- cypher-inventory:sites = 1439 -->
 <!-- cypher-inventory:files = 111 -->
-<!-- cypher-inventory:files_scanned = 355 -->
+<!-- cypher-inventory:files_scanned = 356 -->
 <!-- cypher-inventory:unresolved = 107 -->
 <!-- cypher-inventory:candidates = 648 -->
 <!-- cypher-inventory:shape_adjacency = 327 -->
