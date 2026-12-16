@@ -35,7 +35,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 > **Changelog v3.47 (2026-12-16 — Holistic Epistemic Properties P1–P16: symmetric support/attack, neutral-at-50% dependency, cancelling relevance modifiers, universal 50% unsourced default, and retrieval conflict visibility — #16507, #16525, #15638, #12067, #15195):**
 >
-> **Owner approval of the exact changes:** Properties `P1`–`P16` (including `P13a–d`), the canonical terminology rename from "mitigation" to **relevance modifier**, and the exact `docs/ONTOLOGY.md` + `docs/ONTOLOGY-CHANGELOG.md` text were approved by Daniel Ospina on **2026-12-16** and relayed onto `#16507` (`comment-7778781489`), `#16525` (`comment-7778782147`), `#15638` (`comment-7778782815`), `#15195` (`comment-7778783476`), and `#12067` (`comment-7778784302`), pinned by the black-box behavioral test suite `tests/test_epistemic_properties.py`.
+> **Owner approval of the exact changes:** Properties `P1`–`P16` (including `P13a–d`) and the black-box contract test suite were approved by Daniel Ospina on **2026-12-16** and relayed onto `#16507` (`comment-7778781489`), `#16525` (`comment-7778782147`), `#15638` (`comment-7778782815`), `#15195` (`comment-7778783476`), and `#12067` (`comment-7778784302`). The canonical terminology rename from "mitigation" to **relevance modifier** and the exact `docs/ONTOLOGY.md` + `docs/ONTOLOGY-CHANGELOG.md` v3.47 text are recorded as owner-approved on `#16534` (2026-12-16) and pinned by the black-box behavioral test suite `tests/test_epistemic_properties.py`.
 >
 > **What changed in `ONTOLOGY.md` (and what it overrides):**
 >
