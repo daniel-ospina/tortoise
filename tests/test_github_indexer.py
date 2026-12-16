@@ -3220,6 +3220,101 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
         assert _jdoor_event_count(proj, pid) == 1
         assert _edge(pid, "github-issue-acme/repo1-42") == 1
 
+        # ── #16543: cross-walk / cross-repo reconciliation ─────────────
+
+        # (a) cross-repo PR-first: a repo1 PR referencing ``Other/Repo2#25``
+        # is indexed BEFORE ``other/repo2`` ever is. The PR Event stores
+        # ``closingIssueIds`` (ids only — the raw body never reaches a node
+        # or the journal, #3998/D30) and 0 edges exist (the target Object is
+        # absent); once ``other/repo2`` is indexed the reverse pass links the
+        # Event to the freshly-projected Object (the mixed-case id resolves
+        # case-insensitively).
+        pr_cross = gh_pr(20)
+        pr_cross["body"] = "Closes Other/Repo2#25\n"
+        stats_cross = _run(_indexer(MockGitHubTransport(issues=[pr_cross])), sdk)
+        assert stats_cross["events_minted"] == 1
+        pid20 = "github-pr-acme/repo1-20"
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
+            eid=pid20) == ["github-issue-Other/Repo2-25"]
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.body",
+            eid=pid20) is None
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid=pid20) == 0
+        _run(_indexer(MockGitHubTransport(
+            issues_by_repo={"other/repo2": [gh_issue(25, repo="other/repo2")]})),
+            sdk, repo="other/repo2")
+        assert _edge(pid20, "github-issue-other/repo2-25") == 1
+
+        # (b) mixed-case reverse: ``mixed/case#8`` (lowercase in the body) is
+        # indexed before the ``Mixed/Case`` repo; the reverse pass resolves
+        # the stored id against the mixed-case Object via toLower.
+        pr_mixed = gh_pr(21)
+        pr_mixed["body"] = "Fixes mixed/case#8\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_mixed])), sdk)
+        pid21 = "github-pr-acme/repo1-21"
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid=pid21) == 0
+        _run(_indexer(MockGitHubTransport(
+            issues_by_repo={"Mixed/Case": [gh_issue(8, repo="Mixed/Case")]})),
+            sdk, repo="Mixed/Case")
+        assert _edge(pid21, "github-issue-Mixed/Case-8") == 1
+
+        # (c) capped two-walk same-repo: a PR newer than its referenced issue
+        # is projected in walk 1 (cap=1), the issue is deferred (truncated);
+        # walk 2 resumes the DRAIN, projects the issue Object, and the REVERSE
+        # pass links the PR Event (whose ``closingIssueIds`` was persisted in
+        # walk 1) to it.
+        pr_capped = gh_pr(30, updated_at="2026-12-03T00:00:00Z")
+        pr_capped["body"] = "Closes #300\n"
+        issue_300 = gh_issue(300, updated_at="2026-12-02T00:00:00Z")
+        t_capped = MockGitHubTransport(issues=[pr_capped, issue_300])
+        stats_cap1 = _run(_indexer(t_capped), sdk, cap=1)
+        assert stats_cap1["processed"] == 1
+        assert stats_cap1["events_minted"] == 1  # the PR only
+        pid30 = "github-pr-acme/repo1-30"
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid=pid30) == 0
+        stats_cap2 = _run(_indexer(t_capped), sdk, cursor=stats_cap1["cursor"],
+                          cap=1)
+        assert stats_cap2["events_minted"] == 1  # the issue Object + -created
+        assert _edge(pid30, "github-issue-acme/repo1-300") == 1
+
+        # (d) body edit #100 → #101: the edit must NOT re-mint the PR Event
+        # (minted stays 0) but MUST move the persisted ``closingIssueIds`` AND
+        # journal the change (so rebuild reproduces #101, not #100); an
+        # UNCHANGED re-poll then adds 0 journal records.
+        _run(_indexer(MockGitHubTransport(
+            issues=[gh_issue(100), gh_issue(101)])), sdk)
+        pr_edit = gh_pr(40)
+        pr_edit["body"] = "Closes #100\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_edit])), sdk)
+        pid40 = "github-pr-acme/repo1-40"
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 1
+        assert _edge(pid40, "github-issue-acme/repo1-101") == 0
+        pr_edit2 = gh_pr(40)
+        pr_edit2["body"] = "Closes #101\n"
+        stats_edit = _run(_indexer(MockGitHubTransport(issues=[pr_edit2])), sdk)
+        assert stats_edit["events_minted"] == 0
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
+            eid=pid40) == ["github-issue-acme/repo1-101"]
+        assert _edge(pid40, "github-issue-acme/repo1-101") == 1
+        # #16552 review P2: the MOVED-AWAY target's edge must be gone live too
+        # (the persisted closingIssueIds and outgoing aboutObject edges must
+        # not contradict each other), and the retraction must be journaled so
+        # rebuild_all does not resurrect it from the old EntityLinked record.
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 0
+        journal_before = len(_jdoor_journal(events))
+        stats_unchanged = _run(_indexer(MockGitHubTransport(issues=[pr_edit2])),
+                               sdk)
+        assert stats_unchanged["events_minted"] == 0
+        assert len(_jdoor_journal(events)) == journal_before
+
         # Object-only (#1844): the whole PR path mints zero :Points.
         assert _jdoor_one(proj, "MATCH (p:Point) RETURN count(p)") == 0
 
@@ -3248,6 +3343,31 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
                      "github-issue-acme/repo1-1") == 1
         assert _edge("github-pr-acme/repo1-14",
                      "github-issue-other/repo2-5") == 1
+        # #16543: the cross-walk / cross-repo links survive rebuild (each
+        # CREATED edge journals an ``EntityLinked`` record), and the body-edit
+        # ``closingIssueIds`` move is reproduced (the LAST journaled
+        # EventRecorded wins — #100 is no longer a closing target).
+        assert _edge(pid20, "github-issue-other/repo2-25") == 1
+        assert _edge(pid21, "github-issue-Mixed/Case-8") == 1
+        assert _edge(pid30, "github-issue-acme/repo1-300") == 1
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
+            eid=pid40) == ["github-issue-acme/repo1-101"]
+        assert _edge(pid40, "github-issue-acme/repo1-101") == 1
+        # #16552 review P2: the stale #100 link is NOT resurrected by replay.
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 0
+        # ... and clearing every closing keyword retracts the remaining edge
+        # too (the `prev_closing and not closing_ids` clearing arm).
+        pr_cleared = gh_pr(40)
+        pr_cleared["body"] = "No closing keyword here\n"
+        stats_cleared = _run(
+            _indexer(MockGitHubTransport(issues=[pr_cleared])), sdk)
+        assert stats_cleared["events_minted"] == 0
+        assert _edge(pid40, "github-issue-acme/repo1-101") == 0
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 0
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
+            eid=pid40) in ([], None)
         assert _jdoor_one(proj, "MATCH (p:Point) RETURN count(p)") == 0
     finally:
         sdk.close()

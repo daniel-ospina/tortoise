@@ -360,6 +360,12 @@ def pr_to_event(pr: dict, repo: str) -> dict | None:
     if not n["title"] or not n["number"]:
         return None
     kind = "github.pr.merged" if n["merged"] else f"github.pr.{n['state']}"
+    # #1843 (Slice 1b): the PR's closing-keyword issue Object ids ride the
+    # envelope as `closingIssueIds` (ids ONLY — #3998/D30: the raw body text
+    # never reaches the node; the body's digest already rides `itemState`).
+    # Omitted when empty, so an event with no closing keyword never grows a
+    # `closingIssueIds` prop.
+    closing_ids = pr_closing_issue_ids(pr, repo)
     return {
         "type": "EventRecorded",
         "eventId": f"github-pr-{repo}-{n['number']}",
@@ -377,6 +383,7 @@ def pr_to_event(pr: dict, repo: str) -> dict | None:
         "sourceUrl": n["url"],
         "sourceKind": "github_pr",
         "participants": [],
+        **(({"closingIssueIds": closing_ids}) if closing_ids else {}),
     }
 
 

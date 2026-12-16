@@ -181,10 +181,13 @@ that the payload does not name:
   `session_link.link_entity` **only when the SDK has an `event_log_path`**
   (JSONL-only: it is NOT in `_GRAPH_EVENT_TYPES`). Fields: `id` (source id;
   also carried as `source_id`), `source_label`, `source_id`, `target_label`,
-  `target_id`, `edge_type`. Folded by `FalkorProjection._fold_entity_linked`
-  as an idempotent MERGE of the flat logical endpoints; `edge_type` and both
-  labels are validated against a frozen vocabulary (an unknown/malformed value
-  is a 0-row NO-OP, never interpolated into Cypher).
+  `target_id`, `edge_type` — plus optional `op: "unlink"` (#16552 P2), emitted
+  by `session_link.unlink_entity` when a stale edge was actually DELETEd live.
+  Folded by `FalkorProjection._fold_entity_linked`: the default shape is an
+  idempotent MERGE of the flat logical endpoints, while `op="unlink"` DELETEs
+  the concrete edge (so replay reproduces a retraction instead of resurrecting
+  it). `edge_type` and both labels are validated against a frozen vocabulary
+  (an unknown/malformed value is a 0-row NO-OP, never interpolated into Cypher).
 - **`SessionRecorded`** (#3664) — the `:Session` node's journal carrier (the
   live capture MERGE is a raw write). Four are emitted per capture, in this
   order: (1) the opening record — `{id, created_at, turn_count, is_episodic}`
