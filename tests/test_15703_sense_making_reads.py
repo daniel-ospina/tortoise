@@ -74,6 +74,7 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
         from tortoise.projection import _GuardedGraph
 
         orig_query = _GuardedGraph.query
+        orig_ro_query = _GuardedGraph.ro_query
         write_markers = ("CREATE ", "MERGE ", "SET ", "DELETE ", "DETACH ", "REMOVE ")
 
         def _read_only_query(self, cypher, *a, **kw):
@@ -82,7 +83,14 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
                 raise AssertionError(f"read projection attempted a write: {cypher[:80]}")
             return orig_query(self, cypher, *a, **kw)
 
+        def _read_only_ro_query(self, cypher, *a, **kw):
+            upper = str(cypher).upper()
+            if any(m in upper for m in write_markers):
+                raise AssertionError(f"read projection attempted a write: {cypher[:80]}")
+            return orig_ro_query(self, cypher, *a, **kw)
+
         monkeypatch.setattr(_GuardedGraph, "query", _read_only_query)
+        monkeypatch.setattr(_GuardedGraph, "ro_query", _read_only_ro_query)
         assert goal_cascade_projection(sdk, goal)["root"]["id"] == goal
         assert decision_argument_graph(sdk, dec)["decision"]["id"] == dec
         assert any(i["id"] == goal for i in search_entities(sdk, "Read-only Goal")["items"])

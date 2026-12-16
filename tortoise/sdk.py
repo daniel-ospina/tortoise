@@ -46385,7 +46385,7 @@ class TortoiseSDK:
             "confidence_delta": deltas,
         }
 
-    def _rank_options(self, decision: str) -> dict:
+    def _rank_options(self, decision: str, *, visibility=None) -> dict:
         """Rank ONE decision's options — a read-only what-if (#15147 S9).
 
         ⛔ PRIVATE ON PURPOSE: the owner's approval (#15147, 2026-12-04) covers the
@@ -46493,10 +46493,20 @@ class TortoiseSDK:
                     f"(eventKind={event_kind!r}). Only a decision has options to rank; "
                     "for a claim's confidence use tortoise_check_confidence")
 
+            def _admitted(eid):
+                if visibility is None:
+                    return True
+                if not isinstance(eid, str) or not eid:
+                    return False
+                allowed_ids = getattr(visibility, "allowed_ids", None)
+                if allowed_ids is not None and eid not in allowed_ids:
+                    return False
+                return bool(visibility.allows_node(eid))
+
             # The menu and the derived roles, from the S4 reader — the ONE place the
             # role words exist (they are never stored on an edge).
             roles_result = participation_roles(self, decision_id)
-            menu = list(roles_result["roles"])
+            menu = [oid for oid in roles_result["roles"] if _admitted(oid)]
 
             # The INTERIOR: the menu, plus every claim wired to a menu member by an
             # IMPL/NAND operator (one hop). Nothing is expanded beyond that — the
@@ -46514,13 +46524,13 @@ class TortoiseSDK:
                     "RETURN DISTINCT c.id",
                     params={"ids": menu},
                 ).result_set:
-                    if row[0] and row[0] not in interior:
+                    if row[0] and _admitted(row[0]) and row[0] not in interior:
                         interior.append(row[0])
                 _one_hop, _menu_overlay = (
                     self._record_rank_one_hop_and_overlay(menu)
                 )
                 for _cid in _one_hop:
-                    if _cid and _cid not in interior:
+                    if _cid and _admitted(_cid) and _cid not in interior:
                         interior.append(_cid)
 
             if _menu_overlay is not None and interior == base_interior:
