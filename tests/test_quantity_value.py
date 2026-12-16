@@ -35,7 +35,7 @@ from tortoise.live import ReadingValueImmutableError, reading_event_lock_for
 from tortoise.log import EventLog
 from tortoise.money import money_props
 from tortoise.percent import PercentValueError, percent_props
-from tortoise.projection import _replay_write_scope, fold
+from tortoise.projection import _live_write_scope, _replay_write_scope, fold
 from tortoise.quantity import (
     QuantityValueError,
     quantity_props,
@@ -610,6 +610,35 @@ def test_event_api_reading_value_refusal_surface(q_env, tmp_path):
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
     assert _node(sdk, "Event", "id", ev_id)["eventKind"] == "measurement"
     assert _components(sdk, "Event", "id", ev_id) == (15, 0, "orgs")
+
+    # Journal-only Event alias tracking: an EventRecorded with distinct id and
+    # eventId lets an EntityMutated addressed by either alias reach prior state;
+    # a delete resets the tracked alias set.
+    alias_log_path = tmp_path / "event-alias.jsonl"
+    EventLog(str(alias_log_path)).append({
+        "type": "EventRecorded", "id": "ev-alias-id",
+        "eventId": "ev-alias-eid", "eventKind": "measurement",
+        **quantity_props(15, unit="orgs")})
+    alias_api = EventAPI(EventLog(str(alias_log_path)),
+                         initiated_by="extractor")
+    for _alias in ("ev-alias-id", "ev-alias-eid"):
+        with pytest.raises(ReadingValueImmutableError):
+            alias_api.emit_belief("EntityMutated", id=_alias, label="Event",
+                                  op="revise", state={"unit": None})
+    alias_api.emit_belief("EntityMutated", id="ev-alias-id", label="Event",
+                          op="delete")
+    EventLog(str(alias_log_path)).append({
+        "type": "EventRecorded", "id": "ev-alias-2",
+        "eventId": "ev-alias-eid", "eventKind": "measurement",
+        **quantity_props(19, unit="orgs")})
+    alias_api.emit_belief("EntityMutated", id="ev-alias-id", label="Event",
+                          op="revise", state={"unit": None})
+    EventLog(str(alias_log_path)).append({
+        "type": "EventRecorded", "id": "ev-alias-id", "eventId": "ev-alias-id",
+        "eventKind": "measurement", **quantity_props(21, unit="orgs")})
+    with pytest.raises(ReadingValueImmutableError):
+        alias_api.emit_belief("EntityMutated", id="ev-alias-id", label="Event",
+                              op="revise", state={"unit": None})
 
 
 def test_reopened_journal_without_projection_withholds_edits(q_env, tmp_path):
@@ -1528,6 +1557,34 @@ def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
     iso_api.emit_belief("EntityMutated", id=src_b["url"], label="Source",
                         op="revise", state={"unit": None})
 
+    # Projection-backed EventAPI with a log lacking read_all: the Source probe
+    # must match the graph row by id/url/canonicalUrl, not fall back to a
+    # journal. Both the raw url and a tracking-URL canonical alias match.
+    class _NoReadAllLog:
+        durable = True
+
+        def __init__(self):
+            self.records = []
+
+        def append(self, rec):
+            self.records.append(rec)
+            return len(self.records)
+
+    with _live_write_scope("test-source-quantity"):
+        sdk._get_proj().g.query(
+            "MATCH (s:Source {url:$u}) "
+            "SET s.quantityMinor=42, s.quantityExponent=0, s.unit='orgs'",
+            params={"u": src_a["url"]})
+    no_read_all_log = _NoReadAllLog()
+    src_graph_api = EventAPI(no_read_all_log, initiated_by="extractor",
+                             projection=sdk._get_proj())
+    for _q in (src_a["url"], src_a["url"] + "?utm_source=9"):
+        with pytest.raises(QuantityValueError):
+            src_graph_api.emit_belief("EntityMutated", id=_q,
+                                      label="Source", op="revise",
+                                      state={"unit": None})
+    assert no_read_all_log.records == []
+
     # SourceCreated(id) -> SourceVersioned(id, url) links id↔url/canon: a
     # url-, canon-, or tracking-url-keyed one-sided strip grades the quantity.
     from tortoise.source_identity import normalize_source_url
@@ -1566,10 +1623,44 @@ def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
                                    op="revise", state={"unit": None})
     revise_api.emit_belief("EntityMutated", id=revise_utm, label="Source",
                            op="revise", state={"url": revise_new})
+    # The rename evicts the old aliases: a one-sided strip addressed by the
+    # old url / canon / a tracking variant no longer grades the renamed source.
+    for _old in (revise_url, revise_utm, revise_url + "?utm_source=2"):
+        revise_api.emit_belief("EntityMutated", id=_old, label="Source",
+                               op="revise", state={"unit": None})
     with pytest.raises(QuantityValueError):
         revise_api.emit_belief("EntityMutated", id=revise_new,
                                label="Source", op="revise",
                                state={"unit": None})
+    EventLog(str(revise_log)).append({
+        "type": "SourceCreated", "id": "src-reused-b", "url": revise_url,
+        **quantity_props(11, unit="orgs")})
+    from tortoise.api import _journal_entity_value_state
+    reused_state = _journal_entity_value_state(
+        EventLog(str(revise_log)), revise_utm, "Source")
+    assert reused_state is not None and reused_state["quantityMinor"] == 11
+    renamed_state = _journal_entity_value_state(
+        EventLog(str(revise_log)), revise_new, "Source")
+    assert renamed_state is not None and renamed_state["quantityMinor"] == 25
+
+    # Shared-id label isolation in the journal: SubjectAdded's quantity must not
+    # leak onto ObjectRegistered, so Object is accepted while Subject refuses.
+    shared_lbl_log = tmp_path / "shared-label.jsonl"
+    shared_lbl = EventLog(str(shared_lbl_log))
+    shared_lbl_id = "shared-subject-object"
+    shared_lbl.append({"type": "SubjectAdded", "id": shared_lbl_id,
+                       "name": "subj", **quantity_props(15, unit="orgs")})
+    shared_lbl.append({"type": "ObjectRegistered", "id": shared_lbl_id,
+                       "name": "obj"})
+    shared_lbl_api = EventAPI(EventLog(str(shared_lbl_log)),
+                              initiated_by="extractor")
+    shared_lbl_api.emit_belief("EntityMutated", id=shared_lbl_id,
+                               label="Object", op="revise",
+                               state={"unit": None})
+    with pytest.raises(QuantityValueError):
+        shared_lbl_api.emit_belief("EntityMutated", id=shared_lbl_id,
+                                   label="Subject", op="revise",
+                                   state={"unit": None})
 
 
 def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path):
@@ -1998,16 +2089,20 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
     fs_ts, j_ts = _fresh("truth-source-guard")
     try:
         truth_src_id = "truth-source-multi"
+        truth_src_url = "https://x.example/truth-src"
         EventLog(str(j_ts)).append({
             "type": "ObjectRegistered", "id": truth_src_id,
             "name": "multi", "objectKind": "indicator"})
         EventLog(str(j_ts)).append({
             "type": "SourceCreated", "id": truth_src_id,
-            "url": "https://x.example/truth-src",
+            "url": truth_src_url,
             "documentKind": "report"})
         _targets = fs_ts._lookup_entity_for_update_in_record(truth_src_id)
         assert {lbl for lbl, _jid, _props in _targets} == {
             "Object", "Source"}
+        assert fs_ts._lookup_source_by_url_in_record(truth_src_url)[
+            "documentKind"] == "report"
+        _before_ts = len(_journal(j_ts))
         _publish_cache_fold_denial()
         with pytest.raises(ValueError, match="cannot be set on a :Source"):
             fs_ts._update_entity(truth_src_id, text="underived body")
@@ -2015,8 +2110,29 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         with pytest.raises(ValueError, match="on a :Source"):
             fs_ts.update_knowledge(truth_src_id, content="retired body")
         _publish_cache_fold_denial()
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="metered"):
             fs_ts._update_entity(truth_src_id, documentKind="transcript")
+        _publish_cache_fold_denial()
+        with pytest.raises(ValueError, match="metered"):
+            fs_ts._update_entity(truth_src_url, documentKind="transcript")
+        assert len(_journal(j_ts)) == _before_ts
+
+        # A LIVE graph Source (`_is_source` already true) whose truth journal
+        # carries the metered documentKind: the demotion guard must still
+        # consult the truth store.
+        clear_cache_fold_denial()
+        stale_src = fs_ts._create_source(
+            "https://x.example/stale-doc", "document")
+        stale_url = stale_src["url"]
+        stale_id = stale_src.get("id") or stale_url
+        EventLog(str(j_ts)).append({
+            "type": "SourceVersioned", "id": stale_id, "url": stale_url,
+            "documentKind": "report"})
+        _before_stale = len(_journal(j_ts))
+        _publish_cache_fold_denial()
+        with pytest.raises(ValueError, match="metered"):
+            fs_ts._update_entity(stale_url, documentKind="transcript")
+        assert len(_journal(j_ts)) == _before_stale
     finally:
         fs_ts.close()
 
@@ -2052,12 +2168,18 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             "id": pg_src_node, "url": pg_src_url,
             "quantityMinor": 15, "quantityExponent": 0, "unit": "orgs"},
     }
-    pg_source_queries: list[tuple] = []
+    pg_src_alt = "https://x.example/pg?utm_source=2"
+    pg_source_row = {
+        "node_key": pg_src_node,
+        "url": pg_src_url,
+        "canonical_url": pg_src_canon,
+    }
 
     class _FakeCursor:
         def __init__(self):
             self._sql = ""
             self._params = ()
+            self._row = None
 
         def __enter__(self):
             return self
@@ -2068,15 +2190,21 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         def execute(self, sql, params=None):
             self._sql = sql
             self._params = tuple(params or ())
-            if "FROM public.source" in sql and "url = %s" in sql:
-                pg_source_queries.append(self._params)
+            self._row = None
+            if "FROM public.source" not in sql:
+                return None
+            import re
+            cols = re.findall(r"(\w+)\s*=\s*ANY\(%s\)", sql)
+            cands = self._params[2:]
+            assert len(cols) == len(cands), (sql, self._params)
+            assert all(col in pg_source_row for col in cols), cols
+            if any(pg_source_row[col] in list(cand)
+                   for col, cand in zip(cols, cands, strict=True)):
+                self._row = (pg_source_row["node_key"],)
             return None
 
         def fetchone(self):
-            if ("FROM public.source" in self._sql and "url = %s" in self._sql
-                    and self._params and self._params[-1] == pg_src_canon):
-                return (pg_src_node,)
-            return None
+            return self._row
 
     class _FakeConn:
         def cursor(self):
@@ -2108,7 +2236,14 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         pg_src_rows = lookup_sdk._lookup_nodes_by_label_in_record(
             [pg_src_url], labels=("Source",))
         assert pg_src_rows[("Source", pg_src_url)]["quantityMinor"] == 15
-        assert any(q and q[-1] == pg_src_canon for q in pg_source_queries)
+        for _q in (pg_src_alt, pg_src_canon):
+            row = lookup_sdk._lookup_nodes_by_label_in_record(
+                [_q], labels=("Source",))
+            assert row[("Source", _q)]["quantityMinor"] == 15
+        lsu_pg = lookup_sdk._lookup_source_by_url_in_record(pg_src_canon)
+        assert lsu_pg is not None and lsu_pg["quantityMinor"] == 15
+        with pytest.raises(QuantityValueError):
+            lookup_sdk.update_knowledge(pg_src_canon, unit=None)
 
     try:
         def _append(rec):
@@ -2195,6 +2330,9 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             assert row[("Source", _q)]["quantityMinor"] == 33
         lsu_c = lookup_sdk._lookup_source_by_url_in_record(canon_c)
         assert lsu_c is not None and lsu_c["quantityMinor"] == 33
+        lsu_c_utm = lookup_sdk._lookup_source_by_url_in_record(
+            url_c + "?utm_source=1")
+        assert lsu_c_utm is not None and lsu_c_utm["quantityMinor"] == 33
         assert lookup_sdk._lookup_nodes_by_label_in_record(
             [url_b], labels=("Source",))[("Source", url_b)][
                 "quantityMinor"] == 42
@@ -2210,8 +2348,7 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         mutate_new_url = "https://x.example/iso-b-renamed"
         _append({"type": "EntityMutated", "id": canon_b, "label": "Source",
                  "op": "revise", "state": {"url": mutate_new_url}})
-        for _q in (url_b, canon_b, mutate_new_url,
-                   normalize_source_url(mutate_new_url)):
+        for _q in (mutate_new_url, normalize_source_url(mutate_new_url)):
             row = lookup_sdk._lookup_nodes_by_label_in_record(
                 [_q], labels=("Source",))
             assert row[("Source", _q)]["quantityMinor"] == 8
@@ -2220,6 +2357,21 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             assert lsu_mut is not None
             assert lsu_mut["quantityMinor"] == 8
             assert lsu_mut["url"] == mutate_new_url
+        # The rename evicts the old url/canon aliases: they miss, and a new
+        # Source at the reused old URL is isolated from the renamed slot.
+        for _old in (url_b, canon_b, url_b + "?utm_source=2"):
+            assert ("Source", _old) not in (
+                lookup_sdk._lookup_nodes_by_label_in_record(
+                    [_old], labels=("Source",)))
+            assert lookup_sdk._lookup_source_by_url_in_record(_old) is None
+        _append({"type": "SourceCreated", "id": "src-reused-b",
+                 "url": url_b, **quantity_props(11, unit="orgs")})
+        reused = lookup_sdk._lookup_nodes_by_label_in_record(
+            [url_b], labels=("Source",))
+        assert reused[("Source", url_b)]["quantityMinor"] == 11
+        assert lookup_sdk._lookup_nodes_by_label_in_record(
+            [mutate_new_url], labels=("Source",))[
+                ("Source", mutate_new_url)]["quantityMinor"] == 8
 
         # Delete addressed by canon_a, queried by the source's sid (and by its
         # canon), drops the slot and every pointing key.

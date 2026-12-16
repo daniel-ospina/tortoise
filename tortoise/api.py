@@ -145,6 +145,7 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
         return str.__str__(value) if isinstance(value, str) else None
 
     state: dict | None = None
+    event_aliases: set[str] = {entity_id}
     # #16297 review 9: slot-keyed Source replay. Each logical Source owns one
     # slot and every id / url / canonical-url alias binds to that slot, so a
     # partial SourceVersioned, a canonical/addressed mutate and a rename all
@@ -193,9 +194,13 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
             if rtype == "EventRecorded":
                 inner = rec.get("event")
                 src = inner if isinstance(inner, dict) else rec
-                rid = src.get("id") or src.get("eventId")
-                if rid != entity_id:
+                rid = src.get("id")
+                ev_eid = src.get("eventId")
+                rec_aliases = {k for k in (rid, ev_eid)
+                               if isinstance(k, str) and k}
+                if not rec_aliases or not (rec_aliases & event_aliases):
                     continue
+                event_aliases |= rec_aliases
                 if state is None:
                     state = {}
                 kind = src.get("eventKind")
@@ -211,7 +216,8 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                     if value is not None:
                         state[key] = value
             elif rtype == "EntityMutated":
-                if rec.get("id") != entity_id:
+                _ev_mid = rec.get("id")
+                if not isinstance(_ev_mid, str) or _ev_mid not in event_aliases:
                     continue
                 op = rec.get("op")
                 if op == "delete":
@@ -223,6 +229,7 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                             or _lbl_content(rec.get("label"))
                             not in _CANONICAL_ENTITY_LABELS):
                         state = None
+                        event_aliases = {entity_id}
                     continue
                 if _lbl_content(rec.get("label")) != "Event":
                     continue
@@ -351,13 +358,20 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                 slots[slot] = cur
                 surl = patch.get("url")
                 if isinstance(surl, str) and surl:
-                    key_to_slot[surl] = slot
                     _nc = normalize_source_url(surl)
-                    if isinstance(_nc, str) and _nc:
-                        key_to_slot[_nc] = slot
+                    _keep = {k for k in (cur.get("id"), surl, _nc)
+                             if isinstance(k, str) and k}
+                    for kk, ss in list(key_to_slot.items()):
+                        if ss == slot and kk not in _keep:
+                            key_to_slot.pop(kk, None)
+                    for k in _keep:
+                        key_to_slot[k] = slot
         else:
-            if rtype in ("ObjectRegistered", "SubjectAdded", "DocumentCreated",
-                         "SourceCreated", "SourceVersioned"):
+            _creation_types = {
+                "Object": ("ObjectRegistered",),
+                "Subject": ("SubjectAdded",),
+            }.get(label, ())
+            if rtype in _creation_types:
                 rid = rec.get("id")
                 if rid != entity_id:
                     continue
@@ -2321,10 +2335,20 @@ class EventAPI:
                 stored_states.append(prior)
         else:
             try:
-                rows = g.ro_query(
-                    f"MATCH (n:{node_label} {{id:$id}}) "
-                    "RETURN n.quantityMinor, n.quantityExponent, n.unit",
-                    params={"id": rid}).result_set
+                if node_label == "Source":
+                    from tortoise.source_identity import normalize_source_url
+                    rows = g.ro_query(
+                        "MATCH (n:Source) WHERE n.id=$id OR n.url=$id "
+                        "OR n.canonicalUrl=$canon "
+                        "RETURN n.quantityMinor, n.quantityExponent, n.unit",
+                        params={"id": rid,
+                                "canon": normalize_source_url(rid)},
+                    ).result_set
+                else:
+                    rows = g.ro_query(
+                        f"MATCH (n:{node_label} {{id:$id}}) "
+                        "RETURN n.quantityMinor, n.quantityExponent, n.unit",
+                        params={"id": rid}).result_set
             except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
                 prior = None
                 if degrade_read:

@@ -18553,25 +18553,23 @@ class TortoiseSDK:
                             _url_keys = list(dict.fromkeys(
                                 k for k in (nid, normalize_source_url(nid))
                                 if isinstance(k, str) and k))
-                            for _url_key in _url_keys:
-                                with conn.cursor() as cur:
-                                    cur.execute(
-                                        "SELECT node_key FROM public.source "
-                                        "WHERE org_id = %s AND graph_id = %s "
-                                        "AND url = %s LIMIT 1",
-                                        (org_id, graph_id, _url_key),
-                                    )
-                                    _srow = cur.fetchone()
-                                if _srow and _srow[0]:
-                                    props = record_serve.read_node(
-                                        conn,
-                                        org_id=org_id,
-                                        graph_id=graph_id,
-                                        label="Source",
-                                        key=_srow[0],
-                                    )
-                                    if props is not None:
-                                        break
+                            with conn.cursor() as cur:
+                                cur.execute(
+                                    "SELECT node_key FROM public.source "
+                                    "WHERE org_id = %s AND graph_id = %s "
+                                    "AND (url = ANY(%s) "
+                                    "OR canonical_url = ANY(%s)) LIMIT 1",
+                                    (org_id, graph_id, _url_keys, _url_keys),
+                                )
+                                _srow = cur.fetchone()
+                            if _srow and _srow[0]:
+                                props = record_serve.read_node(
+                                    conn,
+                                    org_id=org_id,
+                                    graph_id=graph_id,
+                                    label="Source",
+                                    key=_srow[0],
+                                )
                         if isinstance(props, dict) and props:
                             props = dict(props)
                             props.setdefault("id", nid)
@@ -18840,10 +18838,17 @@ class TortoiseSDK:
                                 slots[_slot] = _cur
                                 _surl = ev["state"].get("url")
                                 if isinstance(_surl, str) and _surl:
-                                    key_to_slot[_surl] = _slot
                                     _nc = _canon_src(_surl)
-                                    if isinstance(_nc, str) and _nc:
-                                        key_to_slot[_nc] = _slot
+                                    _keep = {k for k in (
+                                        _cur.get("id"), _surl, _nc)
+                                        if isinstance(k, str) and k}
+                                    for _kk, _ss in list(
+                                            key_to_slot.items()):
+                                        if (_ss == _slot
+                                                and _kk not in _keep):
+                                            key_to_slot.pop(_kk, None)
+                                    for _k in _keep:
+                                        key_to_slot[_k] = _slot
                         else:
                             _upd_keys = [
                                 rk for rk, _rprops in replayed.items()
@@ -20503,9 +20508,11 @@ class TortoiseSDK:
                     cur.execute(
                         "SELECT node_key FROM public.source "
                         "WHERE org_id = %s AND graph_id = %s "
-                        "AND (node_key = ANY(%s) OR url = ANY(%s)) "
+                        "AND (node_key = ANY(%s) OR url = ANY(%s) "
+                        "OR canonical_url = ANY(%s)) "
                         "LIMIT 1",
-                        (org_id, graph_id, candidates, candidates),
+                        (org_id, graph_id, candidates, candidates,
+                         candidates),
                     )
                     row = cur.fetchone()
                 if not row or not row[0]:
@@ -20631,10 +20638,14 @@ class TortoiseSDK:
                     slots[slot] = merged
                     surl = ev["state"].get("url")
                     if isinstance(surl, str) and surl:
-                        key_to_slot[surl] = slot
                         _nc = normalize_source_url(surl)
-                        if isinstance(_nc, str) and _nc:
-                            key_to_slot[_nc] = slot
+                        _keep = {k for k in (merged.get("id"), surl, _nc)
+                                 if isinstance(k, str) and k}
+                        for kk, ss in list(key_to_slot.items()):
+                            if ss == slot and kk not in _keep:
+                                key_to_slot.pop(kk, None)
+                        for k in _keep:
+                            key_to_slot[k] = slot
         lookup_hits = {
             key_to_slot[k] for k in candidates
             if k in key_to_slot}
@@ -66973,10 +66984,14 @@ class TortoiseSDK:
                 )
             _is_source = self._source_reachable_by(self._get_proj().g, id_val)
             _truth_source_props = None
-            if not _is_source and (
-                    self._has_unprojected_jsonl_writes()
-                    or _has_pending_cache_fold_denial()
-                    or self._pg_record_scope() is not None):
+            _consult_source_truth = (
+                self._has_unprojected_jsonl_writes()
+                or _has_pending_cache_fold_denial()
+                or self._pg_record_scope() is not None)
+            if _consult_source_truth and (
+                    not _is_source
+                    or "documentKind" in props
+                    or "document_kind" in props):
                 _truth_source_props = (
                     self._lookup_nodes_by_label_in_record(
                         [id_val], labels=("Source",)).get(("Source", id_val))
