@@ -3743,6 +3743,15 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # in `ENVELOPE_KEYS`: the durable `journal_event.payload` must keep the key
     # because `_LIFECYCLE_EVENTS_SQL` reads it.
     "targetObjectId",
+    # #1843 (Slice 1a): the connector event's SOURCE reference target
+    # (`sourceObjectId`) — the same envelope-routing shape as `targetObjectId`
+    # above. Without this entry the flat payload key falls into the record's
+    # `props` jsonb tail, which `cache_projection._props_from_row` copies back
+    # onto the node verbatim (a property the graph fold keeps off via
+    # `_EVENT_HANDLED`). Deliberately NOT in `ENVELOPE_KEYS` for the same
+    # reason as `targetObjectId`: the durable payload must keep it so journal
+    # replay can wire `(Source)-[:references]->(Object)`.
+    "sourceObjectId",
 })
 
 

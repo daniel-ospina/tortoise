@@ -1148,7 +1148,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
         t = MockGitHubTransport(issues=[gh_issue(1)])
         _run(_indexer(t), sdk)
         proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) {mutate}")
-        assert GitHubIndexer._object_state_to_issue_state(proj, oid) is None, (
+        assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] is None, (
             f"{why}: a FROZEN row must answer 'no opinion', not a state — any "
             "state it answers is one no writer can ever change")
         # GitHub reports the issue OPEN: the direction that used to loop.
@@ -1172,7 +1172,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     proj.g.query("MATCH (e:Event) DETACH DELETE e")
     t = MockGitHubTransport(issues=[gh_issue(1)])
     _run(_indexer(t), sdk)
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "open"
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "open"
     t.issues_by_repo["acme/repo1"] = [gh_issue(
         1, state="closed", closed_at="2026-07-25T08:00:00Z",
         updated_at="2026-07-25T08:00:00Z")]
@@ -1261,7 +1261,7 @@ def test_an_outdated_row_answers_the_position_axis(sdk):
         proj.g.query(
             f"MATCH (o:Object {{id:'{oid}'}}) {mutate}"
             "o.pipelineStageId='done', o.pipelineSlot='terminal', o.isClosed=true")
-        assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "closed", (
+        assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "closed", (
             f"{why}: an ended position is the axis the fold can move, so the read "
             "must answer it — answering 'no opinion' drops the reopen below")
         t.issues_by_repo["acme/repo1"] = [gh_issue(
@@ -1334,7 +1334,7 @@ def test_a_POSITIONLESS_wide_term_row_answers_one_direction_only(sdk):
         t = MockGitHubTransport(issues=[gh_issue(1)])
         _run(_indexer(t), sdk)
         proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) {mutate}")
-        got = GitHubIndexer._object_state_to_issue_state(proj, oid)
+        got = GitHubIndexer._object_state_to_issue_state(proj, oid)[0]
         assert got == expected, (
             f"{why}: expected {expected!r} from a position-less row carrying a wide "
             f"lifecycle term, got {got!r}")
@@ -1373,7 +1373,7 @@ def test_an_EMPTY_stored_position_prop_does_not_count_as_a_position(sdk):
         t = MockGitHubTransport(issues=[gh_issue(1)])
         _run(_indexer(t), sdk)
         proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) {mutate}")
-        got = GitHubIndexer._object_state_to_issue_state(proj, oid)
+        got = GitHubIndexer._object_state_to_issue_state(proj, oid)[0]
         assert got == "closed", (
             f"{why}: an empty stored prop is not a position the fold can see, so the "
             f"word answer must stand; got {got!r} — the reopen is dropped for ever")
@@ -1407,7 +1407,7 @@ def test_a_stale_pipelineSlot_prop_does_not_outvote_the_declaration(sdk):
     proj.g.query(
         f"MATCH (o:Object {{id:'{oid}'}}) SET o.pipelineStageId='in_progress', "
         "o.pipelineSlot='terminal', o.isClosed=false")
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "open", (
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "open", (
         "the stale `pipelineSlot` prop outvoted the DECLARATION the fold uses")
     t.issues_by_repo["acme/repo1"] = [gh_issue(
         1, state="open", updated_at="2026-07-24T08:00:00Z")]
@@ -1437,7 +1437,7 @@ def test_a_FALSY_stageId_is_not_treated_as_unresolvable(sdk):
     proj.g.query(
         f"MATCH (o:Object {{id:'{oid}'}}) SET o.pipelineStageId='', "
         "o.pipelineSlot=null, o.isClosed=false")
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "open", (
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "open", (
         "an EMPTY `stageId` is skipped by the fold, not refused — answering 'no "
         "opinion' drops a transition the fold would apply")
     t.issues_by_repo["acme/repo1"] = [gh_issue(
@@ -1495,7 +1495,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
         f"MATCH (o:Object {{id:'{oid}'}}) SET o.status=['live'], "
         "o.pipelineStageId='in_progress', o.pipelineSlot='active', "
         "o.isClosed=false")
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "open", (
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "open", (
         "a stored ARRAY status was not read from the position axis")
     stats = _run(_indexer(t), sdk)
     assert not stats.get("errors"), (
@@ -1689,7 +1689,7 @@ def test_a_row_whose_position_the_fold_cannot_place_is_never_read_as_closed_eith
         proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) {mutate}")
         # The answer itself: `[0,0,0]` alone also holds for a reader that answered
         # "open", which is `main`'s pre-PR behaviour, so the PARK has to be pinned.
-        if GitHubIndexer._object_state_to_issue_state(proj, oid) is not None:
+        if GitHubIndexer._object_state_to_issue_state(proj, oid)[0] is not None:
             bad[why] = "read as a definite state"
             continue
         mints = [_run(_indexer(t), sdk)["events_minted"] for _ in range(3)]
@@ -1711,7 +1711,7 @@ def test_a_row_whose_position_the_fold_cannot_place_is_never_read_as_closed_eith
     proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) SET o.status=null, "
                  "o.outdated=null, o.pipelineStageKey=null, o.isClosed=1, "
                  "o.pipelineStageId='in_progress', o.pipelineSlot='active'")
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "closed", (
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "closed", (
         "a PLACEABLE position that records an end must still read closed")
     mints = [_run(_indexer(t), sdk)["events_minted"] for _ in range(2)]
     assert mints == [1, 0], (
@@ -3662,6 +3662,88 @@ def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries(sdk, t
             "id": "ev-forge-nested", "eventKind": "github.issue.closed",
             "subject": "issue:x#1", "object": "decoy#1",
             "targetObjectId": "github-issue-repo-1"})
+
+
+def test_github_issue_source_references_object_and_embeds_title(tmp_path):
+    """#1843 Slice 1a: the Source references the issue Object, and the title is embedded.
+
+    Object-only (0 `:Point`s). The `-created` fold wires
+    `(Source)-[:references]->(Object)` on a genuine mint; the edge survives
+    `rebuild_all` (the journal payload keeps `sourceObjectId`); a title edit
+    re-journals the `ObjectRegistered` so the record row + embedding move too,
+    not only FalkorDB; and a pre-#1843 Event (folded without `sourceObjectId`,
+    so Source references Event only) self-heals on re-poll through the SDK's
+    typed `_link_source_to_entity`. The "embeds title" leg composes the
+    Object's embedding text through the ONE rule, so a swapped title swaps the
+    embedding text.
+    """
+    from tortoise import derived_embedding
+
+    sdk, events = _jdoor_sdk(tmp_path)
+    oid = "github-issue-acme/repo1-7"
+    url = "https://github.com/acme/repo1/issues/7"
+    _refs = (
+        "MATCH (s:Source)-[:references]->(o:Object {id:$id}) RETURN count(s)")
+    try:
+        proj = sdk._get_proj()
+
+        # (1) genuine ingest wires Source -> Object and writes 0 Points.
+        _run(_indexer(MockGitHubTransport(
+            issues=[gh_issue(7, title="Fix login")])), sdk)
+        assert _jdoor_one(proj, "MATCH (n:Point) RETURN count(n)") == 0
+        assert _jdoor_one(proj, _refs, id=oid) == 1, (
+            "the -created fold did not wire (Source)-[:references]->(Object)")
+
+        # (2) embeds title: name + title, so a swapped title swaps the text
+        # (the pre-fix reader embedded `name` only and left the vector unchanged).
+        obj = github_map.issue_to_object(gh_issue(7, title="Fix login"), "acme/repo1")
+        swapped = github_map.issue_to_object(
+            {"number": 7, "title": "Ship the parser", "state": "open",
+             "created_at": "2026-07-10T10:00:00Z", "html_url": url},
+            "acme/repo1")
+        assert derived_embedding.compose("ObjectRegistered", obj).text \
+            == "acme/repo1#7 Fix login"
+        assert derived_embedding.compose("ObjectRegistered", swapped).text \
+            == "acme/repo1#7 Ship the parser"
+
+        # (3) title edit: the graph title moves AND the ObjectRegistered is
+        # re-journaled (record row + embedding move too, not only FalkorDB).
+        _run(_indexer(MockGitHubTransport(
+            issues=[gh_issue(7, title="Ship the parser")])), sdk)
+        assert _jdoor_one(
+            proj, "MATCH (o:Object {id:$id}) RETURN o.title",
+            id=oid) == "Ship the parser"
+        titles = [e.get("title") for e in _jdoor_journal(events)
+                  if e.get("type") == "ObjectRegistered" and e.get("id") == oid]
+        assert titles == ["Fix login", "Ship the parser"], titles
+
+        # (4) rebuild_all reproduces the edge + the final title (the journal
+        # payload keeps `sourceObjectId`).
+        proj.rebuild_all(str(events), confirm_destructive=True)
+        assert _jdoor_one(proj, _refs, id=oid) == 1, (
+            "the Source -> Object edge did not survive rebuild_all")
+        assert _jdoor_one(
+            proj, "MATCH (o:Object {id:$id}) RETURN o.title",
+            id=oid) == "Ship the parser"
+
+        # (5) self-heal (a separate issue): a pre-#1843 graph + journal fold the
+        # `-created` Event WITHOUT `sourceObjectId`, so Source references Event
+        # only; the next poll wires Source -> Object idempotently.
+        oid8 = "github-issue-acme/repo1-8"
+        seed8 = gh_issue(8, title="Fix parser")
+        sdk._apply_and_journal(
+            proj, github_map.issue_to_object(seed8, "acme/repo1"), journal=True)
+        legacy8 = github_map.issue_to_event(seed8, "acme/repo1")
+        legacy8.pop("sourceObjectId", None)  # the pre-#1843 envelope
+        sdk._apply_and_journal(proj, legacy8, journal=True)
+        assert _jdoor_one(proj, _refs, id=oid8) == 0, (
+            "the pre-#1843 seed wired Source -> Object; the self-heal would be a no-op")
+        _run(_indexer(MockGitHubTransport(
+            issues=[gh_issue(8, title="Fix parser")])), sdk)
+        assert _jdoor_one(proj, _refs, id=oid8) == 1, (
+            "the re-poll did not self-heal the Source -> Object references edge")
+    finally:
+        sdk.close()
 
 
 
