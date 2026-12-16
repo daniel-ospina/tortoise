@@ -992,7 +992,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tmp_path: Pat
     import shutil
     import subprocess
 
-    from tortoise.ids import deterministic_tag_id
+    from tortoise.ids import deterministic_tag_id, normalize_tag_name
 
     mig_name = "20261216140000_record_skos_topics_backfill.sql"
     assert mig_name in rp.RECORD_MIGRATIONS
@@ -1000,6 +1000,8 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tmp_path: Pat
     expected_ai = deterministic_tag_id("  AI\u00a0Safety\t")
     expected_ops = deterministic_tag_id("\u2003Data\u202fOps\u205f")
     expected_clean = deterministic_tag_id("Clean Tag")
+    expected_greek = deterministic_tag_id("ΟΣ")
+    expected_turkish = deterministic_tag_id("İstanbul")
     existing_ulid = "cpt_18f0a1b2c3-ulidruntime1"
     existing_det = deterministic_tag_id("Existing-Topic")
     sup_live = "cpt_sup_live"
@@ -1051,7 +1053,8 @@ await db.exec(`
     ('o1', 'g1', 'Point', 'pt-ws'),
     ('o1', 'g1', 'Point', 'pt-dirty'),
     ('o1', 'g1', 'Point', 'pt-nonarray'),
-    ('o1', 'g1', 'Point', 'pt-reuse');
+    ('o1', 'g1', 'Point', 'pt-reuse'),
+    ('o1', 'g1', 'Point', 'pt-unicode');
   INSERT INTO public.concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, status, origin, superseded_by) VALUES
     ('o1', 'g1', 'cpt_18f0a1b2c3-ulidruntime1', 'cpt_18f0a1b2c3-ulidruntime1', 'cs_core:topics', 'existing-topic', 'Existing Topic', 'live', 'runtime', NULL),
     ('o1', 'g1', 'cpt_sup_live', 'cpt_sup_live', 'cs_core:topics', 'machine learning', 'Machine Learning', 'live', 'runtime', NULL),
@@ -1064,7 +1067,9 @@ await db.exec(`
     ('o1', 'g1', 'pt-nonarray', 'pt-nonarray', 'Non-array tags', 'statement', 'live', false, 'graph',
      '{"not":"an-array"}'::jsonb),
     ('o1', 'g1', 'pt-reuse', 'pt-reuse', 'Reuse point', 'statement', 'live', false, 'graph',
-     '["Existing-Topic", "LEGACY-ML"]'::jsonb);
+     '["Existing-Topic", "LEGACY-ML"]'::jsonb),
+    ('o1', 'g1', 'pt-unicode', 'pt-unicode', 'Unicode point', 'statement', 'live', false, 'graph',
+     '["ΟΣ", "İstanbul"]'::jsonb);
 `);
 const backfillSql = readFileSync(join(migDir, backfillName), 'utf8');
 const runBackfill = async () => {
@@ -1109,13 +1114,21 @@ await db.close();
         concept_ids = {c["id"] for c in first["concepts"]}
         assert set(first["identities"]) == concept_ids
         assert existing_det not in concept_ids
-        assert {expected_ai, expected_ops, expected_clean, existing_ulid, sup_live, sup_old} == concept_ids
+        assert {
+            expected_ai, expected_ops, expected_clean, expected_greek,
+            expected_turkish, existing_ulid, sup_live, sup_old,
+        } == concept_ids
+        by_id = {c["id"]: c for c in first["concepts"]}
+        assert by_id[expected_greek]["slug"] == normalize_tag_name("ΟΣ") == "ος"
+        assert by_id[expected_turkish]["slug"] == normalize_tag_name("İstanbul")
 
         tagged_pairs = [(r["src_key"], r["tgt_key"]) for r in first["relations"]]
         assert tagged_pairs == sorted([
             ("pt-dirty", expected_clean),
             ("pt-reuse", existing_ulid),
             ("pt-reuse", sup_live),
+            ("pt-unicode", expected_greek),
+            ("pt-unicode", expected_turkish),
             ("pt-ws", expected_ai),
             ("pt-ws", expected_ops),
         ])
@@ -1150,6 +1163,8 @@ await db.close();
             ["pt-dirty", expected_clean, "clean tag"],
             ["pt-reuse", existing_ulid, "existing-topic"],
             ["pt-reuse", sup_live, "machine learning"],
+            ["pt-unicode", expected_greek, normalize_tag_name("ΟΣ")],
+            ["pt-unicode", expected_turkish, normalize_tag_name("İstanbul")],
             ["pt-ws", expected_ai, "ai safety"],
             ["pt-ws", expected_ops, "data ops"],
         ])

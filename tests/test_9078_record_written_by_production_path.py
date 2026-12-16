@@ -4439,7 +4439,7 @@ def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live
 def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_path):
     """#16497: live Postgres backfill of pre-SKOS point.tags + rebuild_from_record parity."""
     from tortoise.cache_projection import read_record_view
-    from tortoise.ids import deterministic_tag_id
+    from tortoise.ids import deterministic_tag_id, normalize_tag_name
     from tortoise.projection import FalkorProjection
 
     backfill_name = "20261216140000_record_skos_topics_backfill.sql"
@@ -4498,6 +4498,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                     ("pt-reuse", json.dumps(["Existing-Topic", "LEGACY-ML"])),
                     ("pt-alias", json.dumps(["ML", "Natural Language Processing"])),
                     ("pt-post-skos", json.dumps(["ML", "Natural Language Processing", "Arbiter Alias"])),
+                    ("pt-unicode", json.dumps(["ΟΣ", "İstanbul"])),
                 ):
                     cur.execute(
                         "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
@@ -4548,10 +4549,15 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                 expected_ai = deterministic_tag_id("  AI\u00a0Safety\t")
                 expected_ops = deterministic_tag_id("\u2003Data\u202fOps\u205f")
                 expected_clean = deterministic_tag_id("Clean Tag")
+                expected_greek = deterministic_tag_id("ΟΣ")
+                expected_turkish = deterministic_tag_id("İstanbul")
                 assert deterministic_tag_id("Existing-Topic") not in first[0]
                 assert set(first[0]) == {c[0] for c in first[1]}
                 concept_slugs = {c[1] for c in first[1]}
                 assert not ({"ml", "natural language processing", "arbiter alias"} & concept_slugs)
+                concept_slugs_by_id = {c[0]: c[1] for c in first[1]}
+                assert concept_slugs_by_id[expected_greek] == normalize_tag_name("ΟΣ") == "ος"
+                assert concept_slugs_by_id[expected_turkish] == normalize_tag_name("İstanbul")
                 assert first[2] == sorted([
                     ("pt-alias", nlp_pack),
                     ("pt-alias", sup_live),
@@ -4560,6 +4566,8 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                     ("pt-post-skos", sup_live),
                     ("pt-reuse", existing_ulid),
                     ("pt-reuse", sup_live),
+                    ("pt-unicode", expected_greek),
+                    ("pt-unicode", expected_turkish),
                     ("pt-ws", expected_ai),
                     ("pt-ws", expected_ops),
                 ])
@@ -4583,6 +4591,8 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tenant, tmp_p
                         ["pt-post-skos", sup_live, "machine learning"],
                         ["pt-reuse", existing_ulid, "existing-topic"],
                         ["pt-reuse", sup_live, "machine learning"],
+                        ["pt-unicode", expected_greek, normalize_tag_name("ΟΣ")],
+                        ["pt-unicode", expected_turkish, normalize_tag_name("İstanbul")],
                         ["pt-ws", expected_ai, "ai safety"],
                         ["pt-ws", expected_ops, "data ops"],
                     ])

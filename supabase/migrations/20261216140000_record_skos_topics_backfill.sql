@@ -14,7 +14,12 @@
 --     (matched by slug, normalized pref_label, normalized alt_labels, or
 --     deterministic node_key — including runtime ULID Concepts or concurrent writers).
 --   - Exact Unicode whitespace normalization (all 29 Python str.split() code points)
---     with PostgreSQL UTF-8 lower() (guarded below against plain C ctype).
+--     and Python str.lower() parity: PostgreSQL UTF-8 lower() (guarded below against
+--     plain C ctype) plus the two Unicode SpecialCasing rules SQL lower() omits —
+--     U+0130 -> 'i' + U+0307 and Greek final sigma (Σ -> ς before a non-cased
+--     boundary) — so slug and deterministic cpt_ IDs match tortoise/ids.py
+--     normalize_tag_name / deterministic_tag_id. Parity depends on the database's
+--     UTF-8 lower() implementing Unicode simple case mapping.
 
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '15min';
@@ -34,12 +39,21 @@ WITH point_tags AS (
     SELECT
         p.org_id,
         p.graph_id,
-        lower(btrim(regexp_replace(
-            elem #>> '{}',
-            E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-            ' ',
+        regexp_replace(
+            lower(replace(
+                btrim(regexp_replace(
+                    elem #>> '{}',
+                    E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                    ' ',
+                    'g'
+                ), ' '),
+                U&'\0130',
+                'i' || U&'\0307'
+            )),
+            '([[:alpha:]])σ(?![[:alpha:]])',
+            E'\\1ς',
             'g'
-        ), ' ')) AS norm
+        ) AS norm
     FROM public.point p
     CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof(p.tags) = 'array' THEN p.tags ELSE '[]'::jsonb END
@@ -108,15 +122,28 @@ BEGIN
                 AND r_ex.rel_type = 'TAGGED'
           )
     ),
+    normalized_tags AS (
+        SELECT
+            org_id,
+            graph_id,
+            collapsed,
+            regexp_replace(
+                lower(replace(collapsed, U&'\0130', 'i' || U&'\0307')),
+                '([[:alpha:]])σ(?![[:alpha:]])',
+                E'\\1ς',
+                'g'
+            ) AS norm
+        FROM point_tags
+    ),
     distinct_tags AS (
         SELECT
             org_id,
             graph_id,
-            lower(collapsed) AS norm
-        FROM point_tags
+            norm
+        FROM normalized_tags
         WHERE collapsed <> ''
-          AND lower(collapsed) <> ''
-        GROUP BY org_id, graph_id, lower(collapsed)
+          AND norm <> ''
+        GROUP BY org_id, graph_id, norm
     ),
     missing_concepts AS (
         SELECT
@@ -136,22 +163,40 @@ BEGIN
               AND c.scheme_id = cs.id
               AND (
                   c.slug = t.norm
-                  OR lower(btrim(regexp_replace(
-                      c.pref_label,
-                      E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-                      ' ',
+                  OR regexp_replace(
+                      lower(replace(
+                          btrim(regexp_replace(
+                              c.pref_label,
+                              E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                              ' ',
+                              'g'
+                          ), ' '),
+                          U&'\0130',
+                          'i' || U&'\0307'
+                      )),
+                      '([[:alpha:]])σ(?![[:alpha:]])',
+                      E'\\1ς',
                       'g'
-                  ), ' ')) = t.norm
+                  ) = t.norm
                   OR EXISTS (
                       SELECT 1
                       FROM jsonb_array_elements(c.alt_labels) AS alt
                       WHERE jsonb_typeof(alt) = 'string'
-                        AND lower(btrim(regexp_replace(
-                            alt #>> '{}',
-                            E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-                            ' ',
+                        AND regexp_replace(
+                            lower(replace(
+                                btrim(regexp_replace(
+                                    alt #>> '{}',
+                                    E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                                    ' ',
+                                    'g'
+                                ), ' '),
+                                U&'\0130',
+                                'i' || U&'\0307'
+                            )),
+                            '([[:alpha:]])σ(?![[:alpha:]])',
+                            E'\\1ς',
                             'g'
-                        ), ' ')) = t.norm
+                        ) = t.norm
                   )
               )
         )
@@ -208,16 +253,29 @@ BEGIN
                 AND r_ex.rel_type = 'TAGGED'
           )
     ),
+    normalized_tags AS (
+        SELECT
+            org_id,
+            graph_id,
+            collapsed,
+            regexp_replace(
+                lower(replace(collapsed, U&'\0130', 'i' || U&'\0307')),
+                '([[:alpha:]])σ(?![[:alpha:]])',
+                E'\\1ς',
+                'g'
+            ) AS norm
+        FROM point_tags
+    ),
     distinct_tags AS (
         SELECT
             org_id,
             graph_id,
-            lower(collapsed) AS norm,
+            norm,
             min(collapsed COLLATE "C") AS pref_label
-        FROM point_tags
+        FROM normalized_tags
         WHERE collapsed <> ''
-          AND lower(collapsed) <> ''
-        GROUP BY org_id, graph_id, lower(collapsed)
+          AND norm <> ''
+        GROUP BY org_id, graph_id, norm
     ),
     missing_concepts AS (
         SELECT
@@ -245,22 +303,40 @@ BEGIN
               AND c.scheme_id = cs.id
               AND (
                   c.slug = t.norm
-                  OR lower(btrim(regexp_replace(
-                      c.pref_label,
-                      E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-                      ' ',
+                  OR regexp_replace(
+                      lower(replace(
+                          btrim(regexp_replace(
+                              c.pref_label,
+                              E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                              ' ',
+                              'g'
+                          ), ' '),
+                          U&'\0130',
+                          'i' || U&'\0307'
+                      )),
+                      '([[:alpha:]])σ(?![[:alpha:]])',
+                      E'\\1ς',
                       'g'
-                  ), ' ')) = t.norm
+                  ) = t.norm
                   OR EXISTS (
                       SELECT 1
                       FROM jsonb_array_elements(c.alt_labels) AS alt
                       WHERE jsonb_typeof(alt) = 'string'
-                        AND lower(btrim(regexp_replace(
-                            alt #>> '{}',
-                            E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-                            ' ',
+                        AND regexp_replace(
+                            lower(replace(
+                                btrim(regexp_replace(
+                                    alt #>> '{}',
+                                    E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                                    ' ',
+                                    'g'
+                                ), ' '),
+                                U&'\0130',
+                                'i' || U&'\0307'
+                            )),
+                            '([[:alpha:]])σ(?![[:alpha:]])',
+                            E'\\1ς',
                             'g'
-                        ), ' ')) = t.norm
+                        ) = t.norm
                   )
               )
         )
@@ -375,12 +451,21 @@ point_tags AS (
         p.org_id,
         p.graph_id,
         p.node_key AS point_key,
-        lower(btrim(regexp_replace(
-            elem #>> '{}',
-            E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-            ' ',
+        regexp_replace(
+            lower(replace(
+                btrim(regexp_replace(
+                    elem #>> '{}',
+                    E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                    ' ',
+                    'g'
+                ), ' '),
+                U&'\0130',
+                'i' || U&'\0307'
+            )),
+            '([[:alpha:]])σ(?![[:alpha:]])',
+            E'\\1ς',
             'g'
-        ), ' ')) AS norm
+        ) AS norm
     FROM public.point p
     CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof(p.tags) = 'array' THEN p.tags ELSE '[]'::jsonb END
@@ -418,22 +503,40 @@ matched_concepts AS (
           AND c.scheme_id = cs.id
           AND (
               c.slug = pt.norm
-              OR lower(btrim(regexp_replace(
-                  c.pref_label,
-                  E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-                  ' ',
+              OR regexp_replace(
+                  lower(replace(
+                      btrim(regexp_replace(
+                          c.pref_label,
+                          E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                          ' ',
+                          'g'
+                      ), ' '),
+                      U&'\0130',
+                      'i' || U&'\0307'
+                  )),
+                  '([[:alpha:]])σ(?![[:alpha:]])',
+                  E'\\1ς',
                   'g'
-              ), ' ')) = pt.norm
+              ) = pt.norm
               OR EXISTS (
                   SELECT 1
                   FROM jsonb_array_elements(c.alt_labels) AS alt
                   WHERE jsonb_typeof(alt) = 'string'
-                    AND lower(btrim(regexp_replace(
-                        alt #>> '{}',
-                        E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-                        ' ',
+                    AND regexp_replace(
+                        lower(replace(
+                            btrim(regexp_replace(
+                                alt #>> '{}',
+                                E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                                ' ',
+                                'g'
+                            ), ' '),
+                            U&'\0130',
+                            'i' || U&'\0307'
+                        )),
+                        '([[:alpha:]])σ(?![[:alpha:]])',
+                        E'\\1ς',
                         'g'
-                    ), ' ')) = pt.norm
+                    ) = pt.norm
               )
               OR c.node_key = 'cpt_' || left(encode(sha256(convert_to('core:topics:' || pt.norm, 'UTF8')), 'hex'), 16)
           )
@@ -446,22 +549,40 @@ matched_concepts AS (
             END ASC,
             CASE
                 WHEN c.slug = pt.norm THEN 0
-                WHEN lower(btrim(regexp_replace(
-                    c.pref_label,
-                    E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-                    ' ',
+                WHEN regexp_replace(
+                    lower(replace(
+                        btrim(regexp_replace(
+                            c.pref_label,
+                            E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                            ' ',
+                            'g'
+                        ), ' '),
+                        U&'\0130',
+                        'i' || U&'\0307'
+                    )),
+                    '([[:alpha:]])σ(?![[:alpha:]])',
+                    E'\\1ς',
                     'g'
-                ), ' ')) = pt.norm THEN 1
+                ) = pt.norm THEN 1
                 WHEN EXISTS (
                     SELECT 1
                     FROM jsonb_array_elements(c.alt_labels) AS alt
                     WHERE jsonb_typeof(alt) = 'string'
-                      AND lower(btrim(regexp_replace(
-                          alt #>> '{}',
-                          E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-                          ' ',
+                      AND regexp_replace(
+                          lower(replace(
+                              btrim(regexp_replace(
+                                  alt #>> '{}',
+                                  E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                                  ' ',
+                                  'g'
+                              ), ' '),
+                              U&'\0130',
+                              'i' || U&'\0307'
+                          )),
+                          '([[:alpha:]])σ(?![[:alpha:]])',
+                          E'\\1ς',
                           'g'
-                      ), ' ')) = pt.norm
+                      ) = pt.norm
                 ) THEN 2
                 ELSE 3
             END ASC,
@@ -516,12 +637,21 @@ JOIN public.point p
      SELECT 1
      FROM jsonb_array_elements(p.tags) AS cur_elem
      WHERE jsonb_typeof(cur_elem) = 'string'
-       AND lower(btrim(regexp_replace(
-           cur_elem #>> '{}',
-           E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
-           ' ',
+       AND regexp_replace(
+           lower(replace(
+               btrim(regexp_replace(
+                   cur_elem #>> '{}',
+                   E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+                   ' ',
+                   'g'
+               ), ' '),
+               U&'\0130',
+               'i' || U&'\0307'
+           )),
+           '([[:alpha:]])σ(?![[:alpha:]])',
+           E'\\1ς',
            'g'
-       ), ' ')) = e.norm
+       ) = e.norm
  )
 JOIN public.concept tgt
   ON tgt.org_id = e.org_id

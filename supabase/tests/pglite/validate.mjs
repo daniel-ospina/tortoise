@@ -3927,6 +3927,7 @@ try {
              ('16497-org', '16497-main', 'Point', 'pt-reuse'),
              ('16497-org', '16497-main', 'Point', 'pt-alias-preskos'),
              ('16497-org', '16497-main', 'Point', 'pt-post-skos'),
+             ('16497-org', '16497-main', 'Point', 'pt-unicode'),
              ('16497-org', '16497-custom', 'Point', 'pt-custom'),
              ('16497-org', '16497-empty', 'Point', 'pt-empty')
       ON CONFLICT DO NOTHING;
@@ -3945,6 +3946,8 @@ try {
          '["ML", "Natural Language Processing"]'::jsonb),
         ('16497-org', '16497-main', 'pt-post-skos', 'pt-post-skos', 'post-skos',
          '["ML", "Natural Language Processing", "Arbiter Alias"]'::jsonb),
+        ('16497-org', '16497-main', 'pt-unicode', 'pt-unicode', 'unicode',
+         '["ΟΣ", "İstanbul", "ΟΔΟΣ"]'::jsonb),
         ('16497-org', '16497-custom', 'pt-custom', 'pt-custom', 'custom', '["Custom Tag"]'::jsonb),
         ('16497-org', '16497-empty', 'pt-empty', 'pt-empty', 'empty', '["", "   "]'::jsonb)
       ON CONFLICT DO NOTHING;
@@ -3962,17 +3965,20 @@ try {
   };
   await runBackfill();
 
-  const pyIds = JSON.parse(execFileSync(
+  const pyTags = JSON.parse(execFileSync(
     'python3',
-    ['-c', `import json, sys; sys.path.insert(0, sys.argv[1]); from tortoise.ids import deterministic_tag_id; print(json.dumps({k: deterministic_tag_id(k) for k in sys.argv[2:]}))`,
-     REPO_ROOT, '  AI\u00a0Safety\t', '\u2003Data\u202fOps\u205f', 'Clean Tag', 'Existing-Topic', 'Custom Tag'],
+    ['-c', `import json, sys; sys.path.insert(0, sys.argv[1]); from tortoise.ids import deterministic_tag_id, normalize_tag_name; keys = sys.argv[2:]; print(json.dumps({k: {"id": deterministic_tag_id(k), "norm": normalize_tag_name(k)} for k in keys}))`,
+     REPO_ROOT, '  AI\u00a0Safety\t', '\u2003Data\u202fOps\u205f', 'Clean Tag', 'Existing-Topic', 'Custom Tag', 'ΟΣ', 'İstanbul', 'ΟΔΟΣ'],
     { encoding: 'utf8' },
   ));
-  const aiId = pyIds['  AI\u00a0Safety\t'];
-  const dataOpsId = pyIds['\u2003Data\u202fOps\u205f'];
-  const cleanId = pyIds['Clean Tag'];
-  const existingDetId = pyIds['Existing-Topic'];
-  const customTagId = pyIds['Custom Tag'];
+  const aiId = pyTags['  AI\u00a0Safety\t'].id;
+  const dataOpsId = pyTags['\u2003Data\u202fOps\u205f'].id;
+  const cleanId = pyTags['Clean Tag'].id;
+  const existingDetId = pyTags['Existing-Topic'].id;
+  const customTagId = pyTags['Custom Tag'].id;
+  const greekFinalId = pyTags['ΟΣ'].id;
+  const greekOdosId = pyTags['ΟΔΟΣ'].id;
+  const turkishDottedId = pyTags['İstanbul'].id;
 
   const snapshot16497 = async () => ({
     schemes: (await db.query(
@@ -4022,6 +4028,9 @@ try {
     { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_dangling' },
     { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_draft' },
     { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_live' },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: greekFinalId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: greekOdosId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: turkishDottedId },
     { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: aiId },
     { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: dataOpsId },
   ].sort((a, b) =>
@@ -4031,6 +4040,24 @@ try {
   for (const forbidden of ['ml', 'natural language processing', 'arbiter alias']) {
     if (mainSlugs.has(forbidden)) {
       throw new Error(`backfill created duplicate Concept slug ${JSON.stringify(forbidden)} for aliased/post-SKOS tag`);
+    }
+  }
+  // Python str.lower() parity (Unicode SpecialCasing): Greek final sigma (Σ -> ς at a
+  // word end) and U+0130 (İ -> i + U+0307) must yield the Python slug AND deterministic id.
+  const mainConcepts = first16497.concepts.filter((r) => r.graph_id === '16497-main');
+  for (const raw of ['ΟΣ', 'ΟΔΟΣ', 'İstanbul']) {
+    const expected = pyTags[raw];
+    const row = mainConcepts.find((r) => r.node_key === expected.id);
+    if (!row) {
+      throw new Error(`missing Python-parity Concept ${expected.id} for ${JSON.stringify(raw)}`);
+    }
+    if (row.slug !== expected.norm) {
+      throw new Error(`SQL/Python normalization mismatch for ${JSON.stringify(raw)}: got slug ${JSON.stringify(row.slug)}, expected ${JSON.stringify(expected.norm)}`);
+    }
+  }
+  for (const sqlOnly of ['οσ', 'οδοσ']) {
+    if (mainSlugs.has(sqlOnly)) {
+      throw new Error(`SQL lower()-only slug ${JSON.stringify(sqlOnly)} leaked into core:topics`);
     }
   }
   if (JSON.stringify(first16497.relations) !== JSON.stringify(expectedRelations16497)) {
