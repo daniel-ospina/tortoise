@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
 
@@ -39,6 +40,14 @@ EXPECTED_CONTENT_TYPES = {
     "/setup.md": "text/markdown; charset=utf-8",
     "/.well-known/mcp.json": "application/json; charset=utf-8",
 }
+
+
+def _extracted_urls(text: str) -> set[tuple[str, str, str]]:
+    urls: set[tuple[str, str, str]] = set()
+    for raw in re.findall(r"https?://[^\s<>\"'`()\[\]]+", text):
+        parsed = urlparse(raw.rstrip(".,;:"))
+        urls.add((parsed.scheme, parsed.netloc, parsed.path.rstrip("/")))
+    return urls
 
 
 def _registered_mcp_tools() -> set[str]:
@@ -161,19 +170,21 @@ def test_agent_discovery_routes_headers_manifest_and_safety_contract() -> None:
 
     # 6. Content, #3540 credential-safety, and #16016 harness-setup invariants.
     llms_txt = DISCOVERY_FILES["/llms.txt"].read_text(encoding="utf-8")
-    assert "https://api.premiselabs.co/mcp" in llms_txt
+    llms_urls = _extracted_urls(llms_txt)
+    assert ("https", "api.premiselabs.co", "/mcp") in llms_urls
     assert "/llms-full.txt" in llms_txt
     assert "/setup.md" in llms_txt
     assert "/.well-known/mcp.json" in llms_txt
     assert re.search(r"when to use", llms_txt, re.IGNORECASE)
     assert re.search(r"when not to use", llms_txt, re.IGNORECASE)
-    assert "https://app.premiselabs.co" in llms_txt
+    assert ("https", "app.premiselabs.co", "") in llms_urls
 
     setup_md = DISCOVERY_FILES["/setup.md"].read_text(encoding="utf-8")
+    setup_urls = _extracted_urls(setup_md)
     assert "harness" in setup_md.lower(), "#16016 requires keeping the term 'harness'"
     assert "~/.gemini/config/mcp_config.json" in setup_md
-    assert "https://api.premiselabs.co/mcp" in setup_md
-    assert "https://app.premiselabs.co" in setup_md
+    assert ("https", "api.premiselabs.co", "/mcp") in setup_urls
+    assert ("https", "app.premiselabs.co", "") in setup_urls
     assert re.search(r"password manager|secret store", setup_md, re.IGNORECASE)
     assert re.search(r"never.*pass.*secrets.*through the llm|never.*paste", setup_md, re.IGNORECASE)
     # Never instruct pasting a literal API key placeholder or using invalid client config type.
@@ -197,4 +208,5 @@ def test_agent_discovery_routes_headers_manifest_and_safety_contract() -> None:
 
     # 7. README exposes the copyable 1-line coding-agent setup prompt.
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "https://premiselabs.co/setup.md" in readme
+    readme_urls = _extracted_urls(readme)
+    assert ("https", "premiselabs.co", "/setup.md") in readme_urls
