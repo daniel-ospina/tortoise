@@ -941,3 +941,45 @@ def test_source_kind_graph_cache_refreshes_across_workers_on_skos_revision(
     finally:
         worker_a.close()
         worker_b.close()
+
+
+def test_dream_topic_consolidation_does_not_poison_shared_snapshot_on_fold_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#16039 Item 4: dream merges must stage on a copy so a failed fold leaves `_topic_snapshot` intact."""
+    from contextlib import closing
+
+    from tortoise.dream import Dreamer
+    from tortoise.sdk import TortoiseSDK
+
+    db_path = str(tmp_path / "dream_snapshot_isolation.db")
+    with closing(TortoiseSDK(db_path, event_log_path=str(tmp_path / "events.jsonl"), _skip_embed_warmup=True)) as sdk:
+        proj = sdk._get_proj()
+        # Seed two distinct runtime Topic Concepts via the sanctioned SDK write door.
+        sdk._create_point("statement", "alpha billing alert", tags=["alpha-billing"])
+        sdk._create_point("statement", "beta invoice alert", tags=["beta-invoicing"])
+
+        # Warm the shared projection snapshot before dream runs.
+        warmed = ConceptCache.snapshot_for_projection(proj)
+        topic_ids = sorted(
+            rec.id for rec in warmed._concepts.values()
+            if rec.scheme_role == "topic" and rec.origin == "runtime" and rec.status == "live"
+        )
+        assert len(topic_ids) == 2
+
+        # Present identical embeddings to dream + force _fold_concept_superseded to fail mid-merge.
+        sdk._concept_vectors = {cid: [1.0, 0.0] for cid in topic_ids}
+
+        def _boom(*_a, **_kw):
+            raise RuntimeError("simulated FalkorDB write fault")
+
+        monkeypatch.setattr(proj, "_fold_concept_superseded", _boom)
+        engine = Dreamer(sdk)
+        with pytest.raises(RuntimeError, match="simulated FalkorDB write fault"):
+            engine.consolidate_topics()
+
+        # Shared snapshot must remain unpoisoned under the unchanged skos_revision token.
+        after = ConceptCache.snapshot_for_projection(proj)
+        for cid in topic_ids:
+            assert after.get_concept(cid).status == "live"
+            assert after.get_concept(cid).superseded_by is None

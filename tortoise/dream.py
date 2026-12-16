@@ -1020,7 +1020,9 @@ class Dreamer:
         from .projection import _live_write_scope
 
         proj = self._sdk._get_proj()
-        cache = ConceptCache.snapshot_for_projection(proj)
+        # Stage merges on a private copy so an in-place `merge_concept` cannot
+        # poison `proj._topic_snapshot` if the subsequent graph fold fails.
+        cache = ConceptCache.snapshot_for_projection(proj).for_resolution()
         scheme = cache.get_scheme_by_slug(scheme_slug) or cache.get_scheme(
             DEFAULT_TOPIC_SCHEME_ID
         )
