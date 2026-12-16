@@ -100,20 +100,28 @@ services:
                     pw = unquote(parsed.password)
             except ValueError:
                 pw = ""
-        if not pw:
-            pw = secrets.token_urlsafe(32)
-        # The falkordb image expands REDIS_ARGS UNQUOTED (word split + glob),
-        # so an adopted password with whitespace or glob/shell metacharacters
-        # cannot be carried safely. Refuse loudly instead of shipping a broken
-        # stack; generated token_urlsafe values always pass.
-        if (not re.fullmatch(r"[A-Za-z0-9._~!@%+=:,/^-]+", pw)
-                or pw.startswith("-")):
-            raise SystemExit(
-                "init-secrets: the adopted FalkorDB password contains characters "
-                "the falkordb image's unquoted REDIS_ARGS expansion cannot carry "
-                "(whitespace, quotes, glob or shell metacharacters, leading '-'). "
-                "Adopt a URL-safe password (A-Za-z0-9._~-), or blank it to let "
-                "init-secrets generate one.")
+        if pw:
+            # Only an ADOPTED (or previously stored) password needs the check.
+            # The falkordb image expands REDIS_ARGS UNQUOTED (word split +
+            # glob), so whitespace or glob/shell metacharacters — or a leading
+            # '-' — cannot be carried safely. Refuse loudly instead of shipping
+            # a broken stack.
+            if (not re.fullmatch(r"[A-Za-z0-9._~!@%+=:,/^-]+", pw)
+                    or pw.startswith("-")):
+                raise SystemExit(
+                    "init-secrets: the FalkorDB password contains characters "
+                    "the falkordb image's unquoted REDIS_ARGS expansion cannot "
+                    "carry (whitespace, quotes, glob or shell metacharacters, "
+                    "leading '-'). Adopt a URL-safe password (A-Za-z0-9._~-), "
+                    "or blank it to let init-secrets generate one.")
+        else:
+            # Generated: token_urlsafe's alphabet includes '-', so ~1 in 64
+            # draws starts with '-' — redraw until the value passes the same
+            # constraint instead of failing the boot on a random draw.
+            while True:
+                pw = secrets.token_urlsafe(32)
+                if not pw.startswith("-"):
+                    break
         write_secret("falkordb_password", pw)
         # Percent-encoded form for URI interpolation: the daemon percent-decodes
         # userinfo (config.parse_uri_userinfo), so embedding the RAW password in
@@ -157,14 +165,19 @@ services:
       TORTOISE_API_KEY: "${TORTOISE_API_KEY:-}"
       # ── #15905: BYO-LLM knobs — forwarded from `.env`, empty by default ────
       # Compose `.env` is INTERPOLATION-ONLY: a key or URL set there reaches the
-      # container only through a `${VAR}` line in this map. Detection order is
-      # ANTHROPIC_API_KEY → OPENAI_API_KEY → Ollama (`OLLAMA_HOST`, e.g.
-      # http://ollama:11434 for the optional `--profile ollama` sidecar) →
-      # LM Studio (`LM_STUDIO_URL`). See docs/quickstart-selfhosted.md (A3).
-      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      # container only through a `${VAR}` line in this map. Detection reads the
+      # daemon's REAL provider registries (the same key set as
+      # `tortoise.ingest._PROVIDERS` / `model_adapters._PROVIDER_KEY_ENV`):
+      # OPENROUTER_API_KEY → DEEPSEEK_API_KEY → OPENAI_API_KEY → GEMINI_API_KEY
+      # → VENICE_API_KEY, then local Ollama (`OLLAMA_HOST`, e.g.
+      # http://ollama:11434 for the optional `--profile ollama` sidecar).
+      # See docs/quickstart-selfhosted.md (A3).
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      VENICE_API_KEY: "${VENICE_API_KEY:-}"
       OLLAMA_HOST: "${OLLAMA_HOST:-}"
-      LM_STUDIO_URL: "${LM_STUDIO_URL:-}"
       # ── #8543: the off-box backup target — DECLARE or DECLINE, never silent ──
       # Durability = the store's persistence PLUS an off-box copy. AOF on the
       # sidecar covers a crash; it does NOT cover a lost volume or host. Pick

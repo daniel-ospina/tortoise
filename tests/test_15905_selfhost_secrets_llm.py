@@ -33,23 +33,27 @@ def _stub_unreachable(url, timeout):
     raise ConnectionError("refused")
 
 
-class TestAnthropicAndOpenAIKeyDetection:
-    def test_anthropic_key_present(self):
-        result = llm.detect_anthropic({"ANTHROPIC_API_KEY": "sk-secret"})
-        assert result == {"provider": llm.PROVIDER_ANTHROPIC, "model": None,
-                          "source": "ANTHROPIC_API_KEY"}
+class TestHostedProviderKeyDetection:
+    def test_first_registered_key_wins(self):
+        result = llm.detect_hosted_provider({"OPENROUTER_API_KEY": "a",
+                                              "OPENAI_API_KEY": "o"})
+        assert result == {"provider": "openrouter", "model": None,
+                          "source": "OPENROUTER_API_KEY"}
 
-    def test_anthropic_absent_or_blank(self):
-        assert llm.detect_anthropic({}) is None
-        assert llm.detect_anthropic({"ANTHROPIC_API_KEY": "   "}) is None
+    def test_blank_key_is_not_a_provider(self):
+        assert llm.detect_hosted_provider({"DEEPSEEK_API_KEY": "   "}) is None
 
-    def test_openai_key_present(self):
-        result = llm.detect_openai({"OPENAI_API_KEY": "sk-secret"})
-        assert result == {"provider": llm.PROVIDER_OPENAI, "model": None,
-                          "source": "OPENAI_API_KEY"}
+    def test_anthropic_key_is_not_a_provider(self):
+        # #722: no tortoise provider reads ANTHROPIC_API_KEY — it must not
+        # report an available provider the daemon cannot route.
+        assert llm.detect_hosted_provider({"ANTHROPIC_API_KEY": "sk-x"}) is None
 
-    def test_openai_absent(self):
-        assert llm.detect_openai({}) is None
+    def test_every_reported_provider_key_is_one_the_daemon_consumes(self):
+        from tortoise.ingest import _PROVIDERS
+
+        real_keys = {key_env for _url, key_env in _PROVIDERS.values() if key_env}
+        reported = {key_env for _name, key_env in llm.hosted_providers()}
+        assert reported == real_keys
 
 
 class TestOllamaDetection:
@@ -86,41 +90,16 @@ class TestOllamaDetection:
         assert llm.detect_ollama({}, http_get=_get) is None
 
 
-class TestLMStudioDetection:
-    def test_default_base(self):
-        assert llm.lm_studio_base_url({}) == "http://localhost:1234/v1"
-
-    def test_detects_models(self):
-        def _get(url, timeout):
-            assert url.endswith("/models")
-            return {"data": [{"id": "model-1"}]}
-        result = llm.detect_lm_studio({}, http_get=_get)
-        assert result["provider"] == llm.PROVIDER_LM_STUDIO
-        assert result["model"] == "model-1"
-
-    def test_unreachable_is_none(self):
-        assert llm.detect_lm_studio({}, http_get=_stub_unreachable) is None
-
-
 class TestDetectionOrder:
-    def test_anthropic_wins_over_openai(self):
+    def test_hosted_key_wins_over_ollama(self):
         result = llm.detect_byo_llm(
-            {"ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "o"},
-            http_get=_stub_tags())
-        assert result["provider"] == llm.PROVIDER_ANTHROPIC
+            {"OPENAI_API_KEY": "o"}, http_get=_stub_tags())
+        assert result["provider"] == "openai"
 
-    def test_openai_then_ollama_then_lm_studio(self):
-        result = llm.detect_byo_llm({"OPENAI_API_KEY": "o"}, http_get=_stub_tags())
-        assert result["provider"] == llm.PROVIDER_OPENAI
-
+    def test_ollama_when_no_hosted_key(self):
         result = llm.detect_byo_llm({}, http_get=_stub_tags("m"))
         assert result["provider"] == llm.PROVIDER_OLLAMA
-
-        def _lm(_url, timeout):
-            return {"data": [{"id": "m"}]}
-        result = llm.detect_byo_llm({}, http_get=_lm)
-        # ollama candidates are probed first and fail, then lm studio succeeds
-        assert result["provider"] == llm.PROVIDER_LM_STUDIO
+        assert result["model"] == "m"
 
     def test_none_is_a_dict_not_none(self):
         result = llm.detect_byo_llm({}, http_get=_stub_unreachable)
@@ -129,21 +108,22 @@ class TestDetectionOrder:
 
 class TestSignalNeverLeaksSecrets:
     def test_signal_never_contains_the_key_value(self):
-        result = llm.detect_anthropic({"ANTHROPIC_API_KEY": "sk-SUPER-SECRET"})
+        result = llm.detect_hosted_provider({"OPENAI_API_KEY": "sk-SUPER-SECRET"})
         message = llm.byo_llm_signal(result)
         assert "sk-SUPER-SECRET" not in message
-        assert "anthropic" in message.lower()
+        assert "openai" in message.lower()
 
     def test_none_signal_is_actionable(self):
         message = llm.byo_llm_signal(
             {"provider": None, "model": None, "source": None})
         assert "none detected" in message.lower()
-        assert "ANTHROPIC_API_KEY" in message
+        # names only keys the daemon can actually use
         assert "OPENAI_API_KEY" in message
+        assert "ANTHROPIC_API_KEY" not in message
 
     def test_emit_prints_to_stderr_and_returns_the_result(self, capsys):
-        result = llm.emit_byo_llm_signal({"ANTHROPIC_API_KEY": "sk-x"})
-        assert result["provider"] == llm.PROVIDER_ANTHROPIC
+        result = llm.emit_byo_llm_signal({"OPENAI_API_KEY": "sk-x"})
+        assert result["provider"] == "openai"
         err = capsys.readouterr().err
         assert "BYO-LLM" in err
         assert "sk-x" not in err
@@ -201,9 +181,10 @@ class TestInitSecretsProgram:
     def test_compose_forwards_byo_llm_knobs_into_the_daemon(self):
         compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
         env = compose["services"]["tortoise"]["environment"]
-        for knob in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OLLAMA_HOST",
-                     "LM_STUDIO_URL", "TORTOISE_API_KEY"):
-            assert env.get(knob) == "${" + knob + ":-}", knob
+        for _name, key_env in llm.hosted_providers():
+            assert env.get(key_env) == "${" + key_env + ":-}", key_env
+        assert env.get("OLLAMA_HOST") == "${OLLAMA_HOST:-}"
+        assert env.get("TORTOISE_API_KEY") == "${TORTOISE_API_KEY:-}"
         # a host-side `.env` TORTOISE_DB_URI points at localhost (= the container
         # itself) and must never be forwarded into the daemon
         assert "TORTOISE_DB_URI" not in env

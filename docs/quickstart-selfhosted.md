@@ -111,32 +111,40 @@ retention triple (24 hourly + 7 daily + 4 weekly).
 
 The daemon auto-detects which LLM provider you have available at boot and logs
 **one structured line** (`BYO-LLM: …`) — no mandatory `.env` editing. Detection
-order (first match wins):
+is derived from the daemon's own provider registries (first match wins):
 
-1. `ANTHROPIC_API_KEY` — an Anthropic API key (presence only; no call is made).
-2. `OPENAI_API_KEY` — an OpenAI API key (presence only).
-3. **Local Ollama** — `OLLAMA_HOST` (else `host.docker.internal:11434`, else
+1. A hosted provider key — the session-extraction registry's key set, in
+   registration order: `OPENROUTER_API_KEY` → `DEEPSEEK_API_KEY` →
+   `OPENAI_API_KEY` → `GEMINI_API_KEY` → `VENICE_API_KEY` (presence only; no
+   call is made).
+2. **Local Ollama** — `OLLAMA_HOST` (else `host.docker.internal:11434`, else
    `127.0.0.1:11434`), verified by `GET /api/tags` returning a JSON `models`
-   list (the structured-JSON capability check). A local Ollama sidecar is
-   available as an optional compose profile: `docker compose --profile ollama up -d`
-   — then point the daemon at it with `OLLAMA_HOST=http://ollama:11434`.
-4. **LM Studio** — `LM_STUDIO_URL` (an OpenAI-compatible `/v1` base, else
-   `http://localhost:1234/v1`), verified by `GET /v1/models`.
+   list (the structured-JSON capability check). Used through the
+   `ollama:<model>` model spec (e.g. `tortoise ingest --point-model
+   ollama:llama3.2`). A local Ollama sidecar is available as an optional
+   compose profile: `docker compose --profile ollama up -d` — then point the
+   daemon at it with `OLLAMA_HOST=http://ollama:11434`.
+
+⚠️ `ANTHROPIC_API_KEY` and LM Studio are **not** detected: no daemon code path
+routes Anthropic (the hosted lane records the #722 decision that its presence
+must not count as a provider) or reads an LM Studio base URL. The signal names
+only providers the daemon can actually use.
 
 When nothing is found the daemon prints an actionable hint and still boots and
 serves. No secret value is ever logged — only the provider name and, where a
 local server exposes one, the model id.
 
-In the compose stack the `tortoise` service forwards these four knobs from
-`.env` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OLLAMA_HOST`, `LM_STUDIO_URL`)
-— compose's `.env` is interpolation-only, so a value set there reaches the
-container only through that mapping. Detection runs once at daemon startup
-(not at module import), off the event loop.
+In the compose stack the `tortoise` service forwards these knobs from `.env`
+(`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`,
+`VENICE_API_KEY`, `OLLAMA_HOST`) — compose's `.env` is interpolation-only, so a
+value set there reaches the container only through that mapping. Detection
+runs once at daemon startup (not at module import), in the background so it
+never delays the bind.
 
 **The `agent-host` pattern is deliberately excluded.** Routing the daemon
 through the operator's local Claude Code / Codex CLI subscription would send
 traffic through a subscription whose ToS binds the CLI to one human operator —
-API-key + Ollama/LM Studio covers the BYO-LLM surface without that risk
+provider API keys + local Ollama cover the BYO-LLM surface without that risk
 (decision recorded on #15905).
 
 ### Option B — Bare container (multi-writer variant) *(requires Docker)*

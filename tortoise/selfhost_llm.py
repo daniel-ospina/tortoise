@@ -1,30 +1,41 @@
 """BYO-LLM auto-detection for the self-host daemon (#15905 Slice 1).
 
-At boot, detect which LLM provider a self-hoster can use WITHOUT requiring
-mandatory ``.env`` edits, and report it in ONE structured line — the selected
-provider + model id, or an actionable hint when nothing is found. Detection
-order (first match wins):
+At boot, detect which LLM provider this self-hoster can ACTUALLY use, and
+report it in ONE structured line — the selected provider, or an actionable
+hint when nothing is found. Detection is DERIVED from the product's own
+registries, never a second hand-written list:
 
-  1. ``ANTHROPIC_API_KEY`` — Anthropic's hosted API (key presence only; no call)
-  2. ``OPENAI_API_KEY``    — OpenAI's hosted API (key presence only; no call)
-  3. local Ollama          — ``OLLAMA_HOST``, else ``host.docker.internal:11434``,
-                             else ``127.0.0.1:11434``; verified by ``GET /api/tags``
-                             returning a JSON ``models`` list (the structured-JSON
-                             capability check — a JSON-capable tags response is the
-                             "tool/JSON check"; Ollama ≥0.3 serves tool calls)
-  4. LM Studio             — ``LM_STUDIO_URL`` (an OpenAI-compatible ``/v1`` base,
-                             else ``http://localhost:1234/v1``); verified by
-                             ``GET /v1/models`` returning a JSON ``data`` list
+  1. hosted provider keys — the session-extraction provider registry
+     (``tortoise.ingest._PROVIDERS``: OPENROUTER_API_KEY → DEEPSEEK_API_KEY →
+     OPENAI_API_KEY → GEMINI_API_KEY → VENICE_API_KEY). This is the same key
+     set ``hosted_api._llm_provider_keys`` derives and the same env vars
+     ``model_adapters._PROVIDER_KEY_ENV`` / ``analyze._LLM_PROVIDERS`` read,
+     so a reported provider is one the daemon can really route. First key
+     present wins.
+  2. local Ollama — ``OLLAMA_HOST``, else ``host.docker.internal:11434``,
+     else ``127.0.0.1:11434``; verified by ``GET /api/tags`` returning a JSON
+     ``models`` list. Consumed through the ``ollama:<model>`` model spec
+     (``tortoise ingest --point-model ollama:<model>``, session_indexer).
 
-Every network probe is bounded (1.5 s), catches every transport/parse error, and
-never raises: detection DEGRADES to "none" rather than failing boot. No secret
-value is ever logged — only the provider name and, where a local server exposes
-one, the model id.
+Every network probe is bounded (1.5 s each), catches every transport/parse
+error, and never raises: detection DEGRADES to "none" rather than failing
+boot. No secret value is ever logged — only the provider name and, where a
+local server exposes one, the model id.
+
+⛔ What is deliberately NOT detected, and why:
+
+* ``ANTHROPIC_API_KEY`` — no tortoise provider reads it, and
+  ``hosted_api._llm_provider_keys`` records the decision (#722) that its
+  presence from unrelated host tooling must not count as an available
+  provider (it would fail a required gate open).
+* LM Studio — no tortoise code path reads ``LM_STUDIO_URL`` or accepts a
+  custom OpenAI-compatible base URL, so naming it as a detected provider
+  would advertise something the daemon cannot route.
 
 The ``agent-host`` pattern (a CLI-subscription proxy through the operator's
-local Claude Code / Codex login) is deliberately EXCLUDED: it would route the
-daemon's traffic through a subscription whose ToS binds the CLI to ONE human
-operator, and API-key + Ollama/LM Studio covers the BYO-LLM surface cleanly.
+local Claude Code / Codex login) is deliberately EXCLUDED too: it would route
+the daemon's traffic through a subscription whose ToS binds the CLI to ONE
+human operator. API keys + local Ollama cover the BYO-LLM surface cleanly.
 The decision is recorded in ``docs/quickstart-selfhosted.md``.
 """
 from __future__ import annotations
@@ -37,28 +48,22 @@ import urllib.request
 
 _logger = logging.getLogger(__name__)
 
-PROVIDER_ANTHROPIC = "anthropic"
-PROVIDER_OPENAI = "openai"
 PROVIDER_OLLAMA = "ollama"
-PROVIDER_LM_STUDIO = "lmstudio"
 
-#: Bound on each local-server probe. With no `OLLAMA_HOST` set a self-hoster
-#: with no local server pays at most 3 × this at startup (two Ollama candidates
-#: + one LM Studio); WITH `OLLAMA_HOST` set it is 4 × this (the explicit URL +
-#: the two defaults + LM Studio) — max 6 s, and only when no API key is set. The
-#: common cases (a key, or a listening localhost server) resolve in milliseconds.
+#: Bound on each local-server probe. With no ``OLLAMA_HOST`` set a self-hoster
+#: with no local server pays at most 2 × this at startup (two Ollama
+#: candidates); WITH ``OLLAMA_HOST`` set it is 3 × this (the explicit URL + the
+#: two defaults) — max 4.5 s, and only when no hosted provider key is set. The
+#: common cases (a key, or a listening localhost server) resolve in
+#: milliseconds.
 _DETECT_TIMEOUT_S = 1.5
 
-_ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
-_OPENAI_KEY_ENV = "OPENAI_API_KEY"
 _OLLAMA_HOST_ENV = "OLLAMA_HOST"
-_LM_STUDIO_URL_ENV = "LM_STUDIO_URL"
 
 _OLLAMA_DEFAULT_BASES = (
     "http://host.docker.internal:11434",
     "http://127.0.0.1:11434",
 )
-_LM_STUDIO_DEFAULT_BASE = "http://localhost:1234/v1"
 
 
 def _http_get_json(url: str, timeout: float):
@@ -72,22 +77,34 @@ def _http_get_json(url: str, timeout: float):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def detect_anthropic(env: dict | None = None) -> dict | None:
-    """Anthropic API — key presence only (no probe; a key cannot be validated
-    without a billable call)."""
-    e = os.environ if env is None else env
-    if (e.get(_ANTHROPIC_KEY_ENV) or "").strip():
-        return {"provider": PROVIDER_ANTHROPIC, "model": None,
-                "source": _ANTHROPIC_KEY_ENV}
-    return None
+def hosted_providers() -> list[tuple[str, str]]:
+    """``(provider_name, key_env_var)`` pairs the daemon can really route.
+
+    Derived from ``tortoise.ingest._PROVIDERS`` (the session-extraction
+    provider registry) in registration order, deduplicated — importing lazily
+    so this module stays light for importers that only want the pure helpers.
+    """
+    from tortoise.ingest import _PROVIDERS
+
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for name, (_base_url, key_env) in _PROVIDERS.items():
+        if key_env and key_env not in seen:
+            seen.add(key_env)
+            out.append((name, key_env))
+    return out
 
 
-def detect_openai(env: dict | None = None) -> dict | None:
-    """OpenAI API — key presence only (same rationale as Anthropic)."""
+def detect_hosted_provider(env: dict | None = None) -> dict | None:
+    """First hosted provider whose key env var is set (presence only).
+
+    A key cannot be validated without a billable call, so detection is key
+    presence — the same rule ``model_adapters._provider_keys_present`` uses.
+    """
     e = os.environ if env is None else env
-    if (e.get(_OPENAI_KEY_ENV) or "").strip():
-        return {"provider": PROVIDER_OPENAI, "model": None,
-                "source": _OPENAI_KEY_ENV}
+    for name, key_env in hosted_providers():
+        if (e.get(key_env) or "").strip():
+            return {"provider": name, "model": None, "source": key_env}
     return None
 
 
@@ -141,41 +158,6 @@ def detect_ollama(env: dict | None = None, *,
     return None
 
 
-def lm_studio_base_url(env: dict | None = None) -> str:
-    """The OpenAI-compatible ``/v1`` base for LM Studio.
-
-    ``LM_STUDIO_URL`` is the operator's explicit base (expected to be the
-    ``/v1`` base; documented in the quickstart). Default is the standard
-    localhost LM Studio port.
-    """
-    e = os.environ if env is None else env
-    return (e.get(_LM_STUDIO_URL_ENV) or _LM_STUDIO_DEFAULT_BASE).strip().rstrip("/")
-
-
-def detect_lm_studio(env: dict | None = None, *,
-                     timeout: float = _DETECT_TIMEOUT_S,
-                     http_get=None) -> dict | None:
-    """Detect an LM Studio OpenAI-compatible server via ``GET /v1/models``.
-
-    A valid JSON dict whose ``data`` is a list (the OpenAI ``models`` shape)
-    is the capability check; the first model id is reported.
-    """
-    http_get = http_get or _http_get_json
-    base = lm_studio_base_url(env)
-    url = base.rstrip("/") + "/models"
-    try:
-        data = http_get(url, timeout)
-    except Exception:
-        return None
-    if isinstance(data, dict) and isinstance(data.get("data"), list):
-        model = None
-        items = data["data"]
-        if items and isinstance(items[0], dict):
-            model = items[0].get("id")
-        return {"provider": PROVIDER_LM_STUDIO, "model": model, "source": base}
-    return None
-
-
 def detect_byo_llm(env: dict | None = None, *,
                    timeout: float = _DETECT_TIMEOUT_S,
                    http_get=None) -> dict:
@@ -186,10 +168,8 @@ def detect_byo_llm(env: dict | None = None, *,
     ``{"provider": None, "model": None, "source": None}`` when nothing is
     detected — never ``None``, so a caller cannot trip on an absent result.
     """
-    result = (detect_anthropic(env)
-              or detect_openai(env)
-              or detect_ollama(env, timeout=timeout, http_get=http_get)
-              or detect_lm_studio(env, timeout=timeout, http_get=http_get))
+    result = (detect_hosted_provider(env)
+              or detect_ollama(env, timeout=timeout, http_get=http_get))
     if result is not None:
         return result
     return {"provider": None, "model": None, "source": None}
@@ -202,30 +182,26 @@ def byo_llm_signal(result: dict | None = None) -> str:
     an actionable hint. Never contains a secret value — ``source`` carries an
     env-var NAME (for key-based providers) or a base URL, never a key.
     """
-    result = detect_byo_llm() if result is None else result
+    if result is None:
+        result = detect_byo_llm()
     provider = result.get("provider")
     model = result.get("model")
     source = result.get("source") or ""
 
-    if provider == PROVIDER_ANTHROPIC:
-        return ("BYO-LLM: anthropic detected (ANTHROPIC_API_KEY set) — "
-                "pin a model with TORTOISE_ASK_MODEL.")
-    if provider == PROVIDER_OPENAI:
-        return ("BYO-LLM: openai detected (OPENAI_API_KEY set) — "
-                "pin a model with TORTOISE_ASK_MODEL.")
     if provider == PROVIDER_OLLAMA:
         if model:
-            return f"BYO-LLM: ollama detected at {source} — model '{model}'."
+            return (f"BYO-LLM: ollama detected at {source} — model '{model}' "
+                    "(use an `ollama:<model>` model spec).")
         return (f"BYO-LLM: ollama detected at {source} — no models pulled yet "
                 "(run `ollama pull <model>`).")
-    if provider == PROVIDER_LM_STUDIO:
-        if model:
-            return f"BYO-LLM: lmstudio detected at {source} — model '{model}'."
-        return (f"BYO-LLM: lmstudio detected at {source} — no models loaded.")
+    if provider:
+        return (f"BYO-LLM: {provider} detected ({source} set) — configured for "
+                "the daemon's LLM lanes (extraction / analyze).")
+    keys = ", ".join(key for _name, key in hosted_providers())
     return (
-        "BYO-LLM: none detected — set ANTHROPIC_API_KEY or OPENAI_API_KEY, or "
-        "run a local Ollama / LM Studio server (see docs/quickstart-selfhosted.md); "
-        "the daemon still boots and serves."
+        f"BYO-LLM: none detected — set one of {keys} or run a local Ollama "
+        "server (see docs/quickstart-selfhosted.md); the daemon still boots "
+        "and serves."
     )
 
 
