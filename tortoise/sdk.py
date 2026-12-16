@@ -19171,6 +19171,10 @@ class TortoiseSDK:
         labels: dict[str, str] = {}
         aliases: dict[str, str] = {}
         edges: dict[tuple, dict] = {}
+        # #16506: the choice-set journal rides the same single JSONL fold so a
+        # read-only scenario can project synthetic exclusion factors without a
+        # second pass over the log.
+        choice_set_journal: list[dict] = []
 
         def _resolve(key):
             if key in nodes:
@@ -19418,11 +19422,25 @@ class TortoiseSDK:
                             "label": ev.get("label"),
                             "confidence": ev.get("confidence"),
                         }
+            if etype in ("SetCreated", "MemberAdded", "MemberRetired"):
+                payload = {k: v for k, v in ev.items()
+                           if k not in envelope and k != "type"}
+                seq = ev.get("seq")
+                choice_set_journal.append({
+                    "seq": (seq if isinstance(seq, int)
+                            and not isinstance(seq, bool)
+                            else len(choice_set_journal)),
+                    "event_id": (ev.get("event_id")
+                                 or ("jsonl:" + str(len(choice_set_journal)))),
+                    "type": etype,
+                    "payload": payload,
+                })
         snapshot = {
             "nodes": nodes,
             "labels": labels,
             "aliases": aliases,
             "edges": list(edges.values()),
+            "choice_set_journal": choice_set_journal,
         }
         if holder is not None:
             holder["snapshot"] = snapshot
@@ -20113,6 +20131,290 @@ class TortoiseSDK:
         return self._shape_scenario_overlay(
             seeds, nodes, labels, relations, aliases={},
         )
+
+    def _choice_set_journal_rows_readonly(self, proj) -> list:
+        """Choice-set journal rows from the active truth home (#16506)."""
+        from . import choice_sets as _cs
+
+        source = self._truth_store_source()
+        if source is None:
+            return _cs.read_journal(proj)
+        kind, scope = source
+        if kind == "jsonl":
+            snap = self._journal_truth_snapshot()
+            raw_rows = snap.get("choice_set_journal") or []
+        else:
+            org_id, graph_id = scope
+            from . import event_record
+            raw_rows = None
+            if not event_record.reads_from_record():
+                # The graph stays the journal authority unless the record-read
+                # cutover rung is armed; fall back to the record only when the
+                # graph answers nothing (a record-first, cache-denied graph).
+                graph_rows = _cs.read_journal(proj)
+                if graph_rows:
+                    return graph_rows
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT seq, event_id, type, payload "
+                    "FROM public.graph_event "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND type = ANY(%s) ORDER BY seq, event_id",
+                    (org_id, graph_id, list(_cs.JOURNAL_TYPES)),
+                )
+                raw_rows = cur.fetchall() or []
+        rows = []
+        for row in raw_rows:
+            if isinstance(row, Mapping):
+                seq = row.get("seq", 0)
+                event_id = row.get("event_id", "")
+                type_ = row.get("type")
+                raw = row.get("payload")
+            elif isinstance(row, (list, tuple)) and len(row) >= 4:
+                seq, event_id, type_, raw = row[:4]
+            else:
+                continue
+            if not type_:
+                continue
+            try:
+                payload = (_json.loads(raw) if isinstance(raw, str)
+                           else dict(raw or {}))
+            except (TypeError, ValueError):
+                continue
+            rows.append(_cs.JournalRow(
+                seq=int(seq or 0), event_id=str(event_id or ""),
+                type=str(type_), payload=payload,
+            ))
+        return rows
+
+    def _existing_nand_pairs_for_rank(self, proj, overlay, member_ids) -> set:
+        """Unordered pairs already carrying a live NAND factor (#16506).
+
+        Scans BOTH the read-only overlay (record truth) and the resident graph
+        (embedded mode, or a cache the factor extraction will also read) so a
+        promoted pair's own NAND operator is never double-counted by a synthetic
+        projection.
+        """
+        from .live import ending_axes, epistemic_label_queries
+
+        ids = sorted({str(m) for m in member_ids if isinstance(m, str) and m})
+        if len(ids) < 2:
+            return set()
+        wanted = set(ids)
+        pairs: set[frozenset] = set()
+
+        def _ended(props) -> bool:
+            return bool(ending_axes(
+                props.get("status"), bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            ))
+
+        if isinstance(overlay, dict):
+            ov_nodes = overlay.get("nodes") or {}
+            for _op_id, entry in (overlay.get("operators") or {}).items():
+                if not isinstance(entry, dict):
+                    continue
+                props = entry.get("props") or {}
+                if props.get("op_type") != "NAND":
+                    continue
+                if _ended(props):
+                    continue
+                inputs = []
+                for edge in entry.get("edges") or []:
+                    tgt = edge.get("tgt") if isinstance(edge, dict) else None
+                    if isinstance(tgt, str) and tgt and tgt not in inputs:
+                        inputs.append(tgt)
+                if len(inputs) == 2 and set(inputs) <= wanted:
+                    pairs.add(frozenset(inputs))
+            for edge in overlay.get("direct_edges") or []:
+                if not isinstance(edge, dict) or edge.get("rel") != "NAND":
+                    continue
+                src, tgt = edge.get("src"), edge.get("tgt")
+                if not (isinstance(src, str) and isinstance(tgt, str)):
+                    continue
+                if src not in wanted or tgt not in wanted or src == tgt:
+                    continue
+                if (_ended(ov_nodes.get(src) or {})
+                        or _ended(ov_nodes.get(tgt) or {})):
+                    continue
+                pairs.add(frozenset((src, tgt)))
+
+        g = proj.g
+
+        def _read(query):
+            return g.ro_query(query, params={"ids": ids}).result_set
+
+        op_inputs: dict[str, set] = {}
+        op_dead: set[str] = set()
+        for query in epistemic_label_queries(
+            "MATCH (c:{label}) WHERE c.id IN $ids "
+            "WITH * MATCH (o:Point)-[:NAND]->(c) "
+            "WHERE (o.is_operator = true OR o.op_type IS NOT NULL) "
+            "MATCH (o)-[:NAND]->(x) "
+            "RETURN DISTINCT o.id, x.id, o.op_type, o.status, "
+            "coalesce(o.outdated, false), coalesce(o.isClosed, false), "
+            "o.pipelineSlot"
+        ):
+            for row in _read(query) or []:
+                if not row or len(row) < 7:
+                    continue
+                op_id, xid, op_type, status, outdated, is_closed, slot = row[:7]
+                if not (isinstance(op_id, str) and isinstance(xid, str)):
+                    continue
+                if op_type is not None and op_type != "NAND":
+                    continue
+                if _ended({"status": status, "outdated": outdated,
+                           "isClosed": is_closed, "pipelineSlot": slot}):
+                    op_dead.add(op_id)
+                    continue
+                op_inputs.setdefault(op_id, set()).add(xid)
+        for op_id, inputs in op_inputs.items():
+            if op_id in op_dead:
+                continue
+            if len(inputs) == 2 and inputs <= wanted:
+                pairs.add(frozenset(inputs))
+        for query in epistemic_label_queries(
+            "MATCH (a:{label}) WHERE a.id IN $ids "
+            "WITH * MATCH (a)-[:NAND]->(b) "
+            "WHERE b.id IN $ids "
+            "AND (a.is_operator IS NULL OR a.is_operator = false) "
+            "AND a.op_type IS NULL "
+            "AND (b.is_operator IS NULL OR b.is_operator = false) "
+            "AND b.op_type IS NULL "
+            "RETURN DISTINCT a.id, b.id"
+        ):
+            for row in _read(query) or []:
+                if not row or len(row) < 2:
+                    continue
+                src, tgt = row[0], row[1]
+                if (isinstance(src, str) and isinstance(tgt, str)
+                        and src in wanted and tgt in wanted and src != tgt):
+                    pairs.add(frozenset((src, tgt)))
+        return pairs
+
+    def _project_choice_set_nand_overlay(self, proj, decision_ids,
+                                         interior, overlay):
+        """Project read-only mutual-exclusion NANDs into the scenario (#16506).
+
+        A `mutuallyExclusive` choice set over a decision whose members are
+        `draft` prices NO persisted pairs (§6.3) — so ranking its candidates
+        would compare them with zero competition. This adds synthetic 2-input
+        NAND factors for such pairs ONLY to the in-memory scenario overlay; no
+        node, edge, operator or journal record is written.
+        """
+        from . import choice_sets as _cs
+        from .live import ending_axes
+
+        targets = ({str(d) for d in decision_ids if isinstance(d, str) and d}
+                   if isinstance(decision_ids, (set, list, tuple))
+                   else ({str(decision_ids)} if decision_ids else set()))
+        if not targets:
+            return overlay, 0
+        sets = _cs.fold_journal(
+            self._choice_set_journal_rows_readonly(proj))
+        candidate_sets = [
+            state for state in sets.values()
+            if state.source in targets
+            and state.word == "mutuallyExclusive"
+            and state.live
+        ]
+        if not candidate_sets:
+            return overlay, 0
+        interior_set = {str(i) for i in interior if isinstance(i, str) and i}
+        member_ids = []
+        for state in candidate_sets:
+            for member in state.live:
+                if member in interior_set and member not in member_ids:
+                    member_ids.append(member)
+        if len(member_ids) < 2:
+            return overlay, 0
+
+        props_by_id: dict[str, tuple[dict, str]] = {}
+        if isinstance(overlay, dict):
+            ov_nodes = overlay.get("nodes") or {}
+            ov_labels = overlay.get("labels") or {}
+            for member in member_ids:
+                props = ov_nodes.get(member)
+                if isinstance(props, dict):
+                    props_by_id[member] = (
+                        props, ov_labels.get(member) or "Point")
+        missing = [m for m in member_ids if m not in props_by_id]
+        if missing:
+            nodes = _cs.read_nodes(proj, missing)
+            for member, node in nodes.items():
+                label = next(
+                    (lbl for lbl in node.labels
+                     if lbl in ("Point", "Subject", "Object", "Event",
+                                "Source")),
+                    "Point",
+                )
+                props_by_id[member] = (node.props, label)
+
+        live_members: set[str] = set()
+        for member in member_ids:
+            entry = props_by_id.get(member)
+            if entry is None:
+                continue
+            props, _label = entry
+            if ending_axes(
+                props.get("status"), bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            ):
+                continue
+            live_members.add(member)
+        if len(live_members) < 2:
+            return overlay, 0
+
+        seen_pairs = self._existing_nand_pairs_for_rank(
+            proj, overlay, live_members)
+        pairs: list[tuple[str, str, str]] = []
+        for state in candidate_sets:
+            members = sorted(m for m in state.live if m in live_members)
+            for i, a in enumerate(members):
+                for b in members[i + 1:]:
+                    if a == b:
+                        continue
+                    key = frozenset((a, b))
+                    if key in seen_pairs:
+                        continue
+                    seen_pairs.add(key)
+                    pairs.append((state.set_id, a, b))
+        if not pairs:
+            return overlay, 0
+
+        base = overlay if isinstance(overlay, dict) else {}
+        new_overlay = dict(base)
+        new_overlay["operators"] = dict(base.get("operators") or {})
+        new_overlay["nodes"] = dict(base.get("nodes") or {})
+        new_overlay["labels"] = dict(base.get("labels") or {})
+        new_overlay["direct_edges"] = list(base.get("direct_edges") or [])
+        for member in live_members:
+            props, label = props_by_id[member]
+            new_overlay["nodes"].setdefault(member, props)
+            new_overlay["labels"].setdefault(member, label)
+        for set_id, a, b in pairs:
+            lo, hi = (a, b) if a <= b else (b, a)
+            op_id = f"synthetic:choice-set-nand:{set_id}:{lo}:{hi}"
+            while op_id in new_overlay["operators"]:
+                op_id = op_id + ":s"
+            new_overlay["operators"][op_id] = {
+                "props": {
+                    "id": op_id,
+                    "is_operator": True,
+                    "op_type": "NAND",
+                    "label": "mutuallyExclusive",
+                    "direction": "<->",
+                    "status": "live",
+                },
+                "edges": [
+                    {"tgt": lo, "idx": 0, "rel": "NAND"},
+                    {"tgt": hi, "idx": 1, "rel": "NAND"},
+                ],
+                "mitigations": [],
+            }
+        return new_overlay, len(pairs)
 
     def _record_rank_one_hop_and_overlay(self, menu_ids
                                          ) -> tuple[list[str], dict | None]:
@@ -46734,6 +47036,11 @@ class TortoiseSDK:
                 _scenario_overlay = _menu_overlay
             else:
                 _scenario_overlay = self._record_scenario_overlay(interior)
+            # #16506: a mutuallyExclusive choice set over DRAFT options prices
+            # no persisted NAND pairs (§6.3), so project synthetic read-only
+            # 2-input NAND factors into the scenario overlay for ranking.
+            _scenario_overlay, _ = self._project_choice_set_nand_overlay(
+                proj, {decision_id, decision}, interior, _scenario_overlay)
             scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}
