@@ -3180,9 +3180,17 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
         assert _jdoor_one(
             proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
                   "RETURN count(e)", eid="github-pr-acme/repo1-12") == 0
-        assert _jdoor_one(
-            proj, "MATCH (o:Object {id:$oid}) RETURN count(o)",
-            oid="github-issue-acme/repo1-0") == 0
+        # ``if n <= 0: continue`` and the case-insensitive ``oid.lower()``
+        # dedupe are observable only at the pure mapper: both case variants
+        # collapse to ONE Object in the graph, so no edge/state assertion can
+        # discriminate them. This ONE unit assertion reddens under reverting
+        # either behaviour — dropping the guard emits a ``#0`` id, and a
+        # case-sensitive key emits two ids.
+        assert github_map.pr_closing_issue_ids(
+            {"body": "Closes #" + "9" * 4301 + "\nCloses #0\n"
+                     "Fixes Other/Repo2#5\nFixes other/repo2#5\n"},
+            "acme/repo1",
+        ) == ["github-issue-Other/Repo2-5"]
 
         # #16542: inline code spans strip to ``;``, so a keyword and a ref
         # adjacent to the SAME span cannot collapse — ``Fixes `x` #777`` never
