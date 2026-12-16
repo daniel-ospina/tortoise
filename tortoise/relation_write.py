@@ -364,6 +364,11 @@ class RelationEdge:
     #: than dropped silently — the validated value is what the caller asked for and
     #: is what a reader of the receipt can check.
     qualifier: str | None = None
+    #: The #15674 meaning family this edge belongs to (`realises`/`produces`
+    #: when named by predicate OR by a `semantics` gloss), carried so the
+    #: one-fact-one-edge guard can recognise a pack verb whose meaning realises
+    #: a capability even when its predicate is not the literal `realises`.
+    meaning: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -440,6 +445,35 @@ def _relation_meaning(predicate: object, semantics: object) -> str | None:
     return None
 
 
+def _meaning_orientation_outcome(predicate: object, semantics: object,
+                                 src_kind: str | None,
+                                 dst_kind: str | None) -> str | None:
+    """The declaration's verdict on this pair for the relation's meaning.
+
+    Returns ``as_asked`` / ``reversed_orientation`` / ``abstain`` (or ``None``
+    when no declaration covers the pair). Mirrors `_declared_orientation`'s
+    meaning fallback so the guard can compare the endpoints the planner WILL
+    write, not a predicate-word heuristic (#15674 review P2).
+    """
+    try:
+        from .relation_guards import (
+            declared_relation_pairs_by_meaning,
+            orient_declared_pair,
+        )
+
+        meaning = _relation_meaning(predicate, semantics)
+        if meaning is None:
+            return None
+        pairs = (declared_relation_pairs_by_meaning() or {}).get(meaning)
+        if not pairs:
+            return None
+        verdict = orient_declared_pair(
+            predicate, src_kind, dst_kind, declared={predicate: pairs})
+        return verdict.outcome
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+
+
 def _produces_is_active(predicate: object) -> bool:
     """Is this the ACTIVE `produces` word (producer -> product as stated)?
 
@@ -455,7 +489,8 @@ def _realises_in_plan_by_ids(edges: list[RelationEdge], *,
                              src_id: str, dst_id: str) -> bool:
     """Did a `realises`-meaning edge survive PLANNING with these ORIENTED ids?"""
     return any(
-        (e.predicate == "realises" or e.stated_predicate == "realises"
+        (getattr(e, "meaning", None) == "realises"
+         or e.predicate == "realises" or e.stated_predicate == "realises"
          or "realises" in e.folded or getattr(e, "label", None) == "realises")
         and e.src_id == src_id and e.dst_id == dst_id
         for e in edges)
@@ -1537,11 +1572,23 @@ def plan_relation_edges(
                       else dst)
         _guard_src_id = _entity_kind(entity_index, _guard_src)[0]
         _guard_dst_id = _entity_kind(entity_index, _guard_dst)[0]
-        _expected_realises = (
-            (_guard_dst_id, _guard_src_id)
-            if _produces_is_active(predicate)
-            else (_guard_src_id, _guard_dst_id))
-        if (_relation_meaning(predicate, semantics) == "produces"
+        _is_produces = _relation_meaning(predicate, semantics) == "produces"
+        if _is_produces:
+            _prod_src_id, _prod_src_kind = _entity_kind(entity_index, src)
+            _prod_dst_id, _prod_dst_kind = _entity_kind(entity_index, dst)
+            _orient_outcome = _meaning_orientation_outcome(
+                predicate, semantics, _prod_src_kind, _prod_dst_kind)
+            if _orient_outcome in ("as_asked", "reversed_orientation"):
+                _expected_realises = (
+                    (_prod_dst_id, _prod_src_id)
+                    if _orient_outcome == "reversed_orientation"
+                    else (_prod_src_id, _prod_dst_id))
+            else:
+                _expected_realises = (
+                    (_guard_dst_id, _guard_src_id)
+                    if _produces_is_active(predicate)
+                    else (_guard_src_id, _guard_dst_id))
+        if (_is_produces
                 and (dst, src) in realised_pairs
                 and _realises_in_plan_by_ids(
                     edges, src_id=_expected_realises[0],
@@ -1663,7 +1710,8 @@ def plan_relation_edges(
                     write_path=RELATION_STRUCTURAL, declared_by=edge.pack,
                     stated_predicate=stated_predicate,
                     src_name=src, dst_name=dst, orientation=orientation,
-                    qualifier=qualifier))
+                    qualifier=qualifier,
+                    meaning=_relation_meaning(predicate, semantics)))
                 landed = True
             if not landed:
                 _drop_once(drops, seen_drops, src=src, dst=dst,
@@ -1740,7 +1788,8 @@ def plan_relation_edges(
                 write_path=RELATION_STRUCTURAL, declared_by=None,
                 stated_predicate=stated_predicate,
                 src_name=src, dst_name=dst, orientation=orientation,
-                qualifier=qualifier))
+                qualifier=qualifier,
+                meaning=_relation_meaning(predicate, semantics)))
             continue
         if mechanism in _DIRECT_MECHANISMS:
             # The operator-less half of the declared mechanism. The MEANING
@@ -1771,6 +1820,7 @@ def plan_relation_edges(
                 stated_predicate=stated_predicate, mechanism=mechanism,
                 label=label, src_name=src, dst_name=dst,
                 orientation=orientation, qualifier=qualifier,
+                meaning=_relation_meaning(predicate, semantics),
                 # The meaning's RULED direction, not the writer's IMPL default
                 # and not a blanket one-way (see ``_direction_for``): the pack
                 # row's declared MEANING first, then the verb, and the record's

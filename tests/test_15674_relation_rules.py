@@ -244,10 +244,13 @@ def test_realises_suppresses_inverse_produces_order_independently_unless_refused
 
     # The pack's passive spelling (`producedBy`, semantics produces) and a
     # semantics-only produces gloss are the same one fact as the inverse
-    # produces twin, in either stated order.
+    # produces twin, in either stated order — and in either stated endpoint
+    # order, since the declaration orients them onto the same stored pair.
     realises_vp = {"src": "Asset A", "dst": "Program P", "predicate": "realises"}
     for produces_row in (
+        {"src": "Asset A", "dst": "Program P", "predicate": "produces"},
         {"src": "Asset A", "dst": "Program P", "predicate": "producedBy"},
+        {"src": "Program P", "dst": "Asset A", "predicate": "producedBy"},
         {"src": "Asset A", "dst": "Program P", "predicate": "producedBy",
          "semantics": "produces"},
         {"src": "Asset A", "dst": "Program P", "predicate": "weird",
@@ -260,6 +263,22 @@ def test_realises_suppresses_inverse_produces_order_independently_unless_refused
             assert edges_vp2[0].predicate == "realises"
             assert len(drops_vp2) == 1, (produces_row, drops_vp2)
             assert drops_vp2[0].predicate == produces_row["predicate"]
+
+    # Same one-fact identity when the realises side is a pack verb carrying
+    # `semantics: realises`: it is planned on the direct arm (label=protects),
+    # and the produces twin must still be suppressed against it.
+    realises_semantics = {"src": "Asset A", "dst": "Program P",
+                          "predicate": "protects", "semantics": "realises"}
+    for rels_rs in ([realises_semantics,
+                     {"src": "Program P", "dst": "Asset A",
+                      "predicate": "produces"}],
+                    [{"src": "Program P", "dst": "Asset A",
+                      "predicate": "produces"},
+                     realises_semantics]):
+        edges_rs, drops_rs = plan_relation_edges(rels_rs, idx_vp)
+        assert len(edges_rs) == 1, (edges_rs, drops_rs)
+        assert edges_rs[0].meaning == "realises"
+        assert len(drops_rs) == 1 and drops_rs[0].predicate == "produces"
 
 
 def test_outcome_vs_goal_met_rule_is_reachable_in_extractor_menu():
