@@ -145,6 +145,26 @@ def test_realises_suppresses_inverse_produces_order_independently_unless_refused
     assert len(edges) == 1
     assert edges[0].predicate == "produces"
 
+    # Orientation-aware twin identity: `Capability realises Feature` is
+    # reoriented to Feature -> Capability, so the same-spelled
+    # `Capability produces Feature` is its inverse spelling and must drop.
+    idx_oriented = {
+        "Capability": [("id-cap", "product-strategy:capability")],
+        "Feature": [("id-feat", "product-strategy:feature")],
+    }
+    pair = [
+        {"src": "Capability", "dst": "Feature", "predicate": "realises"},
+        {"src": "Capability", "dst": "Feature", "predicate": "produces"},
+    ]
+    for rels in (pair, list(reversed(pair))):
+        edges_o, drops_o = plan_relation_edges(rels, idx_oriented)
+        assert len(edges_o) == 1
+        assert edges_o[0].predicate == "realises"
+        assert edges_o[0].src_id == "id-feat"
+        assert edges_o[0].dst_id == "id-cap"
+        assert len(drops_o) == 1
+        assert drops_o[0].predicate == "produces"
+
 
 def test_outcome_vs_goal_met_rule_is_reachable_in_extractor_menu():
     """#15674 item 3: the `outcome` vs `goal{goalState: met}` rule is present
@@ -193,3 +213,16 @@ def test_realises_produces_endpoint_orientation_is_declaration_driven():
     assert edges_p[0].src_id == "id-asset"
     assert edges_p[0].dst_id == "id-prog"
     assert edges_p[0].orientation["outcome"] == "reversed_orientation"
+
+    # The meaning match folds case like the rest of the semantics handling,
+    # and falls back to the predicate when the gloss is not recognised.
+    for extra in ({"semantics": "Produces"}, {"semantics": "production"}):
+        rel_case = {"src": "Program", "dst": "Asset", "predicate": "produces",
+                    **extra}
+        edges_c, drops_c = plan_relation_edges([rel_case], idx_produces)
+        assert not drops_c
+        assert len(edges_c) == 1
+        assert edges_c[0].predicate == "produces"
+        assert edges_c[0].src_id == "id-asset"
+        assert edges_c[0].dst_id == "id-prog"
+        assert edges_c[0].orientation["outcome"] == "reversed_orientation"

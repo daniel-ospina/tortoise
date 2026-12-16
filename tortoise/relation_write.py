@@ -408,6 +408,20 @@ def _predicate_in_plan(edges: list[RelationEdge], *,
         for e in edges)
 
 
+def _predicate_in_plan_by_ids(edges: list[RelationEdge], *,
+                              predicate: str, src_id: str, dst_id: str) -> bool:
+    """Did a ``predicate`` edge survive PLANNING with these ORIENTED ids?
+
+    The endpoint identity the guard must use: the declared-orientation leg
+    swaps ``src_id``/``dst_id`` while leaving the STATED names untouched, so a
+    stated-name comparison misses a reoriented twin (#15674 review P2).
+    """
+    return any(
+        (e.stated_predicate == predicate or predicate in e.folded)
+        and e.src_id == src_id and e.dst_id == dst_id
+        for e in edges)
+
+
 def _serves_in_plan(edges: list[RelationEdge], *,
                     provider: str, consumer: str) -> bool:
     """Did the `serves` statement ``provider -> consumer`` survive PLANNING?
@@ -806,12 +820,20 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                 if str(_k).strip().casefold() == str(predicate or "").strip().casefold():
                     direct_pairs = _v or ()
                     break
-        meaning = (semantics.strip()
-                   if isinstance(semantics, str) and semantics.strip()
-                   else str(predicate or "").strip())
-        if meaning in ("realises", "produces") and not direct_pairs:
+        gloss = (semantics.strip()
+                 if isinstance(semantics, str) and semantics.strip()
+                 else "")
+        pred = str(predicate or "").strip()
+        canonical_meaning = next(
+            (known for known in ("realises", "produces")
+             if (gloss or pred).casefold() == known), None)
+        if canonical_meaning is None:
+            canonical_meaning = next(
+                (known for known in ("realises", "produces")
+                 if pred.casefold() == known), None)
+        if canonical_meaning is not None and not direct_pairs:
             by_meaning = declared_relation_pairs_by_meaning()
-            pairs = (by_meaning or {}).get(meaning)
+            pairs = (by_meaning or {}).get(canonical_meaning)
             if pairs:
                 verdict = orient_declared_pair(
                     predicate, src_kind, dst_kind,
@@ -1365,7 +1387,11 @@ def plan_relation_edges(
         if _p == "serves":
             served_pairs.add((_s, _d))
         elif _p == "realises":
+            # Both orders, so a `produces` twin is deferred for the oriented
+            # identity check below whichever way the orientation leg flips the
+            # stated realises pair (#15674 review P2).
             realised_pairs.add((_s, _d))
+            realised_pairs.add((_d, _s))
     #: #15666 review P2 / #15674 — inverse-spelling rows (`dependsOn` mirroring
     #: `serves`, and `produces` mirroring `realises`) held back until the twin's
     #: fate is known. ⛔ The suppression below is decided from the PLANNED edge
@@ -1451,9 +1477,12 @@ def plan_relation_edges(
                     f"that edge's own row — this leg cannot know it yet "
                     f"(#15737 review P2)"))
             continue
-        if (predicate == "produces" and (dst, src) in realised_pairs
-                and _predicate_in_plan(
-                    edges, predicate="realises", src_name=dst, dst_name=src)):
+        if (predicate == "produces"
+                and (dst, src) in realised_pairs
+                and _predicate_in_plan_by_ids(
+                    edges, predicate="realises",
+                    src_id=_entity_kind(entity_index, dst)[0],
+                    dst_id=_entity_kind(entity_index, src)[0])):
             _drop_once(
                 drops, seen_drops, src=src, dst=dst, predicate=predicate,
                 semantics=semantics,

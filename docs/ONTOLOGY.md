@@ -616,6 +616,14 @@ outcome                         # the REALISED end state — what actually chang
                                 # (one measurement: a number, not a change). You can move an
                                 # indicator WITHOUT an outcome, which is why business
                                 # architecture keeps the word.
+                                # Rule (#15674, owner decision 2026-12-10): an outcome may
+                                # match a goal or diverge widely from it (positive or negative).
+                                # When a pre-stated `goal` is reached, update its status
+                                # (`goalState: met`) AND record an `outcome` as the realised
+                                # result, linked to the goal or Event that brought it about when
+                                # applicable — a goal's status alone is not a substitute for an
+                                # outcome. Output is the direct thing produced (carried by the
+                                # `produces` edge), distinct from the realised outcome.
 rule                            # an atomic, durable operational directive or invariant
                                 # governing how people, teams, or systems act (distinct from
                                 # `core:standard`, which is a formalized specification or
