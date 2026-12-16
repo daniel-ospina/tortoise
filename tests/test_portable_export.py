@@ -1182,6 +1182,11 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                     "sessionId": session_id,
                     "source_session": session_id,
                     "provenanceSource": f"session:{session_id}",
+                    "payload": {
+                        "sessionId": session_id,
+                        "source_session": session_id,
+                        "other": "keep",
+                    },
                     "extractedFrom": [
                         f"agent-session://{session_id}",
                         citation,
@@ -1338,6 +1343,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
         ],
     }
 
+    before = json.loads(json.dumps(snap))
     for fmt, serializer in (
         ("jsonld", serialize_jsonld),
         ("turtle", serialize_turtle_star),
@@ -1350,6 +1356,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
         assert "session:sess-durable-1#turn-2" in text, fmt
         assert "docs/spec.md" in text, fmt
         assert "sess-orphan-1" not in text, fmt
+        assert snap == before, fmt
 
     # The `format=tortoise` dump arm carries raw props — same scrub, same answer.
     dump_bytes, _stats = serialize_export(snap, fmt="tortoise", exclude_episodic=True)
@@ -1360,6 +1367,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
     assert "sessionId" not in point
     assert "source_session" not in point
     assert "provenanceSource" not in point
+    assert point["payload"] == {"other": "keep"}
     assert point["extractedFrom"] == [citation]
     assert point["extractedFromAll"] == [citation]
     assert point["sourceVersionTransit"] == [[citation, "sha256-spec"]]
@@ -1374,7 +1382,6 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
 
     # `redact=False` still hands back fresh containers: the scrub must not
     # mutate the caller's nested snapshot in place.
-    before = json.loads(json.dumps(snap))
     serialize_export(snap, fmt="tortoise", exclude_episodic=True, redact=False)
     assert snap == before
 
