@@ -373,7 +373,7 @@ which stored secret supplies `TORTOISE_API_KEY`.
 > `op run --env-file=<file> -- <harness>` with
 > `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>`, a 1Password
 > Environment via `op run --environment <environment-id> -- <harness>`, or
-> their secret store's environment injection), or read it directly if you
+> their secret store's environment injection, or read it directly if you
 > already have access to their secret store.
 >
 > **Hosted Antigravity OAuth skips this checkpoint.** Continue with the
