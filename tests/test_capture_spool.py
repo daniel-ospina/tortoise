@@ -5538,3 +5538,25 @@ def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(t
         "a duplicate meta must not make prune evict a filed entry for a copy "
         "that is not on disk")
     assert read_spool_meta(filed_root, fsid) is not None
+
+    # (3) the eviction loop itself: with a duplicate FILED meta plus another
+    # FILED entry over the ceiling, evicting the duplicate must charge the
+    # session's bytes once — not subtract the stale doubled bytes and stop
+    # while a real over-ceiling entry remains.
+    evict_root = tmp_path / "evict"
+    dup_sid = "14359-dup-evict-a"
+    other_sid = "14359-dup-evict-b"
+    write_spool_entry(evict_root, _snapshot(dup_sid))
+    flush_spool(evict_root, _Server().post, now=1000.0)
+    write_spool_entry(evict_root, _snapshot(other_sid))
+    flush_spool(evict_root, _Server().post, now=2000.0)
+    (_entries_dir(evict_root) / "dup.meta.json").write_text(
+        _meta_path(evict_root, dup_sid).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    other_bytes = _entry_bytes(evict_root, other_sid)
+    tight = Bounds(max_total_bytes=other_bytes - 1)
+    prune_spool(evict_root, None, tight)
+    assert _entry_bytes(evict_root, other_sid) == 0, (
+        "prune must keep evicting past a duplicate meta until the spool fits "
+        "the ceiling")

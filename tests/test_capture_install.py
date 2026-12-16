@@ -7477,7 +7477,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    41, "436e70b4fe4ed00644ecf950ecc7b4f874c20b0d3794af31f071c19c735b10ca")
+    41, "a4493bfa0515ff529af2222d09e36d68de48bb38d89fadd7505ecfbe510c8705")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7844,7 +7844,7 @@ _GENERATION_DIGESTS = {
     # session log once, so a duplicate meta naming one session_id no longer
     # credits that session's bytes once per meta. Behaviour moved on shipped
     # bytes; the READ half carries the same generation number.
-    41: "436e70b4fe4ed00644ecf950ecc7b4f874c20b0d3794af31f071c19c735b10ca",
+    41: "a4493bfa0515ff529af2222d09e36d68de48bb38d89fadd7505ecfbe510c8705",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

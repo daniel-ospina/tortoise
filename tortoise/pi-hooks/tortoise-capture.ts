@@ -4019,15 +4019,14 @@ export function pruneSpool(
   const evictableOrphans = orphans.filter((path) => keepOrphan === undefined || path !== keepOrphan);
   const ranked = metas
     .filter((m) => m.session_id !== keepSessionId)
-    .map((m) => ({ meta: m, bytes: spoolEntryBytes(dir, m.session_id) }))
     .sort((a, b) => {
       // #6388: the SAFE loss goes first — `entryFiled` is the SAME predicate the
       // drain's skip clause uses, so "already on the wire" here means exactly
       // what it means there. Within a class, oldest first (unchanged).
-      const aFiled = entryFiled(a.meta) ? 0 : 1;
-      const bFiled = entryFiled(b.meta) ? 0 : 1;
+      const aFiled = entryFiled(a) ? 0 : 1;
+      const bFiled = entryFiled(b) ? 0 : 1;
       if (aFiled !== bFiled) return aFiled - bFiled;
-      return compareAge(a.meta, b.meta);
+      return compareAge(a, b);
     });
 
   // #14347 review, cycle 6, finding 2: this scan REPAIRS, so a CORRUPT meta is
@@ -4068,7 +4067,7 @@ export function pruneSpool(
   // naming one filed session must not make eviction look twice as able to
   // relieve the ceiling; this is the operand `bytesReachable` is decided on.
   const evictableBytes =
-    [...new Set(ranked.filter((r) => entryFiled(r.meta)).map((r) => r.meta.session_id))]
+    [...new Set(ranked.filter(entryFiled).map((m) => m.session_id))]
       .reduce((sum, sid) => sum + spoolEntryBytes(dir, sid), 0) + orphanBytes;
   // ⛔ DO NOT SPEND THE FILED CLASS FOR ROOM THAT CAN NEVER BE MADE (#12483).
   // The PERMANENT classes — an undelivered entry (never evicted) and a
@@ -4098,7 +4097,7 @@ export function pruneSpool(
   // unfiled entry still has a surface that can deliver it — and an unfiled entry
   // is never evicted at all (capture-loss). The record names the class in the
   // same `loss` vocabulary the live entries use (#6388).
-  for (const { meta, bytes } of ranked.filter(({ meta: m }) => entryFiled(m))) {
+  for (const meta of ranked.filter(entryFiled)) {
     // #14347 review, cycle 3, finding 1: `bytesReachable` false means no eviction
     // can bring the byte term under the ceiling (the permanent classes alone are
     // over it), so a loop still testing `total <= maxTotalBytes` never stops on
@@ -4118,9 +4117,16 @@ export function pruneSpool(
       reason === DISCARD_BYTES_EXCEEDED
         ? `spool is ${total} bytes > maxTotalBytes=${bounds.maxTotalBytes}${loss}`
         : `spool has ${count} entries > maxEntries=${bounds.maxEntries}${loss}`;
+    // Recompute AT EVICTION TIME, mirroring Python `_entry_bytes` inside its
+    // loop: a duplicate meta naming the same session has already had its files
+    // unlinked by the earlier eviction, so subtracting a stale precomputed
+    // `spoolEntryBytes` would charge one session's bytes twice and drive
+    // `total` under the ceiling while an over-ceiling entry remained
+    // (#14359 shape 2, Python/TS parity).
+    const size = spoolEntryBytes(dir, meta.session_id);
     discards.push(discardEntry(dir, meta, reason, detail));
     count -= 1;
-    total -= bytes;
+    total -= size;
   }
   for (const orphan of evictableOrphans) {
     if (total <= bounds.maxTotalBytes || !bytesReachable) break;

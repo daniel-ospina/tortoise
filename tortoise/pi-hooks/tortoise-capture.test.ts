@@ -11034,4 +11034,28 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
     "a duplicate meta must not make prune evict a FILED entry for a copy that is not on disk",
   );
   assert.ok(readSpoolEntry(prunedSpool, filed), "the filed entry was evicted for a copy that is not on disk");
+
+  // The eviction loop itself: with a duplicate FILED meta plus another FILED
+  // entry over the ceiling, evicting the duplicate must charge the session's
+  // bytes once — not subtract stale doubled bytes and stop while a real
+  // over-ceiling entry remains.
+  const evictSpool = tmpSpool();
+  const dupSid = "sess-dup-evict-a";
+  const otherSid = "sess-dup-evict-b";
+  writeSpoolEntry(evictSpool, snapshot(dupSid));
+  await flushSpool(TEST_CFG, { dir: evictSpool, fetchImpl: recordingServer().fetchImpl, now: 1 });
+  writeSpoolEntry(evictSpool, snapshot(otherSid));
+  await flushSpool(TEST_CFG, { dir: evictSpool, fetchImpl: recordingServer().fetchImpl, now: 2 });
+  const dupMeta = join(evictSpool, "entries", `${entryKey(dupSid)}.meta.json`);
+  writeFileSync(
+    join(evictSpool, "entries", `${entryKey(dupSid)}-duplicate.meta.json`),
+    readFileSync(dupMeta, "utf8"),
+  );
+  const otherBytes = spoolEntryBytes(evictSpool, otherSid);
+  pruneSpool(evictSpool, null, { maxEntries: 10, maxTotalBytes: otherBytes - 1 });
+  assert.equal(
+    spoolEntryBytes(evictSpool, otherSid),
+    0,
+    "prune must keep evicting past a duplicate meta until the spool fits the ceiling",
+  );
 });
