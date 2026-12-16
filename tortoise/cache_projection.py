@@ -3733,25 +3733,24 @@ def apply_event_stream_folds(
     by_object_id: dict[str, list[LifecycleEvent]] = {}
     # #16224: how many Objects hold each display name in the node set this
     # fold is given. A LEGACY connector event (no `targetObjectId`) is keyed by
-    # name; a name held by more than one Object is ambiguous, and the replay
-    # refuses to fold it rather than folding every carrier (the live fold's
-    # `resolve_fold_name` refuses too). Count ALL carriers, not live ones: an
-    # imported Object closed earlier and a live manual `pm:issue` still collide
-    # on the name, and folding the lone live one would be the exact unrelated-
-    # item damage #16224 reports.
-    # #16224: count only LIVE Object carriers, matching the live resolver's
-    # `resolve_fold_name` (which excludes terminal holders: a name held by one
-    # terminal and one live carrier resolves the live one). Counting terminal
-    # carriers too would make the replay refuse a name the live fold resolves —
-    # a live/replay split. `object_keys` still includes every Object (the
-    # stale-id existence test is ANY-status, like `_object_id_exists`).
+    # name; a name held by more than one LIVE Object is ambiguous, and the
+    # replay refuses to fold it rather than folding every carrier (the live
+    # fold's `resolve_fold_name` refuses too). Count only LIVE Object carriers,
+    # matching the live resolver's `resolve_fold_name` — whose predicate is
+    # `live._terminal_excluded('n.status')`, i.e. terminal status words, the
+    # legacy `outdated` flag, AND the position axis (`isClosed` / a terminal
+    # `pipelineSlot`). Counting dead carriers too would make the replay refuse
+    # a name the live fold resolves — a live/replay split. `object_keys` still
+    # includes every Object (the stale-id existence test is ANY-status, like
+    # `_object_id_exists`).
+    from tortoise.live import is_terminal_status as _is_terminal_status
+
     def _object_is_live(node: Any) -> bool:
         props = node.props
-        return not (
-            _is_terminal_object_word(props.get("status"))
-            or props.get("outdated") is True
-            or props.get("isClosed") is True
-            or props.get("pipelineSlot") == "terminal"
+        return not _is_terminal_status(
+            props.get("status"), bool(props.get("outdated")),
+            is_closed=props.get("isClosed"),
+            stage_slot=props.get("pipelineSlot"),
         )
 
     object_name_counts: dict[str, int] = {}
@@ -3777,7 +3776,12 @@ def apply_event_stream_folds(
             # `about_names` arm folds them by name); only the explicit `object`
             # is pinned to the stable id.
             for _about in event.about_names:
+                # Mirror `LifecycleEvent.targets()`: a mention equal to the
+                # event's own declared `object` is already the explicit target,
+                # so admitting it here too would fold that node twice (or fold
+                # a same-named node the live `_targets()` deliberately skips).
                 if isinstance(_about, str) and _about \
+                        and _about != event.object_name \
                         and object_name_counts.get(_about, 0) == 1:
                     by_target.setdefault(_about, []).append(event)
         else:

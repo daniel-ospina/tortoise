@@ -3575,6 +3575,53 @@ def test_an_about_entities_target_is_folded_but_not_the_builtin_half():
         "the live fold never touches")
 
 
+def test_an_id_pinned_event_still_reaches_about_targets_and_skips_the_declared_name():
+    """#16224 review 5 P3: id-pinned `about_names` keep the live asymmetry.
+
+    A declared pack fold reaches an `about_entities` entry even when the event
+    is pinned to another Object by `target_object_id` (the live fold builds its
+    targets from `_targets()`: explicit id + each about name). An about entry
+    equal to the event's own `object` is skipped — the live `_targets()` drops
+    it because the explicit target already speaks — so a same-named node is
+    never folded from the mention arm.
+    """
+    from tortoise.status_folds import StatusFoldIndex
+
+    index = StatusFoldIndex()
+    index.by_event = {"disbursement": [("venture:tranche", "released")]}
+    index.statuses_by_kind = {"venture:tranche": ("pending", "released")}
+    index.lifecycle_kinds = frozenset(index.statuses_by_kind)
+    index.kind_forms = frozenset({"venture:tranche", "tranche"})
+
+    tranche = _node("Object", {"id": "t-1", "name": "tranche-a",
+                               "object_kind": "tranche"})
+    pinned = _node("Object", {"id": "p-1", "name": "elsewhere",
+                              "object_kind": "note"})
+    reached = cp.apply_event_stream_folds(
+        [tranche, pinned],
+        [cp.LifecycleEvent(seq=1, event_kind="disbursement",
+                           object_name="elsewhere",
+                           target_object_id="p-1",
+                           about_names=("tranche-a",))],
+        index=index)
+    assert {n.key: n.props for n in reached}["t-1"].get("status") == "released", (
+        "an id-pinned event's `about_names` entry stopped reaching its declared "
+        "fold target")
+
+    victim = _node("Object", {"id": "v-1", "name": "dup-a",
+                              "object_kind": "tranche"})
+    skipped = cp.apply_event_stream_folds(
+        [victim, pinned],
+        [cp.LifecycleEvent(seq=1, event_kind="disbursement",
+                           object_name="dup-a",
+                           target_object_id="p-1",
+                           about_names=("dup-a",))],
+        index=index)
+    assert "status" not in {n.key: n.props for n in skipped}["v-1"], (
+        "an about mention equal to the event's own `object` folded a "
+        "same-named node the live `_targets()` skips")
+
+
 def test_a_superseded_object_is_never_resurrected_by_a_connector_event():
     """The terminal guard, which is the whole point of a lifecycle cache.
 
