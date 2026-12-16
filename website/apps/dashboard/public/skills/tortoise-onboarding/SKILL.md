@@ -341,8 +341,9 @@ skipped); Cursor and Pi infer the transport from `url` and carry **no** `type`
 and the dashboard wizard (`website/apps/dashboard/src/harnesses.js`).
 
 **API key storage — password manager / secret store vs. shell profile (#16048):**
-Every keyed harness below reads `TORTOISE_API_KEY` from its launching
-environment. Exporting it in a shell profile (`~/.zshrc` / `~/.bashrc`) is only
+Every keyed harness below reads its credential variable from its launching
+environment (`TORTOISE_API_KEY`, or `MCP_TORTOISE_API_KEY` for Hermes's bearer
+entry — see the Hermes section). Exporting it in a shell profile (`~/.zshrc` / `~/.bashrc`) is only
 **one optional convenience route**, never the sole or mandatory path — a
 password manager (such as 1Password) or local secret store with environment
 injection (e.g., `op run --env-file=<file> -- <harness>`, a secret-store env
@@ -366,8 +367,10 @@ which stored secret supplies `TORTOISE_API_KEY`.
 > `TORTOISE_API_KEY` to `~/.zshrc`, `~/.bashrc`, or any other shell profile**,
 > and keep the key out of chat. Instead, ask the human to save
 > `TORTOISE_API_KEY` in their password manager (e.g. 1Password) or preferred
-> secret store and expose it as `TORTOISE_API_KEY` in the harness's launch
-> environment (for example via `op run --env-file=<file> -- <harness>` with
+> secret store and expose it in the harness's launch environment as
+> `TORTOISE_API_KEY` (or `MCP_TORTOISE_API_KEY` for Hermes's bearer entry —
+> see the Hermes section) — for example via
+> `op run --env-file=<file> -- <harness>` with
 > `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>`, a 1Password
 > Environment via `op run --environment <environment-id> -- <harness>`, or
 > their secret store's environment injection), or read it directly if you
