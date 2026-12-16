@@ -337,6 +337,10 @@ def test_decision_argument_graph_and_list_with_mitigation_and_sources(sdk_factor
         # Sources & affected goals surfaced
         assert any(s.get("url") == src_url for s in graph["sources"])
         assert any(g["id"] == goal for g in graph["affected_goals"])
+        assert all(
+            e["display_label"] in {"Supports", "Refutes", "Contradicts", "Mutually supportive"}
+            for e in graph["edges"]
+        )
         # Structural edges (addresses) are NOT argument evidence
         assert not any(e["predicate"] == "addresses" for e in graph["edges"])
         # No "+2/-1" simplistic counts anywhere
@@ -450,6 +454,10 @@ def test_read_visibility_policy_omits_denied_items_and_fails_closed(sdk_factory)
         sdk.link_entities("selectedIn", secret_init, dec_id)
         dgraph_sel = decision_argument_graph(sdk, dec_id, visibility=policy)
         assert secret_init not in dgraph_sel["decision"]["selected"]
+        assert dgraph_sel["decision"]["is_concluded"] is False
+        listed_vis = list_sense_making_decisions(sdk, visibility=policy)
+        dec_row = next(d for d in listed_vis["decisions"] if d["decision_id"] == dec_id)
+        assert dec_row["selected_count"] == 0
         sdk.link_entities("supports", secret_claim, goal, operator=True, direction="->")
         goal_redacted = goal_cascade_projection(sdk, goal, depth=1, visibility=policy)
         assert secret_claim not in str(goal_redacted["root"].get("why") or "")
