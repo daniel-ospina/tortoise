@@ -1399,7 +1399,16 @@ def _has_driver_identity(conn: Any) -> bool:
                 return True
         except Exception:  # noqa: BLE001, RUF100
             continue
-    return False
+    # Production connections are NEVER skipped for lacking a shape we know:
+    # only an object DEFINED IN A TEST MODULE is treated as a unit-test double
+    # (the reason this guard exists — a fake conn must not execute hundreds of
+    # seed statements inside a plan-equality test). An unrecognised production
+    # wrapper/driver is seeded; if it cannot answer the statements the failure
+    # is surfaced as a warning, not silently swallowed as "not a driver".
+    module = getattr(type(conn), "__module__", "") or ""
+    return not (
+        module == "tests" or module.startswith(("tests.", "test_", "tests_"))
+    )
 
 _BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("object", "Object", "HAS_KIND", "kind_concept_id"),
