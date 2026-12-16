@@ -4322,11 +4322,20 @@ surfaces:
   - test_15664_kind_identity.py
   - test_15674_relation_rules.py
   - test_15674_legacy_uses.py
+  - test_15902_agent_discovery.py
+  - test_15905_selfhost_secrets_llm.py
   - test_16154_empty_issue_lookup.py
   - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
+  - test_16207_point_kind_alias_normalization.py
   - test_16405_sweep_graph_dedup.py
+  - test_16416_mcp_setup_isolation.py
+  - test_16417_choice_sets_record_projection.py
+  - test_16461_batched_scenario_overlay.py
+  - test_16472_rank_options_fast_path.py
+  - test_16498_sdk_pg_falkor_skos.py
   - test_business_mapping_extractor.py
+  - test_ci_cache_restore_bounds_14515.py
   - test_fix_python_runpath.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
   # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier

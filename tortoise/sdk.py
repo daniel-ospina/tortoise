@@ -18159,6 +18159,216 @@ class TortoiseSDK:
         self._commit_skos_tag_events(proj, skos_events)
         self._emit_entity_tag_edge_events(entity_label, entity_id, sync_result)
 
+    @staticmethod
+    def _plan_entity_tag_sync(
+        tags,
+        *,
+        concept_map: dict | None = None,
+        prior_cids=(),
+    ) -> dict:
+        """Compute a ``sync_result`` dict matching ``proj._sync_entity_tags`` without mutating FalkorDB (#16498)."""
+        from .concept_cache import DEFAULT_TOPIC_SCHEME_SLUG
+        from .ids import deterministic_concept_id, normalize_tag_name
+
+        if not isinstance(tags, (list, tuple)):
+            return {"matched": False, "wanted_cids": [], "added_cids": [], "removed_cids": []}
+
+        existing_cids = {
+            cid for cid in (prior_cids or ())
+            if isinstance(cid, str) and cid
+        }
+        wanted_cids: list[str] = []
+        wanted_cid_set: set[str] = set()
+        tag_labels_by_cid: dict[str, list[str]] = {}
+        alias_mapped_cids: list[str] = []
+        alias_mapped_set: set[str] = set()
+
+        for tag in tags:
+            if not isinstance(tag, (str, int, float, bool)):
+                continue
+            pref_label = str(tag).strip()
+            norm_slug = normalize_tag_name(tag)
+            if not pref_label or not norm_slug:
+                continue
+            raw_lower = pref_label.lower()
+
+            rec = None
+            if concept_map is not None:
+                rec = concept_map.get(tag)
+                if rec is None:
+                    rec = concept_map.get(pref_label)
+
+            if rec is not None:
+                cid = rec.id
+                slug = rec.slug
+                c_pref = rec.pref_label
+                alt_labels = list(rec.alt_labels)
+                known_lbls = {
+                    str(c_pref or "").strip().lower(),
+                    *(str(a or "").strip().lower() for a in alt_labels if isinstance(a, str)),
+                }
+                if raw_lower not in known_lbls and norm_slug != slug and cid not in alias_mapped_set:
+                    alias_mapped_set.add(cid)
+                    alias_mapped_cids.append(cid)
+            else:
+                cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_slug)
+
+            lbls_for_cid = tag_labels_by_cid.setdefault(cid, [])
+            if pref_label not in lbls_for_cid:
+                lbls_for_cid.append(pref_label)
+
+            if cid not in wanted_cid_set:
+                wanted_cid_set.add(cid)
+                wanted_cids.append(cid)
+
+        added_cids = [cid for cid in wanted_cids if cid not in existing_cids]
+        removed_cids = sorted(existing_cids - wanted_cid_set)
+        return {
+            "matched": True,
+            "wanted_cids": wanted_cids,
+            "added_cids": added_cids,
+            "removed_cids": removed_cids,
+            "tag_labels_by_cid": tag_labels_by_cid,
+            "alias_mapped_cids": alias_mapped_cids,
+        }
+
+    @staticmethod
+    def _pg_relation_targets(
+        conn,
+        *,
+        org_id: str,
+        graph_id: str,
+        rel_type: str,
+        src_key: str,
+        src_label: str | None = None,
+        tgt_label: str | None = None,
+    ) -> list[str]:
+        """Read ``tgt_key`` values from ``public.relation`` for *(rel_type, src_key)*."""
+        sql = (
+            "SELECT tgt_key FROM public.relation "
+            "WHERE org_id = %s AND graph_id = %s "
+            "AND rel_type = %s AND src_key = %s"
+        )
+        params: list[Any] = [org_id, graph_id, rel_type, src_key]
+        if src_label is not None:
+            sql += " AND src_label = %s"
+            params.append(src_label)
+        if tgt_label is not None:
+            sql += " AND tgt_label = %s"
+            params.append(tgt_label)
+        with conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
+        return [
+            row[0]
+            for row in (rows or ())
+            if row and isinstance(row[0], str) and row[0]
+        ]
+
+    def _read_prior_tag_cids(
+        self,
+        proj: FalkorProjection | None,
+        entity_label: str,
+        entity_id: str,
+        *,
+        fallback_tags=None,
+    ) -> set[str]:
+        """Read current ``TAGGED`` Concept IDs for *(entity_label, entity_id)* from the truth store (#16498).
+
+        Consults Postgres ``public.relation`` when armed, else replays
+        ``EntityTagged`` / ``EntityUntagged`` (and ``ConceptSuperseded``
+        repoints) from the JSONL event log, and falls back to resolving
+        *fallback_tags* only when no edge-event history exists in the truth
+        store. Zero Cypher statements are issued.
+        """
+        from .concept_cache import DEFAULT_TOPIC_SCHEME_SLUG, ConceptCache
+        from .ids import deterministic_concept_id, normalize_tag_name
+
+        if not isinstance(entity_id, str) or not entity_id:
+            return set()
+
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            with self._open_pg_record() as conn:
+                return set(self._pg_relation_targets(
+                    conn,
+                    org_id=org_id,
+                    graph_id=graph_id,
+                    rel_type="TAGGED",
+                    src_key=entity_id,
+                    src_label=entity_label,
+                    tgt_label="Concept",
+                ))
+
+        cids: set[str] = set()
+        saw_edge_event = False
+        if getattr(self, "_event_log_path", None):
+            import json as _json
+
+            for raw_bytes in self._iter_journal_lines():
+                raw_b = raw_bytes.strip()
+                if not raw_b:
+                    continue
+                try:
+                    ev = _json.loads(raw_b)
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                etype = ev.get("type")
+                if etype in ("EntityTagged", "EntityUntagged"):
+                    ev_lbl = ev.get("entity_label") or ev.get("entityLabel")
+                    ev_eid = ev.get("entity_id") or ev.get("entityId")
+                    ev_cid = ev.get("concept_id") or ev.get("conceptId")
+                    if (
+                        ev_lbl == entity_label
+                        and ev_eid == entity_id
+                        and isinstance(ev_cid, str)
+                        and ev_cid
+                    ):
+                        saw_edge_event = True
+                        if etype == "EntityTagged":
+                            cids.add(ev_cid)
+                        else:
+                            cids.discard(ev_cid)
+                elif etype == "ConceptSuperseded":
+                    old_cid = ev.get("id")
+                    new_cid = ev.get("superseded_by") or ev.get("supersededBy") or ev.get("merged_into")
+                    if (
+                        isinstance(old_cid, str)
+                        and old_cid in cids
+                        and isinstance(new_cid, str)
+                        and new_cid
+                    ):
+                        cids.discard(old_cid)
+                        cids.add(new_cid)
+        if saw_edge_event:
+            return cids
+
+        if isinstance(fallback_tags, (list, tuple)) and fallback_tags:
+            cache = None
+            if proj is not None and getattr(proj, "g", None) is not None:
+                with contextlib.suppress(Exception):
+                    cache = ConceptCache.snapshot_for_projection(proj)
+            for tag in fallback_tags:
+                if not isinstance(tag, (str, int, float, bool)):
+                    continue
+                pref = str(tag).strip()
+                norm = normalize_tag_name(tag)
+                if not pref or not norm:
+                    continue
+                matched_cid = None
+                if cache is not None:
+                    hits = cache.resolve_by_label(pref)
+                    if hits:
+                        matched_cid = hits[0].id
+                cids.add(
+                    matched_cid
+                    or deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm)
+                )
+        return cids
+
     def _sync_entity_tags(
         self,
         proj: FalkorProjection,
@@ -18188,9 +18398,51 @@ class TortoiseSDK:
                 params={"eid": entity_id},
             ).result_set
         if not (exists_rows and exists_rows[0] and int(exists_rows[0][0]) > 0):
-            return proj._sync_entity_tags(
-                entity_label, entity_id, tags,
+            # #16498: an entity evicted from FalkorDB can still exist in the
+            # truth store (Postgres / unprojected journal). Verify record
+            # existence before short-circuiting so tag updates still resolve
+            # and journal SKOS Concepts + EntityTagged/Untagged into Postgres
+            # without mutating FalkorDB. Truly non-existent IDs stay refused.
+            rec_props: dict | None = None
+            if emit and (
+                self._pg_record_scope() is not None
+                or self._has_unprojected_jsonl_writes()
+            ):
+                rec_hits = self._lookup_nodes_by_label_in_record(
+                    [entity_id], labels=(entity_label,),
+                )
+                rec_props = rec_hits.get((entity_label, entity_id))
+            if rec_props is None:
+                return proj._sync_entity_tags(
+                    entity_label, entity_id, tags,
+                )
+            if concept_map is None:
+                resolved_map, skos_events = self._resolve_tags_for_sync(
+                    proj, tags, allow_llm=allow_llm,
+                )
+                if skos_events:
+                    _, failed_cids = self._commit_skos_tag_events(
+                        proj, skos_events, fold_in_graph=False,
+                    )
+                    if failed_cids:
+                        tags, resolved_map = self._exclude_failed_concept_tags(
+                            tags, resolved_map, failed_cids,
+                        )
+            else:
+                resolved_map = concept_map
+            prior_cids = self._read_prior_tag_cids(
+                proj,
+                entity_label,
+                entity_id,
+                fallback_tags=rec_props.get("tags"),
             )
+            res = self._plan_entity_tag_sync(
+                tags,
+                concept_map=resolved_map,
+                prior_cids=prior_cids,
+            )
+            self._emit_entity_tag_edge_events(entity_label, entity_id, res)
+            return res
 
         if concept_map is None:
             resolved_map, skos_events = self._resolve_tags_for_sync(
@@ -20264,14 +20516,13 @@ class TortoiseSDK:
             from . import record_serve
 
             with self._open_pg_record() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT tgt_key FROM public.relation "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND rel_type = 'mitigated_by' AND src_key = %s",
-                        (org_id, graph_id, op_id),
-                    )
-                    tgt_keys = [row[0] for row in cur.fetchall() if row and row[0]]
+                tgt_keys = self._pg_relation_targets(
+                    conn,
+                    org_id=org_id,
+                    graph_id=graph_id,
+                    rel_type="mitigated_by",
+                    src_key=op_id,
+                )
                 for mid in tgt_keys:
                     props = record_serve.read_node(
                         conn, org_id=org_id, graph_id=graph_id,
@@ -24472,6 +24723,16 @@ class TortoiseSDK:
                 estimated=True if _cache_denial.estimated else None,
             )
         if _cache_denial is not None:
+            if isinstance(_cp_tags_for_sync, (list, tuple)) and _cp_tags_for_sync:
+                # #16498: PointAdded and SKOS Concepts already landed in the
+                # truth store; journal EntityTagged so public.relation('TAGGED')
+                # lands in Postgres even while the FalkorDB cache fold is skipped.
+                _cp_denied_sync = self._plan_entity_tag_sync(
+                    _cp_tags_for_sync,
+                    concept_map=_cp_concept_map,
+                    prior_cids=(),
+                )
+                self._emit_entity_tag_edge_events("Point", pid, _cp_denied_sync)
             self._mark_cache_skipped_write()
             _logger.warning(
                 "create_point: the DERIVED cache DECLINED %s (#13829) — %s. "
@@ -30769,6 +31030,19 @@ class TortoiseSDK:
                         [id], labels=("Point",)).get(id)
                     _base_pt = dict(_rec_pt[1]) if _rec_pt is not None else {"id": id}
                     _base_pt.setdefault("id", id)
+                if _has_tags_update and isinstance(_sync_state.get("tags"), (list, tuple)):
+                    # #16498: ConceptSchemeUpserted/ConceptCreated + PointRevised
+                    # already committed above; reconcile EntityTagged/Untagged in
+                    # the truth store before returning on cache-fold denial.
+                    _denied_pre_cids = self._read_prior_tag_cids(
+                        proj, "Point", id, fallback_tags=_base_pt.get("tags"),
+                    )
+                    _denied_sync = self._plan_entity_tag_sync(
+                        _sync_state["tags"],
+                        concept_map=_sync_state["concept_map"],
+                        prior_cids=_denied_pre_cids,
+                    )
+                    self._emit_entity_tag_edge_events("Point", id, _denied_sync)
                 _receipt_pt = {**_base_pt, **emit_props}
                 # #16207: the null alias entries dropped from emit_props still
                 # cleared the stale snake property in the live `SET` map —
@@ -31142,6 +31416,28 @@ class TortoiseSDK:
             # `test_a_vanished_tagged_target_issues_no_tag_sync` and the
             # negative control `test_a_LANDED_update_still_runs_the_ep_side_
             # effects`.
+            if (not _promote_arm and _has_tags_update
+                    and _record_committed is True
+                    and isinstance(_sync_state.get("tags"), (list, tuple))
+                    and (self._pg_record_scope() is not None
+                         or self._has_unprojected_jsonl_writes())):
+                # #16498: evicted Point whose PointRevised + SKOS Concepts
+                # landed in the truth store while FalkorDB matched 0 rows.
+                # Verify record presence and emit EntityTagged/EntityUntagged
+                # without issuing any FalkorDB Cypher statements (#10473).
+                _evicted_pt_hit = self._lookup_nodes_in_record(
+                    [id], labels=("Point",),
+                ).get(id)
+                if _evicted_pt_hit is not None:
+                    _evicted_pre_cids = self._read_prior_tag_cids(
+                        proj, "Point", id, fallback_tags=_evicted_pt_hit[1].get("tags"),
+                    )
+                    _evicted_sync = self._plan_entity_tag_sync(
+                        _sync_state["tags"],
+                        concept_map=_sync_state["concept_map"],
+                        prior_cids=_evicted_pre_cids,
+                    )
+                    self._emit_entity_tag_edge_events("Point", id, _evicted_sync)
             return self._get_point(id)
 
         # Tag sync (#485): keep TAGGED edges consistent with the n.tags
@@ -31207,6 +31503,22 @@ class TortoiseSDK:
                     "added_cids": [cid for cid in _wanted_cids if cid not in _pre_cids],
                     "removed_cids": sorted(_pre_cids - _wanted_set),
                 }
+            elif (not _promote_arm and _record_committed is True
+                    and isinstance(_sync_state.get("tags"), (list, tuple))
+                    and (self._pg_record_scope() is not None
+                         or self._has_unprojected_jsonl_writes())):
+                _evicted_pt_hit = self._lookup_nodes_in_record(
+                    [id], labels=("Point",),
+                ).get(id)
+                if _evicted_pt_hit is not None:
+                    _evicted_pre_cids = self._read_prior_tag_cids(
+                        proj, "Point", id, fallback_tags=_evicted_pt_hit[1].get("tags"),
+                    )
+                    _sync_res = self._plan_entity_tag_sync(
+                        _sync_state["tags"],
+                        concept_map=_sync_state["concept_map"],
+                        prior_cids=_evicted_pre_cids,
+                    )
             self._emit_entity_tag_edge_events(
                 "Point",
                 id,
@@ -39618,31 +39930,63 @@ class TortoiseSDK:
         except Exception:
             reg_cache = None
 
-        active_cache = proj_cache if proj_cache is not None else reg_cache
+        caches = [c for c in (proj_cache, reg_cache) if c is not None]
         table = entity_type if entity_type in ("object", "subject", "point", "event", "source", "document") else None
         seed_cids: set[str] = set()
         for k in cleaned:
-            cid = resolve_kind_concept_id(
-                k,
-                table=table,
-                concept_cache=active_cache,
-                fallback_to_other=False,
-            )
-            if not cid and table is None:
+            cid = None
+            if caches:
+                for cache in caches:
+                    cid = resolve_kind_concept_id(
+                        k,
+                        table=table,
+                        concept_cache=cache,
+                        fallback_to_other=False,
+                    )
+                    if cid:
+                        break
+            else:
                 cid = resolve_kind_concept_id(
-                    k, concept_cache=active_cache, fallback_to_other=False,
+                    k,
+                    table=table,
+                    concept_cache=None,
+                    fallback_to_other=False,
                 )
             if cid:
                 seed_cids.add(cid)
         if not seed_cids:
             return []
-        if active_cache is not None:
-            out_cids: set[str] = set()
-            for cid in seed_cids:
-                downward = active_cache.read_filter_concepts(cid)
-                out_cids |= set(downward or (cid,))
-            return sorted(out_cids)
-        return sorted(seed_cids)
+        if not caches:
+            return sorted(seed_cids)
+        # #16498: consult BOTH proj_cache and reg_cache and union downward
+        # expansions across them so runtime/custom Concepts in proj_cache AND
+        # core/pack Type Scheme hierarchies in reg_cache are both honored (even
+        # when FalkorDB holds only a single runtime Topic Concept and unseeded
+        # Type Schemes). A Concept explicitly marked draft/deprecated in the
+        # live proj_cache is not resurrected by reg_cache during expansion.
+        out_cids: set[str] = set(seed_cids)
+        frontier: set[str] = set(seed_cids)
+        while frontier:
+            next_frontier: set[str] = set()
+            for cid in frontier:
+                for cache in caches:
+                    downward = cache.read_filter_concepts(cid)
+                    if not downward:
+                        continue
+                    for child_cid in downward:
+                        if child_cid in out_cids:
+                            continue
+                        if (
+                            cache is not proj_cache
+                            and proj_cache is not None
+                            and proj_cache._concepts.get(child_cid) is not None
+                            and not proj_cache.read_filter_concepts(child_cid)
+                        ):
+                            continue
+                        out_cids.add(child_cid)
+                        next_frontier.add(child_cid)
+            frontier = next_frontier
+        return sorted(out_cids)
 
     def _query_points_by_tag(self, tag: str, *,
                             entity_type: str = "point",
@@ -65841,6 +66185,33 @@ class TortoiseSDK:
             # `proj.apply` + post-fold graph edges.
             if _ce_cache_denial is not None:
                 _ce_ws: list = []
+                _ce_will_emit = (
+                    label == "Event"
+                    or event_type == "DocumentCreated"
+                    or (label == "Subject"
+                        and bool(event.get("name"))
+                        and event.get("type") == "SubjectAdded")
+                    or (label not in ("Event", "Subject")
+                        and event_type != "DocumentCreated"
+                        and bool(event.get("name"))
+                        and event.get("type") == "ObjectRegistered")
+                )
+                if (_ce_will_emit and event_type != "SourceCreated"
+                        and "tags" in props
+                        and isinstance(_ce_tags_for_sync, (list, tuple))):
+                    # #16498: journal SKOS Concept events before the entity
+                    # event without mutating FalkorDB so Concept rows land in
+                    # Postgres ahead of EntityTagged even under cache denial.
+                    _ce_concept_map, _ce_skos_events = self._resolve_tags_for_sync(
+                        proj, _ce_tags_for_sync,
+                    )
+                    _, _ce_failed_cids = self._commit_skos_tag_events(
+                        proj, _ce_skos_events, fold_in_graph=False,
+                    )
+                    if _ce_failed_cids:
+                        _ce_tags_for_sync, _ce_concept_map = self._exclude_failed_concept_tags(
+                            _ce_tags_for_sync, _ce_concept_map, _ce_failed_cids,
+                        )
                 if label == "Event":
                     _ce_committed = self._emit_event(
                         "EventRecorded",
@@ -65898,6 +66269,21 @@ class TortoiseSDK:
                         operation=f"create_{label.lower()}")
                 if _ce_committed is not True:
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                if (event_type != "SourceCreated"
+                        and "tags" in props
+                        and isinstance(_ce_tags_for_sync, (list, tuple))):
+                    tag_entity_label = "Source" if label == "Document" else label
+                    _ce_prior_cids = self._read_prior_tag_cids(
+                        proj, tag_entity_label, id_val,
+                    )
+                    _ce_denied_sync = self._plan_entity_tag_sync(
+                        _ce_tags_for_sync,
+                        concept_map=_ce_concept_map,
+                        prior_cids=_ce_prior_cids,
+                    )
+                    self._emit_entity_tag_edge_events(
+                        tag_entity_label, id_val, _ce_denied_sync,
+                    )
                 self._mark_cache_skipped_write()
                 _logger.warning(
                     "create_entity(%s): the DERIVED cache DECLINED %s (#16385) — %s. "
@@ -69489,6 +69875,19 @@ class TortoiseSDK:
                             # #16207: no explicit-null alias entry belongs in a
                             # journal state — that null is for the live `SET` map.
                             _other_pt_p = drop_null_kind_aliases(_other_pt_p)
+                            _ue_d_tags = _raw_tags_prop or []
+                            _ue_d_cmap: dict | None = None
+                            if _has_tags_prop and isinstance(_ue_d_tags, (list, tuple)):
+                                _ue_d_cmap, _ue_d_skos = self._resolve_tags_for_sync(
+                                    proj, _ue_d_tags,
+                                )
+                                _, _ue_d_failed = self._commit_skos_tag_events(
+                                    proj, _ue_d_skos, fold_in_graph=False,
+                                )
+                                if _ue_d_failed:
+                                    _ue_d_tags, _ue_d_cmap = self._exclude_failed_concept_tags(
+                                        _ue_d_tags, _ue_d_cmap, _ue_d_failed,
+                                    )
                             if _pr_updates or _pr_has_content:
                                 _pr_committed = self._emit_event(
                                     "PointRevised", id=_tjid,
@@ -69516,6 +69915,14 @@ class TortoiseSDK:
                                         [], operation="update_entity_point")
                                 if _em_pt_committed is not True:
                                     _raise_cache_fold_quota_exceeded(_ue_cache_denial)
+                            if _has_tags_prop and isinstance(_ue_d_tags, (list, tuple)):
+                                _ue_d_prior = self._read_prior_tag_cids(
+                                    proj, "Point", _tjid, fallback_tags=_tbase.get("tags"),
+                                )
+                                _ue_d_sync = self._plan_entity_tag_sync(
+                                    _ue_d_tags, concept_map=_ue_d_cmap, prior_cids=_ue_d_prior,
+                                )
+                                self._emit_entity_tag_edge_events("Point", _tjid, _ue_d_sync)
                             self._mark_cache_skipped_write()
                             _merged_pt = dict(_tbase)
                             _merged_pt.setdefault("id", _tjid)
@@ -69577,20 +69984,46 @@ class TortoiseSDK:
                                 )
                                 if _dg_cid_d:
                                     _lp["genreConceptId"] = _dg_cid_d
-                        if not _lp:
+                        if not _lp and not _has_tags_prop:
                             continue
-                        _em_committed = self._journal_entity_mutation(
-                            _tlbl, _tjid, classify_entity_mutation_op(_props_base),
-                            state=dict(_lp),
-                            provenance={"_skos_inferred": _inferred_type_axes(_props_base, _lp)},
-                        )
-                        if _em_committed is False:
-                            from .live_write import raise_write_not_landed
-                            raise_write_not_landed(
-                                _tjid, getattr(proj, "graph_name", None),
-                                [], operation="update_entity")
-                        if _em_committed is not True:
-                            _raise_cache_fold_quota_exceeded(_ue_cache_denial)
+                        _ue_d_tags = _raw_tags_prop or []
+                        _ue_d_cmap: dict | None = None
+                        if _has_tags_prop and isinstance(_ue_d_tags, (list, tuple)):
+                            if (not _lp
+                                    and self._get_event_log() is None
+                                    and self._pg_record_scope() is None):
+                                _raise_cache_fold_quota_exceeded(_ue_cache_denial)
+                            _ue_d_cmap, _ue_d_skos = self._resolve_tags_for_sync(
+                                proj, _ue_d_tags,
+                            )
+                            _, _ue_d_failed = self._commit_skos_tag_events(
+                                proj, _ue_d_skos, fold_in_graph=False,
+                            )
+                            if _ue_d_failed:
+                                _ue_d_tags, _ue_d_cmap = self._exclude_failed_concept_tags(
+                                    _ue_d_tags, _ue_d_cmap, _ue_d_failed,
+                                )
+                        if _lp:
+                            _em_committed = self._journal_entity_mutation(
+                                _tlbl, _tjid, classify_entity_mutation_op(_props_base),
+                                state=dict(_lp),
+                                provenance={"_skos_inferred": _inferred_type_axes(_props_base, _lp)},
+                            )
+                            if _em_committed is False:
+                                from .live_write import raise_write_not_landed
+                                raise_write_not_landed(
+                                    _tjid, getattr(proj, "graph_name", None),
+                                    [], operation="update_entity")
+                            if _em_committed is not True:
+                                _raise_cache_fold_quota_exceeded(_ue_cache_denial)
+                        if _has_tags_prop and isinstance(_ue_d_tags, (list, tuple)):
+                            _ue_d_prior = self._read_prior_tag_cids(
+                                proj, _tlbl, _tjid, fallback_tags=_tbase.get("tags"),
+                            )
+                            _ue_d_sync = self._plan_entity_tag_sync(
+                                _ue_d_tags, concept_map=_ue_d_cmap, prior_cids=_ue_d_prior,
+                            )
+                            self._emit_entity_tag_edge_events(_tlbl, _tjid, _ue_d_sync)
                         self._mark_cache_skipped_write()
                         _merged_e = dict(_tbase)
                         _merged_e.setdefault("id", _tjid)
@@ -69620,6 +70053,7 @@ class TortoiseSDK:
                     _out_pt["status"] = _ue_point_status_updated
                     return _out_pt
                 return {}
+            _matched_labels: set[str] = set()
             for label, _prop in _CANONICAL_ENTITY_ID_PROPS:
                 # ── #13626: the coverage-gated labels' graph vector is retired ──
                 # `embedding` is a caller-settable property on every one of these labels
@@ -69940,6 +70374,7 @@ class TortoiseSDK:
                     # `_upsert_point_props` (which is why it is not covered from
                     # there).
                     if res.result_set and res.result_set[0][0]:
+                        _matched_labels.add(label)
                         _warn_point_name_not_lexically_indexed(
                             point_props, door="update_entity")
                         if isinstance(_pt_kcid, str) and _pt_kcid.strip():
@@ -70122,6 +70557,7 @@ class TortoiseSDK:
                                     params={"id": id_val},
                                 ).result_set
                                 if _srow and _srow[0] and _srow[0][0]:
+                                    _matched_labels.add(label)
                                     tag_target_found = True
                                     self._sync_entity_tags(
                                         proj, label, _srow[0][0],
@@ -70131,6 +70567,7 @@ class TortoiseSDK:
                         continue
                     if not res.result_set:
                         continue
+                    _matched_labels.add(label)
                     if isinstance(label_props.get(match_prop), str):
                         # Same re-key case as the `id`-addressed branch above: the
                         # matched key is one this write rewrote.
@@ -70219,10 +70656,95 @@ class TortoiseSDK:
                         ),
                     )
                     if _has_tags_prop:
+                        tag_target_found = True
                         self._sync_entity_tags(
                             proj, label, _journal_id, _ue_tags,
                             emit=True, concept_map=_ue_concept_map,
                         )
+            _evicted_updated = False
+            _evicted_result: dict | None = None
+            if (_has_tags_prop
+                    and (self._pg_record_scope() is not None
+                         or self._has_unprojected_jsonl_writes())):
+                # #16498: an entity evicted from FalkorDB can still exist in the
+                # truth store (Postgres / unprojected journal). Resolve & commit
+                # SKOS Concepts + EntityTagged/EntityUntagged (and the entity's
+                # property revision) against the truth store without stranding
+                # FalkorDB nodes, while keeping genuinely non-existent IDs clean.
+                for _tlbl, _tjid, _tbase in self._lookup_entity_for_update_in_record(id_val):
+                    if _tlbl in _matched_labels:
+                        continue
+                    _ev_tags = _raw_tags_prop or []
+                    _ev_cmap: dict | None = None
+                    if isinstance(_ev_tags, (list, tuple)):
+                        _ev_cmap, _ev_skos = self._resolve_tags_for_sync(
+                            proj, _ev_tags,
+                        )
+                        _, _ev_failed = self._commit_skos_tag_events(
+                            proj, _ev_skos, fold_in_graph=False,
+                        )
+                        if _ev_failed:
+                            _ev_tags, _ev_cmap = self._exclude_failed_concept_tags(
+                                _ev_tags, _ev_cmap, _ev_failed,
+                            )
+                    if _tlbl == "Point":
+                        _ev_pt_props = drop_null_kind_aliases(dict(_props_base))
+                        if _ev_pt_props:
+                            _ev_pr_updates = {
+                                k: v for k, v in _ev_pt_props.items()
+                                if k in _PR_POINT_FIELDS
+                            }
+                            _ev_has_content = "content" in _ev_pt_props
+                            _ev_other_pt = {
+                                k: v for k, v in _ev_pt_props.items()
+                                if k not in _PR_POINT_FIELDS and k != "content"
+                            }
+                            if _ev_pr_updates or _ev_has_content:
+                                self._emit_event(
+                                    "PointRevised",
+                                    id=_tjid,
+                                    **({"new_content": _ev_pt_props["content"]} if _ev_has_content else {}),
+                                    **_ev_pr_updates,
+                                )
+                            if _ev_other_pt:
+                                self._journal_entity_mutation(
+                                    "Point", _tjid, "revise",
+                                    state=dict(_ev_other_pt),
+                                )
+                    else:
+                        _ev_lp = (
+                            _source_revision_props(_props_base)
+                            if _tlbl == "Source" else dict(_props_base)
+                        )
+                        _ev_lp = drop_null_kind_aliases(_ev_lp)
+                        if _ev_lp:
+                            self._journal_entity_mutation(
+                                _tlbl, _tjid, classify_entity_mutation_op(_props_base),
+                                state=dict(_ev_lp),
+                                provenance={
+                                    "_skos_inferred": _inferred_type_axes(_props_base, _ev_lp),
+                                    **({"_source_id_bound": True} if _tlbl == "Source" else {}),
+                                },
+                            )
+                    if isinstance(_ev_tags, (list, tuple)):
+                        _ev_prior = self._read_prior_tag_cids(
+                            proj, _tlbl, _tjid, fallback_tags=_tbase.get("tags"),
+                        )
+                        _ev_sync = self._plan_entity_tag_sync(
+                            _ev_tags, concept_map=_ev_cmap, prior_cids=_ev_prior,
+                        )
+                        self._emit_entity_tag_edge_events(_tlbl, _tjid, _ev_sync)
+                    tag_target_found = True
+                    _evicted_updated = True
+                    if _evicted_result is None:
+                        _ev_out = dict(_tbase)
+                        _ev_out.setdefault("id", _tjid)
+                        for _ek, _ev_val in _props_base.items():
+                            if _ev_val is None:
+                                _ev_out.pop(_ek, None)
+                            else:
+                                _ev_out[_ek] = _ev_val
+                        _evicted_result = _ev_out
         # ── #15691: mark the belief network, through the ONE mechanism ──
         # `_mark_dirty` (ep_dirty + the graph-wide epoch) is what every sibling
         # mutation path uses; this door was the gap. RUNS LAST, on the resolved
@@ -70239,6 +70761,8 @@ class TortoiseSDK:
         # exist is DEPENDENTS, and it is the one asserted in the tests.
         if _landed:
             self._mark_dirty(self._belief_point_ids(_landed))
+        elif _evicted_updated:
+            return self._get_entity(post_write_id) or (_evicted_result or {})
         elif _props_base or (_has_tags_prop and not tag_target_found):
             # A read by URL can find an unrelated Source even though the
             # guarded write found no target. Never acknowledge that as a hit.
@@ -75285,23 +75809,46 @@ class TortoiseSDK:
                     _initial_doc_guard_url=_initial_doc_guard_url,
                     _initial_doc_guard_metered=_initial_doc_guard_metered,
                 )
-            if _src_denial is None:
-                _src_concept_map: dict | None = None
-                _src_tags_for_sync = _source_tags
-                if isinstance(_source_tags, (list, tuple)):
-                    _src_concept_map, _src_skos = self._resolve_tags_for_sync(
-                        self._get_proj(), _source_tags,
+            _src_eff_denial = (
+                _src_denial if _src_denial is not None
+                else _published_cache_fold_denial()
+            )
+            _src_concept_map: dict | None = None
+            _src_tags_for_sync = _source_tags
+            if isinstance(_source_tags, (list, tuple)):
+                _src_proj = self._get_proj()
+                _src_concept_map, _src_skos = self._resolve_tags_for_sync(
+                    _src_proj, _source_tags,
+                )
+                # #16498: commit SKOS Concept events under cache-fold denial
+                # with fold_in_graph=False so Concept rows land in Postgres
+                # ahead of EntityTagged while mutating zero FalkorDB state.
+                _, _src_failed = self._commit_skos_tag_events(
+                    _src_proj, _src_skos, fold_in_graph=(_src_eff_denial is None),
+                )
+                if _src_failed:
+                    _src_tags_for_sync, _src_concept_map = self._exclude_failed_concept_tags(
+                        _source_tags, _src_concept_map, _src_failed,
                     )
-                    _, _src_failed = self._commit_skos_tag_events(self._get_proj(), _src_skos)
-                    if _src_failed:
-                        _src_tags_for_sync, _src_concept_map = self._exclude_failed_concept_tags(
-                            _source_tags, _src_concept_map, _src_failed,
-                        )
-                if isinstance(_src_tags_for_sync, (list, tuple)) and isinstance(result, dict) and result.get("id"):
+            if isinstance(_src_tags_for_sync, (list, tuple)) and isinstance(result, dict) and result.get("id"):
+                if _src_eff_denial is None:
                     self._sync_entity_tags(
                         self._get_proj(), "Source", result["id"], _src_tags_for_sync,
                         emit=True, concept_map=_src_concept_map,
                     )
+                else:
+                    _src_prior_cids = self._read_prior_tag_cids(
+                        self._get_proj(), "Source", result["id"],
+                    )
+                    _src_denied_sync = self._plan_entity_tag_sync(
+                        _src_tags_for_sync,
+                        concept_map=_src_concept_map,
+                        prior_cids=_src_prior_cids,
+                    )
+                    self._emit_entity_tag_edge_events(
+                        "Source", result["id"], _src_denied_sync,
+                    )
+            if _src_eff_denial is None:
                 # Write events invalidate the inheritance gate + reliability cache
                 self._invalidate_inheritance_gate_for_source(url)
                 self._clear_reliability_cache(url)
@@ -76138,7 +76685,27 @@ class TortoiseSDK:
                     source_id, getattr(_tier_denial, "detail", _tier_denial))
                 return {"url": url, "credibilityTier": tier, "sourceKind": skind}
             if not source.exists:
-                raise ValueError(f"Source {url} does not exist")
+                # #16498: fall back to the truth store on FalkorDB-evicted
+                # Sources during normal operation (not only under cache-fold
+                # denial). Raise ValueError only when absent from both stores.
+                _rec_src = self._lookup_source_by_url_in_record(url)
+                if _rec_src is None:
+                    raise ValueError(f"Source {url} does not exist")
+                skind = _rec_src.get("sourceKind")
+                concept = _rec_src.get("kindConceptId")
+                ingested = _rec_src.get("ingestedAt")
+                source_id = _rec_src.get("id") or url
+                url = _rec_src.get("url") or url
+                state = {"credibilityTier": tier}
+                if skind in TIER_PRIORS:
+                    state["sourceKind"] = tier
+                    state.update(_tier_concept_state(skind, concept))
+                seed = {"url": url, "sourceKind": skind, "kindConceptId": concept, "ingestedAt": ingested}
+                committed = self._journal_entity_mutation(
+                    "Source", source_id, "revise", state=state, provenance={"source_trust": seed})
+                if committed is not True:
+                    raise RuntimeError("manage_source_trust could not confirm the tier change in the journal or record")
+                return {"url": url, "credibilityTier": tier, "sourceKind": skind}
             source, skind, concept, ingested, _ = self._source_write_state(source)
             url = source.url
             state = {"credibilityTier": tier}
