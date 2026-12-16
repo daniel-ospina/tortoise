@@ -497,11 +497,8 @@ def test_layer_lists_still_read_an_off_vocabulary_kind_the_graph_carries(tmp_pat
 def test_layer_lists_admit_a_declared_kind_this_graph_does_not_carry(tmp_path):
     """An honest "you know nothing" is a COMPLETE EMPTY page, never a 400.
 
-    The second half is the trap this fix had to avoid: `known_kinds("subjectKind")`
-    answers the EMPTY set by design (`domain_loader._BUCKET_ATTRS["subjectKind"]
-    is None` — no `subjectKinds` list exists in the manifest schema), so a
-    bucket-read validator would 400 every subject filter, including the §5
-    vocabulary this asserts is admitted.
+    Covers core kinds (``goal``, ``core:team``) and pack-declared subject kinds
+    (``product-strategy:customer``, #16414) on a graph with zero rows of those kinds.
     """
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
         client.post("/v1/objects", json={"name": "ACME", "objectKind": "organisation"})
@@ -513,6 +510,11 @@ def test_layer_lists_admit_a_declared_kind_this_graph_does_not_carry(tmp_path):
         assert t.status_code == 200, t.text
         assert t.json()["subjects"] == [], t.json()
         assert t.json()["truncated"] is False, t.json()
+        # #16414: pack-declared subject kind on an empty graph (no customer rows yet)
+        c = client.get("/v1/subjects", params={"kind": "product-strategy:customer"})
+        assert c.status_code == 200, c.text
+        assert c.json()["subjects"] == [], c.json()
+        assert c.json()["truncated"] is False, c.json()
 
 
 def test_layer_lists_refuse_an_invented_NAMESPACE_but_read_a_carried_one(tmp_path):
@@ -533,7 +535,9 @@ def test_layer_lists_refuse_an_invented_NAMESPACE_but_read_a_carried_one(tmp_pat
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
         client.post("/v1/objects", json={"name": "ACME", "objectKind": "goal"})
         for route, kind in (("/v1/objects", "zzz:goal"),
-                            ("/v1/subjects", "zzz:team")):
+                            ("/v1/subjects", "zzz:team"),
+                            ("/v1/subjects", "zzz:customer"),
+                            ("/v1/subjects", "core:customer")):
             r = client.get(route, params={"kind": kind})
             assert r.status_code == 400, (route, kind, r.text)
             assert "kind must be one of " in r.json()["detail"], r.json()

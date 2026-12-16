@@ -17819,20 +17819,35 @@ def _paged(body_key: str, rows: list[dict], *, candidates: int,
 def _layer_kind_vocabulary(label: str) -> frozenset[str]:
     """The kinds ``label`` DECLARES — the set a refused ``kind`` filter lists.
 
-    ⛔ Deliberately NOT ``known_kinds("subjectKind")``. ``domain_loader``'s
-    subject bucket is EMPTY BY DESIGN — ``_BUCKET_ATTRS["subjectKind"] is None``
-    and ``_CORE_KINDS_BY_BUCKET["subjectKind"] == frozenset()``, because the
-    manifest v3 schema has no ``subjectKinds`` list — so reading it here would
-    answer ``set()`` and 400 EVERY subject filter, the whole
-    ``/v1/subjects?kind=`` surface included. §5's vocabulary is
-    :func:`tortoise.kind_layers.subject_kind_names`, and that is also what
-    ``declared_layers`` asks (``declares_subject``); the two must not diverge.
+    For ``Subject``: §5's core vocabulary (:func:`tortoise.kind_layers.subject_kind_names`,
+    namespaced as ``core:*`` so ``_names_this_layer`` admits both ``core:team`` and bare
+    ``team`` without letting ``core:<pack-kind>`` pass) union pack-declared ``subject_kinds``
+    in their exact namespaced ``<ns>:<kind>`` form (#16414) — so
+    ``GET /v1/subjects?kind=product-strategy:customer`` returns 200 on an empty graph while
+    unregistered namespaces like ``zzz:customer`` still 400.
+
+    For ``Source``: core/registered source kinds plus pack-declared ``source_kinds``
+    (including exact namespaced ``<ns>:<kind>`` spellings).
     """
+    from tortoise.domain_loader import _get_registry, known_kinds
     from tortoise.kind_layers import KIND_PROP, subject_kind_names
 
     if label == "Subject":
-        return subject_kind_names()
-    from tortoise.domain_loader import known_kinds
+        vocab: set[str] = set(subject_kind_names())
+        reg = _get_registry()
+        if reg is not None:
+            for ns, pack in reg.packs.items():
+                for k in getattr(pack, "subject_kinds", ()) or ():
+                    vocab.add(f"{ns}:{k}")
+        return frozenset(vocab)
+    if label == "Source":
+        vocab = set(known_kinds("sourceKind"))
+        reg = _get_registry()
+        if reg is not None:
+            for ns, pack in reg.packs.items():
+                for k in getattr(pack, "source_kinds", ()) or ():
+                    vocab.add(f"{ns}:{k}")
+        return frozenset(vocab)
 
     return frozenset(known_kinds(KIND_PROP[label.lower()]))
 

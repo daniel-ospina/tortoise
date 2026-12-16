@@ -2153,6 +2153,8 @@ class TestCoreHierarchy:
             "eventKinds": {"Event", "core:Event"},
             "documentKinds": set(),
             "actionKinds": set(),
+            "subjectKinds": {"Subject", "core:Subject"},
+            "sourceKinds": {"Source", "core:Source"},
         }
         cat_of: dict[str, str] = {}
         for cat, kinds in by_cat.items():
