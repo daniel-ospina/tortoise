@@ -12821,20 +12821,9 @@ class FalkorProjection(
             ev = self._norm(raw_ev)
             t = ev.get("type")
             if t == "ConceptSchemeUpserted":
-                cid = ev.get("id")
-                if isinstance(cid, str) and cid:
-                    concepts_meta[cid] = {
-                        "id": cid,
-                        "scheme_id": cid,
-                        "scheme_role": ev.get("role") or "topic",
-                        "scheme_slug": ev.get("slug") or DEFAULT_TOPIC_SCHEME_SLUG,
-                        "slug": ev.get("slug") or "",
-                        "pref_label": ev.get("title") or ev.get("slug") or cid,
-                        "alt_labels": (),
-                        "status": "live",
-                        "origin": ev.get("origin") or "runtime",
-                        "superseded_by": None,
-                    }
+                # Schemes are not Concepts (even when their id/slug is the
+                # default topic scheme) — never index them in `concepts_meta`.
+                continue
             elif t == "ConceptCreated":
                 cid = ev.get("id")
                 if isinstance(cid, str) and cid:
@@ -12879,6 +12868,21 @@ class FalkorProjection(
                            or ev.get("merged_into") or ev.get("mergedInto"))
                     if isinstance(sup, str) and sup:
                         meta["superseded_by"] = sup
+                        extra = ev.get("absorbed_alt_labels", ev.get("absorbedAltLabels"))
+                        if sup in concepts_meta and extra is not None:
+                            from tortoise.cache_projection import normalize_skos_alt_labels
+
+                            tgt = concepts_meta[sup]
+                            t_pref = " ".join(str(tgt.get("pref_label") or "").strip().lower().split())
+                            existing = normalize_skos_alt_labels(tgt.get("alt_labels"))
+                            merged: list[str] = []
+                            seen: set[str] = set()
+                            for lbl in (*existing, *normalize_skos_alt_labels(extra)):
+                                norm = " ".join(lbl.strip().lower().split())
+                                if norm and norm != t_pref and norm not in seen:
+                                    seen.add(norm)
+                                    merged.append(lbl)
+                            tgt["alt_labels"] = tuple(merged)
             elif t == "EntityTagged":
                 elbl = ev.get("entity_label") or ev.get("entityLabel")
                 eid = ev.get("entity_id") or ev.get("entityId")

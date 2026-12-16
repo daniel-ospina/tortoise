@@ -859,7 +859,10 @@ def scan_cache_skos_edges(
             if isinstance(lbl, str) and _valid_skos_edge_endpoints(rel_type, lbl)
         ]
         if not matching_labels:
-            continue
+            raise ReconciliationUnavailable(
+                f"a cache SKOS {rel_type!r} edge has no valid source label "
+                f"({a_labels!r}) — divergence is UNKNOWN, not zero"
+            )
         for src_label in matching_labels:
             src_key = a_id if isinstance(a_id, str) and a_id else (
                 a_event_id if src_label == "Event" and isinstance(a_event_id, str) and a_event_id

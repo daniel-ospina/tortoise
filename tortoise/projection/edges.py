@@ -2145,7 +2145,6 @@ class _EdgeHandlers:
             if isinstance(hints_map, dict) and isinstance(tags, (list, tuple)):
                 pt_hints = hints_map.get(point_id)
                 if pt_hints:
-                    cur_seq = getattr(self, "_replay_seq", -1)
                     derived: dict = {}
                     for tag in tags:
                         if not isinstance(tag, (str, int, float, bool)):
@@ -2161,12 +2160,12 @@ class _EdgeHandlers:
                         ]
                         if not matches:
                             continue
-                        chosen = None
-                        if isinstance(cur_seq, int) and cur_seq >= 0:
-                            after = [m for m in matches if m[0] >= cur_seq]
-                            chosen = after[0][1] if after else matches[-1][1]
-                        else:
-                            chosen = matches[0][1]
+                        # Entries are seq-sorted; the node's tag resolution is
+                        # the LATEST one recorded for this label (rebuild pass 2
+                        # wires edges from the final snapshot, so an earlier
+                        # PointAdded hint must not overwrite a later
+                        # PointRevised resolution).
+                        chosen = matches[-1][1]
                         derived[tag] = chosen
                         derived[lbl] = chosen
                     if derived:

@@ -3944,6 +3944,7 @@ def _fold_journal_skos(
         candidates.sort()
         return _resolve_superseded_concept_id(concepts, candidates[0][2])
 
+    deferred_concept_links: list[tuple[dict, dict]] = []
     for seq, raw in enumerate(events):
         if not isinstance(raw, dict):
             continue
@@ -3956,7 +3957,15 @@ def _fold_journal_skos(
             _apply_skos_concept_node_event(ev, schemes, concepts)
             _apply_skos_superseded_repoint(ev, concepts, edges)
         elif t == "ConceptLinked":
-            _apply_skos_concept_linked(raw, ev, concepts, edges)
+            _lsrc = ev.get("src_id") or ev.get("srcId") or ev.get("src")
+            _ltgt = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
+            if (
+                not isinstance(_lsrc, str) or _lsrc not in concepts
+                or not isinstance(_ltgt, str) or _ltgt not in concepts
+            ):
+                deferred_concept_links.append((raw, ev))
+            else:
+                _apply_skos_concept_linked(raw, ev, concepts, edges)
         elif t in (
             "PointAdded", "PointRevised", "PointPromoted",
             "OperatorAdded", "OperatorPromoted",
@@ -4093,6 +4102,12 @@ def _fold_journal_skos(
             if _is_suppressed(elbl, eid, seq):
                 continue
             edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", cid), None)
+
+    # Forward-referenced ConceptLinked (target concepts created later in the
+    # journal) are retried after the chronological pass, matching
+    # recover_from_log / rebuild_all's forward-reference contract (#16499).
+    for _lraw, _lev in deferred_concept_links:
+        _apply_skos_concept_linked(_lraw, _lev, concepts, edges)
 
     # Materialize HAS_KIND and HAS_GENRE for surviving modeled entities whose
     # target Concept exists in the final folded vocabulary.
@@ -4511,10 +4526,20 @@ def check_consistency(log_path: str, projection, *,
     # cannot hide under `hash_match`).
     # Being graph-only, it is storable and comparable across runs; the verdict
     # itself is the field-aware comparison above, never a digest equality.
+    _base_s, _base_c, _base_e = _shipped_skos_baseline()
+
+    def _only_shipped_baseline(gmap: Mapping, base: Mapping) -> bool:
+        return all(k in base and base[k] == v for k, v in (gmap or {}).items())
+
+    _graph_optional_shipped = (
+        _only_shipped_baseline(graph_skos.get("schemes") or {}, _base_s)
+        and _only_shipped_baseline(graph_skos.get("concepts") or {}, _base_c)
+        and _only_shipped_baseline(graph_skos.get("edges") or {}, _base_e)
+    )
     db_hash = _digest(_graph_fingerprint(
         graph_view, uncarried, retracted,
         skos_view=graph_skos,
-        optional_shipped_skos=bool(journal_skos.get("optional_shipped_skos")),
+        optional_shipped_skos=_graph_optional_shipped,
     ))
 
     stored, state_error, state_superseded_format = (

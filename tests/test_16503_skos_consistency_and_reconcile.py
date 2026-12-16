@@ -1344,3 +1344,145 @@ def test_consistency_skos_chronological_retype_reupsert_url_source_and_supersede
         assert f"HAS_GENRE:Source:{url_only_sid}->Concept:{c_doc_spec}" in missing_keys
     finally:
         proj.close()
+
+
+def test_consistency_skos_forward_link_absorbed_alias_scheme_and_invalid_edge(tmp_path):
+    """#16503 review R3: forward ConceptLinked parity, ConceptSuperseded absorbed
+    alias hints, scheme-as-concept exclusion, and invalid-shape edge fail-closed."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+    from tortoise.record_reconcile import ReconciliationUnavailable
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "r3")
+
+    scheme_id = deterministic_scheme_id("custom:r3")
+    child = deterministic_concept_id("custom:r3", "child")
+    parent = deterministic_concept_id("custom:r3", "parent")
+    old = deterministic_concept_id("custom:r3", "old")
+    target = deterministic_concept_id("custom:r3", "target")
+    topic_placeholder = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "topics")
+
+    events = [
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "custom:r3",
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "R3",
+        },
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Topics",
+        },
+        # Forward reference: the link precedes both ConceptCreated events.
+        {
+            "type": "ConceptLinked",
+            "src_id": child,
+            "tgt_id": parent,
+            "rel_type": "BROADER",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": child,
+            "scheme_id": scheme_id,
+            "slug": "child",
+            "pref_label": "Child",
+            "origin": "runtime",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": parent,
+            "scheme_id": scheme_id,
+            "slug": "parent",
+            "pref_label": "Parent",
+            "origin": "runtime",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": old,
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": "old",
+            "pref_label": "Old",
+            "origin": "runtime",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": target,
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": "target",
+            "pref_label": "Target",
+            "origin": "runtime",
+        },
+        {
+            "type": "ConceptSuperseded",
+            "id": old,
+            "merged_into": target,
+            "absorbed_alt_labels": ["Old Alias"],
+        },
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "p-alias",
+                "content": "Tagged by absorbed alias",
+                "pointKind": "statement",
+                "status": "live",
+                "tags": ["Old Alias"],
+            },
+        },
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "p-scheme",
+                "content": "Tag equals scheme title",
+                "pointKind": "statement",
+                "status": "live",
+                "tags": ["Topics"],
+            },
+        },
+    ]
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        _rec = consistency.recover_from_log(str(events_dir), proj)
+        assert _rec["recovered"] is True, _rec
+        rec = consistency.check_consistency(log_path, proj)
+        assert rec["ok"] is True, rec
+        assert rec["skos_ok"] is True, rec
+        assert proj.g.query(
+            "MATCH (:Point {id:'p-alias'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
+            params={"cid": target},
+        ).result_set == [[1]]
+        assert proj.g.query(
+            "MATCH (:Point {id:'p-scheme'})-[r:TAGGED]->(:Concept {id:$cid}) RETURN count(r)",
+            params={"cid": topic_placeholder},
+        ).result_set == [[1]]
+        # Rebuild resolves the same hints (absorbed alias + scheme exclusion).
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        rebuilt = consistency.check_consistency(log_path, proj)
+        assert rebuilt["ok"] is True, rebuilt
+        assert rebuilt["skos_ok"] is True, rebuilt
+
+        # An extra edge whose (source label, relation) shape is invalid for the
+        # SKOS contract must fail closed, not be skipped.
+        proj.g.query(
+            "MATCH (c:Concept {id:$a}) CREATE (c)-[:TAGGED {_bad:true}]->(c)",
+            params={"a": target},
+        )
+        try:
+            rr.scan_cache_skos_edges(proj.g)
+        except ReconciliationUnavailable:
+            pass
+        else:
+            raise AssertionError("invalid-shape SKOS edge was silently ignored")
+    finally:
+        proj.close()
