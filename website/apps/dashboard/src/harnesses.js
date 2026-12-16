@@ -428,7 +428,7 @@ export function captureInstallNote({ heading, inert, stays, optIn = true }) {
   return `# ${heading}
 # ${consent.join('\n# ')}
 # Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can
-# only refuse a file — the server answers 409 while it is off (Memory sources >
+# only refuse a file — the server answers 409 while it is off (Data sources >
 # Agent sessions). It never enables capture.`
 }
 
@@ -459,7 +459,7 @@ export const CLAUDE_CAPTURE_NOTE = `${captureInstallNote({
 // `tortoise/pi-hooks/README.md` §Migration is the measured record, #3512.)
 // The server can still refuse the capture
 // POST with a 409 while the organization has agent sessions switched off
-// (Memory sources > Agent sessions). The extension fires an install-probe on
+// (Data sources > Agent sessions). The extension fires an install-probe on
 // load (harness + timestamp only, no content) and files the session when it
 // ends. It has no agent-infra dependency; the INSTALL step uses the local
 // `tortoise` CLI, and the record names that command rather than scripting a
@@ -874,7 +874,7 @@ chmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hoo
 // pinnable. It is `''` at render while HARNESS_CAPTURE_SUPPORT['claude-web'] is
 // false, so no rendered-value assertion and no snapshot can reach it.
 export const CLAUDE_WEB_FILING =
-  `4) Session filing — nothing is filed unless you call it, and your team's Agent sessions toggle (Memory sources > Agent sessions; default ON, ToS-covered, #1927) can refuse the file with a 409 — this path has no automatic capture. At the end of a conversation, call tortoise_session_capture(conversation=<this conversation>, harness='claude-web') to file it. If the call fails (disabled, quota, or provider limits), tell me it wasn't filed and don't retry.`
+  `4) Session filing — nothing is filed unless you call it, and your team's Agent sessions toggle (Data sources > Agent sessions; default ON, ToS-covered, #1927) can refuse the file with a 409 — this path has no automatic capture. At the end of a conversation, call tortoise_session_capture(conversation=<this conversation>, harness='claude-web') to file it. If the call fails (disabled, quota, or provider limits), tell me it wasn't filed and don't retry.`
 
 // #1728 Slice 3 (Task 16/17): per-harness disabled-with-reason copy for the
 // sessions rows — pinned in the plan (web = "session capture for web is in

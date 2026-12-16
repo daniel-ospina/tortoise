@@ -1310,7 +1310,7 @@ than importing raw historical transcripts, and ingest each one with
 
 ### The off-switch is ONE shared fact, never re-typed
 
-Recorded at `Settings → Memory sources → Agent sessions` (the
+Recorded at `Settings → Data sources → Agent sessions` (the
 `id="settings-memory-heading"` home of the four source toggles) — NOT
 `Settings → Captured sessions`, which is the view/delete home and holds no
 toggle. The label is declared once, in the disclosure's single source of truth
@@ -1347,7 +1347,7 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   recording via `tortoise inject status|on|off|set --harness <harness>`, a
   restrict-only `<repo>/.tortoise-settings.json`, or `export TORTOISE_INJECT=0`
   for a single session. Organization owners/admins can also enforce a server-side
-  Organization → Graph ceiling in Settings → Memory sources and the Graphs tab
+  Organization → Graph ceiling in Settings → Data sources and the Graphs tab
   (Org-OFF overrides Graph-ON; manual CLI/API reads and MCP tools stay
   available).
 - **`tortoise record on --harness <harness>`** is its inverse: installs the
@@ -1388,7 +1388,7 @@ The hosted wizard asks this at step 3, before `done`. The self-hosted prompt
 asks the **same question, in the same order**, so the two surfaces expose
 **equivalent** capture behaviour (epic #1714 R12/J8). Ask it as a setting, not
 a consent gate — every source is optional and reversible, and the user can
-change it any time from `Settings → Memory sources`.
+change it any time from `Settings → Data sources`.
 
 > **Self-hosted caveat:** the question is asked the same way, and the FIRST tile
 > (`session_recording`, section 5) is a **real, observable switch** on a
@@ -1751,9 +1751,9 @@ Contract notes:
   The off-switch stays quiet-409 (no re-gate, #1927).
 - **Destination (#2002):** `Settings → Captured sessions` — the capture
   view/delete home (`<h3 id="settings-capture-heading">`). NOT
-  `Settings → Memory sources`, which is the SIBLING home holding the four
-  source toggles: it lists no sessions and offers no delete. The epic design
-  docs (#1976 §W4/W6) describe it as "Memory sources → Agent sessions", but
+  `Settings → Data sources`, which is the SIBLING home holding the four
+  source toggles: it lists no sessions and offers no delete. Earlier epic
+  design docs (#1976 §W4/W6) nested it under the source toggles section, but
   #2180 shipped both homes as siblings, so the announcement names the
   view/delete home directly. Do not "restore" the older wording.
 - **Checkpoint:** the announcement's completion writes the `capture-disclosed`
