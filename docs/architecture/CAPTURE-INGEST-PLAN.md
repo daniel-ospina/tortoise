@@ -28,19 +28,22 @@ parking lot is not a second store; **it is undelivered work**.
 
 ## 1. The map — every writer, queue, sink, drain and retry path
 
-**⚠️ Code citations — revision pin (#14707 review P3).** Every `file.py:NNNN` reference in this document was
-written against the tree this plan was drafted in, and it DRIFTED before the code landed. Re-pointed once more
-at the shipped head: `_CAPTURE_MAX_IN_FLIGHT` `:453`, `_reserve_capture_slot` `:1815` (refusal at `:1858`),
-`_CAPTURE_CAPACITY_CODE` `:539`, `POST /v1/sessions` `:24855`. Follow STORAGE-ARCHITECTURE's rule: **the symbol
-name is authoritative, the line number is a convenience.** Read `POST /v1/sessions` / `_reserve_capture_slot` /
-`_capture_session_impl` / `_capture_intake_*` by name, never by number.
+**⚠️ Code citations — SYMBOL-pinned, never line-pinned (#14707 review P3).** This document cites code by
+SYMBOL. Absolute line numbers here were written against the tree the plan was drafted in and drifted with every
+landed insertion — the last re-point (`_CAPTURE_MAX_IN_FLIGHT` `:453`, `_reserve_capture_slot` `:1815` /
+`:1858`, `_CAPTURE_CAPACITY_CODE` `:539`, `POST /v1/sessions` `:24855`) was wrong on all five at the head that
+carried it, and a line pin's only repair is another re-pin: the re-pin treadmill `AGENTS.md` puts out of docs
+(17 citation re-pins in one 60-PR window, #15323). So the line numbers are DELETED rather than re-derived.
+Read `_CAPTURE_MAX_IN_FLIGHT` / `_reserve_capture_slot` / `_CAPTURE_CAPACITY_CODE` / `POST /v1/sessions` /
+`_capture_session_impl` / `_capture_intake_*` by NAME — per STORAGE-ARCHITECTURE, **the symbol name is
+authoritative**.
 
 ### 1.1 The producers (two, and they are being reduced to one)
 
 | Producer | Writes | When | Where it is decided |
 |---|---|---|---|
-| `tortoise/pi-hooks/tortoise-capture.ts` — the product seam | `~/.tortoise/capture-spool/entries/` (`SPOOL_DIR`, `:1557`) | per turn, then drained | the normal path (#3575) |
-| `agent-infra/extensions/reflect-hook.ts` — the second producer | `~/.tortoise/session-events/` | **only on a failed POST** | `session_events_drain.py:160` |
+| `tortoise/pi-hooks/tortoise-capture.ts` — the product seam | `~/.tortoise/capture-spool/entries/` (`SPOOL_DIR`) | per turn, then drained | the normal path (#3575) |
+| `agent-infra/extensions/reflect-hook.ts` — the second producer | `~/.tortoise/session-events/` | **only on a failed POST** | `session_events_drain.py` (`default_session_events_dir`) |
 
 `#14342`'s second comment already proved, turn-for-turn, that the second producer is a **duplicate**
 (265/265 spool sessions also present there; 179 byte-identical, the other 86 differ only in the
@@ -52,7 +55,7 @@ longer gets written is what makes "with a queue there is nothing to park" true.
 
 | Surface | Code | Role |
 |---|---|---|
-| spool entry lifecycle | `tortoise/capture_spool.py` — `CAPTURE_CAPACITY_CODE:165`, `DRAIN_MAX_IN_FLIGHT:206`, `DRAIN_CAPACITY_YIELDS`, `attempts`/backoff, "nothing charged to an attempt" at `:628` | the disk queue; an unfiled entry is the only copy of a conversation |
+| spool entry lifecycle | `tortoise/capture_spool.py` — `CAPTURE_CAPACITY_CODE`, `DRAIN_MAX_IN_FLIGHT`, `DRAIN_CAPACITY_YIELDS`, `attempts`/backoff, the "nothing charged to an attempt" refund arm | the disk queue; an unfiled entry is the only copy of a conversation |
 | drain claim | `tortoise/drain_claim.py` — `refs`-free claim file, one drainer per box | **serialises** the drain (D1, `da82ece422`) |
 | legacy parking-lot drain | `tortoise/session_events_drain.py` — `CURSOR_FILE` | the only thing that could recover `session-events/`; has never completed a pass (`store_sync` reported `cli_missing`) |
 | store-sync backstop | `tortoise/store_sync.py` — `cli_missing` | the "no CLI on this box" failure that left the parking lot un-drained |
@@ -67,14 +70,14 @@ retry, and the retry is what fills the parking lot.
 
 | Surface | Code | What it does |
 |---|---|---|
-| capacity | `hosted_api.py:453` `_CAPTURE_MAX_IN_FLIGHT = max(1, min(env, 16))`, default 8 | bound on concurrent captures |
-| admission gate | `hosted_api.py:1815` `_reserve_capture_slot`, refusal at `:1858` | **refuses** at capacity, typed body (`_CAPTURE_CAPACITY_CODE:539`); the count happens at the DOOR that answers it, not in the slot |
-| route | `hosted_api.py:24855` `POST /v1/sessions`; admission before any state is written | the door |
+| capacity | `hosted_api.py` `_CAPTURE_MAX_IN_FLIGHT = max(1, min(env, 16))`, default 8 | bound on concurrent captures |
+| admission gate | `hosted_api.py` `_reserve_capture_slot` (its refusal arm) | **refuses** at capacity, typed body (`_CAPTURE_CAPACITY_CODE`); the count happens at the DOOR that answers it, not in the slot |
+| route | `hosted_api.py` `POST /v1/sessions` (`capture_session`); admission before any state is written | the door |
 | record phase | `_write_session_and_turns` (:Session MERGE + turn :Point nodes), sessionCaptured `:Event` mint, `:Source` materialization | **durable, and it completes before the ack** |
 | ack/complete split | #14261 — `_capture_phase_view` phase `queued`, the accepted-body builder returns `status: accepted`, `extraction.phase`, `status_url`, HTTP 200 | ack without waiting for the model call |
 | tail | `_extract_capture` — a closure over the record-phase locals (`body.conversation`, `_turn_texts`) | the ~19 s model call |
 | tail registry | `_CAPTURE_TAIL_TASKS` (in-process `asyncio` set) | keeps the task alive; **not durable** |
-| phase retirement | `:25147` `_clear_capture_phase`, `_capture_abandoned_marker` (`capture_ok=false`) at `:25075` | every exit retires the claim (#14232 review F2) |
+| phase retirement | `_clear_capture_phase`, `_capture_abandoned_marker` (`capture_ok=false`) | every exit retires the claim (#14232 review F2) |
 | worker pool | `_CAPTURE_EXECUTOR` = `TORTOISE_CAPTURE_WORKERS`, default **4**, max 8 | the real execution concurrency |
 | read surface | `GET /v1/sessions/{id}` → `session_projection.session_extraction_status` | **per-item status already exists** |
 
@@ -181,7 +184,7 @@ placement this document used to specify, and §9.1 forbids it.
 `intake: {item_id, position, depth}`. The in-budget path is **unchanged** — 200 and today's receipt —
 so this is additive.
 
-**Why 202 and not 429:** 202 is in the client's `landed` band (`tortoise-capture.ts:4093`,
+**Why 202 and not 429:** 202 is in the client's `landed` band (`tortoise-capture.ts` — the `landed` band
 `2xx`; `capture_spool` treats any 2xx as filed), so both legs file the entry without a retry, and the
 body says the same thing the ACK already says. `item_id` is what an operator quotes when asking "where
 did turn N go"; `position` is the queue depth ahead of it, which is the only honest ETA we have.
@@ -192,7 +195,7 @@ captured more than once.
 
 ### D3 — Backpressure by depth, and what happens at the ceiling
 
-**Chosen:** the ceiling is a **depth**, not a refusal, and **it never refuses**. `_CAPTURE_QUEUE_MAX_DEPTH`
+**Chosen:** the ceiling is a **depth**, not a refusal, and **it never refuses**. `CAPTURE_QUEUE_MAX_DEPTH`
 (default 512) is a **PUBLISHING** threshold: below it the drain runs at `_CAPTURE_MAX_IN_FLIGHT`; at or above
 it the drain keeps running (nothing is dropped) and the condition is **published** on the 202's `intake`
 block (`depth`, `over_depth`, `position`) so the shape is visible instead of turning into a 429 the agent
