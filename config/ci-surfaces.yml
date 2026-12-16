@@ -4352,6 +4352,7 @@ surfaces:
   # #16501: the hosted `format=tortoise` export reads nodes/SKOS/edges from the
   # Postgres record on a record-reading rung (`tortoise/hosted_api.py`).
   - test_16501_hosted_tortoise_export_record.py
+  - test_16500_record_serve_skos_tags.py
   - test_16504_dream_consolidate_topics_pg_denial.py
   - test_business_mapping_extractor.py
   - test_ci_cache_restore_bounds_14515.py

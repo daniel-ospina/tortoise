@@ -234,10 +234,14 @@ __all__ = [
     "open_record",
     "parity_difference",
     "point_residency",
+    "read_concept_cache",
+    "read_entities_by_tag",
     "read_entity",
     "read_node",
     "read_nodes_batch",
     "read_point",
+    "read_points_filtered",
+    "read_topic_tags",
     "reset_fallback_counts",
     "residency_armed",
     "serve_entity",
@@ -1655,6 +1659,371 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
         if props is not None:
             return props
     return None
+
+
+# ── SKOS taxonomy & tag record reads (#16500) ───────────────────────────────
+
+_TAG_VALID_ENTITY_TYPES: tuple[str, ...] = (
+    "point", "operator", "object", "subject", "event", "source", "document",
+    "all", "any",
+)
+
+
+def _scoped_read_cursor(conn: Any, org_id: str,
+                        cur: Any = None) -> tuple[Any, bool]:
+    """Return ``(cursor, owned)`` with RLS tenant scope and statement timeout."""
+    if cur is not None:
+        return cur, False
+    from .record_projection import scope_connection
+
+    scoped = scope_connection(conn, org_id)
+    try:
+        _rows(
+            scoped,
+            "SELECT set_config('statement_timeout', %s, true)",
+            (str(int(RECORD_STATEMENT_TIMEOUT_MS)),),
+        )
+    except Exception:
+        with contextlib.suppress(Exception):
+            scoped.close()
+        raise
+    return scoped, True
+
+
+def read_concept_cache(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    cur: Any = None,
+) -> Any:
+    """Hydrate a :class:`ConceptCache` from Postgres SKOS record tables (#16500)."""
+    from .concept_cache import ConceptCache
+
+    scoped, owned = _scoped_read_cursor(conn, org_id, cur)
+    try:
+        return ConceptCache.load_from_record(
+            scoped, org_id=org_id, graph_id=graph_id,
+        )
+    finally:
+        if owned:
+            with contextlib.suppress(Exception):
+                scoped.close()
+
+
+def read_topic_tags(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    cur: Any = None,
+) -> list[dict[str, Any]]:
+    """All live Topic Concepts with distinct tagged-entity counts from Postgres (#16500).
+
+    Matches the exact return shape of ``TortoiseSDK._list_tags``:
+    ``[{"name": str, "count": int, "id": str, "slug": str}, ...]`` sorted by ``name``.
+    """
+    from .concept_cache import DEFAULT_TOPIC_SCHEME_ID
+
+    scoped, owned = _scoped_read_cursor(conn, org_id, cur)
+    try:
+        rows = _rows(
+            scoped,
+            "SELECT c.pref_label AS name, "
+            "       COUNT(DISTINCT (r.src_label, r.src_key)) "
+            "           FILTER (WHERE r.src_key IS NOT NULL) AS count, "
+            "       c.id AS id, "
+            "       c.slug AS slug "
+            "FROM public.concept c "
+            "LEFT JOIN public.concept_scheme s "
+            "  ON s.org_id = c.org_id "
+            " AND s.graph_id = c.graph_id "
+            " AND s.id = c.scheme_id "
+            "LEFT JOIN public.relation r "
+            "  ON r.org_id = c.org_id "
+            " AND r.graph_id = c.graph_id "
+            " AND r.rel_type = 'TAGGED' "
+            " AND r.tgt_label = 'Concept' "
+            " AND r.tgt_key = c.id "
+            "WHERE c.org_id = %s "
+            "  AND c.graph_id = %s "
+            "  AND (c.scheme_id = %s OR s.role = 'topic') "
+            "  AND coalesce(c.status, 'live') = 'live' "
+            "GROUP BY c.id, c.pref_label, c.slug "
+            "ORDER BY c.pref_label ASC",
+            (org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID),
+        )
+        entries = [
+            {
+                "name": row.get("name"),
+                "count": int(row.get("count") or 0),
+                "id": row.get("id"),
+                "slug": row.get("slug"),
+            }
+            for row in rows
+        ]
+        entries.sort(key=lambda item: str(item["name"] or ""))
+        return entries
+    finally:
+        if owned:
+            with contextlib.suppress(Exception):
+                scoped.close()
+
+
+def read_entities_by_tag(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    tag: str,
+    entity_type: str = "point",
+    include_retracted: bool = False,
+    cur: Any = None,
+) -> list[dict[str, Any]]:
+    """Return Postgres entities ``TAGGED`` with *tag* (downward ``BROADER*`` + ``EXACT_MATCH``) (#16500).
+
+    Matches the return shape of ``TortoiseSDK._query_points_by_tag``, hydrating
+    rows through :func:`read_nodes_batch` so ``Object``/``Subject`` lifecycle
+    folds and ``CACHE_FORBIDDEN_COLUMNS`` apply cleanly.
+    """
+    from .cache_projection import NODE_TABLES
+    from .concept_cache import TOPIC_ENTITY_LABELS, ConceptCache
+    from .live import is_terminal_status
+
+    if entity_type is not None and not isinstance(entity_type, str):
+        raise ValueError(
+            f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
+            "expected one of: point, operator, object, subject, event, source, document, all"
+        )
+    etype = (entity_type or "point").strip().lower()
+    if etype not in _TAG_VALID_ENTITY_TYPES:
+        raise ValueError(
+            f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
+            "expected one of: point, operator, object, subject, event, source, document, all"
+        )
+
+    if etype in ("point", "operator"):
+        target_labels = ["Point"]
+    elif etype == "document":
+        target_labels = ["Source"]
+    elif etype in ("object", "subject", "event", "source"):
+        target_labels = [etype.capitalize()]
+    else:
+        target_labels = sorted(TOPIC_ENTITY_LABELS)
+
+    scoped, owned = _scoped_read_cursor(conn, org_id, cur)
+    try:
+        cache = ConceptCache.load_from_record(
+            scoped, org_id=org_id, graph_id=graph_id,
+        )
+        cids = sorted(cache.resolve_filter_concepts_for_label(str(tag)))
+        if not cids:
+            return []
+
+        rel_rows = _rows(
+            scoped,
+            "SELECT DISTINCT src_label, src_key "
+            "FROM public.relation "
+            "WHERE org_id = %s "
+            "  AND graph_id = %s "
+            "  AND rel_type = 'TAGGED' "
+            "  AND tgt_label = 'Concept' "
+            "  AND tgt_key = ANY(%s) "
+            "  AND src_label = ANY(%s)",
+            (org_id, graph_id, cids, target_labels),
+        )
+        if not rel_rows:
+            return []
+
+        keys_by_label: dict[str, list[str]] = {}
+        for row in rel_rows:
+            lbl = row.get("src_label")
+            skey = row.get("src_key")
+            if (
+                isinstance(lbl, str)
+                and lbl in NODE_TABLES
+                and lbl in TOPIC_ENTITY_LABELS
+                and isinstance(skey, str)
+                and skey
+            ):
+                keys_by_label.setdefault(lbl, []).append(skey)
+
+        rows_out: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for lbl in target_labels:
+            keys = keys_by_label.get(lbl)
+            if not keys:
+                continue
+            hydrated = read_nodes_batch(
+                conn,
+                org_id=org_id,
+                graph_id=graph_id,
+                label=lbl,
+                keys=keys,
+                cur=scoped,
+            )
+            for props in hydrated.values():
+                d = dict(props)
+                if etype == "operator" and not bool(d.get("is_operator")):
+                    continue
+                if etype == "document" and d.get("documentKind") is None:
+                    continue
+                if not include_retracted and is_terminal_status(
+                    d.get("status"),
+                    bool(d.get("outdated")),
+                    is_closed=d.get("isClosed"),
+                    stage_slot=d.get("pipelineSlot"),
+                ):
+                    continue
+                eid = str(d.get("id") or d.get("eventId") or d.get("url") or "")
+                key = (lbl, eid)
+                if eid and key in seen_keys:
+                    continue
+                if eid:
+                    seen_keys.add(key)
+                if etype in ("all", "any"):
+                    d.setdefault("_entity_label", lbl)
+                rows_out.append(d)
+
+        rows_out.sort(
+            key=lambda d: str(d.get("createdAt") or d.get("ingestedAt") or ""),
+            reverse=True,
+        )
+        return rows_out
+    finally:
+        if owned:
+            with contextlib.suppress(Exception):
+                scoped.close()
+
+
+def read_points_filtered(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    kind: str | None = None,
+    tag: str | None = None,
+    kind_concept_ids: Any = None,
+    expanded_kinds: Any = None,
+    limit: int = 50,
+    cur: Any = None,
+    concept_cache: Any = None,
+) -> list[dict[str, Any]]:
+    """Filtered non-operator live Points from Postgres for ``GET /v1/points`` (#16500).
+
+    Returns up to ``limit + 1`` projected Point property dicts (for ``mark_truncation``),
+    ordered DESC by ``coalesce(created_at, ingested_at, '')``.
+    """
+    from .cache_projection import node_from_row
+    from .concept_cache import ConceptCache, expand_filter_kind_concept_ids
+    from .live import TERMINAL_EXCLUDED_STATUSES, is_terminal_status
+    from .record_projection import _terminal_position_sql
+
+    limit_int = int(limit)
+    if limit_int <= 0:
+        raise ValueError(f"limit must be positive, got {limit!r}")
+
+    scoped, owned = _scoped_read_cursor(conn, org_id, cur)
+    try:
+        cache = concept_cache
+        needs_cache = bool(tag) or (bool(kind) and kind_concept_ids is None)
+        if needs_cache and cache is None:
+            cache = ConceptCache.load_from_record(
+                scoped, org_id=org_id, graph_id=graph_id,
+            )
+
+        tag_cids: list[str] | None = None
+        if tag:
+            tag_cids = sorted(cache.resolve_filter_concepts_for_label(str(tag)))
+            if not tag_cids:
+                return []
+
+        kinds_list = [
+            str(k).strip()
+            for k in (expanded_kinds or ())
+            if isinstance(k, str) and k.strip()
+        ]
+        if not kinds_list and kind:
+            kinds_list = [str(kind).strip()]
+
+        if kind_concept_ids is None and kind:
+            kcids_list = expand_filter_kind_concept_ids(
+                kind,
+                primary_cache=cache if getattr(cache, "_concepts", None) else None,
+                entity_type="point",
+            )
+        else:
+            kcids_list = [
+                str(c).strip()
+                for c in (kind_concept_ids or ())
+                if isinstance(c, str) and c.strip()
+            ]
+
+        conditions: list[str] = [
+            "p.org_id = %s",
+            "p.graph_id = %s",
+            "coalesce(p.is_operator, false) = false",
+            "coalesce(p.status, '') <> ALL(%s)",
+            "coalesce(p.outdated, false) IS NOT TRUE",
+            f"NOT ({_terminal_position_sql('p')})",
+        ]
+        params: list[Any] = [org_id, graph_id, sorted(TERMINAL_EXCLUDED_STATUSES)]
+
+        if kinds_list or kcids_list:
+            k_preds: list[str] = []
+            if kinds_list:
+                k_preds.append("p.point_kind = ANY(%s)")
+                params.append(kinds_list)
+            if kcids_list:
+                k_preds.append("p.kind_concept_id = ANY(%s)")
+                params.append(kcids_list)
+            if len(k_preds) == 1:
+                conditions.append(k_preds[0])
+            else:
+                conditions.append(f"({' OR '.join(k_preds)})")
+
+        if tag_cids is not None:
+            conditions.append(
+                "EXISTS ("
+                "SELECT 1 FROM public.relation r "
+                "WHERE r.org_id = p.org_id "
+                "  AND r.graph_id = p.graph_id "
+                "  AND r.rel_type = 'TAGGED' "
+                "  AND r.src_label = 'Point' "
+                "  AND r.src_key = p.node_key "
+                "  AND r.tgt_label = 'Concept' "
+                "  AND r.tgt_key = ANY(%s)"
+                ")"
+            )
+            params.append(tag_cids)
+
+        params.append(limit_int + 1)
+        sql = (
+            "SELECT p.* FROM public.point p "
+            f"WHERE {' AND '.join(conditions)} "
+            "ORDER BY coalesce(p.created_at, p.ingested_at, '') DESC "
+            "LIMIT %s"
+        )
+        rows = _rows(scoped, sql, tuple(params))
+
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            props = dict(node_from_row("Point", row).props)
+            if bool(props.get("is_operator")):
+                continue
+            if is_terminal_status(
+                props.get("status"),
+                bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            ):
+                continue
+            out.append(props)
+        return out[: limit_int + 1]
+    finally:
+        if owned:
+            with contextlib.suppress(Exception):
+                scoped.close()
 
 
 # ── the seam: serve, or a NAMED fallback ────────────────────────────────────
