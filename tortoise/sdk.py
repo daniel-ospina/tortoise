@@ -18547,22 +18547,29 @@ class TortoiseSDK:
                             key=nid,
                         )
                         if props is None and label == "Source":
-                            with conn.cursor() as cur:
-                                cur.execute(
-                                    "SELECT node_key FROM public.source "
-                                    "WHERE org_id = %s AND graph_id = %s "
-                                    "AND url = %s LIMIT 1",
-                                    (org_id, graph_id, nid),
-                                )
-                                _srow = cur.fetchone()
-                            if _srow and _srow[0]:
-                                props = record_serve.read_node(
-                                    conn,
-                                    org_id=org_id,
-                                    graph_id=graph_id,
-                                    label="Source",
-                                    key=_srow[0],
-                                )
+                            from .source_identity import normalize_source_url
+                            _url_keys = list(dict.fromkeys(
+                                k for k in (nid, normalize_source_url(nid))
+                                if isinstance(k, str) and k))
+                            for _url_key in _url_keys:
+                                with conn.cursor() as cur:
+                                    cur.execute(
+                                        "SELECT node_key FROM public.source "
+                                        "WHERE org_id = %s AND graph_id = %s "
+                                        "AND url = %s LIMIT 1",
+                                        (org_id, graph_id, _url_key),
+                                    )
+                                    _srow = cur.fetchone()
+                                if _srow and _srow[0]:
+                                    props = record_serve.read_node(
+                                        conn,
+                                        org_id=org_id,
+                                        graph_id=graph_id,
+                                        label="Source",
+                                        key=_srow[0],
+                                    )
+                                    if props is not None:
+                                        break
                         if isinstance(props, dict) and props:
                             props = dict(props)
                             props.setdefault("id", nid)
@@ -18583,10 +18590,33 @@ class TortoiseSDK:
             "_skos_inferred",
         }
         replayed: dict[tuple[str, str], dict] = {}
-        # #16297 review 8: id/url/canonical-url aliases for a Source once it
-        # matched `want`, so a partial `SourceVersioned` (carrying only one of
-        # id/url) still links back to the same Source entry.
-        _src_alias: dict[str, set[str]] = {}
+        # #16297 review 9: slot-keyed Source replay. One slot per logical Source
+        # with every id/url/canonical-url alias bound to it, so partial
+        # SourceVersioned records, canonical-addressed mutations and URL
+        # renames resolve to one prior state while distinct Sources stay
+        # isolated.
+        from .source_identity import normalize_source_url as _canon_src
+        slots: dict[int, dict] = {}
+        key_to_slot: dict[str, int] = {}
+
+        def _merge_src_slots(hits: set[int]) -> int:
+            target = min(hits)
+            merged: dict = {}
+            for h in [target, *sorted(h for h in hits if h != target)]:
+                for _mk, _mv in slots.get(h, {}).items():
+                    merged[_mk] = _mv
+            for h in hits:
+                slots.pop(h, None)
+            slots[target] = merged
+            for k, sl in list(key_to_slot.items()):
+                if sl in hits:
+                    key_to_slot[k] = target
+            return target
+
+        def _new_src_slot() -> int:
+            slot = (max(slots) + 1) if slots else 0
+            slots[slot] = {}
+            return slot
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
@@ -18719,59 +18749,62 @@ class TortoiseSDK:
             elif etype in ("DocumentCreated", "SourceCreated", "SourceVersioned"):
                 sid = ev.get("id")
                 surl = ev.get("url")
-                from .source_identity import normalize_source_url
-                canon = (normalize_source_url(surl)
+                if not surl and etype == "DocumentCreated":
+                    surl = sid
+                canon = (_canon_src(surl)
                          if isinstance(surl, str) and surl else None)
-                aliases = {k for k in (sid, surl, canon)
+                ev_keys = {k for k in (sid, surl, canon)
                            if isinstance(k, str) and k}
-                matched = {k for k in aliases if k in want}
-                for _alias in aliases:
-                    if _alias in _src_alias:
-                        matched |= (_src_alias[_alias] & want)
-                if matched:
-                    _props = {k: v for k, v in ev.items()
-                              if k not in _envelope and v is not None}
-                    for mk in matched:
-                        _key = ("Source", mk)
-                        replayed[_key] = (
-                            {**replayed[_key], **_props}
-                            if _key in replayed else dict(_props)
-                        )
-                    for _alias in aliases:
-                        _alias_keys = _src_alias.setdefault(_alias, set())
-                        _alias_keys |= matched
+                hits = {key_to_slot[k] for k in ev_keys
+                        if k in key_to_slot}
+                slot = _merge_src_slots(hits) if hits else _new_src_slot()
+                _props = {k: v for k, v in ev.items()
+                          if k not in _envelope and v is not None}
+                cur = dict(slots.get(slot, {}))
+                for _pk, _pv in _props.items():
+                    cur[_pk] = _pv
+                slots[slot] = cur
+                for k in ev_keys:
+                    key_to_slot[k] = slot
             elif etype == "EntityMutated":
                 nid = ev.get("id")
                 if isinstance(nid, str) and nid:
                     op = ev.get("op")
+                    _lbl = ev.get("label")
+                    _canonical_lbl = (
+                        str.__str__(_lbl)
+                        if isinstance(_lbl, str)
+                        else None
+                    )
                     if op == "delete":
                         # #10017 R1: `cache_tier="record_only"` evicts only the
                         # FalkorDB cache copy while keeping the truth row intact.
                         if ev.get("cache_tier") == "record_only":
                             continue
-                        _lbl = ev.get("label")
-                        _canonical_lbl = (
-                            str.__str__(_lbl)
-                            if isinstance(_lbl, str)
-                            else None
-                        )
                         # #16297 review 6: a canonical-label delete removes only
                         # that kind (matching `_delete_entity_by_id`'s label arm);
                         # an absent / non-canonical label deletes id-wide.
                         _is_canonical = _canonical_lbl in (
                             "Point", "Object", "Subject", "Event", "Source")
-                        _drop_source_targets: set[str] = set()
-                        if (not _is_canonical or _canonical_lbl == "Source"):
-                            from .source_identity import normalize_source_url
-                            for _nk in {nid, normalize_source_url(nid)}:
-                                _drop_source_targets |= _src_alias.get(_nk, set())
+                        if not _is_canonical or _canonical_lbl == "Source":
+                            nid_canon = _canon_src(nid)
+                            _match_keys = {
+                                k for k in (nid, nid_canon)
+                                if isinstance(k, str) and k}
+                            _drop_slots = {
+                                key_to_slot[k] for k in _match_keys
+                                if k in key_to_slot}
+                            for _ds in _drop_slots:
+                                slots.pop(_ds, None)
+                            if _drop_slots:
+                                for _kk, _ss in list(key_to_slot.items()):
+                                    if _ss in _drop_slots:
+                                        key_to_slot.pop(_kk, None)
                         _drop_keys = [
                             rk for rk, _rprops in replayed.items()
                             if (
                                 (not _is_canonical or rk[0] == _canonical_lbl)
                                 and (rk[1] == nid
-                                     or (rk[0] == "Source"
-                                         and rk[1] in _drop_source_targets)
                                      or _rprops.get("id") == nid
                                      or _rprops.get("eventId") == nid
                                      or _rprops.get("url") == nid)
@@ -18779,49 +18812,75 @@ class TortoiseSDK:
                         ]
                         for _dk in _drop_keys:
                             replayed.pop(_dk, None)
-                        _dropped_src_keys = {
-                            _dk[1] for _dk in _drop_keys if _dk[0] == "Source"}
-                        if _dropped_src_keys:
-                            for _ak in list(_src_alias):
-                                _remaining = _src_alias[_ak] - _dropped_src_keys
-                                if _remaining:
-                                    _src_alias[_ak] = _remaining
-                                else:
-                                    _src_alias.pop(_ak, None)
                     elif (op in _ENTITY_MUTATION_STATE_OPS
                           and isinstance(ev.get("state"), dict)):
-                        _lbl = ev.get("label")
-                        _canonical_lbl = (
-                            str.__str__(_lbl)
-                            if isinstance(_lbl, str)
-                            else None
-                        )
                         # #16297 review 7: a state op is KIND-scoped, matching
                         # `_fold_entity_mutation` — a missing / non-canonical
                         # label is a miss (no-op), never an id-wide merge.
                         if _canonical_lbl not in _CANONICAL_ENTITY_LABELS:
                             continue
-                        _upd_keys = [
-                            rk for rk, _rprops in replayed.items()
-                            if rk[0] == _canonical_lbl
-                            and (rk[1] == nid
-                                 or _rprops.get("id") == nid
-                                 or _rprops.get("eventId") == nid
-                                 or _rprops.get("url") == nid)
-                        ]
-                        for _uk in _upd_keys:
-                            cur = replayed[_uk]
-                            # #16297 review 6: a `None` value in a state merge is
-                            # a DELETE (`SET n += $state`), never a stored null —
-                            # matching `_lookup_source_by_url_in_record`.
-                            merged = dict(cur)
-                            for _sk, _sv in ev["state"].items():
-                                if _sv is None:
-                                    merged.pop(_sk, None)
-                                else:
-                                    merged[_sk] = _sv
-                            replayed[_uk] = merged
+                        if _canonical_lbl == "Source":
+                            nid_canon = _canon_src(nid)
+                            _match_keys = {
+                                k for k in (nid, nid_canon)
+                                if isinstance(k, str) and k}
+                            _hits = {
+                                key_to_slot[k] for k in _match_keys
+                                if k in key_to_slot}
+                            if _hits:
+                                _slot = _merge_src_slots(_hits)
+                                _cur = dict(slots.get(_slot, {}))
+                                for _sk, _sv in ev["state"].items():
+                                    if _sv is None:
+                                        _cur.pop(_sk, None)
+                                    else:
+                                        _cur[_sk] = _sv
+                                slots[_slot] = _cur
+                                _surl = ev["state"].get("url")
+                                if isinstance(_surl, str) and _surl:
+                                    key_to_slot[_surl] = _slot
+                                    key_to_slot[_canon_src(_surl)] = _slot
+                        else:
+                            _upd_keys = [
+                                rk for rk, _rprops in replayed.items()
+                                if rk[0] == _canonical_lbl
+                                and (rk[1] == nid
+                                     or _rprops.get("id") == nid
+                                     or _rprops.get("eventId") == nid
+                                     or _rprops.get("url") == nid)
+                            ]
+                            for _uk in _upd_keys:
+                                cur = replayed[_uk]
+                                # #16297 review 6: a `None` value in a state merge is
+                                # a DELETE (`SET n += $state`), never a stored null —
+                                # matching `_lookup_source_by_url_in_record`.
+                                merged = dict(cur)
+                                for _sk, _sv in ev["state"].items():
+                                    if _sv is None:
+                                        merged.pop(_sk, None)
+                                    else:
+                                        merged[_sk] = _sv
+                                replayed[_uk] = merged
         label_set = set(labels)
+        if "Source" in label_set:
+            for _q in sorted(want):
+                _q_canon = _canon_src(_q)
+                _q_keys = {
+                    k for k in (_q, _q_canon)
+                    if isinstance(k, str) and k}
+                _hit_slots = {
+                    key_to_slot[k] for k in _q_keys
+                    if k in key_to_slot}
+                if not _hit_slots:
+                    continue
+                if len(_hit_slots) == 1:
+                    _src_props = dict(slots[next(iter(_hit_slots))])
+                else:
+                    _src_props = {}
+                    for _hs in sorted(_hit_slots):
+                        for _sk, _sv in slots.get(_hs, {}).items():
+                            _src_props[_sk] = _sv
+                replayed[("Source", _q)] = _src_props
         if first_per_id:
             seen: set[str] = set()
             for label in labels:
@@ -20469,9 +20528,32 @@ class TortoiseSDK:
             "projection_version", "actor_user_id", "recorded_by", "_skos_inferred",
             "previousContentHash", "previousValidTo",
         }
-        cand_set = set(candidates)
-        matched_id: str | None = None
-        state: dict | None = None
+        # #16297 review 9: slot-keyed Source replay. Each logical Source owns one
+        # slot keyed by every id / url / canonical-url alias, so partial
+        # versions, canonical-addressed mutations and renames resolve together
+        # while distinct Sources stay isolated.
+        slots: dict[int, dict] = {}
+        key_to_slot: dict[str, int] = {}
+
+        def _merge_src_slots(hits: set[int]) -> int:
+            target = min(hits)
+            merged: dict = {}
+            for h in [target, *sorted(h for h in hits if h != target)]:
+                for _mk, _mv in slots.get(h, {}).items():
+                    merged[_mk] = _mv
+            for h in hits:
+                slots.pop(h, None)
+            slots[target] = merged
+            for k, sl in list(key_to_slot.items()):
+                if sl in hits:
+                    key_to_slot[k] = target
+            return target
+
+        def _new_src_slot() -> int:
+            slot = (max(slots) + 1) if slots else 0
+            slots[slot] = {}
+            return slot
+
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
@@ -20488,48 +20570,77 @@ class TortoiseSDK:
                 ev_url = ev.get("url") or (ev_id if etype == "DocumentCreated" else None)
                 ev_canon = normalize_source_url(ev_url) if isinstance(ev_url, str) and ev_url else None
                 keys = {k for k in (ev_id, ev_url, ev_canon) if isinstance(k, str) and k}
-                if (matched_id and matched_id in keys) or (keys & cand_set):
-                    prev = dict(state or {})
-                    for k, v in ev.items():
-                        if k not in _envelope:
-                            prev[k] = v
-                    if isinstance(ev_id, str) and ev_id:
-                        matched_id = ev_id
-                        prev.setdefault("id", ev_id)
-                    elif matched_id is None and isinstance(ev_url, str) and ev_url:
-                        matched_id = ev_url
-                    if isinstance(ev_url, str) and ev_url:
-                        prev.setdefault("url", ev_url)
-                    if etype == "SourceVersioned":
-                        if "version" not in ev or ev.get("version") is None:
-                            prev["version"] = int(prev.get("version") or 1) + 1
-                    else:
-                        prev.setdefault("version", 1)
-                    state = prev
-            elif etype == "EntityMutated" and ev.get("label") == "Source":
+                hits = {key_to_slot[k] for k in keys if k in key_to_slot}
+                slot = _merge_src_slots(hits) if hits else _new_src_slot()
+                prev = dict(slots.get(slot, {}))
+                for k, v in ev.items():
+                    if k not in _envelope and v is not None:
+                        prev[k] = v
+                if isinstance(ev_id, str) and ev_id:
+                    prev.setdefault("id", ev_id)
+                if isinstance(ev_url, str) and ev_url:
+                    prev.setdefault("url", ev_url)
+                if etype == "SourceVersioned":
+                    if "version" not in ev or ev.get("version") is None:
+                        prev["version"] = int(prev.get("version") or 1) + 1
+                else:
+                    prev.setdefault("version", 1)
+                slots[slot] = prev
+                for k in keys:
+                    key_to_slot[k] = slot
+            elif etype == "EntityMutated":
                 nid = ev.get("id")
                 if not isinstance(nid, str) or not nid:
                     continue
-                is_match = (
-                    (matched_id is not None and nid == matched_id)
-                    or nid in cand_set
-                    or (state is not None and (nid == state.get("id") or nid == state.get("url")))
-                )
-                if not is_match:
-                    continue
-                if ev.get("op") == "delete":
-                    if ev.get("cache_tier") != "record_only":
-                        state = None
-                        matched_id = None
-                elif isinstance(ev.get("state"), dict) and state is not None:
-                    merged = dict(state)
+                _lbl = ev.get("label")
+                label_content = (
+                    str.__str__(_lbl) if isinstance(_lbl, str) else None)
+                nid_canon = normalize_source_url(nid)
+                match_keys = {
+                    k for k in (nid, nid_canon)
+                    if isinstance(k, str) and k}
+                hits = {key_to_slot[k] for k in match_keys
+                        if k in key_to_slot}
+                op = ev.get("op")
+                if op == "delete":
+                    if ev.get("cache_tier") == "record_only":
+                        continue
+                    if (label_content == "Source"
+                            or label_content not in _CANONICAL_ENTITY_LABELS):
+                        for ds in hits:
+                            slots.pop(ds, None)
+                        if hits:
+                            for kk, ss in list(key_to_slot.items()):
+                                if ss in hits:
+                                    key_to_slot.pop(kk, None)
+                elif (op in _ENTITY_MUTATION_STATE_OPS
+                      and isinstance(ev.get("state"), dict)):
+                    if label_content != "Source" or not hits:
+                        continue
+                    slot = _merge_src_slots(hits)
+                    merged = dict(slots.get(slot, {}))
                     for k, v in ev["state"].items():
                         if v is None:
                             merged.pop(k, None)
                         else:
                             merged[k] = v
-                    state = merged
-        return state
+                    slots[slot] = merged
+                    surl = ev["state"].get("url")
+                    if isinstance(surl, str) and surl:
+                        key_to_slot[surl] = slot
+                        key_to_slot[normalize_source_url(surl)] = slot
+        lookup_hits = {
+            key_to_slot[k] for k in candidates
+            if k in key_to_slot}
+        if not lookup_hits:
+            return None
+        if len(lookup_hits) == 1:
+            return dict(slots[next(iter(lookup_hits))])
+        merged_state: dict = {}
+        for h in sorted(lookup_hits):
+            for _mk, _mv in slots.get(h, {}).items():
+                merged_state[_mk] = _mv
+        return merged_state
 
     def _lookup_entity_id_by_name_in_record(self, label: str, name: str) -> str | None:
         """Resolve a live ``:Subject`` / ``:Object`` canonical id by name in the truth store (#16385)."""
@@ -20625,24 +20736,26 @@ class TortoiseSDK:
         """Resolve *id_val* across canonical labels in the truth store for ``_update_entity`` (#16385)."""
         if not isinstance(id_val, str) or not id_val:
             return []
-        hits = self._lookup_nodes_in_record(
-            [id_val], labels=("Point", "Object", "Subject", "Event", "Source"),
+        labels = ("Point", "Object", "Subject", "Event", "Source")
+        hits = self._lookup_nodes_by_label_in_record(
+            [id_val], labels=labels, first_per_id=False,
         )
         out: list[tuple[str, str, dict]] = []
-        hit = hits.get(id_val)
-        if hit is not None:
-            lbl, props = hit
+        for lbl in labels:
+            props = hits.get((lbl, id_val))
+            if props is None:
+                continue
             jid = (
                 (props.get("id") if isinstance(props.get("id"), str) and props.get("id") else None)
                 or (props.get("eventId") if lbl == "Event" and isinstance(props.get("eventId"), str) else None)
                 or id_val
             )
             out.append((lbl, jid, dict(props)))
-            return out
-        src = self._lookup_source_by_url_in_record(id_val)
-        if src is not None:
-            jid = src.get("id") if isinstance(src.get("id"), str) and src.get("id") else id_val
-            out.append(("Source", jid, dict(src)))
+        if not any(lbl == "Source" for lbl, _jid, _props in out):
+            src = self._lookup_source_by_url_in_record(id_val)
+            if src is not None:
+                jid = src.get("id") if isinstance(src.get("id"), str) and src.get("id") else id_val
+                out.append(("Source", jid, dict(src)))
         return out
 
     def _record_structural_edge(self, descriptor: dict) -> None:
@@ -66611,6 +66724,15 @@ class TortoiseSDK:
                     f"still carries it, and refused on every write door."
                 )
             _is_source = self._source_reachable_by(self._get_proj().g, id_val)
+            _truth_source_props = None
+            if not _is_source and (
+                    self._has_unprojected_jsonl_writes()
+                    or _has_pending_cache_fold_denial()
+                    or self._pg_record_scope() is not None):
+                _truth_source_props = self._lookup_source_by_url_in_record(
+                    id_val)
+                if _truth_source_props is not None:
+                    _is_source = True
             if _is_source:
                 # #5140 P1: the `documents` METER KEY (#1726 predicate) cannot
                 # be demoted through the generic entity surface either — it
@@ -66619,9 +66741,16 @@ class TortoiseSDK:
                 # third-door lesson). Presence-tested first for the same reason
                 # as the `create_source` call above.
                 if "documentKind" in props or "document_kind" in props:
+                    _stored_source_kinds = self._stored_source_document_kinds(
+                        self._get_proj().g, id_val)
+                    if _truth_source_props is not None:
+                        _stored_source_kinds = [
+                            *_stored_source_kinds,
+                            _truth_source_props.get("documentKind"),
+                            _truth_source_props.get("document_kind"),
+                        ]
                     _refuse_document_kind_demotion(
-                        self._stored_source_document_kinds(
-                            self._get_proj().g, id_val),
+                        _stored_source_kinds,
                         props, surface="update_entity", none_demotes=True)
                 _managed = sorted(
                     k for k in props
@@ -66767,6 +66896,12 @@ class TortoiseSDK:
             # stub, so the guard must too — otherwise the D10 retired fields land
             # on a live `:Source` while the guard reads as satisfied.
             _is_source = self._source_reachable_by(proj.g, id_val)
+            if (not _is_source and (
+                    self._has_unprojected_jsonl_writes()
+                    or _has_pending_cache_fold_denial()
+                    or self._pg_record_scope() is not None)):
+                _is_source = (
+                    self._lookup_source_by_url_in_record(id_val) is not None)
             if _is_source:
                 raise ValueError(
                     "retired field(s) "
@@ -68544,8 +68679,13 @@ class TortoiseSDK:
                             or (_res_hit.get("value") if isinstance(_res_hit.get("value"), str) else id_val)
                         )
                         _resolved_targets.append((_rlbl, _rjid, _rprops))
-                if not _resolved_targets:
-                    _resolved_targets = self._lookup_entity_for_update_in_record(id_val)
+                for _tr_lbl, _tr_jid, _tr_props in (
+                        self._lookup_entity_for_update_in_record(id_val)):
+                    if (_tr_lbl in ("Point", "Object", "Subject", "Event", "Source")
+                            and _tr_lbl not in _seen_lbls):
+                        _seen_lbls.add(_tr_lbl)
+                        _resolved_targets.append(
+                            (_tr_lbl, _tr_jid, dict(_tr_props)))
                 _ue_result: dict | None = None
                 for _tlbl, _tjid, _tbase in _resolved_targets:
                     if _tlbl == "Point":

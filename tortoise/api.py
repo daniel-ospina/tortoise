@@ -145,15 +145,41 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
         return str.__str__(value) if isinstance(value, str) else None
 
     state: dict | None = None
-    # #16297 review 7: id↔url linkage keys for a `:Source` once matched, so a
-    # later `SourceVersioned` / `EntityMutated` addressed by url links back to
-    # the same Source (matching `sdk._lookup_source_by_url_in_record`).
-    _src_keys: set[str] = set()
+    # #16297 review 9: slot-keyed Source replay. Each logical Source owns one
+    # slot and every id / url / canonical-url alias binds to that slot, so a
+    # partial SourceVersioned, a canonical/addressed mutate and a rename all
+    # resolve to the same prior state while distinct Sources stay isolated.
+    slots: dict[int, dict] = {}
+    key_to_slot: dict[str, int] = {}
+    _src_envelope = {
+        "event_id", "ts", "recorded_ts", "seq", "type", "initiated_by",
+        "projection_version", "actor_user_id", "recorded_by", "_skos_inferred",
+        "previousContentHash", "previousValidTo",
+    }
     entity_canon: str | None = None
     if label == "Source":
         from tortoise.source_identity import normalize_source_url
         if isinstance(entity_id, str) and entity_id:
             entity_canon = normalize_source_url(entity_id)
+
+        def _merge_src_slots(hits: set[int]) -> int:
+            target = min(hits)
+            merged: dict = {}
+            for h in [target, *sorted(h for h in hits if h != target)]:
+                for _mk, _mv in slots.get(h, {}).items():
+                    merged[_mk] = _mv
+            for h in hits:
+                slots.pop(h, None)
+            slots[target] = merged
+            for k, sl in list(key_to_slot.items()):
+                if sl in hits:
+                    key_to_slot[k] = target
+            return target
+
+        def _new_src_slot() -> int:
+            slot = (max(slots) + 1) if slots else 0
+            slots[slot] = {}
+            return slot
     for rec in records:
         if not isinstance(rec, dict):
             continue
@@ -265,29 +291,73 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                         state.pop(key, None)
                     else:
                         state[key] = patch[key]
+        elif label == "Source":
+            if rtype in ("DocumentCreated", "SourceCreated", "SourceVersioned"):
+                rid = rec.get("id")
+                surl = rec.get("url") or (
+                    rid if rtype == "DocumentCreated" else None)
+                canon = (normalize_source_url(surl)
+                         if isinstance(surl, str) and surl else None)
+                ev_keys = {k for k in (rid, surl, canon)
+                           if isinstance(k, str) and k}
+                hits = {key_to_slot[k] for k in ev_keys
+                        if k in key_to_slot}
+                slot = _merge_src_slots(hits) if hits else _new_src_slot()
+                cur = dict(slots.get(slot, {}))
+                for k, v in rec.items():
+                    if k in _src_envelope or v is None:
+                        continue
+                    cur[k] = v
+                slots[slot] = cur
+                for k in ev_keys:
+                    key_to_slot[k] = slot
+            elif rtype == "EntityMutated":
+                nid = rec.get("id")
+                if not isinstance(nid, str) or not nid:
+                    continue
+                nid_canon = normalize_source_url(nid)
+                nid_keys = {k for k in (nid, nid_canon)
+                            if isinstance(k, str) and k}
+                hits = {key_to_slot[k] for k in nid_keys
+                        if k in key_to_slot}
+                op = rec.get("op")
+                if op == "delete":
+                    if rec.get("cache_tier") == "record_only":
+                        continue
+                    if (_lbl_content(rec.get("label")) == "Source"
+                            or _lbl_content(rec.get("label"))
+                            not in _CANONICAL_ENTITY_LABELS):
+                        for ds in hits:
+                            slots.pop(ds, None)
+                        if hits:
+                            for kk, ss in list(key_to_slot.items()):
+                                if ss in hits:
+                                    key_to_slot.pop(kk, None)
+                    continue
+                if _lbl_content(rec.get("label")) != "Source":
+                    continue
+                if op not in _ENTITY_MUTATION_STATE_OPS:
+                    continue
+                patch = rec.get("state")
+                if not isinstance(patch, dict) or not hits:
+                    continue
+                slot = _merge_src_slots(hits)
+                cur = dict(slots.get(slot, {}))
+                for sk, sv in patch.items():
+                    if sv is None:
+                        cur.pop(sk, None)
+                    else:
+                        cur[sk] = sv
+                slots[slot] = cur
+                surl = patch.get("url")
+                if isinstance(surl, str) and surl:
+                    key_to_slot[surl] = slot
+                    key_to_slot[normalize_source_url(surl)] = slot
         else:
             if rtype in ("ObjectRegistered", "SubjectAdded", "DocumentCreated",
                          "SourceCreated", "SourceVersioned"):
                 rid = rec.get("id")
-                if label == "Source":
-                    surl = rec.get("url") or (
-                        rid if rtype == "DocumentCreated" else None)
-                    canon = (normalize_source_url(surl)
-                             if isinstance(surl, str) and surl else None)
-                    ev_keys = {k for k in (rid, surl, canon)
-                               if isinstance(k, str) and k}
-                    # #16297 review 8: resolve a Source across id / url /
-                    # canonical url, with id↔url linkage — matching
-                    # `sdk._lookup_source_by_url_in_record`.
-                    is_match = (
-                        entity_id in ev_keys
-                        or (entity_canon is not None and entity_canon in ev_keys)
-                        or bool(_src_keys & ev_keys)
-                    )
-                    if not is_match:
-                        continue
-                    _src_keys |= ev_keys
-                elif rid != entity_id:
+                if rid != entity_id:
                     continue
                 if state is None:
                     state = {}
@@ -295,21 +365,7 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                     if k in _READING_VALUE_PROBE_COLUMNS and v is not None:
                         state[k] = v
             elif rtype == "EntityMutated":
-                if label == "Source":
-                    nid = rec.get("id")
-                    if not isinstance(nid, str) or not nid:
-                        continue
-                    nid_canon = normalize_source_url(nid)
-                    nid_keys = {k for k in (nid, nid_canon)
-                                if isinstance(k, str) and k}
-                    match_keys = (
-                        {entity_id}
-                        | ({entity_canon} if entity_canon else set())
-                        | _src_keys
-                    )
-                    if not (nid_keys & match_keys):
-                        continue
-                elif rec.get("id") != entity_id:
+                if rec.get("id") != entity_id:
                     continue
                 op = rec.get("op")
                 if op == "delete":
@@ -319,8 +375,6 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                             or _lbl_content(rec.get("label"))
                             not in _CANONICAL_ENTITY_LABELS):
                         state = None
-                        if label == "Source":
-                            _src_keys = set()
                     continue
                 if _lbl_content(rec.get("label")) != label:
                     continue
@@ -336,6 +390,19 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                         state.pop(key, None)
                     else:
                         state[key] = patch[key]
+    if label == "Source":
+        q_keys = {k for k in (entity_id, entity_canon)
+                  if isinstance(k, str) and k}
+        hits = {key_to_slot[k] for k in q_keys if k in key_to_slot}
+        if not hits:
+            return None
+        if len(hits) == 1:
+            return dict(slots[next(iter(hits))])
+        merged_state: dict = {}
+        for h in sorted(hits):
+            for _mk, _mv in slots.get(h, {}).items():
+                merged_state[_mk] = _mv
+        return merged_state
     return state
 
 

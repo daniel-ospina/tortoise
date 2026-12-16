@@ -1516,11 +1516,11 @@ def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
     assert _components(sdk, "Point", "id", pid) == (None, None, None)
     assert _node(sdk, "Point", "id", pid).get("verbatim") is None
 
-    # Multi-Source journal isolation: src_a is quantity-bearing and src_b is
-    # not, so a one-sided strip on src_b must not inherit src_a's quantity.
+    # Multi-Source journal isolation: src_b is unquantified and created first,
+    # so a one-sided strip on src_b must not inherit src_a's quantity.
+    src_b = sdk._create_source("https://x.example/iso-b", "document")
     src_a = sdk._create_source("https://x.example/iso-a", "document",
                                **quantity_props(42, unit="orgs"))
-    src_b = sdk._create_source("https://x.example/iso-b", "document")
     iso_api = EventAPI(EventLog(str(journal)), initiated_by="extractor")
     with pytest.raises(QuantityValueError):
         iso_api.emit_belief("EntityMutated", id=src_a["url"], label="Source",
@@ -1528,23 +1528,48 @@ def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
     iso_api.emit_belief("EntityMutated", id=src_b["url"], label="Source",
                         op="revise", state={"unit": None})
 
-    # Partial SourceVersioned links across id↔url: a url-only SourceCreated
-    # plus an id-only SourceVersioned carrying the quantity still grades a
-    # url-keyed one-sided strip.
+    # SourceCreated(id) -> SourceVersioned(id, url) links id↔url/canon: a
+    # url-, canon-, or tracking-url-keyed one-sided strip grades the quantity.
+    from tortoise.source_identity import normalize_source_url
+
     partial_log = tmp_path / "partial-source.jsonl"
     partial_url = "https://x.example/partial"
+    partial_canon = normalize_source_url(partial_url)
     partial_sid = "src-partial-iso"
     plog = EventLog(str(partial_log))
     plog.append({"type": "SourceCreated", "id": partial_sid,
-                 "url": partial_url, "content": "partial"})
+                 "content": "partial"})
     plog.append({"type": "SourceVersioned", "id": partial_sid,
-                 **quantity_props(25, unit="orgs")})
+                 "url": partial_url, **quantity_props(25, unit="orgs")})
     partial_api = EventAPI(EventLog(str(partial_log)),
                            initiated_by="extractor")
+    for _q in (partial_url, partial_url + "?utm_source=1", partial_canon,
+               partial_sid):
+        with pytest.raises(QuantityValueError):
+            partial_api.emit_belief("EntityMutated", id=_q, label="Source",
+                                    op="revise", state={"unit": None})
+
+    # EntityMutated(Source, revise) addressed by a tracking URL / canon still
+    # matches the Source slot, and a URL rename binds the new url + canon.
+    revise_log = tmp_path / "source-revise.jsonl"
+    revise_url = "https://x.example/revise"
+    revise_utm = revise_url + "?utm_source=1"
+    revise_new = "https://x.example/revised-new"
+    rlog = EventLog(str(revise_log))
+    rlog.append({"type": "SourceCreated", "id": "src-revise",
+                 "url": revise_url, **quantity_props(25, unit="orgs")})
+    revise_api = EventAPI(EventLog(str(revise_log)),
+                          initiated_by="extractor")
+    for _q in (revise_utm, normalize_source_url(revise_url)):
+        with pytest.raises(QuantityValueError):
+            revise_api.emit_belief("EntityMutated", id=_q, label="Source",
+                                   op="revise", state={"unit": None})
+    revise_api.emit_belief("EntityMutated", id=revise_utm, label="Source",
+                           op="revise", state={"url": revise_new})
     with pytest.raises(QuantityValueError):
-        partial_api.emit_belief("EntityMutated", id=partial_url,
-                                label="Source", op="revise",
-                                state={"unit": None})
+        revise_api.emit_belief("EntityMutated", id=revise_new,
+                               label="Source", op="revise",
+                               state={"unit": None})
 
 
 def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path):
@@ -1803,9 +1828,13 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
     assert khash_out.get("quantityMinor") == 19
     _publish_cache_fold_denial()
     khash_kind = sdk.update_knowledge(
-        khash_obj["id"], **{_KHash("objectKind"): "indicator"})
+        khash_obj["id"], **{_KHash("objectKind"): "tool"})
     assert isinstance(khash_kind, dict)
-    assert khash_kind.get("objectKind") == "indicator"
+    assert khash_kind.get("objectKind") == "tool"
+    assert [r for r in _journal(journal)
+            if r.get("type") == "EntityMutated"
+            and r.get("id") == khash_obj["id"]
+            and (r.get("state") or {}).get("objectKind") == "tool"]
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
     assert _components(sdk, "Object", "id", khash_obj["id"]) == (19, 0, "orgs")
 
@@ -1911,15 +1940,32 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         assert [r for r in _journal(j_ce)
                 if r.get("type") == "ObjectRegistered"
                 and r.get("id") == "fresh-direct-object"]
+        reading_ev_id = "fresh-direct-event"
+        _publish_cache_fold_denial()
+        ev_under_denial = fs_ce._create_entity(
+            "Event", reading_ev_id,
+            {"eventKind": "measurement",
+             **quantity_props(15, unit="orgs")},
+            "EventRecorded")
+        assert isinstance(ev_under_denial, dict)
+        assert ev_under_denial.get("eventKind") == "measurement"
+        assert _node_count(fs_ce, "Event", "id", reading_ev_id) == 0
+        assert [r for r in _journal(j_ce)
+                if r.get("type") == "EventRecorded"
+                and r.get("id") == reading_ev_id
+                and r.get("eventKind") == "measurement"]
     finally:
         fs_ce.close()
 
     fs_src, _j_src = _fresh("fresh-src")
     try:
         _publish_cache_fold_denial()
-        inline = fs_src.create_entity(
-            "object", "Inline sourced", objectKind="indicator",
-            source={"url": "https://x.example/inline-src"})
+        with mock.patch.object(fs_src, "_link_source_to_entity",
+                               side_effect=AssertionError(
+                                   "inline source must stay unwired")):
+            inline = fs_src.create_entity(
+                "object", "Inline sourced", objectKind="indicator",
+                source={"url": "https://x.example/inline-src"})
         assert inline["provenance"]["gap"]["code"] == "source_unwired"
         assert _node_count(fs_src, "Object", "id",
                            inline["node"]["id"]) == 0
@@ -1927,6 +1973,30 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
                            "https://x.example/inline-src") == 0
     finally:
         fs_src.close()
+
+    # Multi-label + truth Source closed-surface refusal: both labels share one
+    # id in the truth journal, the live graph is cache-denied/empty, and the
+    # undeclared payload must still be refused as a :Source write.
+    fs_ts, j_ts = _fresh("truth-source-guard")
+    try:
+        truth_src_id = "truth-source-multi"
+        EventLog(str(j_ts)).append({
+            "type": "ObjectRegistered", "id": truth_src_id,
+            "name": "multi", "objectKind": "indicator"})
+        EventLog(str(j_ts)).append({
+            "type": "SourceCreated", "id": truth_src_id,
+            "url": "https://x.example/truth-src"})
+        _targets = fs_ts._lookup_entity_for_update_in_record(truth_src_id)
+        assert {lbl for lbl, _jid, _props in _targets} == {
+            "Object", "Source"}
+        _publish_cache_fold_denial()
+        with pytest.raises(ValueError, match="cannot be set on a :Source"):
+            fs_ts._update_entity(truth_src_id, text="underived body")
+        _publish_cache_fold_denial()
+        with pytest.raises(ValueError, match="on a :Source"):
+            fs_ts.update_knowledge(truth_src_id, content="retired body")
+    finally:
+        fs_ts.close()
 
     # JSONL replay: creation re-emits merge non-null props (preserving a
     # prior value and measurement kind), EntityMutated state ops are
@@ -1942,8 +2012,12 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
     # and a shared id resolves ALL labels (no early break) so update_knowledge
     # sees both the Point quantity and the measurement Event.
     from tortoise import record_serve
+    from tortoise.source_identity import normalize_source_url
 
     shared_pg = "shared-pg-id"
+    pg_src_node = "src-pg-node"
+    pg_src_url = "https://x.example/pg?utm_source=1"
+    pg_src_canon = normalize_source_url(pg_src_url)
     pg_nodes = {
         ("Point", shared_pg): {
             "id": shared_pg, "quantityMinor": 15,
@@ -1952,19 +2026,34 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             "id": shared_pg, "eventId": shared_pg,
             "eventKind": "measurement", "quantityMinor": 15,
             "quantityExponent": 0, "unit": "orgs"},
+        ("Source", pg_src_node): {
+            "id": pg_src_node, "url": pg_src_url,
+            "quantityMinor": 15, "quantityExponent": 0, "unit": "orgs"},
     }
+    pg_source_queries: list[tuple] = []
 
     class _FakeCursor:
+        def __init__(self):
+            self._sql = ""
+            self._params = ()
+
         def __enter__(self):
             return self
 
         def __exit__(self, *exc):
             return False
 
-        def execute(self, *a, **k):
+        def execute(self, sql, params=None):
+            self._sql = sql
+            self._params = tuple(params or ())
+            if "FROM public.source" in sql and "url = %s" in sql:
+                pg_source_queries.append(self._params)
             return None
 
         def fetchone(self):
+            if ("FROM public.source" in self._sql and "url = %s" in self._sql
+                    and self._params and self._params[-1] == pg_src_canon):
+                return (pg_src_node,)
             return None
 
     class _FakeConn:
@@ -1994,6 +2083,10 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         with pytest.raises(ReadingValueImmutableError):
             lookup_sdk.update_knowledge(
                 shared_pg, **quantity_props(19, unit="orgs"))
+        pg_src_rows = lookup_sdk._lookup_nodes_by_label_in_record(
+            [pg_src_url], labels=("Source",))
+        assert pg_src_rows[("Source", pg_src_url)]["quantityMinor"] == 15
+        assert any(q and q[-1] == pg_src_canon for q in pg_source_queries)
 
     try:
         def _append(rec):
@@ -2046,12 +2139,11 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         assert after_del[("Point", shared2)]["quantityMinor"] == 15
         assert after_del[("Event", shared2)]["eventKind"] == "measurement"
 
-        from tortoise.source_identity import normalize_source_url
-
         sid_a, sid_b = "src-iso-a", "src-iso-b"
         url_a = "https://x.example/iso-a?utm_source=1"
         canon_a = normalize_source_url(url_a)
         url_b = "https://x.example/iso-b"
+        canon_b = normalize_source_url(url_b)
         _append({"type": "SourceCreated", "id": sid_a, "url": url_a,
                  "quantityMinor": 15, "quantityExponent": 0,
                  "unit": "orgs"})
@@ -2066,12 +2158,77 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         src_b = lookup_sdk._lookup_nodes_by_label_in_record(
             [url_b], labels=("Source",))
         assert src_b[("Source", url_b)]["quantityMinor"] == 42
-        _append({"type": "EntityMutated", "id": sid_a, "label": "Source",
+
+        # SourceCreated(id) -> SourceVersioned(id,url) resolves by url/canon
+        # (both LNB and LSU), keeping distinct Sources isolated.
+        sid_c = "src-iso-c"
+        url_c = "https://x.example/iso-c"
+        canon_c = normalize_source_url(url_c)
+        _append({"type": "SourceCreated", "id": sid_c,
+                 "content": "c"})
+        _append({"type": "SourceVersioned", "id": sid_c, "url": url_c,
+                 "quantityMinor": 33})
+        for _q in (url_c, canon_c, url_c + "?utm_source=1", sid_c):
+            row = lookup_sdk._lookup_nodes_by_label_in_record(
+                [_q], labels=("Source",))
+            assert row[("Source", _q)]["quantityMinor"] == 33
+        lsu_c = lookup_sdk._lookup_source_by_url_in_record(canon_c)
+        assert lsu_c is not None and lsu_c["quantityMinor"] == 33
+        assert lookup_sdk._lookup_nodes_by_label_in_record(
+            [url_b], labels=("Source",))[("Source", url_b)][
+                "quantityMinor"] == 42
+
+        # EntityMutated(Source, revise) addressed by ?utm_source=1 / canon;
+        # a state url rename binds the new url+canon to the same slot.
+        _append({"type": "EntityMutated", "id": url_b + "?utm_source=1",
+                 "label": "Source", "op": "revise",
+                 "state": {"quantityMinor": 7}})
+        _append({"type": "EntityMutated", "id": canon_b,
+                 "label": "Source", "op": "revise",
+                 "state": {"quantityMinor": 8}})
+        mutate_new_url = "https://x.example/iso-b-renamed"
+        _append({"type": "EntityMutated", "id": canon_b, "label": "Source",
+                 "op": "revise", "state": {"url": mutate_new_url}})
+        for _q in (url_b, canon_b, mutate_new_url,
+                   normalize_source_url(mutate_new_url)):
+            row = lookup_sdk._lookup_nodes_by_label_in_record(
+                [_q], labels=("Source",))
+            assert row[("Source", _q)]["quantityMinor"] == 8
+            assert row[("Source", _q)]["url"] == mutate_new_url
+            lsu_mut = lookup_sdk._lookup_source_by_url_in_record(_q)
+            assert lsu_mut is not None
+            assert lsu_mut["quantityMinor"] == 8
+            assert lsu_mut["url"] == mutate_new_url
+
+        # Delete addressed by canon_a, queried by the source's sid (and by its
+        # canon), drops the slot and every pointing key.
+        _append({"type": "EntityMutated", "id": canon_a, "label": "Source",
                  "op": "delete"})
+        assert ("Source", sid_a) not in (
+            lookup_sdk._lookup_nodes_by_label_in_record(
+                [sid_a], labels=("Source",)))
+        assert lookup_sdk._lookup_source_by_url_in_record(sid_a) is None
+        assert ("Source", canon_a) not in (
+            lookup_sdk._lookup_nodes_by_label_in_record(
+                [canon_a], labels=("Source",)))
         _append({"type": "SourceVersioned", "id": sid_a,
                  "quantityMinor": 99})
         gone = lookup_sdk._lookup_nodes_by_label_in_record(
             [canon_a], labels=("Source",))
         assert ("Source", canon_a) not in gone
+
+        # DocumentCreated keyed by its id (a tracking URL): u = id, and both
+        # the id and its canonical form resolve to the same Source slot.
+        doc_utm = "https://x.example/doc?utm_source=1"
+        doc_canon = normalize_source_url(doc_utm)
+        _append({"type": "DocumentCreated", "id": doc_utm,
+                 "quantityMinor": 51, "quantityExponent": 0,
+                 "unit": "orgs"})
+        for _q in (doc_utm, doc_canon):
+            row = lookup_sdk._lookup_nodes_by_label_in_record(
+                [_q], labels=("Source",))
+            assert row[("Source", _q)]["quantityMinor"] == 51
+        lsu_doc = lookup_sdk._lookup_source_by_url_in_record(doc_canon)
+        assert lsu_doc is not None and lsu_doc["quantityMinor"] == 51
     finally:
         lookup_sdk.close()
