@@ -3186,6 +3186,35 @@ def test_the_committed_manifest_header_is_exactly_what_cut_re_emits():
     )
 
 
+def test_the_manifest_header_does_not_claim_a_removal_detector_the_population_test_lacks():
+    """The header must describe the population test's REAL guarantee (#15154 review).
+
+    The fresh-context review at `b6f536300a` measured that
+    `test_the_two_tables_cover_the_enumerated_population_and_do_not_overlap` asserts the two
+    tables EMPTY first, so its liveness / no-pointer / one-table arms cannot fire and no
+    expected population is enumerated — removing a held-door row leaves that test green.
+    The header had claimed the opposite ("a live door dropped from either table reds there"),
+    which is the unearned checked-population assurance #15154 exists to remove. This pins the
+    correction in both carriers the header lives in, and the P6 / `tortoise_ingest` history
+    the same review found self-contradictory.
+    """
+    sm = _load_manifest_tool()
+    committed = MANIFEST.read_text(encoding="utf-8").split("manifest_version:")[0]
+    for label, text in (
+        ("MANIFEST_HEADER", sm.MANIFEST_HEADER),
+        ("config/surface-manifest.yml header", committed),
+    ):
+        assert "a live door dropped from either table reds there" not in text, (
+            f"{label} still claims the population test detects a row REMOVED from a table; "
+            "its emptiness asserts run first, so a removal from an empty table stays green")
+        assert "never as a removal detector" in text, (
+            f"{label} no longer states the tables are not a removal detector — the "
+            "unearned checked-population assurance #15154 removed must not return")
+        assert "P6 acted on lane P4's measurement" in text, (
+            f"{label} no longer records that P6 acted on P4's measurement for the `rest_spec` "
+            "pair; collapsing it into 'the batch that made its reason untrue' is false")
+
+
 #: The per-row PROVENANCE record, by the three facts a later lane cannot cheaply re-derive: that the
 #: block IS a record rather than a value, the measured `recorded/derived` pair behind the `#13075`
 #: staleness, and the `OVERRIDES:` departure from the generated-artifact practice. Pinned as
