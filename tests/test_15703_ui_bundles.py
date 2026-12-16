@@ -23,13 +23,13 @@ def _sense_making_source_hash() -> str:
         for p in SENSE_MAKING_SRC_DIR.rglob("*")
         if p.is_file() and p.suffix in SOURCE_SUFFIXES
     )
-    digest = hashlib.sha256()
+    chunks: list[bytes] = []
     for rel, path in entries:
-        digest.update(rel.encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
+        chunks.append(rel.encode("utf-8"))
+        chunks.append(b"\0")
+        chunks.append(path.read_bytes())
+        chunks.append(b"\0")
+    return hashlib.sha256(b"".join(chunks)).hexdigest()
 
 
 class _AssetAuditParser(HTMLParser):
