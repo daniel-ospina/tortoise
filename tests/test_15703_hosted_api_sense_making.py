@@ -1089,3 +1089,62 @@ def test_goal_target_rolls_back_derived_state_when_projection_fails(sense_making
         assert not (sdk2.get_entity(goal) or {}).get("goalState")
     finally:
         sdk2.close()
+
+
+def test_draft_source_preserves_url_and_draft_status(sense_making_client):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Draft source goal", objectKind="core:goal")["node"]["id"]
+    finally:
+        sdk.close()
+    url = "https://example.test/postmortem-a"
+    first = client.post(
+        "/v1/relations/link",
+        json={
+            "draft_source": {"layer": "source", "title": "Postmortem A", "url": url},
+            "to_id": goal,
+            "predicate": "references",
+        },
+    )
+    assert first.status_code == 200, first.text
+    src_id = first.json()["from_id"]
+    sdk2 = seed_sdk()
+    try:
+        src = sdk2.get_entity(src_id)
+        assert src.get("url") == url
+        assert src.get("status") == "draft"
+    finally:
+        sdk2.close()
+    duplicate = client.post(
+        "/v1/relations/link",
+        json={
+            "draft_source": {"layer": "source", "title": "Different title", "url": url},
+            "to_id": goal,
+            "predicate": "references",
+        },
+    )
+    assert duplicate.status_code == 409, duplicate.text
+
+
+def test_relation_link_refuses_negative_or_flipped_declared_direction(sense_making_client):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Direction goal", objectKind="core:goal")["node"]["id"]
+        init = sdk.create_entity("object", "Direction initiative", objectKind="core:Project")["node"]["id"]
+    finally:
+        sdk.close()
+    for direction in ("-", "<-"):
+        resp = client.post(
+            "/v1/relations/link",
+            json={
+                "from_id": init,
+                "to_id": goal,
+                "predicate": "addresses",
+                "direction": direction,
+            },
+        )
+        assert resp.status_code == 422, (direction, resp.text)

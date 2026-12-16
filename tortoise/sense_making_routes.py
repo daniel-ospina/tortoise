@@ -260,16 +260,33 @@ def _create_draft_entity(
     dlayer, dtitle, kw = prepared
     if dlayer == "document":
         url = str(kw.get("url") or dtitle)
+        resolved_url = sdk._resolve_source_url(url)
         rows = sdk._get_proj().g.ro_query(
             "MATCH (s:Source) WHERE s.url = $u OR s.title = $t RETURN s.id LIMIT 1",
-            params={"u": url, "t": dtitle},
+            params={"u": resolved_url, "t": dtitle},
         ).result_set
         if rows and rows[0] and rows[0][0]:
             existing_id = str(rows[0][0])
             if not _admit_node(visibility, existing_id):
                 raise SenseMakingNotFoundError("Source not accessible")
             return existing_id, False
-        kw = {**kw, "url": url}
+        extra = {k: v for k, v in kw.items() if k not in ("url", "status")}
+        result = sdk.register_source(
+            url,
+            "document",
+            title=dtitle,
+            status="draft",
+            **extra,
+        )
+        node = result.get("node") if isinstance(result, Mapping) else None
+        node_id = str(
+            (result.get("id") if isinstance(result, Mapping) else "")
+            or (node or {}).get("id")
+            or ""
+        )
+        if not node_id:
+            raise ValueError("Draft Source creation returned no id")
+        return node_id, True
     if dlayer in ("object", "subject"):
         label = "Object" if dlayer == "object" else "Subject"
         # READ-ONLY existence probe with the SAME matching `resolve_or_mint` uses
@@ -1175,6 +1192,12 @@ async def post_relations_link(
 
     from .projection.edges import STRUCTURAL_WRITE_PREDICATES
 
+    if req.direction == "-":
+        raise HTTPException(
+            status_code=422,
+            detail="direction '-' is not supported on newly created links; "
+                   "use /relations/mitigate to neutralize an existing edge.",
+        )
     plan = declared_write_plan(pred)
     plan_paths = tuple(plan.get("paths") or ()) if plan else ()
     plan_mechs = tuple(plan.get("mechanisms") or ()) if plan else ()
@@ -1182,6 +1205,12 @@ async def post_relations_link(
     plan_meaning = plan_meanings[0] if plan_meanings else None
     is_structural = pred in STRUCTURAL_WRITE_PREDICATES or "structural" in plan_paths
     declared_direction = _declared_direction_for(pred)
+    if req.direction is not None and declared_direction and req.direction != declared_direction:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Relation {pred!r} declares direction {declared_direction!r}; "
+                   f"{req.direction!r} is not supported.",
+        )
     # The DECLARED direction, independent of what the caller asked for: the
     # structural arm below refuses an explicit direction that disagrees with it,
     # so that check cannot be satisfied by echoing the caller's own value back.
