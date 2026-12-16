@@ -14,6 +14,7 @@ Runnable:
 from __future__ import annotations
 
 import json
+import types
 
 import pytest
 
@@ -107,7 +108,7 @@ def test_draft_decision_options_compete_via_projected_nand(sdk_pair):
     assert ranked_four["basis"]["factors"] >= 6
 
 
-def test_promoted_pairs_are_not_double_counted(sdk_pair):
+def test_promoted_pairs_are_not_double_counted(sdk_pair, monkeypatch):
     """(b) Live promoted options already have persisted NAND operators."""
     sdk, _events = sdk_pair
     decision_id, option_ids, _set_id = _decision_with_options(
@@ -123,6 +124,13 @@ def test_promoted_pairs_are_not_double_counted(sdk_pair):
     overlay, projected = sdk._project_choice_set_nand_overlay(
         sdk._get_proj(), {decision_id}, option_ids, None)
     assert projected == 0 and overlay is None
+    # The JSONL/record overlay arm sees the same persisted NAND operators and
+    # must not add a synthetic duplicate either.
+    monkeypatch.setattr(sdk, "_has_unprojected_jsonl_writes", lambda: True)
+    ranked_overlay = sdk._rank_options(decision_id)
+    assert ranked_overlay["basis"]["factors"] == 3, (
+        "the overlay arm double-counted a promoted pair: "
+        f"factors={ranked_overlay['basis']['factors']}")
 
 
 def test_jsonl_overlay_arm_projects_nand(sdk_pair, monkeypatch):
@@ -232,6 +240,14 @@ def test_postgres_record_overlay_projects_nand_on_one_connection(
                         lambda: "postgresql://fake")
     monkeypatch.setattr(record_serve, "open_record", _open_pg)
     monkeypatch.setattr(record_serve, "read_nodes_batch", _read_nodes_batch)
+    from tortoise import event_record
+    coverage_calls: list[tuple[str, str] | None] = []
+
+    def _fake_coverage(proj=None, *, tenant=None, graph=None):
+        coverage_calls.append(tenant)
+        return types.SimpleNamespace(verified=True, verdict="covered")
+
+    monkeypatch.setattr(event_record, "require_record_coverage", _fake_coverage)
     monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
     ranked = sdk._rank_options(decision_id)
     assert len(opened) == 1, (
@@ -242,6 +258,8 @@ def test_postgres_record_overlay_projects_nand_on_one_connection(
     assert scores[option_ids[1]] < 0.5
     assert ranked["basis"]["factors"] >= 7
     assert _persisted_nand_operators(sdk) == []
+    assert coverage_calls == [(org_id, graph_id)], (
+        "the record-read path bypassed the record coverage gate")
     assert any("public.graph_event" in sql for sql, _p in executed)
 
 

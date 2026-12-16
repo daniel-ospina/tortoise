@@ -20146,23 +20146,16 @@ class TortoiseSDK:
         else:
             org_id, graph_id = scope
             from . import event_record
-            raw_rows = None
             if not event_record.reads_from_record():
-                # The graph stays the journal authority unless the record-read
-                # cutover rung is armed; fall back to the record only when the
-                # graph answers nothing (a record-first, cache-denied graph).
-                graph_rows = _cs.read_journal(proj)
-                if graph_rows:
-                    return graph_rows
-            with self._scoped_pg_record(org_id) as (_conn, cur):
-                cur.execute(
-                    "SELECT seq, event_id, type, payload "
-                    "FROM public.graph_event "
-                    "WHERE org_id = %s AND graph_id = %s "
-                    "AND type = ANY(%s) ORDER BY seq, event_id",
-                    (org_id, graph_id, list(_cs.JOURNAL_TYPES)),
-                )
-                raw_rows = cur.fetchall() or []
+                # The graph is the journal authority on graph/mirror rungs; an
+                # empty graph answer is authoritative (no record fallback).
+                return _cs.read_journal(proj)
+            event_record.require_record_coverage(
+                proj, tenant=(org_id, graph_id))
+            with self._scoped_pg_record(org_id) as (conn, _cur):
+                raw_rows = event_record.record_journal_rows(
+                    conn, org_id=org_id, graph_id=graph_id,
+                    types=list(_cs.JOURNAL_TYPES))
         rows = []
         for row in raw_rows:
             if isinstance(row, Mapping):
