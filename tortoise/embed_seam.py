@@ -2174,6 +2174,7 @@ class _Collector:
                 ticket = payload
                 if self._stop:
                     with self._wakeup:
+                        self._write_in_flight = False
                         self._write_boot_in_flight = False
                     self._decline_write(ticket, _STOPPED_BEFORE_ENCODE)
                     return
@@ -2311,11 +2312,16 @@ class _Collector:
                             if not self._write_queue:
                                 continue
                     ticket = self._write_queue.popleft()
-                    # ⛔ RECORD THE BOOT PHASE AT THE POP, under this lock, not only
-                    # in ``_fire_write``: a query submitted in the gap between the
-                    # pop and the fire read ``False`` and sized its valve for the
-                    # request budget while the chunk it queues behind pays a worker
-                    # boot — a false TimeoutError on a healthy boot.
+                    # ⛔ MARK THE CHUNK IN FLIGHT AT THE POP, under this lock: a
+                    # query submitted in the gap between the pop and
+                    # ``_fire_write`` would otherwise see both flags False and
+                    # skip the ahead bound, timing out a healthy chunk + query
+                    # (#16528 review P3). ``_fire_write``'s finally clears it.
+                    self._write_in_flight = True
+                    # ⛔ RECORD THE BOOT PHASE AT THE POP TOO, under this lock, not
+                    # only in ``_fire_write``: a query submitted in the gap reads
+                    # ``False`` and sized its valve for the request budget while
+                    # the chunk it queues behind pays a worker boot.
                     if self._write_boot_phase():
                         self._write_boot_in_flight = True
                         self._write_boot_seq += 1

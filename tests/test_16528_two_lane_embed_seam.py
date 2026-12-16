@@ -612,6 +612,7 @@ def test_a_write_preempted_by_a_later_booting_query_gets_the_boot_budget(
     monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
     monkeypatch.setenv(
         embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(embed_seam.ENV_TIMEOUT_S, "0.5")
     monkeypatch.setattr(embed_seam, "active_backing",
                         lambda *a, **k: _QueryBacking())
     monkeypatch.setattr(embed_seam, "active_write_backing",
@@ -1065,16 +1066,24 @@ def test_a_write_boot_probe_error_does_not_kill_the_collector_or_pin_the_flag(
         # Probe says booting at the pop then raises in _fire_write: pre-fix the
         # flag stayed True forever, sizing later query valves for 600 s.
         calls = {"n": 0}
+        observed: dict = {}
 
         def _flaky_probe(*a, **k):
             calls["n"] += 1
-            if calls["n"] == 1:
+            # Call 1 is `resolve_ticket_wait_s` on the submitter thread, call 2
+            # is the pop in `_collect`; call 3 is `_fire_write`.
+            if calls["n"] <= 2:
                 return True
+            col = embed_seam._collector
+            observed["flag_at_fire"] = (
+                col._write_boot_in_flight if col is not None else None)
             raise RuntimeError("probe boom")
 
         monkeypatch.setattr(embed_seam, "write_backing_booting", _flaky_probe)
         rows = embed_seam.encode_texts(["w"], timeout_s=0.2)
         assert rows == [[1.0, 2.0]]
+        assert observed.get("flag_at_fire") is True, (
+            "the pop did not mark the booting write chunk in flight")
         assert collector._write_boot_in_flight is False
     finally:
         embed_seam.install_backing(None)
