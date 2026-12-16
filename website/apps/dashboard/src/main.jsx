@@ -7545,7 +7545,10 @@ function claimIntentInFlight() {
     // the PREVIOUS org must not invalidate the new org's in-flight load.
     if (orgIdRef.current !== orgId) return
     const seq = ++graphsLoadSeqRef.current
-    setGraphsStatus('loading')
+    // Background refreshes (key mint/revoke, graph create/delete, restore) keep
+    // the loaded list visible; only an initial load or an error retry shows the
+    // loading state.
+    if (!graphsLoaded || graphsStatus === 'error') setGraphsStatus('loading')
     try {
       // #3501: same-origin proxy; the `__Host-session` cookie authenticates.
       const res = await fetch(`${API_BASE}/v1/graphs?org_id=${orgId}`)

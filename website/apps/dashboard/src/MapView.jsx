@@ -47,6 +47,7 @@ export function MapView({
     })
   }, [graphs])
   const [graphId, setGraphId] = useState(initialRoute?.graphId || 'default')
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [mode, setMode] = useState(
     initialRoute?.kind === 'decision' ? 'decision' : (initialRoute?.kind === 'entity' ? 'entity' : 'goal'),
   )
@@ -154,8 +155,13 @@ export function MapView({
       return
     }
     lastSyncedHashRef.current = null
-    autoSelectedTargetRef.current = null
-    setGraphId(initialGraphId || 'default')
+    const nextGraphId = initialGraphId || 'default'
+    if (nextGraphId !== graphId) {
+      clearGraphView()
+      setLoading(true)
+      setReloadNonce((n) => n + 1)
+    }
+    setGraphId(nextGraphId)
     if (initialKind === 'decision' && initialId) {
       setMode('decision')
       setSelectedDecisionId(initialId)
@@ -341,7 +347,7 @@ export function MapView({
     setPickModeActive(false)
     setHistoryState({ data: null, loading: false, error: '' })
     reloadWorkspace()
-  }, [reloadWorkspace, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId, graphsPending])
+  }, [reloadWorkspace, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId, graphsPending, reloadNonce])
 
   // A different org or graph means different capabilities — do not carry the
   // previous role's write permission across until the new read answers.
@@ -370,13 +376,9 @@ export function MapView({
     onNavigateHash(nextHash)
   }
 
-  function handleSelectGraph(nextGraphId) {
+  function clearGraphView() {
     autoSelectedTargetRef.current = null
-    setGraphId(nextGraphId)
-    setSelectedGoalId(null)
-    setSelectedDecisionId(null)
-    setSelectedEntityId(null)
-    setMode('goal')
+    lastRequestedKeyRef.current = null
     // Clear the previous graph's data/errors synchronously so the next paint
     // never shows its empty state/selectors/canvas (or error banner) under the
     // newly selected graph's name.
@@ -393,6 +395,15 @@ export function MapView({
     setUnavailableError('')
     setCreateGoalOpen(false)
     setFirstGoalTitle('')
+  }
+
+  function handleSelectGraph(nextGraphId) {
+    setGraphId(nextGraphId)
+    setSelectedGoalId(null)
+    setSelectedDecisionId(null)
+    setSelectedEntityId(null)
+    setMode('goal')
+    clearGraphView()
     setLoading(true)
     syncRoute('index', null, nextGraphId)
   }
