@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 5
+# tortoise-hook-version: 7
 # Tortoise memory injection for Cursor — sessionStart hook (#2122).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -54,6 +54,15 @@
 # (a wheel install, #2385) → the module under a resolved interpreter. Only
 # when EVERY candidate refuses does the inert branch record evidence.
 set -euo pipefail
+
+# 0ms kill-switch fast-path (#15816): TORTOISE_INJECT falsy or
+# TORTOISE_VOLUNTEER_DISABLE truthy skips sessionStart injection with zero spawns.
+case "${TORTOISE_INJECT:-}" in
+  0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) exit 0 ;;
+esac
+case "${TORTOISE_VOLUNTEER_DISABLE:-}" in
+  1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) exit 0 ;;
+esac
 
 # ── The interpreter guard (#4848) ─────────────────────────────────────────
 # BEGIN tortoise-interp-guard (#4848)
@@ -299,15 +308,33 @@ print(platform.python_version())' 2>/dev/null || true)"
 }
 # END tortoise-interp-guard (#4848)
 
-# ── Drain stdin ───────────────────────────────────────────────────────────
+# ── Read session_id from stdin (#15948) ─────────────────────────────────
 # Cursor hands the sessionStart payload on stdin:
 #   {"session_id": "...", "is_background_agent": bool, "composer_mode": "..."}
-# The digest is the same for every session, so no field is read — but the
-# pipe is drained so a slow reader can never block Cursor's writer.  Guarded
-# on stdin NOT being a terminal: the same script run by hand (the documented
-# install check) would otherwise block forever on `cat`.
+# Guarded on stdin NOT being a terminal so manual runs cannot hang on `cat`.
+STDIN_JSON=""
 if [ ! -t 0 ]; then
-  cat >/dev/null 2>&1 || true
+  STDIN_JSON="$(cat 2>/dev/null || true)"
+fi
+HOOK_PY="$(command -v python3 || true)"
+LIVE_SESSION_ID=""
+if [ -n "$STDIN_JSON" ] && [ -n "$HOOK_PY" ]; then
+  LIVE_SESSION_ID="$(printf '%s' "$STDIN_JSON" | "$HOOK_PY" -c '
+import sys
+# CWE-427: drop cwd before importing json.
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import json
+try:
+    d = json.load(sys.stdin)
+    sid = d.get("session_id") if isinstance(d, dict) else ""
+    if isinstance(sid, str):
+        sid = sid.replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
+    else:
+        sid = ""
+    print(sid)
+except Exception:
+    print("")
+' 2>/dev/null || true)"
 fi
 
 # ── The local install-inert breadcrumb (#4314) ───────────────────────────
@@ -439,26 +466,31 @@ _run_reflex() {
   return 1
 }
 
+CTX_ARGS=("context" "--auto" "--harness" "cursor")
+if [ -n "$LIVE_SESSION_ID" ]; then
+  CTX_ARGS+=("--session-id=${LIVE_SESSION_ID}")
+fi
+
 if [ -n "$PATH_TORTOISE" ]; then
-  if DIGEST="$(_run_reflex "$PATH_TORTOISE" context)"; then
+  if DIGEST="$(_run_reflex "$PATH_TORTOISE" "${CTX_ARGS[@]}")"; then
     _ANSWERED="PATH"
   fi
 fi
 if [ -z "$_ANSWERED" ] && [ -n "$TORTOISE_MODULE" ] \
    && [ -x "$TORTOISE_MODULE/.venv/bin/tortoise" ]; then
-  if DIGEST="$(_run_reflex "$TORTOISE_MODULE/.venv/bin/tortoise" context)"; then
+  if DIGEST="$(_run_reflex "$TORTOISE_MODULE/.venv/bin/tortoise" "${CTX_ARGS[@]}")"; then
     _ANSWERED="checkout-venv"
   fi
 fi
 if [ -z "$_ANSWERED" ] && [ -n "$TORTOISE_VENV" ] \
    && [ -x "$TORTOISE_VENV/bin/tortoise" ]; then
-  if DIGEST="$(_run_reflex "$TORTOISE_VENV/bin/tortoise" context)"; then
+  if DIGEST="$(_run_reflex "$TORTOISE_VENV/bin/tortoise" "${CTX_ARGS[@]}")"; then
     _ANSWERED="owning-venv"
   fi
 fi
 if [ -z "$_ANSWERED" ] && [ -n "${VIRTUAL_ENV:-}" ] \
    && [ -x "$VIRTUAL_ENV/bin/tortoise" ]; then
-  if DIGEST="$(_run_reflex "$VIRTUAL_ENV/bin/tortoise" context)"; then
+  if DIGEST="$(_run_reflex "$VIRTUAL_ENV/bin/tortoise" "${CTX_ARGS[@]}")"; then
     _ANSWERED="active-venv"
   fi
 fi
@@ -469,7 +501,7 @@ if [ -z "$_ANSWERED" ] && [ -n "$PYTHON_BIN" ] && [ -n "$TORTOISE_MODULE" ]; the
   # agent's workspace would execute as the user, CWE-427) and never
   # string-interpolated into the source (a quote in the path must not inject
   # code).
-  if DIGEST="$(_run_reflex "$PYTHON_BIN" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(["context"]))' "$TORTOISE_MODULE")"; then
+  if DIGEST="$(_run_reflex "$PYTHON_BIN" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' "$TORTOISE_MODULE" "${CTX_ARGS[@]}")"; then
     _ANSWERED="module"
   fi
 fi

@@ -3948,15 +3948,21 @@ def test_record_arming_secret_is_staged_from_its_own_github_secret():
     * `::test_probe_block_and_manifest_gh_secret_names_are_in_lockstep` —
       `probed == declared_gh` and every probe env-bound to its own secret;
     * `::test_shipped_manifest_matches_the_real_workflow_and_recorded_debt` — the
-      gate's own state machine over the real artifacts (`STALE` / `UNDECLARED`);
-    * `::test_secrets_matrix_github_column_agrees_with_the_manifest` — the ✅ cell.
+      gate's own state machine over the real artifacts (`STALE` / `UNDECLARED`).
 
     They are kept here because the failure they name is cheap to read next to the
     workflow, not because they are its only pin — and the closing block asserts
     those owners still exist under those names, so this note cannot rot into a
-    pointer at a renamed test. What this test ALONE owns is the matrix **row's
-    existence**: the derived matrix guard only inspects rows that exist, so a
-    `gh-secret:` declaration landing with no row is unpinned there.
+    pointer at a renamed test. What this test ALONE owns, for its own hardcoded
+    name, is the matrix **row's existence AND that row's GitHub Actions cell** —
+    it asserts the row is present and that the cell reads `✅`, so after `#14948`
+    this is the ONE name whose blanked GitHub home still reds (every other name's
+    does not). ⚠️ Scoped deliberately, measured at `#14948`: the manifest declares
+    44 `gh-secret:` names, the Secrets Matrix carries 19 rows, and 31 of the 44
+    have no row at all, so this test covers ONE of them.
+    `#14948` did not widen that (it retired the derived matrix-COLUMN guard, which
+    read the runbook's cells); a completeness guard over rows would be a new doc
+    pin, and the ruling is against new ones.
     """
     gate = _steps()[_PROVENANCE_STEP]
     payload = _steps()[_SET_STEP]
@@ -4007,7 +4013,7 @@ def test_record_arming_secret_is_staged_from_its_own_github_secret():
         "while the manifest declares it `gh-secret:` — the Fly-only rotation recipe "
         "looks correct for a name the next deploy overwrites"
     )
-    # The belt-and-braces note in the docstring names four owners; assert they
+    # The belt-and-braces note in the docstring names three owners; assert they
     # still exist under those names, so a rename or a deletion reds HERE rather
     # than leaving this test's pointer aimed at nothing (#9585 review P2).
     owners = (_REPO_ROOT / "tests" / "test_fly_secret_drift.py").read_text(
@@ -4017,7 +4023,6 @@ def test_record_arming_secret_is_staged_from_its_own_github_secret():
         "test_gh_secret_declarations_are_bound_from_their_own_github_secret",
         "test_probe_block_and_manifest_gh_secret_names_are_in_lockstep",
         "test_shipped_manifest_matches_the_real_workflow_and_recorded_debt",
-        "test_secrets_matrix_github_column_agrees_with_the_manifest",
     ):
         assert f"def {owner}(" in owners, (
             f"tests/test_fly_secret_drift.py no longer defines {owner!r} — that is "
@@ -4115,8 +4120,8 @@ def test_the_health_build_block_is_documented_for_operators():
     )
 
 
-#: Depths at which the census's historical tree is sought in a SHALLOW clone, mirroring
-#: `tests/test_9397_about_edge_properties.py::_SHALLOW_DEPTHS`. Bounded on purpose: the cost is
+#: Depths at which the census's historical tree is sought in a SHALLOW clone. Adopted from the
+#: `_SHALLOW_DEPTHS` helper of the retired `test_9397_about_edge_properties.py` (#14948). Bounded on purpose: the cost is
 #: one shallow branch fetch and the bound is the point at which the tree is genuinely too old to
 #: reach — reported as a SKIP that says so, never as a measurement of zero.
 _CENSUS_SHALLOW_DEPTHS = (120, 400, 1500)
@@ -4155,8 +4160,8 @@ def _census_deepen_to(
 ) -> bool:
     """Make `rev` reachable IF the checkout is shallow — bounded, best effort.
 
-    ⛔ Gated exactly like `tests/test_9397_about_edge_properties.py::_ensure_commit`, whose
-    docstring records the measurement: `git fetch --depth=N` on a NON-shallow clone turns
+    ⛔ Gated exactly like the `_ensure_commit` helper of the retired
+    `test_9397_about_edge_properties.py` (#14948), whose docstring recorded the measurement: `git fetch --depth=N` on a NON-shallow clone turns
     `--is-shallow-repository` from `false` to `true` and cuts `git rev-list --count
     origin/main` from 6106 to 120 — it TRUNCATES a developer's full history. So a full clone
     that lacks the rev is never shallow-ified: this returns False and the caller SKIPS with a
@@ -10684,7 +10689,7 @@ def test_the_census_git_guard_fails_closed_and_never_reds_a_shallow_checkout(tmp
        inside the `test:` job header at `:689`) this pin failed on a CORRECT tree on every PR. The
        depth-1 clone below reproduces the shape: the old tree is absent, and `_census_deepen_to` reaches it
        with a bounded fetch instead of reddening — while a FULL clone that lacks the rev is
-       never shallow-ified, because `tests/test_9397_about_edge_properties.py::_ensure_commit`
+       never shallow-ified, because the retired `test_9397_about_edge_properties.py::_ensure_commit`
        measured that `git fetch --depth=N` truncates a developer's history.
 
     Non-vacuity: on the pre-fix tree none of these helpers exists (the logic was inline and

@@ -184,8 +184,14 @@ def test_dedup_hit_does_not_restamp_provenance(lane):
 # ── 3. the write-path guard ──────────────────────────────────────────────────
 
 def _two(lane, *, src_class, tgt_class):
-    src = lane._create_point("statement", "src", claim_class=src_class)["id"]
-    tgt = lane._create_point("statement", "tgt", claim_class=tgt_class)["id"]
+    # #15700: both Points carry a FIXED content, so the second pair this helper
+    # is asked for would otherwise fold onto the first (an authored repeat now
+    # dedups by default). Every caller wants a FRESH pair — that is this helper's
+    # whole contract — so the twins are asked for explicitly.
+    src = lane._create_point(
+        "statement", "src", claim_class=src_class, dedup=False)["id"]
+    tgt = lane._create_point(
+        "statement", "tgt", claim_class=tgt_class, dedup=False)["id"]
     return src, tgt
 
 

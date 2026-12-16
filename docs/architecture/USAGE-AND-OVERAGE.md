@@ -480,10 +480,50 @@ says it plainly: *"the size of the sessions you would hand us"*.
 The range is the honest output. It narrows when the shape is known — items arriving as 128 k sessions take the 2.5×
 multiplier above — and that is the path most teams will take.
 
-**C — by knowledge-base size.** **Not offered yet, deliberately.** A byte is not a token: markdown is close to
-1:1 (≈4 bytes per token), a PDF's bytes are mostly layout, fonts and images, and a scanned PDF yields nothing at
-all without OCR. Offering MB as an input would be a guess wearing a unit. It is tracked work with its own owner,
-not a permanent refusal, and this paragraph is deleted the day a measured bytes-per-token range exists per format.
+**C — by knowledge-base size.** **Offered, in bytes — with the range that makes it honest.** The old refusal here
+said a byte is not a token, and that was true; what retires it is a MEASUREMENT, not a better guess. Bytes per token
+is a *ratio* and the ratio differs by format and by content density within a format, so the input is a size in MB
+and the output is a **range**, never one figure.
+
+| format | bytes per token (measured) |
+|---|---|
+| PDF, text-only, nothing embedded | **1.79** |
+| PDF, carrying a full-page figure | **7.51** |
+| DOCX | **1.91** |
+| HTML | **4.34** |
+| markdown | **4.00** |
+
+> 500 MB of PDFs → 70 M – 290 M tokens → at the median document's 12.4× multiplier, **0.87 B – 3.6 B extractor
+> tokens** → **≈$1,300 – $5,400** at $1.50 per million. The width IS the answer: which end you are near depends on
+> whether your PDFs are dense text or mostly figures.
+
+The corpus, the format builders and the verb that reproduces every number above are committed
+(`tools/measure_doc_corpus.py`; `uv run python tools/measure_doc_corpus.py`). Nothing is downloaded, every document
+is assembled in memory, and the byte counts are identical on every run — so a reader can re-derive the table rather
+than trust it. The token side is the estimator this product budgets with (1 token ≈ 4 UTF-8 bytes of the extracted
+text, `tortoise/recall_neighborhood.py`), not a BPE tokenizer: a tokenizer table is a network fetch, and a count that
+sometimes cannot be produced is worse than a stated estimate that always can. `extracted_chars` ships in the tool's
+`--json` output, so anyone with a real tokenizer can recompute the ratios themselves.
+
+⛔ **TWO THINGS THIS TABLE DOES NOT SAY, and both would understate a quote if they were dropped.**
+
+1. **The corpus PDFs embed no font.** A Word/LibreOffice/InDesign export embeds font subsets that are typically
+tens to hundreds of KB of *pure overhead per document*, with no tokens behind them. So the PDF row is a **floor**,
+not a typical value — real PDFs sit above it, sometimes far above. The calculator adds that as a per-DOCUMENT
+constant rather than folding it into a per-token ratio, because that is what it is.
+2. **A scanned PDF is not a density at all — it is a refusal.** A scan is an image per page: it yields **zero**
+tokens, and OCR is not enabled (`scanned_pdf_no_text`, #14718). It is therefore absent from this table on purpose.
+A quote built on "we accept your bytes" must never silently price OCR it cannot do.
+
+⚠️ **And a named refusal is what makes the table safe to quote.** A PDF that parses to nothing is refused with a
+reason, never filed as an empty document — an empty document looks like a successful ingest from every surface the
+customer can see, so it would corrupt both the bill and the graph without anyone noticing.
+
+⚠️ **A byte total is a BATCH total, not a per-file licence.** No single file may exceed **25 MB**
+(`doc_parser.MAX_PARSE_BYTES`) — deliberately BELOW the ingest door's own 50 MB guard, because the parser is also
+called directly from the tool surface, which has no such guard in front of it. A 30 MB PDF passes the door, is read
+in full, and is then refused `payload_too_large`; nothing is silently dropped, but the ceiling belongs in the quote
+rather than in a support ticket.
 
 ⛔ **What the calculator never asks:** how much of their traffic is "conversation", what percentage they want
 remembered, what their provider charges, or how many sessions they run. Those are either ours to state or

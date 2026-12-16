@@ -44,6 +44,25 @@ follows after you run or paste it — nothing is installed into a skills dir.
 - You are a fresh agent pointed at a Tortoise organization and need to know
   how to reach its graph.
 
+### Hosted Antigravity with OAuth
+
+For the dashboard's MCP-only setup in Antigravity App, IDE or CLI, follow
+the Antigravity MCP-only instructions in §3b. Skip the installer, local
+hooks and all API-key steps, including the §1 REST read and the §3b and §4
+checkpoint requests. Never look up, use or request an API key for this
+connection. A key already present on the machine may belong to another
+Organization.
+
+After restart, have the user authenticate in Antigravity and select the
+intended Organization. Use authenticated MCP for the checks in §4. Health
+confirms reachability. Check the hosted `graphs` section for the selected
+Organization before saving anything. If the Organization is unclear or
+wrong, stop and have the user confirm it or sign in again. For any onboarding
+state read, use the connected MCP tool in §1 if authorized. If it is
+unavailable, report that limitation and keep the connection on OAuth. The
+server records `harness-connected` when the user's first memory is saved
+successfully through MCP.
+
 ## 1. Read OnboardingState first (resume, never restart)
 
 Before installing anything, read the organization's onboarding state so you
@@ -66,7 +85,7 @@ serves the read — install first, see the self-hosted bullet below.)
   serves the literal string `'unavailable'` during a graph outage — it is
   `true` ONLY as the boolean `true`. Never truthiness-test it: a non-empty
   sentinel would read as "the config is already written".
-- **Hosted, CLI agents (no MCP tool listed yet):** `curl -s
+- **Hosted CLI agents using an API key (no MCP tool listed yet):** `curl -s
   https://api.premiselabs.co/v1/onboarding/state -H "Authorization: Bearer
   $TORTOISE_API_KEY"` (same projection). If the org is grandfathered (node
   absent) the FLOW keys serve defaults — treat them as read-only. **CLI agents
@@ -139,16 +158,29 @@ mode → teach-human fallback).
 > `HERMES_ENABLE_PROJECT_PLUGINS=1`, so the global plugin directory is the one
 > that arms.
 >
-> **#15607 — Antigravity is the sixth config-writing harness.** Google
+> **#15607 / #16022 — Antigravity is the sixth config-writing harness.** Google
 > Antigravity (App / CLI / standalone IDE) is a local agent with its own shell
-> and filesystem, and it reads ONE customization tree: workspace `.agents/`
-> (project) or `~/.gemini/config/` (global). Your MCP entry is
-> `mcpServers.tortoise` in `mcp_config.json` (`serverUrl`, OAuth — no
-> credential in the file by default) and the Tortoise seam is a hook pair in
+> and filesystem, and it reads customization from two scopes: workspace
+> `.agents/` (project) and `~/.gemini/config/` (global —
+> applies to all workspaces for the current OS user). Your global MCP entry is
+> `mcpServers.tortoise` in `~/.gemini/config/mcp_config.json` (the endpoint key is
+> `"serverUrl"` on Antigravity's public MCP page — "`url` also works" — and the
+> built-in `agy-customizations` docs show `"url"`; BOTH are accepted, and
+> `tortoise install antigravity` writes `"serverUrl"`. Set it to
+> `https://api.premiselabs.co/mcp`; OAuth works out of the box with no API key
+> required, and enabled plugins can add their own `mcp_config.json`). The
+> optional local capture seam is a hook pair in
 > `hooks.json`: `Stop` files the session, `SessionStart` fires the install
-> probe. `tortoise install antigravity` writes both halves;
-> `tortoise install antigravity --uninstall` removes both, and
-> `tortoise record off --harness antigravity` stops only the recorder. Two
+> probe. Hook scope depends on where `hooks.json` lives: `~/.gemini/config/hooks.json`
+> applies to all workspaces for your current OS user only (never system-wide or
+> other/admin users), while `<project>/.agents/hooks.json` scopes hooks to that
+> single repository only. `tortoise install antigravity` (or
+> `tortoise record on --harness antigravity`) supports `--scope workspace --dir <repo>`
+> for repo-only hooks — which writes that pair INSTEAD of the global one, so
+> remove an already-installed global pair first (`tortoise record off --harness
+> antigravity`) if hooks must stop firing in every workspace;
+> `tortoise install antigravity --uninstall` removes both
+> halves, and `tortoise record off --harness antigravity` stops only the recorder. Two
 > client facts that change what you WRITE: Antigravity's `hooks.json` is keyed
 > by **hook name**, so ours is a hook named `tortoise` (not an event at the top
 > level), and MCP tools are **lazy-loaded** by default — reach them through
@@ -308,7 +340,9 @@ skipped); Cursor and Pi infer the transport from `url` and carry **no** `type`
 — that is also the tested shape in `tortoise/__main__.py::_harness_mcp_config`
 and the dashboard wizard (`website/apps/dashboard/src/harnesses.js`).
 
-> **After the config WRITE, and before you hand the restart to the user,
+> **Hosted Antigravity OAuth skips this checkpoint.** Continue with the
+> MCP-only instructions below. For configurations using an API key,
+> **after the config WRITE, and before you hand the restart to the user,
 > checkpoint `connection-written`.** The write is the one step no server can
 > verify — the config file is on the user's disk and the server cannot see it
 > — so it is the CLIENT's act to record, with an AGENT credential (a
@@ -485,34 +519,79 @@ disconnecting the tools).
 
 ### Antigravity (self-install)
 
-Google Antigravity reads a single customization tree — workspace `.agents/`
-(project) or `~/.gemini/config/` (global) — and everything Tortoise needs lives
-in it: `mcp_config.json` (the `mcpServers` map) and `hooks.json` (lifecycle
-hooks). Both halves are written by the product's own installer, so prefer it
-over hand-editing:
+Google Antigravity reads customization from two scopes — workspace `.agents/`
+(project) and `~/.gemini/config/` (global, applies to all
+projects for the current OS user only; note that older Antigravity builds used
+`~/.gemini/antigravity/mcp_config.json`, which migrated to
+`~/.gemini/config/mcp_config.json`).
+
+**Where to find or edit MCP config in current Antigravity:**
+
+- **Global config file (all surfaces — App, IDE, CLI):** `~/.gemini/config/mcp_config.json`
+- **Workspace config file:** `<workspace>/.agents/mcp_config.json` — Antigravity's customization-discovery page defines the two scopes (`.agents/` and `~/.gemini/config/`) with the same layout, `mcp_config.json` under either; the MCP page names the workspace file for the CLI and for the IDE. The App's Customizations UI and its built-in `agy-customizations` docs surface the global file plus plugin `plugins/<name>/mcp_config.json`, and neither says the App ignores a workspace file
+- **Antigravity App UI:** **Customizations → Installed → MCP Servers** (use **Copy Config File Path** in the section header; per-server **More actions (`⋮`)** offers restart, disable, and delete). A server that needs OAuth also shows **Authenticate**: choose it, complete the sign-in in the browser, then paste the authorization code into the **Enter authorization code** field. Tokens are stored under `~/.gemini/antigravity/mcp_oauth_tokens.json`, refreshed automatically, and invalid ones are removed, so a dropped connection is repaired by authenticating the existing entry again.
+- **Antigravity IDE UI:** **`…`** (top of agent side panel) → **MCP Servers → Manage MCP Servers → View raw config**
+- **Antigravity CLI:** `/mcp` (interactive MCP manager) or `agy mcp add --type http tortoise https://api.premiselabs.co/mcp`
+
+> **Sources for the block above:** `antigravity.google/docs/mcp` documents it —
+> the App paths (**Customizations → Installed → MCP Servers**, **Copy Config File
+> Path**, per-server **More actions (⋮)**), the IDE path (**… → MCP Servers →
+> Manage MCP Servers → View raw config**), the CLI (`/mcp`, and
+> `agy mcp add [flags] <name> <commandOrUrl>` with `-t/--type stdio|http`), the
+> global and workspace files, and the plugin `mcp_config.json` path. The
+> customization order is in the built-in `agy-customizations` docs
+> (`docs/mcp_servers.md`, `SKILL.md`). The
+> `~/.gemini/antigravity/mcp_config.json` → `~/.gemini/config/` migration was
+> observed on a live macOS install (2026-12-12, #16022) — no current page states
+> it, so it is recorded as an observation, not a citation.
+
+**MCP-only setup (zero local CLI/hooks required):**
+Add Tortoise to `~/.gemini/config/mcp_config.json` (no API key required — Antigravity handles OAuth 2.0 + PKCE directly; both `"url"`, which Antigravity's built-in docs standardize, and `"serverUrl"` are accepted):
+
+```json
+{
+  "mcpServers": {
+    "tortoise": {
+      "url": "https://api.premiselabs.co/mcp"
+    }
+  }
+}
+```
+
+The dashboard's Antigravity connection starts on this MCP-only path. The CLI, the skills and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the capture install in §5 unless the user asked for the local lane.
+
+**Full setup with CLI + optional session capture hooks:**
+Both MCP config and hooks can be written by the product's own installer (`TORTOISE_API_KEY` is only needed for the local `tortoise` CLI / capture hooks, not for Antigravity's OAuth MCP connection):
 
 ```bash
-# Writes mcpServers.tortoise into ~/.gemini/config/mcp_config.json AND
-# <dir>/.agents/mcp_config.json (serverUrl + OAuth, no credential in either
-# file), and the Stop/SessionStart hook pair with its hooks.json registration.
-# It does NOT install the reusable skills; that is the step below.
-export TORTOISE_API_KEY=tt_YOUR_KEY
+# Writes mcpServers.tortoise into ~/.gemini/config/mcp_config.json (and
+# <dir>/.agents/mcp_config.json with default --scope both; pass --scope global
+# or --scope workspace to target one), plus the Stop/SessionStart hook pair in
+# ~/.gemini/config/hooks.json. It does NOT install the reusable skills; that is
+# the step below.
 tortoise install antigravity --dir .
 # The three reusable capabilities, into .agents/skills (Antigravity's
-# documented default skill root, docs antigravity.google/docs/skills):
+# documented default workspace skill root; global skills live in ~/.gemini/config/skills/):
 curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness antigravity
 # Capture on its own. It does not touch the MCP entry:
 tortoise record on --harness antigravity
 ```
 
 `--scope global|workspace|both` picks which `mcp_config.json` files the entry
-goes into. The default is `both`, writing the SAME entry to each —
-**Antigravity documents no precedence between the two files**, so identical
-entries are the only shape where that question cannot change the answer. **The
-workspace file never carries a token**: `.agents/mcp_config.json` lives in a
-project that may be committed, and Antigravity documents no `${VAR}`
-indirection for `headers` — so `--api-key` requires `--scope global`, which
-writes the bearer form into the global file and leaves the project untouched.
+goes into. The default is `both`, writing the SAME entry to each, because the
+two sources do not agree on what a disagreement would mean: Antigravity's
+public MCP page (`antigravity.google/docs/mcp`) states **no** precedence
+between the two `mcp_config.json` files for `mcpServers`, and its settings
+page (`antigravity.google/docs/settings`) gives only a runtime rule for a
+shared name — "the server that is already running keeps it" — while its
+built-in `agy-customizations` docs give the customization order **workspace
+(`.agents/`) → declared configs → global (`~/.gemini/config/`) → built-in**
+(#16022, read live). Neither settles a DIFFERING `mcpServers` entry, so
+identical entries are the only shape where the question cannot change the
+answer. **The workspace file never carries a token**: `.agents/mcp_config.json` lives in a project that may be committed,
+and Antigravity documents no `${VAR}` indirection for `headers` — so
+`--api-key` requires `--scope global`, which writes the bearer form into
+`~/.gemini/config/mcp_config.json` and leaves the project untouched.
 
 The installer **merges, never overwrites**: an `mcpServers.tortoise` entry it
 cannot prove it wrote is refused by name, with what it found, and nothing in the
@@ -520,10 +599,14 @@ config is touched. `hooks.json` is keyed by HOOK NAME, so our registration is a
 hook named `tortoise` holding `Stop` and `SessionStart` handlers — a foreign
 hook of that name is left exactly as it was, and our handlers are appended
 beside it. Then **restart Antigravity (or open a new conversation)** — hooks and
-MCP entries are read at conversation start — and inspect `/hooks` in the TUI to
-see what loaded. MCP tools are lazy by default: call them through
-`call_mcp_tool` with `ServerName "tortoise"`, or list them from the schema cache
-Antigravity writes under `~/.gemini/antigravity/mcp/tortoise/`.
+MCP entries are read at conversation start. In Antigravity CLI you can inspect
+loaded hooks with `/hooks` and MCP servers with `/mcp`; in Antigravity App use
+**Customizations → Installed → MCP Servers**. MCP tools are lazy-loaded by
+default: call them through `call_mcp_tool` with `ServerName "tortoise"`, or read
+their cached schemas under `<app_data_dir>/mcp/tortoise/` —
+`~/.gemini/antigravity/mcp/tortoise/` in the App **and the IDE**, and
+`~/.gemini/antigravity-cli/mcp/tortoise/` in the CLI (`antigravity.google/docs/mcp`,
+"Schema caching on disk").
 
 Session capture comes from the same pair: `Stop` files the conversation with
 `harness=antigravity`, reading the transcript path from the hook payload
@@ -535,12 +618,23 @@ session. Capture is opt-in per machine (`export TORTOISE_CAPTURE=1`);
 `tortoise record off --harness antigravity` stops it and leaves the MCP entry in
 place.
 
-> ⚠️ The Antigravity seam was written against the published docs (#15607) and
-> has not been exercised against a live Antigravity install: the transcript
-> SCHEMA, the OAuth handshake against our hosted endpoint, the exact `Stop`
-> payload and the tool namespacing are all unverified. If you are an
-> Antigravity agent and any of the above does not match what you observe, say
-> so and report what you saw — do not improvise around it.
+> **Live verification status (#15607 / #16011 / #16022):** Verified live on
+> macOS Google Antigravity — OAuth connects on the first try against
+> `https://api.premiselabs.co/mcp` (no trailing slash), lazy tool loading works
+> via `call_mcp_tool(ServerName="tortoise", ...)` with cached schemas under
+> `~/.gemini/antigravity/mcp/tortoise/`, and `transcript.jsonl` records use
+> `type: "USER_INPUT"` / `"PLANNER_RESPONSE"`, which `parse_antigravity` maps
+> to `user` / `assistant` (#16012).
+>
+> Judge capture by Tortoise's OWN artifacts rather than by the client's log: a
+> failed import leaves `~/.tortoise/capture-errors/antigravity.json`, and a
+> successful one writes a receipt under `~/.tortoise/import-receipts/`.
+> `transcript.jsonl` is Antigravity's own log — it exists whether or not the
+> hook ran, so seeing it is NOT evidence that capture worked.
+>
+> If you observe any discrepancy on the `Stop` hook stdin payload (the one leg
+> still unobserved on a live run) or on another Antigravity surface, report what
+> you saw rather than working around it.
 
 ### Pi (self-install)
 
@@ -912,7 +1006,9 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
 3. On success — **write the harness-connected checkpoint** (idempotent
    first-write-wins keyed-MERGE; replay is a no-op, so re-running this write
    is safe):
-   - Hosted CLI agents: `curl -s -X POST
+   - Hosted Antigravity OAuth, including the CLI, uses the server's first-memory
+     signal described above. Skip the REST request.
+   - Hosted CLI agents using an API key: `curl -s -X POST
      https://api.premiselabs.co/v1/onboarding/state/checkpoint -H
      "Authorization: Bearer $TORTOISE_API_KEY" -H "Content-Type:
      application/json" -d '{"step":"harness-connected"}'`
@@ -991,7 +1087,13 @@ setting, even after an earlier decline (see the re-enable pin below).
 2. **Verify behaviourally, not by exit code:**
    `tortoise session verify --harness <harness>` — installed → captured → in
    memory. A red verify is an honest failure: report it and do NOT claim the
-   install succeeded.
+   install succeeded. ⚠️ For Antigravity a green verify proves only that the
+   seam is WIRED: the probe writes the tolerated `role` / `content` shape, not
+   the live `type: "USER_INPUT"` / `"PLANNER_RESPONSE"` records a real session
+   uses (`tortoise/session_verify.py`, and #16012 for the mapping). Judge that
+   one by Tortoise's own artifacts
+   (`~/.tortoise/capture-errors/antigravity.json` versus a receipt under
+   `~/.tortoise/import-receipts/`), never by the verify verb alone.
 3. **Write the setting through the EXISTING tool.** The answer is wired to the
    tool the dashboard's own toggle writes through — there is exactly ONE state
    path, and a parallel setter is a defect:
@@ -1048,6 +1150,15 @@ them, so the parity test asserts the re-enable write lands.
 same owned node, so the tool, the dashboard toggle and a "yes" to this ask all
 reach the one state path.
 
+### Future-only session capture and Day-1 seeding (#16018)
+
+Session-capture hooks record **future sessions only**; they do not bulk-import
+past chat logs. When a user asks how to populate Tortoise on Day 1, recommend
+seeding from the repository's distilled durable artifacts (recorded decisions /
+ADRs, roadmap, architecture docs, product specs, and recent handoffs) rather
+than importing raw historical transcripts, and ingest each one with
+`tortoise_ingest_knowledge(text=..., title=...)`.
+
 ### The off-switch is ONE shared fact, never re-typed
 
 Recorded at `Settings → Memory sources → Agent sessions` (the
@@ -1071,28 +1182,30 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
 | stop on THIS machine — the recorder is removed locally, the Organization's setting is untouched | `tortoise record off --harness <harness>` | in a shell on that machine |
 
 - **`tortoise record off --harness <harness>`** is the local act (#14907 stage
-  5). It removes the recorder this repo installed for that harness — the hook
-  scripts and their registration entries for `claude`, the HOME-scoped
-  `hooks.json` entries for `codex` / `cursor`, or the `tortoise-capture.ts`
-  extension for `pi` — and it is the MERGE-INVERSE of `tortoise install
-  <harness>`: a foreign hook in the same event, a file that does not look like
-  ours, and the MCP config are all left untouched. It is idempotent (a
-  second run reports there was nothing to stop) and it never removes the
-  per-turn READ hook (`volunteer-turn.sh` / `tortoise-volunteer.ts`), which is a
-  separate capability installed by its own verb.
-  ⛔ ON `claude` AND `cursor` THE SEAM ALSO CARRIES A SESSION-START MEMORY
-  INJECTION HOOK, and `record off` removes it, because those two ship as ONE
-  install contract (#2122 grades the pair as one generation) and the claude
-  `SessionStart` hook also DRAINS the capture spool — leaving it behind would
-  keep filing sessions. The CLI says so in its last line, and `tortoise install
-  <harness>` puts both halves back. Tell the user that, rather than claiming only
-  recording changed.
-- **`tortoise record on --harness <harness>`** is its inverse: the same
-  CAPTURE-SEAM call `tortoise install` makes (idempotent; a re-run is the upgrade
-  path) — it does **not** install the per-turn read hook, which is a separate
-  capability (`tortoise install pi` installs both). On
-  `claude`, `codex` and `cursor` it prints one more line, because the recorder
-  is not the whole gate there: the machine must also export `TORTOISE_CAPTURE=1`
+  5, decoupled from memory injection in #15816). It stops session capture for
+  that harness — removing capture-only hook scripts and registrations for
+  `claude` / `codex` / `cursor` / `antigravity`, removing `tortoise-capture.ts`
+  for `pi`, and setting `capture.harnesses.<harness> = false` in
+  `~/.tortoise/settings.json` for `claude`, `hermes`, and `openclaw` — and it is
+  the MERGE-INVERSE of capture installation: foreign hooks, unrelated files, the
+  MCP config, AND automatic memory injection hooks (`session-start.sh`,
+  `volunteer-turn.sh`, `tortoise-session-start.sh`, `tortoise-volunteer.ts`, and
+  the Hermes/OpenClaw plugins) are all left untouched. It is idempotent (a
+  second run reports there was nothing to stop).
+- **Automatic memory injection is wired and ON by default (#15816)** across
+  `tortoise install <harness>`, `tortoise onboard --harness <harness>`, and the
+  Claude Code plugin (`plugins/tortoise/`). Manage it independently of session
+  recording via `tortoise inject status|on|off|set --harness <harness>`, a
+  restrict-only `<repo>/.tortoise-settings.json`, or `export TORTOISE_INJECT=0`
+  for a single session. Organization owners/admins can also enforce a server-side
+  Organization → Graph ceiling in Settings → Memory sources and the Graphs tab
+  (Org-OFF overrides Graph-ON; manual CLI/API reads and MCP tools stay
+  available).
+- **`tortoise record on --harness <harness>`** is its inverse: installs the
+  capture seam (idempotent; a re-run is the upgrade path) and re-arms
+  `capture.harnesses.<harness>` when previously disabled. On `claude`, `codex`,
+  `cursor`, and `antigravity` it prints one more line, because the recorder is
+  not the whole gate there: the machine must also export `TORTOISE_CAPTURE=1`
   (see §2's consent block). `pi`'s extension install IS its opt-in, so nothing
   further gates it. `codex` also prints the TRUST requirement (Codex will not
   RUN an untrusted hook) and `cursor` the IDE-only limitation — so do not shorten
@@ -1241,14 +1354,17 @@ the two seed anchors with `POST /v1/onboarding/seed` — section 1.)
   HAS a tool: the surface approval and the manifest re-cut are recorded in
   `docs/product/canonical-mcp-tools.md` (#3540, under the #4282 rule). Pinned by
   `tests/test_tool_registry.py` (`TestAgentAddressableIntegrations`).
-  **Extracting claims FROM those documents is a self-hosted CLI verb, not a
-  tool** (#1724): `tortoise mine-docs --dir <corpus> --db <graph>` walks the
-  staged corpus and writes **draft** `statement` Points with
+  **Extracting claims FROM a whole staged corpus is a self-hosted CLI verb,
+  not a tool** (#1724): `tortoise mine-docs --dir <corpus> --db <graph>` walks
+  the staged corpus and writes **draft** `statement` Points with
   `extractedFrom` → the document Source. It is deterministic (no LLM, no
   tokens) and re-mining an unchanged corpus adds 0 Points. It is CLI-only on
   **every** transport — hosted included — so do **not** invent an MCP tool
   name for it either; promote the drafts with the existing
   `TortoiseSDK.promote_point`.
+  `mine-docs` is the BATCH arm, and it is the only thing that is CLI-only:
+  **one document or note goes through `tortoise_ingest_knowledge(text=...)`**,
+  which is a tool on both transports (step 5 below).
 
 Design rule for the NEXT integration: ship the tool-surface enable + state
 read **first**, and let the grid render what the backend already exposes. An
@@ -1267,7 +1383,9 @@ Tortoise.
    stored in Tortoise.
 2. **Discover existing local context before asking.** Inspect what you already
    have access to: repo README, docs, roadmaps, open issues, connected tools
-   (GitHub, Linear, Notion, Slack), and product/company docs.
+   (GitHub, Linear, Notion, Slack), and product/company docs. A document that
+   answers a category below belongs in Tortoise, not only in your context
+   window: ingest it with `tortoise_ingest_knowledge(text=...)` (step 5).
 3. **Establish minimum viable context for this decision.** Adapt these six
    default categories to the decision (skip what is irrelevant for a purely
    technical build-vs-buy choice):
@@ -1280,11 +1398,31 @@ Tortoise.
 4. **Run an adaptive mini-interview (at most 3 questions).** Present what you
    learned first so the user can correct misunderstandings, then ask only for
    material gaps that could change the decision.
-5. **Persist context as discovered, separating facts from assumptions.** File
-   verified facts with sources (`props={"source": {"url": ...}}` or
-   `tortoise_register_source` + `tortoise_link_entities(relation="extractedFrom", ...)`)
-   and mark inferred assumptions clearly so missing information never becomes
-   fabricated certainty.
+5. **Persist context as discovered, separating facts from assumptions.** Two
+   doors, picked by size. Never transcribe a document by hand:
+   - **A whole document** (README, roadmap, strategy memo, Notion export): hand
+     the raw Markdown to `tortoise_ingest_knowledge(text=..., title=...,
+     source_url=..., source_kind=...)`. The server scrubs secrets (#4911),
+     registers the `:Source` under a content hash (so re-ingesting a document
+     that COMPLETED is skipped, `status: "skipped_already_processed"`; a
+     `partial` ingest is NOT a duplicate-free retry, so read `status` and
+     re-send only the sections named in `failed_sections`), and files the
+     Points plus their IMPL/NAND operators with `extractedFrom` provenance in
+     ONE call.
+     `text=` caps at 100,000 bytes per call. Two refusals share `ERR_QUOTA`
+     here, so read the MESSAGE: the size cap names both byte counts ("exceeds
+     the 100,000-byte synchronous ingest cap") — split it by section and ingest
+     each part; any other `ERR_QUOTA` is the team's limit ("Team points limit
+     reached") — stop and escalate, because splitting will never clear it.
+   - **An individual verified fact** from the mini-interview:
+     `tortoise_create_entity(type="point", name=<claim>, props={"pointKind":
+     "statement", "credibility": "high"|"medium"|"low", "extractedFrom":
+     <source_url>})`. `extractedFrom` is a **props field, not a link relation**:
+     it creates the `:Source` and the `extractedFrom` edge in the same write;
+     ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED
+     (`Unknown predicate: extractedFrom`).
+   Mark inferred assumptions clearly (state them as assumptions, at a low
+   `credibility`) so missing information never becomes fabricated certainty.
 6. **Hand off to `tortoise-decide`**, then close by noting that the business
    context, evidence, and decision are now saved in Tortoise so future sessions
    and new evidence can build on them and reassess confidence automatically.

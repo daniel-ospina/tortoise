@@ -72,8 +72,17 @@ EASY = [
      "why": "supersede keeps the old node and moves the edges; retract is `update_knowledge`."},
     {"queries": ["recompute confidence for everything that has gone stale", "refresh beliefs on whatever has drifted"], "tool": "tortoise_refresh_confidence", "args": {"scope": "dirty"},
      "why": "the WRITE that recomputes; `check_confidence` only reads a posterior."},
-    {"queries": ["mine this conversation we just had into memory", "save what we just discussed from this session"], "tool": "tortoise_mine_knowledge_from_session", "args": {"conversation": "@"},
-     "why": "one session, extracted; the directory twin is the batch form."},
+    {"queries": ["ingest this conversation we just had into memory", "save what we just discussed from this session"], "tool": "tortoise_ingest_knowledge", "args": {"conversation": "@"},
+     "why": "one session, extracted; the directory twin is the batch form. The label must be the "
+            "CANONICAL door: `#15842` retired `tortoise_mine_knowledge_from_session` forward into it, and "
+            "that shim now lives in `RETIRED_TOOL_REGISTRY` — served only through the warning shim, never "
+            "advertised (`TOOL_REGISTRY = [t for t in _ENTRY_DECLARATIONS if t.name not in "
+            "RETIRED_USE_INSTEAD]`), which is why `run.py`'s label check refuses it and why this label was "
+            "retargeted here. `check()` refuses BOTH directions: the stale label, and the live door it "
+            "would leave uncovered. So a miss that names the shim is an OFF-CATALOGUE reach for a name "
+            "the model was never shown (the `off_catalogue` counter), not a deprecated-door choice — read "
+            "it as 'reached outside the surface', never as 'cannot do the task' (#15842 fallout, #15876 "
+            "family)."},
     {"queries": ["register every file in /srv/handbook as a source", "add the files under /srv/handbook as things we read"], "tool": "tortoise_index_sources_from_directory", "args": {"directory": "/srv/handbook"},
      "why": "indexing DECLARES sources and extracts nothing; mining is the extracting twin."},
     {"queries": ["extract the knowledge out of every file in /srv/handbook", "pull the claims out of all the files in /srv/handbook"], "tool": "tortoise_mine_knowledge_from_directory", "args": {"directory": "/srv/handbook"},

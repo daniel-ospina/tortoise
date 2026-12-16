@@ -201,6 +201,15 @@ TEXT_PARTS_BY_RECORD_TYPE: dict[str, _TextParts] = {
     # version would make the served row's dense and sparse legs describe two
     # different texts. See `_source_embedding_parts`'s version paragraph.
     "SourceVersioned": _source_embedding_parts,
+    # #15975: a CONTENT revision. The graph re-encodes the point from the raw
+    # `new_content` on both the live door (`sdk._update_point`) and the replay
+    # fold (`projection._revise_point`), and #4208 strips that derived vector
+    # from the journal — so the record row must derive it here or it keeps a
+    # NULL/stale vector while the graph holds a fresh one (the GRAPH-ONLY
+    # `[MITIGATION]` population of #15975). The rule is the graph's own text:
+    # the raw `new_content` (never a composed one — #11739 composition is
+    # CREATE-only and the revise door clears `embeddingText`).
+    "PointRevised": lambda payload: (("new_content", payload.get("new_content")),),
 }
 
 #: The same rule expressed in the RECORD ROW's own spelling (`public.object.name`,

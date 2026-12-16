@@ -78,7 +78,9 @@ excuses nothing, it just moves the proof to the job that has the history. A
 pre-3.12 interpreter is that same case and exits 2 as well (never 1, which is
 reserved for drift).
 
-Pinned by `tests/test_substrate_map.py`.
+Its unit suite (`tests/test_substrate_map.py`) was deleted with the
+documentation-measuring pin family (#14948); the verify-only `--check` is
+exercised by the REQUIRED `docs` job on every push.
 """
 
 from __future__ import annotations

@@ -134,6 +134,9 @@ jobs:
           name: publish-canary-log
           path: ${{ runner.temp }}/canary-publish/
           if-no-files-found: warn
+          # #15851: 7 days. A publish run is rare and its evidence is read by a
+          # human within days, not months; the 90-day default billed for it.
+          retention-days: 7
       - name: sdist presence check (#1929)
         # sdist must carry the catalog (MANIFEST.in stub include) — a wheel
         # rebuilt from it must still ship packs (verified by the slow suite;
@@ -148,6 +151,9 @@ jobs:
         with:
           name: dist
           path: dist/
+          # #15851: 7 days. `publish` downloads it in THIS run; PyPI is the
+          # durable home. The 90-day default kept every wheel of every release.
+          retention-days: 7
 
   publish:
     needs: build
@@ -187,6 +193,8 @@ jobs:
         with:
           name: dist-client
           path: dist-client/
+          # #15851: 7 days — same-run consumer (`publish-client`).
+          retention-days: 7
 
   publish-client:
     needs: build-client

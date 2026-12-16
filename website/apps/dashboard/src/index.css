@@ -355,7 +355,21 @@ button.tier-badge:disabled { opacity: 0.6; cursor: wait; }
   letter-spacing: 0 !important; color: var(--text) !important;
   white-space: nowrap; cursor: pointer; padding: 1px 0;
 }
-.scope-option input[type="checkbox"] { accent-color: var(--accent, #06b6d4); cursor: pointer; }
+.scope-option input[type="checkbox"],
+.scope-option input[type="radio"] { accent-color: var(--accent, #06b6d4); cursor: pointer; }
+.scope-mode-row {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+  margin-bottom: 2px;
+}
+.scope-list-actions {
+  display: flex; align-items: center; gap: 6px;
+  margin: 2px 0 4px;
+}
+.scope-repo-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 220px; overflow-y: auto; padding-right: 4px;
+  color-scheme: dark;
+}
 .scope-repo-row {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
@@ -425,7 +439,7 @@ html { scroll-padding-top: 24px; }
 /* #2784: the Last-backup column makes 6 — the same mobile crush as the keys
    table (#2246), so the same scroller + sane minimum. */
 .graphs-table-wrap { overflow-x: auto; }
-.graphs-table-wrap table { min-width: 560px; }
+.graphs-table-wrap table { min-width: 700px; }
 .key-toggle {
   position: relative; width: 34px; height: 19px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--surface-hover);
@@ -462,6 +476,7 @@ html { scroll-padding-top: 24px; }
    on / off / inherit — so it is a <select>, not a switch. The value is what
    the server stores (true/false/null); the option labels are the human words. */
 .graph-recording-select { padding: 3px 6px; font-size: 13px; background: var(--surface, #0d1a2d); color: var(--text, #e2e8f0); border: 1px solid var(--border, #1e293b); border-radius: 4px; }
+.graph-recording-select:disabled { opacity: 0.5; cursor: not-allowed; }
 .graph-actions { display: inline-flex; align-items: center; gap: 0.5rem; white-space: nowrap; }
 .graph-trash-wrap { display: inline-flex; }
 .graph-trash { font-size: 14px; padding: 3px 7px; }
@@ -789,6 +804,9 @@ html { scroll-padding-top: 24px; }
   margin: 0;
   max-height: 240px;
   overflow: auto;
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
   line-height: 1.65;
@@ -797,8 +815,24 @@ html { scroll-padding-top: 24px; }
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.wizard-prompt-text::-webkit-scrollbar { width: 8px; height: 8px; }
+.wizard-prompt-text::-webkit-scrollbar-track { background: transparent; }
+.wizard-prompt-text::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.3);
+  border-radius: 999px;
+}
+.wizard-prompt-text::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.5);
+}
 .wizard-prompt-actions { display: flex; justify-content: center; }
 .decide-prompt-switcher { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 0.85rem; }
+/* #15970: Step 5 starter prompts (~4 short paragraphs) render directly after the
+   starter prompt switcher (4 chips since #16018). Show the full prompt without
+   artificial 240px clipping while keeping Step 3's long (~1000-char) setup
+   workflows scrollable inside their card. */
+.decide-prompt-switcher + .wizard-prompt-card .wizard-prompt-text {
+  max-height: none;
+}
 .decide-prompt-chip {
   padding: 6px 13px;
   border-radius: 999px;
@@ -1128,7 +1162,84 @@ input::placeholder, textarea::placeholder {
   color: var(--accent, #06b6d4);
 }
 .integration-tile-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* #16013 review: the tooltip's positioning context is the CELL, not the tile
+   button — the tooltip is a sibling of the button (a `role="tooltip"` inside a
+   `<button>` is presentational, WAI-ARIA 1.2). The cell is used for the hover
+   test too, so the pointer can travel from the tile onto the tooltip. */
+.integration-tile-cell { position: relative; }
+.integration-name-row { display: inline-flex; align-items: center; gap: 6px; }
 .integration-name { font-weight: 600; font-size: 14px; }
+.integration-info-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #334155);
+  color: var(--text-dim, #94a3b8);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+.integration-tooltip {
+  /* ⛔ It is anchored to its OWN CELL, never over the tile above. A box that
+     reaches over a neighbour has to keep pointer events to satisfy SC 1.4.13
+     "hoverable", and a pointer-events-bearing box over an adjacent TILE makes
+     that tile unhoverable and unclickable for as long as the tooltip is open.
+     Measured: an ~68px tooltip anchored `bottom: calc(100% + 8px)` over ~67px
+     tiles covered essentially the whole tile in the row above. Its own cell is
+     the one place with no separate interactive target inside it. NOTE the
+     SC 1.4.13 exemption still does NOT apply — the standard's own words include
+     "the trigger element itself" — so the ESCAPE path is what satisfies 1.4.13
+     here, not the overlap argument. ⛔ Do not remove Escape on the grounds that
+     this box "obscures nothing". */
+  position: absolute;
+  /* #16013 review round 5: `min-height: 100%`, NOT `inset: 0`. Pinning the
+     height to the cell does not clip — nothing sets `overflow`, and no ancestor
+     of `.integrations-grid` is a clip container — so at text-only zoom the tail
+     paints UNBACKED over the next row's label and both become unreadable.
+     Letting the box grow keeps the opaque background behind every line; it may
+     reach into the row below at large zoom, but as a legible panel, and
+     `pointer-events: none` means nothing under it is intercepted. */
+  top: 0;
+  left: 0;
+  right: 0;
+  min-height: 100%;
+  display: flex;
+  /* `flex-start`: if a line has to leave the viewport, the TAIL goes, never the
+     head — the sentence must always start at its beginning, and this box is
+     `pointer-events: none` and unfocusable, so nothing here can be scrolled. */
+  align-items: flex-start;
+  z-index: 30;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #334155);
+  background: #0b1220;
+  color: var(--text, #e2e8f0);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  /* SC 1.4.13 "hoverable", reached a different way: the pointer lands on the
+     TILE underneath (which is what keeps the cell hovered, so the tooltip does
+     not vanish), and a click there still opens the source modal instead of
+     being swallowed by an overlay with no handler. */
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease, visibility 0.14s ease;
+}
+/* SC 1.4.13 "dismissible": `[data-tooltip-dismissed='true']` is set by Escape
+   (`main.jsx`, from the tile's keydown AND from a document listener while the
+   tile is hovered), so the `:not()` keeps this rule independent of cascade
+   order against the show rules below. */
+.integration-tile-cell:not([data-tooltip-dismissed='true']):hover .integration-tooltip,
+.integration-tile-cell:not([data-tooltip-dismissed='true']):focus-within .integration-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
 .integration-badge {
   align-self: flex-start;
   margin-top: 2px;
@@ -1149,7 +1260,8 @@ input::placeholder, textarea::placeholder {
    `.toggle-row`'s (0,1,0). */
 .integration-panel[hidden] { display: none; }
 .integration-disclosure { margin: 8px 0 0; }
-.integration-modal-backdrop {
+.integration-modal-backdrop,
+.integration-source-modal-backdrop {
   position: fixed;
   inset: 0;
   background: rgba(2, 6, 23, 0.72);
@@ -1159,7 +1271,8 @@ input::placeholder, textarea::placeholder {
   padding: 20px;
   z-index: 40;
 }
-.integration-modal {
+.integration-modal,
+.integration-source-modal {
   max-width: 460px;
   width: 100%;
   background: var(--surface, #0d1a2d);
@@ -1167,6 +1280,20 @@ input::placeholder, textarea::placeholder {
   border-radius: 12px;
   padding: 20px;
 }
+.integration-source-modal {
+  max-width: 560px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  color-scheme: dark;
+}
+.integration-source-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.integration-source-modal-head h3 { margin: 0; font-size: 16px; }
 .integration-modal h3 { margin: 0 0 8px; font-size: 16px; }
 .integration-modal p { margin: 0 0 8px; font-size: 13px; line-height: 1.5; }
 /* #3514: the coming-soon dialog's post-action status region. ONE LINE IS

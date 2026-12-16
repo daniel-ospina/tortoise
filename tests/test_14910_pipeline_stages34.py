@@ -169,6 +169,59 @@ def test_a_build_log_mention_does_not_become_a_node(sdk, monkeypatch):
                for e in admission["demoted"]), admission["demoted"]
 
 
+def test_the_capture_returns_the_alias_surface_it_folded(sdk, monkeypatch):
+    """#15708: the folded spelling reaches the WRITE path, and stays there.
+
+    Two spellings of one entity land as ONE node — and the loser is carried on
+    the capture result so the writer can persist it as an alias. That surface
+    existing is the `T-alias` fix: `rename_map` alone was a DROP, and `#14922`
+    measured the consequence as an unaddressable `Acme Corp` after the fold.
+
+    ⛔ And the SECOND half is the over-prune guard: the same spelling typed a
+    second time under an undeclared kind (`Object`) is demoted, but the name IS
+    materialised under its declared kind — so the alias must survive, and the
+    `in folded` assertion above is its discriminator (an over-prune leaves the
+    surviving node with no alias at all).
+    ⚠️ An earlier revision also asserted, on the graph, that no `Object` was
+    named `Tortoise`. That cannot vary under any mutation of this diff — a node
+    name is written from the payload, which the alias path never touches — so it
+    graded nothing and is deleted rather than kept as a non-discriminating row.
+    The guard also has a direct arm on the production prune in
+    `tests/test_15708_entity_aliases.py`
+    (`test_a_demoted_mention_never_becomes_a_durable_alias`), which is the grain
+    that can pin the kept-vs-demoted subtraction itself.
+    """
+    embed = {
+        "entities": [
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "Tortoise Corp", "kind": "product-strategy:product"},
+            # Same spelling, undeclared layer label: demoted as `not_typed`,
+            # while the product-typed row above is admitted.
+            {"name": "Tortoise", "kind": "Object"},
+        ],
+        "events": [],
+        "points": [{"content": "Tortoise Corp ships re-injection.",
+                    "pointKind": "statement",
+                    "about_entities": ["Tortoise Corp"],
+                    "quote": "Tortoise Corp ships re-injection."}],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [],
+    }
+    res = _capture_with(sdk, monkeypatch, embed,
+                        [{"role": "user", "content": "Tortoise Corp ships."}])
+    assert res.get("errors") == [], res.get("errors")
+    # Asserted on the GRAPH, not on an intermediate surface: the whole chain
+    # (Stage 1 fold → admission prune → D3 → write) has to agree for this to
+    # hold, and the graph is where the addressability actually lives.
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (n:Object) RETURN n.name, n.aliases").result_set
+    folded = {alias for _name, aliases in rows
+              for alias in (aliases or ()) if isinstance(alias, str)}
+    assert "Tortoise" in folded, (
+        f"the folded spelling was not persisted as an alias on the surviving "
+        f"node; graph rows={rows!r}")
+
+
 def test_the_capture_records_what_the_two_stages_decided(sdk, monkeypatch):
     """The record is the truth (§2.0): both stages publish their decision surface
     on the capture result, and the run's stats carry the counts."""

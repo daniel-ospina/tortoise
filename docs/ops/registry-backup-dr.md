@@ -905,7 +905,53 @@ silent-outage defect #3127 exists to fix — prefer the failure that pages. A st
 read is used rather than a search result because GH *search* is rate limited
 (~30/min) and matches titles heuristically, so "absent from the results" is not
 proof of closure. Subject-scoped incidents have exactly one key and are never
-crossed with another subject (#2375). Resolution is delete-to-resolve — the
+crossed with another subject (#2375). **A subject literally named `global` or
+`_` is a real subject, not the platform incident (#3402):** its key would be a
+platform spelling, so `AlertStore` WRITES it to `ops/alerts/{kind}/{name}#subject.json`
+and still READS the platform spelling — that is where a pre-#3402 sentinel for
+the same real subject lives. The two incidents are told apart by the sentinel
+BODY (`team_id`/`org_id`; the platform object carries it empty, and a pre-#2844
+object has no body subject at all), and each side skips the other on read AND
+delete — so clearing the real subject never closes or deletes the platform
+incident. A manual close of such an incident targets the `#subject` key. The
+driver mirrors both halves: `alert_key`/`alert_keys_all` derive the same key set
+for a reserved name (case 67 pins the cross-language agreement), it stamps
+`team_id` with the subject each object is written FOR (empty for the platform,
+which is every call site today), and its ADOPT, CREATE-ONCE, DELETE and
+recovery-count paths all skip an object whose body belongs to another incident —
+an alias is never adopted, overwritten, deleted or counted for an incident it
+does not belong to. A DELETE is skipped for exactly two reasons, and both are about
+ATTRIBUTION rather than about the key: the body NAMES another incident (deleting
+it strands that incident's open issue, which then re-files as a duplicate), or
+the body could not be READ at all (ownership unknown — never take what you could
+not attribute). `r2_get_state` tells ABSENT, EMPTY and UNREADABLE apart: an
+absent key is nothing to delete and is skipped silently, because a false
+"could-not-read" on every resolve would make the real warning worthless, while
+an EMPTY or unparseable object names nobody — it is not another incident's dedup
+point (a sentinel that dedups anything carries `kind` + `issue_number`) — so
+delete-to-resolve removes it and the next occurrence files cleanly instead of
+adopting a corrupt object. The
+body table is pinned in BOTH languages (case 67b, `test_the_body_predicate_is_one_table`)
+because they disagreed on one input — an empty `team_id` beside a set `org_id`,
+where Python's falsy `or` falls through and jq's `//` does not — and an EMPTY
+body claims nothing on either side, so a failed read can never be read as
+ownership (the callers separate absence from a failed read with
+`r2_get_state`, the shell twin of `_read_json` raising). The ISSUE-adoption
+leg is subject-checked too: a subject-less incident does not adopt a title whose
+` — ` segment is a reserved spelling, because `[DR] {kind} — global` is a REAL
+subject's title and adopting it would close that subject's issue
+(`incident_title_matches`, mirrored in the driver's `gh_find_open`). When every
+spelling of an incident is occupied by someone else's object, neither writer
+adopts one: the store RAISES and the driver files nothing and reds the run
+(`LOUD=1`) — a missing incident is worth more than a silent false "tracked".
+Their reach differs and that is worth knowing: the driver's red is visible on the
+run, while the app reports the refusal through the sweep response's
+`alerts_failed` and a log line, and nothing consumes that field yet (#15981 —
+this is the pre-existing shape for every filing failure, not new here). Nothing
+in the driver files a subject-scoped
+incident today (every `file_alert` call site passes `""`), so those keys exist
+for the contract, not for a live write path.
+Resolution is delete-to-resolve — the
 object is dropped so a recurring condition pages again instead of being
 swallowed. The 412 create-race branch reads the recorded R2 object and its issue
 state: an open issue is a no-op, a closed **or deleted (404)** issue re-files,
@@ -1189,6 +1235,118 @@ counterpart is the `PROVIDER_BILLING_EXHAUSTED` incident (triage row below): it
 records the cliff after the provider's own refusal, and it is deliberately not a
 warning ahead of it.
 
+### The automated balance monitor (#16025) — the WARNING ahead of the cliff
+
+Since #16025 the balance is read on a schedule rather than only by a human, and
+the operator is paged **before** the cliff:
+
+- **Venue:** `.github/workflows/provider-balance-watch.yml` (cron `7,37 * * * *`,
+  `workflow_dispatch` with a `dry_run` input). Out-of-band on purpose — a monitor
+  inside the Fly process is blind to a crash-loop, an OOM, or a machine that is
+  not serving at all, which is exactly the outage class this exists for.
+- **Reading:** `GET https://api.deepseek.com/user/balance` with the *hosted* key
+  (the same secret `deploy-hosted.yml` syncs), selecting the row whose `currency`
+  matches `DEEPSEEK_BALANCE_CURRENCY` (default `USD`). A missing row raises rather
+  than coercing — a CNY balance is never read as dollars. `is_available: false`
+  is authoritative: it fires the critical tier whatever the rows say.
+- **Tiers (defaults, not policy):** `DEEPSEEK_THRESHOLD_WARN_USD` = 100,
+  `DEEPSEEK_THRESHOLD_URGENT_USD` = 50, `DEEPSEEK_THRESHOLD_CRITICAL_USD` = 0
+  (critical also covers `is_available: false`). They must stay strictly descending;
+  a bad value refuses to run (exit 2) instead of comparing against a number nobody
+  chose. Set them as repository **variables**, not secrets.
+- **Channels — BOTH:** Telegram (`TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`) and
+  Resend email (`RESEND_API_KEY`/`BILLING_NOTIFY_TO`/`RESEND_FROM_EMAIL`). The
+  owner decided this on 2026-12-12: given that a hosted credits outage is a
+  full-customer outage, one channel is not enough. Each channel is attempted
+  independently — a dead Telegram leg never suppresses the email, and vice versa —
+  and the run exits non-zero when a configured channel fails.
+- **Dedup and re-arm:** the state lives in the PRIVATE R2 object
+  `ops/provider-balance/deepseek.json` (outside the `backups/` lock prefix, so
+  nothing else writes there). Each tier latches independently and never re-pages
+  while the balance stays inside it; it re-arms once the balance is back above
+  `threshold + DEEPSEEK_REARM_HYSTERESIS_USD` (default 5; the critical tier needs
+  to be strictly above the cushion). A brand-new monitor pages the DEEPEST
+  breached tier immediately rather than waiting for a crossing it never saw, and a
+  jump ($150 → $40) pages only the tier that matters.
+- **Dry run / drilling:** dispatch the workflow with `dry_run: true`. It polls,
+  reads state, evaluates the tiers and prints ONE line of metadata-only JSON — and
+  sends nothing and writes nothing. Exact balances and recipients never appear in
+  the log: this repository is public, so the Actions log is a publication.
+- **Blind is loud:** an unreadable balance increments a persisted failure count
+  and pages after 3 consecutive failures (immediately on 401/403, since no retry
+  fixes a revoked key) with a 6 h cooldown, auto-clearing on recovery; an R2
+  outage never reads as "no state yet" (that would re-page every tier each poll)
+  — it pages a CRITICAL balance on both channels (the EMAIL is deduped to one per
+  UTC day by Resend's 24 h idempotency cache; the TELEGRAM page repeats each poll,
+  because the memory that would dedupe it IS the store that is down), emails the
+  lower tiers only, and exits non-zero.
+
+The manual relation above does **not** go away: the monitor reads the provider's
+balance, so it re-reads it for you after a top-up. What it cannot do is change
+`TORTOISE_COHORT_COST_CAP_USD` — the STRICTLY BELOW relationship is still an
+operator step at every top-up and every billing-period rollover.
+
+### The OpenRouter backup key allowance (#16060)
+
+OpenRouter is the automatic backup when DeepSeek refuses on billing exhaustion
+(#16050), so a healthy DeepSeek balance does not mean the safety net is funded.
+The same workflow polls the EXISTING inference key's own metadata and pages the
+same two channels when its remaining allowance crosses the owner-decided line.
+`.github/workflows/provider-balance-watch.yml` runs the monitor as two
+**independent jobs** — one per provider — because Actions steps are fail-fast: a
+revoked DeepSeek credential must not skip the OpenRouter poll.
+
+- **Reading:** `GET https://openrouter.ai/api/v1/key` → `data.limit_remaining`
+  (USD), with `OPENROUTER_API_KEY`; `data.limit` and `data.limit_reset` describe
+  the key's cap and window. This is the **key allowance**, not the account's
+  prepaid balance — an empty key limit does not mean an empty account, and the
+  alerts say "remaining key allowance" for exactly that reason. The endpoint
+  reports USD only, so `OPENROUTER_BALANCE_CURRENCY` accepts `USD` and REFUSES
+  anything else (exit 2) rather than relabelling a dollar figure.
+- **Out of scope, deliberately:** account-wide credits
+  (`GET /api/v1/credits`, which needs a Management API key — a NEW credential), and
+  any change to the spend cap or to the `PROVIDER_BILLING_EXHAUSTED` runtime
+  incident. #16060 monitors the key we already have.
+- **Tiers:** `OPENROUTER_THRESHOLD_WARN_USD` = 100,
+  `OPENROUTER_THRESHOLD_URGENT_USD` = 50, `OPENROUTER_THRESHOLD_CRITICAL_USD` = 0,
+  `OPENROUTER_REARM_HYSTERESIS_USD` = 5. Provider-scoped repository variables, so
+  tuning the backup's line cannot move DeepSeek's.
+- **Unlimited keys — and the PREREQUISITE this monitor depends on:** `limit` and
+  `limit_remaining` are BOTH null on a key with no per-key cap. That is healthy
+  and reported as `"unlimited": true`; it never pages a low-allowance tier. But it
+  also means the allowance arm can never page at all, so a green `openrouter` job
+  is only meaningful for a key that CARRIES a finite limit: one
+  `workflow_dispatch` with `dry_run: true` prints `"unlimited": true|false` for
+  the hosted key, and the remedy for `true` is a per-key limit on OpenRouter (no
+  new credential). Every unlimited poll also logs a WARNING saying the allowance
+  is unwatched, so the green line is not the only trace. A finite `limit` with a
+  null `limit_remaining` is NOT read as unlimited — it is an inconsistent body and
+  fails loudly, because a missing cap must not silently disarm the monitor. The
+  mirror is refused for the same reason: a finite `limit_remaining` with no `limit`
+  has no knowable recovery point, so it is a loud failure rather than a guess.
+- **Window reset — recovery:** a key-level limit resets on the key's OWN
+  `limit_reset` window; the monitor never reads the cadence, it is level-triggered
+  on the number. The ratchet re-arms when the allowance is back at or above
+  `threshold + hysteresis` for `warn`/`urgent`, and strictly ABOVE it for
+  `critical` (a $5 cushion is not "recovered" at exactly $5) — or AT the key's own
+  cap when that cap sits at or inside the cushion (a $104 cap against $100 + $5 can never reach $105, and a
+  key capped at exactly $100 can never exceed its own line: waiting for the
+  cushion would make the warning a once-ever page). This is per tier: `warn` and
+  `urgent` breach strictly below their line, so reaching a cap equal to the line
+  is a full recovery; `critical` breaches at or below its line, so a key whose
+  cap is 0 stays latched (it is permanently exhausted) rather than paging every
+  poll. The first poll of the new window clears the latches, and the next descent
+  pages again under a NEW delivery identifier.
+- **State:** `ops/provider-balance/openrouter.json`, private and separate from
+  `deepseek.json`, so neither poll can satisfy, suppress or re-arm the other's tier.
+- **Dedup, channels, blindness and the drill** behave exactly as documented above;
+  `dry_run: true` disarms BOTH jobs.
+- **A configuration refusal reaches NO channel.** A bad threshold or a non-USD
+  `OPENROUTER_BALANCE_CURRENCY` exits 2 after one metadata-only JSON line: no
+  monitor is built, so neither Telegram nor email is attempted. That red run IS
+  the signal (the same is true of the DeepSeek knobs) — fix the variable rather
+  than waiting for a page.
+
 ## Alert taxonomy + triage
 
 | Kind | Meaning | Triage |
@@ -1201,7 +1359,7 @@ warning ahead of it.
 | DRIVER_DOWN | driver heartbeat stale (> 4h) — workflow disabled/dead | Re-enable the workflow; GH 60-day auto-disable |
 | R2_DOWN | #3147: R2 is **UNREACHABLE** — no probe reaches the substrate. The driver files it when its own `head-bucket` preflight fails. Filed by BOTH surfaces: the driver's preflight AND the watcher's R2 read — the watcher files it only when its own read **and** a bucket-level HEAD both fail, so a listing permission fault at the watcher is filed at the listing tier instead (#8422; see §"The two R2 tiers (#3147)") | Check R2 reachability (network/endpoint/billing) and the R2 credentials. **Auto-resolves** on the WATCHER's own evidence: its next R2 probe reaches the substrate. The driver deliberately CANNOT clear it (`resolve_global` refuses a watcher-owned kind) — its passing preflight is not the watcher's evidence |
 | R2_UNLISTABLE | #3147: R2 **answers** (a probe reaches it) but the pool cannot be **listed** — the driver's `R2_LIST_OK=0` class (typically the access key lacks `ListObjects`), or a non-null `/status.storage_error`; **and** the watcher when its own read fails while a bucket-level HEAD **answers** (#8422). The unlistable half of the old single `R2_DOWN` key | Check the R2 access key's `ListObjects` permission (`head-bucket` succeeds while `list-objects-v2` fails), the bucket policy, and — for a `storage_error` filing — the app-side storage. **Auto-resolves** on the DRIVER's whole-pool measurement: preflight OK + `storage_error` clear + `R2_LIST_OK=1`. The watcher deliberately cannot clear it (its probe measures reachability, not the pool) |
-| ALERTER_DOWN | daemon's GitHub PAT dead (`gh_ok: false`) | **NOT EMITTED — no writer exists.** `gh_ok` is not on `/status`, so the driver has nothing to read; the condition currently surfaces only as a red workflow run. See "Kinds with no writer" below (deferred: #3033; the writer is tracked as **#3412**) |
+| ALERTER_DOWN | #3412: the app's own alert path is **deaf** — a filing was DEFERRED inside the app's published window. There are TWO deferral arms — the search and the refused CREATE — and NEITHER `last_error` nor its status identifies which one fired: both raise the same `GithubApiError`, so read the app's ERROR line for the failing call. `AlertStore._become_filer` refuses to file when its GitHub **search** fails (#3029 fail-closed — a failed search is not "no incident") **and** when the CREATE is refused (search fine, every write 403s — `search` / `issues: write` / `Contents: write` are separately granted, #10930), so every app-side incident is silent until it recovers. Read `/status.alert_deferred`: `count`/`last_at`/`kinds` are since process start, `age_s` is the measurement, `window_s` the app's own "still degraded" window (3 × the RUNNING `BACKUP_WATCHER_POLL_SECONDS`, default 30 min; `alert_store.ALERT_DEFERRED_WINDOW_S` is the fallback when the config cannot be read), `uptime_s` is how long the reporting process has been up, `last_error` is the EXCEPTION TYPE name (never its text) and `last_error_status` is the HTTP status as an **INT** | **This is the alert channel, not the pipeline**: the watcher and driver heartbeats stay healthy while the app cannot file anything, so a backup failure will not page. Triage by `last_error_status`, NOT by `last_error` — the type name CANNOT do this job, because `github_issue._request` wraps every HTTP and transport failure into the one `GithubApiError` (measured: 401, 403, 429, 500 and a transport fault all publish it). `401` → `DR_ISSUES_PAT` expired or was revoked: re-mint it (this also stops closing). `403` → ambiguous BY GITHUB'S DESIGN: the search API's ~30 req/min budget exhausting under an incident burst (a filing storm is already in progress — look for the REAL incident the app is failing to report) OR a token that lost one of its separately-granted scopes (`search`, `issues: write`, `Contents: write`); check for the burst before re-minting. `429` → the quota. `0` → transport: the API was never reached, so check egress/DNS, not the credential. `last_error_status` absent/null → this fault is not an HTTP one (or the app predates the field): read `last_error` and the app's ERROR line. Nothing is lost — the deferral retries every poll — but nothing is REPORTED either. **Auto-resolves** two ways: on `age_s` beyond the window plus one observation cycle, **or** on a process that has been up longer than that bound having deferred NOTHING (`count: 0`) — the second exists because the counters are per-PROCESS and a deploy that lands while this incident is open would otherwise strand it OPEN for ever; a just-started or crash-looping process (small `uptime_s`) leaves it UNTOUCHED rather than clearing it. If neither ever fires, close it by hand: a stranded open incident makes the NEXT deafness merely adopted, and the adopt path sends no Telegram |
 | APP_DOWN | app unreachable from the driver | Fly health; cold-start OOM (#545) |
 | WATCHER_DOWN | watcher heartbeat stale (daemon dead) | Check app logs; restart |
 | SWEEP_CONFIG_ERROR | `enabled:false` **with** a non-null `config_error` — the sweep flag says "run" but `load_config()` raised (e.g. missing `REGISTRY_STREAM_KEY`). The pre-#2796 driver exited 0 here. Error text is redacted before filing | Fix the Fly secret/config (`§REGISTRY_STREAM_KEY`); the next healthy run self-heals |
@@ -1214,7 +1372,7 @@ warning ahead of it.
 | GRAPH_NAME_RESOLUTION_FAIL | every enumerated team failed graph-name resolution (`resolution` results) — the control plane died between enumeration and the per-team phase (#669) | Check the control-plane read (`/status` → `last_sweep.source`, `graph_failures`). **Auto-resolves** on the next conclusive run in which at least one team's graph resolved |
 | LIVENESS_NO_WORK | driver ran but did nothing (sweep skipped + reconcile empty) | **NOT EMITTED — superseded, not wired.** The enabled-but-0-teams case is SWEEP_NO_COVERAGE (#2796); this kind was never emitted by any surface. See "Kinds with no writer" below (tracked by #3033) |
 | SIZE_GUARD_ABORT | team graph > 100k nodes — dump aborted | Investigate graph growth; raise limit deliberately. Closes via **re-baseline** (or a manual close) |
-| DATA_LOSS_CANDIDATE | a **node-count drop against the org's prior persisted count**, on EITHER of two triggers — the detail says which. (a) The empty-content transition guard: overall `>50%`, or `>0 → 0` (steady-0 is a signal, not an incident). (b) The #661 **per-label drift guard**, which fires on a label whose previous count is **below `REGISTRY_LABEL_FLOOR` (default 10) on ANY drop**, and at or above that floor on a drop `>= REGISTRY_LABEL_DRIFT_PCT` (default 40%). ⚠️ **The two triggers disagree on magnitude, and they do not even carry the same fields — so identify the trigger from the detail before reading any number.** Only the label trigger (b) carries `overall_drop_pct` **and** `label_breaches`; the overall triggers (a) carry `drop_pct` and **no `label_breaches` key at all**. When the detail **has** `label_breaches`, read **that**, never a small `overall_drop_pct` alone: a 6.2% headline carrying a `floor=10 (any drop)` breach **IS this kind** — dismissing it on the `>50%` headline reads a real small-label wipe as a non-incident, which is how #4132–#4135 sat open, untriaged, from 2026-09-19 to the row's correction on 2026-10-14. On fire the just-uploaded archive is DELETED and `state.json` is not written, so this incident is the only trace  ✅ **An audited onboarding repair is ATTRIBUTED, not fired** (#8660): a drop on the `OnboardingStep` label that the graph's **completed #3912 repairs** account for — an `OnboardingState` node with `decide_completed_removed_at` set **AND** its `decide-completed` step node **gone** (a write-ahead stamp whose node is still present removed nothing and does not count), for **at most one pruned node per repair that COMPLETED since the baseline** — is reported as **explained** instead: **no incident is filed**, the just-uploaded archive is **kept**, and the baseline **advances** (recording `completed_repairs`, the count window's reference), so the repair cannot re-fire on the next sweep. This is an ATTRIBUTION, **not** a label skip-list: a drop **larger** than the repairs that landed since the baseline still fires, and a mixed fire names the attributed part under `label_breaches_explained`, and — since #12136 — the pre-#8595 bookkeeping entries it carried past under `label_breaches_structural` (additive attribution in both fields; the FIRING set is always `label_breaches`). ⛔ **The window is a COUNT delta, NOT a timestamp:** a stamp is write-ahead of the delete, so stamping at T2, crashing, and pruning at T4 (no re-stamp) after a T3 baseline would defeat a T2-newer-than-T3 window and re-fire forever — the #8660 failure. `completed_repairs` closes the window as soon as a sweep records it, so an already-repaired org gets **no** free pass for a later loss (one node per sweep fires). On a baseline written **before** that field existed the window falls back to the repair's own stamp time against the baseline's `updated_at` (a repair that completed before the baseline is not counted; an unusable `updated_at` closes the window), and the field is recorded on an **accepted** run whose count is KNOWN — read successfully, or carried forward from the prior baseline when the read failed (never a fabricated `0`). ⚠️ A **fire does not advance the baseline**, and an accepted run with NO prior count whose read failed leaves the field unrecorded, so a legacy baseline can keep using the stamp fallback past an acceptance; it closes on the first accepted run that records a count — and that fallback shares the timestamp window's blind spot: a repair whose stamp PREDATES the baseline and whose prune lands later is not counted, so that drop fires (re-baseline to record the count and close it). ⚠️ **Documented residual:** within the ONE sweep that absorbs a repair's drop the baseline is a per-label census, not node identities, so a coincident loss of a **different** `OnboardingStep` node is not separately visible; closing that needs per-step identities in the baseline. | **Manual close only** — verify the drop is real churn (supersede / consolidation / retention) or genuine loss, then **re-baseline** `POST /v1/internal/backups/re-baseline {org_id}` (+ optional `graph_id`, default `"default"`) for a false positive, or **restore** for a real one. ⚠️ **Repetition proves nothing about churn vs. loss:** a fire does not advance the persisted baseline (no `state.json` write), so an unresolved drop re-fires with the same numbers every run until the baseline moves (a **re-baseline**) or the counts recover. Take the churn-vs-loss verdict from the data — supersede / consolidation / retention, or the restore-time diff — and treat a re-fire **after** a re-baseline as a fresh drop, not a stale incident. ✅ **The label-wide bookkeeping labels are MIGRATED, not fired** (#12136): a breach whose label is in `_EXPORT_SKIP_LABELS` (`EpMeta` / `GraphEventMeta` / `TeamMeta`) is **structural** — the counting predicate excludes any node carrying it, so the census can never contain one and `n → 0` for it is an artefact of a pre-#8595 baseline. ⚠️ **That proof has a premise an operator must know** (#12136 review round 5): the predicate proves the label is not counted **now**; concluding the baseline **predates #8595** also requires `_EXPORT_SKIP_LABELS` to have been unchanged since — true of every baseline that exists today (`{GraphEventMeta, TeamMeta}` from #302, `EpMeta` from #1625, all long before #8595), but **not guaranteed forever**: a *future* addition to the skip set is invisible to an **unstamped** baseline (no `label_counts_provenance` ⇒ no definition change is detectable), so a real drop on the newly-skipped label would be **migrated** (archive kept, baseline advanced) instead of fired. A **stamped** baseline is protected by `label_drift_provenance_changed`; an unstamped one is not, and the unstamped population **includes, and is not limited to,** the currently-firing graphs (`empty_skipped` and `status: error` runs also return before the state write, and an unswept graph keeps its baseline) — so **when adding a label to `_EXPORT_SKIP_LABELS`, re-baseline every graph whose baseline predates this field**, not only the firing ones, rather than relying on the migration. When **every** breached label is structural there is nothing left to accuse, so no incident is filed — the archive is **kept** and the baseline **advances** (the drop is reported under `label_drift_structural_migrated`), which ends the hourly delete-and-re-fire for those graphs. ⚠️ The migration is deliberately **NOT** extended to the MIXED label `Meta`: a legacy `Meta: 1` may have been real content (a `calibration_milestone` marker, or a `Meta` with no key — both CONTENT), and the keyed markers the old counter also inflated are unprovable retroactively, so migrating it would advance the baseline past a real loss. ⚠️ **Post-deploy transition — the remaining instances still RECUR until a re-baseline:** a legacy baseline can carry a keyed `Meta` marker (or a mixed-label edge of the same class), so the next sweep reads it as `n → 0` and fires this kind for a label below the floor (deleting that run's archive). ⚠️ **This is NOT a single fire.** Because a fire does not advance the persisted baseline — the sweep returns before the `state.json` write — the same breach re-fires with the same numbers on **every** subsequent sweep, each time deleting that run's fresh archive, until an operator **re-baseline**s. Disposition: verify the drop is churn, then re-baseline; the repetition stops only then. Every accepted baseline now carries `label_counts_provenance` (the census query + its predicate + skip sets + a digest), so a **future** change to the definition is visible instead of reading as an unprovable loss — and a baseline stamped with a *different* definition is **not** accused **by the PER-LABEL trigger**: that sweep keeps the archive, reports `label_drift_provenance_changed`, and re-establishes the baseline under the current definition (one sweep only; a real drop measured against the new baseline fires normally). ⚠️ **The stamp is not consulted by the overall `>50%` / `>0 → 0` triggers**, which keep firing across a definition change (that guard is the last line of defence for a total wipe and auto-accepting it is not safe); a definition change large enough to move half the census therefore still produces this kind. Tracked as #14951. |
+| DATA_LOSS_CANDIDATE | a **node-count drop against the org's prior persisted count**, on EITHER of two triggers — the detail says which. (a) The empty-content transition guard: overall `>50%`, or `>0 → 0` (steady-0 is a signal, not an incident). (b) The #661 **per-label drift guard**, which fires on a label whose previous count is **below `REGISTRY_LABEL_FLOOR` (default 10) on ANY drop**, and at or above that floor on a drop `>= REGISTRY_LABEL_DRIFT_PCT` (default 40%). ⚠️ **The two triggers disagree on magnitude, and they do not even carry the same fields — so identify the trigger from the detail before reading any number.** Only the label trigger (b) carries `overall_drop_pct` **and** `label_breaches`; the overall triggers (a) carry `drop_pct` and **no `label_breaches` key at all**. When the detail **has** `label_breaches`, read **that**, never a small `overall_drop_pct` alone: a 6.2% headline carrying a `floor=10 (any drop)` breach **IS this kind** — dismissing it on the `>50%` headline reads a real small-label wipe as a non-incident, which is how #4132–#4135 sat open, untriaged, from 2026-09-19 to the row's correction on 2026-10-14. On fire the just-uploaded archive is DELETED and `state.json` is not written, so this incident is the only trace  ✅ **An audited onboarding repair is ATTRIBUTED, not fired** (#8660): a drop on the `OnboardingStep` label that the graph's **completed #3912 repairs** account for — an `OnboardingState` node with `decide_completed_removed_at` set **AND** its `decide-completed` step node **gone** (a write-ahead stamp whose node is still present removed nothing and does not count), for **at most one pruned node per repair that COMPLETED since the baseline** — is reported as **explained** instead: **no incident is filed**, the just-uploaded archive is **kept**, and the baseline **advances** (recording `completed_repairs`, the count window's reference), so the repair cannot re-fire on the next sweep. This is an ATTRIBUTION, **not** a label skip-list: a drop **larger** than the repairs that landed since the baseline still fires, and a mixed fire names the attributed part under `label_breaches_explained`, and — since #12136 — the pre-#8595 bookkeeping entries it carried past under `label_breaches_structural` (additive attribution in both fields; the FIRING set is always `label_breaches`). ⛔ **The window is a COUNT delta, NOT a timestamp:** a stamp is write-ahead of the delete, so stamping at T2, crashing, and pruning at T4 (no re-stamp) after a T3 baseline would defeat a T2-newer-than-T3 window and re-fire forever — the #8660 failure. `completed_repairs` closes the window as soon as a sweep records it, so an already-repaired org gets **no** free pass for a later loss (one node per sweep fires). On a baseline written **before** that field existed the window falls back to the repair's own stamp time against the baseline's `updated_at` (a repair that completed before the baseline is not counted; an unusable `updated_at` closes the window), and the field is recorded on an **accepted** run whose count is KNOWN — read successfully, or carried forward from the prior baseline when the read failed (never a fabricated `0`). ⚠️ A **fire does not advance the baseline**, and an accepted run with NO prior count whose read failed leaves the field unrecorded, so a legacy baseline can keep using the stamp fallback past an acceptance; it closes on the first accepted run that records a count — and that fallback shares the timestamp window's blind spot: a repair whose stamp PREDATES the baseline and whose prune lands later is not counted, so that drop fires (re-baseline to record the count and close it). ⚠️ **Documented residual:** within the ONE sweep that absorbs a repair's drop the baseline is a per-label census, not node identities, so a coincident loss of a **different** `OnboardingStep` node is not separately visible; closing that needs per-step identities in the baseline. | **Manual close only** — verify the drop is real churn (supersede / consolidation / retention) or genuine loss, then **re-baseline** `POST /v1/internal/backups/re-baseline {org_id}` (+ optional `graph_id`, default `"default"`) for a false positive, or **restore** for a real one. ⚠️ **Repetition proves nothing about churn vs. loss:** a fire does not advance the persisted baseline (no `state.json` write), so an unresolved drop re-fires with the same numbers every run until the baseline moves (a **re-baseline**) or the counts recover. Take the churn-vs-loss verdict from the data — supersede / consolidation / retention, or the restore-time diff — and treat a re-fire **after** a re-baseline as a fresh drop, not a stale incident. ✅ **The label-wide bookkeeping labels are MIGRATED, not fired** (#12136): a breach whose label is in `_EXPORT_SKIP_LABELS` (`EpMeta` / `GraphEventMeta` / `TeamMeta`) is **structural** — the counting predicate excludes any node carrying it, so the census can never contain one and `n → 0` for it is an artefact of a pre-#8595 baseline. ⚠️ **That proof has a premise an operator must know** (#12136 review round 5): the predicate proves the label is not counted **now**; concluding the baseline **predates #8595** also requires `_EXPORT_SKIP_LABELS` to have been unchanged since — true of every baseline that exists today (`{GraphEventMeta, TeamMeta}` from #302, `EpMeta` from #1625, all long before #8595), but **not guaranteed forever**: a *future* addition to the skip set is invisible to an **unstamped** baseline (no `label_counts_provenance` ⇒ no definition change is detectable), so a real drop on the newly-skipped label would be **migrated** (archive kept, baseline advanced) instead of fired. A **stamped** baseline is protected by `label_drift_provenance_changed`; an unstamped one is not, and the unstamped population **includes, and is not limited to,** the currently-firing graphs (`empty_skipped` and `status: error` runs also return before the state write, and an unswept graph keeps its baseline) — so **when adding a label to `_EXPORT_SKIP_LABELS`, re-baseline every graph whose baseline predates this field**, not only the firing ones, rather than relying on the migration. When **every** breached label is structural there is nothing left to accuse, so no incident is filed — the archive is **kept** and the baseline **advances** (the drop is reported under `label_drift_structural_migrated`), which ends the hourly delete-and-re-fire for those graphs. ⚠️ The migration is deliberately **NOT** extended to the MIXED label `Meta`: a legacy `Meta: 1` may have been real content (a `calibration_milestone` marker, or a `Meta` with no key — both CONTENT), and the keyed markers the old counter also inflated are unprovable retroactively, so migrating it would advance the baseline past a real loss. ⚠️ **Post-deploy transition — the remaining instances still RECUR until a re-baseline:** a legacy baseline can carry a keyed `Meta` marker (or a mixed-label edge of the same class), so the next sweep reads it as `n → 0` and fires this kind for a label below the floor (deleting that run's archive). ⚠️ **This is NOT a single fire.** Because a fire does not advance the persisted baseline — the sweep returns before the `state.json` write — the same breach re-fires with the same numbers on **every** subsequent sweep, each time deleting that run's fresh archive, until an operator **re-baseline**s. Disposition: verify the drop is churn, then re-baseline; the repetition stops only then. Every accepted baseline now carries `label_counts_provenance` (the census query + its predicate + skip sets + a digest), so a **future** change to the definition is visible instead of reading as an unprovable loss — and a baseline stamped with a *different* definition is **not** accused **by the PER-LABEL trigger**: that sweep keeps the archive, reports `label_drift_provenance_changed`, and re-establishes the baseline under the current definition (one sweep only; a real drop measured against the new baseline fires normally). ⚠️ **The overall `>50%` / `>0 → 0` triggers consult the stamp for DIAGNOSIS only** (#14951): they keep firing across a definition change (that guard is the last line of defence for a total wipe, so there is no reprieve and no auto-accepted baseline — a coincident real wipe cannot be laundered into the baseline), and when the baseline is stamped with a different definition the incident detail (and the sweep response) carries `definition_changed: {baseline, now}`, so an operator can tell a definition-change drop from a real loss without consulting the app log. A matching digest or an unstamped baseline carries no such key. |
 | P0_GUARD_FAIL | a dump's manifest did not name the graph it was taken from — objects deleted. ⚠️ **the producer is currently unreachable (#3423): its check compares the manifest against the value it passed in**, so treat an open incident as operator-raised, not sweep-raised | Investigate the sweep. **Auto-resolves** on the next conclusive sweep in which that graph's dump passes the guard (the kind had no resolver before #3030, so it stayed open forever) |
 | RESTORE_DRILL_FAILED | the #2317 scheduled monthly drill failed or breached the ≤15-min RTO (subject `global`; detail carries team/archive/duration) | Investigate the drill record (`ops/drills/last.json`); re-drill after fixing the restore path; auto-resolves on the next successful/no-candidates scheduled run |
 | ANALYTICS_SINK_DEGRADED | #3820: the `analytics_events` write sink degraded. Subject-less (platform-level). Detail carries counts + a reason code only — `outcome` (`fallback` = the event is on the local JSONL; `dropped` = it reached no sink at all), `reason` (`fallback_dir_unavailable`/`fallback_append_failed`/`supabase_env_incomplete`), and `fallback`/`dropped`/`supabase`/`unconfigured` counts. Filed on the first `dropped`, or once the degraded streak reaches 3 consecutive writes; resolved by the next 2xx write (after a restart the FIRST 2xx write of the new process resolves the pre-restart incident — the resolve is probed once per process, not gated on the process-local latch). **Not gated on `BACKUP_SWEEP_ENABLED`** (D5a) — it files on a backups-disabled deployment too, and needs only the alert credentials (`DR_ISSUES_PAT` + `GH_REPO` + the R2 dedup seam); with no PAT the counter + WARNING are the residual. **D5b's absence half is IMPLEMENTED (#3944)** — a sink that silently STOPS emitting now files this same kind. The app writes a fixed-cadence CANARY through the real sink path (reserved event `_sink_canary` / org `__sink_canary__`, so canary rows stay out of every per-org analytics read) and publishes a last-**delivered** timestamp plus its own `Period+Grace` threshold (`silent_threshold_s` = 3x the canary period, default 900s) on `GET /v1/internal/backups/status` under `.analytics`. The hourly DR driver reads it and files when the integer second-count of `age_s` exceeds `silent_threshold_s` (the comparison truncates the fraction), or when `age_s` is **ABSENT** (no delivery since boot) and `uptime_s` exceeds the threshold. A **PRESENT but unmeasurable** `age_s` — a shape the app cannot emit, so only a non-compliant `/status` produces it — changes NOTHING: a present age proves a delivery happened, so it is neither stale (no false file) nor measurable (no false resolve) (the PROBE timer is in-process; the ALARM is external, because a check that dies with the process it monitors cannot report that process's death). The heartbeat is a **last-success**, never a last-attempt, stamp, and it travels `/status` — not the sink — so the sink cannot silence its own alarm. The two legs share this kind and the one R2 dedup object (`ops/alerts/ANALYTICS_SINK_DEGRADED/_.json`), so absence and degradation cannot double-file. The driver self-heals on a fresh heartbeat, which is the backstop the app's in-process resolve flag cannot be (it can be CLEAN while an incident is open); the resolve requires a **measured** `age_s`, so a cold start and an unmeasurable/malformed block leave an open incident UNTOUCHED — absence of evidence never closes one, and a crash-looping deploy that never reaches its first write cannot re-resolve it every hour. `unknown`/unmeasurable is NEVER stale: an absent or malformed block (an older app during a rolling deploy) and a deployment with no sink intended (selfhost/dev: neither `SUPABASE_URL` nor a service key) leave the kind untouched. The uptime fallback is reserved for an **absent** age; a present-but-unmeasurable one is not admitted into it, because a delivery demonstrably happened (a negative `age_s` from a pre-clamp revision used to fall through and FILE a false incident on a healthy sink). | Treat as a **sink outage, not a DR outage**: check the Fly secrets `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` and the Supabase project status / RLS on `analytics_events`. After the #3820 review, a `fallback` with reason `supabase_env_incomplete` means exactly ONE of the pair is set — #3677's own shape (a URL with the key resolving to `""`); check for a renamed key. `fallback` events are recoverable from `~/.tortoise/analytics_fallback.jsonl` (an ephemeral Fly rootfs — copy it off the machine before the next deploy/replacement). `dropped` events are gone. Cross-check `tortoise_analytics_events_total{outcome=…}` on `/metrics` **where a scrape exists** — in today's production nothing scrapes it, so the incident is the signal (#3820). **For the #3944 absence leg, read `.analytics` in `/status` first:** `canary_attempts: 0` with `uptime_s` past the threshold means the CANARY never ran (a lost heartbeat task, or a loop that never started) — the instrument is dead, not the sink; a **non-zero** `canary_attempts` with a growing `age_s` means the canary RAN and nothing landed — a saturated/refused telemetry-pool offload (the counter is incremented *before* the emit, so a refused offload lands here, not under zero attempts), a real sink outage, or a half-configured env. If the crash is `configured:false, intended:true`, exactly one credential is set. **Known residual:** a dead canary while real user traffic still delivers keeps the heartbeat fresh and files nothing — deliberate, because gating on `canary_attempts` would flap (the app's next delivered write would immediately resolve it and the driver would re-file hourly); the instrument's own liveness is the class tracked by #4573 (a disabled/never-run *receiver* also silences this alarm, and #4573 remains open for that). |
@@ -1230,7 +1388,7 @@ warning ahead of it.
 | BILLING_NOTIFY_REFUSED | #4456: a Stripe billing notification was **dropped** — the #3498 offload seam REFUSED the submission (the telemetry pool's backlog was full, or a queued submission was cancelled before any worker ran it). The `WebhookEvent` idempotency marker commits **before** the notification, so Stripe's retry sees `is_first=False` and the notification is lost **permanently**: the org is never told its plan changed. Subject is **PLATFORM-SCOPED** (`""`, stored as `_`) by the #4456 plan — one Resend account serves every team AND the shared telemetry pool makes the refusal cross-tenant, so a per-org key would file N issues for one outage; the affected org travels in the detail, a fixed, message-free vocabulary — `op` (`billing_notify`), `event_type` (the Stripe event type), `org_id`. **Not gated on `BACKUP_SWEEP_ENABLED`** (D5a); with no `DR_ISSUES_PAT` (or an unbuildable object store) the site's rate-limited **ERROR** line is the residual | The dropped notification is **not recoverable from this incident**. Confirm the org's current tier, then re-fire it manually (`notify_billing_event(kind, {org_id, tier}, …)`); and investigate why the seam refused — a wedged best-effort call parking all `CONTROL_PLANE_TELEMETRY_WORKERS` slots. **Manual close:** close the GitHub issue **first**, then delete `ops/alerts/BILLING_NOTIFY_REFUSED/_.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve). Deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue |
 | BILLING_SEND_FAILED | #3631: a billing notification's **email leg failed** — the Resend send was refused or raised (`notify.notify_billing_event` → `_file_incident_once_a_day`). Distinct from `BILLING_NOTIFY_REFUSED`: that kind is the offload seam refusing to SUBMIT the notify (the event is already claimed, so the notification is lost permanently), while this one is the send itself failing after the submission was accepted. Subject is platform-scoped (`""`, stored as `_`) — ONE Resend account serves every team, so a per-org key would file N issues for ONE outage; the affected org travels in the detail (`org_id`, `event_type`, `reason`). ⚠️ It is filed **at most once per `(kind, org)` per UTC day per process** (the budget-skip branch is informational and the Resend budget stays spent for the rest of the day), so the incident is not a per-send record. With no `DR_ISSUES_PAT` the caller's own WARNING is the residual | Treat as a **transactional-email outage, not a billing outage**: the Stripe state change itself landed. Check `RESEND_API_KEY` / the shared send budget (`email_notify` slot accounting, #3631) and the Resend account status, then re-send the notification by hand if the customer must be told. **Manual close only:** close the GitHub issue **first**, then delete `ops/alerts/BILLING_SEND_FAILED/_.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve); deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue. Added as a triage row by #4780 — the kind was emitted with no runbook row, so an operator held an incident with no documented recovery |
 | INVITE_SEND_FAILED | #3631: a transactional **invite** email could not be delivered — the invite send leg exhausted its retries (`email_notify.send_invite_email` → `file_incident`). The invite is the ONLY automated token-delivery path (the dashboard discards the token), so a provider failure means the invitee never receives a way in; before this kind existed that was visible only in a log line. Subject is platform-scoped (`""`, stored as `_`) for the same reason as the billing leg — the Resend account is shared across teams, so keying by team would file one issue per affected team for a SINGLE outage. Detail carries `invitation_id` and the redacted error. With no `DR_ISSUES_PAT` the WARNING line is the residual | Confirm the Resend account/budget (see `BILLING_SEND_FAILED` above) and then **re-invite** the affected invitation id — the token in the failed send is not recoverable from this incident, and the dashboard does not hold it. **Manual close only:** close the GitHub issue **first**, then delete `ops/alerts/INVITE_SEND_FAILED/_.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve); deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue. Added as a triage row by #4780 — the kind was emitted with no runbook row |
-| PROVIDER_BILLING_EXHAUSTED | #3873: a serving model lane's provider refused on its **OWN budget/limit** — HTTP 402, or an OpenRouter 403 carrying a key-limit body signature (`model_adapters.is_billing_exhausted`). This is the POST-HOC record of the beta's aggregate spend bound (the provider credit balance) being reached: `RotatingModel` cooled the lane and rotated and, before this kind existed, told no operator. **It carries NO threshold** — the trigger is the provider's own refusal, an observed event, never a policy line, and the trip is **advisory only** (it never refuses a request; the refusal already happened). Subject is the **serving leg's provider slug** (`deepseek-direct`/`openrouter`/`venice`), not the platform sentinel and not an org: the alert names the leg that ACTUALLY refused (a hop can reach a leg that was not the configured primary), and per-leg dedup keeps a second lane's exhaustion visible instead of swallowing it under the first's open incident. Detail is a fixed, message-free vocabulary — `provider`, `error_type`, `status`, `has_alternative` (`true` = more than one lane was configured, so this lane is rotated AWAY from and the call continues on the rotation path; `false` = the refusal was raised with no alternative configured, i.e. the cliff for that call. ⚠️ `true` does **not** mean the call ultimately succeeded — every other lane can still refuse, which is the all-lanes-down shape). Filed through the un-gated `operator_alert` seam (D5a); with no `DR_ISSUES_PAT` the WARNING log is the residual | Confirm the provider's balance and top up — see **Cohort spend cap ↔ provider credit balance** below. The incident records that the cliff ARRIVED; it is not a warning ahead of it, and nothing here sets the cap. **Manual close only:** close the GitHub issue **first**, then delete `ops/alerts/PROVIDER_BILLING_EXHAUSTED/{provider}.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve); deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue |
+| PROVIDER_BILLING_EXHAUSTED | #3873: a serving model lane's provider refused on its **OWN budget/limit** — HTTP 402, or an OpenRouter 403 carrying a key-limit body signature (`model_adapters.is_billing_exhausted`). This is the POST-HOC record of the beta's aggregate spend bound (the provider credit balance) being reached. **Filed from BOTH wrappers since #16025:** `RotatingModel` (which needs >= 3 configured providers) AND `RoutingModel` — the latter is what hosted production actually runs (2 keys), so before #16025 the record was unreachable on the one deployment it was written for (0 incidents ever filed). `RoutingModel` files it from `_call`, once per failing call site, and since #16050 it fails over on the FULL billing class (bare 402 AND key-limit 403) — ⛔ **OVERRIDES #1987/#1509/#4960** (owner ruling 2026-12-12): OpenRouter is the automatic backup when DeepSeek answers HTTP 402, because raising a dead primary while a funded backup sits configured is an outage. **It carries NO threshold** — the trigger is the provider's own refusal, an observed event, never a policy line, and the trip is **advisory only** (it never refuses a request; the refusal already happened). Subject is the **serving leg's provider slug** (`deepseek-direct`/`openrouter`/`venice`), not the platform sentinel and not an org: the alert names the leg that ACTUALLY refused (a hop can reach a leg that was not the configured primary), and per-leg dedup keeps a second lane's exhaustion visible instead of swallowing it under the first's open incident. Detail is a fixed, message-free vocabulary — `provider`, `error_type`, `status`, `has_alternative` (`true` = the call continued on ANOTHER lane — the rotation path, or `RoutingModel`'s billing failover (402 or key-limit 403); `false` = the refusal was raised, i.e. the cliff for that call. ⚠️ `true` does **not** mean the call ultimately succeeded — every other lane can still refuse, which is the all-lanes-down shape). Filed through the un-gated `operator_alert` seam (D5a) — **and, since #16025, over a SECOND independent leg: a priority Resend email to `BILLING_NOTIFY_TO`** (one per leg per UTC day, subject `[tortoise] provider billing exhausted (<leg>)`, message-free body). That leg fires even when `DR_ISSUES_PAT` is absent and `alert_store()` returns `None` — the self-hosted default — because the channel an operator reads outside the product must not depend on the product's incident plumbing. It takes its Resend budget slot through `email_notify.reserve_priority_send_slot`, which bypasses the 100/day invite caps (a bulk invite must not suppress an outage page) but still obeys a `RESEND_SEND_BUDGET_DAILY=0` / `..._MONTHLY=0` kill switch | Confirm the provider's balance and top up — see **Cohort spend cap ↔ provider credit balance** above; the monitor described there should already have paged you at the warning tier. This incident records that the cliff ARRIVED; it is not a warning ahead of it, and nothing here sets the cap. **Manual close only:** close the GitHub issue **first**, then delete `ops/alerts/PROVIDER_BILLING_EXHAUSTED/{provider}.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve); deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue. The email leg's own latch is in-process and needs no cleanup: it is keyed `(leg, UTC day)` |
 
 ### One declaration site, and why a kind string is never renamed (#4780)
 
@@ -1262,11 +1420,17 @@ map.
 
 ### Diagnostic blocks on `/status` — read-only, NOT incident kinds
 
-Two blocks on `GET /v1/internal/backups/status` exist so that in-process
-counters have a reader in production. **Neither is an incident kind** and the
-driver's classifier must not start treating either as one: a non-zero count is
-a signal to look, not a condition with a resolution path, so there is nothing
-for `file_alert`/`resolve_global` to own.
+Blocks on `GET /v1/internal/backups/status` exist so that in-process counters
+have a reader in production. **None of them is an incident kind** and the
+driver's classifier must not start treating one as a kind in its own right: a
+non-zero count is a signal to look, not a condition with a resolution path, so
+there is nothing for `file_alert`/`resolve_global` to own.
+
+⚠️ One block is the INPUT to a kind rather than a diagnostic: `.alert_deferred`
+is what `ALERTER_DOWN` is decided from (the kind owns the file/resolve path; the
+block owns only the measurement). It is listed here because it rides the same
+endpoint and follows the same read-only rules for an operator — the difference
+is that the driver is entitled to act on it.
 
 - **`.analytics`** — the #3944 heartbeat (documented in the
   `ANALYTICS_SINK_DEGRADED` row above). Its `.outcomes` sub-map is the #3820
@@ -1313,6 +1477,76 @@ for `file_alert`/`resolve_global` to own.
   the process lives, which is the half that was missing); durability across
   restarts was deliberately NOT taken, because a drop is a diagnostic to act
   on, not a condition that has to outlive the machine that observed it.
+
+- **`.alert_deferred`** — the **#3412** app-side alert-path health, and the
+  signal that finally gives `ALERTER_DOWN` a writer (#3033). Recorded on the TWO
+  branches of `AlertStore._become_filer` that defer: when the GitHub **search**
+  fails (#3029 fail-closed — a failed search is not "no incident"), and when the
+  CREATE is refused after a successful search (the write-only credential class:
+  `search` / `issues: write` / `Contents: write` are separately granted, #10930).
+  Before #3412, only an ERROR log line said either had happened, so a persistent
+  channel failure left the whole app-side alert path deaf while every heartbeat
+  stayed healthy.
+  The block is:
+
+  | Field | Meaning |
+  |---|---|
+  | `count` | deferrals recorded since process start |
+  | `last_at` | ISO stamp of the most recent deferral (`null` = none since boot) |
+  | `age_s` | seconds since `last_at` — **the measurement the driver decides on**; `null` when there has been no deferral, which is NOT a recovery |
+  | `kinds` | deferral count per incident kind, bounded (`+other` folds the overflow) |
+  | `last_error` | the EXCEPTION TYPE name only (`GithubApiError`) — never its text, which can carry the request URL or a credential fragment. ⛔ It is NOT a discriminator: every GitHub HTTP and transport failure raises that same type, so read `last_error_status` |
+  | `last_error_status` | the HTTP status as an **INT** (`401`/`403`/`429`, `0` for a transport failure, `null` when the fault was not HTTP) — **this** is what the triage keys on, and it is an int precisely so the "never publish the text" rule still holds |
+  | `absent` / `null` / `unknown` `age_s` | the driver distinguishes them in its LOG (`absent` block, `null` = no deferral since boot, `unknown` = an age it cannot measure — a present value it cannot parse, OR a missing `age_s` key). NONE of the three ever FILES. For the RESOLVE direction, `absent` and `unknown` change nothing, and `null` changes nothing **unless** the app also reports `count: 0` with a `uptime_s` past the bound — the two shapes that make a `null` age a recovery (see the `uptime_s` row) |
+  | `window_s` | the app's own "still degraded" window — `3 × BACKUP_WATCHER_POLL_SECONDS`, derived at the one place the cadence lives (default 600 s → 30 min), with `alert_store.ALERT_DEFERRED_WINDOW_S` as the fallback when the config cannot be read — published so the driver cannot drift from it |
+  | `uptime_s` | how long THIS process has been up — what tells the driver "no deferral YET" (a fresh deploy, change nothing) from "nothing has needed filing for a whole observation cycle" (healthy, clear the incident). Needed because the counters are per-process and a deploy lands on every push touching `tortoise/**` |
+
+      curl -s -H "Authorization: Bearer $FASTAPI_INTERNAL_KEY" \
+        -m 20 $API/v1/internal/backups/status | jq .alert_deferred
+
+  The driver runs this check on EVERY run, **before** the `enabled` gate (the
+  #3820 D5a rule): a deliberately paused sweep must not hide a dead alert
+  channel. It files `ALERTER_DOWN` when `age_s` is within the bound and resolves
+  beyond it. An absent block, or a `null`/non-numeric `age_s`, never FILES —
+  the app publishes a last-DEFERRAL stamp, so "no deferrals" is indistinguishable
+  from "no filing attempted", and a fresh deploy (which resets the counters) must
+  not manufacture an incident. For the RESOLVE direction they are inert **except**
+  in the one shape where a `null` age IS the recovery: `count: 0` with a
+  `uptime_s` past the bound (see the field table) — without it, a deploy landing
+  while the incident is open would strand it OPEN for ever.
+
+  The **bound is `window_s` plus one observation cycle** (the driver's own run
+  interval, `ALERT_DEFERRED_OBSERVATION_S` = 3600 s for the hourly schedule),
+  not `window_s` alone. `age_s` measures when the app last **recorded** a
+  deferral, not when the driver last **observed** one — and the sweep's own
+  incidents are filed *after* this check reads `/status`, so a sweep-produced
+  deferral is first seen a full run later, at an age of roughly (interval minus
+  the sweep's position in the run) ≈ 26–41 min. Against the 30-minute window
+  alone that age sometimes EXCEEDS the window, and the arm would then take the
+  resolve branch — which no-ops when nothing is open — so an `ALERTER_DOWN` for
+  a sweep-only kind could never be filed at all. Recovery therefore requires no
+  deferral across one whole observation cycle; a bound may delay a **clear**,
+  never the alert (the #3146 rule).
+
+  An **unusable** `window_s` (`null`, `0`, or non-numeric) is NOT "unchanged":
+  the driver substitutes its own bound `ALERT_DEFERRED_WINDOW_MIN` (a repository
+  **Variable**, default **30** minutes — a period of three watcher polls), then
+  files or resolves on the measured age and names the substitution in the filed
+  body. A window of 0 must not read as "never degraded". The knob is validated
+  before it is trusted: non-digits fall back to 30, leading zeros are stripped
+  (a shell `$(( 08 * 60 ))` is an OCTAL error that would otherwise compare as
+  8 *seconds* and RESOLVE a live incident), and a value wider than six digits is
+  treated as unusable rather than fed to a comparison.
+
+  **Residual (accepted, stated):** the same per-process scope as `.telemetry`,
+  and it is deliberate here too — the object store is one of the dependencies
+  whose failure this signal must not depend on, and a per-poll write would put a
+  write path inside the channel being measured. Multi-process would miss a deaf
+  peer; the hosted app is one machine (`fly.toml` `min_machines_running = 1`
+  over a single-attach volume), and a rolling deploy reports `age_s: null`.
+  That is the null-age case above, and it clears nothing until THAT process has
+  been up past the bound (`window_s` plus one observation cycle) having deferred
+  nothing, so a deploy does not resolve a live incident on its own.
 
 **Why the `WARNING` is drained (issue #4095 scope Q7 — measured, not assumed).**
 The warning is emitted on `logging.getLogger("tortoise.hosted_api")` (the
@@ -1450,9 +1684,13 @@ predicate + skip sets + digest), so a **future** definition change is
 measurable: a baseline stamped with another definition is not accused **by this
 per-label trigger** — that sweep keeps the archive, reports
 `label_drift_provenance_changed`, and re-establishes the baseline once. The
-overall `>50%` / `>0 → 0` triggers are deliberately NOT covered by the stamp
+overall `>50%` / `>0 → 0` triggers are deliberately NOT given the reprieve
 (#14951): they are the total-wipe line and keep firing across a definition
-change.
+change. They DO consult the stamp for diagnosis — a mismatched digest adds
+`definition_changed: {baseline, now}` to the incident detail and the sweep
+response, so the class is distinguishable from a real loss without the app
+log — while the fire, the archive delete and the un-advanced baseline are
+unchanged.
 ⚠️ **Two limits of that reprieve, both of which an operator must know:**
 
 - It is granted only when a per-label **breach** exists — the check sits inside
@@ -1578,9 +1816,14 @@ BOTH `DATA_LOSS_CANDIDATE` and `SIZE_GUARD_ABORT` are reported unresolved and th
 app logs `no alert channel on re-baseline of …`. Re-running returns the identical
 field forever, so read that log line first and **fix the channel credentials**
 (`DR_ISSUES_PAT`, the `R2_*` pair); only the failed-close cause is retryable.
-Nothing pages a human about a close failure
-(no `ALERTER_DOWN` writer yet — #3412; the cooldown also means the retry is quiet,
-so watch the logs/`incidents_unresolved`). The driver's `gh_close` mirrors the
+Nothing pages a human about a close failure — `ALERTER_DOWN` (#3412) does NOT
+cover it: that kind fires on a deferred FILING — its search failing, or the
+CREATE it needs being refused — while a CLOSE is a separate write against an
+issue that already exists, and nothing records a refused PATCH. A credential that
+lost `issues: write` outright trips ALERTER_DOWN through the create arm; one that
+is refused only on close is silent here and stays in this log line. The cooldown
+also means the retry is quiet,
+so watch the logs/`incidents_unresolved`. The driver's `gh_close` mirrors the
 ordering — a non-2xx PATCH keeps the dedup object and marks the run red, so the
 next hourly run retries.
 
@@ -1619,19 +1862,26 @@ Two residuals are known and tracked, not silently absorbed:
   alerting authority and keeps the full audit trail; the driver exists to make
   the outage visible and prefers a clean close.
 
-### Kinds with no writer (`ALERTER_DOWN`, `LIVENESS_NO_WORK`)
+### Kinds with no writer (`LIVENESS_NO_WORK`)
 
 > **#3033 — the taxonomy above and the emitted taxonomy must match exactly.**
-> These two kinds are documented and unit-tested as if they were real alert
-> surfaces, but **no code in either language emits them**, so an operator reading
+> This kind is documented and unit-tested as if it were a real alert
+> surface, but **no code in either language emits it**, so an operator reading
 > the triage table believes a condition will page when it will not.
+
+**#3412 removed the other member of this list.** `ALERTER_DOWN` used to sit
+here for the same reason — the #596 plan (§3.8) specified it as *"`/status`
+reports `gh_ok:false`"*, but no `gh_ok` field and no app-side GitHub-health
+tracking existed, so the driver had nothing to read. It now HAS a real app-side
+signal (`.alert_deferred`, the deferred-filing counter BOTH deferral branches
+write — the failed search (#3029) and the refused CREATE) and a driver writer, so it left this list on its own evidence
+rather than by declaration. What remains:
 
 | Kind | Why there is no writer | Disposition |
 |---|---|---|
-| `ALERTER_DOWN` | The #596 plan (§3.8) specified it as *"`/status` reports `gh_ok:false` (daemon PAT dead)"* — but `/status` has **no `gh_ok` field** and no app-side GitHub-health tracking exists, so the driver has nothing to read. The real failure mode is visible as a **red workflow run** plus a stale `DRIVER_DOWN` / `SWEEP_NO_COVERAGE` signal | Implement only with a real app-side health signal (a new `/status` field). Until then it is declared `emitted=False` in `tortoise/incident_kinds.py` (#4780), and `tests/test_incident_kinds.py` fails if ANY emitter references it or if this cell loses its **NOT EMITTED** marker |
 | `LIVENESS_NO_WORK` | Superseded by `SWEEP_NO_COVERAGE` (#2796) for the enabled-but-0-teams case; no surface ever emitted it | Kept only as a reserved name, declared `emitted=False` (#4780) and pinned by the same registry test — an emitter referencing it is a failure, not a fix |
 
-Both are listed in the table above (with a **NOT EMITTED** triage cell) so an
+It is listed in the table above (with a **NOT EMITTED** triage cell) so an
 operator is never sent to rotate a credential for an alert that cannot fire. The
 drift is caught mechanically in BOTH directions by
 `tests/test_incident_kinds.py` (#4780, generalizing the #3033 check): `KindSpec.emitted`

@@ -131,7 +131,8 @@ SAFETY RAILS (each pinned by a test) — a sweeper is riskier than a per-event r
     decide them (one `gh api` call each, against a REST budget of ~1,000/hour).
     Candidates beyond either budget are counted as `unexamined` and reported —
     a run that spent its reads would otherwise 403 on its mutations and re-relay
-    the same items every 15 minutes — until each close succeeds, or until the
+    the same items every 30 minutes (15 before #15851) — until each close succeeds,
+    or until the
     item ages out of the `--since-hours` window.
   * `--dry-run` prints the plan and performs nothing.
 
@@ -202,7 +203,8 @@ DEFAULT_REPO = f"{OWNER}/tortoise"
 #: this bounds the READS that decide them, because a detail is one `gh api` call
 #: and the page budget alone admits up to 1,000 candidates. Without it the run
 #: spends the whole REST budget on reads, then 403s on the mutations — and a
-#: mutation that fails after its intake POST re-relays the item every 15 minutes
+#: mutation that fails after its intake POST re-relays the item every 30 minutes
+#: (15 before #15851)
 #: until the close succeeds — or until the item ages out of the `--since-hours`
 #: window (#9946 review, round 2).
 DEFAULT_DETAIL_BUDGET = 60
@@ -233,7 +235,7 @@ _COMMENT_ISSUE = (
 #: IS STILL INSIDE the `--since-hours` window (`created_at` never moves, so the
 #: re-select stops at `created_at + since_hours`), and without this marker that
 #: retry would post a SECOND identical comment (and a duplicate intake record)
-#: every 15 minutes until the close succeeds — or until the item ages out.
+#: every 30 minutes (15 before #15851) until the close succeeds — or until it ages out.
 RELAY_MARKER = "— Premise Labs (automated relay)"
 
 
@@ -565,7 +567,7 @@ def sweep(
             # A retry must RESUME, not restart: if our own footer is already on
             # the item, the comment landed and only the close (or the label)
             # failed, so a second identical comment on an external contributor's
-            # PR would be noise every 15 minutes for as long as the close fails —
+            # PR would be noise on every tick for as long as the close fails —
             # or until the item ages out of the `--since-hours` window.
             # ⛔ The RECORD is still posted. A marker proves we COMMENTED, never
             # that intake accepted the record — the event path posts intake LAST
@@ -783,7 +785,7 @@ class GhClient:
         ascending triple with and without the parameters). The relay's comment
         is posted at close time, i.e. LAST, so the newest page has to be WALKED
         TO, or an item with more than `per_page` comments reports "not relayed"
-        and the retry re-posts the identical comment every 15 minutes — until
+        and the retry re-posts the identical comment on every tick — until
         the close succeeds, or until the item ages out of the `--since-hours`
         window.
 

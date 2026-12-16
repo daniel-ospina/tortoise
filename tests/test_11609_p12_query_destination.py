@@ -264,16 +264,35 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
         monkeypatch.setattr(sdk_module, "_ledger_record", lambda *a, **kw: None)
         return probe, reads
 
-    @pytest.mark.parametrize("mode", ["full_text", "tag"])
     @pytest.mark.parametrize("bad", ["operator", "event", "source", "document"])
-    def test_a_non_point_entity_type_is_refused(self, monkeypatch, mode, bad):
+    def test_a_non_point_entity_type_is_refused(self, monkeypatch, bad):
         probe, reads = self._probe(monkeypatch)
         with pytest.raises(ValueError, match="cannot be applied on mode="):
-            probe.search_knowledge(mode=mode, **_mode_args(mode), entity_type=bad)
+            probe.search_knowledge(mode="full_text", entity_type=bad)
         assert reads == [], (
-            f"entity_type={bad!r} on mode={mode!r} must be REFUSED before the read — "
+            f"entity_type={bad!r} on mode='full_text' must be REFUSED before the read — "
             f"a non-Point request that reaches the accessor is served as Points with an "
             f"authoritative total (#12372): {reads!r}")
+
+    @pytest.mark.parametrize("bad", ["session", "claim", "bogus"])
+    def test_an_unsupported_entity_type_on_tag_is_refused(self, monkeypatch, bad):
+        probe, reads = self._probe(monkeypatch)
+        with pytest.raises(ValueError, match="cannot be applied on mode="):
+            probe.search_knowledge(mode="tag", tag="t", entity_type=bad)
+        assert reads == [], (
+            f"unsupported entity_type={bad!r} on mode='tag' must be REFUSED before the read: "
+            f"{reads!r}")
+
+    @pytest.mark.parametrize(
+        "supported", ["operator", "object", "subject", "event", "source", "document", "all"],
+    )
+    def test_topic_entity_types_are_forwarded_on_tag_arm(self, monkeypatch, supported):
+        """#15782 Q4: Topic Concepts attach to all 5 layers plus operator/all filters."""
+        probe, reads = self._probe(monkeypatch)
+        probe.search_knowledge(mode="tag", tag="t", entity_type=supported)
+        assert reads and reads[0][1].get("entity_type") == supported, (
+            f"entity_type={supported!r} on mode='tag' must reach _query_points_by_tag: "
+            f"{reads!r}")
 
     @pytest.mark.parametrize("mode", ["full_text", "tag"])
     @pytest.mark.parametrize("stale", [{"text": "x"}, {"page": 2}])

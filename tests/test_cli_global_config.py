@@ -15,6 +15,7 @@ import json
 import os
 import sys
 from unittest import mock
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -106,8 +107,21 @@ class TestGlobalConfigCommands:
                  "recent_events": []})) as urlopen:
             rc = main(["context"])
         assert rc == 0
-        assert any(call.args[0].full_url.endswith("/v1/context")
-                   for call in urlopen.call_args_list)
+        # #15816: hosted `context` now carries the injection intent as a QUERY
+        # parameter (`?intent=manual` for a direct CLI invocation), so the
+        # endpoint is asserted on the URL's PATH. The old `endswith` form also
+        # pinned "this URL has no query string", which was never the promise —
+        # and it is the shape that broke, not the request.
+        context_calls = [
+            call.args[0] for call in urlopen.call_args_list
+            if urlparse(call.args[0].full_url).path == "/v1/context"]
+        assert context_calls, (
+            "hosted `tortoise context` must POST the /v1/context endpoint; it "
+            f"called {[c.args[0].full_url for c in urlopen.call_args_list]}")
+        assert parse_qs(urlparse(
+            context_calls[0].full_url).query)["intent"] == ["manual"], (
+            "a direct CLI invocation is an explicit MANUAL read, so the org/graph "
+            "automatic-injection ceiling must not close it (#15816)")
         assert urlopen.call_args.args[0].headers["Authorization"] == "Bearer tt_global"
         assert "remembered" in capsys.readouterr().out
 

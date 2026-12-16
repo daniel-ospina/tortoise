@@ -68,10 +68,13 @@ name: "Inbound relay sweep — the converging half"
 
 on:
   schedule:
-    # Every 15 minutes. The item this exists for (#9883) cost its full CI
-    # matrix only because a repair pass re-ran the matrix ~8 h after it opened;
-    # a 15-minute cadence stays well inside that window.
-    - cron: "*/15 * * * *"
+    # Every 30 minutes (#15851; was 15). The item this exists for (#9883) cost
+    # its full CI matrix only because a repair pass re-ran the matrix ~8 h after
+    # it opened; a 30-minute cadence stays an order of magnitude inside that
+    # window. Nothing consumes the tick rate: the sweep walks the open population
+    # and acts at most `--max` per run, so a deferred item is picked up by the
+    # next tick, and a manual dispatch still runs it immediately.
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       since_hours:

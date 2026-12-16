@@ -5,6 +5,9 @@ import {
   GRAPH_KEY_SCOPES,
   canManageGraphKeys,
   deleteTypedMatches,
+  graphAutoInjectBody,
+  graphAutoInjectLabel,
+  graphAutoInjectState,
   graphCanDelete,
   graphKeyPanelEmptyLine,
   graphKeysSuppressed,
@@ -13,10 +16,12 @@ import {
   graphRecordingLabel,
   graphRecordingState,
   graphsMeter,
+  GRAPH_AUTO_INJECT_STATES,
   GRAPH_RECORDING_STATES,
   isDefaultGraph,
   sortedGraphRows,
   sortedTrashRows,
+  teamAutoInjectEnabled,
   tierCreateLocked,
   TRASH_GRACE_DAYS,
   trashDaysLeft,
@@ -235,4 +240,34 @@ test('graphRecordingBody: select value → strict PATCH body (null clears the ov
   // server value; an unknown value must NOT silently become an off/on write.
   assert.deepEqual(graphRecordingBody(''), { recording: null })
   assert.deepEqual(graphRecordingBody(undefined), { recording: null })
+})
+
+// ── #15816 per-graph automatic memory injection override (Org ceiling) ──
+test('teamAutoInjectEnabled: default true unless explicitly false', () => {
+  assert.equal(teamAutoInjectEnabled({ auto_inject: true }), true)
+  assert.equal(teamAutoInjectEnabled({ auto_inject: false }), false)
+  assert.equal(teamAutoInjectEnabled({}), true)
+  assert.equal(teamAutoInjectEnabled(null), true)
+  assert.equal(teamAutoInjectEnabled({ auto_inject: 'false' }), true)
+})
+
+test('graphAutoInjectState/label/body: three-state + Org-OFF ceiling precedence', () => {
+  assert.deepEqual(GRAPH_AUTO_INJECT_STATES, ['inherit', 'on', 'off'])
+  assert.equal(graphAutoInjectState({ auto_inject: true }), 'on')
+  assert.equal(graphAutoInjectState({ auto_inject: false }), 'off')
+  assert.equal(graphAutoInjectState({ auto_inject: null }), 'inherit')
+  assert.equal(graphAutoInjectState({ auto_inject: 'true' }), 'inherit')
+  assert.equal(graphAutoInjectState(null), 'inherit')
+
+  assert.equal(graphAutoInjectLabel({ auto_inject: true }, true), 'On')
+  assert.equal(graphAutoInjectLabel({ auto_inject: false }, true), 'Off')
+  assert.equal(graphAutoInjectLabel({ auto_inject: null }, true), 'Inherit')
+  // Org-OFF ceiling overrides every stored graph state in the read-only label
+  assert.equal(graphAutoInjectLabel({ auto_inject: true }, false), 'Off (Org off)')
+  assert.equal(graphAutoInjectLabel({ auto_inject: null }, false), 'Off (Org off)')
+
+  assert.deepEqual(graphAutoInjectBody('on'), { auto_inject: true })
+  assert.deepEqual(graphAutoInjectBody('off'), { auto_inject: false })
+  assert.deepEqual(graphAutoInjectBody('inherit'), { auto_inject: null })
+  assert.deepEqual(graphAutoInjectBody(''), { auto_inject: null })
 })

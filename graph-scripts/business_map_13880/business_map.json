@@ -53,7 +53,7 @@
       "name": "Graphiti",
       "objectKind": "product-strategy:competitor",
       "status": "live",
-      "why": "Named competitor in the legacy survey and in product/competition/."
+      "why": "Named competitor in the legacy survey (the per-vendor profiles were retired to the private repo in #15919)."
     },
     {
       "ref": "obj:comp-neo4j-memory",
@@ -74,14 +74,14 @@
       "name": "Supermemory",
       "objectKind": "product-strategy:competitor",
       "status": "live",
-      "why": "Named competitor; also present in product/competition/supermemory.md."
+      "why": "Named competitor; profiled in the legacy survey (retired to the private repo in #15919)."
     },
     {
       "ref": "obj:comp-letta",
       "name": "Letta / Cognee",
       "objectKind": "product-strategy:competitor",
       "status": "live",
-      "why": "Named competitor (product/competition/letta-cognee.md); the ecosystem the buyer compares against."
+      "why": "Named competitor; the ecosystem the buyer compares against."
     },
     {
       "ref": "obj:goal-revenue",

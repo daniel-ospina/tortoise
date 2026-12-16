@@ -474,7 +474,17 @@ def sdk(tmp_path):
 
 
 def _points(sdk, n=2):
-    return [sdk._create_point("statement", f"claim {i}")["id"] for i in range(n)]
+    """``n`` FRESH claim points. ⛔ ``dedup=False``: the contract is "n distinct
+    points", and callers rely on two calls returning a FRESH PAIR (the closed-set
+    refusal needs the pair to be new, or the second mechanism never reaches the
+    door under test). Since #15700 ``create_point`` folds identical content by
+    default, so a second ``_points(sdk)`` returned the FIRST pair's ids and every
+    later write reached an already-mechanised pair — measured as
+    "the pair … already carries the 'IMPL' mechanism" in
+    ``test_nary_pairwise_overlap_is_refused``. Every assertion is unchanged.
+    """
+    return [sdk._create_point("statement", f"claim {i}", dedup=False)["id"]
+            for i in range(n)]
 
 
 def _contents(sdk, *ids):

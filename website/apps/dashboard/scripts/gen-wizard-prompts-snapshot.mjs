@@ -38,8 +38,12 @@ import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
+  ANTIGRAVITY_LOCAL_NOTE,
+  ANTIGRAVITY_OAUTH_NOTE,
   ONBOARDING_INSTRUCTIONS,
   WIZARD_CAPTIONS,
+  WIZARD_LEDE,
+  antigravityLocalSetupText,
   wizardPromptText,
   wizardWorkflowsText,
 } from '../src/wizardPrompts.js'
@@ -47,20 +51,24 @@ import {
   HARNESS_CAPTURE_INSTALL,
   HARNESS_INTRO,
   HARNESS_NAMES,
+  HARNESS_SELF_INSTALL,
   HARNESS_STEPS,
   PI_CAPTURE_INSTALL,
   SKILLS_LIST,
   CODEX_DESKTOP_COMMAND,
 } from '../src/harnesses.js'
 
-// The harnesses with a live dashboard surface. #9660 owner ruling: `chatgpt`
-// JOINED this list — it is a live chooser family now (the paste-only docs
-// carrier is gone as its sole path). It renders step 1 (the first-job prompt)
-// and step 2 (the shared verify/file body).
-const HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'hermes', 'claude-desktop', 'claude-web', 'chatgpt']
+// The harnesses with a live dashboard surface, DERIVED from `HARNESS_SELF_INSTALL`
+// (the declaration that makes a harness a live self-install leaf) rather than
+// hand-listed — a hand-list is not forced to grow with a new leaf, which is how
+// the Antigravity prompt shipped unpinned (#16038 review, cycle 4). Plus the
+// config-writing and connector leaves that are not self-install: #9660's
+// `chatgpt` family (steps 1 and 2), and the two OAuth connectors.
+const HARNESSES = [...HARNESS_SELF_INSTALL, 'claude-desktop', 'claude-web', 'chatgpt']
 // Both are live: main.jsx:2906 `useState('included')`, passed to every prompt.
 const MODES = ['included', 'separate']
 const KEY = 'tk_snapshot' // deterministic: the renders must not depend on a real key
+const ORG = 'abcdef0123456789abcdef0123' // synthetic signed-in Organization
 
 const prompts = {}
 const promptsSeparate = {}
@@ -107,6 +115,23 @@ const snapshot = {
   harnessSteps,
   captureInstall: HARNESS_CAPTURE_INSTALL,
   piCaptureInstall: PI_CAPTURE_INSTALL,
+  // #16016: the optional Antigravity local lane is a LIVE agent-facing surface
+  // (main.jsx renders it when the user selects the switch), so both key modes are
+  // pinned. Its `separate` render is pinned with a KEY passed in, because the
+  // property that matters is that separate mode IGNORES it.
+  antigravityLocalSetup: {
+    included: antigravityLocalSetupText(KEY, 'included'),
+    separate: antigravityLocalSetupText(KEY, 'separate'),
+  },
+  // prompts and promptsSeparate already cover the manual confirmation path.
+  antigravityOrganizationCheck: {
+    included: wizardPromptText('antigravity', 2, KEY, 'included', ORG),
+    separate: wizardPromptText('antigravity', 2, KEY, 'separate', ORG),
+  },
+  // …and the two human-facing notes plus the two lede sentences, so the copy a
+  // user reads is a reviewed diff even though it lives in JSX-consumed constants.
+  antigravityNotes: { oauth: ANTIGRAVITY_OAUTH_NOTE, local: ANTIGRAVITY_LOCAL_NOTE },
+  wizardLede: WIZARD_LEDE,
 }
 
 const out = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'wizardPrompts.snapshot.json')

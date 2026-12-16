@@ -108,9 +108,10 @@ def test_dump_edges_are_a_subset_of_the_dumped_node_set():
         # Counts are over the SAME set, so the manifest can be trusted.
         assert dump["node_count"] == len(dump["nodes"])
         assert dump["edge_count"] == len(dump["edges"])
-        # The markers are excluded, and the edges incident to them are
-        # REPORTED, never silently dropped.
-        assert dump["excluded_node_count"] == 3
+        # The markers are excluded (3 seeded bookkeeping nodes + the SDK's
+        # :Meta{key:'event_id_canonical_v1'} heal watermark minted on open),
+        # and the 3 edges incident to them are REPORTED, never silently dropped.
+        assert dump["excluded_node_count"] == 4
         assert dump["skipped_edge_count"] == 3
         assert dump["unresolved_edge_count"] == 0
         proj.close()
@@ -340,7 +341,8 @@ def test_manifest_counts_are_over_the_same_node_set(monkeypatch):
 
         assert manifest["node_count"] == 2
         assert manifest["edge_count"] == 1
-        assert manifest["excluded_node_count"] == 3
+        # 3 seeded bookkeeping markers + :Meta{key:'event_id_canonical_v1'}
+        assert manifest["excluded_node_count"] == 4
         assert manifest["skipped_edge_count"] == 3
         assert manifest["unresolved_edge_count"] == 0
         assert manifest["dump_revision"] == 2

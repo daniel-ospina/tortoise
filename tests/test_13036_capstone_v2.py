@@ -510,8 +510,15 @@ def seeded(tmp_path, monkeypatch):
     s["org"] = org
 
     # ── the seed ────────────────────────────────────────────────────────────
+    # ⛔ ``dedup=False`` ON THE TWIN POINTS BELOW: this seed deliberately holds
+    # rows that differ ONLY in what the fixture wires around them (an operator
+    # into a verbatim twin, a superseded twin beside a live one), so a write-door
+    # fold would merge the pair the fixture exists to contrast. Since #15700
+    # ``create_point`` folds identical content by default; every assertion in this
+    # module and in `tests/test_mcp_surface_eval.py` is unchanged.
     s["claim"] = sdk._create_point(
-        "statement", "The capstone V2 lane proves payloads, not statuses.")["id"]
+        "statement", "The capstone V2 lane proves payloads, not statuses.",
+        dedup=False)["id"]
     # A CALIBRATED claim: the `check_confidence(claim_id=…)` happy path refuses
     # an uncalibrated evidence point by name, so the happy path needs one that
     # carries a credibility prior.
@@ -529,7 +536,8 @@ def seeded(tmp_path, monkeypatch):
     # when the embeddings extra is absent — #399), so no box can change the
     # verdict.
     s["claim2"] = sdk._create_point(
-        "statement", "The capstone V2 lane proves payloads, not statuses.")["id"]
+        "statement", "The capstone V2 lane proves payloads, not statuses.",
+        dedup=False)["id"]
     # ── the `check_confidence(topic=…)` seed ───────────────────────────────
     # That arm dispatches to `belief_timeline`, which RESOLVES the topic as an
     # ENTITY and returns the CONCLUDED DECISION EVENTS `aboutObject`-linked to it
@@ -575,7 +583,16 @@ def seeded(tmp_path, monkeypatch):
     s["rank_options"] = _ranked["option_ids"]
     s["object"] = sdk._create_object("Widget", objectKind="core:thing")["id"]
     s["subject"] = sdk._create_subject("Alice")["id"]
-    s["source"] = sdk.register_source("https://example.test/a", "web")["id"]
+    # ⛔ #15735 — TWO values, because they are two different things now: `id` is
+    # the node's immutable canonical identity, `url` is the mutable LOOKUP
+    # property. Every source door on this surface takes a `url` (a caller names a
+    # source the way it always has), so the arms below address `source` (the url)
+    # — `id == url` was the pre-slice-2 coincidence that let one value stand for
+    # both. `source_id` is the canonical id, for the assertions that name an
+    # identity.
+    _src = sdk.register_source("https://example.test/a", "web")
+    s["source"] = _src["url"]
+    s["source_id"] = _src["id"]
     s["event"] = sdk._create_event("Deploy", eventKind="core:action")["id"]
     s["operator"] = sdk._create_operator("IMPL", s["claim"], [s["claim2"]])["id"]
     # ── the `review_link_candidates` seed ─────────────────────────────────
@@ -592,6 +609,12 @@ def seeded(tmp_path, monkeypatch):
         sdk._create_point(
             "statement",
             "A related-pair statement seeded for the link-candidate arm.",
+            # ⛔ TWO points with VERBATIM-identical content is this pair's entire
+            # premise ("it must PROPOSE the unconnected verbatim pair, and must
+            # SKIP the connected one"), and since #15700 ``create_point`` folds
+            # identical content by default — so the pair became ONE point and the
+            # queue came back empty (`add.0` → IndexError). Assertions unchanged.
+            dedup=False,
         )["id"]
         for _ in range(2)
     ]

@@ -7,7 +7,7 @@ status: live
 tags: [tortoise, graph, epistemology, knowledge-graph, operations, search, entity-type, pack, decision-comparison, discovery]
 summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL vs NAND), the charge/magnitude modulation ladder (#14936), supersession cleanup, sourceKind taxonomy, annotation rules, decision comparison workflow, structural discovery, and ID fragmentation. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
 created: 2026-07-14
-updated: 2026-12-10
+updated: 2026-12-11
 allowed-tools: read write edit bash grep find
 ---
 
@@ -36,6 +36,7 @@ The write operations appear once in this skill (by operation name). Invoke them 
 | Operation | Hosted — MCP tool | Self-hosted — SDK |
 |---|---|---|
 | Create entity / point | `tortoise_create_entity(type="point"\|"object"\|"subject"\|"event"\|"document"\|"diary", name=..., props={...})` | `sdk.create_entity(type, name, **props)` |
+| Ingest a DOCUMENT or note (extract → Points) | `tortoise_ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` | `sdk.ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` |
 | Create operator (IMPL/NAND edge) | `tortoise_link_entities(relation="IMPL"\|"NAND", from_id=..., target_ids=[...], operator=True, semantics=...)` | `sdk.link_entities("IMPL"\|"NAND", from_id, to_id, operator=True)` — ONE target per call (`to_id` is a single id; there is no `target_ids` on the SDK) and no `semantics` parameter: name `"supports"`/`"refutes"` as the relation and the meaning sets the storage |
 | Modulate / mitigate operator (#14936) | `tortoise_adjust_relationship(id=..., reason=..., magnitude=..., charge="decrease"\|"increase", credibility=...)` | NOT exposed on the SDK — `sdk.adjust_relationship(operator_id, bias=, precision=, consistency=, directness=)` moves the four graded dimensions, which is the **Rate** row below, not relevance modulation |
 | Rate / annotate operator (SUPPORT) | `tortoise_adjust_relationship(id=..., bias=..., precision=..., consistency=..., directness=...)` | `sdk.adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` |
@@ -53,7 +54,7 @@ Some clients refuse a write before it reaches Tortoise. ChatGPT currently blocks
 
 ## Hard Gate
 
-**Any graph write** (`tortoise_create_entity`, `tortoise_link_entities`, `tortoise_adjust_relationship`, `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`) **MUST** go through this skill. Bypassing it risks:
+**Any graph write** (`tortoise_create_entity`, `tortoise_link_entities`, `tortoise_ingest_knowledge`, `tortoise_adjust_relationship`, `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`) **MUST** go through this skill. Bypassing it risks:
 
 - EP weights nuked by batch-connected modulations
 - Orphaned NAND edges with no cleanup
@@ -141,7 +142,7 @@ Challenge received:
 | T3 | Tertiary Source | Synthesis, summaries, encyclopedias |
 | T4 | Speculative | Hypothetical, unverified claims |
 
-**Session provenance (#8171):** When filing a claim from an agent conversation with no external document URL, register the session as a `:Source` (`url="session:<session_id>"`, `sourceKind="agentSession"`) via `tortoise_register_source`, then pass the ref as a **props field in the create call**: `tortoise_create_entity(type="point", name=<claim>, props={"extractedFrom": "session:<session_id>"})`. `extractedFrom` is a props field, **not a link relation** — it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`: that door mints the CLOSED declared set `_VALID_EDGE_PREDICATES` — 27 predicates: the `about*` family, `references`, `wasDerivedFrom`, `consideredIn`/`selectedIn`, the org/part/role predicates (`ownedBy`, `managedBy`, `hasMember`, `holdsRole`, `memberOf`, `reportsTo`, `hasPart`, `participatesIn`), `dependsOn`, `related`, `realises`, `serves`, `access` and the verbs `performs`/`produces`/`uses`/`authoredBy` — and `extractedFrom` is not one of them). Materialization is per node kind, and the distinction matters: `extractedFrom` WIRES a **Point** and a **document** — a document is the only ENTITY type it is declared for (`_ENTITY_SOURCE_LABELS = {"document": "Source"}`), so the `:Source` and the edge ARE created. There is no **top-level** `source=` argument (the signature is `(type, name, props, goalState)`), but `source` is accepted INSIDE `props`: `props={"source": {"url": ...}}` is the inline route that wires a `document`/`object`/`subject`/`event` through `references` (measured: `(Source)-[:references]->(Object)`). On an `object`/`subject`/`event` a declared `extractedFrom` is stored as a plain, NON-traversable property and the reply carries an `extracted_from_inert` advisory whose remedy names exactly that inline `source`. To attach provenance to an existing **entity** after the fact, use `tortoise_link_entities(relation="references", from_id=<source_url>, to_id=<entity_id>, entity_label="Source"\|"Object"\|"Event"\|"Subject")` — the provenance writer, and note `from_id` is the SOURCE side.
+**Session provenance (#8171):** When filing a claim from an agent conversation with no external document URL, register the session as a `:Source` (`url="session:<session_id>"`, `sourceKind="agentSession"`) via `tortoise_register_source`, then pass the ref as a **props field in the create call**: `tortoise_create_entity(type="point", name=<claim>, props={"extractedFrom": "session:<session_id>"})`. `extractedFrom` is a props field, **not a link relation** — it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ **You do not do this by hand for a whole document:** `tortoise_ingest_knowledge(text=..., source_url=..., source_kind=...)` registers the `:Source` and stamps `extractedFrom` on every Point it extracts (see [Ingest Workflow](#ingest-workflow-the-bundle-surface) → "One document at a time"). The props-field route below is for a SINGLE claim whose source you are naming yourself. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`: that door mints the CLOSED declared set `_VALID_EDGE_PREDICATES` — 27 predicates: the `about*` family, `references`, `wasDerivedFrom`, `consideredIn`/`selectedIn`, the org/part/role predicates (`ownedBy`, `managedBy`, `hasMember`, `holdsRole`, `memberOf`, `reportsTo`, `hasPart`, `participatesIn`), `dependsOn`, `related`, `realises`, `serves`, `access` and the verbs `performs`/`produces`/`uses`/`authoredBy` — and `extractedFrom` is not one of them). Materialization is per node kind, and the distinction matters: `extractedFrom` WIRES a **Point** and a **document** — a document is the only ENTITY type it is declared for (`_ENTITY_SOURCE_LABELS = {"document": "Source"}`), so the `:Source` and the edge ARE created. There is no **top-level** `source=` argument (the signature is `(type, name, props, goalState)`), but `source` is accepted INSIDE `props`: `props={"source": {"url": ...}}` is the inline route that wires a `document`/`object`/`subject`/`event` through `references` (measured: `(Source)-[:references]->(Object)`). On an `object`/`subject`/`event` a declared `extractedFrom` is stored as a plain, NON-traversable property and the reply carries an `extracted_from_inert` advisory whose remedy names exactly that inline `source`. To attach provenance to an existing **entity** after the fact, use `tortoise_link_entities(relation="references", from_id=<source_url>, to_id=<entity_id>, entity_label="Source"\|"Object"\|"Event"\|"Subject")` — the provenance writer, and note `from_id` is the SOURCE side.
 
 ## Decision Provenance: Tracing Criteria to Customer Needs
 
@@ -525,6 +526,73 @@ Restart the MCP server after changing the URI — the connection is resolved onc
 > Continue following the workflow as mandated by this skill. Do not skip steps.
 
 # Ingest Workflow (the bundle surface)
+
+## One document at a time — `tortoise_ingest_knowledge(text=...)`
+
+**Before you build a bundle, check whether you have a DOCUMENT.** A README, a
+roadmap, a strategy memo, a Notion export, a meeting note: those are text, and
+the server has its own extractor for them. Handing it the text is ONE call;
+transcribing the same document by hand is N `tortoise_create_entity` calls and
+an agent's guess at which sentences are claims.
+
+```text
+tortoise_ingest_knowledge(text=<the markdown>, title=<name>, source_url=<url>,
+                          source_kind=<SourceKind label>, date=<iso>, domain=<label>)
+```
+
+What one call does, in this order:
+
+1. **Scrubs secrets** (#4911) before anything is stored.
+2. **Registers the `:Source`** under a content hash, so re-ingesting a document
+   that COMPLETED is skipped (`status: "skipped_already_processed"`, 0 new
+   Points) — a retry after a completed call is the safe move. ⛔ It is **not** a
+   retry guard for an interrupted or `partial` ingest: the skip is keyed on the
+   completed-extraction marker, which a partial run never sets, and the filed
+   Points carry no content dedup — so re-sending a partially extracted document
+   files a **second** set of Points. Read `status` in the reply; on `partial`,
+   re-send only the sections named in `failed_sections`.
+3. **Extracts Points + IMPL/NAND operators** and stamps `extractedFrom`
+   provenance on what it files, pointing at the `:Source` from step 2. You do
+   not pass `extractedFrom` yourself, and you do not call
+   `tortoise_link_entities` for it (that relation is REFUSED — see
+   [SourceKind Taxonomy & Session Provenance](#sourcekind-taxonomy--session-provenance)).
+
+**Caps and errors — the `text=` arm.** One call takes at most **100,000 bytes**
+of UTF-8. A larger document comes back `ERR_QUOTA` naming the byte counts: split
+it by section and ingest each part. ⛔ **Two different refusals share this code
+on this arm — read the MESSAGE, not the code.** The SIZE cap's message names
+both byte counts ("exceeds the 100,000-byte synchronous ingest cap"): split it
+and re-send. Any other `ERR_QUOTA` from this call is the team's storage cap that
+the bundle retry table below describes (pre-write count-then-act): **stop and
+escalate** — splitting will never clear it.
+
+⛔ **Dispatch is BY ARGUMENT: exactly ONE of `text=`, `conversation=`, `items=`.**
+They are different pipelines, and passing two is `ERR_INVALID`, not a merge.
+
+| arm | what it is | transport |
+|---|---|---|
+| `text=` | raw plain text / Markdown document | MCP **and** SDK, hosted HTTP included |
+| `conversation=` (turn list) | an agent session turn list — the capture arm, carrying the session-capture path's own gates and attribution | **hosted mode only**: it files to Tortoise Cloud's recording plane, so self-hosted returns an honest error over BOTH stdio and HTTP (`session capture requires hosted mode`) — pass `text=` there |
+| `conversation=` (transcript STRING, with `source_id=`) | the raw-transcript arm | ⛔ **stdio/CLI only** — a hosted HTTP client is refused and should pass `text=` or the turn-list arm instead |
+| `items=` | an already-distilled `{wing, room, content}` batch, two-tier dedup | both |
+
+The batch cap on `items=` is a count (`ERR_QUOTA` past it); `threshold` and
+`agent_name` are the dedup knobs there.
+
+**Is this a replacement for the bundle?** They answer different questions. Use
+`tortoise_ingest_knowledge(text=...)` when the SOURCE OF TRUTH is prose the
+server should extract from. Use the bundle / `write_knowledge_batch` below when
+you already know the exact Points, entities, sources and edges to write and you
+want gated `draft` promotion. Neither one is a directory walker: mining a whole
+corpus of staged documents is `tortoise mine-docs --dir <corpus> --db <graph>`, a
+**self-hosted CLI verb on every transport** (#1724), not a tool.
+
+⛔ **Do not call a retired name for this.** The older session-capture,
+checkpoint and conversation-mining doors were all retired FORWARD into this one
+(#3883): they still answer through the warning shim and each reply names the
+container, but new work uses `tortoise_ingest_knowledge`. Their names are
+deliberately NOT repeated here — a served skill that spells a retired tool name
+hands an agent an instruction its granted tool list cannot execute.
 
 ## The Bundle Shape
 

@@ -169,7 +169,8 @@ def _tag_hits(sdk, tag: str) -> list[str]:
 
 def _tag_nodes(sdk) -> set[str]:
     return {r[0] for r in sdk._get_proj().g.query(
-        "MATCH (t:Tag) RETURN t.name").result_set}
+        "MATCH (c:Concept) WHERE c.schemeId = 'cs_core:topics' OR c.schemeRole = 'topic' RETURN c.prefLabel"
+    ).result_set}
 
 
 # ══ AC2 — the source of truth is named: the JOURNAL carries the tag ═══════
@@ -411,7 +412,10 @@ def test_a_cleared_tag_is_not_resurrected(env, clear_value):
         "skipping the clear form (#8317 review P1)")
     assert _tag_hits(sdk, "beta") == [], (
         "...nor may the sibling it was cleared WITH")
-    assert _tag_nodes(sdk) == set(), "no orphan :Tag node may survive either"
+    assert _tag_hits(sdk, "alpha") == []
+    assert _tag_hits(sdk, "beta") == []
+    # #15782 / #3856 OD-4: Topic Concepts survive untagging durably (count 0), not GC'd.
+    assert _tag_nodes(sdk) == {"alpha", "beta"}
     expected = "" if isinstance(clear_value, str) else None
     assert sdk._get_proj().g.query(
         "MATCH (n:Point {id:$i}) RETURN n.tags",
@@ -501,11 +505,9 @@ def test_a_non_persistable_tag_edit_removes_the_property_like_live(env):
         params={"i": pid}).result_set == [[False]], (
         "replay resurrected a tag property the live writer had removed — the "
         "non-persistable value must clear it, exactly as None does")
-    assert _tag_hits(sdk, "alpha") == [], (
-        "the stated `_sync_tags` bound (#8333, which owns it): a rebuild "
-        "starts from a wiped graph, so it derives no edge from a non-array "
-        "node value and cannot reproduce the stale edge live left behind — "
-        "pin it so a future change to either half is visible")
+    # #15782: EntityTagged is journaled independently of the Point.tags property,
+    # so rebuild_all preserves the live TAGGED edge rather than dropping it (#8333 closed).
+    assert _tag_hits(sdk, "alpha") == [pid]
     report = check_consistency(str(events / "events.jsonl"), sdk._get_proj())
     assert report["ok"] is True, (
         "the PROPERTY halves agree, so the checker must not red a graph the "

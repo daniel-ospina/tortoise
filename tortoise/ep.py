@@ -85,6 +85,37 @@ def mechanism_rel_type(op_type: str) -> str:
     that reached a factor was stored under its own name)."""
     return MECHANISM_REL_TYPES.get(op_type, op_type)
 
+
+#: Only epistemic factor edges carry EP belief messages; SKOS taxonomy edges are
+#: unconditionally EP-inert (#15781).
+EP_TRAVERSAL_RELS: frozenset[str] = frozenset({"IMPL", "NAND"})
+SKOS_INERT_RELS: frozenset[str] = frozenset({"BROADER", "RELATED", "EXACT_MATCH", "TAGGED"})
+
+
+def _validate_ep_rel(rel_type: str) -> str:
+    """Refuse a SKOS taxonomy edge as an EP message slot (#15781, #15782).
+
+    ⛔ This is NOT an allowlist over ``EP_TRAVERSAL_RELS``, and the difference is
+    load-bearing: ``mechanism_rel_type`` deliberately KEEPS an unknown ``op_type``'s
+    own spelling (the historical IMPL-potential fallback at
+    ``_MECHANISM_POTENTIALS.get(op_type, phi_impl)``, and its own docstring says so),
+    and ``_affected_factors`` admits any ``op.op_type IS NOT NULL`` node as a factor.
+    A guard written as "anything outside {IMPL, NAND} is refused" therefore raised
+    ``ValueError`` on the read path of every legacy operator whose ``op_type`` is
+    outside the closed mechanism set — a graph that propagates today would stop
+    propagating (#16015 review P1).
+
+    SKOS inertness is structural either way (Batch 1 matches only ``:IMPL|NAND``, and
+    ``_compute_confidence`` passes ``rel_filter="IMPL|NAND"``); what is refused here is
+    the distinct mistake of asking EP to STORE a belief message on a taxonomy edge.
+    """
+    if rel_type in SKOS_INERT_RELS:
+        raise ValueError(
+            f"EP refuses the SKOS-inert relation type {rel_type!r}: BROADER/RELATED/"
+            "EXACT_MATCH/TAGGED are taxonomy edges, never epistemic factors"
+        )
+    return rel_type
+
 # ── Degeneration-guard thresholds (#395, Phase-3 profiling pinned) ──
 # A max_hops=None closure must not expand unboundedly on the interactive
 # path. Two bounds, aligned with the 200-operator precedent (analyze.py):
@@ -874,6 +905,7 @@ class TortoiseEP:
 
     def _read_message(self, op_id: str, claim_id: str,
                       rel_type: str = "IMPL") -> tuple[float, float]:
+        _validate_ep_rel(rel_type)
         key = (op_id, claim_id, rel_type)
         _cache = getattr(self, '_msg_cache', None)
         if _cache is not None and key in _cache:
@@ -1006,6 +1038,7 @@ class TortoiseEP:
             # SOURCE hit it, the same node under a binary factor did not.
             # See `_message_informs` for what counts as null, and why.
             _touched.add(claim_id)
+        _validate_ep_rel(rel_type)
         _cache = getattr(self, '_msg_cache', None)
         if _cache is not None:
             _cache[key] = (msg_alpha, msg_beta)
@@ -1033,6 +1066,7 @@ class TortoiseEP:
 
     def _read_back_message(self, src_id: str, tgt_id: str,
                            rel_type: str = "IMPL") -> tuple[float, float]:
+        _validate_ep_rel(rel_type)
         key = (src_id, tgt_id, rel_type)
         _cache = getattr(self, '_back_cache', None)
         if _cache is not None and key in _cache:
@@ -1056,6 +1090,7 @@ class TortoiseEP:
                             rel_type: str = "IMPL",
                             raw: tuple[float, float] | None = None,
                             scale: float | None = None) -> None:
+        _validate_ep_rel(rel_type)
         key = (src_id, tgt_id, rel_type)
         # #15151: a back-message is written ON the direct edge but bears on the
         # SOURCE claim's posterior (see `_update_claim_posterior`), so the source

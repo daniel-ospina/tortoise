@@ -40,6 +40,7 @@ INSTALLER = os.path.join(
     "install-tortoise-skills.sh")
 DECIDE = os.path.join(SERVED, "tortoise-decide", "SKILL.md")
 WIZARD_DOC = os.path.join(REPO_ROOT, "docs", "onboarding.md")
+ONBOARD = os.path.join(REPO_ROOT, "tortoise", "onboarding", "SKILL.md")
 
 # #1652: the two skills this issue ships.
 NEW_SKILLS = ("research-domain", "analyse-for-contradictions")
@@ -237,6 +238,234 @@ def test_1652_served_skills_name_only_advertised_tools():
         "row must name the file, the destination and the upstream issue carrying "
         "the fix (see `config/served-skills-upstream.yml` for the mirror set — the rows "
         "this map once carried for them were the `#15762` re-cut's to shrink out).")
+
+
+# ── #15852: the ingest door, and the provenance door that does not exist ────
+
+# Every served skill that TELLS an agent how to put a document into the graph
+# must name the live door for it. `tortoise_ingest_knowledge(text=...)` is what
+# makes a README/roadmap/memo one call instead of N hand-transcribed claims, and
+# it is advertised (asserted above), so it is executable by any granted client.
+INGEST_DOC_SKILLS = (
+    ONBOARD,                                                    # authored here
+    os.path.join(SERVED, "how-to-use-tortoise", "SKILL.md"),     # upstream mirror
+    os.path.join(SERVED, "tortoise-decide", "SKILL.md"),        # upstream mirror
+)
+
+#: The door AS THE AGENTS IN SCOPE ARE TAUGHT TO CALL IT: the name followed by its
+#: `text=` arm. ⛔ The ARM is half the property, not decoration: `text=` is a common
+#: token in these files and mostly NOT near the door, so asserting the two
+#: separately passes on a skill that names the door and shows only
+#: `conversation=`/`items=` — the #15852 defect in a new spelling.
+#: ⚠️ MEASURED, and stated so this does not claim more than it enforces: at this
+#: head the arm sits on the door's OWN line in all three files (the `\s*`
+#: between `(` and `text` matches nothing there). It is TOLERANCE for a wrap —
+#: how-to-use-tortoise wraps its later arguments, not this arm — so a re-derived
+#: mirror that wraps the arm keeps passing rather than red-ing on layout.
+INGEST_DOC_CALL = re.compile(r"tortoise_ingest_knowledge\(\s*text\s*=")
+
+
+def test_15852_the_document_ingest_door_is_named_where_a_document_is_filed():
+    """#15852 — a served skill must name `tortoise_ingest_knowledge(text=...)`.
+
+    The defect class is an instruction that leaves the agent the only route it
+    was told about (create one claim at a time), so a whole-document ingest is
+    done by hand or not at all. The door is live on both transports, so a served
+    skill that omits it is an instruction missing a capability, not a choice.
+    """
+    for path in INGEST_DOC_SKILLS:
+        text = _read(path)
+        assert INGEST_DOC_CALL.search(text), (
+            f"{os.path.relpath(path, REPO_ROOT)} must name the document ingest "
+            "door `tortoise_ingest_knowledge(text=...)` — agents file documents "
+            "by hand otherwise")
+
+
+#: The CALL in any spelling an author may type: the relation argument is matched
+#: ANYWHERE inside the call's span, because the byte string
+#: `relation="extractedFrom"` is one spelling of the defect and
+#: `relation='extractedFrom'` / `relation = "extractedFrom"` / a different ARGUMENT
+#: ORDER are the same instruction to the model that reads it (the `#15852` review
+#: measured both passing the byte-string matcher). Every LIVE occurrence today is the
+#: double-quoted, unspaced, `relation`-first form, so this widens what is REJECTED
+#: without moving what is exempted.
+#:
+#: ⛔ ARGUMENT ORDER IS NOT PART OF THE DEFECT, and anchoring `relation` to the opening
+#: paren made it part of the matcher: `tortoise_link_entities(from_id=…,
+#: relation="extractedFrom")` passed the previous regex, which is the rejected call in
+#: a different order (`#15872` review, P2). So the argument is searched over the WHOLE
+#: balanced call span, and BOTH doors are scanned — `sdk.link_entities` is the SDK arm
+#: of the same door and its signature is POSITIONAL
+#: (`link_entities(self, relation, from_id, to_id, ...)`), so its relation can be the
+#: first argument with no `relation=` to match at all.
+_LINK_RELATION_DOORS = ("tortoise_link_entities", "sdk.link_entities")
+
+#: The relation argument, matched anywhere inside a call span — order-independent.
+_LINK_RELATION_ARG = re.compile(r"relation\s*=\s*[\"']extractedFrom[\"']")
+
+#: A POSITIONAL relation — the first argument, with no `relation=` in the call at all.
+#: ⛔ BOTH doors take it, not just the SDK arm (`#15872` review, P2): the served corpus
+#: writes the MCP door positionally itself (`research-domain/SKILL.md:77`,
+#: `tortoise_link_entities("IMPL", src, target_ids=[...])`), and `tortoise_link_entities`
+#: declares `relation` as its FIRST parameter (`tortoise/mcp_server.py:7952`), so
+#: `tortoise_link_entities("extractedFrom", <source>, <claim>)` is the same defect in
+#: the positional style this corpus already uses. An optional space before the paren is
+#: tolerated because this is prose, not a parsed call.
+_LINK_RELATION_POSITIONAL = re.compile(
+    r"(?:\bsdk\.link_entities|\btortoise_link_entities)\s*\(\s*[\"']extractedFrom[\"']")
+
+
+def _link_call_spans(text: str) -> list[tuple[int, int]]:
+    """Every `<door>(` occurrence paired with the index just past its BALANCED `)`.
+
+    Depth-counted so a call nested in the arguments does not end the span early.
+
+    ⛔ THE SPAN IS ALSO THE `REFUSED` EXEMPTION WINDOW, so an unterminated call must NOT
+    span to the end of the text: that lets a `REFUSED` anywhere later in the file exempt a
+    teaching call written above it, and the same text is then caught when its `)` is closed
+    and exempt when it is not (`#15872` review, P2 — measured). An unterminated call is
+    still a call an agent reads, so it is graded rather than skipped, but clamped at the
+    first blank line: the Markdown paragraph it was written in.
+    """
+    spans: list[tuple[int, int]] = []
+    for door in _LINK_RELATION_DOORS:
+        for m in re.finditer(re.escape(door) + r"\s*\(", text):
+            depth = 0
+            for j in range(m.end() - 1, len(text)):
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        spans.append((m.start(), j + 1))
+                        break
+            else:
+                para_end = text.find("\n\n", m.end())
+                spans.append((m.start(), len(text) if para_end == -1 else para_end))
+    return spans
+
+
+def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
+    """#15852 — `extractedFrom` is a props field, NEVER a link relation.
+
+    `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED by the
+    server (`Unknown predicate: extractedFrom`), so any served skill that shows
+    it as the way to attach provenance hands the agent an unexecutable call.
+
+    The negative occurrences are the CORRECT guidance and must stay: three
+    mirrors and this repo's onboarding document the refusal explicitly (`… is
+    REFUSED`), and deleting those would re-open the defect for the next reader.
+    So the rule is per CALL SITE — the call may appear only where the word
+    REFUSED sits on a line the call SPANS, because these skills wrap a call
+    across lines and a per-physical-line test is blind to the wrapped form (the
+    `#15852` review's second P1: a two-line teaching call passed).
+
+    ⛔ `⛔` IS NOT A REFUSAL MARKER, and accepting it here was a false PASS (the
+    `#15852` review's P1): the glyph is this corpus's generic EMPHASIS, used on
+    positive instructions in the very files this test grades (`tortoise-decide`:
+    "⛔ **Read this skill in full before running a decision comparison.**"), so an
+    emphatic line TEACHING the refused relation was exempt — the defect admitted
+    by the one guard written to reject it. Measured: appending
+    "⛔ To attach provenance to a Point, call
+    `tortoise_link_entities(relation=\"extractedFrom\", …)` after the create" to the
+    decide mirror passed this arm and fails it once the marker is the word
+    alone. Every LIVE occurrence of the call already carries REFUSED, so the
+    tightening costs nothing the corpus needs.
+
+    SCOPE, stated rather than implied: the argument NAME `relation` is matched
+    ANYWHERE inside the call — any argument order, either quote style, on any line
+    the call spans — over BOTH doors, in BOTH the keyword and the POSITIONAL
+    spelling: `tortoise_link_entities("extractedFrom", <source>, <claim>)` as well as
+    `sdk.link_entities("extractedFrom", …)`, because `relation` is the first parameter
+    of both and this corpus already writes the MCP door positionally. An unterminated
+    call is clamped at its own Markdown paragraph, never to end-of-file, so its span
+    cannot swallow a later `REFUSED`. A relation smuggled through
+    `**{"relation": ...}` or through a variable is NOT matched — that is a different
+    class (a programmatic construction, where the server's `Unknown predicate`
+    refusal is the guard), and saying so here stops this arm being read as a promise
+    it does not make.
+    """
+    offenders: dict[str, list[str]] = {}
+    for name in _served_skill_dirs():
+        path = os.path.join(SERVED, name, "SKILL.md")
+        text = _read(path)
+        lines = text.splitlines()
+        # ⛔ NOT a per-line loop: `splitlines()` would make the span walk dead code and
+        # admit the wrapped call, which is the form this corpus actually uses (the
+        # siblings above wrap their arguments).
+        hits = [s for s in _link_call_spans(text)
+                if _LINK_RELATION_ARG.search(text[s[0]:s[1]])]
+        hits += [m.span() for m in _LINK_RELATION_POSITIONAL.finditer(text)]
+        for start, end in sorted(set(hits)):
+            first = text.count("\n", 0, start)
+            last = text.count("\n", 0, end)
+            if "REFUSED" in "\n".join(lines[first:last + 1]):
+                continue
+            offenders.setdefault(name, []).append(f"{name}/SKILL.md:{first + 1}")
+    assert not offenders, (
+        "these served skills teach `extractedFrom` as a link relation, which the "
+        "server REFUSES — attach it as a props field in the create call instead "
+        f"(`props={{\"extractedFrom\": ...}}`): {offenders}")
+
+
+def test_15852_the_extractedFrom_guard_catches_the_spellings_it_claims():
+    """The positive control for the arm above — it has gone NARROW four times.
+
+    Each of those was the same shape: the matcher caught the spelling the corpus
+    happened to contain and silently missed a sibling an author may equally type
+    (the `⛔` glyph as a marker, a per-physical-line scan, the byte string, and
+    then argument ORDER). ⛔ The last one was found only by hand-probing — the
+    corpus is `relation`-first everywhere, so NOTHING in it would notice if this
+    arm stopped rejecting, which is the one failure a guard must not have. This
+    asserts the DISCRIMINATION directly instead of hoping the corpus exercises it:
+    every spelling below is the same unexecutable instruction, and the two
+    legitimate forms must stay un-flagged.
+    """
+    def flagged(text: str) -> bool:
+        hits = [s for s in _link_call_spans(text)
+                if _LINK_RELATION_ARG.search(text[s[0]:s[1]])]
+        hits += [m.span() for m in _LINK_RELATION_POSITIONAL.finditer(text)]
+        return bool(hits)
+
+    for spelling in (
+        'tortoise_link_entities(relation="extractedFrom", from_id=x)',
+        'tortoise_link_entities(from_id=x, relation="extractedFrom")',
+        'tortoise_link_entities(from_id=x,\n  target_ids=[y],\n  relation="extractedFrom")',
+        "tortoise_link_entities(relation='extractedFrom', from_id=x)",
+        'tortoise_link_entities("extractedFrom", src, claim)',
+        'tortoise_link_entities ("extractedFrom", src, claim)',
+        'sdk.link_entities(from_id=x, relation="extractedFrom")',
+        'sdk.link_entities("extractedFrom", src, claim)',
+    ):
+        assert flagged(f"`{spelling}`"), (
+            f"the guard misses a spelling it claims: {spelling!r} — this is the "
+            "whole instruction `extractedFrom` as a link relation, which the server "
+            "REFUSES")
+
+    for legitimate in (
+        'tortoise_link_entities(relation="selectedIn", from_id=x, to_id=y)',
+        'tortoise_link_entities("IMPL", src, target_ids=[targets])',
+        'tortoise_create_entity(type="point", props={"extractedFrom": url})',
+    ):
+        assert not flagged(f"`{legitimate}`"), (
+            f"the guard flags legitimate guidance: {legitimate!r} — a false red "
+            "here forces the corpus to delete correct text")
+
+    # An unterminated call is graded, but its span is the EXEMPTION window, so it must
+    # stop at its own paragraph: spanning to end-of-text let a `REFUSED` far below
+    # exempt a teaching call above it (measured — the same text is caught with its `)`
+    # closed and was exempt without it).
+    truncated = ('`tortoise_link_entities(relation="extractedFrom", from_id=x`\n\n'
+                 + "filler\n" * 20 + "This call is REFUSED.\n")
+    assert flagged(truncated), "an unterminated teaching call must still be graded"
+    assert all("REFUSED" not in truncated[s:e] for s, e in _link_call_spans(truncated)), (
+        "an unterminated call's span reached a later REFUSED and swallowed it")
+
+
+# `tortoise/onboarding/SKILL.md` is authored HERE (not an upstream mirror) and
+# `tests/test_onboarding_variants.py` already pins its served mirror byte-identical
+# (`assert_copies_parity(LIVE_SKILL, MIRROR_SKILL)`), so this module does not
+# duplicate that check — it only grades the INSTRUCTIONS themselves.
 
 
 def test_1652_tortoise_decide_names_the_research_domain_loop():

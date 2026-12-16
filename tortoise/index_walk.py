@@ -4,12 +4,12 @@ Orchestration-side helpers (plan §8.6 T3 canonical-pin index: W1 walker pin,
 W4 hardlink row, W4 mount row). Pure-ish — no graph/SDK imports, so the
 decision logic is unit-testable WITHOUT mount privilege on every platform.
 
-- ``walk_markdown`` — the bounded walker: ``*.md`` files over a sorted list,
+- ``walk_markdown`` — the bounded walker: INDEXABLE files over a sorted list,
   FOLLOWS directory symlinks (a plain ``Path.rglob('**')`` never descends dir
   links — E2E-7(m) would silently miss every file under a linkdir), bounds
   cycles via an ANCESTOR-CHAIN realpath visited-set (true cycle detection
   ONLY — non-cyclic sibling dir aliases stay enumerated; W1 cycle-4/5 pins),
-  counts non-md entries (``ignored`` — §6.4 cycle-22 visibility fix), and
+  counts non-indexable entries (``ignored`` — §6.4 cycle-22 visibility fix), and
   records walk-time (directory-level) OSErrors per-directory (E2E-7(y): never
   silent, never abort).
 - ``compute_dispositions`` — the pre-write pass over the SORTED walk list:
@@ -53,13 +53,46 @@ DISP_UNRECONCILED = "unreconciled"  # hardlink alias cannot be proven root-local
 DISP_STRUCTURAL = "structural"  # non-regular, non-symlink entry (FIFO/socket/…)
 
 
+#: The suffixes the ingest pipeline can turn into TEXT (#14718).
+#:
+#: ``.md`` is what every door accepted before #14718; ``.pdf``/``.docx``/
+#: ``.html`` are what a customer actually hands us. Matching is CASE-SENSITIVE
+#: (§6.4): ``REPORT.PDF`` is not indexed.
+#:
+#: TWO consumers — this is not a single shared frozenset, and saying it was
+#: was wrong. The directory walker asks :func:`is_indexable_name` (case-sensitive
+#: per §6.4); the per-file unit's parse arm asks ``doc_parser.declares_document_format``,
+#: which names the three PARSED formats only (``.md`` is filed raw, never parsed)
+#: case-insensitively so uppercase ``.HTML`` refs entering via the bulk route
+#: (which bypasses the walker) are still parsed rather than filed raw. The lists
+#: stay separate because this module is deliberately import-free (it is
+#: unit-testable without the SDK, and a walker test must not pull the parser's
+#: dependencies in).
+INDEXABLE_SUFFIXES: frozenset[str] = frozenset({
+    ".md", ".pdf", ".docx", ".html", ".htm", ".xhtml",
+})
+
+
+def is_indexable_name(name: str) -> bool:
+    """True when this FILE NAME is one ingest can read.
+
+    Case-sensitive by design: ``REPORT.PDF`` is not indexed, exactly as
+    ``UPPER.MD`` was not before this list existed. A name with no dot, or a dot
+    file (``.gitignore``), is not indexable.
+    """
+    dot = name.rfind(".")
+    if dot <= 0:
+        return False
+    return name[dot:] in INDEXABLE_SUFFIXES
+
+
 @dataclass
 class WalkResult:
-    """Sorted ``*.md`` walk list + the visibility counters (§3.1/§6.4)."""
+    """Sorted indexable-file walk list + the visibility counters (§3.1/§6.4)."""
 
     files: list[tuple[Path, os.stat_result]] = field(default_factory=list)
     dirs_rejected: int = 0  # dir symlinks whose resolved target escapes root (REVIEW-FIX P1)
-    ignored: int = 0                    # non-md entries seen, never read
+    ignored: int = 0                    # non-indexable entries seen, never read
     dir_errors: list[dict] = field(default_factory=list)  # walk-time OSErrors
     # Realpaths of descendant mount points whose source resolves OUTSIDE the
     # corpus root — every contained file is failed-escape, NEVER READ (W4
@@ -82,10 +115,18 @@ class Dispositions:
 
 
 def walk_markdown(root: Path, *, base: str | None = None) -> WalkResult:
-    """Bounded walk over ``root`` — sorted ``*.md`` files, dir-symlink-following.
+    """Bounded walk over ``root`` — sorted indexable files, dir-symlink-following.
+
+    ⛔ THE NAME IS HISTORICAL (#14718). The walk enumerates every format the
+    ingest pipeline can turn into text — see :data:`INDEXABLE_SUFFIXES` — because
+    a "pack of documents" is a folder of PDFs, not a folder of UTF-8 markdown,
+    and refusing to WALK a ``.pdf`` made the parser beneath it unreachable from
+    this door. The rename was deliberately not taken in the same change: the
+    symbol is imported by several modules and by tests, so a rename would be a
+    large diff whose only product effect is none.
 
     The output list is sorted by path (election pins + first-sorted-path
-    semantics depend on it). Non-``*.md`` entries are counted (``ignored``),
+    semantics depend on it). Non-indexable entries are counted (``ignored``),
     never read. Directory-symlink cycles are pruned via the ancestor-chain
     realpath set; walk-time OSErrors (unreadable subdir) are recorded
     per-directory, never an abort (E2E-7(y)).
@@ -94,7 +135,7 @@ def walk_markdown(root: Path, *, base: str | None = None) -> WalkResult:
     ``st_dev`` differs from its parent's is a mount point — the SAME pure
     ``mount_decision`` + injectable ``mount_source_for`` provider as
     ``index_file``'s parent-dir chain. An outside-root source → the subtree
-    is BANNED (every contained ``*.md`` file is dispositioned escape, never
+    is BANNED (every contained indexable file is dispositioned escape, never
     read); undeterminable/miss → warn-not-fail (descend + warning naming the
     mount point). The declared root is exempt (root-local BY DECLARATION).
     """
@@ -106,9 +147,6 @@ def walk_markdown(root: Path, *, base: str | None = None) -> WalkResult:
     # compute_dispositions reports the per-file symlink-duplicate).
     root_real = os.path.realpath(str(root))
 
-    def _is_md_name(name: str) -> bool:
-        # Case-sensitive `*.md` BY DESIGN (§6.4): `.MD` is not indexed.
-        return name.endswith(".md")
 
     def _walk(dirpath: Path, chain: frozenset[str], parent_dev: int | None) -> None:
         rp = os.path.realpath(str(dirpath))
@@ -144,21 +182,21 @@ def walk_markdown(root: Path, *, base: str | None = None) -> WalkResult:
             return
         child_chain = chain | {rp}
         for entry in entries:
-            if entry.name.endswith(".md"):
-                # `*.md`-NAMED entries are file candidates — INCLUDING a
+            if is_indexable_name(entry.name):
+                # INDEXABLE-NAMED entries are file candidates — INCLUDING a
                 # directory named `x.md` (E2E-7(e): the per-file handler's
                 # IsADirectoryError → failed structural), a FIFO/socket named
                 # `x.md` (S_ISREG check → failed structural, zero reads —
                 # E2E-7(w)), and a broken/loop symlink named `x.md`. We never
-                # descend a `*.md`-named directory.
+                # descend an indexable-named directory.
                 try:
                     fst = entry.stat(follow_symlinks=False)
                 except OSError:
                     fst = None
                 result.files.append((Path(entry.path), fst))
                 continue
-            # Non-md entry: dir (real or symlinked) → descend; anything else
-            # (regular file, fifo, socket, UPPER.MD, …) → counted, not read.
+            # Non-indexable entry: dir (real or symlinked) → descend; anything
+            # else (regular file, fifo, socket, UPPER.MD, …) → counted, not read.
             try:
                 if entry.is_dir(follow_symlinks=True):
                     # REVIEW-FIX P1 (cycle-26): resolved-target escape check

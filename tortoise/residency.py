@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from uuid import uuid4
 
 from .env_truthy import is_truthy
 
@@ -335,7 +336,9 @@ def declare_residency(g, declaration: ResidencyDeclaration) -> None:
     (#7971) and the control-plane residency metadata (§2.6) replace it, and
     they should keep using this writer so the format has ONE declaration.
     """
-    props: dict[str, object] = {"coverage": declaration.coverage}
+    # Even re-declaring the same subset invalidates an in-flight refill check.
+    props: dict[str, object] = {"coverage": declaration.coverage,
+                                "residency_revision": uuid4().hex}
     # ALWAYS write the enumeration. ``SET n += $props`` is an ADDITIVE merge, so
     # omitting ``hot_keys`` for an unenumerated declaration would leave the
     # PREVIOUS enumeration on the node: a stale known-hot set the reader would
@@ -350,8 +353,80 @@ def declare_residency(g, declaration: ResidencyDeclaration) -> None:
     )
 
 
-def clear_residency(g) -> bool:
-    """Remove the declaration — back to ``complete`` (the §2.0 default)."""
+@dataclass(frozen=True)
+class ResidencySnapshot:
+    node_id: int
+    revision: str | None
+    declaration: ResidencyDeclaration
+    # Preserve order and null vs [] for comparison with pre-revision writers.
+    raw_keys: tuple[str, ...] | None
+
+
+def residency_snapshot(g, *, timeout_ms: int) -> ResidencySnapshot | None:
+    """Count and inspect in a single row even when the server caps result sets."""
+    rows = g.ro_query(
+        "MATCH (m:Meta {key:$key}) WITH collect(m) AS markers "
+        "WITH size(markers) AS total, markers[0] AS n "
+        "RETURN total, id(n), n.residency_revision, n.coverage, n.hot_keys",
+        params={"key": DECLARATION_META_KEY}, timeout=timeout_ms,
+    ).result_set
+    [(total, node_id, revision, coverage, keys)] = rows
+    if type(total) is not int:
+        raise ValueError("invalid marker count")
+    if total == 0:
+        return None
+    if total != 1 or type(node_id) is not int:
+        raise ValueError("ambiguous residency marker")
+    if revision is not None and (not isinstance(revision, str) or not revision.strip()):
+        raise ValueError("invalid residency revision")
+    if keys is not None and (not isinstance(keys, list)
+                             or not all(isinstance(k, str) for k in keys)):
+        raise ValueError("invalid residency hot keys")
+    return ResidencySnapshot(node_id, revision, ResidencyDeclaration(
+        coverage=coverage, hot_keys=_parse_hot_keys(keys),
+        source=f"meta:{DECLARATION_META_KEY}"), None if keys is None else tuple(keys))
+
+
+def clear_residency(g, *, expected: ResidencySnapshot | None = None,
+                    timeout_ms: int = 2000) -> bool:
+    """Remove a declaration, or conditionally mark a verified refill complete.
+
+    Keep an explicit marker for recovery. Readers that require positive proof
+    of coverage cannot distinguish deletion from a never-declared graph.
+    """
+    if expected is not None:
+        from tortoise.projection import _graph_metadata_write_scope
+
+        if not expected.declaration.partial:
+            raise ValueError("expected a partial declaration")
+        revision = uuid4().hex
+        revision_match = ("n.residency_revision IS NULL" if expected.revision is None
+                          else "n.residency_revision=$old")
+        keys_match = ("n.hot_keys IS NULL" if expected.raw_keys is None
+                      else "n.hot_keys=$keys")
+        # No corpus event describes this graph-local marker. Rebuilds preserve
+        # it, so only the declaration observed before verification may change.
+        with _graph_metadata_write_scope("verified residency recovery"):
+            changed = g.query(
+                "MATCH (m:Meta {key:$key}) WITH collect(m) AS markers "
+                "WHERE size(markers)=1 WITH markers[0] AS n "
+                "WHERE id(n)=$node AND n.coverage='partial' "
+                f"AND {revision_match} AND {keys_match} "
+                "SET n.coverage='complete', n.hot_keys=[], n.residency_revision=$new "
+                "RETURN id(n)",
+                params={"key": DECLARATION_META_KEY, "node": expected.node_id,
+                        "old": expected.revision or "", "new": revision,
+                        "keys": list(expected.raw_keys or ())},
+                timeout=timeout_ms,
+            ).result_set
+        if changed != [[expected.node_id]]:
+            raise ValueError("residency declaration changed")
+        after = residency_snapshot(g, timeout_ms=timeout_ms)
+        if after != ResidencySnapshot(expected.node_id, revision, ResidencyDeclaration(
+                coverage=COVERAGE_COMPLETE, source=f"meta:{DECLARATION_META_KEY}"), ()):
+            raise ValueError("residency readback failed")
+        return True
+
     rows = g.query(
         "MATCH (n:Meta {key:$key}) RETURN 1",
         params={"key": DECLARATION_META_KEY},

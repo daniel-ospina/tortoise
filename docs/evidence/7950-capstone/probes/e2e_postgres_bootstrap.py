@@ -188,6 +188,39 @@ MIGRATIONS = [
     # `test_every_probe_applies_the_record_migrations_the_shipped_read_uses` on
     # `main` (#15644) — the list stood one migration short of the registry.
     "20261209000002_record_point_text_includes_quote.sql",
+    # #15734 — `Event` keys on `id`, not `event_id` (parent #15702 slice 1). It
+    # RE-DECLARES `node_identity.key_property` (`Event -> 'id'`) and back-fills
+    # the column, and the shipped read parses the contract key from these FILES —
+    # so a probe Postgres without it would key `:Event` by `eventId` while the
+    # projection writes and reads by `id`. Listed for the reason every entry above
+    # is: this list is `record_projection.RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261210000005_record_event_id_key.sql",
+    # #15708 — the alias MIRROR's record-side GIN index over `props->>'_aliasText'`.
+    # Since #15597 `record_lexical.LABEL_SERVED` names that expression as the
+    # record's answering surface, so a probe one migration short stands up a
+    # record whose text leg has NO index at all. Listed for the registry reason
+    # every entry above is: the list is `RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261211000001_record_text_aliases.sql",
+    # #15735 (parent #15702 slice 2) — `Source` keys on the immutable `id`.
+    "20261212000001_record_source_id_key.sql",
+    # SKOS foundation and the transactional type upgrade (#16191).
+    "20261212000010_record_skos_concept_foundation.sql",
+    "20261214022242_record_skos_columns.sql",
+    "20261214022244_record_skos_type_schemes.sql",
+    "20261214022246_record_skos_points_1.sql",
+    "20261214022247_record_skos_points_2.sql",
+    "20261214022250_record_skos_points_3.sql",
+    "20261214022252_record_skos_points_4.sql",
+    "20261214022254_record_skos_points_5.sql",
+    "20261214022256_record_skos_points_6.sql",
+    "20261214022258_record_skos_points_finish.sql",
+    "20261214022259_record_skos_cleanup.sql",
+    "20261214022301_record_skos_relations.sql",
+    "20261214022303_record_skos_point_index.sql",
+    "20261214022305_record_skos_object_index.sql",
+    "20261214022307_record_skos_subject_index.sql",
+    "20261214022309_record_skos_event_index.sql",
+    "20261214022311_record_skos_source_indexes.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

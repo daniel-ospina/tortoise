@@ -2385,10 +2385,14 @@ def _in_replay_scope() -> bool:
     on, and its vector is repairable from the graph); replay may not.
 
     ⛔ READ THE WINDOW, NOT THE INNERMOST LANE. `projection.replay_window_open()`
-    is depth-based (`_RAW_QUERY_CLOSED_DEPTH`, set by `_handle_only_write_scope`,
-    which is what `_replay_write_scope()` returns) because the lane reasons live
-    in ONE ContextVar and an INNER scope SHADOWS the outer one — the same trap
-    that function's own docstring documents for `#9553`. MEASURED on the previous
+    is depth-based (`_REPLAY_WINDOW_DEPTH`, raised by
+    `_handle_only_write_scope(..., replay=True)`, which is what
+    `_replay_write_scope()` returns) because the lane reasons live in ONE
+    ContextVar and an INNER scope SHADOWS the outer one — the same trap
+    that function's own docstring documents for `#9553`. ⛔ It is NOT the other
+    depth: `_RAW_QUERY_CLOSED_DEPTH` answers "is the public raw-query lane
+    closed?", which is true for every HANDLE-ONLY lane including an eviction.
+    MEASURED on the previous
     shape of this function, which compared `_CACHE_WRITE_AUTHORIZED` against
     `_REPLAY_WRITE_LANE` directly: inside an open replay window, nesting
     `_graph_metadata_write_scope("schema-ddl")`,
@@ -2490,12 +2494,20 @@ def encode_for_row(
     `embedding` column NULL, and that tool reads graph nodes — it would report
     zero residual over this population. The seam also cannot see whether the row
     already held a vector, so `graph_fold` counts a cold RE-write that stored the
-    SAME text and lost nothing — and, for `Event`/`Document` (whose folds rewrite
-    their text on match), a re-write of CHANGED text leaves a STALE vector that
-    the null-only repair reads CLEAN over (#13451).
-    `monitoring.DERIVED_EMBED_DECLINE_COUNT` states both limits; its repair
+    SAME text and lost nothing — which is why it is an upper bound and not a row
+    count. ⛔ The OTHER limit this paragraph used to state is now closed at the
+    fold (`#13451`): for `Event`/`Document`, whose folds rewrite their text on
+    match, a re-write of CHANGED text used to leave a STALE vector the null-only
+    repair read CLEAN over — those two folds now call
+    `vector_write.clear_stale_embedding`, so the declined encode lands the row at
+    `embedding IS NULL`, which that repair DOES collect. ⛔ Only when an encode was
+    ATTEMPTED: every arm that skips it keeps a stale vector (an index-path
+    `suppress_embedding` document re-write, an `:Event` re-emit whose composed
+    text becomes EMPTY, a guarded/meeting rewrite over an existing one), tracked
+    as `#15945`.
+    `monitoring.DERIVED_EMBED_DECLINE_COUNT` states each of these limits; its repair
     reading is exact for `embedding IS NULL`, and is NOT a proof of "no
-    divergence here".
+    divergence here" (this seam cannot see the same-text case above).
 
     ⚠️ **Deliberately NOT routed through here**, so the boundary is written
     down rather than inferred: `encode_batch_for_store` (the session TURN
@@ -2539,8 +2551,12 @@ def encode_for_row(
             # `monitoring.metrics()`, and an UPPER BOUND on rows the dense leg is
             # missing rather than a row count (a cold re-write of an
             # already-embedded row with the SAME text counts and loses nothing;
-            # a changed-text re-write leaves a stale vector the null-only repair
-            # reads clean over — #13451); and
+            # a CHANGED-text re-write used to leave a stale vector the null-only
+            # repair read clean over, and since #13451 the two folds that can
+            # move their text clear the vector instead WHEN AN ENCODE WAS
+            # ATTEMPTED — so that case is now a NULL the repair collects, while
+            # an arm that skips the encode still leaves the stale one (`#15945`));
+            # and
             # the line below explains once per process PER CAUSE what the two
             # numbers mean — a bulk write must not storm the log with one line
             # per row, and the cause travels with the line so the one entry an

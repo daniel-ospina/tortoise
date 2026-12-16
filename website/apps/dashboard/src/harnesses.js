@@ -849,12 +849,13 @@ mkdir -p .claude/hooks
 cp <path-to-tortoise>/tortoise/claude-hooks/session-start.sh .claude/hooks/session-start.sh
 cp <path-to-tortoise>/tortoise/claude-hooks/session-end.sh .claude/hooks/session-end.sh
 cp <path-to-tortoise>/tortoise/claude-hooks/session-turn.sh .claude/hooks/session-turn.sh
-chmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hooks/session-turn.sh
+cp <path-to-tortoise>/tortoise/claude-hooks/volunteer-turn.sh .claude/hooks/volunteer-turn.sh
+chmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hooks/session-turn.sh .claude/hooks/volunteer-turn.sh
 # then merge into .claude/settings.json:
 # #3754: the explicit timeout is load-bearing — Claude Code cancels a SessionEnd
 # hook at its 1.5s default; the budget rises to the highest per-hook timeout (60
 # is the documented ceiling). session-end.sh measured 9.26s on a real run.
-# { "hooks": { "SessionStart": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-start.sh", "timeout": 60 }] }], "SessionEnd": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-end.sh", "timeout": 60 }] }], "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-turn.sh", "timeout": 30 }] }] } }`,
+# { "hooks": { "SessionStart": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-start.sh", "timeout": 60 }] }], "SessionEnd": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-end.sh", "timeout": 60 }] }], "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-turn.sh", "timeout": 30 }, { "type": "command", "command": ".claude/hooks/volunteer-turn.sh claude", "timeout": 10 }] }] } }`,
   // #3575: the SAME constant HARNESS_INSTALL.pi installs — the in-repo
   // extension, not an agent-infra settings toggle. Shared so the Memory-
   // sources row and the setup prompt can never drift.
@@ -1034,6 +1035,25 @@ export function harnessFamilyOf(leaf) {
   return null
 }
 
+// #15970: which family stays "open" (highlighted / revealing its surface sub-pills)
+// when a top-level family pill is clicked on the Step 3 Connect checklist.
+// - A multi-surface family (Claude / Codex) always opens its surfaces.
+// - Ticking a single-surface family (Pi / Cursor / ...) ON focuses it.
+// - Unticking a single-surface family OFF never claims `wizardFamilyOpen`: if
+//   another family was already open (e.g. Claude), keep it open so its surface
+//   sub-pills do not collapse; if this family was open, clear to `null` so
+//   `activeFamily` falls back to the remaining primary ticked harness (or none).
+export function nextWizardFamilyOpen(prevOpen, family, wasPicked) {
+  if (!family) return null
+  if (Array.isArray(family.surfaces) && family.surfaces.length > 0) {
+    return family.id
+  }
+  if (wasPicked) {
+    return prevOpen === family.id ? null : prevOpen
+  }
+  return family.id
+}
+
 // The surface a family switch should land on: stay on the surface the user
 // already picked when it belongs to the new family (re-clicking a family is
 // non-destructive), else the family's preferred default — the terminal/CLI
@@ -1201,7 +1221,78 @@ export const HARNESS_TEACH_HUMAN = ['claude-desktop', 'claude-web', 'chatgpt']
 // unreachable on accounts without Anthropic's beta "Request headers" field.
 // This is a VOCABULARY export, not a render gate — the live connect step
 // branches on it directly (main.jsx), so a change here must be mirrored there.
+// ⛔ A leaf whose hosted MCP is OAuth but whose LOCAL install still needs a key
+// does NOT belong here — see HARNESS_OAUTH_FIRST below (#16016).
 export const HARNESS_OAUTH = ['claude-desktop', 'claude-web', 'chatgpt']
+
+// ── #16016 (owner decision 2026-12-13): OAuth-FIRST hosted MCP ─────────────
+//
+// These leaves connect their MCP server over OAuth, so the CONNECT STEP needs no
+// key for the tools themselves. Each entry names the LOCAL lane that still needs
+// one, so the wizard offers that lane separately and asks for a key only when the
+// user selects it.
+//
+// ⛔ This is deliberately NOT a second `HARNESS_OAUTH`. That list means "no key
+// anywhere" and drives the key-less-only render; an Antigravity local capture
+// install still needs a credential. Keeping the two lists apart is what leaves
+// the other eight harnesses exactly where they were.
+export const HARNESS_OAUTH_FIRST_LOCAL_LANE = Object.freeze({
+  antigravity: 'capture',
+})
+
+export const HARNESS_OAUTH_FIRST = Object.freeze(Object.keys(HARNESS_OAUTH_FIRST_LOCAL_LANE))
+
+// The ONE question the connect step asks about a credential: does this leaf's
+// MCP connection need a key? A leaf with an optional local lane answers NO for
+// the hosted path — that lane asks its own question, in its own block.
+export const harnessMcpKeyless = (leaf) => (
+  HARNESS_OAUTH.includes(leaf) || HARNESS_OAUTH_FIRST.includes(leaf)
+)
+
+// The key block's owner: the first ticked leaf whose MCP connection needs a key.
+// `null` means this page asks for none, which is the point of the OAuth leaves.
+// Pure, so the new/returning/mixed cases are testable without rendering React.
+export function connectKeyBlockLeaf(leaves) {
+  return leaves.find((leaf) => !harnessMcpKeyless(leaf)) || null
+}
+
+// Whether EVERY ticked leaf connects its MCP server without a key. The lede and
+// the advance label both read this one answer, so a mixed selection cannot say
+// "no key is needed" above a group that opens with "Get your API key".
+export function allMcpKeyless(leaves) {
+  return leaves.length > 0 && leaves.every((leaf) => harnessMcpKeyless(leaf))
+}
+
+// Only show diagnostics for an installation that can produce recorder evidence.
+export function canObserveHarness(leaf, localLaneOn, recorder = HARNESS_RECORDER) {
+  return Boolean(recorder[leaf] && (!HARNESS_OAUTH_FIRST_LOCAL_LANE[leaf] || localLaneOn(leaf)))
+}
+
+// Block 4's owner: the first ticked leaf whose install writes a recorder. An
+// OAuth-FIRST leaf only does that once its local lane is selected, so the lane is
+// a parameter rather than an assumption; a later recorder leaf still wins when
+// the lane is off (the alternative deleted the switch for a mixed page).
+export function recordingBlockLeaf(leaves, localLaneOn = () => false, recorder = HARNESS_RECORDER) {
+  return leaves.find(leaf => canObserveHarness(leaf, localLaneOn, recorder)) || null
+}
+
+// Install reports describe a whole team. Only a choice made in the current
+// wizard for this team can enable local setup, including in a personal workspace.
+export function localLaneSelected(choice, leaf, currentOrgId) {
+  return Boolean(HARNESS_OAUTH_FIRST_LOCAL_LANE[leaf] && choice && choice.orgId === currentOrgId)
+}
+
+// Does THIS group render the page's single key affordance? A keyed leaf owns it,
+// and when NO ticked leaf needs a key (`keyOwner === null`) an OAuth-FIRST lane
+// that is ON owns it — the page then has no other affordance, so there is nothing
+// to duplicate. Without that second arm the optional lane's ONLY key path was
+// unreachable for the Antigravity-only selection: the gate read
+// `leaf === keyBlockLeaf` against `null` and rendered a sentence naming no leaf
+// (found independently by three PROVE reviewers, #16016).
+export function groupOwnsKeyAffordance(leaf, keyOwner, localLaneOn = false) {
+  if (keyOwner !== null && keyOwner !== undefined) return leaf === keyOwner
+  return Boolean(localLaneOn)
+}
 
 // The ONE config-writing leaf still rendered as a single paste-able block.
 // Codex Desktop has no terminal (#2827) and no agent-facing verify to order

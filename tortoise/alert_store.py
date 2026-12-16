@@ -22,6 +22,17 @@ with the R2 create-once object as the dedup LINEARIZATION POINT:
   a stale sentinel carrying a closed issue's number. Every read and delete path
   therefore consults ``PLATFORM_ALIASES``. Subject-scoped incidents keep exactly
   one key — never a sibling subject's (#2375).
+- **Reserved subject names (#3402):** `global` and `_` are also legal SUBJECT
+  names, so a real subject spelled that way shares a key with the platform
+  incident. The two are told apart by the sentinel BODY (``team_id``/``org_id``,
+  written by this store and by ``migrate_incident_subject``; the driver's
+  platform object carries the field EMPTY), and a reserved subject is WRITTEN
+  under ``SUBJECT_ESCAPE`` so the open path has an object the platform sentinel
+  does not occupy. Both directions skip the foreign sentinel on read AND delete
+  (``_owns_state`` is the one predicate), and the CREATE path skips it too: a
+  spelling occupied by another incident's object is never adopted or
+  overwritten - the incident moves to its next spelling, and if every spelling is
+  foreign the call raises rather than silently claiming DEDUP.
 - ``resolve_incident`` closes the issue, pushes a "resolved" Telegram message,
   then deletes the dedup object (delete-to-resolve).
   ``resolve_incident_state`` is the same operation reporting WHICH fact it
@@ -61,6 +72,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable  # noqa: UP035
@@ -85,6 +97,20 @@ DEDUP_PREFIX = "ops/alerts/"
 # writer. The store writes the canonical first entry; the DR driver writes
 # `global`. Both are read and both are deleted — see the module docstring.
 PLATFORM_ALIASES = ("_", "global")
+
+#: The suffix that re-keys a REAL subject whose name is a platform spelling
+#: (#3402). `global` and `_` are legal subject names (`_validate_org_id` accepts
+#: ``[A-Za-z0-9_-]``, and the reconcile path files `RESTORE_DRILL_FAILED` under
+#: the literal subject `global`), but each one's subject key IS a platform
+#: spelling — one object for two different incidents. ``_alias_states`` keeps
+#: them from ADOPTING each other by reading the sentinel BODY; the open path
+#: additionally needs an object the platform sentinel does not occupy, and this
+#: is it. `#` is outside the id grammar (`_validate_org_id` /
+#: `_validate_graph_id`) and outside the `{org}:{graph}` composition, so no
+#: subject the product can produce spells this key. Nothing already in R2 is
+#: orphaned: a pre-#3402 sentinel at the platform spelling is still READ for this
+#: subject whenever its body names it (see ``_keys``).
+SUBJECT_ESCAPE = "#subject"
 _PENDING_PREFIX = "ops/pending-push/"
 _SUPPRESSION_KEY = "ops/suppression.json"
 
@@ -290,6 +316,216 @@ class OpenOutcome(Enum):
     SUPPRESSED = "suppressed"
 
 
+# ── The alert path's OWN health (#3412) ─────────────────────────────────────
+# The alert channel cannot report its own silence. `_become_filer`'s fail-closed
+# branch (#3029) DEFERS a filing when the GitHub SEARCH fails — correct, a failed
+# search is not "no incident" — and logs at ERROR, which nothing but a human
+# tailing app logs ever reads. So a persistent search failure (the search API's
+# own ~30 req/min quota exhausting under a per-graph incident burst) leaves the
+# whole app-side alert path DEAF while every heartbeat stays healthy, and
+# `ALERTER_DOWN` had no writer for exactly that reason (#3033).
+#
+# This is that writer's input: the deferral is recorded here, in the process
+# that serves `/v1/internal/backups/status`, and published as `.alert_deferred`.
+#
+# ⛔ PROCESS-LOCAL, deliberately — three properties, each a decision:
+#   * The counters live in the same memory as the `/status` reader. The hosted
+#     app is ONE machine (`fly.toml`: `min_machines_running = 1` over a
+#     single-attach volume), so there is no second process whose deferrals this
+#     block could miss.
+#   * NOT durable (no R2 write). The object store is one of the dependencies
+#     whose failure this signal must not depend on, and a per-poll write would
+#     put a write path in the channel being measured — a deferral recurs on every
+#     poll while the search is down.
+#   * A deploy resets it, so `last_at` is `None` on a fresh process. That is
+#     published as `age_s: null`, which never FILES and is NOT by itself read as
+#     "recovered" — which is why this block also publishes `uptime_s` (see
+#     `_ALERT_PATH_BOOT_AT` below): the driver clears an incident on a null age
+#     only once the process has been up a whole observation cycle having deferred
+#     NOTHING (`count: 0`). Same device, same reason, as the #3944
+#     analytics-heartbeat precedent.
+_ALERT_PATH_LOCK = threading.Lock()
+
+#: When this PROCESS booted. ``age_s`` is a last-DEFERRAL stamp, so a freshly
+#: deployed process reports ``age_s: null`` whether its channel is healthy or
+#: deaf — and the counters are per-process while the app redeploys on every push
+#: that touches ``tortoise/**``, so a process that boots WHILE an `ALERTER_DOWN`
+#: is open would otherwise strand that incident OPEN for ever: it never records a
+#: deferral, so there is no age to age out. ``uptime_s`` is what lets the driver
+#: tell "no deferral YET" (a cold start — change nothing) from "nothing has
+#: needed filing for a whole observation cycle" (healthy — clear it). Same device
+#: and same reason as ``_analytics_heartbeat_block``'s ``uptime_s``.
+_ALERT_PATH_BOOT_AT = datetime.now(timezone.utc)  # noqa: UP017
+
+#: How many watcher polls a deferral stays "recent". The window's DERIVATION, so
+#: the published number and the cadence it exists to cover cannot disagree.
+ALERT_DEFERRED_WINDOW_POLLS = 3
+
+#: The window inside which a deferred filing means the alert path is CURRENTLY
+#: degraded. Published on `/status` beside the counters so the driver compares
+#: against the app's own number rather than a second copy that can drift — the
+#: same reason `_analytics_heartbeat_block` publishes `silent_threshold_s`
+#: (derived there as `3 * period`, for the same reason).
+#:
+#: The LIVE window is `ALERT_DEFERRED_WINDOW_POLLS * watcher_poll_seconds`, which
+#: `alert_path_health` derives from the running config. This constant is the
+#: FALLBACK for a caller that cannot supply the cadence — a `ConfigError`
+#: deployment, or a direct SDK call — i.e. 3 x the 600 s default = 30 min.
+#:
+#: ⛔ Do NOT pin the published number to this constant and read the coverage as a
+#: guarantee. `BACKUP_WATCHER_POLL_SECONDS` is operator-settable
+#: (`backup_config.py`), so a fixed 1800 s stops covering the inter-recording gap
+#: the moment that knob exceeds 600 s — and a deferral from a STILL-deaf channel
+#: then ages past the window, which the driver reads as RECOVERY: it closes the
+#: incident and deletes its dedup sentinel. Same shape as the watcher's grace
+#: window, which `backup_watcher` states as a CONFIGURATION invariant, not a
+#: guarantee (#15957 review).
+ALERT_DEFERRED_WINDOW_S = 1800.0
+
+#: Bound on the reported `kinds` map. `kind` reaches this module as a plain
+#: string argument, so an unbounded map would be caller-supplied memory growth;
+#: overflow folds into one shared entry, exactly like the telemetry marker cap.
+_ALERT_DEFERRED_MAX_KINDS = 12
+_ALERT_DEFERRED_OTHER = "+other"
+
+_alert_deferred: dict[str, Any] = {
+    "count": 0, "last_at": None, "kinds": {},
+    "last_error": None, "last_error_status": None,
+}
+
+
+def record_deferred_filing(
+    kind: str, *, error: BaseException | None = None, now: datetime | None = None,
+) -> None:
+    """Record that the alert path DEFERRED filing an incident (#3412).
+
+    Called from the TWO branches of `AlertStore._become_filer` that defer — the
+    failing SEARCH branch (#3029 fail-closed: a failed search is not "no
+    incident") and the refused-CREATE branch (a search can succeed while every
+    WRITE 403s, because `search` / `issues: write` / `Contents: write` are
+    separately granted) — and never raises: this is a health sample taken while
+    the alert channel is already broken, so it must not become a new failure mode
+    of the caller. Both call sites record BEFORE their sentinel write, so a
+    storage failure there cannot also swallow the signal.
+    """
+    stamp = now or datetime.now(timezone.utc)  # noqa: UP017
+    with _ALERT_PATH_LOCK:
+        _alert_deferred["count"] += 1
+        _alert_deferred["last_at"] = stamp
+        kinds: dict[str, int] = _alert_deferred["kinds"]
+        if kind in kinds:
+            kinds[kind] += 1
+        elif len(kinds) < _ALERT_DEFERRED_MAX_KINDS:
+            kinds[kind] = 1
+        else:
+            kinds[_ALERT_DEFERRED_OTHER] = kinds.get(_ALERT_DEFERRED_OTHER, 0) + 1
+        # ONLY the exception's TYPE name. Its text is published into a public
+        # GitHub issue body, and a GitHub error's text carries the request URL
+        # and can carry credential fragments.
+        #
+        # ⛔ The TYPE NAME ALONE IS NOT WHAT TRIAGE NEEDS, and this comment used
+        # to claim otherwise: `github_issue._request` wraps EVERY GitHub failure
+        # into one type — `HTTPError` and `URLError` alike become
+        # `GithubApiError` — so a 401 (expired PAT), a 403/429 (search quota) and
+        # a transport failure all publish the SAME `last_error` string. The
+        # datum that separates those remedies is the HTTP status, and it is the
+        # `status` attribute the exception already carries (#15957 review).
+        # Publishing it as an INT keeps the invariant above: a number cannot
+        # carry a URL or a credential fragment.
+        if error is not None:
+            _alert_deferred["last_error"] = type(error).__name__
+            status = getattr(error, "status", None)
+            # ⛔ The PAIR is written together (#15957 review). Writing the status
+            # only when it is an int let a status-less fault INHERIT the
+            # previous one, so `/status` published `RuntimeError` beside `401`
+            # and the driver filed the expired-PAT remedy for a JSON decode
+            # error. `None` means "this fault carried no HTTP status" — and a
+            # real producer does emit that shape (`github_issue._request` lets a
+            # non-JSON 200 raise `JSONDecodeError`, and a missing `number` key
+            # raises `KeyError`, both outside the HTTPError/URLError handlers).
+            _alert_deferred["last_error_status"] = (
+                status if isinstance(status, int) and not isinstance(status, bool) else None)
+
+
+def alert_path_health(
+    now: datetime | None = None,
+    watcher_poll_seconds: float | None = None,
+) -> dict[str, Any]:
+    """The `.alert_deferred` block of `GET /v1/internal/backups/status` (#3412).
+
+    ``count``/``last_at``/``kinds`` are since process start (see the module
+    comment above for why that is the honest scope); ``age_s`` is the measurement
+    the DR driver decides on, and ``window_s`` is this module's own answer to
+    "how recent is still degraded", published so the two sides cannot drift.
+
+    ``age_s`` is ``None`` until a deferral is recorded — there is no fabricated
+    boot seed, and a clamp keeps a concurrent record from publishing a negative
+    age (which the driver would read as nonsense).
+
+    ``window_s`` is derived from the LIVE watcher cadence when the caller can
+    supply it, because the window exists to exceed the inter-recording gap and
+    that gap is the operator's ``BACKUP_WATCHER_POLL_SECONDS``, not a constant
+    (#15957 review). An unusable cadence falls back to the declared default.
+    """
+    with _ALERT_PATH_LOCK:
+        count = _alert_deferred["count"]
+        last = _alert_deferred["last_at"]
+        kinds = dict(_alert_deferred["kinds"])
+        last_error = _alert_deferred["last_error"]
+        last_error_status = _alert_deferred["last_error_status"]
+    age_s = None
+    ref = now or datetime.now(timezone.utc)  # noqa: UP017
+    if last is not None:
+        age_s = max(0.0, (ref - last).total_seconds())
+    # A non-positive, non-numeric or absurd cadence is UNUSABLE, not a window of
+    # 0: this number decides whether the driver FILES or RESOLVES, so bad input
+    # falls back to the declared default — never to 0, which would read as
+    # "never degraded" (the fail-open direction). A NaN/inf fails both bounds.
+    window_s = ALERT_DEFERRED_WINDOW_S
+    if watcher_poll_seconds is not None:
+        try:
+            poll = float(watcher_poll_seconds)
+        except (TypeError, ValueError):
+            poll = 0.0
+        if 0 < poll <= 86400:
+            window_s = ALERT_DEFERRED_WINDOW_POLLS * poll
+    return {
+        "count": count,
+        "last_at": last.isoformat() if last is not None else None,
+        "age_s": age_s,
+        "kinds": kinds,
+        "last_error": last_error,
+        # The numeric discriminator the triage guidance actually keys on, for
+        # the reason stated at the write site. `None` when the app never saw an
+        # HTTP status (a non-GitHub fault, or no deferral yet) — unmeasured,
+        # never "fine".
+        "last_error_status": last_error_status,
+        "window_s": window_s,
+        # How long THIS process has been up. `age_s: null` is ambiguous on its
+        # own — see `_ALERT_PATH_BOOT_AT` — and this is what resolves it.
+        "uptime_s": max(0.0, (ref - _ALERT_PATH_BOOT_AT).total_seconds()),
+    }
+
+
+def reset_alert_path_health_for_tests() -> None:
+    """Drop the process-wide counters — the alert-path twin of
+    `alert_channel.reset_memory_storage_for_tests`.
+
+    A test that forces a search failure would otherwise leave every later test
+    in the same pytest process reading a non-empty `/status` block.
+    """
+    with _ALERT_PATH_LOCK:
+        # ⛔ NO `.update(` here: `tools/sdk_privatise.py --check` ratchets on
+        # untyped `.update(`/`.query(`/`.delete(` RECEIVERS and cannot tell a
+        # dict from a graph client, so a dict `update` reads as new untyped
+        # surface debt (measured: surface-guard red on this line).
+        _alert_deferred["count"] = 0
+        _alert_deferred["last_at"] = None
+        _alert_deferred["kinds"] = {}
+        _alert_deferred["last_error"] = None
+        _alert_deferred["last_error_status"] = None
+
+
 def incident_is_on_record(fact: OpenOutcome) -> bool:
     """True iff ``fact`` means an incident IS on record (#4781).
 
@@ -372,34 +608,105 @@ class AlertStore:
         Subject-scoped: exactly one key — never a sibling subject's, and never
         the platform-scoped sentinel (the #2375 subject-scoping invariant).
         Platform-scoped: one per writer spelling.
+
+        The one subject that needs MORE than one key is a real subject whose
+        NAME is a platform spelling (#3402): its own spelling belongs to the
+        platform incident, so it is written under ``SUBJECT_ESCAPE`` and the
+        platform spelling is read as well, for a sentinel this same real subject
+        wrote before the escape existed.
         """
         if org_id:
-            return (f"{DEDUP_PREFIX}{kind}/{org_id}.json",)
+            own = f"{DEDUP_PREFIX}{kind}/{org_id}.json"
+            if org_id in PLATFORM_ALIASES:
+                # #3402: this subject's OWN spelling is also the PLATFORM's, so
+                # the store writes the escaped spelling and reads the platform
+                # one too — that is where a pre-#3402 sentinel for this same
+                # real subject lives, and orphaning it would file a duplicate.
+                return (f"{DEDUP_PREFIX}{kind}/{org_id}{SUBJECT_ESCAPE}.json", own)
+            return (own,)
         return tuple(f"{DEDUP_PREFIX}{kind}/{alias}.json" for alias in PLATFORM_ALIASES)
 
     def _key(self, kind: str, org_id: str) -> str:
         """The canonical key this store WRITES (the first alias)."""
         # NOTE: the subject is used verbatim (only an EMPTY one becomes "_"), so
-        # the literal subject "global" is a DIFFERENT object from the platform
+        # the literal subject "global" is a DIFFERENT incident from the platform
         # "_" — the restore-drill path files exactly that, and a resolver asked to
         # clear a `global` object must pass "global", not "" (cycle-3 review P2).
+        # Since #3402 that incident's WRITE key is the escaped spelling, because
+        # the platform `global.json` spelling is the driver's legacy alias.
         return self._keys(kind, org_id)[0]
 
+    @staticmethod
+    def _owns_state(org_id: str, state: dict[str, Any]) -> bool:
+        """Does this sentinel BODY belong to ``org_id``'s incident? (#3402)
+
+        ONE authority for the body predicate. `_alias_states` (read/delete) and
+        the create-once path (`open_incident_state`) must give the SAME answer —
+        an object one of them skips and the other adopts is how the incident
+        being fixed gets inverted: the create path would take (and then
+        overwrite) another incident's sentinel, which on the platform side means
+        never filing the platform incident at all.
+
+        The rule:
+
+        * the PLATFORM incident owns a sentinel that names NO subject — the field
+          is absent (pre-#2844) or empty (`""`, what every writer stamps since
+          #3402);
+        * a RESERVED subject name (`global`/`_`) owns only a sentinel that names
+          IT, because its spelling is also the platform's;
+        * any other subject owns its own spelling outright — no other incident can
+          spell it, so a sentinel there that predates the field is still its own.
+
+        "Names" means a NON-EMPTY STRING (`_named`): a body carrying `team_id: 0`,
+        `false`, `[]`, `{}` or `true` names nobody, so the platform owns it. The
+        bash mirror (`body_subject`, driver case 67b) applies the same test —
+        without it the two writers split on exactly the bodies a foreign or
+        hand-edited writer produces.
+        """
+        if not state:
+            # An EMPTY body claims nothing. Callers own the "absent" case (a
+            # missing object is not a foreign claimant), so the predicate answers
+            # "owns nothing" — the direction that cannot take another incident's
+            # object by accident. The bash mirror answers the same (case 67b).
+            return False
+
+        def _named(value: object) -> str:
+            # ONLY a non-empty STRING names a subject (#3402 review): a body
+            # carrying `team_id: 0` / `false` / `[]` / `{}` names nobody, and so
+            # does a non-string truthy value such as `true`.
+            #
+            # Python's `or` alone is NOT that rule, which is why this is spelled
+            # out: it short-circuits on any TRUTHY value (`{"team_id": true,
+            # "org_id": "x"}` would name `true` here and `x` in the driver) and
+            # falls through on any FALSY one. The bash mirror (`body_subject`,
+            # case 67b) applies the same string-only test, so the two writers
+            # cannot disagree about one body.
+            return value if isinstance(value, str) else ""
+
+        body_subject = _named(state.get("team_id")) or _named(state.get("org_id"))
+        if org_id == "":
+            return not body_subject
+        if org_id in PLATFORM_ALIASES:
+            return body_subject == org_id
+        return True
+
     def _alias_states(self, kind: str, org_id: str) -> list[tuple[str, dict[str, Any]]]:
-        """Every sentinel that currently exists for this incident."""
+        """Every sentinel that currently exists for this incident.
+
+        The KEY alone cannot tell two incidents apart when a real subject is
+        named a platform spelling, so the sentinel BODY decides (#3402) —
+        `_owns_state` is that predicate, and this method is its only reader.
+        Each direction SKIPS a foreign sentinel instead of adopting it — adoption
+        is not the harmless half: `resolve_incident` deletes what this returns,
+        so pre-fix a real subject named `global` closed the unrelated platform
+        issue and deleted its sentinel.
+        """
         out: list[tuple[str, dict[str, Any]]] = []
         for k in self._keys(kind, org_id):
             state = _read_json(self._storage, k)
             if not state:
                 continue
-            # A PLATFORM spelling must not adopt a sentinel belonging to a real
-            # subject literally named "global"/"_" — `hosted_api` opens
-            # RESTORE_DRILL_FAILED with that subject. A subject-scoped sentinel
-            # carries its subject in the body; the driver's platform sentinel
-            # does not (it predates the field). `org_id` is that same field
-            # under the name main's deployed writers used, so a sentinel from
-            # either version is recognised.
-            if org_id == "" and (state.get("team_id") or state.get("org_id")):
+            if not self._owns_state(org_id, state):
                 continue
             out.append((k, state))
         return out
@@ -527,14 +834,23 @@ class AlertStore:
         — a duplicate issue is visible, a silently stranded sentinel is not.
         """
         try:
-            legacy_key = self._key(kind, legacy_subject)
             new_key = self._key(kind, new_subject)
+            # Read the legacy sentinel through the SAME body-discriminated alias
+            # set the caller located it with (`incident_record`), never through
+            # `_key()` alone (#3402 review): for a legacy subject whose NAME is a
+            # platform spelling, the pre-#3402 object lives at the platform
+            # spelling, which `_key()` no longer names — so a `_key()` read would
+            # report "nothing to move" and the caller would file a duplicate.
+            legacy_states = [
+                (k, s) for k, s in self._alias_states(kind, legacy_subject)
+                if s.get("issue_number")
+            ]
+            if not legacy_states:
+                return False
+            legacy_key, legacy = legacy_states[0]
             if new_key == legacy_key:
                 return False
-            legacy = _read_json(self._storage, legacy_key)
             number = legacy.get("issue_number")
-            if not number:
-                return False
             if _read_json(self._storage, new_key):
                 return False
             state = dict(legacy)
@@ -731,7 +1047,51 @@ class AlertStore:
             "issue_number": None,
             "telegram_pushed": False,
         }
-        created = self._storage.create_if_not_exists(key, json.dumps(placeholder).encode())
+        # #3402: the canonical spelling can be occupied by a DIFFERENT incident's
+        # sentinel — a real subject named `_`/`global` wrote the PLATFORM's own
+        # key before the escape existed (`_key("_")` used to be `_.json`, which
+        # is `_key("")`). Adopting that object swallows one incident, and
+        # backfilling it (`_become_filer` → `_write_json`) OVERWRITES the other's
+        # sentinel; the create-once path must therefore apply the same body test
+        # `_alias_states` does (`_owns_state`) and, when a spelling is someone
+        # else's, use this incident's next one — the platform has two, and a
+        # reserved subject's second is the platform's.
+        created = False
+        adopted: dict[str, Any] = {}
+        # The spellings this incident may occupy, in priority order. The skip log
+        # reports the ORDINAL and never the key or the kind: both flow from
+        # `incident_kinds`/the subject, which CodeQL's clear-text-logging rule
+        # treats as private data, and a log line is not worth an exempting
+        # comment (the raise below still names the subject when every spelling is
+        # foreign).
+        spellings = self._keys(kind, org_id)
+        for position, candidate in enumerate(spellings, start=1):
+            if self._storage.create_if_not_exists(
+                    candidate, json.dumps(placeholder).encode()):
+                key = candidate
+                created = True
+                break
+            existing = _read_json(self._storage, candidate)
+            if not existing or self._owns_state(org_id, existing):
+                key = candidate
+                adopted = existing
+                break
+            logger.error(
+                "dedup: spelling %d of %d for this incident holds ANOTHER "
+                "incident's sentinel (#3402) — leaving it untouched and trying "
+                "the next spelling",
+                position, len(spellings),
+            )
+        else:
+            # Every spelling is occupied by a DIFFERENT incident's object. There
+            # is no honest create-once point left, and overwriting one (or
+            # silently claiming DEDUP on it) is exactly the corruption this
+            # guard exists to prevent — so refuse LOUDLY instead.
+            raise RuntimeError(
+                f"dedup: every spelling of {kind}/{org_id or '_'} is occupied by "
+                "another incident's sentinel (#3402) — refusing to adopt or "
+                "overwrite it"
+            )
         if created:
             # Re-check: the other writer may have won the race while we were
             # creating. If its sentinel recorded a LIVE issue it IS the filer —
@@ -750,8 +1110,9 @@ class AlertStore:
                     return OpenOutcome.DEDUP
             self._become_filer(kind, org_id, detail, key, placeholder, writer)
             return OpenOutcome.FILED
-        # 412 — adopt the winner's object; never double-file.
-        existing = _read_json(self._storage, key)
+        # 412 — adopt the winner's object; never double-file. It is THIS
+        # incident's: `_owns_state` rejected every foreign occupant above.
+        existing = adopted
         number = existing.get("issue_number")
         if number and self._issue_is_live(kind, org_id, number):
             # already filed and still live — nothing to do beyond the #3146
@@ -765,7 +1126,8 @@ class AlertStore:
         # becomes the CANONICAL key's holder, so the incident keeps ONE
         # linearization point. Backfilling into an adopted legacy spelling would
         # leave the canonical key free for the other writer's `r2_put_once` to
-        # succeed on — two create-once points again.
+        # succeed on — two create-once points again. (`key` here is the spelling
+        # this incident OWNS that the create-once point lives on.)
         self._become_filer(kind, org_id, detail, key, existing, writer)
         return OpenOutcome.FILED
 
@@ -1036,14 +1398,22 @@ class AlertStore:
             # fires on this branch, so while it persists the ENTIRE app-side alert
             # path is deaf. A persistent search failure (e.g. the search quota
             # exhausting under a per-graph burst) must at least be visible in the
-            # logs; wiring a deferred-filing signal into `/status` + an
-            # ALERTER_DOWN writer is the tracked follow-up.
+            # logs. That follow-up SHIPPED as #3412: the deferral is recorded on
+            # `/status.alert_deferred` below and the DR driver files it as
+            # `ALERTER_DOWN` — this branch no longer has only the log to show for
+            # itself.
             logger.error(
                 "incident search failed for %s/%s (%s): %s — filing DEFERRED "
                 "(a failed search is not 'no incident'; the whole alert path is "
                 "deaf until the search recovers)",
                 kind, org_id or "global", type(e).__name__, e,
             )
+            # #3412: the same event on the surface an operator (and the DR
+            # driver) can actually READ. The ERROR line above is invisible to
+            # anything not tailing app logs, which is why ALERTER_DOWN had no
+            # writer (#3033). Recorded BEFORE the sentinel write, so a storage
+            # failure on the line below cannot swallow the health signal too.
+            record_deferred_filing(kind, error=e, now=self._clock())
             _write_json(self._storage, key, state)
             return False
         if issue_number is None:
@@ -1054,6 +1424,22 @@ class AlertStore:
                 filed_here = issue_number is not None
             except Exception as e:
                 logger.warning("incident filing failed for %s: %s — will adopt on next poll", kind, e)
+                # #3412: this is ALSO a deferred filing, and it is the half a
+                # SEARCH-only signal cannot see. `search`, `issues: write` and
+                # `Contents: write` are SEPARATELY granted on a fine-grained
+                # token (#10930), so a credential that can still search while
+                # every write 403s leaves the app unable to file ANYTHING — with
+                # a healthy search and (before this) a `/status.alert_deferred`
+                # byte-identical to a healthy path, so the driver filed nothing.
+                # The runbook row and the filed body's triage paragraph both
+                # promise this auth class IS covered (`last_error` on an
+                # AUTH/401/403 means the PAT lost its scope); recording only the
+                # search arm made that promise false (#15957 review).
+                #
+                # Recorded next to the warning, for the sibling arm's reason:
+                # before the sentinel write, so a storage failure cannot swallow
+                # the health signal too.
+                record_deferred_filing(kind, error=e, now=self._clock())
         state["issue_number"] = issue_number
         state["detail"] = detail
         # Diagnostic only: which writer filed this issue. It is NOT an authority
@@ -1095,13 +1481,13 @@ class AlertStore:
         that reports what it cleared should not call these "incidents closed" —
         only the live shape closes an issue.
 
-        Key-shape caveat: a platform subject is stored as ``"_"`` by ``_key()``,
-        but a caller that passes the literal subject ``"global"`` gets a
-        ``global.json`` object — the restore-drill path files exactly that. Both
-        spellings can therefore appear here, and a matcher must accept either for
-        a platform subject (and then RESOLVE THE SPELLING IT MATCHED: the two are
-        different objects). The sweep's four kinds are only ever filed with
-        ``org_id=""`` (→ ``"_"``), so this does not affect them today.
+        Key-shape caveat: the segments are the SPELLINGS this store writes, and
+        which spellings an incident can occupy is ``_keys``'s table, not the
+        caller's (#3402). A platform subject occupies ``_`` and the driver's
+        legacy ``global``; a REAL subject named ``global``/``_`` occupies
+        ``{name}#subject`` (and reads the platform spelling as a legacy alias).
+        So a caller must never compare its own SUBJECT against these segments —
+        ask :meth:`is_open_in_listing` instead, which consults ``_keys``.
 
         Fails SAFE: a listing error returns the empty set, so nothing is resolved
         on a read the caller could not perform. With ``strict=True`` it re-raises
@@ -1124,6 +1510,27 @@ class AlertStore:
             for k in keys
             if k.startswith(prefix) and k.endswith(".json")
         }
+
+    def is_open_in_listing(self, kind: str, org_id: str = "",
+                           segments: set[str] | frozenset[str] = frozenset()) -> bool:
+        """Does THIS incident hold an open object among an ``open_subjects`` listing?
+
+        The matching question belongs here, not to the caller (#3402): the
+        listing reports raw key SEGMENTS, and the spelling table that decides
+        which segments an incident can occupy is ``_keys()``'s. A caller that
+        compares its own SUBJECT against those segments gets the identity wrong
+        for exactly the reserved names — a real subject named ``global`` files
+        ``global#subject.json``, so ``"global" in segments`` is ``False`` and
+        the incident is unreachable through the listing forever (alert rot: it
+        never clears, and because it stays open every recurrence DEDUPs, so a
+        recurring fault never re-pages). ``_keys()`` is the one authority for
+        both sides of the comparison.
+        """
+        prefix = f"{DEDUP_PREFIX}{kind}/"
+        return any(
+            k[len(prefix):-len(".json")] in segments
+            for k in self._keys(kind, org_id)
+        )
 
     def resolve_incident_state(self, kind: str, org_id: str = "",
                                *, before: datetime | None = None,

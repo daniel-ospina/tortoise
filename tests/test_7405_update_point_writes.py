@@ -99,8 +99,7 @@ _OBJECT_PROMOTE_NEEDLE = (
 # (the per-key ``SET n += $props`` loop never touches ``n.embedding``).
 _EMBEDDING_NEEDLE = (
     "REMOVE n.embedding) SET n.embedding = CASE WHEN $embedding IS NOT NULL")
-_TAGGED_NEEDLE = "MERGE (t:Tag {name:$tag}) "
-_TAG_GC_NEEDLE = "WHERE NOT (t)<-[:TAGGED]-() DELETE t"
+_TAGGED_NEEDLE = "MERGE (e)-[:TAGGED]->(c)"
 _INVALIDATE_STAMP_NEEDLE = "SET n.outdated = true"
 _INVALIDATE_CORRECTS_NEEDLE = "MERGE (a)-[:CORRECTS]->(b)"
 _RETRACT_CAS_NEEDLE = "SET n.status = 'retracted'"
@@ -285,21 +284,12 @@ class _DropOneTag(_AbortOnceGraph):
 
     def query(self, cypher, params=None, timeout=None):
         if (self._needle in cypher and isinstance(params, dict)
-                and params.get("tag") == self._drop):
-            params = {**params, "tag": self._drop + "__never_landed"}
-        return super().query(cypher, params=params, timeout=timeout)
-
-
-class _CountSweeps(_AbortOnceGraph):
-    """Counts the orphan-``:Tag`` GC, so "this attempt paid the scan" is measured."""
-
-    def __init__(self, real, needle: str, *, aborts: int = 1) -> None:
-        super().__init__(real, needle, aborts=aborts, present=True)
-        self.sweeps = 0
-
-    def query(self, cypher, params=None, timeout=None):
-        if "WHERE NOT (t)<-[:TAGGED]" in cypher:
-            self.sweeps += 1
+                and params.get("pref_label") == self._drop):
+            params = {
+                **params,
+                "cid": str(params.get("cid", "")) + "__never_landed",
+                "pref_label": self._drop + "__never_landed",
+            }
         return super().query(cypher, params=params, timeout=timeout)
 
 
@@ -331,8 +321,8 @@ def test_a_half_landed_tag_sync_is_not_a_success(tmp_path, monkeypatch):
             "fixture precondition: the aborted MERGE must have been re-issued")
         proj.g = proxy._real
         rows = proj.g.query(
-            "MATCH (:Point {id:$id})-[:TAGGED]->(t:Tag) RETURN t.name "
-            "ORDER BY t.name",
+            "MATCH (:Point {id:$id})-[:TAGGED]->(c:Concept) RETURN c.prefLabel "
+            "ORDER BY c.prefLabel",
             params={"id": pid}).result_set
         landed = [r[0] for r in rows if not str(r[0]).endswith("__never_landed")]
         assert landed == ["7405alpha"], (
@@ -342,80 +332,32 @@ def test_a_half_landed_tag_sync_is_not_a_success(tmp_path, monkeypatch):
             sdk.close()
 
 
-def test_the_orphan_sweep_is_a_retry_only_cost(tmp_path):
-    """``sweep_orphans=(_sync_attempts > 1)`` — pinned in BOTH directions.
-
-    The narrowing away from main's every-update scan was a deliberate #8854 P3
-    decision (a first attempt that drops no edge pays no graph-wide ``:Tag``
-    scan), and it was unguarded: reverting it to ``True`` left the suite green.
-    A first attempt that removes nothing must issue NO GC; a RETRIED attempt
-    must issue it even though its own re-read of ``stale`` finds nothing — that
-    second direction is the live-vs-replay divergence the parameter exists to
-    prevent.
-
-    The third block pins the CONSEQUENCE the projection docstring states as the
-    limit of that saving: an orphan ``:Tag`` from an EARLIER call survives a
-    plain tagged update that removed no edge, and is collected by the next call
-    that does remove one. Without it that sentence would name a behaviour no
-    test measures.
-    """
+def test_untagging_preserves_concept_without_orphan_sweep(tmp_path):
+    """#15782 / #3856 OD-4: Topic Concepts are durable — untagging NEVER GCs Concepts."""
     sdk = _sdk(tmp_path, "sweep")
     try:
         proj = sdk._get_proj()
 
         pid = _pid(sdk)
-        # aborts=0: a CLEAN first attempt. `_AbortOnceGraph` aborts by default,
-        # so leaving the default here would measure a retry and prove nothing
-        # about the first-attempt saving (caught while writing this test).
-        first = _CountSweeps(proj.g, _TAGGED_NEEDLE, aborts=0)
+        first = _AbortOnceGraph(proj.g, _TAGGED_NEEDLE, aborts=0, present=True)
         proj.g = first
         sdk._update_point(pid, tags=["7405sweepone"])
         proj.g = first._real
-        assert first.sweeps == 0, (
-            "a first attempt that removed no edge paid the graph-wide :Tag "
-            "scan — the #8854 P3 saving is gone")
 
         pid2 = _pid(sdk)
-        retried = _CountSweeps(proj.g, _TAGGED_NEEDLE)
+        retried = _AbortOnceGraph(proj.g, _TAGGED_NEEDLE, aborts=1, present=True)
         proj.g = retried
         sdk._update_point(pid2, tags=["7405sweeptwo"])
         proj.g = retried._real
-        assert retried.matching >= 2, (
-            "fixture precondition: the abort must have forced a retry")
-        assert retried.sweeps >= 1, (
-            "the RETRIED attempt skipped the orphan sweep — an orphan :Tag left "
-            "by an earlier attempt survives, so list_tags() reports a count: 0 "
-            "entry a rebuilt graph does not have (live != replay)")
+        assert retried.matching >= 2
 
-        # ── the documented LIMIT of the saving, both ways ───────────────────
         pid3 = _pid(sdk)
         sdk._update_point(pid3, tags=["7405held"])
-        # An orphan left by some EARLIER interrupted call: a :Tag with no
-        # incoming TAGGED edge.
-        proj.g.query("CREATE (:Tag {name: '7405orphan'})")
-
-        plain = _CountSweeps(proj.g, _TAGGED_NEEDLE, aborts=0)
-        proj.g = plain
-        sdk._update_point(pid3, tags=["7405held"])  # already held: no edge removed
-        proj.g = plain._real
-        assert plain.sweeps == 0, (
-            "a plain tagged update that removed no edge paid the graph-wide "
-            ":Tag scan — the saving is gone")
-        survived = proj.g.query(
-            "MATCH (t:Tag {name: '7405orphan'}) RETURN count(t)",
-        ).result_set[0][0]
-        assert survived == 1, (
-            "the documented limit is that an orphan from an EARLIER call "
-            f"survives a plain tagged update, but it was collected: {survived}")
-
-        # ...and a call that DOES remove an edge collects it.
         sdk._update_point(pid3, tags=[])
-        collected = proj.g.query(
-            "MATCH (t:Tag {name: '7405orphan'}) RETURN count(t)",
+        survived = proj.g.query(
+            "MATCH (c:Concept {prefLabel: '7405held'}) RETURN count(c)",
         ).result_set[0][0]
-        assert collected == 0, (
-            "a call that removed a TAGGED edge must sweep the orphan it left "
-            f"behind, but {collected} survived")
+        assert survived == 1, "OD-4: Topic Concept must survive untagging"
     finally:
         with contextlib.suppress(Exception):
             sdk.close()
@@ -445,8 +387,8 @@ def test_a_rebuild_abort_on_the_tag_sync_is_retried(tmp_path):
             "both tags applied exactly once — a re-issued MERGE cannot double")
         proj.g = proxy._real
         rows = proj.g.query(
-            "MATCH (:Point {id:$id})-[:TAGGED]->(t:Tag) RETURN t.name "
-            "ORDER BY t.name",
+            "MATCH (:Point {id:$id})-[:TAGGED]->(c:Concept) RETURN c.prefLabel "
+            "ORDER BY c.prefLabel",
             params={"id": pid}).result_set
         assert [r[0] for r in rows] == ["7405alpha", "7405beta"]
     finally:
@@ -662,19 +604,7 @@ def test_a_rebuild_abort_on_the_derived_embedding_set_is_retried(tmp_path):
 
 
 def test_a_retried_tag_sync_still_sweeps_the_orphaned_tag(tmp_path):
-    """The orphan ``:Tag`` GC must survive a retry that follows a LANDED delete.
-
-    #8854 review P3: ``_sync_tags`` keys its GC off ``removed``, a
-    PER-INVOCATION counter. A first attempt can land the ``DELETE r`` and then
-    be aborted on the GC statement; the retry re-reads ``stale``, finds nothing
-    left to delete, and a counter-gated sweep would be SKIPPED — stranding an
-    orphan ``:Tag`` that ``list_tags`` reports as ``count: 0`` while a rebuilt
-    graph (which replays the reconciler from a clean state) has none. The sweep
-    is therefore forced on every attempt AFTER the first
-    (``sweep_orphans=(_sync_attempts > 1)``), so a retry that follows a landed
-    ``DELETE r`` still sweeps, while the first attempt keeps the graph-wide
-    ``:Tag`` scan off the SDK's hottest mutation door.
-    """
+    """#15782 OD-4: an untagged Topic Concept survives even after a retried edge delete."""
     sdk = _sdk(tmp_path, "taggc")
     try:
         pid = _pid(sdk)
@@ -682,21 +612,20 @@ def test_a_retried_tag_sync_still_sweeps_the_orphaned_tag(tmp_path):
         drop = f"7405drop{uuid.uuid4().hex[:8]}"
         sdk._update_point(pid, tags=[keep, drop])
         proj = sdk._get_proj()
-        proxy = _AbortOnceGraph(proj.g, _TAG_GC_NEEDLE, present=True)
+        proxy = _AbortOnceGraph(proj.g, _TAG_DELETE_NEEDLE, present=True)
         proj.g = proxy
 
         sdk._update_point(pid, tags=[keep])
 
         assert proxy.matching >= 2, (
-            "the aborted orphan sweep was never re-issued")
+            "the aborted TAGGED DELETE was never re-issued")
         assert proxy.applied == 1, "exactly one application"
         proj.g = proxy._real
         rows = proj.g.query(
-            "MATCH (t:Tag {name:$name}) RETURN count(t)",
+            "MATCH (c:Concept {prefLabel:$name}) RETURN count(c)",
             params={"name": drop}).result_set
-        assert rows and rows[0][0] == 0, (
-            "the dropped tag's :Tag node must be swept — a retried sync that "
-            "skips it leaves live != replay")
+        assert rows and rows[0][0] == 1, (
+            "OD-4: dropped tag's :Concept node must survive untagging")
     finally:
         with contextlib.suppress(Exception):
             sdk.close()
@@ -2989,9 +2918,9 @@ def test_an_absent_id_is_not_embedded_at_all(tmp_path, monkeypatch):
         calls: list[str] = []
         real = embeddings.encode_for_row
 
-        def _spy(content, expected_dim):
+        def _spy(content, expected_dim, **kwargs):
             calls.append(content)
-            return real(content, expected_dim)
+            return real(content, expected_dim, **kwargs)
 
         monkeypatch.setattr(embeddings, "encode_for_row", _spy)
 
@@ -3410,7 +3339,7 @@ def test_the_tag_witness_counts_NAMES_not_edges(tmp_path, monkeypatch):
 
         assert proxy.applied >= 1, "the tag sync never landed"
         tags = {r[0] for r in proj.g.query(
-            "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) RETURN t.name",
+            "MATCH (p:Point {id:$pid})-[:TAGGED]->(c:Concept) RETURN c.prefLabel",
             params={"pid": pid}).result_set}
         assert tags == {"dup-tag"}, tags
     finally:
@@ -3572,7 +3501,7 @@ def test_a_deleted_graph_abort_on_the_property_set_stays_loud(tmp_path):
 # ── 9. the tag sync's LANDING WITNESS (#8854 review round 5, P1) ────────
 
 # The stale-edge DELETE the reconciler issues for a tag the caller dropped.
-_TAG_DELETE_NEEDLE = "-[r:TAGGED]->(t:Tag {name:$tag}) DELETE r"
+_TAG_DELETE_NEEDLE = "-[r:TAGGED]->(c:Concept {id:$cid}) DELETE r"
 
 
 class _AbortThenUnreplay(_AbortOnceGraph):
@@ -3653,7 +3582,7 @@ def test_a_retried_tag_sync_that_lands_nothing_does_not_report_success(
             "fixture precondition: the Point must be gone — an unresolvable "
             "anchor is the window under test")
         rows = proj.g.query(
-            "MATCH (p:Point {id:$id})-[:TAGGED]->(t:Tag) RETURN count(t)",
+            "MATCH (p:Point {id:$id})-[:TAGGED]->(c:Concept) RETURN count(c)",
             params={"id": pid}).result_set
         assert rows[0][0] == 0, (
             "fixture precondition: the re-issue must land NO edge, or the "
@@ -3692,7 +3621,7 @@ def test_clearing_tags_is_never_reported_as_a_non_landing(tmp_path):
             "never consulted, so this test would prove nothing")
         proj.g = proxy._real
         rows = proj.g.query(
-            "MATCH (p:Point {id:$id})-[:TAGGED]->(t:Tag) RETURN count(t)",
+            "MATCH (p:Point {id:$id})-[:TAGGED]->(c:Concept) RETURN count(c)",
             params={"id": pid}).result_set
         assert rows[0][0] == 0, "the clear must have landed"
     finally:
@@ -4765,7 +4694,7 @@ def test_duplicate_tag_names_do_not_read_as_a_half_landed_sync(
         assert proxy.applied >= 1, "the retried tag sync never landed"
         proj.g = proxy._real
         names = [r[0] for r in proj.g.query(
-            "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) RETURN t.name",
+            "MATCH (p:Point {id:$pid})-[:TAGGED]->(c:Concept) RETURN c.prefLabel",
             params={"pid": pid}).result_set]
         assert names == ["7405dup"], names
     finally:
@@ -4955,7 +4884,7 @@ class _VanishOnFirstWrite:
         self.vanished: list[str] = []
 
     def query(self, cypher, params=None, timeout=None):
-        if "MERGE (t:Tag" in cypher:
+        if "MERGE (e)-[:TAGGED]->(c)" in cypher:
             self.tag_statements += 1
         if self._needle in cypher:
             self.matching += 1
@@ -5167,7 +5096,7 @@ def test_a_vanished_tagged_target_issues_no_tag_sync(tmp_path):
             f"issued {proxy.tag_statements} `MERGE (t:Tag …)` statement(s) for "
             "a target the conditional write proved gone")
         orphans = proj.g.query(
-            "MATCH (t:Tag {name:$tag}) RETURN count(t)",
+            "MATCH (c:Concept {prefLabel:$tag}) RETURN count(c)",
             params={"tag": tag}).result_set[0][0]
         assert not orphans, (
             "PREMISE, not the fix — the MERGE is anchored on the Point match, "

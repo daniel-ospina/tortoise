@@ -1113,6 +1113,96 @@ def test_sweep_data_loss_candidate_on_transition(shared_proj):
         assert read_org_state(store, "team_x")["node_count"] == 1
 
 
+def test_sweep_overall_loss_guard_names_a_definition_change(shared_proj):
+    """#14951: the overall `>50%` / `>0 → 0` guards keep firing across a content
+    definition change (no reprieve — the total-wipe line stays absolute), but
+    when the baseline's stamp carries a DIFFERENT digest the incident detail
+    and the sweep response NAME it (`definition_changed: {baseline, now}`), so
+    the class is distinguishable from a real loss without the app log.
+
+    A matching digest carries no such key, and the fire behaviour is unchanged:
+    the archive is deleted and the baseline does not advance.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        _seed_team_graph(proj, "team_x", 4)  # 1 from _make_env -> 5 Point nodes
+        other = dict(backup_sweep._label_counts_provenance())
+        other["digest"] = "0" * 32
+        current = backup_sweep._label_counts_provenance()["digest"]
+
+        # (a) >50% drop (11 -> 5) across a definition change.
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 11,
+                "label_counts": {"Point": 11},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["definition_changed"] == {
+            "baseline": other["digest"], "now": current}, inc["detail"]
+        assert inc["detail"]["drop_pct"] == 54.5, inc["detail"]
+        assert org_res["definition_changed"] == {
+            "baseline": other["digest"], "now": current}
+        assert list_backups(store, "team_x") == []
+        assert read_graph_state(store, "team_x", "default")["node_count"] == 11
+
+        # (b) The SAME drop with a matching digest: no definition-change claim.
+        matching = dict(backup_sweep._label_counts_provenance())
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 11,
+                "label_counts": {"Point": 11},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: matching,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res2 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        inc2 = next(i for i in res2["incidents"]
+                    if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert "definition_changed" not in inc2["detail"], inc2["detail"]
+        assert "definition_changed" not in res2["results"]["team_x"]
+
+        # (c) >0 -> 0 across a definition change.
+        proj = _make_env(None, shared_proj, seed_point=False)
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 5,
+                "label_counts": {"Point": 5},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res3 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        org3 = res3["results"]["team_x"]
+        assert org3["status"] == "data_loss_candidate", org3
+        inc3 = next(i for i in res3["incidents"]
+                    if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc3["detail"] == {
+            "previous": 5, "now": 0, "drop_pct": 100,
+            "definition_changed": {
+                "baseline": other["digest"], "now": current},
+        }, inc3["detail"]
+        assert org3["definition_changed"] == {
+            "baseline": other["digest"], "now": current}
+
+
 def test_sweep_steady_zero_never_fires(shared_proj):
     """A chronically-empty team graph is a signal, not an incident."""
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841

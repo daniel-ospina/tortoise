@@ -1835,7 +1835,8 @@ def aggregate_currency(links: Iterable[tuple[str, str]]) -> str:
     return "unknown"
 
 
-def read_currency_links(graph, point_ids: Iterable[str]) -> dict[str, list[dict]]:
+def read_currency_links(graph, point_ids: Iterable[str], *,
+                        snapshots: dict[str, tuple] | None = None) -> dict[str, list[dict]]:
     """#5581 — the ``(remembered, current)`` pair behind every ``extractedFrom``
     link of every requested Point, as one query.
 
@@ -1875,11 +1876,11 @@ def read_currency_links(graph, point_ids: Iterable[str]) -> dict[str, list[dict]
     rows = graph.query(
         "MATCH (n:Point)-[ef:extractedFrom]->(s:Source) "
         "WHERE n.id IN $ids "
-        "RETURN n.id, s.url, ef.sourceVersion, s.contentHash",
+        + _decoration_return("n.id, s.url, ef.sourceVersion, s.contentHash", snapshots),
         params={"ids": ids},
     ).result_set
     out: dict[str, list[dict]] = {}
-    for pid, url, remembered, current in rows:
+    for pid, url, remembered, current in _decoration_rows(rows, snapshots):
         recorded = version_operand(remembered)
         now = version_operand(current)
         out.setdefault(pid, []).append({
@@ -2380,7 +2381,12 @@ def classify_query(
 #: and — #15546 — the record leg a residency declaration STOOD DOWN before it ran
 #: (``ran=False, reason="residency-serve"``). ⛔ The three are told apart by
 #: ``reason``, never by ``declined`` alone: a baseline that counts "declines"
-#: must key on the reason it means.
+#: must key on the reason it means. #13911 adds a fourth OPTIONAL key —
+#: ``shortfall`` (:data:`VECTOR_SHORTFALL_KEY`) — on a VECTOR entry where the leg
+#: MEASURED that it returned fewer rows than the caller asked for while the engine
+#: had proved more sit behind the window it gave up on. Absent on every entry that
+#: did not measure one — including a window the engine could not fill, which IS
+#: the cohort (see that constant for the full rule).
 def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  reason: str | None, count: int,
                  mechanism: str | None = None,
@@ -2388,11 +2394,18 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  provenance: str | None = None,
                  residency: str | None = None,
                  residency_source: str | None = None,
-                 residency_declaration_read: str | None = None) -> dict:
+                 residency_declaration_read: str | None = None,
+                 shortfall: dict | None = None) -> dict:
     entry = {"leg": leg, "ran": ran, "degraded": degraded,
              "reason": reason, "count": count}
     if mechanism is not None:
         entry[VECTOR_MECHANISM_KEY] = mechanism
+    if shortfall is not None:
+        # #13911 (M1 §4): a MEASURED shortfall — the dense leg returned fewer
+        # rows than the caller asked for while the engine proved there were
+        # more behind the window it gave up on. Additive on purpose; see
+        # :data:`VECTOR_SHORTFALL_KEY` for why it is not `degraded`.
+        entry[VECTOR_SHORTFALL_KEY] = shortfall
     if declined:
         entry[LEXICAL_DECLINED_KEY] = True
     if provenance is not None:
@@ -2510,6 +2523,49 @@ MECHANISM_SCAN_FALLBACK = "scan_fallback"
 #: in-graph ``CALL db.idx.vector.queryNodes`` answered" — which, after the
 #: in-graph index is dropped, is a store that has not been migrated.
 MECHANISM_PGVECTOR = "pgvector"
+
+#: #13911 (M1 §4) — trace-entry key carrying a MEASURED shortfall of the graph
+#: dense leg: the caller asked for `k`, the engine PROVED there were more rows
+#: behind the window, and the widening loop was abandoned before it recovered
+#: them. Value shape::
+#:
+#:     {"asked": <k>, "returned": <rows>, "window": <engine-yielded or None>,
+#:      "cause": "widen_failed" | "widen_empty" | "predicate_ate_all"}
+#:
+#: `window` is the row count the engine yielded BEFORE the `#689` predicate for the
+#: answer in hand; it is `None` only for `predicate_ate_all`, where no survivor
+#: carries the column (the zero-row branch above learns the cohort is populated
+#: from its own probe, not from a row).
+#:
+#: ⛔ WHY A KEY AND NOT `degraded` (the contradiction test, `#4999`): `degraded`
+#: is RECORDED as "the vector leg contributed NO semantic results", and a brute-
+#: force scan that returns rows must not set it — `_vector_leg_healthy` counts a
+#: `degraded` entry as unhealthy, so `require_hybrid_read` would refuse a read that
+#: DID fuse semantic rows, and `classify_leg_trace` would report `degraded` for a
+#: read that answered. A short answer is a PARTIAL contribution, not an absent
+#: one, so it rides the additive seam `#4999` itself introduced (`mechanism`,
+#: `#4199`'s `scope`, `#8488`'s `declined`, `#2518`'s `provenance`): declared on
+#: the leg trace, with `degraded` and the four read-status terms untouched. A
+#: consumer reads it TOGETHER WITH `entry["leg"]` (`#8488`'s rule).
+#:
+#: ⛔ ABSENT IS NOT "NO SHORTFALL": the key is written ONLY where the leg MEASURED
+#: that rows sit behind the window it gave up on. A window the engine could not
+#: fill (`_window < fetch`) is the WHOLE COHORT and that short list IS the answer,
+#: so it carries no key; an unreadable window (`_window is None`) proves nothing
+#: and carries no key either (`None` is not `0`, the same rule `_window_size` obeys).
+#:
+#: ⛔ ONE NAMED EXCEPTION, and it is a WEAKER claim than the two above: the
+#: zero-survivor branch (`cause="predicate_ate_all"`, the `#8429` review-F2 path)
+#: never reads a window at all, so it declares with `window: None` — and there
+#: `None` means UNMEASURED, never "the engine filled it". Its only evidence is the
+#: leg's pre-existing UNFILTERED k=1 probe: the label's index holds at least one
+#: node, and this read's predicate excluded every row the window returned. It does
+#: NOT prove that rows sit behind the window (a three-row all-terminal cohort read
+#: at `k=10` produces the identical payload), so a consumer must not read
+#: `predicate_ate_all` as "more rows exist" — only as "the index answered for this
+#: label and nothing it returned survived the predicate". Pinned by
+#: `test_an_all_terminal_cohort_declares_the_unmeasured_window`.
+VECTOR_SHORTFALL_KEY = "shortfall"
 
 #: The dense leg's DEFAULT budget, in ms — ONE home for the number, because two
 #: callers now have to agree on it (#11691). :func:`run_vector_query`'s
@@ -2930,8 +2986,21 @@ def require_hybrid_read(leg_trace: list[dict] | None,
     raise HybridReadUnavailableError(marker, lane=lane)
 
 
+def _id_expr(alias: str, entity_type: str, id_field: str) -> str:
+    """Canonical Cypher identity projection for retrieval legs (#15947).
+
+    `:Event` nodes may carry `eventId`, `id`, or both (`write_question` vs
+    session indexer). Returning `coalesce(alias.eventId, alias.id)` ensures
+    `id`-only decision Events are never returned as NULL while preserving
+    `eventId` as the primary key whenever present.
+    """
+    if entity_type == "event":
+        return f"coalesce({alias}.eventId, {alias}.id)"
+    return f"{alias}.{id_field}"
+
+
 # ── #10121: the tie-break every ranking leg shares ─────────────────
-def recency_tie_clause(alias: str, id_field: str) -> str:
+def recency_tie_clause(alias: str, id_field: str, *, entity_type: str | None = None) -> str:
     """The secondary sort every ranking leg appends after its own primary key.
 
     Three keys, three jobs: the leg's score orders, **recency** breaks the tie
@@ -3024,9 +3093,14 @@ def recency_tie_clause(alias: str, id_field: str) -> str:
     # ``['obj-aaa', None, None]``. This is also what makes the cypher half and
     # the Python half (:func:`recency_tie_key`) agree — both send an absent
     # identity to the TAIL.
+    id_col = (
+        f"coalesce({alias}.eventId, {alias}.id, '')"
+        if entity_type == "event"
+        else f"coalesce({alias}.{id_field}, '')"
+    )
     return (
         f"{recency_key_expr(alias)} DESC, "
-        f"coalesce({alias}.{id_field}, '') DESC"
+        f"{id_col} DESC"
     )
 
 
@@ -3244,8 +3318,7 @@ def run_fts_query(
     # it does not weaken any status/kind predicate — `record_lexical` applies the
     # same `#689` and D10 cages in SQL — and it never turns a retrieval
     # accelerator into a 500: an unarmed, unreachable or declining record falls
-    # through to the graph branch below, which is byte-identical to the pre-#15597
-    # path.
+    # through to the graph branch below with the remaining read budget.
     # ⚠️ READ THAT WITH THE PLACEMENT (#15597 review round 3): on an ARMED store
     # `graph_text_index` has RETIRED the graph's fulltext indexes, so this
     # fall-through is a PROJECTION-LAG path, not a safety net. A record outage
@@ -3263,6 +3336,11 @@ def run_fts_query(
     # RRF discards leg scores, so a fused read is unaffected; the single-leg arm
     # compares a caller's `threshold` against it, and a floor above 0 was already
     # inert against the graph's scale. Declared, not hidden.
+    from .graph_text_index import enabled as graph_fts_enabled
+
+    _reserve_graph = pg_text is not None and graph_fts_enabled()
+    _started = time.monotonic() if pg_text is not None else 0.0
+
     def _record_primary() -> list[tuple[str, float]] | None:
         """The RECORD's lexical page, or ``None`` when it could not answer.
 
@@ -3281,17 +3359,41 @@ def run_fts_query(
         _why = getattr(pg_text, "residency_reason", None)
         _why_from = getattr(pg_text, "residency_source", None)
         _why_read = getattr(pg_text, "residency_declaration_read", None)
+        verifying = False
         try:
-            rows = pg_text(entity_type, query, int(limit), excluded_statuses,
-                           keep_numeric=keep_numeric,
-                           expansion_terms=expansion_terms)
+            if _reserve_graph:
+                # #15546: statement_timeout cannot bound connection setup or
+                # the whole transaction. Leave a third of the shared deadline
+                # for graph FTS. Only the tenant-bound read may outlive this
+                # wait. The worker never writes to the trace or uses the graph.
+                pending: dict = {}
+                with _leg_executor(1, pending) as pool:
+                    future = pool.submit(pg_text, entity_type, query, int(limit),
+                                         excluded_statuses, keep_numeric=keep_numeric,
+                                         expansion_terms=expansion_terms)
+                    pending[future] = "record_text"
+                    wait_ms = remaining_read_ms(_started, timeout_ms * 2 // 3)
+                    rows = future.result(timeout=wait_ms / 1000)
+            else:
+                rows = pg_text(entity_type, query, int(limit), excluded_statuses,
+                               keep_numeric=keep_numeric,
+                               expansion_terms=expansion_terms)
+            # A completed record read can nominate rows whose kind has
+            # since changed in the graph. Check those on the calling
+            # thread, never in the record worker that may outlive us.
+            verify = getattr(pg_text, "verify_residents", None)
+            if rows and verify is not None:
+                verifying = True
+                rows = verify(rows, remaining_read_ms(_started, timeout_ms))
         except Exception as e:  # noqa: BLE001, RUF100 — the graph may still answer
             logger.info(
                 "record lexical leg did not answer (%s: %s) — falling back to "
                 "the graph", type(e).__name__, e)
             if leg_trace is not None:
                 leg_trace.append(_trace_entry(
-                    "fts", ran=True, degraded=False,
+                    # A failed resident check leaves actual matches unresolved,
+                    # even with residency reporting off and a healthy fallback.
+                    "fts", ran=True, degraded=verifying,
                     reason="record_text_declined", count=0,
                     declined=True, provenance="record_lexical", residency=_why,
                     residency_source=_why_from,
@@ -3311,6 +3413,8 @@ def run_fts_query(
     if _primary:
         _record(ran=True, degraded=False, reason="ok", count=len(_primary))
         return _primary
+    if _reserve_graph:
+        timeout_ms = remaining_read_ms(_started, timeout_ms)
 
     if not _breaker_allow("fts"):
         logger.warning("FTS circuit breaker OPEN — skipping FTS strategy")
@@ -3420,11 +3524,11 @@ def run_fts_query(
             f"CALL db.idx.fulltext.queryNodes('{label}', $query) "
             "YIELD node, score "
             + status_filter +
-            f"RETURN node.{id_field}, score "
+            f"RETURN {_id_expr('node', entity_type, id_field)}, score "
             # #3019: rank alone does not order a tie, and RRF is rank-based — see
             # the operator path above. #10121: shared recency tie (the newest
             # match keeps its slot instead of being truncated oldest-last).
-            f"ORDER BY score DESC, {recency_tie_clause('node', id_field)} "
+            f"ORDER BY score DESC, {recency_tie_clause('node', id_field, entity_type=entity_type)} "
             "LIMIT $limit"
         )
         rows = graph.query(
@@ -3786,6 +3890,11 @@ def run_bm25_query(
         def _corpus_text(row) -> str:
             return point_index_text({
                 "content": row[1], "search_keys": row[2], "quote": row[3],
+                # #15708: the FORCED-MERGE alias mirror — the fourth field of
+                # `sparse.POINT_INDEX_TEXT_FIELDS`, so this leg scores exactly
+                # the text the label's own FTS index declares and the wording a
+                # user merged away stays retrievable on every lexical stack.
+                "_aliasText": row[5],
             })
     else:
         def _corpus_text(row) -> str:
@@ -3847,7 +3956,12 @@ def run_bm25_query(
             f"MATCH (n:{label}) WHERE {' AND '.join(where)} "
             f"RETURN n.{id_field}, coalesce(n.content, n._searchText, ''), "
             "n.search_keys, coalesce(n.quote, ''), "
-            f"{recency_key_expr('n')} "
+            f"{recency_key_expr('n')}, "
+            # #15708: appended LAST on purpose — the recency column stays at a
+            # fixed index for every family the leg serves, and only the Point
+            # family's `_corpus_text` reads this one (NULL elsewhere, which
+            # `index_text` skips).
+            "coalesce(n._aliasText, '') "
             f"ORDER BY {recency_tie_clause('n', id_field)} LIMIT $cap"
         )
         rows = graph.query(
@@ -4184,7 +4298,8 @@ def run_vector_query(
 
     def _record(*, ran: bool, degraded: bool, reason: str | None,
                 count: int, mechanism: str | None = None,
-                failure: bool = False) -> None:
+                failure: bool = False,
+                shortfall: dict | None = None) -> None:
         # #4489: noted with the RAW ran/degraded the leg reports, BEFORE the
         # opt-in trace's ``_scope_hollow`` re-labelling below — the ledger is a
         # fact about the leg execution, not a derived declaration.
@@ -4206,6 +4321,11 @@ def run_vector_query(
         if _scope_hollow and ran and not degraded:
             # #4199: the leg ran, but the READ's scope holds no dense
             # material — this record must not present the read as hybrid.
+            # ⛔ AND A SHORTFALL CANNOT SURVIVE THAT VERDICT (`#13911`): the
+            # entry below reports `no_embeddings`/count 0, so a payload
+            # claiming "8 of 10 returned" would contradict the row it rides on.
+            # The scope is the defect here, not the window.
+            shortfall = None
             if reason == BELOW_RELEVANCE_FLOOR:
                 # #4028 keeps its own reason: the search surface reads it to
                 # distinguish "no relevant neighbour" from a leg FAILURE and
@@ -4216,7 +4336,8 @@ def run_vector_query(
                 degraded, reason, count = True, "no_embeddings", 0
         entry = _trace_entry("vector", ran=ran, degraded=degraded,
                              reason=reason, count=count,
-                             mechanism=mechanism, provenance=provenance)
+                             mechanism=mechanism, provenance=provenance,
+                             shortfall=shortfall)
         if _scope_empty and not failure:
             # #4199: mark the entry NEUTRAL — the empty-scope rule keeps its
             # ``ok``/degraded record, but the declaration skips it (see
@@ -4592,7 +4713,7 @@ def run_vector_query(
                         "WITH _nodes[_i] AS node, _scores[_i] AS score, _window "
                     )
                     tail = (
-                        f"RETURN node.{id_field}, score, "
+                        f"RETURN {_id_expr('node', entity_type, id_field)}, score, "
                         f"{recency_key_expr('node')} AS recency, _window "
                     )
                     return head + vec_status_filter + tail + "LIMIT $limit"
@@ -4618,7 +4739,7 @@ def run_vector_query(
                     "WITH _nodes[_i] AS node, _window "
                 )
                 tail = (
-                    f"RETURN node.{id_field}, "
+                    f"RETURN {_id_expr('node', entity_type, id_field)}, "
                     "vec.cosineDistance(node.embedding, vecf32($query_vec)) AS score, "
                     f"{recency_key_expr('node')} AS recency, _window "
                 )
@@ -4684,10 +4805,10 @@ def run_vector_query(
                 probes = {
                     "A": (f"CALL db.idx.vector.queryNodes('{label}', "
                           "'embedding', $query_vec, $limit) YIELD node "
-                          f"RETURN node.{id_field} LIMIT 1"),
+                          f"RETURN {_id_expr('node', entity_type, id_field)} LIMIT 1"),
                     "B": (f"CALL db.idx.vector.queryNodes('{label}', "
                           "'embedding', $limit, vecf32($query_vec)) YIELD node "
-                          f"RETURN node.{id_field} LIMIT 1"),
+                          f"RETURN {_id_expr('node', entity_type, id_field)} LIMIT 1"),
                 }
                 # ⛔ BOUNDED BY WHAT IS LEFT OF THE READ (#11691 / round-2 review):
                 # this probe runs AFTER the index attempt, so a full `timeout_ms`
@@ -4749,12 +4870,24 @@ def run_vector_query(
             # fresh budget — the same `#11691`/`#13290` rule the fall-through scan
             # below obeys, or a widening loop could outlive the read whose rows the
             # collector then discards as `timeout`.
+            _shortfall_cause: str | None = None
+            _shortfall_window: int | None = None
             if vec_status_filter:
                 _fetch = limit
                 while rows and len(rows) < limit:
                     _window = _window_size(rows)
                     if _window is None or _window < _fetch:
+                        # ⛔ NO SHORTFALL IS DECLARED HERE (`#13911` M1 §4).
+                        # `_window < _fetch` means the engine could not fill the
+                        # window, so these survivors ARE the whole live cohort and
+                        # the short list is the TRUE answer — declaring it would
+                        # send an operator to fix a filter that is not eating
+                        # anything. `_window is None` proves LESS still (an
+                        # unreadable projection is not `0`, the rule
+                        # `_window_size` obeys): the leg keeps its answer and
+                        # claims nothing.
                         break
+                    _widen_from = _fetch
                     _fetch *= 2
                     try:
                         wider = _query_window(
@@ -4780,6 +4913,7 @@ def run_vector_query(
                         logger.debug(
                             "vector index widening to %d failed (%s) — keeping "
                             "the %d rows already proved", _fetch, e, len(rows))
+                        _shortfall_cause, _shortfall_window = "widen_failed", _widen_from
                         break
                     # ⛔ AND AN EMPTY WIDER ANSWER IS THE SAME CASE AS A RAISING
                     # ONE (verification round 3): the only difference between
@@ -4796,6 +4930,7 @@ def run_vector_query(
                             "vector index widening to %d answered NOTHING while "
                             "the %d-row window held rows — keeping that window",
                             _fetch, len(rows))
+                        _shortfall_cause, _shortfall_window = "widen_empty", _widen_from
                         break
                     rows = wider
             elapsed = (time.monotonic() - start) * 1000
@@ -4847,8 +4982,34 @@ def run_vector_query(
                     "vector index yielded rows for %s that the label's own "
                     "predicate excluded — the cohort is POPULATED, so this is "
                     "not the #8429 gap (no scan)", label)
+                # ⛔ ...AND THE ZERO ANSWER IS DECLARED (`#13911` M1 §4) — with the
+                # WEAKEST claim in the vocabulary, because that is what the probe
+                # above actually measured. It is an UNFILTERED k=1 query: it proves
+                # the label's index holds at least one node AND that this read's
+                # predicate excluded every row the window returned. It does NOT
+                # prove that rows sit BEHIND the window — a three-row all-terminal
+                # cohort read at `k=10` yields the identical payload — so
+                # `window: None` here means UNMEASURED (`VECTOR_SHORTFALL_KEY`'s
+                # named exception), never "the engine filled it".
+                # — WHAT IS NOT CHANGED: the #8429 review-F2 verdict this branch
+                # implements (populated cohort, predicate excluded it → `ok`/0, NO
+                # scan). No scan is paid, no round trip is added, `degraded` stays
+                # False and the rows stay `[]`; only the DECLARATION is added, so an
+                # operator can tell "the index answered for this label and the
+                # predicate excluded all of it" from "the index yielded nothing"
+                # (the `#8429` gap, which pays the scan). It CANNOT tell an empty
+                # window from an empty corpus — that would take a second, WIDER
+                # unfiltered probe, and this path deliberately does not pay one.
+                # — WHAT IS DELIBERATELY LEFT ALONE: WIDENING on this path (which
+                # would recover the `k` rather than merely declare the gap) is a
+                # reopen of that recorded verdict — a cost decision about extra
+                # index round trips on a regime measured at p99 634 ms — so it is
+                # named here as the candidate follow-up and NOT taken.
                 _record(ran=True, degraded=False, reason="ok", count=0,
-                        mechanism=MECHANISM_INDEX)
+                        mechanism=MECHANISM_INDEX,
+                        shortfall={"asked": limit, "returned": 0,
+                                   "window": None,
+                                   "cause": "predicate_ate_all"})
                 return []
             if not rows:
                 # ⛔ ...AND THE SCAN GETS WHAT IS LEFT OF THE READ, not a second
@@ -4963,8 +5124,35 @@ def run_vector_query(
                 # widening happened, so the pre-#13911 answers are unchanged.
                 if len(out) > limit:
                     out = out[:limit]
+                # ⛔ DECLARE THE SHORTFALL WE MEASURED (`#13911` M1 §4: "the
+                # shortfall must be DECLARED, not only counted"). Reached only
+                # when the widening loop was ABANDONED while the engine had
+                # proved there were more rows (`_shortfall_cause`), and only
+                # when the answer is still short of the caller's `k` — so a
+                # `min_similarity` floor that trimmed a FULL window is not
+                # reported as a corpus shortfall (that is a relevance verdict,
+                # `BELOW_RELEVANCE_FLOOR`'s axis). `returned` is the FINAL count
+                # the caller receives, after the floor and the truncation, and
+                # `window` is what the engine yielded BEFORE the `#689`
+                # predicate for the answer in hand — the number that makes "8 of
+                # 10 because the filter ate two" tellable from "8 of 10 because
+                # the cohort holds eight" (which carries no key at all).
+                # ⛔ `_shortfall_cause` is set ONLY on the abandonment branches,
+                # which keep a window that is still short of `k`, so the second
+                # conjunct is belt-and-braces rather than the guard that excludes a
+                # floor-trimmed full window (that case carries no cause at all) —
+                # pinned by `test_a_floor_trimmed_full_window_is_a_relevance_verdict…`.
+                _measured_shortfall = None
+                if _shortfall_cause is not None and len(out) < limit:
+                    _measured_shortfall = {
+                        "asked": limit,
+                        "returned": len(out),
+                        "window": _shortfall_window,
+                        "cause": _shortfall_cause,
+                    }
                 _record(ran=True, degraded=False, reason="ok", count=len(out),
-                        mechanism=MECHANISM_INDEX)
+                        mechanism=MECHANISM_INDEX,
+                        shortfall=_measured_shortfall)
                 return out
         except Exception as e:
             msg = str(e).lower()
@@ -5027,10 +5215,10 @@ def run_vector_query(
             " WITH vecf32($query_vec) AS _qv, n "
             f"WITH n, vec.euclideanDistance({stored_embedding_vector_expr('n', query_dim=len(query_vec))}, _qv) AS distance "
             "WHERE distance IS NOT NULL "
-            f"RETURN n.{id_field}, 1.0 / (1.0 + distance) AS score "
+            f"RETURN {_id_expr('n', entity_type, id_field)}, 1.0 / (1.0 + distance) AS score "
             # #3019: a distance tie (equal values, or repeated rows) must not fall
             # through to DB row order. #10121: shared recency tie.
-            f"ORDER BY score DESC, {recency_tie_clause('n', id_field)} "
+            f"ORDER BY score DESC, {recency_tie_clause('n', id_field, entity_type=entity_type)} "
             "LIMIT $limit"
         )
         rows = graph.query(
@@ -5292,7 +5480,7 @@ def run_structural_query(
         cypher = (
             f"MATCH (n:{label_str}) "
             f"WHERE {where_clause} "
-            f"RETURN n.{id_field} "
+            f"RETURN {_id_expr('n', entity_type, id_field)} "
             # #3019: this leg scores every row a CONSTANT (1.0 / 0.5, below), so
             # with no secondary key the WHOLE leg is an unordered tie and the
             # caller's rank — hence the fused top-k — is DB row order.
@@ -5302,7 +5490,7 @@ def run_structural_query(
             # recency_tie_clause's per-writer table): a session/connector
             # `:Event` carries none and its `eventId` is not a clock, so there
             # the whole ranking is that id direction.
-            f"ORDER BY {recency_tie_clause('n', id_field)} "
+            f"ORDER BY {recency_tie_clause('n', id_field, entity_type=entity_type)} "
             f"LIMIT $limit"
         )
         params["limit"] = limit
@@ -5641,10 +5829,11 @@ def _leg_executor(max_workers: int, futures: dict):
     ⚠️ DECLARED RESIDUAL: these are non-daemon ``ThreadPoolExecutor`` threads,
     and ``concurrent.futures`` joins them at interpreter exit. Pre-change the
     request thread had already waited them out, so a SIGTERM found none; now a
-    graceful shutdown can wait out **one straggler per leg still running at the
-    deadline — up to three**, since the pool is ``max_workers=3`` and all three
+    graceful shutdown can wait out **one straggler per worker still running at the
+    deadline**. The outer pool is ``max_workers=3`` and all three
     legs (fts, vector, structural) are submitted together and can all be
-    outstanding when ``as_completed`` raises. ``hosted_api.py`` records this
+    outstanding when ``as_completed`` raises. With graph fallback enabled the FTS
+    leg can also leave a single record read outstanding (#15546). ``hosted_api.py`` records this
     class for the offload pools (*"ThreadPoolExecutor workers can delay
     interpreter exit by up to ~85 s"*).
 
@@ -6730,7 +6919,47 @@ def _beta_mean(alpha: float, beta: float) -> float:
     return alpha / s if s > 0 else 0.5
 
 
-def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
+_POINT_IDENTITY = "[id(n), n.status, n.outdated, n.isClosed, n.pipelineSlot, n.claimClass]"
+
+
+def _point_signal_return(columns: str, snapshots: dict[str, tuple] | None) -> str:
+    """Pack a search page into one row before RESULTSET_SIZE can clip siblings."""
+    if not snapshots:
+        return "RETURN " + columns
+    return ("RETURN count(n), collect([" + columns + ", "
+            f"{_POINT_IDENTITY}, "
+            "n.content, n.pointKind])")
+
+
+def _selected_point_rows(rows: list, snapshots: dict[str, tuple] | None) -> list:
+    if not snapshots:
+        return rows
+    # A missing aggregate is a failed read. An empty batch proves absence.
+    ((count, batch),) = rows
+    if not isinstance(batch, list) or len(batch) != count:
+        raise ValueError("Incomplete Point signal lookup")
+    # Include the body and lifecycle in case the physical node ID was reused.
+    return [row for row in batch
+            if row[0] not in snapshots or tuple(row[-3:]) == snapshots[row[0]]]
+
+
+def _decoration_return(columns: str, snapshots: dict[str, tuple] | None) -> str:
+    # A Point can have many edges. Return its identity and body once,
+    # then unfold only the selected physical node's decorations.
+    if not snapshots:
+        return "RETURN " + columns
+    return (f"WITH n, collect([{columns}]) AS decorations "
+            + _point_signal_return("n.id, decorations", snapshots))
+
+
+def _decoration_rows(rows: list, snapshots: dict[str, tuple] | None) -> list:
+    if not snapshots:
+        return rows
+    return [row for group in _selected_point_rows(rows, snapshots) for row in group[1]]
+
+
+def annotate_ep_batch(graph, point_ids: list[str], *,
+                      snapshots: dict[str, tuple] | None = None) -> dict[str, EpBreakdown]:
     """Fetch EP confidence breakdown for a batch of Point IDs.
 
     #7927 KNOWN DIVERGENCE, deliberate: this read is ``:Point``-anchored (the
@@ -6823,7 +7052,7 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
             "WITH n, count(r) AS impl_count "
             "OPTIONAL MATCH (n)<-[r2:NAND]-(:Point) "
             "WITH n, impl_count, count(r2) AS nand_count "
-            "RETURN n.id, impl_count, nand_count, "
+            "WITH n, impl_count, nand_count, "
             "  CASE WHEN impl_count + nand_count > 0 "
             "    THEN toFloat(nand_count) / (impl_count + nand_count) "
             "    ELSE 0.0 "
@@ -6834,8 +7063,11 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
             # `update_point` sets it too. baseline_set plumbs the prior-only
             # distinction to Python.
             f"  {ep_measured_cypher('n')} AS has_ep, "
-            "  n.status, coalesce(n.outdated, false), "
-            f"  {ep_baseline_cypher('n')} AS baseline_set, "
+            f"  {ep_baseline_cypher('n')} AS baseline_set "
+        )
+        columns = (
+            "n.id, impl_count, nand_count, contention, alpha, beta, has_ep, "
+            "n.status, coalesce(n.outdated, false), baseline_set, "
             # #11702: the RAW presence columns ride the tail (10/11/12) so the
             # state is derived from what is PERSISTED, not from the coalesced
             # 1.0 defaults above — `coalesce(n.posterior_alpha, …, 1.0)`
@@ -6855,6 +7087,7 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
             # under the len guards that tolerate the pre-#14796 row shape.
             "  coalesce(n.isClosed, false), n.pipelineSlot "
         )
+        cypher += _point_signal_return(columns, snapshots)
         rows = graph.query(cypher, params={"ids": point_ids}).result_set
 
         breakdowns: dict[str, EpBreakdown] = {}
@@ -6868,7 +7101,7 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
         # (measured on `sdk.recall_state`).
         _f = numeric_operand
 
-        for row in rows:
+        for row in _selected_point_rows(rows, snapshots):
             pid, impl, nand, contention = row[0], int(row[1]), int(row[2]), float(row[3])
             alpha_num, beta_num = _f(row[4]), _f(row[5])
             alpha = alpha_num if alpha_num is not None else 1.0
@@ -6994,7 +7227,7 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
         # the ABSENT contract: no belief ⇒ confidence_mean None, ep_state
         # 'absent', has_ep False — #11702; this used to report 0.5).
         for pid in point_ids:
-            if pid not in breakdowns:
+            if pid not in breakdowns and not (snapshots and pid in snapshots):
                 breakdowns[pid] = EpBreakdown(
                     confidence_mean=None,
                     ep_state=EP_STATE_ABSENT,
@@ -7561,6 +7794,8 @@ def get_relationships_bounded(
     raw_cap: int = 3000,
     per_op_cap: int = 10,
     expand_top_k: int = 14,
+    *,
+    snapshots: dict[str, tuple] | None = None,
 ) -> dict[str, list[dict]]:
     """Bounded, state-centric relationship decoration (#1353, D1-D14).
 
@@ -7644,15 +7879,16 @@ def get_relationships_bounded(
             "WITH n "
             "MATCH (n)-[r:IMPL|NAND|hasPart]-(op:Point {is_operator:true}) "
             f"WHERE {_exclude_status_clause('op')} "
-            "RETURN n.id, type(r) AS et, r.idx AS n_idx, op.id AS op_id, "
+            "WITH n, type(r) AS et, r.idx AS n_idx, op.id AS op_id, "
             "  op.op_type AS mechanism, coalesce(op.label, '') AS predicate, "
-            "  op.createdAt AS op_created",
+            "  op.createdAt AS op_created "
+            + _decoration_return("n.id, et, n_idx, op_id, mechanism, predicate, op_created", snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set
         point_ops: dict[str, list[tuple]] = {pid: [] for pid in point_ids}
         op_ids: set[str] = set()
-        for row in rows:
+        for row in _decoration_rows(rows, snapshots):
             pid = row[0]
             point_ops[pid].append((row[1], row[2], row[3], row[4] or "IMPL", row[5], row[6]))
             op_ids.add(row[3])
@@ -7667,8 +7903,8 @@ def get_relationships_bounded(
             "MATCH (n:Point) WHERE n.id IN $ids "
             "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
             "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
-            "RETURN n.id, old.id, old.status, old.createdAt, "
-            "  new.id, new.status, new.createdAt",
+            + _decoration_return("n.id, old.id, old.status, old.createdAt, "
+                                 "new.id, new.status, new.createdAt", snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set)
@@ -7852,7 +8088,7 @@ def get_relationships_bounded(
         # ⛔ A member that RAISES still lands in this function's ``except``
         # (``result()`` re-raises on the consuming thread), so the whole-batch
         # RESET + ``decoration_error`` labelling (#6971) is unchanged.
-        for row in _wave.result("corrects"):
+        for row in _decoration_rows(_wave.result("corrects"), snapshots):
             pid = row[0]
             old_id, old_status, old_created = row[1], row[2], row[3]
             new_id, new_status, new_created = row[4], row[5], row[6]
@@ -8267,7 +8503,8 @@ def subject_binding_available(graph) -> bool:
         return True
 
 
-def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
+def fetch_point_epistemic_state(graph, point_ids: list[str], *,
+                                snapshots: dict[str, tuple] | None = None) -> dict[str, dict]:
     """Fetch promoted epistemic state for a batch of Points (#1353 D8/D10).
 
     Returns {pid: {status, outdated, isClosed, pipelineSlot, superseded_by,
@@ -8310,7 +8547,7 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
 
     out: dict[str, dict] = {}
     try:
-        rows = graph.query(
+        match = (
             "MATCH (n:Point) WHERE n.id IN $ids "
             "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
             # #1417: provenance hop via the point's eventId property (the
@@ -8322,7 +8559,9 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
             "OPTIONAL MATCH (ev)-[:aboutSubject]->(es:Subject) "
             "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
             "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
-            "RETURN n.id, n.status, "
+        )
+        columns = (
+            "n.id, n.status, "
             "  n.validFrom, n.validTo, n.expiredAt, "
             "  old.id, old.content, old.createdAt, "
             "  new.id, new.status, new.content, new.createdAt, "
@@ -8369,12 +8608,15 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
             # being the newer addition, takes 24/25 with its reader moved to
             # match. This ordering is WRITTEN here, not inherited from either
             # side.
-            "  coalesce(n.isClosed, false), n.pipelineSlot",
+            "  coalesce(n.isClosed, false), n.pipelineSlot"
+        )
+        rows = graph.query(
+            match + _decoration_return(columns, snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set
 
-        for row in rows:
+        for row in _decoration_rows(rows, snapshots):
             pid = row[0]
             st = out.setdefault(pid, {
                 "status": row[1] or "",

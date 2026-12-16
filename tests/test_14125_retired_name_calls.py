@@ -36,7 +36,7 @@ the repo's own machinery rather than a second implementation of it:
 
   * the retired-name list is `tortoise/sdk_retired.py`'s, read as data.
 
-⚠️ NOT EVERY MATCH IS A DEFECT, AND THE ALLOWANCES ARE THE POINT. Two references
+⚠️ NOT EVERY MATCH IS A DEFECT, AND THE ALLOWANCES ARE THE POINT. Three references
 survive on purpose: a test that ASSERTS a name is retired must spell the retired
 name. They are listed in `_INTENTIONAL` with their reason and the gate checks each
 one is STILL THERE — a stale allowance is itself a red, so the list cannot rot into
@@ -82,6 +82,16 @@ _INTENTIONAL: dict[tuple[str, str], str] = {
         "`assert not hasattr(TortoiseSDK, \"index_sessions\")` — the same shape: "
         "the test exists to prove the public name did not come back."
     ),
+    # ⛔ NO ROW FOR `tests/test_15761_ingest_knowledge.py`. This branch used to carry one
+    # (`sdk.mine_knowledge_from_session`), and it went STALE on the merge that took current
+    # `main`: `#15871`/`#14125` deliberately RESHAPED that assertion to
+    # `operator.attrgetter("mine_knowledge_from_session")(sdk)` — through the real attribute
+    # protocol, so it still reddens if the retired door is re-added — precisely because that
+    # shape is INVISIBLE to the privatisation sweep, where a typed `sdk.<name>` access and the
+    # `getattr` family are both read as call sites. So the reference the allowance existed to
+    # permit is gone BY DESIGN, not by repair, and keeping the row is the blanket exemption its
+    # own non-vacuity arm forbids: `test_the_intentional_allowances_still_exist` reds on it.
+    # Measured, not assumed: the merge is red on this row alone (`1 failed, 266 passed`).
 }
 
 #: The attribute names a `getattr`-shaped reference is written through.

@@ -26,8 +26,10 @@ that change removed is the blindness, not the inversion.)
 
 ## 0. The method rule, and how this run obeyed it
 
-Every write went through `TortoiseSDK.mine_knowledge_from_session` — the method `tool_registry` maps
-`tortoise_mine_knowledge_from_session` straight onto, and the extractor v4's only door. Every read
+Every write went through `TortoiseSDK.ingest_knowledge` — the door `mine_knowledge_from_session`
+was retired forward into (#15842; the run recorded below predates the rename and used the old
+spelling, which `tool_registry` mapped `tortoise_mine_knowledge_from_session` onto until that shim
+was retired forward too), and the extractor v4's only door. Every read
 went through the **Tortoise MCP server** over stdio (`python -m tortoise.mcp_server`, `fastmcp.Client`
 against the real server process). Nothing in `run_ingest.py`, `run_readback.py` or `score_t6.py`
 opens a socket, builds a Cypher string, or reads the record store.

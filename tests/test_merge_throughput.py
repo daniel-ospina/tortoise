@@ -1832,13 +1832,30 @@ def test_payload_from_input_unwraps_a_check_map():
     assert mt._payload_from_input(record, "drain-rate") == {"merges_per_hour": 12.5}
 
 
-def test_fast_files_collector_matches_integrity():
+def test_fast_files_collector_grades_the_declared_manifest(tmp_path, monkeypatch):
+    """The collector must ask the DECLARED manifest, not the derived one.
+
+    Read-time derivation puts every existing non-lane file into `core`, so a
+    collector that loads with the default `derive=True` reports `[]` even when
+    an on-disk test file is declared nowhere. Point both `REPO` and the
+    selection manifest at a fixture with one unlisted test file.
+    """
     import sys as _sys
-    _sys.path.insert(0, str(mt.REPO / "tools"))
-    import ci_selection as cs
-    manifest = cs.load_manifest()
+
+    from tools import ci_selection as cs
+
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_known.py").write_text("")
+    (tests / "test_unlisted.py").write_text("")
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text("surfaces:\n  core:\n  - test_known.py\n")
+    monkeypatch.setattr(mt, "REPO", tmp_path)
+    monkeypatch.setattr(cs, "MANIFEST", manifest_file)
+    monkeypatch.setattr(cs, "TESTS_DIR", tests)
+    monkeypatch.setitem(_sys.modules, "ci_selection", cs)
     collect = mt.collect_fast_files_unclassified()
-    assert collect["fast_files_unclassified"] == cs.integrity(manifest)
+    assert collect["fast_files_unclassified"] == ["test_unlisted.py"], collect
 
 
 def test_cli_each_numeric_flag_refuses_on_a_real_payload(tmp_path):

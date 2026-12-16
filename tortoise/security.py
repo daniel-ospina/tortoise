@@ -25,6 +25,7 @@ import ipaddress
 import os
 import re
 import socket
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -117,6 +118,9 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     "INFORMED_BY", "PRODUCES",
     # Onboarding state machine (#2001 W5): OnboardingState → OnboardingStep
     "COMPLETED_STEP",
+    # Unified SKOS taxonomy (#15781, #15705 Phase 1 & Phase 3)
+    "BROADER", "RELATED", "EXACT_MATCH",
+    "HAS_KIND", "HAS_GENRE",
 })
 
 
@@ -391,6 +395,91 @@ def redact_error(e: BaseException) -> str:
     internals.
     """
     return f"{e.__class__.__name__}: {_redact_message(e)[:200]}"
+
+
+# ── Literal-secret scrubbing (out-of-band operators, #16025) ───────────────
+#
+# A CREDENTIAL is one thing the anchored tables above can recognise by SHAPE.
+# A LITERAL SECRET is a value an operator's credential list happens to hold, and
+# the shapes above cannot see it: a Telegram bot token looks like
+# ``<digits>:<alnum-_>``, an R2 secret key looks like base64, and a
+# comma-joined ``BILLING_NOTIFY_TO`` is just addresses. So a public sink (a
+# GitHub Actions log — this repository is PUBLIC) needs the VALUES, named by
+# their env var, scrubbed literally. That is a different control from
+# ``redact_secrets`` and it is deliberately kept separate:
+#
+#   * ``redact_secrets`` is a RECEIPT-producing control for persisted content
+#     (counts recorded on the Session). Its table is anchored to vendor shapes
+#     and must stay that way, or it starts eating prose (#4911).
+#   * this is a last-line scrub over text about to leave the process, where the
+#     caller knows WHICH credentials are in play. No counts: it is not a record.
+
+#: Shortest value scrubbed literally. Below this a value is indistinguishable
+#: from prose — the tests (and the environment) of a scrubbed caller routinely
+#: hold 1-2 char values (``"t"``, ``"c"`` for a token/chat id), and replacing
+#: those would corrupt every sentence that happens to contain the letter.
+_MIN_SCRUB_LEN = 3
+
+#: The bot-token SEGMENT of a Telegram Bot API URL (``/bot<token>/sendMessage``).
+#: Bounded by two slashes so it can never eat the rest of a path, and it matches
+#: an already-emitted ``/bot[redacted]/`` marker, so the rule is idempotent.
+_TELEGRAM_BOT_PATH = re.compile(r"/bot[^/\s]+/")
+
+
+def redact_env_secrets(text: str, env_names: Iterable[str],
+                       env: Mapping[str, str] | None = None) -> str:
+    """Scrub the literal VALUES of the named env vars out of ``text``.
+
+    Longest-first replacement (``"ab"`` before ``"a"``) so a value that is a
+    prefix of another cannot leave a tail in cleartext, and values shorter than
+    :data:`_MIN_SCRUB_LEN` are ignored — a 1-2 char test value such as ``"t"``
+    would otherwise rewrite every occurrence of that letter.
+
+    ``env`` defaults to ``os.environ``; passing a mapping lets a caller scrub a
+    value that is DERIVED from an env var (``BILLING_NOTIFY_TO`` split into
+    individual addresses) under its own synthetic name, without mutating the
+    process environment.
+
+    Composed with the controls that already exist, in the order the module
+    documents: credential SHAPES first via ``_REDACT_CREDENTIAL_PATTERNS``, then
+    the anchored vendor table (``redact_secrets``). Both are idempotent, so
+    re-scrubbing a retried body cannot compound.
+    """
+    if not isinstance(text, str):
+        text = "" if text is None else str(text)
+    if not text:
+        return text
+    source: Mapping[str, str] = os.environ if env is None else env
+    literals: set[str] = set()
+    for name in env_names:
+        raw = source.get(name)
+        if not raw:
+            continue
+        for candidate in (raw, raw.strip()):
+            if len(candidate) >= _MIN_SCRUB_LEN:
+                literals.add(candidate)
+    out = text
+    for value in sorted(literals, key=len, reverse=True):
+        out = out.replace(value, "[redacted]")
+    out = _TELEGRAM_BOT_PATH.sub("/bot[redacted]/", out)
+    for pattern, repl in _REDACT_CREDENTIAL_PATTERNS:
+        out = pattern.sub(repl, out)
+    redacted, _counts = redact_secrets(out)
+    return redacted
+
+
+def redact_error_with_env(e: BaseException, env_names: Iterable[str],
+                          env: Mapping[str, str] | None = None) -> str:
+    """``class name: redacted message`` with the named env VALUES scrubbed too.
+
+    The full :func:`_redact_message` runs FIRST — before any truncation — so the
+    path/credential-shape rules still apply and a secret straddling the 200-char
+    cut cannot survive as a fragment (#3067); the literal-env and anchored
+    tables are applied to the whole message, and the cap is last.
+    """
+    msg = redact_env_secrets(_redact_message(e), env_names, env)
+    msg = _TELEGRAM_BOT_PATH.sub("/bot[redacted]/", msg)
+    return f"{e.__class__.__name__}: {msg[:200]}"
 
 
 # ── Credential redaction (capture write path, #4911) ───────────────────────
@@ -1536,8 +1625,22 @@ def resolve_webhook_addresses(host: str, port: int, *, resolver=None) -> tuple[s
             f"refusing to deliver") from e
 
 
-def validate_webhook_url(url: str) -> str:
-    """Validate an OUTBOUND webhook target (SSRF guard). Returns the URL.
+def validate_public_url(url: str, *, label: str = "webhook url") -> str:
+    """Validate an OUTBOUND, caller-supplied public URL (SSRF guard). Returns it.
+
+    ⛔ ONE POLICY, TWO CALLERS (#15761 Slice 2). This body was
+    ``validate_webhook_url``'s and nothing in it is webhook-shaped: the
+    questions it asks — is the scheme fetchable, does the URL carry
+    credentials, is the host a blocked name, is the address globally
+    routable — are the questions EVERY server-side fetch of a
+    caller-supplied URL must ask. So the document-ingestion ``url=`` arm
+    (``tortoise/document_ingest.py``, #15761) calls THIS function rather
+    than growing a second copy: two copies of an SSRF predicate drift
+    exactly as two copies of anything do, and the one that drifts is the
+    one nobody re-reads. ``label`` lets each caller keep its own noun in
+    the sentence ("webhook url" / "url") while the RULE stays here —
+    the same split :func:`resolve_global_addresses` makes between the
+    algorithm and the caller-owned wording.
 
     A tenant-supplied webhook URL is a server-side request to an address the
     tenant chose — i.e. exactly SSRF. This is the registration-time gate: it
@@ -1581,18 +1684,18 @@ def validate_webhook_url(url: str) -> str:
     predicate refuses is refused here.
     """
     if not isinstance(url, str) or not url:
-        raise ValueError("webhook url must be a non-empty string")
+        raise ValueError(f"{label} must be a non-empty string")
     if len(url) > MAX_WEBHOOK_URL_LEN:
         raise ValueError(
-            f"webhook url exceeds the {MAX_WEBHOOK_URL_LEN}-character cap")
+            f"{label} exceeds the {MAX_WEBHOOK_URL_LEN}-character cap")
 
     try:
         parts = urlsplit(url)
     except ValueError as e:  # malformed IPv6 literal / bad port
-        raise ValueError(f"webhook url is not parseable: {e}") from e
+        raise ValueError(f"{label} is not parseable: {e}") from e
     if parts.scheme not in ("http", "https"):
         raise ValueError(
-            f"webhook url scheme must be http or https, not "
+            f"{label} scheme must be http or https, not "
             f"{parts.scheme or '(none)'}")
     # Read userinfo through the ONE decoding rule (#3039) rather than by hand off
     # the urlsplit result: a raw `.username`/`.password` read is exactly the shape
@@ -1600,7 +1703,7 @@ def validate_webhook_url(url: str) -> str:
     from tortoise.config import parse_uri_userinfo
 
     if any(parse_uri_userinfo(url)):
-        raise ValueError("webhook url must not carry credentials (user:pass@)")
+        raise ValueError(f"{label} must not carry credentials (user:pass@)")
     try:
         # `.rstrip(".")`: a trailing dot is an FQDN spelling of the SAME name
         # (``localhost.`` resolves to loopback exactly as ``localhost`` does), so
@@ -1609,21 +1712,21 @@ def validate_webhook_url(url: str) -> str:
         host = (parts.hostname or "").strip().lower().rstrip(".")
         port = parts.port
     except ValueError as e:  # non-numeric / out-of-range port
-        raise ValueError(f"webhook url has an invalid port: {e}") from e
+        raise ValueError(f"{label} has an invalid port: {e}") from e
     if not host:
-        raise ValueError("webhook url has no host")
+        raise ValueError(f"{label} has no host")
     if port is not None and not 1 <= port <= 65535:
-        raise ValueError(f"webhook url port {port} is outside 1-65535")
+        raise ValueError(f"{label} port {port} is outside 1-65535")
     if host in _BLOCKED_WEBHOOK_HOSTS or host.endswith(_BLOCKED_WEBHOOK_HOST_SUFFIXES):
         raise ValueError(
-            f"webhook url host {host!r} is a local/private name — a webhook "
+            f"{label} host {host!r} is a local/private name — the "
             f"target must be a public address")
     # A bare single-label host (``http://db/``) is a container-network name on
     # every deployment we run on: it has no public DNS meaning. Public targets
     # are FQDNs (``hooks.example.com``) or public IP literals.
     if "." not in host and ":" not in host:
         raise ValueError(
-            f"webhook url host {host!r} is a single-label name — a webhook "
+            f"{label} host {host!r} is a single-label name — the "
             f"target must be a public host")
     literal = host[1:-1] if host.startswith("[") and host.endswith("]") else host
     try:
@@ -1644,9 +1747,21 @@ def validate_webhook_url(url: str) -> str:
             addr = None  # a DNS name: accepted HERE, judged at connect time (#8103)
     if addr is not None and not is_global_address(addr):
         raise ValueError(
-            f"webhook url host {host!r} is not a globally routable address "
+            f"{label} host {host!r} is not a globally routable address "
             f"(loopback/private/link-local/reserved targets are refused)")
     return url
+
+
+def validate_webhook_url(url: str) -> str:
+    """Validate an OUTBOUND webhook target (SSRF guard). Returns the URL.
+
+    The webhook door's own noun for :func:`validate_public_url`, which owns
+    the rule. Kept as a NAME because it is the published surface both halves
+    of the webhook SSRF control call (registration here, connect-time in
+    ``webhook_delivery._pinned_targets``), and because its callers should not
+    have to know that a document fetch now shares the predicate.
+    """
+    return validate_public_url(url, label="webhook url")
 
 
 # ── Publication redaction (public issue bodies / chat messages, #3293) ─────

@@ -301,6 +301,13 @@ kind_owner() { # kind -> the writer whose probes cover this kind's recovery (#31
     # reachability is a condition its own R2 read also tests.
     R2_UNLISTABLE|APP_DOWN|WATCHER_DOWN|SWEEP_CONFIG_ERROR|SWEEP_OFF_STALE|SWEEP_NO_COVERAGE|LIVENESS_NO_WORK)
       echo driver ;;
+    # #3412: the app-side ALERT PATH. Driver-owned because the driver is the
+    # only surface that reads `/status.alert_deferred` — the recovery evidence
+    # is "no deferral within the app's own window", measured from here. The app
+    # cannot clear it: the process that defers filings is the process whose
+    # channel is deaf, so its silence is not evidence of recovery.
+    ALERTER_DOWN)
+      echo driver ;;
     # #4994: the POOLED pool-stale incident. Driver-owned because the driver is
     # its filer AND the only surface whose probe covers its recovery (the
     # direct-R2 freshness leg, whole pool). It is deliberately NOT `STALE`: the
@@ -336,24 +343,113 @@ alert_key() { # kind id -> the canonical dedup key for this incident
   # #2844 (round-7 P2): canonicalization is for the EMPTY — subject-less — id
   # ONLY. `global` is this driver's pre-#2844 spelling of that same
   # subject-less incident, so it survives below as a legacy READ/DELETE alias
-  # (see alert_keys_all), but it is NOT canonicalized here: a real subject
-  # literally named `global` would then write `_.json` while the AlertStore's
-  # `_keys()` keeps `global.json` for it — two create-once points for ONE
-  # condition, the exact defect this PR exists to fix. Every PLATFORM call site
-  # therefore passes `""`, never the literal "global".
-  if [ -z "$id" ]; then id="_"; fi
-  printf 'ops/alerts/%s/%s.json\n' "$kind" "$id"
+  # (see alert_keys_all), but it is NOT canonicalized here. Every PLATFORM call
+  # site therefore passes `""`, never the literal "global".
+  if [ -z "$id" ]; then
+    printf 'ops/alerts/%s/_.json\n' "$kind"
+    return 0
+  fi
+  # #3402: a REAL subject whose NAME is a platform spelling writes the ESCAPED
+  # key, exactly as `AlertStore._key()` does. The platform spelling belongs to
+  # the subject-less incident, and one key for two incidents is the #2844 defect
+  # this pair exists to prevent; `#` is outside the id grammar, so no subject can
+  # spell this key. No call site passes a subject today (this driver files
+  # platform incidents only) — this is the CROSS-LANGUAGE contract with
+  # `AlertStore._keys()`, pinned by case 67, so the two writers cannot drift.
+  case "$id" in
+    global|_) printf 'ops/alerts/%s/%s#subject.json\n' "$kind" "$id" ;;
+    *) printf 'ops/alerts/%s/%s.json\n' "$kind" "$id" ;;
+  esac
 }
 alert_keys_all() { # kind id -> the canonical key + every legacy spelling
   local kind="$1" id="${2:-}"
   alert_key "$kind" "$id"
   # #2844: `global.json` is the pre-#2844 spelling of a SUBJECT-LESS incident,
-  # so it is a legacy alias of the EMPTY id only. A real subject literally named
-  # `global` (or `_`) owns its own single key outright — it is never an alias
-  # set, and must not drag `global.json` in as a sibling spelling.
+  # so it is a legacy alias of the EMPTY id only — never a sibling spelling of a
+  # real subject's own key.
   if [ -z "$id" ]; then
     printf 'ops/alerts/%s/global.json\n' "$kind"
+  elif [ "$id" = "global" ] || [ "$id" = "_" ]; then
+    # #3402: the same mirror for a REAL subject of that name — a pre-#3402
+    # sentinel for it lives AT the platform spelling, so that spelling is a
+    # legacy READ/DELETE alias of it. Orphaning it files a duplicate.
+    printf 'ops/alerts/%s/%s.json\n' "$kind" "$id"
   fi
+}
+body_subject() { # body -> the SUBJECT it names (empty for none); rc 1 when unattributable
+  # Both spellings of the same value: `team_id` is what this repo's writers
+  # stamp, `org_id` the name main's deployed writers used. A `team_id` that does
+  # not NAME a subject must fall through to `org_id`, exactly as it does in
+  # `AlertStore._owns_state` — else the two writers disagree about one body, and
+  # one adopts or deletes the other's sentinel.
+  #
+  # `named` states the rule in ONE place: a field names a subject only when it
+  # carries a NON-EMPTY STRING. That is what the store does, and it is NOT what
+  # jq's `//` does on its own (`//` falls through only on null/false, so the
+  # naive form reads `""`, `0`, `[]` or `{}` as an answer, while Python's `or`
+  # falls through on all of those and short-circuits on a truthy `true`).
+  #
+  # It FAILS on a body that cannot be attributed to anyone — not a JSON object
+  # (garbage, a truncated write, a bare `null`/array) or an EMPTY object — rather
+  # than printing "": `_read_json` yields `{}` for those bytes and `_owns_state`
+  # answers "claims nothing", so swallowing it here would make the driver own an
+  # object the store refuses — exactly the split-brain this predicate prevents.
+  local raw="${1:-}"
+  if [ -z "$raw" ]; then return 1; fi
+  printf '%s' "$raw" | jq -e -r '
+    def named: if type == "string" then . else "" end;
+    if type != "object" or length == 0 then error("not an attributable sentinel body")
+    else (.team_id | named) as $t
+      | if $t != "" then $t else (.org_id | named) end
+    end' 2>/dev/null
+}
+object_owner_state() { # id body -> 0 OWNED, 1 FOREIGN (names another), 2 UNATTRIBUTABLE
+  # The ONE body predicate, mirroring `AlertStore._owns_state`. An object's KEY
+  # cannot say which incident it belongs to when a real subject is named a
+  # platform spelling (`global`/`_`), so every adopt / delete / streak path asks
+  # this instead. THREE outcomes, because they have three different answers:
+  #
+  #   * OWNED          - this incident's: adopt it, count it, delete it.
+  #   * FOREIGN        - the body names ANOTHER incident: never adopt, overwrite,
+  #                      count or delete it.
+  #   * UNATTRIBUTABLE - not a JSON object, an empty object, or an empty string:
+  #                      it claims nothing, so it is neither a foreign claimant
+  #                      nor proof of ownership. Each caller states its policy,
+  #                      and they differ on purpose:
+  #                        ADOPT   takes OWNED and UNATTRIBUTABLE (the store takes
+  #                                the unattributable case too - `_read_json`
+  #                                folds it to `{}` and the create path treats
+  #                                that as nothing), and never FOREIGN.
+  #                        DELETE  removes everything except FOREIGN and a body
+  #                                it could not READ: an object that names nobody
+  #                                is not another incident's dedup point, so
+  #                                clearing it lets the next occurrence file.
+  #                        STREAK  reads and writes only OWNED - a count on an
+  #                                object we cannot attribute is not ours to move.
+  #
+  # The caller owns the fourth case, ABSENT, which is not a body at all:
+  # `r2_get_state` reports it (rc 1), so absence is never an occupancy claim.
+  local id="${1:-}" raw="${2:-}" bsubj
+  if [ -z "$raw" ]; then return 2; fi
+  if ! bsubj="$(body_subject "$raw")"; then return 2; fi
+  if [ -z "$id" ]; then
+    # The PLATFORM incident owns only a sentinel that names no subject.
+    if [ -z "$bsubj" ]; then return 0; fi
+    return 1
+  fi
+  case "$id" in
+    # A reserved NAME shares its spelling with the platform, so it owns only a
+    # sentinel that names IT.
+    global|_)
+      if [ "$bsubj" = "$id" ]; then return 0; fi
+      return 1 ;;
+    # Any other subject owns its own spelling outright - no other incident can
+    # spell it, so a sentinel there predating the field is still its own.
+    *) return 0 ;;
+  esac
+}
+object_owned_by() { # id body -> 0 only when PROVEN this incident's
+  object_owner_state "${1:-}" "${2:-}"
 }
 # ── #3146: recovery thresholds (hysteresis) ─────────────────────────────────
 # A single healthy poll must not clear an incident. Recovery is an explicit
@@ -391,7 +487,7 @@ recovery_streak_declared() { # kind -> the DECLARED window (no env overrides)
     # (this sweep never resolves an abuse kind; `notify.resolve_abuse_episode`
     # does), mirrored only so the two declarations cannot drift and the
     # cross-language contract test keeps ONE window policy.
-    R2_DOWN|R2_UNLISTABLE|APP_DOWN|WATCHER_DOWN|SWEEP_CONFIG_ERROR|SWEEP_OFF_STALE|SWEEP_NO_COVERAGE|POOL_STALE|PURGE_FAILED|RECONCILE_FAILED|STALE|NEVER_BACKED_UP|METADATA_LOST|BACKUP_SET_MISSING|DRIVER_DOWN|ENUM_DELTA|ABUSE_FLAG_RAISED|abuse_review_needed)
+    R2_DOWN|R2_UNLISTABLE|APP_DOWN|WATCHER_DOWN|SWEEP_CONFIG_ERROR|SWEEP_OFF_STALE|SWEEP_NO_COVERAGE|POOL_STALE|PURGE_FAILED|RECONCILE_FAILED|STALE|NEVER_BACKED_UP|METADATA_LOST|BACKUP_SET_MISSING|DRIVER_DOWN|ENUM_DELTA|ABUSE_FLAG_RAISED|abuse_review_needed|ALERTER_DOWN)
       echo 2 ;;
     # Everything else keeps the pre-#3146 behaviour (one healthy poll clears):
     # notably the human-triggered resolves and the app-owned kinds whose trigger
@@ -481,6 +577,10 @@ alert_streak_get() { # kind id -> the highest healthy_streak across spellings
   local kind="$1" id="${2:-}" k body n best=0
   while IFS= read -r k; do
     body="$(r2_get "$k")"
+    # #3402: a spelling can hold ANOTHER incident's sentinel (a real subject
+    # named `global`/`_` lives at the platform's). Reading its recovery count
+    # would let the platform's healthy readings clear that team's window.
+    object_owned_by "$id" "$body" || continue
     # `.fresh_streak` is the driver's pre-generalization spelling (#4994), read
     # as a fallback for one deploy cycle: an object written by the still-deployed
     # driver must not read as "no count" and clear a window early.
@@ -498,6 +598,9 @@ alert_streak_set() { # kind id n -> 0 when a count WAS persisted, 1 when none co
   if [ "${AWS_CLI_MISSING:-0}" = "1" ]; then return 1; fi
   while IFS= read -r k; do
     body="$(r2_get "$k")"
+    # #3402: never write a recovery count into ANOTHER incident's sentinel — the
+    # mirror of the read guard above (a fabricated count clears the wrong window).
+    object_owned_by "$id" "$body" || continue
     # Never fabricate a count on an object that cannot carry one: a placeholder
     # (filing deferred) or an unreadable body writes NOTHING. An unreadable body
     # must never be read as "the count is 0 either way", because it could
@@ -549,6 +652,31 @@ r2_put_once() { # key body_file -> 0 created, 1 already exists, 2 UNRESOLVED (lo
 }
 r2_get() { # key -> body (empty on failure)
   aws s3api get-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>/dev/null || true
+}
+r2_get_state() { # key -> body on stdout; rc 0 read OK, 1 ABSENT, 2 READ FAILED
+  # `r2_get` collapses ABSENT, UNREADABLE and a genuinely empty body into "", and
+  # a caller deciding whether an object is SAFE TO ADOPT OR DELETE needs the three
+  # told apart (#3402): an absent key is nothing to do, a failed read means
+  # ownership is UNKNOWN (never take it), and an empty body claims nothing.
+  # NoSuchKey is the only absence signal the CLI gives; everything else is a
+  # failure, so an unmodelled error falls to 2 — the direction that keeps the
+  # object.
+  local out err
+  # stderr goes to its own file so the BODY stays pure on the success path (a CLI
+  # warning merged into it would fail the JSON parse and read as unattributable).
+  err="${TMPDIR:-/tmp}/r2-get-state.$$.err"
+  if out="$(aws s3api get-object --endpoint-url "$R2_ENDPOINT" \
+      --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>"$err")"; then
+    rm -f "$err"
+    printf '%s' "$out"
+    return 0
+  fi
+  out="$(cat "$err" 2>/dev/null || true)"
+  rm -f "$err"
+  case "$out" in
+    *NoSuchKey*|*"404"*) return 1 ;;
+  esac
+  return 2
 }
 r2_delete() { # key — delete-to-resolve (the alert_store lifecycle contract)
   aws s3api delete-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" >/dev/null 2>&1 || true
@@ -671,8 +799,16 @@ gh_find_open() { # kind id(subject) -> open issue number, "" when none, $GH_SEAR
         | select($t | startswith($p))
         | ($t[($p | length):]) as $rest
         | select(
-            if ($id == "" or $id == "global") then
-              ($rest == "" or ($rest | startswith(" — ")))
+            if ($id == "") then
+              # #3402: a tail whose first segment is a PLATFORM SPELLING is the
+              # title of a REAL subject (DR KIND — global), not of this
+              # subject-less incident, and adopting it would close that issue.
+              # Platform prose tails never start with a bare reserved name
+              # (enabled=false…, 3 team …). Mirrors
+              # github_issue.incident_title_matches.
+              ($rest == "") or
+              (($rest | startswith(" — ")) and
+               (((($rest | ltrimstr(" — ")) | split(" — ")[0]) | . != "_" and . != "global")))
             else
               ($rest | startswith(" — "))
               and (($rest | ltrimstr(" — ") | split(" — ")[0]) == $id)
@@ -778,7 +914,7 @@ gh_record_occurrence() { # number kind id
 }
 gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
   [ -n "$GH_TOKEN" ] || return 0
-  local kind="${3:-}" id="${4:-}" code=""
+  local kind="${3:-}" id="${4:-}" code="" _ost=0
   # #3907 review (P2) / #3029-#3031 class, cycle-2 review P1 — the shell twin of
   # the Python fix in alert_store.resolve_incident. The pre-fix close was
   # `curl … >/dev/null 2>&1 || true`, so a 403/5xx (or a transport failure) left
@@ -810,8 +946,41 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
     # #2844: delete EVERY spelling of this incident's sentinel. Deleting one and
     # leaving the other strands it holding a closed issue's number, and the next
     # detection re-files the incident that was just resolved.
-    local _k
-    while IFS= read -r _k; do r2_delete "$_k"; done < <(alert_keys_all "$kind" "$id")
+    # #3402: never delete an object whose BODY belongs to another incident —
+    # that is that incident's sentinel, and deleting it strands its OPEN issue
+    # (the next recurrence then files a duplicate, #2844 inverted).
+    local _k _body
+    while IFS= read -r _k; do
+      _body="$(r2_get_state "$_k")" && _st=0 || _st=$?
+      if [ "$_st" = "1" ]; then
+        # ABSENT: the alias set names a spelling this incident routinely does not
+        # hold (one of `_.json`/`global.json`), and absence is not a suspected
+        # foreign sentinel — silence here, or the guard cries wolf on EVERY
+        # resolve and the real cross-talk warning becomes indistinguishable.
+        continue
+      fi
+      if [ "$_st" = "2" ]; then
+        # The READ failed, so ownership is unknown — and taking another
+        # incident's sentinel on a failed read is unrecoverable cross-talk (its
+        # OPEN issue stranded, a duplicate on its next recurrence). Keep it and
+        # say so.
+        log "resolve: keeping ${_k} — its body could not be read, so it is not proven to be this incident's"
+        continue
+      fi
+      # Delete-to-resolve unless the body names ANOTHER incident: that is the one
+      # case where removing the object strands somebody else's open issue (a
+      # duplicate on its next recurrence). An UNATTRIBUTABLE body names nobody,
+      # so it is not another incident's dedup point (a sentinel that dedups
+      # anything carries kind+issue_number) — removing it lets the next
+      # occurrence file cleanly instead of adopting a corrupt object. A body
+      # we could not READ is handled above and kept.
+      object_owner_state "${id:-}" "$_body" && _ost=0 || _ost=$?
+      if [ "$_ost" = "1" ]; then
+        log "resolve: keeping ${_k} — its sentinel names ANOTHER incident (#3402)"
+        continue
+      fi
+      r2_delete "$_k"
+    done < <(alert_keys_all "$kind" "$id")
   fi
   return 0
 }
@@ -977,7 +1146,7 @@ gh_create_issue() { # <title> <body> -> issue number on stdout, "" when UNFILED
   printf '%s' "$n"
 }
 file_alert() { # kind title body dedup_id
-  local kind="$1" title="$2" body="$3" id="$4" num="" tmp="" issue_num="" key="" filed=0 rc=0
+  local kind="$1" title="$2" body="$3" id="$4" num="" tmp="" issue_num="" key="" filed=0 rc=0 _ost=0
   LOUD=1
   # #12135: the dedup object is created with `aws s3api put-object`. Without the
   # CLI this used to reach r2_put_once, fail there, and report "conditional write
@@ -1007,10 +1176,29 @@ file_alert() { # kind title body dedup_id
   # may already hold this incident under a DIFFERENT spelling. Consult every
   # spelling BEFORE creating ours, or one condition gets two create-once points
   # and each writer files its own issue.
-  local _k alias_num=""
+  local _k alias_num="" _body="" _bsubj=""
   while IFS= read -r _k; do
     if [ "$_k" = "$key" ]; then continue; fi
-    alias_num="$(printf '%s' "$(r2_get "$_k")" | jq -r '.issue_number // empty' 2>/dev/null || true)"
+    _body="$(r2_get "$_k")"
+    # An empty read cannot yield an issue number to adopt and nothing may be
+    # assumed about it — skip rather than claim it (#3402).
+    if [ -z "$_body" ]; then continue; fi
+    # #3402: the body decides WHOSE object it is, with the same three outcomes
+    # every other caller uses. FOREIGN is never adopted (a real subject called
+    # `global`/`_` lives at the platform spelling, and adopting it would silence
+    # that team's filing); UNATTRIBUTABLE claims nothing, so it is not adopted
+    # AND not reported as a claimant — naming a phantom second incident for a
+    # corrupt object sends triage after the wrong thing.
+    object_owner_state "${id:-}" "$_body" && _ost=0 || _ost=$?
+    if [ "$_ost" = "1" ]; then
+      log "dedup: ${kind} not adopting ${_k} — its sentinel names ANOTHER incident (#3402)"
+      continue
+    fi
+    if [ "$_ost" = "2" ]; then
+      log "dedup: ${kind} not adopting ${_k} — its body could not be attributed to any incident (#3402)"
+      continue
+    fi
+    alias_num="$(printf '%s' "$_body" | jq -r '.issue_number // empty' 2>/dev/null || true)"
     if [ -n "$alias_num" ] && [ -z "${alias_num//[0-9]/}" ] && gh_issue_open "$alias_num"; then
       log "dedup: ${kind} already tracked by open issue #${alias_num} (alias ${_k}) — no-op"
       # #3146: this is the driver's choke point for "the condition is still
@@ -1023,14 +1211,85 @@ file_alert() { # kind title body dedup_id
       return 0
     fi
   done < <(alert_keys_all "$kind" "$id")
-  printf '{"kind":"%s","issue_number":null,"filed_at":"%s"}' "$kind" "$(date -u +%FT%TZ)" > "$tmp"
+  # #3402: `team_id` is stamped with the id the object is written FOR — empty for
+  # the platform, which is every call site today — so "names no subject" means
+  # "the platform's object" rather than "any object the driver wrote", and a
+  # REAL subject named `global`/`_` is distinguishable from the platform incident
+  # it shares a key with. It is stamped even on an empty-subject write because the
+  # field must always be AUTHORITATIVE: a reserved-name subject's escaped key that
+  # carried `team_id:""` would be owned by nobody and churn between spellings.
+  printf '{"kind":"%s","issue_number":null,"filed_at":"%s","team_id":"%s"}' "$kind" "$(date -u +%FT%TZ)" "${id:-}" > "$tmp"
   # #3032: three outcomes, not two — 0 created, 1 already exists (the 412
   # race), 2 dedup UNRESOLVED (unsupported conditional write + no provable
   # object). Only 0/1 may proceed; 2 must never reach the search-only path.
-  if r2_put_once "$key" "$tmp"; then
-    rc=0
-  else
-    rc=$?
+  #
+  # #3402: take the create-once point on the first spelling this incident OWNS —
+  # created here, or an existing object whose BODY is this incident's
+  # (`object_owner_state`). The canonical spelling can hold a DIFFERENT incident's
+  # sentinel (a real subject named `_`/`global` wrote the platform's own key
+  # before the escape existed); adopting that would never file this incident, and
+  # backfilling would overwrite the other one. The platform has two spellings, so
+  # the next one is normally free.
+  rc=2
+  _done=""
+  _foreign=""
+  _unreadable=""
+  for _cand in $(alert_keys_all "$kind" "$id"); do
+    if r2_put_once "$_cand" "$tmp"; then
+      rc=0
+      key="$_cand"
+      _done=1
+      break
+    else
+      rc=$?
+    fi
+    if [ "$rc" = "2" ]; then _done=1; break; fi
+    _body="$(r2_get_state "$_cand")" && _st=0 || _st=$?
+    if [ "$_st" = "2" ]; then
+      # `r2_put_once` said the object EXISTS and the READ failed, so its body
+      # (and therefore whose sentinel it is) is unknown. Adopting or overwriting
+      # it would take another incident's only dedup point — try the next
+      # spelling instead, exactly as `gh_close` does before a delete.
+      log "dedup: ${kind} spelling ${_cand} exists but its body could not be read (#3402) — leaving it and trying this incident's next spelling"
+      _unreadable=1
+      rc=2
+      continue
+    fi
+    if [ "$_st" = "0" ]; then
+      object_owner_state "${id:-}" "$_body" && _ost=0 || _ost=$?
+      if [ "$_ost" = "1" ]; then
+        log "dedup: ${kind} spelling ${_cand} holds ANOTHER incident's sentinel (#3402) — trying this incident's next spelling"
+        _foreign=1
+        rc=2
+        continue
+      fi
+      # OWNED (0) or UNATTRIBUTABLE (2): take the create-once point here.
+      # The store takes the unattributable case too (`_read_json` folds it to
+      # `{}` and the create path treats that as nothing), so a body the driver
+      # cannot parse must never be reported as another incident's — that
+      # refusal would defer this incident's filing forever, hourly, on garbage.
+    fi
+    # Nothing there (the 412 winner vanished: `_st` = 1), an empty body, or this
+    # incident's own sentinel — take the create-once point here.
+    key="$_cand"
+    _done=1
+    break
+  done
+  if [ -z "$_done" ] && [ "$rc" = "2" ] && { [ -n "$_foreign" ] || [ -n "$_unreadable" ]; }; then
+    # Every spelling is unusable. There is no honest create-once point left, and
+    # adopting (or overwriting) one is exactly the corruption this guard
+    # prevents — refuse LOUDLY instead, naming the reason that was OBSERVED: a
+    # failed read is NOT evidence of a foreign writer, and diagnosing an R2 read
+    # fault as "another incident holds the key" sends the operator to the wrong
+    # surface.
+    if [ -n "$_unreadable" ]; then
+      fail "dedup: could not establish a dedup point for ${kind}/${id:-_} — a spelling exists but its body could not be read (#3402); refusing to adopt or overwrite what was not proven ours; filing DEFERRED"
+    else
+      fail "dedup: every spelling of ${kind}/${id:-_} is occupied by ANOTHER incident's sentinel (#3402) — refusing to adopt or overwrite it; filing DEFERRED"
+    fi
+    LOUD=1
+    rm -f "$tmp"
+    return 0
   fi
   if [ "$rc" = "2" ]; then
     fail "dedup unresolved for ${kind}/${id:-_} — refusing to continue on search-only dedup"
@@ -1065,8 +1324,10 @@ file_alert() { # kind title body dedup_id
       # DIAGNOSTIC ONLY: resolution authority is decided by KIND_OWNERS ALONE,
       # here (`resolve_global`) and in the store (`resolve_incident`), never by
       # this field — there is deliberately no provenance exception.
+      # #3402: `team_id` names the id this object is written for — see the
+      # create-once write above.
       _w=""; [ "$filed" = "1" ] && _w=',"writer":"driver"'
-      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
+      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":"%s"}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" "${id:-}" > "$tmp"
       aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
         --key "$key" --body "$tmp" >/dev/null 2>&1 || true
       telegram "🚨 DR alert: ${kind} — issue #${num}"
@@ -1107,7 +1368,7 @@ file_alert() { # kind title body dedup_id
     fi
     if [ -n "$num" ]; then
       _w=""; [ "$filed" = "1" ] && _w=',"writer":"driver"'
-      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
+      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":"%s"}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" "${id:-}" > "$tmp"
       aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
         --key "$key" --body "$tmp" >/dev/null 2>&1 || true
       telegram "🚨 DR alert: ${kind} — issue #${num}"
@@ -2199,6 +2460,242 @@ if [ "$ANALYTICS_INTENDED" = "true" ] && [ -n "$ANALYTICS_THRESHOLD_INT" ]; then
   fi
 else
   log "analytics heartbeat unknown/unconfigured (configured=${ANALYTICS_CONFIGURED} intended=${ANALYTICS_INTENDED}) — leaving ANALYTICS_SINK_DEGRADED unchanged"
+fi
+
+# ── 1d. the app-side ALERT PATH (#3412) — NOT gated on the sweep switch ─────
+# #3033 left ALERTER_DOWN writer-less because no app-side health signal existed;
+# #3412 is that signal. When the app's GitHub SEARCH fails, `_become_filer`
+# DEFERS the filing (#3029: a failed search is not "no incident") and logs at
+# ERROR — so a persistent search failure (its ~30 req/min quota exhausting under
+# a per-graph incident burst) leaves the whole app-side alert path DEAF while
+# every heartbeat stays perfectly healthy. The app records each deferral and
+# publishes it as `.alert_deferred`; this arm is the reader that files.
+#
+# Runs BEFORE the enabled gate for the #3820 D5a reason (the analytics arm's
+# precedent): a deliberate backups pause must not be able to hide a dead alert
+# channel — a paused deployment still wants to page when something else breaks.
+#
+# ⛔ An ABSENT block or an UNMEASURED age (`age_s: null` — no deferral since boot,
+# which includes every freshly deployed process) never FILES. Neither is evidence
+# that the path recovered, so neither can manufacture an incident: the app
+# publishes a last-DEFERRAL stamp, so "no deferrals" cannot be distinguished from
+# "no filing was attempted".
+#
+# ⚠️ An UNUSABLE window is deliberately NOT in that set, and reading the three
+# shapes as one invariant is how the fallback below gets deleted as dead code:
+# `window_s` null/0/non-numeric falls back to the driver's own
+# ALERT_DEFERRED_WINDOW_MIN and the arm then FILES OR RESOLVES on the measured
+# age (a window of 0 must not read as "never degraded"), disclosing the
+# substitution in the body. Only an absent block or an unmeasurable AGE is inert.
+#
+# The RESOLVE arm has exactly TWO extensions, and they are the only two: a measured
+# age older than window + one observation cycle, and a process that has been up
+# longer than that bound having deferred NOTHING (`count: 0`, `age_s: null`).
+# `absent` and `unknown` resolve nothing, ever.
+# `now - last DEFERRAL`, so `age_s > bound` says "nothing has been deferred for
+# three watcher polls AND one full driver run" — which is this signal's only
+# recovery measurement, not a claim that a search succeeded.
+#
+# ⚠️ The bound is window + ONE OBSERVATION CYCLE (`ALERT_DEFERRED_OBSERVATION_S`),
+# not the window alone. This driver OBSERVES the block once per RUN, and the
+# sweep's own incidents are filed AFTER this arm has read `/status`
+# (`POST /backups/sweep` is a later step of the same run), so a deferral emitted
+# by the sweep is first seen a full run interval later — at an age of roughly
+# `interval - sweep offset`. The workflow measures the server-side sweep at
+# ~19-34 min, which lands that age at ~26-41 min: it straddles the app's 30 min
+# window and, on a fast sweep, EXCEEDS it — and read against the window alone the
+# arm then took the RESOLVE branch, which no-ops when nothing is open, so an
+# ALERTER_DOWN for a sweep-only kind could never be FILED at all (#15957 review
+# P1). A bound may delay a CLEAR, never the alert (#3146).
+# ⛔ Do NOT "fix" that with a success stamp recorded on the app side: the success
+# path is only reached while an incident is being filed, so such a stamp ages out
+# in exactly the same quiet window and would strand ALERTER_DOWN OPEN forever —
+# an inert enforcer in place of a bounded measurement (#15957 review).
+# ⛔ THREE shapes, deliberately distinguished (#15957 review): `absent` (no
+# block), `null` (the app's own "no deferral since boot") and `unknown` (an age
+# this driver cannot measure — a PRESENT value it cannot parse, OR a MISSING
+# `age_s` key; schema drift of either kind). The sibling analytics
+# arm above states the rule explicitly — *a shape we cannot compare is NOT the
+# same state as an ABSENT age* — and collapsing them here made a drifted
+# `age_s` ("120", or an exponent form) leave this instrument permanently inert
+# while the log read exactly like a healthy fresh deploy: the silent-inertness
+# class #3033 exists to end. The MESSAGE distinguishes them, and so does the
+# DECISION: `absent` and `unknown` never resolve; `null` resolves only in the
+# `count: 0` + uptime-past-the-bound shape (see the arm).
+# ⛔ `has("age_s")` is load-bearing: `.alert_deferred.age_s` is `null` BOTH when
+# the key is explicitly null and when it is MISSING, so without it a block whose
+# key was dropped or renamed (`age_seconds`) classified as the app's own "no
+# deferral since boot" — and then closed a live incident on the shape that proves
+# the block is not the app's (#15957 review). A missing key is `unknown`.
+ALERT_DEFERRED_AGE_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred|type) != "object" then "absent" elif (.alert_deferred|has("age_s")|not) then "unknown" elif (.alert_deferred.age_s|type) == "number" then (.alert_deferred.age_s|tostring) elif (.alert_deferred.age_s) == null then "null" else "unknown" end' 2>/dev/null || echo absent)"
+ALERT_DEFERRED_WINDOW_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.window_s|type)=="number" then (.alert_deferred.window_s|tostring) else "null" end' 2>/dev/null || echo null)"
+ALERT_DEFERRED_COUNT="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.count|type)=="number" then (.alert_deferred.count|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
+# `uptime_s` disambiguates `age_s: null` — see the resolve arm at the end of §1d.
+ALERT_DEFERRED_UPTIME_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.uptime_s|type)=="number" then (.alert_deferred.uptime_s|tostring) else "null" end' 2>/dev/null || echo null)"
+ALERT_DEFERRED_LAST_ERROR="$(redact "$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.last_error|type)=="string" then .alert_deferred.last_error else "unknown" end' 2>/dev/null || echo unknown)")"
+# The NUMERIC discriminator, and the reason it exists (#15957 review): the app
+# wraps EVERY GitHub failure into one exception type, so `last_error` publishes
+# the SAME string for an expired PAT (401), a quota (403/429) and a transport
+# fault (0). Keying the triage on the type name told an operator to choose
+# between two branches it cannot distinguish.
+ALERT_DEFERRED_LAST_ERROR_STATUS="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.last_error_status|type)=="number" then (.alert_deferred.last_error_status|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
+case "$ALERT_DEFERRED_LAST_ERROR_STATUS" in ''|*[!0-9]*) ALERT_DEFERRED_LAST_ERROR_STATUS=unknown ;; esac
+# `last_at` is interpolated STRAIGHT into the filed body, so it takes the same
+# type-check every other published field takes plus `redact` — the raw blob below
+# does not cover it. Today the app writes an ISO stamp; a rolling-deploy revision,
+# a proxy or an error body shaped as JSON is not assumed to.
+ALERT_DEFERRED_LAST_AT="$(redact "$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.last_at|type)=="string" then .alert_deferred.last_at else "unknown" end' 2>/dev/null || echo unknown)")"
+# The block is PUBLISHED into a public issue body, so it takes the same redaction
+# the other published blobs do. Belt and braces as of this writing — every field
+# is an app-generated name or a number — and it keeps that true if one ever
+# becomes free text.
+ALERT_DEFERRED_SAFE="$(redact "$(printf '%s' "$STATUS" | jq -c '.alert_deferred // null' 2>/dev/null || echo null)")"
+# Integer second counts by the analytics arm's rules: a fractional value is
+# TRUNCATED (never rounded up into a false stale reading) and an absurd-length
+# digit string is treated as unmeasurable rather than fed to `[ -le ]`.
+ALERT_DEFERRED_AGE_INT=""
+case "$ALERT_DEFERRED_AGE_S" in
+  absent|null|unknown) ;;
+  *) case "$ALERT_DEFERRED_AGE_S" in
+       ''|*[!0-9.]*|*.*.*) ;;
+       *) ALERT_DEFERRED_AGE_INT="${ALERT_DEFERRED_AGE_S%%.*}"
+          [ "${#ALERT_DEFERRED_AGE_INT}" -le 18 ] || ALERT_DEFERRED_AGE_INT="" ;;
+     esac ;;
+esac
+ALERT_DEFERRED_WINDOW_INT=""
+case "$ALERT_DEFERRED_WINDOW_S" in
+  null) ;;
+  *) case "$ALERT_DEFERRED_WINDOW_S" in
+       ''|*[!0-9.]*|*.*.*) ;;
+       *) ALERT_DEFERRED_WINDOW_INT="${ALERT_DEFERRED_WINDOW_S%%.*}"
+          [ "${#ALERT_DEFERRED_WINDOW_INT}" -le 18 ] || ALERT_DEFERRED_WINDOW_INT="" ;;
+     esac ;;
+esac
+ALERT_DEFERRED_UPTIME_INT=""
+case "$ALERT_DEFERRED_UPTIME_S" in
+  null) ;;
+  *) case "$ALERT_DEFERRED_UPTIME_S" in
+       ''|*[!0-9.]*|*.*.*) ;;
+       *) ALERT_DEFERRED_UPTIME_INT="${ALERT_DEFERRED_UPTIME_S%%.*}"
+          [ "${#ALERT_DEFERRED_UPTIME_INT}" -le 18 ] || ALERT_DEFERRED_UPTIME_INT="" ;;
+     esac ;;
+esac
+ALERT_DEFERRED_WINDOW_NOTE=""
+if [ -z "$ALERT_DEFERRED_WINDOW_INT" ] || [ "$ALERT_DEFERRED_WINDOW_INT" -le 0 ]; then
+  # The app OWNS the window (published beside the counters so the two cannot
+  # drift), but a window of 0 or an absent one means "never degraded" — a
+  # fail-OPEN reading of a channel that just told us it is deaf. Fall back to
+  # this driver's own bound and SAY SO in the body.
+  ALERT_DEFERRED_WINDOW_INT="${ALERT_DEFERRED_WINDOW_MIN:-30}"
+  case "$ALERT_DEFERRED_WINDOW_INT" in ''|*[!0-9]*) ALERT_DEFERRED_WINDOW_INT=30 ;; esac
+  # ⛔ A LEADING ZERO MAKES `$(( ))` READ THE KNOB AS OCTAL, and "08" is a hard
+  # ERROR — under this driver's `set -euo pipefail` it ABORTS the run before the
+  # sweep, rather than "leaving the string in place" (measured: `set -e; x=$(( 08
+  # * 60 ))` exits 1 and the following statement never runs; an earlier version
+  # of this comment claimed a fall-through and a resolved incident, which bash
+  # does not do). "030" is the other half and it IS silent: it becomes 24
+  # minutes. Both are the fail-CLOSED/FAIL-OPEN pair this arm must not have, so
+  # strip the zeros — this driver's own minute-knob idiom, see WATCHER_STALE_MIN
+  # — and length-cap BEFORE the multiply, so the multiply can only ever see a
+  # bounded decimal.
+  ALERT_DEFERRED_WINDOW_INT="${ALERT_DEFERRED_WINDOW_INT#"${ALERT_DEFERRED_WINDOW_INT%%[!0]*}"}"
+  [ -n "$ALERT_DEFERRED_WINDOW_INT" ] || ALERT_DEFERRED_WINDOW_INT=0
+  [ "${#ALERT_DEFERRED_WINDOW_INT}" -le 6 ] || ALERT_DEFERRED_WINDOW_INT=0
+  [ "$ALERT_DEFERRED_WINDOW_INT" -gt 0 ] || ALERT_DEFERRED_WINDOW_INT=30
+  ALERT_DEFERRED_WINDOW_INT=$(( ALERT_DEFERRED_WINDOW_INT * 60 ))
+  ALERT_DEFERRED_WINDOW_NOTE=" — the app published window_s=${ALERT_DEFERRED_WINDOW_S}, which is not a usable window, so the driver's own ${ALERT_DEFERRED_WINDOW_INT}s bound applies"
+fi
+#: How long this driver needs to OBSERVE the block again — see the arm comment
+#: above. ⛔ It tracks this driver's SCHEDULE (`cron: '17 * * * *'` in
+#: `.github/workflows/registry-backup-cron.yml`, hourly); the harness pins that
+#: pair, so changing the schedule without this number reds a test instead of
+#: silently tightening the bound.
+ALERT_DEFERRED_OBSERVATION_S=3600
+ALERT_DEFERRED_BOUND_INT=$(( ALERT_DEFERRED_WINDOW_INT + ALERT_DEFERRED_OBSERVATION_S ))
+# The triage sentence is chosen from the STATUS CODE, never from the type name —
+# see the extraction above. `unknown` says so rather than guessing.
+case "$ALERT_DEFERRED_LAST_ERROR_STATUS" in
+  401) ALERT_DEFERRED_TRIAGE="HTTP 401 UNAUTHORIZED — \`DR_ISSUES_PAT\` expired or was revoked: mint a new token with \`issues: write\` and search scope. This also stops filing AND closing, so no incident of any kind is reaching GitHub." ;;
+  403) ALERT_DEFERRED_TRIAGE="HTTP 403 FORBIDDEN — ambiguous on GitHub by design: it is EITHER the search API's ~30 req/min budget exhausting under a filing burst (in which case a REAL incident is already in progress and unreported) OR a \`DR_ISSUES_PAT\` that has lost a scope. Check whether a burst is in progress before choosing; re-minting the token is the other branch." ;;
+  404) ALERT_DEFERRED_TRIAGE="HTTP 404 NOT FOUND — \`GH_REPO\`/the search scope points at a repository the credential cannot see: check the repo slug and the token's repository access." ;;
+  429) ALERT_DEFERRED_TRIAGE="HTTP 429 — the search API's ~30 req/min budget is exhausting under a filing burst, so a REAL incident is already in progress and unreported: look for it while the budget recovers." ;;
+  0) ALERT_DEFERRED_TRIAGE="transport failure (no HTTP status) — the API was never reached, so neither the token nor the quota is implicated: check egress/DNS from the app before touching credentials." ;;
+  unknown) ALERT_DEFERRED_TRIAGE="the app published no numeric status, so this fault is not an HTTP one (or the app predates \`.last_error_status\`): read the exception TYPE below, and the app's own ERROR log line, which is where the code appears." ;;
+  *) ALERT_DEFERRED_TRIAGE="HTTP ${ALERT_DEFERRED_LAST_ERROR_STATUS} — read the exception TYPE below and the app's own ERROR log line for the code-specific cause." ;;
+esac
+if [ -n "$ALERT_DEFERRED_AGE_INT" ]; then
+  # TWO probes, not one (#15957 review, the analytics arm's rule above): the
+  # comparison must be observed to have SUCCEEDED before it decides anything, and
+  # a comparison ERROR must never fall into the resolve arm. Both operands are
+  # digit-validated above, so this is the backstop, not the common path.
+  if [ "$ALERT_DEFERRED_AGE_INT" -le "$ALERT_DEFERRED_BOUND_INT" ]; then
+    log "alert path DEFERRED a filing ${ALERT_DEFERRED_AGE_INT}s ago (window ${ALERT_DEFERRED_WINDOW_INT}s + ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle, count=${ALERT_DEFERRED_COUNT}) — filing ALERTER_DOWN (job red)"
+    # ⛔ The paragraphs are built with `$'\n\n'` SEGMENTS, not `\n\n` inside the
+    # double-quoted text: a double-quoted bash string does not expand `\n` (only
+    # `$`, backtick, `"`, `\` and a real newline are escapes there), so the body
+    # reached `jq` as the two literal characters `\` `n` and the filed issue
+    # rendered as ONE line with visible backslash-n — the triage doc an operator
+    # reads mid-outage (#15957 review). The other bodies in this driver either
+    # avoid newlines or go through `printf`, which does expand them.
+    file_alert ALERTER_DOWN "[DR] ALERTER_DOWN — the app's alert path deferred filing" \
+      "The app DEFERRED an incident filing ${ALERT_DEFERRED_AGE_INT}s ago — inside its own ${ALERT_DEFERRED_WINDOW_INT}s degraded window, or within the ${ALERT_DEFERRED_OBSERVATION_S}s this driver needs to observe the block again — and has deferred ${ALERT_DEFERRED_COUNT} time(s) since it started (last at ${ALERT_DEFERRED_LAST_AT})${ALERT_DEFERRED_WINDOW_NOTE}."$'\n\n'"**What this means: the app cannot file its own alerts.** \`_become_filer\` defers when its GitHub SEARCH fails (#3029: a failed search is not \"no incident\") **or when the CREATE it needs is refused** (a search can succeed while every write 403s), so every app-side incident — STALE, NEVER_BACKED_UP, DATA_LOSS_CANDIDATE, P0_GUARD_FAIL — is currently SILENT. A backup failure will not page while this is open, and the watcher/driver heartbeats stay healthy throughout: the channel is dead, not the pipeline."$'\n\n'"**Triage:** read \`last_error_status\` on \`/status.alert_deferred\`: ${ALERT_DEFERRED_TRIAGE} The exception TYPE is \`${ALERT_DEFERRED_LAST_ERROR}\`. The deferral retries on every poll, so nothing is permanently lost — but nothing is REPORTED until this clears."$'\n\n'"Raw block: \`${ALERT_DEFERRED_SAFE}\`"$'\n\n'"Runbook: docs/ops/registry-backup-dr.md" ""
+  elif [ "$ALERT_DEFERRED_AGE_INT" -gt "$ALERT_DEFERRED_BOUND_INT" ] 2>/dev/null; then
+    resolve_global ALERTER_DOWN "Resolved — no deferred filing within the app's ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle (last deferral ${ALERT_DEFERRED_AGE_INT}s ago, count=${ALERT_DEFERRED_COUNT})."
+  else
+    log "alert path age/bound NOT COMPARABLE (age=${ALERT_DEFERRED_AGE_INT} bound=${ALERT_DEFERRED_BOUND_INT}) — leaving ALERTER_DOWN unchanged"
+  fi
+else
+  # No deferral since this process booted. That is UNMEASURED for the FILE
+  # direction — an older app during a rolling deploy carries no block, and a
+  # freshly started process has not tried to file yet — so it must never
+  # GENERATE an incident.
+  #
+  # ⚠️ But it is also exactly what a HEALTHY process reports for ever, and the
+  # counters are per-PROCESS (`Dockerfile.hosted` runs one uvicorn with no
+  # `--workers`, and `deploy-hosted.yml` redeploys on every push touching
+  # `tortoise/**`). So a deploy that lands WHILE ALERTER_DOWN is open wipes the
+  # counters, and with no age to age out the incident would be stranded OPEN
+  # permanently — alert rot, against this runbook's own rule that every kind
+  # must have a resolution path. The next genuine deafness would then be ADOPTED
+  # by `file_alert` rather than filed, and the adopt path sends no Telegram, so
+  # the human channel would be silent for that episode.
+  #
+  # UPTIME is the discriminator: a process up longer than window + one
+  # observation cycle that has deferred NOTHING has had a full cycle in which it
+  # filed nothing. A crash-looping process never reaches the bound, so it never
+  # clears anything (which is why the app publishes `uptime_s` rather than the
+  # driver guessing from wall-clock age).
+  #
+  # ⛔ `count` takes the SAME digit/truncation path as `age_s`/`window_s`/
+  # `uptime_s` below (#15957 review): it was the one numeric field compared as a
+  # raw STRING, so a drifted rendering (`0.0`, or `"0"`) never matched `= "0"`
+  # and this escape hatch — the ONLY clear available on a null-age shape — went
+  # permanently inert, which is the alert-rot direction the arm exists to close.
+  # An unparseable count normalises to EMPTY, which cannot resolve: fail-closed.
+  ALERT_DEFERRED_COUNT_INT=""
+  case "$ALERT_DEFERRED_COUNT" in
+    ''|*[!0-9.]*|*.*.*) ;;
+    *) ALERT_DEFERRED_COUNT_INT="${ALERT_DEFERRED_COUNT%%.*}"
+       [ "${#ALERT_DEFERRED_COUNT_INT}" -le 18 ] || ALERT_DEFERRED_COUNT_INT="" ;;
+  esac
+  # ⛔ And this arm is for `age_s: null` ONLY — the app's own "no deferral since
+  # boot". `unknown` (an age this driver cannot measure: a PRESENT value it cannot
+  # parse — schema drift, a rewritten block, a proxy error body shaped as JSON —
+  # OR a MISSING key) must NOT enter it. Doing
+  # so CLOSES a live incident and deletes its dedup sentinel on a shape that just
+  # proved the channel is not reporting normally, and the alert then flips ✅/🚨
+  # every run. It is the rule the analytics arm above states: a
+  # present-but-unmeasurable measurement is not an absent one.
+  # Measured before this gate existed: `age_s:"abc"`, `count:0`, `uptime:7200`
+  # closed the incident (#15957 review).
+  if [ "$ALERT_DEFERRED_AGE_S" = "null" ] \
+     && [ -n "$ALERT_DEFERRED_COUNT_INT" ] && [ "$ALERT_DEFERRED_COUNT_INT" -eq 0 ] 2>/dev/null \
+     && [ -n "$ALERT_DEFERRED_UPTIME_INT" ] \
+     && [ "$ALERT_DEFERRED_UPTIME_INT" -gt "$ALERT_DEFERRED_BOUND_INT" ] 2>/dev/null; then
+    resolve_global ALERTER_DOWN "Resolved — the app has deferred nothing in ${ALERT_DEFERRED_UPTIME_INT}s of uptime, longer than its ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle, so its alert path has been filing normally since it started."
+  else
+    log "alert path NOT MEASURED (age_s=${ALERT_DEFERRED_AGE_S} count=${ALERT_DEFERRED_COUNT} uptime_s=${ALERT_DEFERRED_UPTIME_S}) — leaving ALERTER_DOWN unchanged"
+  fi
 fi
 
 if [ "$ENABLED" != "true" ]; then

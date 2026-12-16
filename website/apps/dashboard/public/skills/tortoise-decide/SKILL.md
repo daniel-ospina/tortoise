@@ -7,7 +7,7 @@ status: live
 tags: [tortoise, graph, decision, epistemology, ep-confidence]
 summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → read-only EP scenario ranking via tortoise_rank_options. Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
 created: 2026-08-23
-updated: 2026-12-10
+updated: 2026-12-11
 allowed-tools: read write bash grep
 ---
 
@@ -75,6 +75,27 @@ number.
    criteria will they be judged on? What findings are relevant? (For deep
    research, pair with the `research-domain` skill — new findings land on the
    graph and connect to the options.)
+
+   ⛔ **Check the graph BEFORE asking the user for context, and do NOT re-run an
+   onboarding interview here.** This skill is invoked repeatedly, and after the
+   first few decisions the user's documents and sessions are already in
+   Tortoise: start from `tortoise_search_knowledge`, not from a questionnaire.
+   The six-category business-context interview belongs to `tortoise-onboarding`
+   (`tortoise/onboarding/SKILL.md` → "First-run context discovery") and is run
+   there, once — never on every decide call.
+
+   **When the user hands you a NEW document or note** (a memo, a README, a
+   strategy doc, a research dump) that is not in the graph yet, ingest it with
+   `tortoise_ingest_knowledge(text=..., title=..., source_url=...,
+   source_kind=...)` instead of transcribing its claims one by one: the server
+   scrubs secrets, registers the `:Source` under a content hash (so a re-ingest
+   of a COMPLETED document is skipped — `status: "skipped_already_processed"`;
+   a `partial` one is NOT a duplicate-free retry, so read `status` and re-send
+   only its `failed_sections`), and files the Points + IMPL/NAND operators with
+   `extractedFrom` provenance in one call. `text=` caps at 100,000 bytes — split a larger
+   document by section. Then wire what landed to the options (steps 4-5); the
+   extracted Points are ordinary claims and take the same `IMPL`/`NAND` edges as
+   any other finding.
 3. **Check with the user:** list the criteria (for value) + the options (for
    completeness) — confirm before wiring edges.
 4. **Connect criteria → options.** For each criterion that supports or undermines
@@ -138,6 +159,11 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED
    (`Unknown predicate: extractedFrom`), so provenance arrives in the SAME
    write that creates the Point.
+   ⛔ **One claim at a time is for claims you have already distilled.** When the
+   evidence is a DOCUMENT the user handed you, do not transcribe it into Points
+   by hand — `tortoise_ingest_knowledge(text=..., source_url=...)` files the
+   Points AND their `extractedFrom` provenance in one call (step 2), and the
+   result is ordinary claims this step then wires to the options.
 5. **Wire criteria & findings → options** —
    `tortoise_link_entities(relation="IMPL"|"NAND", from_id=<claim_id>, target_ids=[<option_id>], operator=True, semantics="supports"|"refutes")`.
    ⛔ **These are NOT independent choices: the meaning FIXES the mechanism**

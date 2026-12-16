@@ -77,8 +77,13 @@ from tortoise.telegram_push import send_message as telegram_send  # noqa: E402, 
 
 logger = logging.getLogger(__name__)
 
-RESEND_URL = "https://api.resend.com/emails"
-DEFAULT_FROM_ADDRESS = "noreply@premiselabs.co"  # single managed sender identity (#1136)
+#: Shared Resend contract, DECLARED in ``tortoise/provider_balance.py`` and
+#: imported here (D5, #16025). The out-of-band balance monitor posts to the same
+#: endpoint and the same sender identity; two literals is how one leg silently
+#: moves while the other keeps posting to the old host. The DRIVERS stay separate
+#: on purpose (this one is httpx inside the app, that one blocking/stdlib on a bare
+#: GitHub runner) — only the contract is shared.
+from tortoise.provider_balance import DEFAULT_FROM_ADDRESS, RESEND_URL  # noqa: E402
 
 # Kinds mirror the audit/analytics event names (billing_upgrade, billing_downgrade,
 # billing_payment_failed, billing_cancel). ⛔ This is the NOTIFICATION-EVENT
@@ -1437,12 +1442,15 @@ def redact_safe(e: BaseException) -> str:
 
     Strips any known secret env value (RESEND_API_KEY, TELEGRAM_BOT_TOKEN,
     BILLING_NOTIFY_TO) from the message before applying ``redact_error``.
-    """
-    from tortoise.security import redact_error
 
-    msg = str(e) or e.__class__.__name__
-    for secret in ("RESEND_API_KEY", "TELEGRAM_BOT_TOKEN", "BILLING_NOTIFY_TO"):
-        val = _env(secret)
-        if val and val in msg:
-            msg = msg.replace(val, "[redacted]")
-    return redact_error(RuntimeError(msg))
+    Delegates to :func:`tortoise.security.redact_error_with_env` (#16025) so the
+    literal-value scrub is defined ONCE: the same control is used by the
+    out-of-band balance monitor's public stdout, where the credential list is
+    wider (``DEEPSEEK_*``/``R2_*``/``TELEGRAM_*``/``RESEND_*``/``BILLING_*``).
+    The order (env literals + patterns + anchored table, truncation LAST) is
+    that helper's contract, not this caller's.
+    """
+    from tortoise.security import redact_error_with_env
+
+    return redact_error_with_env(
+        e, ("RESEND_API_KEY", "TELEGRAM_BOT_TOKEN", "BILLING_NOTIFY_TO"))

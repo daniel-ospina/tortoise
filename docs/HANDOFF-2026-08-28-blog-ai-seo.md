@@ -28,7 +28,9 @@ Next: blog content, or the dashboard/backlog issues.**
    - Call `list_sites` → confirm `sc-domain:tortoise.premiselabs.co` (domain-property format; NOT the URL-prefix form)
    - Pull real query data via `search_analytics` (dimensions: query,page; ~16 months history available) → this is the **GSC seed** for the keyword list
 3. Then execute the #1862 scoped plan (posted as a comment on the issue): starter tag taxonomy (~12 tags) → GSC seed + Keyword Planner + SERP → tiering (Tier 1/2/3/QuickWin + **Strategic/category-creation tier**) → adversarial review gate → two artifacts:
-   - Master doc: `docs/research/2026-08-28-tortoise-blog-keywords/research.md` (+ `docs/00_index.md` pointer)
+   - Master doc: PRIVATE — `premise-labs` (the keyword research behind #1862 was retired from
+     this public repo in #15919; the module it fed, `website/functions/blog/_shared/keywords.ts`,
+     still ships and documents its own contract)
    - Module: `website/functions/blog/_shared/seo-keywords.ts` (`export type TagKeywords = Record<string, string[]>; export const TAG_KEYWORDS: TagKeywords = {...}`) — consumed by #1861's generator (content-driven fallback until it lands)
 
 ## 2. Issue map (all filed + scoped this session; `scoped` label applied, scoping comments on each issue)

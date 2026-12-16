@@ -1015,10 +1015,10 @@ jobs:
         # (`tools/substrate_map_check.py`, pinning
         # `docs/architecture/SUBSTRATE-REBUILD-MAP.md` against the tree) is the
         # second such guard and joins this step for the SAME reason, plus one of
-        # its own. Same reason: a docs-only edit of the map selects NO surface, so
-        # the guard's own test (`tests/test_substrate_map.py`, `core` + `tier1`)
-        # reaches it only through the curated `tier1` list — and `docs` is the
-        # REQUIRED, path-filter-free context that cannot inherit that skip.
+        # its own. Its unit suite (`tests/test_substrate_map.py`) was retired with
+        # the documentation-measuring pin family (`#14948`), so this step is now the
+        # guard's ONLY grading path — no pytest leg runs it on any diff. `docs` is
+        # the REQUIRED, path-filter-free context, so this is where it always runs.
         # Extra reason, and it is why it must be HERE rather than only in the
         # matrix: one of the guard's five claims is that the map's
         # `measured_at_commit` is an ancestor of HEAD, which needs HISTORY. The
@@ -1836,7 +1836,7 @@ jobs:
     # `ubuntu-latest`), so every `runs-on: ubuntu-latest` job is served ONLY by
     # GitHub-hosted — measured job queue wait in run 41320964047: 15.3, 17.8,
     # 19.0, 25.5, 33.7, 34.5, 37.6 and 39.0 MINUTES — while 10 of 12 pool runners
-    # sat idle. The required legs CANNOT be routed here: `python-ci.yml:2139`
+    # sat idle. The required legs CANNOT be routed here: `python-ci.yml:2150`
     # and `docs/ops/ci-runner-x64.md:65` REFUSE a `self-hosted` pin for them,
     # because such a pin removes the GitHub-hosted half of the race and a
     # hosted outage then leaves the required aggregate pending forever.

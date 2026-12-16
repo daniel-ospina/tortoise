@@ -71,6 +71,11 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from .alias_policy import (
+    LEGAL_SUFFIXES,
+    normalize_entity_aliases,
+    union_entity_aliases,
+)
 from .entity_resolver import normalize_entity_name
 
 logger = logging.getLogger(__name__)
@@ -103,16 +108,15 @@ __all__ = [
 #: different question and must say so.
 BATCH_BOUNDARY = "document"
 
-#: Legal-form suffixes the ALIAS rule may strip. Deliberately NARROW: only
+#: Legal-form suffixes the ALIAS rule may strip. ⛔ ONE DECLARATION (#15708):
+#: the set lives in :mod:`tortoise.alias_policy` (the shared alias policy) and is
+#: re-exported here for back-compat, because two copies of this value is how
+#: ``Acme Corp`` grounds on one path and not another. Deliberately NARROW: only
 #: corporate forms, never ``group`` / ``holdings`` / ``international``, which
 #: routinely denote a DIFFERENT legal entity from the bare name (``Acme Group``
 #: is not automatically ``Acme``). ``#14910``'s acceptance case is ``Acme`` /
 #: ``Acme Corp`` — that is what this set encodes, and nothing wider.
-CORPORATE_SUFFIXES: frozenset[str] = frozenset({
-    "inc", "incorporated", "corp", "corporation", "co", "company",
-    "ltd", "limited", "llc", "plc", "gmbh", "ag", "sa", "sas", "bv", "nv",
-    "ab", "oy", "aps", "pty",
-})
+CORPORATE_SUFFIXES: frozenset[str] = LEGAL_SUFFIXES
 
 #: The predicates that make a mention's SCOPE (its container/parent). Read off
 #: ``docs/ONTOLOGY.md`` §2's structural table — ``hasPart`` is the canonical
@@ -527,39 +531,136 @@ def _majority_choice(
     text: str,
     offered: Sequence[str],
     decider: Callable[..., Any] | None,
+    *,
+    rounds: int = CHOICE_ROUNDS,
+    agree: int = CHOICE_AGREE,
 ) -> tuple[str | None, dict]:
-    """Ask a closed ``choice`` :data:`CHOICE_ROUNDS` times and take the
-    agreement, or nothing.
+    """Ask a closed ``choice`` ``rounds`` times and take ``agree`` of them, or nothing.
 
-    ``decider`` is the seam's ``classify_decider`` callable — ``(items) ->
-    (assignments, stats)`` — so the model can only return a member of
-    ``offered``. A result without :data:`CHOICE_AGREE` agreeing rounds is NOT a
-    decision: :func:`decide_existing_id` escalates instead of averaging, because
-    a choice has no mean.
+    ``decider`` is the seam's closed-choice callable — ``(items) -> (assignments,
+    stats)`` — so the model can only return a member of ``offered``. ``rounds`` /
+    ``agree`` default to :data:`CHOICE_ROUNDS` / :data:`CHOICE_AGREE`; the four-way
+    NLI rung passes ``rounds=1, agree=1`` (``#15834``), so "a result without
+    :data:`CHOICE_AGREE` agreeing rounds is NOT a decision" describes the DEFAULT
+    path only — at ``agree=1`` there is nothing to agree on.
+    :func:`decide_existing_id` escalates instead of averaging, because a choice has
+    no mean.
     """
-    stats: dict = {"rounds": 0, "calls": 0, "agreed": None, "cost_usd": 0.0}
+    stats: dict = {"rounds": 0, "calls": 0, "agreed": None, "cost_usd": 0.0,
+                   # `#15834`: a self-confirming decider (``as_decider``) spends its
+                   # Stage-2 calls INSIDE each round and reports the subset on `sub`.
+                   # Dropping it here made `--mechanism llm` report `confirm_calls: 0`
+                   # for the one decider that confirms.
+                   "confirm_calls": 0,
+                   # `#15701`: the meter's TOKEN and PRICING-PROVENANCE half. A
+                   # caller that must reprice this rung from a rate table (the
+                   # session LLM roll-up) needs them, and reading them off `sub`
+                   # only in this function's caller is impossible — `sub` is not
+                   # returned. Without them the rung was unrepricable by
+                   # construction and `cost_reported` could never be inferred.
+                   "input_tokens": 0, "output_tokens": 0,
+                   # `attempted`/`failed` are the rung's ASKED-but-answered-nothing
+                   # population: a decider whose every call failed reported `calls: 0`
+                   # and vanished from the session spend row, reading as "never asked"
+                   # (`#15701` review round 3).
+                   "attempted": 0, "failed": 0,
+                   "cost_reported": False,
+                   "calls_without_cost": 0,
+                   "provider": None, "model": None}
     if decider is None or len(offered) < 2:
         return None, stats
+    # ⛔ ONE ROUTE, OR NONE (`#15954` review). The session roll-up prices EVERY token
+    # of a rung at the single `(provider, model)` it is handed, so naming the FIRST
+    # round's route on a rung whose rounds FAILED OVER invoices the later rounds'
+    # tokens at the wrong rates and reports the row COMPLETE (measured). Collect the
+    # routes the rounds actually served and name one only when they AGREE; a mixed
+    # rung names neither, which resolves to `unknown` and lands on the honest
+    # `calls_without_cost` floor instead of being mispriced.
+    _routes: dict[str, set[str]] = {"provider": set(), "model": set()}
+    # Rounds that SPENT and named no route are a disagreement, not an abstention — the
+    # same veto `_jev_totals` applies per record (`#15954` review). Without it a rung
+    # that failed over FROM an unnamed route latches the later named one and ROUNDS may
+    # price the earlier tokens at it; only a round that spent NOTHING may abstain.
+    _spent_unnamed: dict[str, int] = {"provider": 0, "model": 0}
+
+    def _note_route(sub: Mapping) -> None:
+        _spent = bool(int(sub.get("input_tokens") or 0)
+                      or int(sub.get("output_tokens") or 0))
+        _sub_provider = sub.get("provider")
+        if _sub_provider:
+            _routes["provider"].add(str(_sub_provider))
+        elif _spent:
+            _spent_unnamed["provider"] += 1
+        _sub_model = sub.get("model_served") or sub.get("model")
+        # ⛔ `model_served` is a LIST when the pass straddled versions
+        # (`s2_decision_seam._record_served`), and `str(list)` would fabricate a model
+        # id that is not one — record each version, so a roll resolves to "no single
+        # model" instead of naming an invented one.
+        if isinstance(_sub_model, (list, tuple)):
+            _named = [str(_v) for _v in _sub_model if _v]
+            for _v in _named:
+                _routes["model"].add(_v)
+            if not _named and _spent:
+                _spent_unnamed["model"] += 1
+        elif _sub_model:
+            _routes["model"].add(str(_sub_model))
+        elif _spent:
+            _spent_unnamed["model"] += 1
+
+    def _flush_route() -> None:
+        for _key in ("provider", "model"):
+            _seen = _routes[_key]
+            stats[_key] = (next(iter(_seen))
+                           if len(_seen) == 1 and not _spent_unnamed[_key] else None)
+
     votes: dict[str, int] = {}
-    for _ in range(CHOICE_ROUNDS):
+    n_rounds = max(1, int(rounds))
+    n_agree = max(1, int(agree))
+    for _ in range(n_rounds):
         stats["rounds"] += 1
         try:
             got, sub = decider([(item_id, text, list(offered))])
         except Exception as exc:
+            stats["attempted"] += 1
+            stats["failed"] += 1
             stats["error"] = f"{type(exc).__name__}: {exc}"
             break
-        stats["calls"] += int((sub or {}).get("calls") or 0)
-        stats["cost_usd"] += float((sub or {}).get("cost_usd") or 0.0)
+        sub = sub or {}
+        round_calls = max(0, int(sub.get("calls") or 0))
+        unavail = max(0, int(sub.get("unavailable") or 0))
+        round_failed = max(max(0, int(sub.get("failed") or 0)), unavail)
+        round_attempted = max(
+            max(0, int(sub.get("attempted") or 0)),
+            round_calls + round_failed,
+        )
+        round_charge = float(sub.get("cost_usd") or 0.0)
+        stats["calls"] += round_calls
+        stats["confirm_calls"] += max(0, int(sub.get("confirm_calls") or 0))
+        stats["cost_usd"] += round_charge
+        stats["input_tokens"] += max(0, int(sub.get("input_tokens") or 0))
+        stats["output_tokens"] += max(0, int(sub.get("output_tokens") or 0))
+        stats["attempted"] += round_attempted
+        stats["failed"] += round_failed
+        if sub.get("cost_reported"):
+            stats["cost_reported"] = True
+        if sub.get("calls_without_cost") is not None:
+            stats["calls_without_cost"] += max(
+                0, int(sub.get("calls_without_cost") or 0))
+        elif round_charge == 0.0 and not sub.get("cost_reported"):
+            stats["calls_without_cost"] += round_calls
+        _note_route(sub)
         picked = (got or {}).get(item_id)
         if picked in offered:
             votes[picked] = votes.get(picked, 0) + 1
     if votes:
         best, count = max(votes.items(), key=lambda kv: (kv[1], kv[0]))
-        if count >= CHOICE_AGREE:
+        if count >= n_agree:
             stats["agreed"] = best
             stats["votes"] = dict(votes)
+            _flush_route()
             return best, stats
         stats["votes"] = dict(votes)
+    _flush_route()
     return None, stats
 
 
@@ -568,6 +669,9 @@ def closed_choice(
     text: str,
     offered: Sequence[str],
     decider: Callable[..., Any] | None,
+    *,
+    rounds: int = CHOICE_ROUNDS,
+    agree: int = CHOICE_AGREE,
 ) -> tuple[str | None, dict]:
     """The PUBLIC name of the ladder's closed-choice rung — ``(answer, stats)``.
 
@@ -581,10 +685,16 @@ def closed_choice(
 
     ``offered`` is the WHOLE universe the model may answer with (plus the
     caller's ``none`` escape when it needs one); ``decider`` is the seam's
-    ``classify_decider`` callable. ``(None, stats)`` means no self-consistent
-    answer — the caller escalates or holds, and never averages.
+    ``classify_decider`` / ``dispatch_decider`` callable. ``(None, stats)`` means
+    no self-consistent answer — the caller escalates or holds, and never averages.
+
+    ``rounds`` / ``agree`` default to :data:`CHOICE_ROUNDS` / :data:`CHOICE_AGREE`
+    (3 rounds, 2-of-3). A Stage-1 NLI filter whose mutating answers are gated by
+    Stage-2 confirmation (``#15834``) may pass ``rounds=1, agree=1`` to avoid
+    tripling Stage-1 calls where 2-of-3 was measured strictly worse than 1-shot.
     """
-    return _majority_choice(item_id, text, offered, decider)
+    return _majority_choice(item_id, text, offered, decider,
+                            rounds=rounds, agree=agree)
 
 
 def decide_existing_id(
@@ -736,7 +846,8 @@ def plan_batch(
     stats["mentions"] = len(mentions)
     if not mentions:
         return {"clusters": [], "rename_map": {}, "stats": stats,
-                "warnings": warnings}
+                "warnings": warnings, "entity_aliases": {},
+                "reuse_aliases": []}
     clusters = cluster_mentions(mentions)
     stats["clusters"] = len(clusters)
     stats["in_batch_merges"] = sum(len(c["names"]) - 1 for c in clusters)
@@ -749,6 +860,24 @@ def plan_batch(
              if isinstance(e, Mapping) and e.get("id")]
     rename_map: dict[str, str] = {}
     plans: list[dict] = []
+    # ── #15708: the SPELLINGS the rename applied, so they stay addressable ──
+    # `rename_map` says *"this spelling becomes that one"* and is applied to the
+    # payload; on its own it is a DROP — after the rename nothing in the capture
+    # remembers `Acme Corp` or which node it resolved to, which is exactly the
+    # `T-alias` 0.000 that #14922 measured (`Acme Corp` unaddressable after the
+    # fold). These two maps are the missing half:
+    #
+    #   `entity_aliases` — `{canonical spelling: [variant spellings]}` for a
+    #                      cluster this batch will CREATE;
+    #   `reuse_aliases`  — `[{"id", "name", "aliases"}]` for a cluster bound to
+    #                      an EXISTING store node.
+    #
+    # Both are ADMITTED through `alias_policy`, so a variant that is really a
+    # generic description (`the vendor`) never becomes an alias on a node, and
+    # an identifier/date conflict (`billing v3 ledger` against `billing v2
+    # ledger`) is refused rather than widening the merge door.
+    entity_aliases: dict[str, list[str]] = {}
+    reuse_aliases: list[dict] = []
     for cluster in clusters:
         stats["store_scope_refusals"] += _store_scope_refusals(cluster, store)
         if not cluster.get("kind"):
@@ -780,18 +909,36 @@ def plan_batch(
             for name in cluster["names"]:
                 if target and name != target:
                     rename_map[name] = target
+            _reuse = normalize_entity_aliases(
+                [n for n in cluster["names"] if n != target],
+                canonical_name=target)
+            if target and plan.get("id") and _reuse:
+                reuse_aliases.append({"id": str(plan["id"]), "name": target,
+                                     "aliases": _reuse})
         elif plan["decision"] == "create":
             stats["creates"] += 1
+            _canon = cluster["canonical"]
             for name in cluster["names"]:
-                if name != cluster["canonical"]:
-                    rename_map[name] = cluster["canonical"]
+                if name != _canon:
+                    rename_map[name] = _canon
+            _aliases = normalize_entity_aliases(
+                [n for n in cluster["names"] if n != _canon],
+                canonical_name=_canon)
+            if _aliases:
+                # Two clusters can converge on one canonical spelling; the key is
+                # the spelling, so UNION rather than overwrite.
+                entity_aliases[_canon] = union_entity_aliases(
+                    entity_aliases.get(_canon), _aliases, canonical_name=_canon)
         else:
             stats["held"] += 1
     stats["scope_split"] = _scope_split_count(mentions, clusters)
     stats["scope_ambiguous"] = sum(
         1 for m in mentions if len(m.get("scope") or ()) > 1)
+    stats["entity_aliases"] = sum(len(v) for v in entity_aliases.values())
+    stats["reuse_alias_targets"] = len(reuse_aliases)
     return {"clusters": plans, "rename_map": rename_map, "stats": stats,
-            "warnings": warnings}
+            "warnings": warnings, "entity_aliases": entity_aliases,
+            "reuse_aliases": reuse_aliases}
 
 
 def _store_scope_refusals(cluster: Mapping, store: Sequence[Mapping]) -> int:
@@ -898,9 +1045,20 @@ def identity_outcome(
     prior_id = str((decision or {}).get("prior_id") or "")
 
     if decision_name == "MERGE":
+        # ⛔ THE SOURCE AXIS IS MEASURED ON THE UNION RUNG TOO (#15700 review P2).
+        # A merge verdict unions the entity attachments; it must not also drop the
+        # new document's provenance, so the measured source state rides the same
+        # record and the write seam can attach the source as well as union.
+        from .dedup_service import _source_outcome
+
+        _merge_outcome, _merge_source_state = _source_outcome(
+            prior_id, prior_sources=prior_sources, source=source, mode=None,
+            union_entities=tuple(
+                (decision or {}).get("union_entities") or ()))
         return {**record, "outcome": "merge", "prior_id": prior_id,
                 "band": "merge", "reason": "near_dup_merge (D12/O4 fusion)",
-                "overlap": float((decision or {}).get("overlap") or 0.0)}
+                "overlap": float((decision or {}).get("overlap") or 0.0),
+                "source_state": _merge_source_state}
 
     if decision_name == "UPDATE":
         return {**record, "outcome": UPDATE, "prior_id": prior_id,
@@ -927,20 +1085,28 @@ def identity_outcome(
         (decision or {}).get("evidence")
         or (decision or {}).get("reason")
         or "D1 consolidation verdict")
-    sources = {str(s) for s in (prior_sources.get(prior_id) or ())}
-    if not source or not sources:
-        record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
-                   "reason": "same fact; source state unknown",
-                   "source_state": "unknown"}
+    # ── #15700 WU 5: DELEGATED, never re-derived ──────────────────────────
+    # The NOOP-vs-ATTACH_SOURCE question is the SOURCE axis of the one
+    # deduplication decision, so it is answered by the one service
+    # (`dedup_service._source_outcome`) rather than by a second copy of the
+    # rule here. Before this delegation the seam, the authored door and the
+    # classifier each answered it independently — which is how "the same fact
+    # from a new document" could be an attach on one surface and a silent no-op
+    # on another.
+    from .dedup_service import DedupOutcome, _source_outcome
+
+    outcome, source_state = _source_outcome(
+        prior_id, prior_sources=prior_sources, source=source, mode=None)
+    if outcome is DedupOutcome.ATTACH_SOURCE:
+        record |= {"outcome": ATTACH_SOURCE, "prior_id": prior_id,
+                   "band": "attach", "reason": "same fact, new source",
+                   "source_state": source_state}
         return record
-    if str(source) in sources:
-        record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
-                   "reason": "same fact + same source",
-                   "source_state": "present"}
-        return record
-    record |= {"outcome": ATTACH_SOURCE, "prior_id": prior_id,
-               "band": "attach", "reason": "same fact, new source",
-               "source_state": "absent"}
+    record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
+               "reason": ("same fact + same source"
+                          if source_state == "present"
+                          else "same fact; source state unknown"),
+               "source_state": source_state}
     return record
 
 
@@ -954,7 +1120,12 @@ def _same_fact_prior(content: str, priors: Sequence[Mapping]) -> dict | None:
     """
     if not content.strip():
         return None
-    from .extractor_v2 import NOOP_MIN_OVERLAP, fold_allowed
+    # ── #15700 WU 5: DELEGATED to the one composition ───────────────────────
+    # `canonical_fold` is the same test the in-capture seam and the authored
+    # door use, so "same fact" cannot mean one thing here and another there. Its
+    # lexical arm is still `fold_allowed` (the strict #5080 boundary) plus
+    # `NOOP_MIN_OVERLAP`; its value-anchored arm is the service's.
+    from .dedup_service import canonical_fold
 
     best: dict | None = None
     for prior in priors:
@@ -965,12 +1136,10 @@ def _same_fact_prior(content: str, priors: Sequence[Mapping]) -> dict | None:
             continue
         if _fold(other) == _fold(content):
             return {**dict(prior), "_overlap": 1.0, "_why": "exact same fact"}
-        if not fold_allowed(other, content):
-            continue
-        ov = _token_overlap(other, content)
-        if ov < NOOP_MIN_OVERLAP:
+        may_fold, basis, ov = canonical_fold(other, content)
+        if not may_fold:
             continue
         if best is None or ov > float(best.get("_overlap") or 0.0):
             best = {**dict(prior), "_overlap": ov,
-                    "_why": f"paraphrase of the same fact (overlap {ov:.2f})"}
+                    "_why": f"{basis} of the same fact (overlap {ov:.2f})"}
     return best

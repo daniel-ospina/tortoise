@@ -296,8 +296,12 @@ def test_the_fts_hit_shape_is_addressable_for_object_and_subject(ledger):
         `Object/Subject → name` contract EVERY such row was unresolved while
         under the id contract they all resolve.
 
-    So the unaddressable label is `Source` (its key is `url`; a hit carries
-    `sourcePath`), i.e. a wiring gap (#8877), not a property of the labels.
+    ⛔ #15702 slice 2 moved the unaddressable example one property over: every
+    canonical label keys on `id` now, `Source` included, and a funnel hit
+    carries one — so the label that is genuinely not addressable in this shape
+    is a `:Source` row carrying only its `url` (the pre-slice-2 identity, which
+    a door-written node still has but which no longer keys the record). That is
+    a wiring gap (#8877), not a property of the labels.
 
     Non-vacuity: with the pre-fix map (`Object`/`Subject → name`) the two
     `row_key` assertions return `None` and the fold counts 2 unresolved — this
@@ -325,7 +329,11 @@ def test_the_fts_hit_shape_is_addressable_for_object_and_subject(ledger):
 
     # …and the label that genuinely is not addressable in this shape, so the
     # report's remaining warning keeps a true example.
-    assert row_key("Source", hit("d1")) is None
+    assert row_key("Source", hit("d1")) == "d1", (
+        "a funnel hit's `id` IS the Source's contract key since #15702 slice 2")
+    # …and the shape that is genuinely unaddressable: a Source row with only
+    # the lookup property and no identity.
+    assert row_key("Source", {"url": "https://x/y"}) is None
 
 
 def test_the_ledger_file_is_created_unreadable_to_others(ledger):
@@ -684,10 +692,13 @@ def test_key_fields_match_the_record_identity_contract():
 
 def test_row_key_resolves_each_label_and_reports_the_unaddressable():
     assert row_key("Point", {"id": "p1"}) == "p1"
-    assert row_key("Event", {"eventId": "e1"}) == "e1"
+    assert row_key("Event", {"id": "e1", "eventId": "e1"}) == "e1"
     # #9881: a Subject's contract key is its id, not its (mutable) name.
     assert row_key("Subject", {"id": "s1", "name": "acme"}) == "s1"
-    assert row_key("Source", {"url": "https://x/y"}) == "https://x/y"
+    # #15702 slice 2: a Source's contract key is its immutable `id`; `url` is
+    # the mutable lookup property, so a url-only row is NOT addressable.
+    assert row_key("Source", {"id": "src_1", "url": "https://x/y"}) == "src_1"
+    assert row_key("Source", {"url": "https://x/y"}) is None
     # A row carrying no key at all is not silently dropped: it is `None`, which
     # the fold counts as unresolved rather than as a read of nothing.
     assert row_key("Point", {"content": "no key here"}) is None
@@ -1106,27 +1117,15 @@ def test_the_funnel_does_not_import_the_ledger_unless_the_flag_is_set():
     assert flag_at < import_at
 
 
-def test_the_internal_readers_pass_record_reads_false():
-    """A CENSUS, not an invariant: the call sites are not driven by fixtures.
-
-    Deleting one of these arguments leaves every behavioural test green — the
-    sites are population scans and candidate pools — so their presence is pinned
-    here. The count is a FLOOR on purpose: a new pool reader should add a site,
-    not turn this red.
-    """
-    root = Path(__file__).resolve().parents[1] / "tortoise"
-    src = (root / "sdk.py").read_text()
-    sites = [ln for ln in src.splitlines() if ln.strip().startswith("_record_reads=False")]
-    assert len(sites) >= 10, sites
-    # The three functions that accept the flag (query, the FTS funnel, the tag
-    # accessor): a new one is fine, losing one is not.
-    assert src.count("_record_reads: bool = True") >= 3, "query / funnel / tag accessor"
-    assert (
-        "session_continuity.py"
-        and "_record_reads=False" in (root / "session_continuity.py").read_text()
-    )
-    # The extractor's link-before-create prior is a write-path self-read.
-    assert "_record_reads=False" in (root / "extractor_v2.py").read_text()
+# ⛔ `test_the_internal_readers_pass_record_reads_false` (a source CENSUS pinning
+# `len(sites) >= 10` in sdk.py) was DELETED by #16155. It reddened on a
+# legitimate change — removing the dead `_query(kind="observation", …)` repo stage
+# — and its only repair was re-pinning the number: a test that constrains HOW the
+# code is built, not what it does (owner ruling, 2026-12-03; AGENTS.md "Tests
+# prove the product works"). Its genuine claim — an internal population scan or
+# candidate pool is NOT usage, while a real read IS — is now measured
+# BEHAVIOURALLY through the read ledger in
+# `tests/test_16155_issue_insight_repo_objects.py::test_internal_readers_do_not_inflate_usage_but_a_served_hit_counts`.
 
 
 def test_an_unknown_tenant_with_the_env_path_does_not_crash(tmp_path, monkeypatch, capsys):

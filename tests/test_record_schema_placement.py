@@ -92,6 +92,23 @@ MIGRATIONS = sorted(
         # record no longer has. Append-only history means a column ARRIVES this
         # way, which is exactly the reason the ADD file above is listed.
         "20261117000001_record_object_subject_embedding.sql",
+        # #15734 — the FORWARD migration that re-keys `Event` from `event_id` to
+        # `id` and RE-DECLARES `chk_event_node_key_is_contract_key`. Listed for
+        # the reason this tuple's header gives: it contributes a NEW pin body
+        # (`id IS NOT NULL AND event_id IS NOT NULL AND node_key = id`), so
+        # leaving it out would make the directory read and this list disagree —
+        # the exact FALSE PASS the `#13220` note above records.
+        "20261210000005_record_event_id_key.sql",
+        # #15735 (`#15702` slice 2) — the FORWARD migration that re-keys
+        # `Source` from `url` to `id` and RE-DECLARES
+        # `chk_source_node_key_is_contract_key`. Listed for the same reason as
+        # the `#15734` row above: it contributes a NEW pin body
+        # (`id IS NOT NULL AND url IS NOT NULL AND node_key = id`), so leaving
+        # it out makes the directory read and this list disagree.
+        "20261212000001_record_source_id_key.sql",
+        # #15783 (#15705 Phase 3) — adds `kind_concept_id` across the 5 entity
+        # tables and `genre_concept_id` on `source`.
+        "20261214022242_record_skos_columns.sql",
     )
 )
 
@@ -138,11 +155,13 @@ CONDITIONAL = {("Point", "baseline_source")}  # PRIMARY only when author-set
 
 # The resolved totals (02-identity-and-placement.md §2.7). Asserting them is what
 # catches a change to the TABLE as well as to the SQL.
-EXPECTED_TOTALS = {"P": 191, "D": 29, "U": 0}
+EXPECTED_TOTALS = {"P": 197, "D": 29, "U": 0}
 #: 216 from the `#7955` pass + the 5 `#2782` money rows (all PRIMARY)
 #: − the 1 row `#11827` RETIRES (`asOf`, a second name for the carrier's
-#: valid-time start; its column is dropped by a forward migration).
-EXPECTED_TOTAL_NAMES = 220
+#: valid-time start; its column is dropped by a forward migration)
+#: + the 6 `#15783` SKOS kind/genre Concept ID rows (`kindConceptId` on
+#: Event/Source/Object/Subject/Point and `genreConceptId` on Source).
+EXPECTED_TOTAL_NAMES = 226
 
 _SECTION_RE = re.compile(r"^## (Event|Source|Session|Object|Subject|Point) \(node\)")
 _EDGES_RE = re.compile(r"^## Edges / operators")
@@ -2934,7 +2953,9 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
     assert set(real) - set(independent) <= {
-        "session_narrative", "record_cursor", "graph_event"}, (
+        "session_narrative", "record_cursor", "graph_event",
+        "concept_scheme", "concept",
+    }, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):
         missing = independent[table] - real[table]

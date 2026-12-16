@@ -20,10 +20,11 @@ WHAT IS PINNED HERE — one test per door, plus the coverage rule
 1. **an Object round-trips** — written to the record, cache COLD, the read
    returns the node and names the store (`servedFrom: "record"`). On the pre-fix
    tree this returns `{}` with `prefer` armed: the door never consulted the seam.
-2. **an Event does NOT round-trip, and says so** — its parity is open (#9721), so
-   the honest answer is `residency: "not-hot"`, NEVER `{}`. The parity dependency
-   is named in the assertion's own message because that message is what the next
-   lane will read.
+2. **an Event does NOT round-trip, and says so** — its parity is still open, and
+   NOT for #9721's reason any more: FIVE of `_upsert_event`'s seven create
+   defaults are not decidable from a row a second `:Event` writer also produces,
+   and the sixth (`classificationLevel`) is sequenced behind them (#15940), so
+   the honest answer is `residency: "not-hot"`, NEVER `{}`.
 3. **a record that cannot be asked is `not-hot`, never `{}`** — the record-down
    arm, on both the SDK and the MCP door.
 4. **the coverage rule is conditional** — with full coverage the SAME miss is an
@@ -167,7 +168,7 @@ def _object_row(**kwargs):
 
 
 def _event_row(**kwargs):
-    row = {"event_id": "ev-1", "name": "decided", "props": {}}
+    row = {"id": "ev-1", "event_id": "ev-1", "name": "decided", "props": {}}
     row.update(kwargs)
     return row
 
@@ -288,23 +289,22 @@ def test_SDK_a_cache_hit_still_answers_when_the_record_misses(armed):
 
 
 def test_SDK_an_EVENT_is_not_hot_and_never_an_empty_answer(armed):
-    """#9721 is the named dependency, and it is NOT silently widened here.
+    """The abstention is a COVERAGE gap, and #9721 did not clear it.
 
-    A record-sourced `:Event` loses the fold-written `ON CREATE` properties its
-    row does not carry, PER COLUMN: #9721's measured set is seven (`id`, `subject`,
-    `object`, `startedAt`, `classificationLevel`, `format`, `participants`) for the
-    shape it probed (a producer that supplied `event_kind`), `eventKind` is an
-    eighth when that column is NULL, and all eight are carried — and none lost —
-    when the row has them. `FOLD_ON_CREATE_DEFAULTS` has no `Event` row —
-    so `parity_difference(label='Event')` reports them UNEXPLAINED. Serving it
-    would ship a silent parity gap (a lost `id`) through the door whose whole
-    purpose is honest reads; answering `{}` would claim it does not exist. The
-    door abstains.
-    
-    ⚠️ TODAY-PIN: this row states the state #13353 shipped in, and it is EXPECTED
-    to be updated when #9721 lands. The only acceptable greening is a GROWN
-    union — never a shrunken jurisdiction, and never a label taken back out.
-"""
+    `#9721` declared the one `:Event` create value the record can DECIDE (the
+    ONTOLOGY §4.5-REQUIRED `eventKind`), and that is a real fix for the rebuild
+    path. It did NOT make the label servable: `:Event` has other writers — the
+    session capture, the corpus `DocumentCreated`, `session_indexer` — that
+    journal an `EventRecorded` row without supplying the full fold default set
+    (none write `subject`/`object`/`participants`, and writers differ on
+    `startedAt`/`format`; `classificationLevel` is supplied by all four and
+    stays sequenced behind them), so a NULL column cannot tell which writer
+    made the row. Filling those on a cold read would put values
+    on a node the LIVE writer left bare, and `parity_difference` could not redden
+    it (a declared default is skipped in BOTH directions). That is `#15940`, and
+    while it stands the door abstains rather than shipping a warm/cold
+    disagreement — but it still never answers `{}`.
+    """
     armed({"event": [_event_row()]})
     sdk = _sdk_class()(nodes=[])  # cold cache, Event only in the record
 
@@ -498,27 +498,39 @@ def test_TODAYs_two_blockers_and_the_direction_they_must_move():
     Kept SEPARATE from the completion claim above on purpose: this row asserts the
     present gap, so it is expected to be updated when the gap closes.
 
-    ⛔ THE ONLY ACCEPTABLE GREENING IS A GROWN UNION. `#9721` landing adds
-    `Event`/`Source` to `ENTITY_UNION_LABELS`; the retirement of the `Source`
-    residual is the other fact. Taking a label back OUT of the union, or shrinking
-    the jurisdiction to whatever the union serves, would green this row while
-    making the door abstain for a label class for ever — a false PASS on exactly
-    the gate #13093 is about (#13353 review, finding 1).
+    ⛔ THE ONLY ACCEPTABLE GREENING IS A GROWN UNION. `#9721` closed the
+    `eventKind` half and did NOT grow it — five of the label's six remaining
+    create defaults are a writer-class gap (`#15940`), so `Event` is still out, and
+    `test_the_served_labels_are_the_ones_with_measured_parity` reds if a label
+    is taken back out. Shrinking the jurisdiction to whatever the union serves
+    would green this row while making the door abstain for a label class for
+    ever — a false PASS on exactly the gate #13093 is about (#13353 review,
+    finding 1).
 
     ⛔ AND THE PIN IS NOT `KEY_PROPERTY == "id"`. That spelling is the conflation
     this PR removed ("addressable" reduced to "keyed on id"): it is false for
     `Event`, which a bare id DOES address.
     """
     assert set(rs.ENTITY_UNION_JURISDICTION) - set(rs.ENTITY_UNION_LABELS) == {
-        "Source", "Event"}, (
-        "today's parity gap (#9721) is Event + Source. If it has CLOSED, update "
-        "this row — the union must have GROWN, not the jurisdiction shrunk")
+        "Event", "Source"}, (
+        "the remaining gaps are `Event` (#15940: five of the fold's seven create "
+        "defaults are not decidable from a row another `:Event` writer also "
+        "produces, the sixth sequenced behind them) and `Source` (#9710 parity, "
+        "#13351 address) — if either has "
+        "CLOSED, update this row — the union must have GROWN, not the "
+        "jurisdiction shrunk")
+    # ⛔ #15702 slice 2 INVERTED the residual's direction rather than retiring
+    # it: the record's key for a `:Source` is its `id` now, so the coordinate it
+    # cannot reproduce is the URL the cache still resolves. The row's subject —
+    # coverage must not be completed by a partial repair — is unchanged, and
+    # BOTH blockers still stand.
     assert rs.ENTITY_UNION_ADDRESS_RESIDUALS, (
-        "#9721 landing alone must NOT complete coverage: the cache resolves a "
-        "Source from a bare `id` that the record can only address by url")
+        "#15940/#9710 landing alone must NOT complete coverage: the cache "
+        "resolves a Source from a bare url the record can only address by id")
     assert rs.entity_coverage_complete() is False, (
-        "coverage cannot be complete while either blocker stands — the `{}` "
-        "arm must stay unreachable rather than be fabricated")
+        "coverage cannot be complete while the union gap stands (Event/Source "
+        "are not served) — the `{}` arm must stay unreachable rather than be "
+        "fabricated")
 
     answer = rs.ServedAnswer(read=rs.READ_ENTITY_UNION_BY_ID, coordinate="c",
                              served_from="record", props=None)
@@ -583,12 +595,17 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
 """
     from tortoise.cache_projection import KEY_PROPERTY
 
-    assert KEY_PROPERTY.get("Event") == "eventId", (
-        "Event's contract key is the eventId a bare id names — if this moves, "
-        "re-measure whether a bare id still addresses an Event")
-    assert KEY_PROPERTY.get("Source") == "url", (
-        "Source's contract key is url (#5012), the identity a bare id cannot "
-        "be assumed to carry")
+    assert KEY_PROPERTY.get("Event") == "id", (
+        "Event's contract key is `id` (#15734, mirrored as `eventId`) — if this "
+        "moves, re-measure whether a bare id still addresses an Event")
+    # ⛔ #15702 slice 2 MOVED THIS: a `:Source` keys on its immutable `id`, and
+    # the url became a lookup property (`20261212000001_record_source_id_key
+    # .sql`). The row stays because its SUBJECT — "the record contract key is
+    # the identity a bare id must carry" — is what makes the residual list
+    # honest one line below; the value it pins changed with the schema.
+    assert KEY_PROPERTY.get("Source") == "id", (
+        "Source's contract key is its immutable `id` since #15735 — if this "
+        "moves back to `url`, a url rename is a key move again")
     assert "Event" not in rs.ENTITY_UNION_ADDRESS_RESIDUALS, (
         "Event is ADDRESSABLE — its gap is parity (#9721). Putting it here "
         "would duplicate the parity list in the address map and tell the next "
@@ -600,16 +617,27 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
     # coverage False for ever on a stale entry.
     from tortoise.projection import FalkorProjection
 
+    # A branch that is not the contract key is only a RESIDUAL when the record
+    # cannot reproduce it. Two kinds do not:
+    #   * `Event.eventId` is a mirrored read alias of `Event.id` (#15734: id ==
+    #     eventId by contract), not a second identity;
+    #   * `Source.url` (#15702 slice 2) is the LOOKUP property, and the record
+    #     carries it in its own `url`/`canonical_url` columns — `_source_key_
+    #     resolution` matches exactly those, so a `{url:$v}` resolve lands the row
+    #     the cache names.  (Before the slice the record's KEY was the url while
+    #     the cache also had an `{id:$v}` branch it could not reproduce; that
+    #     direction is what the residual map recorded, and it is closed.)
+    _mirrored_aliases = {"Event": {"eventId"}}
     derived = {
         label for label in rs.ENTITY_UNION_JURISDICTION
         if {prop for lab, prop in FalkorProjection._RESOLVE_BRANCHES if lab == label}
-        - {KEY_PROPERTY.get(label)}}
+        - ({KEY_PROPERTY.get(label)} | _mirrored_aliases.get(label, set()))}
     assert set(rs.ENTITY_UNION_ADDRESS_RESIDUALS) == derived, (
         f"the residual set drifted from what the resolvers imply: declared "
         f"{sorted(rs.ENTITY_UNION_ADDRESS_RESIDUALS)}, derived {sorted(derived)}")
     assert "Source" in derived, (
-        "if the resolver ever stops resolving a Source by `id`, revisit the "
-        "residual AND the docstring that says a bare Source id is unaddressable")
+        "if the resolver ever stops resolving a Source by a property that is "
+        "not its contract key, revisit the residual AND the docstring")
 
     # ⛔ THE PIN THAT #9721 ALONE DOES NOT COMPLETE COVERAGE: with every label
     # served, the residual still blocks the absence verdict.
@@ -617,9 +645,9 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
 
     with mock.patch.object(rs, "ENTITY_UNION_LABELS", rs.ENTITY_UNION_JURISDICTION):
         assert rs.entity_coverage_complete() is False, (
-            "with Event+Source served and the Source residual standing, coverage "
+            "with every label served and the Source residual standing, coverage "
             "must still be False — otherwise the door claims an absence for a "
-            "Source id it never asked about")
+            "Source url it never asked about")
 
     # ⛔ THE OTHER HALF, WHICH NOTHING ELSE PINS (#13353 review cycle 3, finding
     # 1, MEASURED: deleting the completeness conjunct left the suite 29/29 green).
@@ -651,14 +679,17 @@ def test_read_entity_addresses_each_label_by_its_OWN_contract_key():
     bind params are, so "the row came back" alone cannot tell `key=id_val` from
     `key=<some property>`. A wrong address value would have stayed green.
     """
-    conn = _TableConn({"source": [{"url": "url-1", "name": "a source"}],
-                       "event": [{"event_id": "ev-1", "name": "decided"}]})
+    # #15702 slice 2 — a `:Source` is addressed by its immutable `id`, so the
+    # fake row carries one and the door is handed it.
+    conn = _TableConn({"source": [{"id": "src_1", "url": "url-1",
+                                   "name": "a source"}],
+                       "event": [{"id": "ev-1", "event_id": "ev-1", "name": "decided"}]})
 
     source = rs.read_entity(conn, org_id=TENANT[0], graph_id=TENANT[1],
-                            id_val="url-1", labels=("Source",))
+                            id_val="src_1", labels=("Source",))
     assert source is not None and source.get("name") == "a source", (
-        f"a Source is addressed by its own contract key (url) — got {source!r}")
-    assert conn.row_statements()[0][1][-1] == "url-1", (
+        f"a Source is addressed by its own contract key (id) — got {source!r}")
+    assert conn.row_statements()[0][1][-1] == "src_1", (
         f"the Source row was anchored on {conn.row_statements()[0][1]!r}, not "
         f"on the bare value the door was handed")
 
@@ -677,8 +708,9 @@ def test_read_entity_addresses_each_label_by_its_OWN_contract_key():
 _EVENT_KEY_CONSTRAINT = "chk_event_node_key_is_contract_key"
 
 #: What that constraint must say. Compared after normalisation, so a cosmetic
-#: reflow is not a change.
-_EVENT_KEY_CHECK = "(event_id is not null and node_key = event_id)"
+#: reflow is not a change. Updated in #15734 when Event moved its contract key
+#: from `event_id` to `id` (keeping `event_id` NOT NULL as the mirrored alias).
+_EVENT_KEY_CHECK = "(id is not null and event_id is not null and node_key = id)"
 
 #: The name as it appears in DDL — optionally DOUBLE-QUOTED (a re-key written
 #: with a quoted identifier is the same constraint), and always followed by a
@@ -1451,8 +1483,8 @@ def test_the_event_key_premise_reader_sees_a_FORWARD_re_key():
     #    SAME declaration and must not red this with a message that sends a lane
     #    to re-derive an invariant that did not move.
     reflowed, hits = re.subn(
-        r"CHECK\s*\(" + re.escape(_EVENT_KEY_CHECK[1:-1]) + r"\)",
-        "CHECK (\n      event_id IS NOT NULL\n      AND node_key = event_id\n  )",
+        r"CHECK\s*\(\s*" + re.escape(_EVENT_KEY_CHECK[1:-1]) + r"\s*\)",
+        "CHECK (\n      id IS NOT NULL\n      AND event_id IS NOT NULL\n      AND node_key = id\n  )",
         landed, count=1, flags=re.IGNORECASE)
     assert hits == 1, (
         "the reflow fixture no longer matches the corpus — update it rather "
@@ -1501,14 +1533,15 @@ def test_an_EVENT_is_addressable_by_the_bare_id_that_IS_its_eventId():
         "Event's record coordinate is the eventId, and the bare id handed to "
         "this door IS that value — putting it in the residual map tells the "
         "next lane the wrong repair (parity, #9721, not re-addressing)")
-    # ⚠️ TODAY's state, not a rule: when #13351 lands (a Source-by-id read, or a
-    # decision that a bare Source id should never have resolved) this residual is
-    # deleted and this arm goes with it. `Event`'s addressability is unaffected
-    # by that change — which is the point of separating the two facts at all.
+    # ⛔ #15702 slice 2 LANDED the change this arm was waiting for: the record's
+    # coordinate for a `:Source` is its `id` (`20261212000001_record_source_id
+    # _key.sql`) the residual is INVERTED rather than gone: the cache still
+    # resolves a Source by `url`, and the record's key is the `id` now, so a bare
+    # url is the coordinate it cannot reproduce. `Event`'s addressability is
+    # unaffected — which is the point of separating the two facts at all.
     assert "Source" in rs.ENTITY_UNION_ADDRESS_RESIDUALS, (
-        "a Source's record coordinate is `url` — a bare Source id names nothing "
-        "in the record, which is why that residual stands TODAY (#13351 closes "
-        "it; delete this arm then)")
+        "a Source's record key is its `id` since #15735 — a bare Source URL names "
+        "nothing in the record, which is why that residual stands")
 
     from tortoise import record_projection as _rp
 
@@ -1517,14 +1550,14 @@ def test_an_EVENT_is_addressable_by_the_bare_id_that_IS_its_eventId():
         "the record's own DDL no longer pins an Event's node_key to its "
         "event_id — the premise that makes `Event` addressable by a bare id "
         f"has changed, so re-derive ENTITY_UNION_ADDRESS_RESIDUALS — got {got!r}")
-    assert _rp.key_properties()["Event"] == "eventId", (
-        "public.node_identity no longer keys an Event by `eventId` — the value "
+    assert _rp.key_properties()["Event"] == "id", (
+        "public.node_identity no longer keys an Event by `id` (#15734) — the value "
         "this door is handed for an Event is no longer its contract key")
     assert _rp._ENTITY_MATCH_COLUMNS["event"] == ("node_key",), (
         "the record no longer matches an `event` by `node_key` — an id-keyed "
         "read would address a different column than the constraint pins")
 
-    conn = _TableConn({"event": [{"event_id": "ev-1", "name": "decided",
+    conn = _TableConn({"event": [{"id": "ev-1", "event_id": "ev-1", "name": "decided",
                                    "node_key": "ev-1"}]})
     out = rs.read_entity(conn, org_id=TENANT[0], graph_id=TENANT[1],
                          id_val="ev-1", labels=("Event",))
@@ -1762,27 +1795,41 @@ def test_the_served_labels_are_the_ones_with_measured_parity():
     """The declaration, pinned to the evidence rather than to a count.
 
     `Subject`/`Object` are cleared by #9634 (`FOLD_ON_CREATE_DEFAULTS` covers
-    their fold constants) and `Point` by `point-by-id`'s measured parity; `Event`
-    and `Source` are the open #9721 list. A label added here without that
-    evidence would serve a silent parity gap through an honesty door.
-    
-    ⚠️ TODAY-PIN: this row states the state #13353 shipped in, and it is EXPECTED
-    to be updated when #9721 lands. The only acceptable greening is a GROWN
+    their fold constants) and `Point` by `point-by-id`'s measured parity. `Event`
+    and `Source` are the remaining gaps (#15940 for the `:Event` writer-class
+    defaults, #9710/#13351 for `Source`) — #9721 closed only `Event`'s
+    `eventKind`. A label added here without that evidence would serve a silent
+    parity gap through an honesty door — which is why the pin below reads the
+    SAME declaration the loader applies rather than a comment about it.
+
+    ⚠️ TODAY-PIN: this row states the state after #9721, and it is EXPECTED to be
+    updated when #15940 or #9710 lands. The only acceptable greening is a GROWN
     union — never a shrunken jurisdiction, and never a label taken back out.
-"""
+    """
     from tortoise.cache_projection import FOLD_ON_CREATE_DEFAULTS
 
     assert set(rs.ENTITY_UNION_LABELS) == {"Point", "Subject", "Object"}
     assert {"Subject", "Object"} <= set(FOLD_ON_CREATE_DEFAULTS), (
-        "#9634's declared fold constants are what clear Subject/Object for a "
-        "record-served read")
-    assert "Event" not in FOLD_ON_CREATE_DEFAULTS, (
-        "if #9721 lands, revisit ENTITY_UNION_LABELS — the abstention is caused "
-        "by THIS gap")
+        "a served label lost the declared fold defaults that CLEAR it for a "
+        "record-served read (#9634)")
+    assert FOLD_ON_CREATE_DEFAULTS.get("Event") == {"eventKind": ""}, (
+        "#9721 declared exactly ONE `:Event` name — the §4.5-REQUIRED "
+        "`eventKind`. A wider row would fabricate on another writer's node "
+        "(#15940), and an empty one would reopen the issue")
+    assert "Source" not in FOLD_ON_CREATE_DEFAULTS, (
+        "if #9710 lands, revisit ENTITY_UNION_LABELS — the Source abstention is "
+        "caused by THAT gap plus the #13351 address residual. ⛔ Do not add a "
+        "partial Source row: its `sourceKind` has TWO fold defaults, so a single "
+        "constant would fabricate the wrong kind")
+    assert "Event" not in rs.ENTITY_UNION_LABELS, (
+        "promoting Event needs #15940: five undecidable create defaults (plus the "
+        "sequenced sixth) make a cold read disagree with a warm one")
+    assert "Source" not in rs.ENTITY_UNION_LABELS, (
+        "promoting Source needs BOTH #9710's parity and #13351's address")
     # ⛔ EVERY SERVED LABEL MUST BE ADDRESSABLE — MEASURED, NOT ASSERTED AS
     # `KEY_PROPERTY == "id"` (#13353 review cycle 4, finding 1). That spelling is
     # the conflation this PR removed: `Event` IS addressable by a bare id while its
-    # key is `eventId` (that is #13347's finding), so the literal would redden at
+    # resolved key history is `eventId` → `id`, so the literal would redden at
     # exactly the repair state #9721 produces — and its message ("a bare id cannot
     # address it") would tell the next lane the opposite of the fix.
     _assert_labels_are_ADDRESSABLE(rs.ENTITY_UNION_LABELS, "the served union")
@@ -1792,7 +1839,9 @@ def test_the_addressability_guard_does_NOT_prohibit_the_13351_repair():
     """The invariant is asserted at the state the repair produces, not against it.
 
     ⛔ #13392 review, P2. The repair state is two steps the module itself names:
-    `#9721` adds `Source` to `ENTITY_UNION_LABELS` (the union must GROW — a
+    `#15940`/`#9710` clear `Event`/`Source` parity and add them to
+    `ENTITY_UNION_LABELS` (the
+    union must GROW — a
     shrunken jurisdiction is the false PASS `test_TODAYs_two_blockers…`
     forbids), and `#13351` gives THIS READ a Source-by-`id` probe over the column
     the record already has. Neither step touches `_RESOLVE_BRANCHES` (`Source`
@@ -1801,9 +1850,9 @@ def test_the_addressability_guard_does_NOT_prohibit_the_13351_repair():
     lane the repair cannot exist.
 
     So the invariant is asserted over the whole JURISDICTION — which is that
-    state with `Event` included — rather than over today's smaller served set:
-    every label a bare value can name has its contract key among its cache
-    branches. What the record does NOT cover (a second branch, until a probe
+    state with `Event` and `Source` served — rather than over today's smaller
+    served set: every label a bare value can name has its contract key among its
+    cache branches. What the record does NOT cover (a second branch, until a probe
     does) stays `ENTITY_UNION_ADDRESS_RESIDUALS`' question, derived and pinned by
     the sibling row — see the helper's docstring for why it must not be doubled
     here.
@@ -1816,11 +1865,14 @@ def test_the_addressability_guard_does_NOT_prohibit_the_13351_repair():
     source_branches = {prop for lab, prop in FalkorProjection._RESOLVE_BRANCHES
                        if lab == "Source"}
     assert source_branches == {"id", "url"}, (
-        f"this row's premise: a Source is resolved by two properties, only one of "
-        f"which is its record key — got {sorted(source_branches)}")
-    assert KEY_PROPERTY["Source"] == "url", (
-        "and that one is `url`: the generated `node_identity` CASE, which no code "
-        "change moves (#5012)")
+        f"this row's premise: a Source is resolved by two properties — got "
+        f"{sorted(source_branches)}")
+    # ⛔ #15702 slice 2 — the record contract key is now the `id`, i.e. ONE of
+    # the two branches, so the residual's premise ("a branch the record cannot
+    # reproduce") no longer holds for `Source` and the entry is retired below.
+    assert KEY_PROPERTY["Source"] == "id", (
+        "and that one is `id` since #15735 (`20261212000001_record_source_id_key"
+        ".sql`); the `url` branch is the lookup, not the key")
 
     _assert_labels_are_ADDRESSABLE(rs.ENTITY_UNION_JURISDICTION,
                                    "the #9721 + #13351 repair state")

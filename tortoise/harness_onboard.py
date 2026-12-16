@@ -1954,7 +1954,8 @@ def remove_instructions(harness: str, project_dir: Path, *,
 # ── The one command ───────────────────────────────────────────────────────
 
 def onboard(harness: str = "pi", *, project_dir: Path | None = None,
-            url: str | None = None, dry_run: bool = False,
+            url: str | None = None, api_key: str | None = None,
+            dry_run: bool = False,
             verify_only: bool = False, live: bool = True,
             hooks: bool = True, instructions: bool = True,
             uninstall: bool = False, scope: str = "auto") -> InstallResult:
@@ -1986,6 +1987,23 @@ def onboard(harness: str = "pi", *, project_dir: Path | None = None,
         out.verdict = mcp_selfcheck.check(
             harness, project_dir=project_dir, live=live)
         return out
+
+    # 0 · optional global credential handoff (#15816 / #2369): when the caller
+    #     explicitly hands `--api-key`, persist it to ~/.tortoise/credentials.json
+    #     (0600) so hosted MCP AND default-ON automatic memory injection hooks
+    #     work immediately without relying on an ambient shell env var.
+    if api_key and api_key.strip():
+        api_base = (url or default_url()).rstrip("/")
+        if api_base.endswith("/mcp"):
+            api_base = api_base[:-4]
+        if dry_run:
+            out.planned.append(str(Path.home() / ".tortoise" / "credentials.json"))
+            out.actions.append("credentials: would save API key to ~/.tortoise/credentials.json (0600)")
+        else:
+            from .__main__ import _write_global_credentials
+            cred_path = _write_global_credentials(api_key.strip(), api_base, preserve_existing=True)
+            out.wrote.append(str(cred_path))
+            out.actions.append(f"credentials: saved API key to {cred_path} (0600)")
 
     # 1 · the entry
     cfg = write_config(harness, project_dir, url=url, dry_run=dry_run, scope=scope)

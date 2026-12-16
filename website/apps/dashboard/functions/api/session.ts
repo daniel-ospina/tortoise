@@ -46,14 +46,18 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   if (!row) {
-    // Handle is unknown or revoked: genuinely signed out. Clearing the cookie
-    // here is correct because we positively determined the session is gone.
-    return json({ error: "not_signed_in" }, { status: 401, cookies: [clearCookie(SESSION_COOKIE)] });
+    // Handle is unknown or revoked: genuinely signed out, but this is a
+    // read-only check. Keep the server-side rejection and leave the browser
+    // cookie alone: a delayed response about an older sign-in must not erase a
+    // newer session cookie (#16270). Explicit sign-out still clears it.
+    return json({ error: "not_signed_in" }, { status: 401 });
   }
 
   if (row.expires_at <= Date.now()) {
+    // Preserve the expired-row revocation attempt and the distinct 401 body,
+    // but do not delete the browser handle from this read-only check (#16270).
     await revokeSession(env.SESSIONS, handle).catch(() => false);
-    return json({ error: "session_expired" }, { status: 401, cookies: [clearCookie(SESSION_COOKIE)] });
+    return json({ error: "session_expired" }, { status: 401 });
   }
 
   // §8.2 contract, EXTENDED: the dashboard chrome needs email + display name,
@@ -71,9 +75,16 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   // Only `unavailable` (a store/provider fault) keeps the degraded 200: the
   // session is genuinely still valid, we just cannot decorate it right now.
   if (!token.ok && token.reason === "no_session") {
+    // A locally absent/revoked/expired row found at this second lookup is the
+    // same read-only invalidity as the first one: reject it without touching
+    // the browser cookie. A provider-rejected refresh keeps the existing
+    // cookie deletion because its local row may still be live.
     return json(
       { error: "not_signed_in" },
-      { status: 401, cookies: [clearCookie(SESSION_COOKIE)] },
+      {
+        status: 401,
+        cookies: token.localInvalid ? [] : [clearCookie(SESSION_COOKIE)],
+      },
     );
   }
 

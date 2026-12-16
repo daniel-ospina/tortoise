@@ -282,7 +282,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: ac4b519d53364fb414051d2fe3e6a2dba2bdda0c
+cut_at_commit: 7d22ea749f40fa5060cf9003c833c3e441dff2f6
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -660,6 +660,25 @@ response_fields:
   emitted_when: always — the count of credential-shaped spans redacted from this capture's stored turn text (0 when
     nothing matched)
   unchanged_when_off: n/a — not gated by a flag; it is a receipt field, not a response-shape change (#4911)
+- response: tortoise_ingest_knowledge
+  field: error_ref
+  emitted_when: 'ONLY when the hosted capture recorded a server-side fault — an `err_<12hex>` reference (#15356)
+    correlating THIS receipt to the server-side log line and Sentry event that hold the raw text. #16026: the raw
+    extractor text no longer rides `errors`/`diagnostics`/`warnings` on a hosted response, and the per-harness `session_capture_last_error_<harness>`
+    sub-line, the batch item reasons and the index job bodies carry the same shape of reference. ABSENT on a clean
+    capture (a receipt with no fault has no ref) and ABSENT on self-host/stdio, where the raw `diagnostics` string
+    is the contract.'
+  unchanged_when_off: n/a — not flag-gated; absence means "no fault was recorded", so a clean receipt and a self-host
+    receipt are byte-identical to before. Recorded here because a new response field must have an approval behind
+    it (CONTRIBUTING → "The MCP tool surface … cannot grow by accident")
+- response: tortoise_session_capture
+  field: error_ref
+  emitted_when: 'ONLY on a hosted server-side fault (the `except Exception` arm of the tool — an unexpected failure,
+    never one of our own refusals): an `err_<12hex>` reference, published BESIDE `status: 500` and repeated in the
+    per-harness dashboard sub-line so the two surfaces agree. The same key appears on `tortoise_graph_set_recording`''s
+    fault arm and on `_safe()`''s hosted catch-all / quota-check payloads; it is absent on every success and on
+    every self-host/stdio response.'
+  unchanged_when_off: n/a — not flag-gated; absent unless a fault was recorded
 - response: tortoise_ingest_knowledge
   field: stats.step_witness
   emitted_when: 'always on the v2 capture path — the eight per-stage witness blocks (#9116), copied from the extractor''s
@@ -1786,7 +1805,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_search_knowledge
-  served_from: tortoise/mcp_server.py:5a5368cf4ebc64b4
+  served_from: tortoise/mcp_server.py:3f5f9e23370ca375
   served_attributes: a90b64c0578875ea
   family: memory
   family_rank: 1
@@ -1864,7 +1883,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_update_knowledge
-  served_from: tortoise/mcp_server.py:bf0a93a9c5fb1a97
+  served_from: tortoise/mcp_server.py:46a8605c049ed8f3
   served_attributes: c76eb7b793da477b
   family: memory
   family_rank: 1
@@ -2110,7 +2129,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_link_entities
-  served_from: tortoise/mcp_server.py:255a23a267d6c0bd
+  served_from: tortoise/mcp_server.py:c8c8a2edf167f073
   served_attributes: dfc0f40718e48217
   family: graph
   family_rank: 2
@@ -2283,8 +2302,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_ingest_knowledge
-  served_from: tortoise/mcp_server.py:ebca07ac211da677
-  served_attributes: bb865833dc1d45d7
+  served_from: tortoise/mcp_server.py:c28ea84bf53c55d8
+  served_attributes: 805c3399d02c354d
   family: sessions
   family_rank: 4
   served: http
@@ -2294,9 +2313,9 @@ rows:
   keyword_rank: 2
   cluster: null
   canonical: null
-  job: 'Ingest & extract knowledge (#15761, row 16). Pass ONE of: `text=` (raw text/markdown, <=100KB), `conversation=`
-    (session turns), or `items=` (distilled batch). CONSENT (#3662): calling with `conversation=` is the agreement
-    to record — tell the user before you call.'
+  job: 'Ingest & extract knowledge (#15761 row 16). Pass ONE of: `text=` (text/md/CSV), `content_base64=`+`filename=`
+    (CSV/TSV/XLSX/PDF/DOCX/HTML), `url=` (public doc), `conversation=` (turns), or `items=` (batch). CONSENT (#3662):
+    `conversation=` is the agreement to record — tell the user before you call.'
   dependency: declares TortoiseSDK.ingest_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
@@ -2310,7 +2329,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_graph_set_recording
-  served_from: tortoise/mcp_server.py:d6fc00eb8ca06e61
+  served_from: tortoise/mcp_server.py:de4a655dc7bbecb8
   served_attributes: 153b4547ee465158
   family: sessions
   family_rank: 4
@@ -2517,7 +2536,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_manage_source_trust
-  served_from: tortoise/mcp_server.py:d490e954b1b64639
+  served_from: tortoise/mcp_server.py:448636d9b9f8c822
   served_attributes: 6334d34b6a02e696
   family: sources
   family_rank: 8
@@ -2545,7 +2564,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_register_source
-  served_from: tortoise/mcp_server.py:d498db87f99dbfa0
+  served_from: tortoise/mcp_server.py:f32c1157c955ed04
   served_attributes: aeb2aaa1691a5367
   family: sources
   family_rank: 8
@@ -2572,8 +2591,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_approve_merge
-  served_from: tortoise/mcp_server.py:38a54d630028d971
-  served_attributes: 7ef9ac912a56d88b
+  served_from: tortoise/mcp_server.py:d3a87d87bb6ab6e6
+  served_attributes: 23397514056faaea
   family: review
   family_rank: 9
   served: http
@@ -2583,9 +2602,9 @@ rows:
   keyword_rank: 8
   cluster: null
   canonical: null
-  job: 'Review a dedup/temporal candidate — action=merge|reject. Wiring deferred to promotion for live priors. WRITES
-    review flags + wires edges. NOT idempotent for every branch: a repeat of a DEDUP review records its event again,
-    so it is visible twice to poll_events (the temporal branch does guard one).'
+  job: 'Review a dedup/temporal candidate — action=merge|reject. Optional target_id (#15708) picks a user-forced
+    merge''s survivor and keeps the merged-away name as a searchable alias. Wiring deferred for live priors. WRITES
+    review flags + wires edges. Not idempotent for DEDUP: a repeat re-records its event.'
   dependency: declares TortoiseSDK.approve_merge (resolves)
   lifecycle: active
   used_by: never called, tooling, docs

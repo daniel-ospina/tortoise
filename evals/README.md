@@ -50,6 +50,7 @@ Two conventions are not optional:
 | [`claim-relations/`](claim-relations/README.md) | 54 | given two statements, is it a conflict, a replacement, or nothing? |
 | [`mcp-surface/`](mcp-surface/README.md) | 28 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
 | [`mcp-selection/`](mcp-selection/README.md) | 32 items × ≥2 wordings | given a real query and ~30 foreign tools loaded, does an agent pick the right door — and does trimming the description cost accuracy? |
+| [`injection-ax/`](injection-ax/README.md) | 7 E0 + 11 L2 + 60 L3 + 9 E1 items | does automatic memory injection surface epistemic signal cleanly on clean & CURATION-11469 noisy graphs, beat Arm 1 on coding/planning/coordination, and route accurately? |
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
@@ -60,8 +61,11 @@ tenant transport, over the same seed the capstone suite uses, and
 `mcp-selection/` reads the same `TOOL_REGISTRY` descriptions but asks a different
 question: not "does each door answer" but "does an agent CHOOSE it" — with ~30
 foreign tools loaded, since that is the condition a real user's agent is in.
-`business-mapping/` remains the prototype one (`evals/business-mapping/run_constraints.py`
-imports nothing from `tortoise/`).
+`business-mapping/` now exercises the shipped document extractor alongside its standalone
+prototype runners (`evals/business-mapping/run_extractor.py` runs
+`extract_session_v2(..., extract_mode="document")` against the 98-item suite;
+`run_entities.py`, `run_relations.py`, `run_constraints.py`, and `run_weaken.py` remain
+standalone prototype legs).
 
 ## Running
 
@@ -72,8 +76,11 @@ python3 evals/claim-relations/run.py --mechanism llm # the chat model, decider s
 python3 evals/claim-relations/run.py --mechanism llm-escalate  # …escalate slot (1 call)
 python3 evals/claim-relations/run.py --all           # the five-mechanism table (#15629)
 python3 evals/business-mapping/run_constraints.py    # needs ~/.pi/agent/jev-config.json
+PYTHONPATH=. python3 evals/business-mapping/run_extractor.py --out <dir>  # shipped document extractor
 python3 evals/mcp-selection/run.py                   # deterministic ranker, no model, no cost
 python3 evals/mcp-selection/run.py --transport pi     # the graded selection number
+python3 evals/injection-ax/l2_routing.py --check --transport scripted  # deterministic L2 routing proxy, no cost
+python3 evals/injection-ax/l2_routing.py --transport pi --json         # graded L2 live routing
 ```
 
 `claim-relations` runs the PRODUCTION decision path (`triage_pairs`) with the mechanism

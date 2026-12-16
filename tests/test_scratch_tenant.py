@@ -40,6 +40,7 @@ import contextlib
 import json
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 
@@ -902,6 +903,79 @@ def test_an_explicit_store_serves_every_checkout_on_the_box(clean_env, monkeypat
     assert scratch_tenant.main(["down"]) == 0, "down did not resolve the shared store"
     assert not shared.exists(), (
         "down resolved a DIFFERENT path than status/run — the four verbs disagree on the target")
+
+
+def test_a_box_shared_store_is_named_and_reused_instead_of_minted_again(
+        clean_env, monkeypatch, capsys):
+    """`SCRATCH_TENANT_STORE` is a PER-SHELL setting and every bash tool call is a fresh shell.
+
+    Measured 2026-12-15 on the `cmux` box (#15492): `~/keys.env` exports no such name and no profile
+    sets one, so a lane that minted ONCE into `$HOME/.tortoise-scratch` and then runs `status`/`run`
+    in its next tool call resolves the project-local `./.tortoise`, is told "absent — run `init`",
+    and spends a SECOND of the 2-teams-per-IP-per-24h signups (or hits 429) — the state that sends
+    it back to the ambient production credential (`#15446`). The tool must name the planted box
+    store and the exact command that uses it, and `init` must not spend a mint without `--force`.
+    """
+    shared = clean_env / "home" / scratch_tenant.BOX_STORE
+    _store(shared, org_id="org-throwaway", api_key="tt_box_shared")
+
+    # status: names the planted box store instead of only "absent — run `init`".
+    assert scratch_tenant.main(["status"]) == 0
+    err = capsys.readouterr().err
+    assert str(shared) in err, err
+    assert f"{scratch_tenant.STORE_ENV}={shared}" in err, err
+
+    # run: the default target IS absent, so it still refuses — naming the store to reuse.
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", "print('MUST NOT RUN'"]) == 1
+    captured = capsys.readouterr()
+    assert "MUST NOT RUN" not in captured.out, captured
+    assert str(shared) in captured.err, captured.err
+
+    # init: refuses BEFORE minting when the box store exists and --force was not given.
+    monkeypatch.setattr(scratch_tenant, "_mint",
+                        lambda *a, **k: pytest.fail("init spent a mint while a box store existed"))
+    assert scratch_tenant.main(["init"]) == 1
+    err = capsys.readouterr().err
+    assert str(shared) in err, err
+    assert not (clean_env / ".tortoise").exists()
+
+    # the command the notice names is one `run` accepts (fresh shell, override on the command).
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(shared))
+    child = ("import os,sys;sys.exit(0 if os.environ.get('TORTOISE_API_KEY') == 'tt_box_shared' "
+             "else 3)")
+    assert scratch_tenant.main(["run", "--", sys.executable, "-c", child]) == 0
+
+
+def test_a_store_path_with_a_space_is_quoted_in_every_printed_command(
+        clean_env, monkeypatch, capsys):
+    """A printed next command that claims to work as printed must survive a path with a space.
+
+    `_plant`'s success line and `_box_shared_store_notice` both interpolate a store path into a
+    shell line. Unquoted, `SCRATCH_TENANT_STORE=/tmp/.../box store uv run …` splits into two shell
+    words — the assignment gets the wrong value and the shell tries to run the rest — so both spots
+    use `shlex.quote`, and the printed line parses back to ONE `NAME=PATH` token naming the path.
+    """
+    home = clean_env / "home with space"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    shared = home / scratch_tenant.BOX_STORE
+    _store(shared, org_id="org-throwaway", api_key="tt_box_shared")
+
+    # the box-shared notice's named command
+    assert scratch_tenant.main(["status"]) == 0
+    err = capsys.readouterr().err
+    line = next(ln for ln in err.splitlines() if "scratch_tenant.py run" in ln)
+    assert shlex.split(line)[0] == f"{scratch_tenant.STORE_ENV}={shared}", line
+
+    # …and `_plant`'s own success line, for an explicit store path with a space.
+    target = clean_env / "explicit store"
+    monkeypatch.setenv(scratch_tenant.STORE_ENV, str(target))
+    assert scratch_tenant._plant(
+        {"api_key": "tt_x", "api_url": "https://scratch.example.test", "org_id": "org-x"},
+        ambient={}, target=target) == 0
+    out = capsys.readouterr().out
+    line = next(ln for ln in out.splitlines() if "scratch_tenant.py run" in ln)
+    assert shlex.split(line)[0] == f"{scratch_tenant.STORE_ENV}={target}", line
 
 
 def test_an_override_must_be_absolute_and_not_committable(clean_env, monkeypatch, tmp_path, capsys):

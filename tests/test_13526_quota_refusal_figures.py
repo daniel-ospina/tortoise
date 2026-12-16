@@ -978,18 +978,25 @@ def test_the_freshness_pin_reads_a_positional_construction():
 def _armed_gate(monkeypatch, used: float) -> None:
     """Make ``org_quota_state``'s gate call run the REAL gate over an armed cap.
 
-    ``org_quota_state`` passes no ``meters=`` (the production path), so the
-    over-cap reading is injected at that seam — the same seam D11/D12 use —
+    ``org_quota_state`` now passes its own ``meters=`` (the LIVE per-graph meter,
+    `#15822`) and ``make_room=None`` (the report is read-only), so the over-cap
+    reading is injected by REPLACING that keyword — the same seam D11/D12 use —
     rather than by patching the exception, which would let this test pass on a
     message the gate never composes.
     """
     import tortoise.allowance_gate as ag
 
-    def _gate(limits, *, org_id=None, resource="points", truth_carried=False):
+    def _gate(limits, *, org_id=None, resource="points", truth_carried=False,
+              meters=None, make_room=None, **kwargs):
+        # ⛔ `**kwargs` AND NOT AN ENUMERATED SIGNATURE (`review`): this stands in
+        # for `enforce_allowances`, whose keyword set GROWS (`#15822` added
+        # `silence_served` for the read-only report). An enumerated fake turns
+        # every additive keyword into three unrelated reds here, in a file about
+        # refusal FIGURES — the seam is the call, not its parameter list.
         return enforce_allowances(
             limits, org_id=org_id, resource=resource,
             meters={"graph_storage": _single_sample_meter(used)},
-            truth_carried=truth_carried)
+            truth_carried=truth_carried, make_room=make_room, **kwargs)
 
     monkeypatch.setattr(ag, "enforce_allowances", _gate)
     reset_signal_state_for_tests()

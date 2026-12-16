@@ -41,6 +41,23 @@ from tortoise.pack_registry import CORE_KINDS as _CORE_KINDS
 RESERVED_BRIEF_KEYS = frozenset({"memory_granularity", "pack_hints", "pack_refs",
                                 "pack_document_kinds"})
 
+#: #14936 — the near-miss partners of CORE kinds.
+#:
+#: A near-miss rubric used to be declarable only on a PACK `kindDef`, so when a kind is
+#: promoted to core the pack may no longer restate it (#2786 refuses a pack that declares a
+#: core-owned name) and the pair would vanish. That is not cosmetic: `KindClassifier`'s
+#: rerank fires only on a DECLARED pair (`kind_index.near_misses`) and the `near_miss_retries`
+#: enforcement signal fires only on a rerank, so dropping the pair makes a pack's
+#: `extraction.enforcement.kinds.<kind>: retry` **declared-but-inert**.
+#:
+#: `core:rule` ← `core:standard` is the pair `packs/agent-ops` declared before the promotion
+#: (its `kindDefs.rule.nearMisses: [standard]`) — the exact confusion the promotion exists to
+#: settle. Keys and values are the INDEX spellings (`core:` prefixed); `near_misses()` resolves
+#: either form. Add a row here when promoting a kind whose pack carried a near-miss rubric.
+CORE_KIND_NEAR_MISSES: dict[str, tuple[str, ...]] = {
+    "core:rule": ("core:standard",),
+}
+
 
 def _relation_endpoint_refs(raw: object, namespace: str | None = None) \
         -> dict[str, list[str]]:
@@ -225,17 +242,71 @@ def _extraction_hints(extraction: object) -> dict:
     return out
 
 
-def _value_fields_entry(spec: object) -> dict:
+def _value_fields_entry(
+    spec: object,
+    *,
+    kind: str | None = None,
+    onto: dict | None = None,
+    concept_cache=None,
+) -> dict:
     """The brief's per-kind ``values`` key — present ONLY when declared (#2818).
 
     A props-less kind contributes ``{}``, so its brief dict and every rendered
     prompt stay byte-identical to pre-#2818 (the master gains one EMPTY
     ``pack_values`` section, the same always-present shape as ``pack_hints``).
-    The declaration is normalized by ``pack_values.declared_value_fields``
-    (which trusts nothing and drops a malformed section rather than raising).
+    Resolves ``BROADER`` inheritance through ``pack_values.effective_value_fields``
+    when ``concept_cache`` is available, preserving local ``declared_value_fields``
+    overrides (including tenant overlay manifests).
     """
-    from tortoise.pack_values import declared_value_fields
-    values = declared_value_fields(spec)
+    from tortoise.pack_values import declared_value_fields, effective_value_fields
+
+    local_values = declared_value_fields(spec)
+    eff_values: list[dict] = []
+    if concept_cache is not None and isinstance(kind, str) and kind.strip():
+        eff_values = effective_value_fields(kind, concept_cache=concept_cache)
+        if not eff_values and isinstance(onto, dict):
+            short = kind.split(":", 1)[-1]
+            parent: str | None = None
+            sub = onto.get("subclassOf")
+            if isinstance(sub, dict):
+                parent_raw = sub.get(short) or sub.get(kind)
+                if isinstance(parent_raw, str) and parent_raw.strip():
+                    parent = parent_raw.strip()
+            if not parent:
+                concepts = onto.get("concepts")
+                if isinstance(concepts, dict):
+                    cdef = concepts.get(short) or concepts.get(kind)
+                    if isinstance(cdef, dict):
+                        broader = cdef.get("broader")
+                        if isinstance(broader, str) and broader.strip():
+                            parent = broader.strip()
+                        elif isinstance(broader, list) and broader and isinstance(broader[0], str):
+                            parent = broader[0].strip()
+                elif isinstance(concepts, list):
+                    for cdef in concepts:
+                        if not isinstance(cdef, dict):
+                            continue
+                        slug = str(cdef.get("slug") or "").strip()
+                        if slug in (short, kind):
+                            broader = cdef.get("broader")
+                            if isinstance(broader, str) and broader.strip():
+                                parent = broader.strip()
+                            elif isinstance(broader, list) and broader and isinstance(broader[0], str):
+                                parent = broader[0].strip()
+                            break
+            if parent:
+                eff_values = effective_value_fields(parent, concept_cache=concept_cache)
+    if eff_values and local_values:
+        by_name: dict[str, dict] = {f["name"]: f for f in eff_values}
+        order: list[str] = [f["name"] for f in eff_values]
+        for lf in local_values:
+            name = lf["name"]
+            if name not in by_name:
+                order.append(name)
+            by_name[name] = lf
+        values = [by_name[n] for n in order]
+    else:
+        values = eff_values or local_values
     return {"values": values} if values else {}
 
 
@@ -372,7 +443,21 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         _obj = {str(k) for k in (onto.get("objectKinds") or [])}
         document_axis[ns] = {str(k) for k in (onto.get("documentKinds") or [])} - _obj
         kd = onto.get("kindDefs") or {}
+        _concepts_raw = onto.get("concepts")
+        _deprecated_slugs: set[str] = set()
+        if isinstance(_concepts_raw, list):
+            for _c in _concepts_raw:
+                if isinstance(_c, dict) and _c.get("status") == "deprecated":
+                    _cs = str(_c.get("slug") or "").strip()
+                    if _cs:
+                        _deprecated_slugs.add(_cs.split(":", 1)[-1])
+        elif isinstance(_concepts_raw, dict):
+            for _cs, _c in _concepts_raw.items():
+                if isinstance(_c, dict) and _c.get("status") == "deprecated":
+                    _deprecated_slugs.add(str(_cs).split(":", 1)[-1])
         for k, spec in kd.items():
+            if k in _deprecated_slugs:
+                continue
             kinds[f"{ns}:{k}"] = {
                 "description": spec.get("description", ""),
                 "nearMisses": spec.get("nearMisses", []),
@@ -381,12 +466,18 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 # key is ABSENT for every props-less kind, so the brief and
                 # every render of it stay byte-identical for the shipped
                 # catalog.
-                **_value_fields_entry(spec),
+                **_value_fields_entry(
+                    spec,
+                    kind=f"{ns}:{k}",
+                    onto=onto,
+                    concept_cache=reg.concept_cache,
+                ),
             }
     # T12 (#1272): the core objectKind set is aligned to ONTOLOGY §5 Object
-    # Kind Vocabulary (17 kinds — Problem added by the #2238 problem-family
+    # Kind Vocabulary (18 kinds — Problem added by the #2238 problem-family
     # salvage landing, 2026-09-05; `indicator` added by #7860 step 1,
-    # 2026-12-03; `outcome` added by #15642, owner ruling 2026-12-09; `agent`
+    # 2026-12-03; `outcome` added by #15642, owner ruling 2026-12-09; `rule`
+    # added by #14936, owner ruling 2026-12-12; `agent`
     # REMOVED by #15707, owner ruling 2026-12-09 — it is a §5 SUBJECT kind now,
     # an actor identity rather than an Object) — the prior brief
     # (concept/standard/document/tool/workflow/WorkItem/other)
@@ -466,7 +557,12 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                         # too — this loop IS the tenant-view compile, so a
                         # tenant pack's value fields reach its prompt the same
                         # way its kinds do (absent when undeclared).
-                        **_value_fields_entry(spec),
+                        **_value_fields_entry(
+                    spec,
+                    kind=f"{ns}:{k}",
+                    onto=onto,
+                    concept_cache=reg.concept_cache,
+                ),
                     }
                     declared.discard(k)
                 # Declared-but-kindDefs-less kinds (the #1935 fixture shape:
@@ -475,7 +571,19 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 # them (FIX M parity; _PACK_*_FORMS only serve the shared
                 # catalog, never tenant packs).
                 for k in sorted(declared):
-                    kinds.setdefault(f"{ns}:{k}", {"description": "", "nearMisses": []})
+                    kinds.setdefault(
+                        f"{ns}:{k}",
+                        {
+                            "description": "",
+                            "nearMisses": [],
+                            **_value_fields_entry(
+                                {},
+                                kind=f"{ns}:{k}",
+                                onto=onto,
+                                concept_cache=reg.concept_cache,
+                            ),
+                        },
+                    )
                 g = onto.get("memory_granularity")
                 if g:
                     granularity[ns] = g
@@ -518,6 +626,13 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         "core:outcome": "An outcome — the REALISED end state: what actually "
                         "changed and why, as distinct from the goal it was "
                         "intended to reach and the indicator that measures it",
+        # #14936 (owner ruling 2026-12-12): the operational directive/invariant.
+        # The gloss names the contrast with `core:standard` because that is the
+        # confusion the kind was promoted to settle (a standard is a formalized
+        # specification/benchmark; a rule governs how actors act).
+        "core:rule": "An atomic, durable operational directive or invariant "
+                     "governing how people, teams, or systems act (distinct from "
+                     "core:standard)",
     }
     # #10519 CI flake, root cause: ``pack_refs`` rows were built by extending a
     # list per contributing pack in ``packs_dir.glob("*/manifest.yaml")`` order
@@ -672,28 +787,61 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
         "points": lambda k: str(POINTS[k]),
         "events": lambda k: str(EVENTS[k]),
     }
-    # `core_sections()`'s insertion order IS this spec's historic key order
-    # (objects → subjects → points → events) — a STABILITY convention pinned by
-    # `tests/test_kind_layer_partition_9964.py`, ⛔ not a cache-key dependency:
-    # `kind_index.cache_key_for` serializes with `sort_keys=True`, so key order
-    # cannot reach the digest (#9964 review — the old "#2818 hashes the spec
-    # JSON" rationale was measured false and is corrected, not repeated).
-    for k, section in core_sections().items():
-        desc = _declared_desc[section](k)
-        spec[k] = {"text": _surface(k, desc, [], []), "section": section,
-                   "description": desc, "synonyms": [], "examples": [],
-                   "nearMisses": []}
-    # packs: the kindDefs FULL key set (compile_value_brief drops
-    # synonyms/examples — read the manifests directly); the section is
-    # derived from the pack's kind declarations (eventKinds → events,
-    # documentKinds/objectKinds → objects) so Task 4's per-type candidate
-    # restriction is correct. Pack pointKinds are NOT classifiable — the
-    # design doc locks point classification to "statement" (FIX A: the
-    # index's "points" section must contain ONLY "statement"), so point-
-    # only kinds are SKIPPED from the spec entirely.
+    # Preserve declaration order among active kinds. Cache keys are sorted.
     from tortoise.pack_registry import PackRegistry
+
     reg = PackRegistry(packs_dir)
     reg.load_all()
+    cache = reg.concept_cache
+
+    def _concept_for_slug(slug: str):
+        hits = cache.resolve_by_label(slug, include_deprecated=True)
+        for h in hits:
+            if h.slug == slug:
+                return h
+        return hits[0] if hits else None
+
+    def _extra_alt_labels(rec, bare_kind: str) -> list[str]:
+        if rec is None:
+            return []
+        ignore = {rec.slug.lower(), bare_kind.lower(), rec.pref_label.lower()}
+        return [a for a in rec.alt_labels if ":" not in a and a.lower() not in ignore]
+
+    from tortoise.skos_kind_resolver import SCHEME_IDS
+
+    # A retired Point kind can share its slug with a live Object or Event.
+    core_schemes = {
+        "objects": "core:objectTypes", "subjects": "core:subjectTypes",
+        "points": "core:pointTypes", "events": "core:eventTypes",
+    }
+    for k, section in core_sections().items():
+        desc = _declared_desc[section](k)
+        hits = cache.resolve_by_label(
+            k, scheme_id=SCHEME_IDS[core_schemes[section]], include_deprecated=True,
+        )
+        c_rec = next((hit for hit in hits if hit.slug == k), None)
+        if c_rec is not None and c_rec.status == "deprecated":
+            continue
+        c_syns = _extra_alt_labels(c_rec, k.split(":", 1)[-1])
+        # #14936: a core kind's near-miss partners ride here — see
+        # `CORE_KIND_NEAR_MISSES` for why this is not an optional nicety.
+        spec[k] = {"text": _surface(k, desc, c_syns, []), "section": section,
+                   "description": desc, "synonyms": c_syns, "examples": [],
+                   "nearMisses": list(CORE_KIND_NEAR_MISSES.get(k, ()))}
+    # core:budget adds spending and cost phrases beyond the declared core kinds.
+    budget_rec = _concept_for_slug("core:budget")
+    if budget_rec is not None and budget_rec.status != "deprecated" and "core:budget" not in spec:
+        b_desc = budget_rec.definition or "Spending allocation or budget envelope"
+        b_syns = _extra_alt_labels(budget_rec, "budget")
+        spec["core:budget"] = {
+            "text": _surface("core:budget", b_desc, b_syns, []),
+            "section": "objects",
+            "description": b_desc,
+            "synonyms": b_syns,
+            "examples": [],
+            "nearMisses": [],
+        }
+
     for ns, pack in reg.packs.items():
         # #5163: the SAME namespace gate the brief applies. Without it the
         # kind INDEX (the classifier's candidate set) offers kinds from a
@@ -716,19 +864,18 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
             # document/event declaration) is never classifiable — skip it.
             if kind in (pack.point_kinds or []) and kind not in declared:
                 continue
-            # The fallback used to be the whole brief ENTRY, stringified — and
-            # #2818 added `values` to that entry, which would have leaked a
-            # declared value field into the index text (rotating the npz cache
-            # key) for a description-less kind. Keep the pre-#2818 fallback
-            # text EXACTLY (the entry's description/nearMisses, as before) by
-            # excluding the new key: byte-identical with or without a
-            # declaration, for every kind.
+            c_rec = _concept_for_slug(k)
+            if c_rec is not None and c_rec.status == "deprecated":
+                continue
             fallback = brief.get(k, "")
             if isinstance(fallback, dict):
                 fallback = {kk: vv for kk, vv in fallback.items()
                             if kk != "values"}
             desc = str(kd.get("description", fallback) or "")
             syns = [str(s) for s in (kd.get("synonyms") or [])]
+            for alt in _extra_alt_labels(c_rec, kind):
+                if alt not in syns:
+                    syns.append(alt)
             exs = [str(e) for e in (kd.get("examples") or [])]
             nms = [str(n) for n in (kd.get("nearMisses") or [])]
             spec[k] = {"text": _surface(k, desc, syns, exs),
@@ -738,17 +885,23 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
                        "nearMisses": nms}
         # FIX L: declared-but-kindDefs-less pack kinds (dev:apiSpec,
         # marketing:keyword, pm:kanbanBoard, ALL 8 pm eventKinds, ...) are
-        # never in the index → the classifier can't assign them and
-        # nearMisses refs to them resolve to ∅. Synthesize name-only spec
-        # entries (section derived from the declaration; pointKinds already
-        # excluded above per FIX A). An existing kindDefs entry is never
-        # clobbered.
+        # synthesized unless deprecated or suppressed by #15715 (dev:api
+        # superseded by product-strategy:interface without touching active
+        # object subtypes such as dev:software or dev:database).
+        _TYPE_VALUE_SUPPRESSED_KINDS = frozenset({"dev:api"})
         for kind, section in declared.items():
             k = f"{ns}:{kind}"
             if k in spec:
                 continue  # a kindDefs entry already rode through
-            spec[k] = {"text": k, "section": section,
-                       "description": "", "synonyms": [], "examples": [],
+            c_rec = _concept_for_slug(k)
+            if c_rec is not None and c_rec.status == "deprecated":
+                continue
+            if k in _TYPE_VALUE_SUPPRESSED_KINDS:
+                continue
+            syns = _extra_alt_labels(c_rec, kind)
+            spec[k] = {"text": _surface(k, "", syns, []) if syns else k,
+                       "section": section,
+                       "description": "", "synonyms": syns, "examples": [],
                        "nearMisses": []}
     _KIND_SPEC_CACHE.put_if_absent(_memo_key, spec)
     return copy.deepcopy(spec)

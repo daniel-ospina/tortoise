@@ -1626,6 +1626,8 @@ def _quota_fields(cp, org_row: dict) -> dict:
         "max_sessions": None,
         "suspended_at": org_row.get("suspended_at"),
         "flagged_at": org_row.get("flagged_at"),
+        "auto_inject": (True if org_row.get("auto_inject") is None
+                        else org_row.get("auto_inject")),
         # #1765: prefer the owner's USER email (demotion — teams.email is a
         # stale-prone contact field), fall back to the contact value.
         "email": _owner_email_or(cp, org_row.get("id"), org_row.get("email")),
@@ -1641,19 +1643,16 @@ def _owner_email_or(cp, org_id: str, fallback) -> str | None:
 
 
 def _org_row(cp, org_id: str) -> dict | None:
-    rows = cp.query("organizations", select=[
-        "id", "tier", "max_users", "max_graphs", "graph_size_cap",
-        "max_points", "suspended_at", "flagged_at", "email",
-        # #10180: the org's DEFAULT namespace. An `oat_` credential is org-wide,
-        # so this is the namespace it must open — and a promotion MOVES it. It
-        # rides the base organization read (no extra round trip), and
-        # `resolve_oauth_access_token` stamps it as `graph_namespace` exactly as
-        # `resolve_api_key`/`_session_user_org` do, or this lane would keep
-        # capturing into the graph the promotion DEMOTED while its record rows
-        # (tenant = `default_graph_id`) named the promoted one.
-        "graph_name",
-    ], filters=[("id", "eq", org_id)])
-    return rows[0] if rows else None
+    from tortoise.supabase_control import _orgs_row_fail_soft
+    return _orgs_row_fail_soft(
+        cp, org_id,
+        select=[
+            "id", "tier", "max_users", "max_graphs", "graph_size_cap",
+            "max_points", "suspended_at", "flagged_at", "email",
+            "graph_name", "auto_inject",
+        ],
+        additive_tiers=[["auto_inject"]],
+    )
 
 
 def _new_pair_material() -> dict:
@@ -2149,10 +2148,17 @@ def resolve_oauth_access_token(cp, token: str) -> dict | None:
     # The pair is one row, so it is asked once.
     from tortoise.supabase_control import default_graph_for_credential
 
-    _pair_ns, _pair_id = default_graph_for_credential(
-        cp, row["org_id"], _default_ns, context="oauth auth self-heal")
+    _dg_res = default_graph_for_credential(
+        cp, row["org_id"], _default_ns, context="oauth auth self-heal",
+        include_auto_inject=True)
+    if len(_dg_res) == 3:
+        _pair_ns, _pair_id, _pair_ai = _dg_res
+    else:
+        _pair_ns, _pair_id = _dg_res
+        _pair_ai = None
     org["default_graph_id"] = _pair_id
     org["graph_namespace"] = _pair_ns or _default_ns
+    org["graph_auto_inject"] = _pair_ai
     # #2600: the resolved dict carries the RAW actor fields (the token row's
     # user_id/client_id) so consuming seams (mcp_auth middleware / REST DI)
     # can alias the canonical `actor_user_id` — additive, transport-agnostic

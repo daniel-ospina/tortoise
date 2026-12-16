@@ -3464,6 +3464,10 @@ def record_recovery(ip: str | None, org_id: str | None = None,
 
 _GEO_CACHE: dict[str, tuple[float, set[str]]] = {}
 _GEO_TTL_S = 86400
+#: Guards ``_GEO_CACHE`` and ``_GEO_NOTIFIED`` ONLY — never a store round trip
+#: (#10720). See ``_geo_seen_set``: holding this process-global lock across the
+#: PostgREST lookup let one surface's cold cache park the other surface's
+#: workers.
 _GEO_LOCK = threading.Lock()
 # per-org geo-notify flood cap (CF-IPCountry is spoofable on Fly-direct —
 # security review): at most N new-country notifications per org per 24h.
@@ -3482,6 +3486,54 @@ def resolve_country(headers) -> str | None:
     return value.upper() or None
 
 
+def _geo_seen_set(org_id: str, store, now: float) -> set[str] | None:
+    """The org's seen-countries set — cache first, durable lookup on a miss.
+
+    ⛔ NOTHING HERE HOLDS ``_GEO_LOCK`` ACROSS A STORE CALL (#10720). The
+    durable ``store.seen_countries`` is a PostgREST round trip, and this lock is
+    PROCESS-GLOBAL: held across the network it parked every worker of whichever
+    executor the caller rode. Before #10720 the REST per-request hook was the
+    only caller, on the ``abuse`` pool; #10720 puts the `/mcp` per-request hook
+    on the SAME pool, so a lock spanning the round trip could park all four
+    ``abuse`` workers from ONE surface's cold cache and turn the OTHER surface's
+    hooks into bound misses (``ABUSE_OFFLOAD_REFUSED`` drops) — the residual
+    #10618 explicitly did not cover.
+
+    The cold lookup now runs OUTSIDE the lock and the result is installed under
+    a double-check, so two concurrent cold requests for the same org may both
+    read the store (an idempotent read) but neither can block a DIFFERENT org,
+    and the set every caller receives is the one in ``_GEO_CACHE`` so the
+    ``add()`` at the call site still mutates the cached set.
+
+    ``None`` means the durable lookup failed — fail open (the caller returns
+    False: an unavailable unseen-set leaves R4 inactive rather than guessing).
+    """
+    with _GEO_LOCK:
+        cached = _GEO_CACHE.get(org_id)
+        if cached is not None and now - cached[0] <= _GEO_TTL_S:
+            return cached[1]
+    # Cold cache — the round trip is made with NO lock held.
+    try:
+        seen = set(store.seen_countries(org_id))
+    except Exception:
+        return None  # fail-open: unseen-set unavailable → inactive
+    with _GEO_LOCK:
+        cached = _GEO_CACHE.get(org_id)
+        if cached is not None and now - cached[0] <= _GEO_TTL_S:
+            # Another worker installed a set while we were reading the store:
+            # keep ONE set, so every caller sees the same object the cache
+            # holds (the caller's ``add()`` must reach later requests).
+            return cached[1]
+        _GEO_CACHE[org_id] = (now, seen)
+        # evict other expired entries (bounded memory)
+        expired = [t for t, (ts, _) in _GEO_CACHE.items()
+                   if now - ts > _GEO_TTL_S]
+        for t in expired:
+            _GEO_CACHE.pop(t, None)
+            _GEO_NOTIFIED.pop(t, None)
+        return seen
+
+
 def check_new_country(org_id: str, country: str | None, store,
                       now: float | None = None) -> bool:
     """True when the country is new for the org (records auth_ip + notifies
@@ -3490,22 +3542,10 @@ def check_new_country(org_id: str, country: str | None, store,
     if abuse_disabled() or not org_id or not country:
         return False
     now = now if now is not None else time.time()
+    seen = _geo_seen_set(org_id, store, now)
+    if seen is None:
+        return False  # fail-open: unseen-set unavailable → inactive
     with _GEO_LOCK:
-        cached = _GEO_CACHE.get(org_id)
-        if cached is None or now - cached[0] > _GEO_TTL_S:
-            try:
-                seen = set(store.seen_countries(org_id))
-            except Exception:
-                return False  # fail-open: unseen-set unavailable → inactive
-            cached = (now, seen)
-            _GEO_CACHE[org_id] = cached
-            # evict other expired entries (bounded memory)
-            expired = [t for t, (ts, _) in _GEO_CACHE.items()
-                       if now - ts > _GEO_TTL_S]
-            for t in expired:
-                _GEO_CACHE.pop(t, None)
-                _GEO_NOTIFIED.pop(t, None)
-        seen = cached[1]
         if country in seen:
             return False
         # flood cap before recording anything

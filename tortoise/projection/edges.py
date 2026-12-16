@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import logging
+import weakref
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+from operator import methodcaller
 from typing import Any
+from uuid import uuid4
 
 from tortoise.entity_identity import display_holder_ids, record_non_folded
 from tortoise.live import epistemic_disjunction
@@ -16,10 +19,15 @@ from tortoise.live import epistemic_disjunction
 # their docstrings for why the polarity is ``is False`` and why presence of the
 # strength is not enough.
 from tortoise.projection.entities import (
+    _resolve_source_stub,
     has_usable_mitigation_strength,
     is_non_operator_payload,
 )
-from tortoise.source_identity import normalize_source_url, resolve_source_key
+from tortoise.source_identity import (
+    normalize_source_url,
+    resolve_source,
+    resolve_source_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,23 +148,33 @@ def stub_key(rel: str, target: dict):
     """Extract the replayable (label, key) for a structural edge's target node.
 
     ``target`` is the target node's property dict (the 2b SELECT returns
-    ``properties(target)``). Key map: aboutSubject/aboutObject/aboutEvent/
-    aboutPoint -> ``name``; aboutDocument/extractedFrom -> ``url`` (D10: a
-    document is a :Source, so it resolves by ``url`` — the SAME key the label
-    moved with. A title-keyed aboutDocument descriptor is no longer
-    resolvable and must not be emitted). NEVER ``target.id`` — Subjects MERGE by
-    name (id may be a webhook stub ulid, #1918), Sources by url. Returns None
-    for a rel outside the derivable set or an unresolvable key (name-less Point
-    from an id-targeted create_about_edge; a Source target lacking url) — such
-    descriptors are un-replayable and the caller must SKIP emission (those
-    edges die at rebuild today anyway).
+    ``properties(target)``). Descriptors address targets by ``id`` first, falling back to
+    legacy natural keys (``url`` for Sources, ``eventId``/``name`` for Events,
+    ``name`` for Subject/Object/Point) only when ``id`` is absent. Returns None
+    for a rel outside the derivable set or an unresolvable empty/non-str key.
+
+    ⚠️ DISCLOSED CONSEQUENCE of preferring ``id``, for a target that is ABSENT at
+    replay (#16019 review, P3): the key handed to ``_mint_subject_stub`` is the
+    target's canonical ``id``, so the replay-time ``:Subject`` stub is
+    ``{id:<id>, name:<id>, canonical_name:<folded id>}`` where the pre-#15736
+    key was the display ``name`` (which gave that stub a human name). The name is
+    not recoverable from the descriptor — it was never in it — and the ``id`` is
+    what makes the descriptor rename-proof, so the trade is taken deliberately
+    and stated here rather than silently changed. It is reachable only where the
+    target is missing while its descriptor survives (an unjournaled producer, a
+    truncated creation line, or a hard delete folded before pass-2b).
     """
     label = STRUCTURAL_REL_LABELS.get(rel)
     if label is None:
         return None
-    key = (target.get('url') if rel in ('aboutDocument', 'extractedFrom')
-           else target.get('name'))
-    if not isinstance(key, str) or not key:
+    if rel in ('aboutDocument', 'extractedFrom'):
+        candidates = (target.get('id'), target.get('url'))
+    elif rel == 'aboutEvent':
+        candidates = (target.get('id'), target.get('eventId'), target.get('name'))
+    else:
+        candidates = (target.get('id'), target.get('name'))
+    key = next((v for v in candidates if isinstance(v, str) and v), None)
+    if key is None:
         return None
     return (label, key)
 
@@ -225,10 +243,13 @@ def id_addressed_target(labels, target: dict):
                 return None
             return (label, ident)
     if "Source" in held:
-        url = (target or {}).get('url')
-        if not isinstance(url, str) or not url:
+        # #15702 slice 2 — addressed by the IMMUTABLE `id`
+        # (`ID_ADDRESSED_TARGET_ADDRESSING`). The `url` fallback covers a target
+        # a pre-#15735 writer minted without an id; it names the same node.
+        ident = (target or {}).get('id') or (target or {}).get('url')
+        if not isinstance(ident, str) or not ident:
             return None
-        return ("Source", url)
+        return ("Source", ident)
     return None
 
 
@@ -244,10 +265,10 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
     construction. It is FALSE for THIS construction, and applying it here broke
     a shipped contract:
 
-    * ``MERGE (s:Subject {name:$name}) ON CREATE SET s.id=$name`` is
-      NAME-DETERMINISTIC: the id is a pure function of the MERGE key, so live
-      and replay produce the byte-identical node. It is the construction
-      ``#8398``'s replay contract is written against.
+    * ``MERGE (s:Subject {id:$id}) ON CREATE SET s.name=$name`` (with ``id := name``)
+      is ID-KEYED AND NAME-DETERMINISTIC: the id is a pure function of the
+      legacy stub name, so live and replay produce the byte-identical node. It is
+      the construction ``#8398``'s replay contract is written against (#15736).
     * It is the ONLY construction that gives a name no producer registered a
       node at all, and the journal is append-only, so a resolve-only helper
       makes every ``how:"name"`` record already in a journal
@@ -276,8 +297,8 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
     shipped pins above). Moving it is #8914's work, on both passes at once; it is
     not a producer duty the SDK door can discharge.
 
-    #7369: `name` IS the MERGE key, so an unwritable one aborts the replay
-    after the wipe. Skip rather than raise.
+    #7369: `name` supplies both `id` (the MERGE key) and `name`, so an
+    unwritable one aborts the replay after the wipe. Skip rather than raise.
 
     ⛔ **#12120 finding 1 (P1): RESOLVE-**OR**-MINT, over the WRITER'S key space.**
     The mint used to be unconditional on the RAW spelling, so a mention of an
@@ -307,22 +328,21 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
     )
     from tortoise.projection import _log_identity_skip, _writable_id
     if not _writable_id(name):
-        _log_identity_skip("Subject stub", name, "name (MERGE key)")
+        _log_identity_skip("Subject stub", name, "id/name (MERGE key)")
         return None
     # ⛔ THE SAME ``(label, name)`` LOCK THE CREATE DOOR TAKES (#9876 review).
-    # This is the last name-keyed WRITE left in the tree, and the create door is
-    # id-keyed (`entity_identity.resolve_or_mint` mints an opaque id and MERGEs
-    # on it), so the two constructions no longer converge on one node by
-    # themselves — the name-keyed MERGE and the id-keyed MERGE simply address
-    # different keys. Interleaved (stub mint between the create's resolve and
-    # its write) they leave a name with TWO live carriers: one ``:Subject
-    # {name:"X"}`` with ``id="X"`` (this stub) and one with the minted id.
+    # Although this stub MERGEs on ``{id:$id}`` with ``id := name`` (#15736),
+    # the create door (`entity_identity.resolve_or_mint`) mints an opaque ULID
+    # id and MERGEs on that ULID — so the two MERGEs still target disjoint keys
+    # unless serialized. Interleaved (stub mint between the create's resolve and
+    # its write) they would leave a name with TWO live carriers: one ``:Subject
+    # {id:"X", name:"X"}`` (this stub) and one with the minted ULID id.
     # Every later by-name create then refuses `ambiguous-entity-name`, which is
     # NON-exempt, so `rebuild_all` stops over a name this door split.
     #
     # Under the shared lock the two orderings both converge: stub first -> the
     # create's resolve finds the stub as the single live holder and ADOPTS it;
-    # create first -> this MERGE matches that node by name and creates nothing.
+    # create first -> `_live_holders_same_entity` finds that node and skips minting.
     # Reentrant, and the replay callers (`replay_about_links`, create_event's
     # fold) take it harmlessly.
     with entity_create_lock("Subject", name):
@@ -365,10 +385,9 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
                     "is ambiguous" if rows else "is no longer in the graph")
                 return None
             return (rows[0][0], str(rows[0][1]))
-        # Nothing live holds the folded name: mint the name-keyed stub. #12047: the
-        # stub carries the SAME folded key every other writer stores. This is the
-        # last name-keyed write in the tree, and without `canonical_name` the
-        # create-side resolver could not see the stub by its fold:
+        # Nothing live holds the folded name: mint the id==name Subject stub. #12047: the
+        # stub carries the SAME folded key every other writer stores. Without
+        # `canonical_name`, the create-side resolver could not see the stub by its fold:
         # `create_subject("the owner")` beside a stub named "The Owner" missed the
         # raw-name arm (names differ) AND the folded arm (no key), minting the twin
         # this stub's own docstring says the shared lock must prevent. Computed
@@ -376,22 +395,102 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
         # replay stay byte-identical.
         from tortoise.entity_resolver import normalize_entity_name
         g.query(
-            "MERGE (s:Subject {name:$name}) "
-            "ON CREATE SET s.id=$name, s.subjectKind='other', "
-            "              s.canonical_name=$folded",
-            params={"name": name, "folded": normalize_entity_name(name)},
+            "MERGE (s:Subject {id:$id}) "
+            "ON CREATE SET s.name=$name, s.subjectKind='other', "
+            "              s.canonical_name=$folded "
+            "ON MATCH SET s.name=coalesce(s.name, $name), "
+            "             s.canonical_name=coalesce(s.canonical_name, $folded)",
+            params={"id": name, "name": name, "folded": normalize_entity_name(name)},
         )
         rows = g.query(
-            "MATCH (s:Subject {name:$name}) RETURN ID(s), s.id LIMIT 2",
-            params={"name": name}).result_set
+            "MATCH (s:Subject {id:$id}) RETURN ID(s), s.id LIMIT 2",
+            params={"id": name}).result_set
         if len(rows) != 1:
-            # Two rows on an EXACT raw-name MERGE means that spelling was already
-            # held twice; picking a row is the guess route-then-refuse forbids.
             logger.warning(
                 "projection: the Subject stub for %r matched %d carriers by its own "
                 "MERGE key — not addressing one.", name, len(rows))
             return None
         return (rows[0][0], str(rows[0][1]) if rows[0][1] else name)
+
+
+_SOURCE_GRAPH_CONCEPT_CACHE: weakref.WeakKeyDictionary[Any, tuple[Any, set[str]]] = (
+    weakref.WeakKeyDictionary()
+)
+_SOURCE_NONWEAK_CONCEPT_CACHE: dict[int, tuple[Any, set[str]]] = {}
+
+
+def _clear_source_kind_concept_cache(g: Any | None = None) -> None:
+    """Clear per-graph cached Source ConceptCache / negative misses."""
+    if g is None:
+        _SOURCE_GRAPH_CONCEPT_CACHE.clear()
+        _SOURCE_NONWEAK_CONCEPT_CACHE.clear()
+        return
+    try:
+        _SOURCE_GRAPH_CONCEPT_CACHE.pop(g, None)
+    except TypeError:
+        _SOURCE_NONWEAK_CONCEPT_CACHE.pop(id(g), None)
+
+
+def _resolve_source_kind_concept_id(g: Any, raw_kind: str | None) -> str | None:
+    """Resolve *raw_kind* against source kinds using registry/graph ConceptCache."""
+    if not isinstance(raw_kind, str) or not raw_kind.strip():
+        return None
+    cleaned = raw_kind.strip()
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    reg_cc = None
+    try:
+        from tortoise.domain_loader import _get_registry
+
+        reg = _get_registry()
+        if reg is not None:
+            reg_cc = reg.concept_cache
+    except Exception:
+        reg_cc = None
+    cid = resolve_kind_concept_id(
+        cleaned, table="source", concept_cache=reg_cc, fallback_to_other=False,
+    )
+    if cid is not None or g is None:
+        return cid
+
+    miss_key = cleaned.lower()
+    use_weak = True
+    try:
+        entry = _SOURCE_GRAPH_CONCEPT_CACHE.get(g)
+    except TypeError:
+        use_weak = False
+        entry = _SOURCE_NONWEAK_CONCEPT_CACHE.get(id(g))
+
+    if entry is not None:
+        graph_cc, misses = entry
+        cid = resolve_kind_concept_id(
+            cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
+        )
+        if cid is not None:
+            misses.discard(miss_key)
+            return cid
+        if miss_key in misses:
+            return None
+    else:
+        try:
+            from tortoise.concept_cache import ConceptCache
+
+            graph_cc = ConceptCache.load_from_graph(g)
+        except Exception:
+            return None
+        misses = set()
+        entry = (graph_cc, misses)
+        if use_weak:
+            _SOURCE_GRAPH_CONCEPT_CACHE[g] = entry
+        else:
+            _SOURCE_NONWEAK_CONCEPT_CACHE[id(g)] = entry
+        cid = resolve_kind_concept_id(
+            cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
+        )
+        if cid is not None:
+            return cid
+    misses.add(miss_key)
+    return None
 
 
 def _mint_source_stub(
@@ -432,30 +531,69 @@ def _mint_source_stub(
         source_kind = "agentSession" if str(url).startswith("session:") else "document"
     # S0b (#5012): resolve a URL variant to the node its canonical identity
     # already names, so the stub path cannot mint a second :Source either.
-    key = resolve_source_key(g, url)
-    # #7369: `key` is the Source MERGE key (`MERGE (s:Source {url:$url})`).
+    # #15702 slice 2: the resolver now yields BOTH halves — `sid` is the
+    # IMMUTABLE id every `:Source` MERGE keys on, `key` is the mutable `url`
+    # lookup property (what this function returns, and what every by-url reader
+    # and the journal still address). For an identity that names no node yet the
+    # id is the DETERMINISTIC `src_<sha256(canonical_url)[:16]>`, so a mint here
+    # and the same mint on replay derive ONE key (#3590 D9 — a fold must never
+    # mint a random ULID).
+    resolved, pinned_kind, pinned_genre = _resolve_source_stub(g, url)
+    key, sid = resolved.url, resolved.id
+    # #7369: `sid` is the Source MERGE key (`MERGE (s:Source {id:$id})`); `key`
+    # is the `url` property written beside it.
     from tortoise.projection import _log_identity_skip, _writable_id
-    if not _writable_id(key):
-        _log_identity_skip("Source stub", key, "url (MERGE key)")
+    if not _writable_id(key) or not _writable_id(sid):
+        _log_identity_skip("Source stub", key or sid, "id/url (MERGE key)")
         return None
     canonical = normalize_source_url(key)
-    params = {"url": key, "raw_url": url, "cu": canonical,
-              "sk": source_kind, "now": now or _now_iso()}
+    # `raw_url` is the ALIAS to record: the caller's spelling, or the node's own
+    # url when the caller named it by its identity (never the id — an identity
+    # is not a spelling; see `source_identity.SourceKey.alias`).
+    _sk_cid = pinned_kind or _resolve_source_kind_concept_id(g, source_kind)
+    params = {"id": sid, "url": key, "raw_url": resolved.alias, "cu": canonical,
+              "sk": source_kind, "kcid": _sk_cid, "gcid": pinned_genre, "now": now or _now_iso()}
     ep_clause = ""
     if str(key).startswith("session:"):
         params["ep"] = True
         ep_clause = ", s.is_episodic=$ep"
-    g.query(
-        "MERGE (s:Source {url:$url}) "
-        "ON CREATE SET s.sourceKind=$sk, s.title=$url, "
+    _stub_res = g.query(
+        "MERGE (s:Source {id:$id}) "
+        "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
+        "    s.genreConceptId=$gcid, "
         "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
         f"    s.contentHash='', s.ingestedAt=$now{ep_clause} "
-        "ON MATCH SET s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
+        # The `url` is the LOOKUP property, so it is healed rather than
+        # overwritten: a node that already answers to a different spelling
+        # keeps it (its canonical identity is `canonicalUrl`/`urlAliases`), and
+        # an id-keyed node a legacy writer created with no `url` at all gets
+        # the one this identity resolves under — otherwise it would become
+        # invisible to every by-url reader.
+        "ON MATCH SET s.url = coalesce(s.url, $url), "
+        "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
+        "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
         "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
         "        THEN s.urlAliases "
-        "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
+        "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
+        "RETURN s.kindConceptId",
         params=params,
-    )
+    ).result_set
+    _eff_stub_kcid = (_stub_res[0][0] if _stub_res else None) or _sk_cid
+    for rel, cid in (("HAS_KIND", _eff_stub_kcid), ("HAS_GENRE", pinned_genre)):
+        if not isinstance(cid, str) or not cid.strip():
+            continue
+        methodcaller(
+            "query",
+            f"MATCH (s:Source {{id:$id}})-[r:{rel}]->(c:Concept) "
+            "WHERE c.id <> $cid DELETE r",
+            params={"id": sid, "cid": cid},
+        )(g)
+        methodcaller(
+            "query",
+            "MATCH (s:Source {id:$id}), (c:Concept {id:$cid}) "
+            f"MERGE (s)-[:{rel}]->(c)",
+            params={"id": sid, "cid": cid},
+        )(g)
     return key
 
 
@@ -593,19 +731,32 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
         rows = g.query(
             f"MATCH (x:{label} {{{prop}:$id}}) RETURN ID(x), x.{prop} LIMIT 2",
             params={"id": key}).result_set
+        if not rows and label == "Source":
+            # ⛔ LABELLED LEGACY FALLBACK (#15702 slice 2), the same shape
+            # #15734 gave `eventId` in `record_projection._key_value`: a
+            # descriptor emitted BEFORE this slice carries the Source's `url`,
+            # and for every pre-#15735 row that url IS its id — so the id match
+            # above finds it. This arm covers the population where it does not:
+            # a row whose id was healed to `src_<sha>` while its descriptor
+            # still names the old url. Reading the url as a fallback resolution
+            # is not a second identity — it is the SAME node, addressed by the
+            # property it was filed under at the time the descriptor was written.
+            rows = g.query(
+                "MATCH (x:Source {url:$url}) RETURN ID(x), x.id LIMIT 2",
+                params={"url": key}).result_set
         if len(rows) > 1:
             return _refuse_ambiguous_target(label, key, rows, rel)
         if not rows:
             return None
         return {"internal": rows[0][0], "logical": rows[0][1]}
     if label == "Subject":
-        # #12120 finding 1 (P1): the mint is RESOLVE-OR-MINT over the WRITER's key
-        # space and it returns the node it ADDRESSED (see `_mint_subject_stub`), so
-        # this arm no longer re-derives the target from the MENTION'S spelling — a
-        # fold-only holder does not carry it, and the raw re-read below would have
-        # answered "no such node" for a link live had already wired. The raw read
-        # stays as the resolve-only arm (`mint=False`) and as the refusal arm for a
-        # name that spelling already holds twice.
+        rows = g.ro_query(
+            "MATCH (s:Subject {id:$key}) RETURN ID(s), s.id LIMIT 2",
+            params={"key": key}).result_set
+        if len(rows) > 1:
+            return _refuse_ambiguous_target("Subject", key, rows, rel)
+        if rows:
+            return {"internal": rows[0][0], "logical": rows[0][1]}
         if mint:
             target = _mint_subject_stub(g, key)
             if target is not None:
@@ -663,13 +814,21 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
             # `e.documentKind IS NOT NULL`) and `create_edge` (#5206). Closing
             # those two writers is #9679, deliberately not done here — never
             # loosen this guard on the strength of that gap.
+            # ⛔ #15702 slice 2 — a `:Source` is addressed by its canonical
+            # `id`, and the journaled `resolve_key` this arm receives is that id
+            # for every descriptor written since; a descriptor written BEFORE
+            # the slice carries the document's `url`. Matching BOTH is a
+            # labelled legacy fallback, not a second identity: for a pre-#15735
+            # row `id = url`, and for a row written since, the url is the
+            # property the document was filed under — the same node either way.
             rows = g.query(
-                "MATCH (s:Source {url:$url}) WHERE s.documentKind IS NOT NULL "
+                "MATCH (s:Source) WHERE (s.id = $key OR s.url = $key) "
+                "AND s.documentKind IS NOT NULL "
                 "RETURN ID(s), s.id LIMIT 1",
-                params={"url": key}).result_set
+                params={"key": key}).result_set
             if not rows:
                 logger.warning(
-                    "aboutDocument replay: no Source at url=%r — descriptor "
+                    "aboutDocument replay: no Source at id/url=%r — descriptor "
                     "skipped (never minted, never mis-pointed)", key)
                 return None
             return {"internal": rows[0][0], "logical": rows[0][1]}
@@ -697,6 +856,24 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
     # of an already-written edge, which must reach the node live addressed even
     # when it has since gone terminal — routing it through the live resolver
     # would make rebuild disagree with the graph it is rebuilding.
+    # #15736: canonical id-first match for Object/Event/Point (covers renames),
+    # with Event's legacy `eventId` alias and pre-#15736 `name` fallback (#5509
+    # LIMIT 2 + _refuse_ambiguous_target).
+    rows = g.ro_query(
+        f"MATCH (x:{label} {{id:$key}}) RETURN ID(x), x.id LIMIT 2",
+        params={"key": key}).result_set
+    if len(rows) > 1:
+        return _refuse_ambiguous_target(label, key, rows, rel)
+    if rows:
+        return {"internal": rows[0][0], "logical": rows[0][1]}
+    if label == "Event":
+        rows = g.ro_query(
+            "MATCH (x:Event {eventId:$key}) RETURN ID(x), x.id LIMIT 2",
+            params={"key": key}).result_set
+        if len(rows) > 1:
+            return _refuse_ambiguous_target(label, key, rows, rel)
+        if rows:
+            return {"internal": rows[0][0], "logical": rows[0][1]}
     q = (f"MATCH (x:{label} {{name:$key}}) "
          f"RETURN ID(x), x.id LIMIT 2")
     rows = g.query(q, params={"key": key}).result_set
@@ -1456,8 +1633,9 @@ SUPERSEDE_TRANSFERRED_RELS = frozenset({
 #:
 #: ⛔ WHY THIS IS A SEPARATE FAMILY, and not two more rows in
 #: :data:`STRUCTURAL_REL_LABELS`. That map is `rel -> ONE label` and
-#: :func:`stub_key` reads the label's natural key off the target's properties
-#: (`name` for Subject/Object/Event/Point, `url` for Source). Both facts hold for
+#: :func:`stub_key` reads the label's key off the target's properties
+#: (`name` for Subject/Object/Event/Point; `id` for Source since #15735, with
+#: a `url` fallback only for pre-#15735 id-less nodes). Both facts hold for
 #: the snapshot-derivable family and hold for NEITHER of these two:
 #:
 #:   * `aboutAction` is `Point -> Point` (ONTOLOGY §3.2, the legacy pre-v3.0
@@ -1508,31 +1686,41 @@ ID_ADDRESSED_STRUCTURAL_RELS = frozenset({"aboutAction", "wasDerivedFrom"})
 #: vanished on both rebuilds, which is the divergence class this lane exists to
 #: remove (review P1, measured).
 #:
-#: ⛔ ``Event`` → ``eventId``, EVERYTHING ELSE → ``id``, and the split is the
+#: ⛔ ``Source`` → ``url``, EVERYTHING ELSE → ``id``, and the split is the
 #: tree's own, not this table's opinion:
 #:
-#:   * ``projection._CANONICAL_ENTITY_ID_PROPS`` declares ``eventId`` as the
-#:     Event family's PRIMARY identity and ``id`` for Point/Subject/Object;
-#:   * the record files an Event under ``node_key``, and
-#:     ``public.event.node_key = event_id`` is a NOT NULL CHECK
-#:     (``chk_event_node_key_is_contract_key``), while ``node_key`` IS the id for
-#:     Point/Session and the ``id`` column is the key for Object/Subject (#9881);
-#:   * ``live.EPISTEMIC_ID_KEYS`` says the two Event keys are NOT
-#:     interchangeable and that the coalesced value is not an identity.
+#:   * ``projection._CANONICAL_ENTITY_ID_PROPS`` declares ``id`` for Point,
+#:     Subject, Object **and Event** (Event since #15734 — the last holdout),
+#:     and ``url`` for a ``:Source``;
+#:   * the record files every node under ``node_key``, and ``public.event``
+#:     pins ``node_key = id`` since ``20261210000005_record_event_id_key.sql``,
+#:     exactly as ``public.source`` pins ``node_key = url``;
+#:   * ``live.EPISTEMIC_ID_KEYS`` orders ``id`` first for every epistemic label.
 #:
-#: The Event row is the one that changes behaviour, and it changes it from broken
-#: to correct: `entities._event_guarded_merge`'s SUFFIX branch MERGEs on the
-#: suffixed ``eventId`` while the props keep ``id = <candidate>`` — so two distinct
-#: Events share one ``id``. Keying by ``id`` made the graph's replay see 2 nodes
-#: (refusal → the descriptor and its edge were dropped) and pointed the record at
-#: the OTHER Event's row; keying by ``eventId`` names exactly one node on both
-#: routes.
+#: The Event arm CHANGED in #15734, and the change is a repair rather than a
+#: preference. It used to be ``eventId`` because
+#: `entities._event_guarded_merge`'s SUFFIX branch MERGEd on the suffixed
+#: ``eventId`` while the props kept ``id = <candidate>`` — two distinct Events
+#: sharing one ``id``, so keying by ``id`` made the graph's replay see 2 nodes
+#: and pointed the record at the OTHER Event's row. That writer bug is fixed at
+#: the writer (`id` and `eventId` both follow the RESOLVED id) and the legacy
+#: shape is healed on graph open (`projection._heal_event_identity`), so
+#: ``eventId`` is now what it was always documented to be: the mirrored read
+#: alias, never the addressing key. Keying this route by ``eventId`` while the
+#: rest of the tree keys Event by ``id`` would re-open the divergence from the
+#: other side.
 ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Point": "id",
     "Subject": "id",
     "Object": "id",
-    "Event": "eventId",
-    "Source": "url",
+    "Event": "id",
+    # #15702 slice 2 — `:Source` joins the id-addressed family. It was the one
+    # member addressed by its NATURAL key (`url`) because a Source had no
+    # guaranteed `id` to address; that absence is exactly what this slice
+    # removes. The descriptor emitter (`stub_key` / `id_addressed_target`) and
+    # the record's twin map moved with it, so the graph's replay match and the
+    # record's row resolution still name the same property.
+    "Source": "id",
 }
 
 #: Every structural rel whose 2b transfer carries a `DirectEdgeRepoint`
@@ -1894,136 +2082,285 @@ class _EdgeHandlers:
                     params={"oid": p["id"], "sid": src, "idx": idx},
                 )
 
-    def _sync_tags(self, point_id: str, tags, *, sweep_orphans: bool = False) -> None:
-        """Reconcile `TAGGED` edges for a point against a tags value (#485).
+    def _sync_tags(
+        self,
+        point_id: str,
+        tags,
+        *,
+        concept_map: dict | None = None,
+    ) -> dict:
+        """Reconcile ``TAGGED`` edges for a Point against SKOS Topic ``:Concept``s (#485, #15782).
 
-        ONE routine for BOTH writers (#2897): the SDK live path
-        (`create_point` / `update_point`) delegates here, and the replay fold
-        (`_upsert_point_edges` pass 2, and `_revise_point` for a tag EDIT)
-        calls it too — so live and replay can never drift into the raw-list
-        half-restore the old replay refused. The `:Tag`/`TAGGED` half is
-        SNAPSHOT-DERIVABLE from the Point's own `tags` property, exactly like
-        `extractedFrom` → `_link_source` (#2489); it is never journaled
-        separately.
-
-        Idempotent: MERGE creates any missing :Tag nodes + TAGGED edges, and
-        edges to tags no longer in the list are deleted.
-
-        The normalisation is TOTAL for the shapes the signature allows — a
-        `list`, or a `tuple` (the engine stores both as an array, cf.
-        `_is_persistable_prop_value`) — and a FALSY value, which both callers
-        normalise to `[]` with the same `or []` expression (`props["tags"] or
-        []` live, `ev["tags"] or []` in `_revise_point`), so `None`/`""` CLEAR
-        the edges. The live create/update gates accept a tuple as well as a
-        list (#8317 review R2), so a tuple round-tripping through the journal
-        as a list does not make the replay invent edges live never wrote.
-
-        ⚠️ BOUND, stated rather than implied — a TRUTHY NON-ARRAY (`tags` set to
-        a number, a string, a dict). The PROPERTY halves AGREE (`_stated_tags`
-        writes a persistable scalar verbatim; `_revise_point` clears a value the
-        store cannot hold, which is what `#7369`'s null-degradation leaves the
-        live write too), but the EDGE halves DIFFER, in this direction:
-
-          * LIVE KEEPS the node's EXISTING edges — this guard returns early.
-            That is deliberate and PINNED:
-            `tests/test_sdk.py::test_update_non_list_tags_no_crash` ("Non-list
-            tag values match create_point: property set, no edge sync") asserts
-            the old edge is still there.
-          * A `rebuild_all` REMOVES them: the graph is wiped, and the DEFERRED
-            derived pass (`_upsert_point_edges`) reads only the node's FINAL
-            value, so it mints none and a membership the live graph still
-            answers for is gone.
-          * `rebuild(EventLog)` KEEPS them: it wipes too, but it replays
-            record-by-record through `apply`, so the creation's list-sync runs
-            BEFORE the edit turns the property into a non-array and no later
-            sweep revisits it.
-
-        So on this input the two replay arms disagree with each other AND with
-        live; #8333 owns both halves. The three-arm test in
-        `test_3817_tags_rebuild_durability.py` covers the tag-LIST shape only.
-
-        Which half is right is not in doubt. The `tags` PROPERTY is the SOURCE
-        of this derived half (that is what "snapshot-derivable" means, #2489's
-        shape), so a non-array derives NO edges and the rebuilt graph is the
-        self-consistent one — LIVE is the half carrying a stale derived
-        artifact. That is the same stale-edge class #485 fixed for a list
-        ("update_point previously set the property but left edges stale, so
-        query_points_by_tag missed updated points"), left in place for the
-        non-list case.
-
-        The tightest fix is HERE and is one line — normalise a non-array to `[]`
-        instead of returning early, making the edge half a pure function of the
-        NORMALISED property value on every path (live create, live update,
-        replay revise, the derived pass) — so `create_point` is unaffected (a
-        fresh point has no edges to clear). It is deliberately NOT taken here:
-        it alters a LIVE write for an input the public signature excludes
-        (`tags: list[str] | None`) and reverses a pinned test, which is not a
-        change to bundle into a durability fix. Filed with the measurement as
-        **#8333**, which owns it and the pin.
-
-        The drop is REPORTED, not silent: for a value the store cannot hold,
-        `check_consistency` names `tags` in `uncarried_journal_fields` (see
-        `consistency._uncarried`), so the check stays green on a byte-faithful
-        replay without hiding that the property half was not carried.
-
-        ``sweep_orphans`` (#8854 review P3) forces the orphan-`:Tag` GC below to
-        run even when THIS invocation deleted no edge. It exists because this
-        routine is now retried as a whole (#7405): a first attempt can land the
-        `DELETE r` and then be ABORTED on the GC statement, and the retry's
-        re-read of `stale` then finds nothing left to delete — so a
-        per-invocation `removed` counter would skip the sweep and leave an
-        orphan `:Tag` that `list_tags` reports as a `count: 0` entry while a
-        rebuilt graph, which replays this routine from a clean state, has none
-        (live != replay). A caller that can DELETE edges on a RETRIED path —
-        `update_point`'s tag sync — passes ``True`` FROM THE SECOND ATTEMPT ON
-        (``sweep_orphans=(_sync_attempts > 1)`` in `sdk.py`), so a first attempt
-        that drops NO edge pays no graph-wide `:Tag` scan. `sweep_orphans`
-        FORCES the sweep; it does not gate it — the GC still runs whenever this
-        call ``removed`` an edge, so `update_point(pid, tags=[])` on a point
-        that held a tag DOES scan on its first attempt (its own `DELETE r`
-        already left the orphan this call must clear).
-        ``create_point`` keeps the default: a fresh point has no stale edges, so
-        the scan stays off its hot path.
-
-        ⛔ The limit of that saving, stated so nobody rediscovers it: an orphan
-        ``:Tag`` left by an EARLIER interrupted call is collected only by a
-        later call that removes an edge or retries — a plain tagged update on a
-        point that already held the tag does not scan. `list_tags` can therefore
-        show a ``count: 0`` entry that a rebuilt graph (which replays from a
-        clean state) does not have, until such a call happens. Pinned both ways
-        by ``test_the_orphan_sweep_is_a_retry_only_cost``.
+        Upgraded from flat ``:Tag`` nodes to ``:Concept`` nodes in ``cs_core:topics``:
+        - Live writes supply resolved ``ConceptRecord`` entries in *concept_map*
+          (from :class:`tortoise.concept_resolver.ConceptResolver`).
+        - Replay of legacy ``Point.tags`` journals (``concept_map=None``) reuses
+          any matching live ``:Concept`` in ``cs_core:topics`` or mints a
+          deterministic ID via ``deterministic_concept_id("core:topics", norm)``
+          (#3590 D9).
+        - Replay of #15782 journals consults ``_replay_tag_concept_hints`` when
+          *concept_map* is omitted so alias/proposal tags reuse the journaled Concept.
+        - Zero orphan garbage collection (``#3856 OD-4``): untagged ``:Concept``
+          nodes survive with their hierarchy, definitions, and ``altLabels`` intact.
         """
+        if concept_map is None:
+            hints_map = getattr(self, "_replay_tag_concept_hints", None)
+            if isinstance(hints_map, dict) and isinstance(tags, (list, tuple)):
+                pt_hints = hints_map.get(point_id)
+                if pt_hints:
+                    cur_seq = getattr(self, "_replay_seq", -1)
+                    derived: dict = {}
+                    for tag in tags:
+                        if not isinstance(tag, (str, int, float, bool)):
+                            continue
+                        lbl = str(tag).strip()
+                        if not lbl:
+                            continue
+                        lbl_l = lbl.lower()
+                        matches = [
+                            (et_seq, rec)
+                            for et_seq, r_lbl, rec in pt_hints
+                            if r_lbl == lbl or r_lbl.lower() == lbl_l
+                        ]
+                        if not matches:
+                            continue
+                        chosen = None
+                        if isinstance(cur_seq, int) and cur_seq >= 0:
+                            after = [m for m in matches if m[0] >= cur_seq]
+                            chosen = after[0][1] if after else matches[-1][1]
+                        else:
+                            chosen = matches[0][1]
+                        derived[tag] = chosen
+                        derived[lbl] = chosen
+                    if derived:
+                        concept_map = derived
+        return self._sync_entity_tags(
+            "Point",
+            point_id,
+            tags,
+            concept_map=concept_map,
+        )
+
+    def _sync_entity_tags(
+        self,
+        entity_label: str,
+        entity_id: str,
+        tags,
+        *,
+        concept_map: dict | None = None,
+    ) -> dict:
+        """Reconcile ``TAGGED`` edges for any of the 5 core entity layers (#15782)."""
+        from tortoise.concept_cache import (
+            DEFAULT_TOPIC_SCHEME_ID,
+            DEFAULT_TOPIC_SCHEME_SLUG,
+            TOPIC_ENTITY_LABELS,
+            _ro_query,
+        )
+        from tortoise.ids import deterministic_concept_id, normalize_tag_name
+
+        if entity_label not in TOPIC_ENTITY_LABELS:
+            raise ValueError(f"unsupported entity label for TAGGED: {entity_label!r}")
         if not isinstance(tags, (list, tuple)):
-            return
-        for tag in tags:
-            self.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": point_id, "tag": tag},
-            )
-        # Delete edges to tags no longer in the list (diff via graph read to
-        # avoid list-parameter IN-clause portability concerns on FalkorDB).
-        stale = self.g.query(
-            "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) RETURN t.name",
-            params={"pid": point_id},
+            return {"matched": False, "wanted_cids": [], "added_cids": [], "removed_cids": []}
+
+        if entity_label == "Event":
+            entity_match = "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+        else:
+            entity_match = f"MATCH (e:{entity_label} {{id:$eid}}) "
+
+        # Read pre-existing TAGGED Concept IDs once so we can compute exact added/removed diffs
+        # and detect whether the target entity exists at all.
+        _ro_q = _ro_query(self.g)
+        existing_rows = _ro_q(
+            entity_match + "OPTIONAL MATCH (e)-[:TAGGED]->(c:Concept) RETURN count(e), collect(c.id)",
+            params={"eid": entity_id},
         ).result_set
-        removed = 0
-        for row in stale:
-            if row[0] not in tags:
+        entity_hits = int(existing_rows[0][0]) if existing_rows and existing_rows[0] else 0
+        existing_cids = {
+            cid for cid in (existing_rows[0][1] if existing_rows and len(existing_rows[0]) > 1 else ())
+            if isinstance(cid, str) and cid
+        }
+        if entity_hits == 0:
+            # Target absent (e.g. non-existent id or vanished during rebuild):
+            # still validate non-primitive tags if any, else return without minting Concepts.
+            for tag in tags:
+                if not isinstance(tag, (str, int, float, bool)):
+                    self.g.query(
+                        entity_match + "RETURN $bad",
+                        params={"eid": entity_id, "bad": tag},
+                    )
+            return {"matched": False, "wanted_cids": [], "added_cids": [], "removed_cids": []}
+
+        wanted_cids: list[str] = []
+        wanted_cid_set: set[str] = set()
+        tag_labels_by_cid: dict[str, list[str]] = {}
+        alias_mapped_cids: list[str] = []
+        alias_mapped_set: set[str] = set()
+
+        for tag in tags:
+            if not isinstance(tag, (str, int, float, bool)):
+                # Preserve FalkorDB's own ResponseError for non-primitive values (e.g. dicts).
                 self.g.query(
-                    "MATCH (p:Point {id:$pid})-[r:TAGGED]->(t:Tag {name:$tag}) "
-                    "DELETE r",
-                    params={"pid": point_id, "tag": row[0]},
+                    entity_match + "MERGE (c:Concept {id:$tag}) MERGE (e)-[:TAGGED]->(c)",
+                    params={"eid": entity_id, "tag": tag},
                 )
-                removed += 1
-        # GC orphaned :Tag nodes when the sync actually removed edges — tag
-        # removal can leave a Tag with no TAGGED referrers (#485). Skipped on
-        # create_point (no stale edges there), so new-point creation never pays
-        # the scan. `sweep_orphans` forces it on a RETRIED reconciler whose
-        # earlier attempt already landed the DELETEs (see the docstring).
-        if removed or sweep_orphans:
-            self.g.query("MATCH (t:Tag) WHERE NOT (t)<-[:TAGGED]-() DELETE t")
+                continue
+            pref_label = str(tag).strip()
+            norm_slug = normalize_tag_name(tag)
+            if not pref_label or not norm_slug:
+                continue
+            raw_lower = pref_label.lower()
+
+            rec = None
+            if concept_map is not None:
+                rec = concept_map.get(tag)
+                if rec is None:
+                    rec = concept_map.get(pref_label)
+
+            if rec is not None:
+                cid = rec.id
+                scheme_id = rec.scheme_id
+                scheme_slug = rec.scheme_slug or DEFAULT_TOPIC_SCHEME_SLUG
+                slug = rec.slug
+                c_pref = rec.pref_label
+                alt_labels = list(rec.alt_labels)
+                status = rec.status
+                origin = rec.origin
+                known_lbls = {
+                    str(c_pref or "").strip().lower(),
+                    *(str(a or "").strip().lower() for a in alt_labels if isinstance(a, str)),
+                }
+                if raw_lower not in known_lbls and norm_slug != slug and cid not in alias_mapped_set:
+                    alias_mapped_set.add(cid)
+                    alias_mapped_cids.append(cid)
+            else:
+                # Replay / legacy fallback: reuse existing live/draft/superseded Concept in
+                # core:topics by slug/prefLabel/altLabel, or mint deterministic ID (#3590 D9).
+                found = _ro_q(
+                    "MATCH (c:Concept {schemeId:$scheme_id}) "
+                    "WHERE coalesce(c.status, 'live') IN ['live', 'draft', 'superseded'] "
+                    "AND (c.slug = $norm OR toLower(c.prefLabel) = $norm "
+                    "OR toLower(c.prefLabel) = $raw_lower "
+                    "OR $norm IN [a IN coalesce(c.altLabels, []) | toLower(a)] "
+                    "OR $raw_lower IN [a IN coalesce(c.altLabels, []) | toLower(a)]) "
+                    "RETURN c.id, c.slug, c.prefLabel, c.altLabels, c.status, c.origin "
+                    "ORDER BY CASE coalesce(c.status, 'live') "
+                    "  WHEN 'live' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, "
+                    "  CASE WHEN c.slug = $norm THEN 0 ELSE 1 END, "
+                    "  c.id "
+                    "LIMIT 1",
+                    params={
+                        "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                        "norm": norm_slug,
+                        "raw_lower": raw_lower,
+                    },
+                ).result_set
+                if found:
+                    cid, slug, c_pref, alts_raw, status, origin = found[0]
+                    if status == "superseded":
+                        seen_sup = {cid}
+                        cur_cid = cid
+                        for _ in range(10):
+                            srow = _ro_q(
+                                "MATCH (c:Concept {id:$cid}) "
+                                "RETURN c.id, c.slug, c.prefLabel, c.altLabels, "
+                                "c.status, c.origin, c.supersededBy",
+                                params={"cid": cur_cid},
+                            ).result_set
+                            if not srow:
+                                break
+                            s_cid, s_slug, s_pref, s_alts, s_st, s_orig, s_by = srow[0]
+                            cid, slug, c_pref, alts_raw, status, origin = (
+                                s_cid, s_slug, s_pref, s_alts, s_st, s_orig
+                            )
+                            if (
+                                s_st == "superseded"
+                                and isinstance(s_by, str)
+                                and s_by
+                                and s_by not in seen_sup
+                            ):
+                                seen_sup.add(s_by)
+                                cur_cid = s_by
+                            else:
+                                break
+                    alt_labels = list(alts_raw) if isinstance(alts_raw, (list, tuple)) else []
+                    scheme_id = DEFAULT_TOPIC_SCHEME_ID
+                    scheme_slug = DEFAULT_TOPIC_SCHEME_SLUG
+                else:
+                    cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_slug)
+                    scheme_id = DEFAULT_TOPIC_SCHEME_ID
+                    scheme_slug = DEFAULT_TOPIC_SCHEME_SLUG
+                    slug = norm_slug
+                    c_pref = pref_label
+                    alt_labels = []
+                    status = "live"
+                    origin = "runtime"
+
+            lbls_for_cid = tag_labels_by_cid.setdefault(cid, [])
+            if pref_label not in lbls_for_cid:
+                lbls_for_cid.append(pref_label)
+
+            self.g.query(
+                entity_match
+                + "MERGE (rev:Meta {key:'skos_revision'}) "
+                + "MERGE (s:ConceptScheme {id:$scheme_id}) "
+                + "ON CREATE SET s.slug=$scheme_slug, s.role='topic', "
+                + "              s.governanceMode='open', s.title='Topics', rev.token=$revision "
+                + "MERGE (c:Concept {id:$cid}) "
+                + "ON CREATE SET c.schemeId=$scheme_id, c.schemeRole='topic', c.slug=$slug, "
+                + "              c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
+                + "              c.status=$status, c.origin=$origin, rev.token=$revision "
+                + "MERGE (e)-[:TAGGED]->(c)",
+                params={
+                    "eid": entity_id,
+                    "revision": uuid4().hex,
+                    "scheme_id": scheme_id,
+                    "scheme_slug": scheme_slug,
+                    "cid": cid,
+                    "slug": slug,
+                    "pref_label": c_pref,
+                    "alt_labels": alt_labels,
+                    "status": status,
+                    "origin": origin,
+                },
+            )
+            if cid not in wanted_cid_set:
+                wanted_cid_set.add(cid)
+                wanted_cids.append(cid)
+
+        # Delete stale TAGGED edges to Concepts no longer in wanted_cid_set (NO Concept GC: OD-4).
+        removed_cids: list[str] = []
+        for old_cid in sorted(existing_cids - wanted_cid_set):
+            self.g.query(
+                entity_match
+                + "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) DELETE r",
+                params={"eid": entity_id, "cid": old_cid},
+            )
+            removed_cids.append(old_cid)
+
+        # Clean up any legacy (:Tag) TAGGED edges on this entity when tags are re-synced,
+        # and garbage-collect orphaned (:Tag) nodes without touching :Concept nodes (OD-4).
+        stale_legacy = _ro_q(
+            entity_match + "MATCH (e)-[:TAGGED]->(t:Tag) RETURN t.name",
+            params={"eid": entity_id},
+        ).result_set
+        for row in stale_legacy:
+            self.g.query(
+                entity_match
+                + "MATCH (e)-[r:TAGGED]->(t:Tag {name:$tag}) DELETE r "
+                + "WITH t WHERE NOT (t)<-[:TAGGED]-() DELETE t",
+                params={"eid": entity_id, "tag": row[0]},
+            )
+
+        added_cids = [cid for cid in wanted_cids if cid not in existing_cids]
+        return {
+            "matched": True,
+            "wanted_cids": wanted_cids,
+            "added_cids": added_cids,
+            "removed_cids": removed_cids,
+            "tag_labels_by_cid": tag_labels_by_cid,
+            "alias_mapped_cids": alias_mapped_cids,
+        }
 
     #: The cascading name path's label/rel order — Subject → Object → Event →
     #: Source → Point, then a Subject stub. Declared ONCE so the resolver, the
@@ -2298,24 +2635,28 @@ class _EdgeHandlers:
             # sharing ``title="Same Title"``: ``LIMIT 1`` wired and journaled
             # one, the retired behaviour wired all three. So resolve ALL of
             # them, journal EVERY url, and write every one.
+            # ⛔ #15702 slice 2 — the journaled target is the node's IMMUTABLE
+            # canonical `id`, not its `url`. `url` is the LOOKUP property (this
+            # probe still MATCHES on it — that is what a caller names a document
+            # by), but the descriptor has to carry the key the node is addressed
+            # by everywhere else, or the graph's replay match and the record's
+            # row resolution would name two different properties for one node.
+            # A descriptor written before this slice carries the url and still
+            # resolves: `resolve_structural_target`'s `by_id` arm keeps a
+            # labelled `url` fallback for exactly that population.
             rows = self.g.query(
                 "MATCH (e:Source) WHERE (e.url = $name OR e.title = $name) "
                 "AND e.documentKind IS NOT NULL "
-                "RETURN ID(e), e.url",
+                "RETURN ID(e), e.id, e.url",
                 params={"name": target_name},
             ).result_set
             if not rows:
                 return None, None
-            # The journaled replay key for this arm is the node's ``url`` (D10:
-            # a document Source is url-keyed since #2489), so every url is a
-            # journaled target and the first is the ``resolve_key`` fallback.
-            # The internal ids are built from the SAME rows, so the live edge
-            # set is exactly the journaled ``targets`` set: a carrier with no
-            # ``url`` has nothing to journal, and live-wiring it would be an
-            # edge replay could never address. (Unreachable for a document
-            # ``:Source`` — ``url`` is its MERGE key — and kept aligned anyway
-            # so the invariant is true by construction, not by luck.)
-            targets = [url for _i, url in rows if url]
+            # A carrier with no id has nothing to journal, and live-wiring it
+            # would be an edge replay could never address — `url` alone is no
+            # longer an identity. Kept aligned so the invariant ("the live edge
+            # set IS the journaled `targets` set") is true by construction.
+            targets = [eid for _i, eid, _u in rows if eid]
             internals = [row[0] for row in rows if row[1]]
             key = targets[0] if targets else None
             # A ``:Source`` is never a mintable stub here (aboutDocument is
@@ -2351,8 +2692,9 @@ class _EdgeHandlers:
             targets = [ident for _i, ident in rows if ident]
             # ⛔ Mint ONLY when the endpoint live resolved IS the stub (review
             # at 2b9626072): the stub construction is
-            # ``MERGE (s:Subject {name:$name}) ON CREATE SET s.id=$name``, so
-            # its id equals its name. Keying the claim on the LABEL alone
+            # ``MERGE (s:Subject {id:$id}) ON CREATE SET s.name=$name`` with
+            # ``id := name`` (#15736), so its id equals its name. Keying the
+            # claim on the LABEL alone
             # claimed a mint for a Subject live merely MATCHED — measured: a
             # link to the existing real Subject ``sub-6772…`` journaled
             # ``mint_if_absent: true``, and a replay where that Subject was
@@ -2489,7 +2831,14 @@ class _EdgeHandlers:
         # union cannot let a same-spelling node of a different label win and
         # strand the intended target.
         sources = self._resolve_entity(source_id, by_id=True)
-        targets = self._resolve_entity(target_id, by_id=True, by_eventId=True)
+        # ⛔ #15702 slice 2 — `by_url` joins the target OR-set. A `:Source` used
+        # to be reachable by `by_id` alone because its `id` WAS its `url`; now
+        # the id is opaque, so a caller naming a document by its url (every
+        # `create_event(aboutDocument=…)` call, and the `aboutDocument` contract
+        # itself) would address nothing and wire no edge. `url` exists on
+        # `:Source` only, so no other label's target resolution widens.
+        targets = self._resolve_entity(
+            target_id, by_id=True, by_eventId=True, by_url=True)
         if target_label is not None:
             targets = [t for t in targets if t["label"] == target_label]
         if not sources or not targets:
@@ -3119,46 +3468,84 @@ class _EdgeHandlers:
                 f"deprecated alias for 'Source')."
             )
         # MERGE Source with auto-create (mirrors _link_source) — #205
-        key = resolve_source_key(self.g, source_url)
-        # #7369: `key` is the Source MERGE key, and `source_url` is a
+        # #15702 slice 2: keyed on the IMMUTABLE canonical id; `key` (the mutable
+        # `url` lookup property) is what the edge's MATCHes and the self-loop
+        # guard below still compare.
+        _src, pinned_kind, pinned_genre = _resolve_source_stub(self.g, source_url)
+        key, sid = _src.url, _src.id
+        # #7369: `sid` is the Source MERGE key, and `source_url` is a
         # first-class JOURNALED field of `DocumentCreated` (sdk.py), forwarded
         # verbatim by `_upsert_document` — an unwritable one aborts the replay
         # after the wipe. Same gate as its three siblings (_mint_source_stub,
         # _materialize_connector_source, _upsert_source).
         from tortoise.projection import _log_identity_skip, _writable_id
-        if not _writable_id(key):
-            _log_identity_skip("Source link", key, "url (MERGE key)")
+        if not _writable_id(key) or not _writable_id(sid):
+            _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
             return
         canonical = normalize_source_url(key)
-        self.g.query(
-            "MERGE (s:Source {url:$url}) "
-            "ON CREATE SET s.sourceKind=$sk, s.title=$url, "
-            "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
+        _sk_cid = pinned_kind
+        if not _sk_cid and isinstance(source_kind, str) and source_kind.strip():
+            _resolver = getattr(self, "_resolve_live_kind_concept_id", None)
+            if callable(_resolver):
+                _sk_cid = _resolver(
+                    source_kind, table="source", fallback_to_other=False,
+                )
+            else:
+                _sk_cid = _resolve_source_kind_concept_id(self.g, source_kind)
+        _lnk_res = self.g.query(
+            "MERGE (s:Source {id:$id}) "
+            "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
+            "    s.genreConceptId=$gcid, s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
             "    s.contentHash='', s.ingestedAt=$now "
-            "ON MATCH SET s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
+            "ON MATCH SET s.url = coalesce(s.url, $url), "
+            "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
+            "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
-            "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
-            params={"url": key, "raw_url": source_url, "cu": canonical,
-                    "sk": source_kind, "now": _now_iso()},
+            "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
+            "RETURN s.kindConceptId",
+            params={"id": sid, "url": key, "raw_url": _src.alias,
+                    "cu": canonical, "sk": source_kind, "kcid": _sk_cid, "gcid": pinned_genre, "now": _now_iso()},
         )
-        # D10: a document is a :Source, and a Source resolves by ``url`` (not
-        # ``id``) — the same identity key the label moved with.
-        key_clause = "{url:$eid}" if entity_label == "Source" else "{id:$eid}"
+        _lnk_rows = getattr(_lnk_res, "result_set", None) or ()
+        _eff_lnk_kcid = _lnk_rows[0][0] if _lnk_rows and _lnk_rows[0] else _sk_cid
+        _sync_fn = getattr(self, "_sync_entity_kind_concept_edges", None)
+        if callable(_sync_fn):
+            _sync_fn("Source", "id", sid, kind_concept_id=_eff_lnk_kcid, genre_concept_id=pinned_genre)
+        # D10/#15702 slice 2: a document is a :Source, and a Source is now
+        # addressed by its canonical ``id`` — like every other label. ⛔ But
+        # ``entity_id`` here is the caller's/journalled document id, which is
+        # the node's ``url``, so it has to be RESOLVED to the id before the
+        # MATCH: `create_edge(…, target_id=<source url>)` is the documented
+        # public shape and would otherwise silently wire nothing, and a
+        # replayed `DocumentCreated` carries the same url spelling.
+        entity_ident = None
+        if entity_label == "Source":
+            entity_ident = resolve_source(self.g, entity_id).id
+            entity_id = entity_ident
+        key_clause = "{id:$eid}"
         # #5151: the self-loop guard, at the CHOKE POINT (read this method's
-        # docstring paragraph "NO SELF-LOOP" for why not in the caller). Both
-        # endpoints of a ``Source`` entity MATCH are ``{url: …}``-keyed, and ``url``
-        # is single-valued, so ``key == entity_id`` IS node identity here — no
-        # second read, no race. Scoped to ``Source`` because for
-        # ``Event``/``Object`` the target is matched on ``{id: …}`` under a
-        # DIFFERENT label, so an equal string addresses a distinct node and the
-        # edge is legitimate.
+        # docstring paragraph "NO SELF-LOOP" for why not in the caller).
+        # ⛔ #15735 review (P1) — this compared `key == entity_id` back when BOTH
+        # were urls (a Source's identity WAS its url). It now compares the two
+        # nodes' canonical IDS: `key` is the source side's `url` and
+        # `entity_id` was rewritten to the target's `id` two lines above, so the
+        # old test was between two different NAMESPACES — it could essentially
+        # never fire, and a collapsed-provenance write minted
+        # `(:Source)-[:references]->(:Source)` on ONE node. Resolving both
+        # through the SAME resolver is also what the paragraph below claims: a
+        # URL VARIANT of one identity resolves onto the stored node, and only
+        # node identity decides.
+        #
+        # Scoped to ``Source`` because for ``Event``/``Object`` the target is
+        # matched under a DIFFERENT label, so an equal string addresses a
+        # distinct node and the edge is legitimate.
         # Deliberately NOT logged: there is no link to lose (source and entity are
         # one node), so this is the ordinary case, not a degraded one — a warning
         # here would fire on every collapsed-provenance write and train readers to
         # ignore it, the direction `_count_about_out`'s ``wired`` count errs away
         # from for the same reason.
-        if entity_label == "Source" and key == entity_id:
+        if entity_label == "Source" and sid == entity_ident:
             return
         if _is_derivation:
             self.g.query(
@@ -3285,11 +3672,18 @@ class _EdgeHandlers:
                 f"with the verb as the Layer-3 label (#7852, #15144)."
             )
         # Resolve endpoints via index-backed labeled lookups (issue #327).
-        # Source OR-set: id | eventId | url ; target OR-set: id | eventId —
-        # matching the legacy predicates exactly (a url-only stub Source is
-        # therefore NOT a valid target, preserving prior behavior).
+        # Source OR-set: id | eventId | url ; target OR-set: id | eventId | url.
+        # ⛔ #15702 slice 2 — the TARGET gained `by_url`, and it is a repair
+        # rather than a widening: a `:Source`'s identity used to BE its `url`
+        # (`s.id = url`), so `by_id` alone reached it and a url target resolved
+        # by accident. Now a Source's `id` is opaque (`src_…`) and its `url` is
+        # the lookup property, so a caller passing a Source url — the documented
+        # shape, and what `create_edge(target_id=…)` has always accepted — would
+        # silently wire NOTHING. `url` exists on `:Source` only, so no other
+        # label's target resolution is widened by this.
         sources = self._resolve_entity(source_id, by_id=True, by_eventId=True, by_url=True)
-        targets = self._resolve_entity(target_id, by_id=True, by_eventId=True)
+        targets = self._resolve_entity(
+            target_id, by_id=True, by_eventId=True, by_url=True)
         if not sources or not targets:
             return False
         # D10 B1 (#5206): ``aboutDocument``'s target is a DOCUMENT-bearing
@@ -3383,3 +3777,180 @@ class _EdgeHandlers:
 
     def create_authored_by(self, entity_id: str, subject_id: str) -> bool:
         return self.create_edge(entity_id, subject_id, 'authoredBy')
+
+    def _fold_concept_linked(self, ev: dict) -> tuple[int, str]:
+        """Fold a SKOS ``ConceptLinked`` event onto ``(:Concept)-[:BROADER|RELATED|EXACT_MATCH]->(:Concept)``.
+
+        Enforces DAG acyclicity on ``BROADER`` by refusing self-loops and any
+        edge that closes an ancestor path with :class:`BroaderCycleError`.
+        """
+        from tortoise.concept_cache import SKOS_REL_TYPES, BroaderCycleError
+        from tortoise.projection import _writable_id
+        from tortoise.security import validate_rel_type
+
+        if not isinstance(ev, dict):
+            return 0, "malformed"
+        src_id = ev.get("src_id") or ev.get("srcId") or ev.get("src")
+        tgt_id = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
+        rel_type = ev.get("rel_type") or ev.get("edge_type") or ev.get("relType")
+        if (
+            not isinstance(rel_type, str)
+            or rel_type not in SKOS_REL_TYPES
+            or not _writable_id(src_id)
+            or not _writable_id(tgt_id)
+        ):
+            return 0, "malformed"
+        validate_rel_type(rel_type)
+
+        if rel_type == "BROADER":
+            if src_id == tgt_id:
+                raise BroaderCycleError(
+                    f"SKOS BROADER self-loop refused: {src_id!r} -> {tgt_id!r}"
+                )
+            cycle = self._ro_query(
+                "MATCH (p:Concept {id:$tgt})-[:BROADER*1..]->(c:Concept {id:$src}) "
+                "RETURN count(c)",
+                params={"src": src_id, "tgt": tgt_id},
+            ).result_set
+            if cycle and int(cycle[0][0]) > 0:
+                raise BroaderCycleError(
+                    f"SKOS BROADER cycle refused: adding {src_id!r} -> {tgt_id!r} creates a cycle"
+                )
+            cypher = (
+                "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
+                "MERGE (s)-[:BROADER]->(t) RETURN count(s)"
+            )
+        elif rel_type == "RELATED":
+            cypher = (
+                "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
+                "MERGE (s)-[:RELATED]->(t) RETURN count(s)"
+            )
+        else:
+            cypher = (
+                "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
+                "MERGE (s)-[:EXACT_MATCH]->(t) RETURN count(s)"
+            )
+        r = self._write_taxonomy(self.g, cypher, {"sid": src_id, "tid": tgt_id})
+        matched = int(r.result_set[0][0]) if r.result_set else 0
+        if matched > 0:
+            inv = getattr(self, "_invalidate_graph_concept_cache", None)
+            if inv is not None:
+                inv()
+            return (1, "ok")
+        return (0, "absent")
+
+    def _fold_entity_tagged(self, ev: dict) -> tuple[int, str]:
+        """Fold ``EntityTagged`` onto ``(Entity)-[:TAGGED]->(:Concept)`` (#15782)."""
+        from tortoise.concept_cache import TOPIC_ENTITY_LABELS, _ro_query
+        from tortoise.projection import _writable_id
+
+        if not isinstance(ev, dict):
+            return 0, "malformed"
+        entity_label = ev.get("entity_label") or ev.get("entityLabel")
+        entity_id = ev.get("entity_id") or ev.get("entityId")
+        concept_id = ev.get("concept_id") or ev.get("conceptId")
+        if (
+            not isinstance(entity_label, str)
+            or entity_label not in TOPIC_ENTITY_LABELS
+            or not _writable_id(entity_id)
+            or not _writable_id(concept_id)
+        ):
+            return 0, "malformed"
+
+        # Follow supersededBy chain (up to 10 hops) so late-arriving tags land on survivor.
+        resolved_cid = concept_id
+        seen = {resolved_cid}
+        _ro_q = _ro_query(self.g)
+        for _ in range(10):
+            row = _ro_q(
+                "MATCH (c:Concept {id:$cid}) RETURN c.status, c.supersededBy",
+                params={"cid": resolved_cid},
+            ).result_set
+            if not row:
+                break
+            c_status, sup_by = row[0]
+            if c_status == "superseded" and isinstance(sup_by, str) and sup_by and sup_by not in seen:
+                seen.add(sup_by)
+                resolved_cid = sup_by
+            else:
+                break
+
+        if entity_label == "Event":
+            src_match = "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+        else:
+            src_match = f"MATCH (e:{entity_label} {{id:$eid}}) "
+        r = self._exec_skos_cypher(
+            self.g,
+            src_match + "MATCH (c:Concept {id:$cid}) MERGE (e)-[:TAGGED]->(c) RETURN count(e)",
+            {"eid": entity_id, "cid": resolved_cid},
+        )
+        matched = int(r.result_set[0][0]) if r.result_set else 0
+        # Reconcile speculative deterministic placeholder Concept minted when apply()
+        # processed PointAdded/PointRevised before this EntityTagged arrived (#15782).
+        raw_labels = ev.get("tag_labels") or ev.get("tagLabels") or ev.get("tag_label") or ev.get("tagLabel")
+        labels_list: list[str] = []
+        if isinstance(raw_labels, str) and raw_labels.strip():
+            labels_list = [raw_labels.strip()]
+        elif isinstance(raw_labels, (list, tuple)):
+            labels_list = [str(x).strip() for x in raw_labels if isinstance(x, str) and x.strip()]
+        if labels_list and matched > 0:
+            from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_SLUG
+            from tortoise.ids import deterministic_concept_id, normalize_tag_name
+
+            for lbl in labels_list:
+                norm_lbl = normalize_tag_name(lbl)
+                if not norm_lbl:
+                    continue
+                det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_lbl)
+                if not det_cid or det_cid == resolved_cid:
+                    continue
+                self._exec_skos_cypher(
+                    self.g,
+                    src_match
+                    + "MATCH (e)-[r:TAGGED]->(det:Concept {id:$det_cid}) "
+                    + "WHERE coalesce(det.origin, 'runtime') = 'runtime' "
+                    + "AND coalesce(det.definition, '') = '' "
+                    + "AND coalesce(det.scopeNote, '') = '' "
+                    + "AND size(coalesce(det.altLabels, [])) = 0 "
+                    + "AND NOT (det)-[:BROADER]-() "
+                    + "AND NOT (det)-[:RELATED]-() "
+                    + "AND NOT (det)-[:EXACT_MATCH]-() "
+                    + "DELETE r "
+                    + "WITH det "
+                    + "WHERE NOT (det)<-[:TAGGED]-() "
+                    + "DELETE det",
+                    {"eid": entity_id, "det_cid": det_cid},
+                )
+        return (1, "ok") if matched > 0 else (0, "absent")
+
+    def _fold_entity_untagged(self, ev: dict) -> tuple[int, str]:
+        """Fold ``EntityUntagged`` removing ``(Entity)-[:TAGGED]->(:Concept)`` (#15782)."""
+        from tortoise.concept_cache import TOPIC_ENTITY_LABELS
+        from tortoise.projection import _writable_id
+
+        if not isinstance(ev, dict):
+            return 0, "malformed"
+        entity_label = ev.get("entity_label") or ev.get("entityLabel")
+        entity_id = ev.get("entity_id") or ev.get("entityId")
+        concept_id = ev.get("concept_id") or ev.get("conceptId")
+        if (
+            not isinstance(entity_label, str)
+            or entity_label not in TOPIC_ENTITY_LABELS
+            or not _writable_id(entity_id)
+            or not _writable_id(concept_id)
+        ):
+            return 0, "malformed"
+
+        if entity_label == "Event":
+            src_match = "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+        else:
+            src_match = f"MATCH (e:{entity_label} {{id:$eid}}) "
+        r = self._exec_skos_cypher(
+            self.g,
+            src_match
+            + "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) "
+            + "WITH e, r DELETE r RETURN count(*)",
+            {"eid": entity_id, "cid": concept_id},
+        )
+        deleted = int(r.result_set[0][0]) if r.result_set else 0
+        return (deleted, "ok") if deleted > 0 else (0, "absent")

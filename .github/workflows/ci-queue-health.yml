@@ -111,11 +111,18 @@ name: ci-queue-health
 #     uv run python tools/ci_queue_health.py --apply    # measure and unjam
 on:
   schedule:
-    # Every 10 minutes, offset off the hour boundary: GitHub documents that
+    # Every 20 minutes, offset off the hour boundary: GitHub documents that
     # scheduled events are delayed during high load, "especially at the start of
     # each hour", so minute 0 is the worst minute to ask for. A dropped fire is
     # not a loss — the next tick repeats the check.
-    - cron: "3,13,23,33,43,53 * * * *"
+    #
+    # #15851 moved this from every 10 minutes (6 ticks/hour → 3; 829 runs in the
+    # 7 days to 2026-12-10 → ~half). The governor cancels QUEUED excess and
+    # re-measures every tick, so the only thing the cadence bounds is how long a
+    # jam survives — 20 minutes against jobs whose own bounds are measured in
+    # tens of minutes. Nothing downstream consumes the tick rate; the tool is the
+    # single implementation and a manual dispatch still runs it on demand.
+    - cron: "3,23,43 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:

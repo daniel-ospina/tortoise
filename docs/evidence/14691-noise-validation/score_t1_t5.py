@@ -316,8 +316,9 @@ def t1(receipt: dict) -> dict:
     # ⛔ THE MECHANISM NUMBER: how many pass-2 points merely re-state a pass-1
     # point. Counting graph deltas says the graph grew; this says WHAT grew, which
     # is what a fix has to act on. The product's own `dedup` verdict is recorded
-    # beside it — a content_hash hit means it recognised the duplication and
-    # created the row anyway, which is a different defect from not recognising it.
+    # beside it — a `content_hash_hit` means the claim resolved to an existing node
+    # with byte-identical content and NOTHING was minted, so those rows FOLDED; the
+    # `new` rows that still re-state a prior are the population that was not folded.
     p1_points = points(receipt, 1)
     p1_texts = [str(pt.get("text") or "") for pt in p1_points]
     restated = []

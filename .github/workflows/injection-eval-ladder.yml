@@ -1,0 +1,274 @@
+# Speed-2 Injection AX Evaluation Ladder & Automated #15816 Reopen Gate (#15950)
+#
+# Runs weekly, on release, on policy/injection path pushes to `main`, or via manual
+# `workflow_dispatch`. Never gates PR merge (Speed-1 `tests/test_injection_ax_gate.py`
+# on `core` owns fast <30s merge gating).
+#
+# Honors #15816 (`DEFAULT_MODE = "both"`, OVERRIDES): NEVER flips code automatically.
+# When >= 2 consecutive complete primary (`append_only`) runs trigger futility,
+# overhead breach, or negative-control harm (after passing the >= +15pp clean Oracle
+# manipulation check), this workflow opens or updates a `policy-reopen-15816` issue
+# assigned to `@daniel-ospina` with the complete `verdict.json` evidence.
+
+name: Injection Eval Ladder (Speed 2 & Loop 3)
+
+on:
+  schedule:
+    # Weekly Sunday 04:00 UTC (Speed-2 L2/L3 + #15816 reopen gate)
+    - cron: '0 4 * * 0'
+    # Nightly 06:00 UTC (Cadenced E1 shared-graph multi-agent coordination rung)
+    - cron: '0 6 * * *'
+  release:
+    types: [published]
+  milestone:
+    types: [closed]
+  push:
+    branches: [main]
+    paths:
+      - 'tortoise/inject_settings.py'
+      - 'tortoise/volunteer.py'
+      - 'tortoise/recall_neighborhood.py'
+      - 'tortoise/inject_continuity.py'
+      - 'evals/injection-ax/**'
+  workflow_dispatch:
+    inputs:
+      transport:
+        description: 'Evaluation transport (pi for live LLM, scripted for $0 offline smoke)'
+        required: false
+        default: 'pi'
+        type: choice
+        options:
+          - pi
+          - scripted
+      model:
+        description: 'Model identifier for --transport pi (optional)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Skip opening/updating GitHub policy-reopen-15816 issue'
+        required: false
+        default: false
+        type: boolean
+      run_e1:
+        description: 'Also execute the cadenced E1 multi-agent coordination job'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+concurrency:
+  group: injection-eval-ladder-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TORTOISE_TEST_CARVE_OUT: '1'
+  TORTOISE_SECRET_PEPPER: test-static-pepper
+  TORTOISE_DISABLE_EMBEDDINGS: '1'
+
+jobs:
+  speed2-counterfactual-and-reopen-gate:
+    name: Speed-2 L2/L3 Counterfactuals & #15816 Reopen Gate
+    if: github.event_name != 'milestone' && (github.event_name != 'schedule' || github.event.schedule == '0 4 * * 0')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner tool contract — provide gh (#9018)
+        run: bash .github/scripts/runner-tools.sh ensure gh
+
+      - name: Set up Python 3.12 and uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: uv sync --frozen --no-dev || uv sync
+
+      - name: Run L2 routing self-check
+        run: uv run python evals/injection-ax/l2_routing.py --check --transport scripted --json > l2_scripted.json
+
+      - name: Run L3 4-arm paired counterfactual suite (fail-closed)
+        id: l3
+        env:
+          TRANSPORT: ${{ github.event.inputs.transport || 'pi' }}
+          MODEL: ${{ github.event.inputs.model || '' }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          MODEL_ARGS=()
+          if [ -n "$MODEL" ]; then
+            MODEL_ARGS=(--model="$MODEL")
+          fi
+          echo "transport=$TRANSPORT" >> "$GITHUB_OUTPUT"
+          set +e
+          uv run python evals/injection-ax/l3_outcomes.py --check --transport "$TRANSPORT" "${MODEL_ARGS[@]}" --json > l3_current.json
+          L3_RC=$?
+          set -e
+          echo "l3_rc=$L3_RC" >> "$GITHUB_OUTPUT"
+          L2_LIVE_RC=0
+          if [ "$TRANSPORT" = "pi" ]; then
+            set +e
+            uv run python evals/injection-ax/l2_routing.py --transport pi "${MODEL_ARGS[@]}" --json > l2_live.json
+            L2_LIVE_RC=$?
+            set -e
+          fi
+          echo "l2_live_rc=$L2_LIVE_RC" >> "$GITHUB_OUTPUT"
+
+      - name: Download previous rolling verdict.json (live pi runs only)
+        if: steps.l3.outputs.transport == 'pi'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p prev_verdicts
+          # Query the Actions Artifacts API directly by artifact name so nightly E1 runs
+          # (which upload `injection-eval-e1`, not `injection-eval-verdict`) can NEVER starve
+          # lookup of the previous weekly Speed-2 `injection-eval-verdict` artifact on `main`.
+          RUN_IDS=$(gh api \
+            "repos/${{ github.repository }}/actions/artifacts?name=injection-eval-verdict&per_page=20" \
+            --jq '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main") | .workflow_run.id' || true)
+          for RUN_ID in $RUN_IDS; do
+            if gh run download "$RUN_ID" \
+              --repo "${{ github.repository }}" \
+              --name injection-eval-verdict \
+              --dir prev_verdicts 2>/dev/null; then
+              break
+            fi
+          done
+
+      - name: Compute Loop-3 statistical verdict (seed=15915)
+        id: verdict
+        run: |
+          set -euo pipefail
+          PREV_ARGS=()
+          if [ -f prev_verdicts/verdict.json ]; then
+            PREV_ARGS=(--previous prev_verdicts/verdict.json)
+          fi
+          set +e
+          uv run python evals/injection-ax/verdict.py \
+            --current l3_current.json \
+            "${PREV_ARGS[@]}" \
+            --output verdict.json
+          V_RC=$?
+          set -e
+          echo "verdict_rc=$V_RC" >> "$GITHUB_OUTPUT"
+          REOPEN=$(uv run python -c 'import json; d=json.load(open("verdict.json")); print("true" if d.get("reopen_15816") else "false")')
+          COMPLETE=$(uv run python -c 'import json; d=json.load(open("verdict.json")); print("true" if d.get("complete") else "false")')
+          echo "reopen_15816=$REOPEN" >> "$GITHUB_OUTPUT"
+          echo "complete=$COMPLETE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verdict and receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.l3.outputs.transport == 'pi' && 'injection-eval-verdict' || 'injection-eval-verdict-scripted' }}
+          path: |
+            verdict.json
+            l3_current.json
+            l2_scripted.json
+            l2_live.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Open or update policy-reopen-15816 issue on 2-run consecutive live pi trigger
+        if: steps.l3.outputs.transport == 'pi' && steps.verdict.outputs.reopen_15816 == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          uv run python -c '
+          import json
+          v = json.load(open("verdict.json"))
+          ri = v["reopen_issue"]
+          open("reopen_title.txt", "w").write(ri["title"])
+          open("reopen_body.md", "w").write(ri["body"])
+          '
+          gh label create "policy-reopen-15816" --repo "${{ github.repository }}" --description "Automated #15816 reopen gate evidence" --color "d93f0b" 2>/dev/null || true
+          EXISTING=$(gh issue list \
+            --repo "${{ github.repository }}" \
+            --label "policy-reopen-15816" \
+            --state open \
+            --json number \
+            --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "${{ github.repository }}" --body-file reopen_body.md
+          else
+            gh issue create \
+              --repo "${{ github.repository }}" \
+              --title "$(cat reopen_title.txt)" \
+              --body-file reopen_body.md \
+              --label "policy-reopen-15816" \
+              --assignee "daniel-ospina"
+          fi
+
+      - name: Fail closed if run was incomplete
+        if: steps.l3.outputs.l3_rc != '0' || steps.l3.outputs.l2_live_rc != '0' || steps.verdict.outputs.complete != 'true'
+        run: |
+          echo "::error::Speed-2 injection eval ladder did not produce a complete valid verdict (see verdict.json artifact)."
+          cat verdict.json || true
+          exit 1
+
+  e1-multi-agent-coordination:
+    name: Cadenced E1 Multi-Agent Coordination Rung (Nightly / Milestone)
+    if: >-
+      github.event_name == 'milestone' ||
+      github.event_name == 'release' ||
+      (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_e1 != false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 and uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: uv sync --frozen --no-dev || uv sync
+
+      - name: Run E1 shared-graph 2-agent coordination rung (fail-closed)
+        id: e1
+        env:
+          TRANSPORT: ${{ github.event.inputs.transport || 'pi' }}
+          MODEL: ${{ github.event.inputs.model || '' }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          MODEL_ARGS=()
+          if [ -n "$MODEL" ]; then
+            MODEL_ARGS=(--model="$MODEL")
+          fi
+          echo "transport=$TRANSPORT" >> "$GITHUB_OUTPUT"
+          set +e
+          uv run python evals/injection-ax/e1_coordination.py --check --transport "$TRANSPORT" "${MODEL_ARGS[@]}" --json > e1_receipt.json
+          E1_RC=$?
+          set -e
+          echo "e1_rc=$E1_RC" >> "$GITHUB_OUTPUT"
+          COMPLETE=$(uv run python -c 'import json; d=json.load(open("e1_receipt.json")); print("true" if d.get("complete") else "false")' 2>/dev/null || echo "false")
+          echo "complete=$COMPLETE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload E1 coordination receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.e1.outputs.transport == 'pi' && 'injection-eval-e1' || 'injection-eval-e1-scripted' }}
+          path: e1_receipt.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Fail closed if E1 run was incomplete
+        if: steps.e1.outputs.e1_rc != '0' || steps.e1.outputs.complete != 'true'
+        run: |
+          echo "::error::Cadenced E1 coordination run did not produce a complete receipt."
+          cat e1_receipt.json || true
+          exit 1

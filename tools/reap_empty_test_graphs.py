@@ -63,7 +63,7 @@ partial run is never reported as clean.
 SCHEDULED USE (#14559)
 ----------------------
 This tool is the mechanism; it is driven unattended by
-``.github/workflows/test-graph-reaper.yml`` — every 15 minutes, three passes:
+``.github/workflows/test-graph-reaper.yml`` — every 30 minutes since #15851 (15 before it), three passes:
 plan (dry run, artifact), execute (``--execute``), verify (dry run again, which
 must report 0 ``reapable``). The cadence, the resident band, and the durable log
 are stated there, in one place; nothing in this file is schedule-specific.
@@ -157,13 +157,21 @@ def _owns_namespace(org_id: str, namespace: str) -> bool:
 
     The same clause `hosted_api._org_graph_names` uses, and it is the safety
     property of the ``graphs`` WALK below: the control plane supplies CANDIDATES,
-    ownership decides. ⛔ It does NOT govern the ``organizations.graph_name`` claim
-    (which is indexed verbatim, by design — #2023), so that path can still name
-    another org's namespace; #13306 tracks that gap and is pre-existing. Without the
-    walk's check a malformed (or hostile) ``public.graphs`` row
-    ``{org_id: <a test org>, namespace: "org_<a customer>_g_x"}`` would attribute
-    a customer's graph to a test org, and an EMPTY customer graph would land in
-    ``reapable`` and be deleted — exactly what this tool promises never to do.
+    ownership decides. Without the walk's check a malformed (or hostile)
+    ``public.graphs`` row ``{org_id: <a test org>, namespace: "org_<a customer>_g_x"}``
+    would attribute a customer's graph to a test org, and an EMPTY customer graph
+    would land in ``reapable`` and be deleted — exactly what this tool promises
+    never to do.
+
+    ⛔ The ``organizations.graph_name`` claim is a SEPARATE door onto the same
+    namespace, and this clause cannot close it: ``graph_name`` is authoritative
+    for the claiming org's OWN default (``org_{name}``, #2023), by definition, so
+    its TYPE is never checked against the org id. What IS checked is its SHAPE:
+    a name that spells a per-graph namespace has to spell it under its own id
+    (:func:`_names_foreign_gid`, #13306). Without that, a test org's
+    ``graph_name = "org_<a customer>_g_x"`` indexed the CUSTOMER's namespace with
+    ``gid: None`` — and because this clause reads the CLAIMING org's id,
+    ``_looks_custom`` said "not mine" and the independent gate never fired.
     """
     if not org_id or not namespace:
         return False
@@ -175,6 +183,54 @@ def _owns_namespace(org_id: str, namespace: str) -> bool:
 def _own_spellings(org_id: str) -> tuple[str, ...]:
     """The spellings an org's DEFAULT graph is known by — no gid among them."""
     return (canonical_org_graph_name(org_id), f"team_{org_id}", f"org_{org_id}")
+
+
+#: A namespace that SPELLS a per-graph namespace: ``org_{owner}_{gid}`` /
+#: ``team_{owner}_{gid}``. ``owner`` is captured GREEDILY and is NOT trusted —
+#: in ``organizations.graph_name`` an org controls the whole string, so the only
+#: thing this pattern may be read as is a claim of the FORM, never of an id.
+_GID_SPELLING_RE = re.compile(r"^(?:org|team)_(.+)_(g_[0-9a-z]+)$")
+
+
+def _gid_spelling(namespace: object) -> tuple[str, str] | None:
+    """``(owner, gid)`` when the name SPELLS a per-graph namespace, else ``None``.
+
+    ONE shape predicate for the three places that must agree about what a gid
+    spelling is: which namespace a ``graphs`` row's ``id`` has to agree with
+    (:func:`_gid_from_namespace`), which refusal MESSAGE fits a namespace
+    (:func:`_refuse`), and whether an org's ``graph_name`` is naming its OWN
+    per-graph namespace or someone else's (:func:`_names_foreign_gid`, #13306).
+    Two divergent copies of this rule is how the door in #13306 stayed open: the
+    claim path asked "is this my prefix?", which a FOREIGN pointer answers "no"
+    to and then walks through anyway.
+
+    ``owner`` is whatever stands between the prefix and the gid — it is NOT
+    validated as an org id here (a bare ``org_{name}`` registry spelling has no
+    gid-shaped tail at all, so it cannot match).
+    """
+    if not isinstance(namespace, str):
+        return None
+    match = _GID_SPELLING_RE.fullmatch(namespace)
+    return (match.group(1), match.group(2)) if match else None
+
+
+def _names_foreign_gid(namespace: object, org_id: str) -> bool:
+    """Is this name a per-graph namespace belonging to SOMEBODY ELSE?
+
+    The gate #13306 is about. ``organizations.graph_name`` is authoritative for
+    the org's own default graph, but a pointer that spells ``org_{owner}_{gid}``
+    with ``owner != this org`` does not name this org's graph — it names another
+    org's, and honouring it would reap a CUSTOMER's graph while skipping the
+    ``DELUSER`` of its ``tenant_{gid}`` credential (both invariants at once).
+
+    Shape-only, and deliberately so: it must hold for ANY org id, including one
+    the tool cannot otherwise resolve. A registry-lane ``org_{name}`` (no
+    gid-shaped tail) never matches, so #2023's spelling is unaffected.
+    """
+    if not org_id:
+        return True  # no id ⇒ no prefix can be attributed to it
+    spelled = _gid_spelling(namespace)
+    return spelled is not None and spelled[0] != org_id
 
 
 def _gid_from_namespace(namespace: str, org_id: str) -> str | None:
@@ -207,12 +263,8 @@ def _gid_from_namespace(namespace: str, org_id: str) -> str | None:
     ``graph_name`` (``org_{id}_g_x``) passes both, so it is attributed and, when its
     row id disagrees, over-refused — the declared fail-closed residual.
     """
-    for prefix in (f"org_{org_id}_", f"team_{org_id}_"):
-        if namespace.startswith(prefix):
-            tail = namespace[len(prefix):]
-            if re.fullmatch(r"g_[0-9a-z]+", tail):
-                return tail
-    return None
+    spelled = _gid_spelling(namespace)
+    return spelled[1] if spelled is not None and spelled[0] == org_id else None
 
 
 def _namespace_index(cp) -> dict[str, dict]:
@@ -224,7 +276,10 @@ def _namespace_index(cp) -> dict[str, dict]:
     * ``organizations.graph_name`` **verbatim** — the canonical pointer, and the
       ONLY spelling that is authoritative for an SDK-lane org (``org_{name}``,
       #2023) or a legacy org (``team_{id}``). Its type is not checked against the
-      org id: ``graph_name`` IS the pointer, by definition.
+      org id: ``graph_name`` IS the pointer, by definition. What IS checked is
+      its SHAPE — a pointer that spells ``org_{owner}_{gid}`` with a ``owner``
+      that is not this org (refusal 7) is another org's namespace, not a
+      spelling of this one's default.
     * ``canonical_org_graph_name(org_id)`` — what every resolver derives from a
       bare id;
     * ``team_{org_id}`` — the pre-#3543 physical spelling, still live on disk;
@@ -232,7 +287,7 @@ def _namespace_index(cp) -> dict[str, dict]:
       (``org_{org_id}_{gid}``), carrying its ``id`` so the reaper can also drop
       that graph's per-graph ACL user (:func:`reap`).
 
-    ⛔ SIX refusals, all fail-closed:
+    ⛔ SEVEN refusals, all fail-closed:
 
     1. **An unreadable ``graphs`` read is a REFUSAL, not a degradation.** That
        read is the ONLY source of ``gid``s, and a gid is what makes a custom
@@ -306,6 +361,19 @@ def _namespace_index(cp) -> dict[str, dict]:
        that IS self-referentially prefixed (``org_{id}_g_x``) is attributed like any
        other per-graph name and takes item 6(b)'s agreement check, so it is refused
        rather than left invisible — the declared fail-closed over-refusal.
+    7. **a ``graph_name`` that spells a per-graph namespace under a FOREIGN owner
+       is refused** (:func:`_names_foreign_gid`, #13306). ``graph_name`` is
+       authoritative for the org's OWN default, by definition — but a pointer like
+       ``org_{another_org}_{gid}`` does not name this org's graph, and indexing it
+       verbatim attributed the OTHER org's namespace to the claimer with
+       ``gid: None``. On a test/agent org that made a CUSTOMER's graph ``reapable``,
+       so ``reap()`` deleted it and skipped the ``DELUSER`` — a customer graph
+       destroyed AND its ``tenant_{gid}`` credential left live, the two things this
+       tool promises never to do. The refusal is recorded only where no legitimate
+       claimer attributed the namespace: a namespace the real owner's own row or
+       ``graphs`` row speaks for is judged by that owner, so a bogus pointer can
+       never get the real tenant's graph refused. A registry-lane ``org_{name}``
+       has no gid-shaped tail and is untouched (#2023).
 
     What this index does NOT do: derive a gid from the namespace NAME. The name
     does spell the credential (``org_{org_id}_{gid}`` ⇒ ``tenant_{gid}``), but
@@ -389,12 +457,27 @@ def _namespace_index(cp) -> dict[str, dict]:
         claims[namespace] = {"org": org, "gid": gid}
 
     by_id: dict[str, dict] = {}
+    # namespace -> the org row that claimed it FOREIGNLY. Collected here, refused
+    # only after the `graphs` walk below, so a namespace the REAL owner
+    # attributes is never over-refused by someone else's bogus pointer.
+    foreign: dict[str, dict] = {}
     for row in orgs:
         org_id = row.get("id")
         if not org_id:
             continue
         by_id[str(org_id)] = row
-        for name in (row.get("graph_name"),
+        graph_name = row.get("graph_name")
+        if _names_foreign_gid(graph_name, str(org_id)):
+            # ⛔ #13306 — THE DOOR THIS INDEX LEFT OPEN. `graph_name` was indexed
+            # verbatim with `gid: None`, so a test/agent org pointing at
+            # `org_{a customer}_g_x` made that CUSTOMER's graph `reapable`, and
+            # `reap()` deleted it while skipping the `DELUSER` of a credential it
+            # could not name. The pointer is not this org's to make, so it is not
+            # indexed as this org's: the namespace keeps whatever claim its real
+            # owner makes, and is refused below if nobody does.
+            foreign.setdefault(str(graph_name), row)
+            graph_name = None
+        for name in (graph_name,
                      canonical_org_graph_name(str(org_id)),
                      f"team_{org_id}"):
             _claim(name, row, None)
@@ -513,7 +596,7 @@ def _namespace_index(cp) -> dict[str, dict]:
             # prevent).
             return
         entry = claims.setdefault(name, {"org": org, "gid": None})
-        if _gid_from_namespace(name, str(org.get("id") or "")):
+        if _gid_spelling(name) is not None:
             entry["refused"] = (
                 f"REFUSED rather than deleted: {reason}. The namespace does "
                 f"spell the credential, so this is a judgement about destroying "
@@ -526,6 +609,23 @@ def _namespace_index(cp) -> dict[str, dict]:
             # A customer graph is ruled out by the test marker, so its credential
             # verdict is moot — do not warn once per customer org (round-5 review).
             print(f"[warn] {name!r} refused: {entry['refused']}", file=sys.stderr)
+
+    # ⛔ A FOREIGN `graph_name` claim is a REFUSAL, and only where nobody
+    # legitimate spoke for the namespace. `namespace in claims` means the real
+    # owner's own row (or its `graphs` row) attributed it, so the bogus pointer is
+    # simply ignored and the graph is judged by its actual owner; `ambiguous`
+    # names are still in `claims`, so cross-org ambiguity keeps its existing
+    # refusal rather than being re-filed as a foreign claim.
+    for namespace, claimant in foreign.items():
+        if namespace in claims:
+            continue
+        dormant[namespace] = {
+            "org": claimant,
+            "reason": ("its `organizations.graph_name` spells a per-graph "
+                       "namespace that is not under this org's own id "
+                       f"({str(claimant.get('id') or '')!r}), so the pointer "
+                       "names ANOTHER org's namespace — a test/agent org "
+                       "cannot adopt a foreign org's graph")}
 
     # A gid-less claim that NAMES a credential but cannot attribute it is not
     # reapable: `reap()` would delete the graph and skip the ACL drop, orphaning
@@ -579,9 +679,17 @@ def _looks_custom(graph_name: str, org: dict) -> bool:
     org_id = str(org.get("id") or "")
     if not org_id:
         return False
-    if graph_name in (canonical_org_graph_name(org_id), f"team_{org_id}",
-                      f"org_{org_id}"):
+    if graph_name in _own_spellings(org_id):
         return False
+    # ⛔ The gid-shaped test is PREFIX-AGNOSTIC (#13306). Reading the CLAIMING
+    # org's id here is what made this gate unreachable for exactly the graph it
+    # exists to protect: a test org whose `graph_name` pointed at a customer's
+    # `org_{customer}_g_x` namespace is not `org_{test}_`-prefixed, so "custom"
+    # read as "no" and a customer's EMPTY graph was deleted. `_namespace_index`
+    # now refuses that claim outright; this stays as the independent gate, so the
+    # safety does not depend on that path staying single.
+    if _gid_spelling(graph_name) is not None:
+        return True
     return graph_name.startswith((f"org_{org_id}_", f"team_{org_id}_"))
 
 

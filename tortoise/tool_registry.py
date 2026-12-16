@@ -585,11 +585,14 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_approve_merge",
         id="surface.approve_merge",
         description="Review a dedup/temporal candidate — action=merge|reject. "
-                    "Wiring deferred to promotion for live priors. WRITES "
-                    "review flags + wires edges. NOT idempotent for every branch: a "
-                    "repeat of a DEDUP review records its event again, so it is "
-                    "visible twice to poll_events (the temporal branch does guard "
-                    "one).",
+                    # ⛔ #15708: this text is COMPRESSED, not extended — a CHANGED
+                    # description is not an incumbent (cap 300, #15147), so the
+                    # target_id clause cost words instead of gaining them.
+                    "Optional target_id (#15708) picks a user-forced merge's "
+                    "survivor and keeps the merged-away name as a searchable "
+                    "alias. Wiring deferred for live priors. WRITES review "
+                    "flags + wires edges. Not idempotent for DEDUP: a repeat "
+                    "re-records its event.",
         risk="write",
         # ⛔ NOT idempotent for every branch (#10849 review). The TEMPORAL branch
         # guards a re-approval ("re-approving with the SAME action is a no-op —
@@ -2120,11 +2123,12 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_ingest_knowledge",
         id="surface.ingest_knowledge",
-        description="Ingest & extract knowledge (#15761, row 16). Pass ONE of: "
-                    "`text=` (raw text/markdown, <=100KB), `conversation=` "
-                    "(session turns), or `items=` (distilled batch). CONSENT "
-                    "(#3662): calling with `conversation=` is the agreement to "
-                    "record — tell the user before you call.",
+        description="Ingest & extract knowledge (#15761 row 16). Pass ONE of: "
+                    "`text=` (text/md/CSV), `content_base64=`+`filename=` "
+                    "(CSV/TSV/XLSX/PDF/DOCX/HTML), `url=` (public doc), "
+                    "`conversation=` (turns), or `items=` (batch). CONSENT "
+                    "(#3662): `conversation=` is the agreement to record — "
+                    "tell the user before you call.",
         risk="destructive",
         http_policy=True,
         sdk_method="ingest_knowledge",

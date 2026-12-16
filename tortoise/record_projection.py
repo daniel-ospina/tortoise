@@ -147,6 +147,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import threading
 from collections.abc import Iterable, Mapping, Sequence
@@ -373,6 +374,71 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # for the registry reason this tuple's header states — an index-only file
     # still has to reach the wheel and the reverse-direction pin.
     "20261209000002_record_point_text_includes_quote.sql",
+    # #15734 — `Event` keys on `id`, not `event_id` (parent #15702 slice 1). It
+    # contributes the re-declared `node_identity.key_property` CASE (`Event ->
+    # 'id'`) that `key_properties()` takes the LAST of, plus the back-filled
+    # `id` column. Listed for the registry reason this tuple's header states: an
+    # unlisted `*_record_*.sql` file reaches neither this reader nor
+    # `tests/test_9231_record_migrations_trigger.py`'s reverse direction.
+    "20261210000005_record_event_id_key.sql",
+    # #15708 — the alias MIRROR's record-side index: `public.object` /
+    # `public.subject` / `public.point` gain a GIN index over their props'
+    # `_aliasText` (the flat string `alias_policy.derive_alias_text` produces),
+    # so the record leg's text read reaches a captured alias (`#15597` retired the
+    # graph index on a record-backed store, so this index IS the answering
+    # surface). It contributes no COLUMN and no refusal — two expression indexes
+    # and nothing else — and it is listed for the registry reason this tuple's
+    # header states: `pyproject.toml`'s `*_record_*.sql` glob ships it, so an
+    # unlisted file is read by nobody and the reverse direction of
+    # `tests/test_9231_record_migrations_trigger.py` reds on it.
+    "20261211000001_record_text_aliases.sql",
+    # #15735 (parent #15702 slice 2) -- `Source` keys on the IMMUTABLE canonical
+    # `id`, not on `url`. This file re-declares the full `node_identity.key_property`
+    # CASE (`Source -> 'id'`), backfills an `id` for the id-less rows with
+    # `coalesce(url, canonical_url)` -- the row's OWN stored url, NOT a derived
+    # `src_<…>` value, because a pre-#15735 row already names its identity (the
+    # source key WAS the url) and the graph's heal (`source_identity._heal_source_id`)
+    # stamps that same url onto an id-less node, so `id = <url>` reproduces exactly
+    # the identity the record row, the relation FKs and the pre-#15735 journal line
+    # already hold. ⛔ Deriving `src_<sha256(canonical_url)[:16]>` here would RE-KEY
+    # every id-less row off the key those three already carry -- the re-key class
+    # this slice exists to remove. The derivation belongs only where nothing
+    # addresses a node at all (`deterministic_source_id`, the fold's stub mint).
+    # The file also re-pins `chk_source_node_key_is_contract_key` as
+    # `id IS NOT NULL AND url IS NOT NULL AND node_key = id` (the `node_key = url`
+    # half goes: it is the pin that made an immutable id and a mutable url unable
+    # to coexist on one row). It contributes no NEW column, and it is listed for
+    # the registry reason this tuple's header states -- an unlisted
+    # `*_record_*.sql` file reaches neither this reader nor the reverse direction
+    # of `tests/test_9231_record_migrations_trigger.py` -- and because the
+    # `key_property` re-declaration IS read (`key_properties()` takes the LAST
+    # declaration, which is what `cache_projection.KEY_PROPERTY` projects).
+    "20261212000001_record_source_id_key.sql",
+    # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation: creates
+    # `public.concept_scheme` and `public.concept` (with guarded pgvector
+    # `embedding_vec`), extends `node_identity` with `'Concept' -> 'id'`, and
+    # enforces DAG acyclicity on `BROADER` relations via `prevent_broader_cycle()`.
+    "20261212000010_record_skos_concept_foundation.sql",
+    # #15783 (#15705 Phase 3) — SKOS Type Schemes: widens `concept.status` CHECK
+    # with `'deprecated'`, adds nullable `kind_concept_id`/`genre_concept_id` +
+    # indexes to entity tables, backfills deterministic `cpt_*` IDs, and
+    # inserts `HAS_KIND`/`HAS_GENRE` relations where Concepts exist.
+    "20261214022242_record_skos_columns.sql",
+    "20261214022244_record_skos_type_schemes.sql",
+    "20261214022246_record_skos_points_1.sql",
+    "20261214022247_record_skos_points_2.sql",
+    "20261214022250_record_skos_points_3.sql",
+    "20261214022252_record_skos_points_4.sql",
+    "20261214022254_record_skos_points_5.sql",
+    "20261214022256_record_skos_points_6.sql",
+    "20261214022258_record_skos_points_finish.sql",
+    "20261214022259_record_skos_cleanup.sql",
+    "20261214022301_record_skos_relations.sql",
+    "20261214022303_record_skos_point_index.sql",
+    "20261214022305_record_skos_object_index.sql",
+    "20261214022307_record_skos_subject_index.sql",
+    "20261214022309_record_skos_event_index.sql",
+    "20261214022311_record_skos_source_indexes.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -517,14 +583,31 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # shape one level over: a backup would return a tenant's record rows with the
     # feed's home silently absent, and no reader would say so.
     "graph_event",
+    # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation tables.
+    "concept_scheme",
+    "concept",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins
 #: `node_key` to (W1/Interface E: `(label, key)`, never a bare id).
 NODE_TABLES: dict[str, tuple[str, str]] = {
     # table: (node_label, key column)
-    "source": ("Source", "url"),
-    "event": ("Event", "event_id"),
+    # #15702 slice 2 — `Source` keys on the IMMUTABLE canonical `id`, not on
+    # `url`. `url` is a mutable natural key (a rename moves it) and, since
+    # #5012, not even single-valued per identity (`canonicalUrl`/`urlAliases`
+    # hold the rest), so a row keyed on it cannot express the model. The two
+    # columns hold the SAME value for every row written before this change
+    # (`SourceCreated`/`DocumentCreated` both stamped `id`), so this is a change
+    # of which column is authoritative for NEW rows, not a key move —
+    # `20261212000001_record_source_id_key.sql` backfills only the rows that
+    # carry no `id` at all.
+    "source": ("Source", "id"),
+    # #15734 — `Event` keys on the canonical `id`, not on `event_id`. The two
+    # columns hold the SAME value (`_heal_event_identity` on the graph,
+    # `20261210000005_record_event_id_key.sql` on the record), so this is a
+    # change of which column is authoritative, not a key move; `event_id`
+    # remains a mirrored alias and stays NOT NULL.
+    "event": ("Event", "id"),
     "session": ("Session", "id"),
     # #9881 — `Object`/`Subject` key on the STABLE `id`, not on `name`. Under
     # #3590 the name is a MUTABLE natural key that two live entities may share,
@@ -540,9 +623,9 @@ NODE_TABLES: dict[str, tuple[str, str]] = {
 #: node label → the record table that materializes it (the inverse of
 #: :data:`NODE_TABLES`). An edge endpoint names its label, and the relation's
 #: `(label, key)` FK is into `node_identity`, so the endpoint's key must be the
-#: label's CANONICAL key (`Object`/`Subject`→`id` since #9881, `Source`→`url`,
-#: `Point`/`Session`→`id`, `Event`→`event_id`), resolved from the projection's
-#: own node row — never the raw journal id.
+#: label's CANONICAL key (`Object`/`Subject`→`id` since #9881, `Source`→`id` since
+#: #15702 slice 2, `Point`/`Session`→`id`, `Event`→`id` since #15734), resolved
+#: from the projection's own node row — never the raw journal id.
 _LABEL_TABLES: dict[str, str] = {
     label: table for table, (label, _key_column) in NODE_TABLES.items()
 }
@@ -803,6 +886,15 @@ JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
     "EntityBindingRefused",
     "IngestStarted",
     "CalibrationRecorded",
+    # SKOS taxonomy (#15781, #15705 Phases 1–3)
+    "ConceptSchemeUpserted",
+    "ConceptCreated",
+    "ConceptUpdated",
+    "ConceptSuperseded",
+    "ConceptLinked",
+    "EntityKindSet",
+    "EntityTagged",
+    "EntityUntagged",
 })
 
 
@@ -1445,11 +1537,19 @@ class NodeDelete:
     (``url = session:{id}``) in the SAME step, so the record must too or the
     note claiming it would be describing behaviour the code does not
     implement. The template's ``{key}`` is the deleted node's key.
+
+    ⛔ THE THIRD SLOT IS THE MATCH COLUMNS, AND IT IS NOT OPTIONAL for a
+    companion whose key is not its ``node_key``. `SessionDeleted`'s companion is
+    named by a URL template while a `:Source` row is keyed on its `id` since
+    `#15735` — so `("node_key",)` matched NOTHING and the record kept a
+    `:Source` the graph had deleted (measured on the repo's own PGlite drill: a
+    record-sourced rebuild resurrected a hard-deleted session source). A
+    companion states the column its template names.
     """
 
     node: Node
     key_from: str
-    companion_deletes: tuple[tuple[Node, str], ...] = ()
+    companion_deletes: tuple[tuple[Node, str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1464,9 +1564,10 @@ class NodesDelete:
 
     ``match`` is the identity the graph fold deletes by, and it is stated per
     declaration for the same reason :data:`_ENTITY_MATCH_COLUMNS` exists: the
-    record's ``node_key`` column IS the journal id for Point/Session/Event, but
-    Object/Subject key on their ``id`` (since #9881) and Source on ``url``, so a
-    ``node_key`` predicate against a journal id silently touches 0 rows.
+    record's ``node_key`` column IS the journal id for Point/Session/Event, and
+    Object/Subject/Source key on their ``id`` (since #9881 and #15735 — Source's
+    key moved off the mutable ``url``), so a ``node_key`` predicate against a
+    journal id silently touches 0 rows.
     """
 
     node: Node
@@ -1559,12 +1660,20 @@ class OpDispatch:
 
 
 @dataclass(frozen=True)
+class SkosMutation:
+    """SKOS ConceptScheme / Concept / Concept-relation Postgres record mutation."""
+
+    action: str
+    table: str
+
+
+@dataclass(frozen=True)
 class Mutation:
     """The declared mutation for one record type (a documented union)."""
 
     effect: (
         NodeSnapshot | NodePatch | NodeDelete | NodesDelete
-        | RelationUpsert | RelationDelete | OpDispatch | NoRecordEffect
+        | RelationUpsert | RelationDelete | OpDispatch | SkosMutation | NoRecordEffect
     )
     note: str = ""
 
@@ -1839,17 +1948,27 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     ),
     # ── The event stream, materialized (the episodic layer) ──────────────────
     "EventRecorded": Mutation(
-        NodeSnapshot(Node("event", "Event", "event_id"), path=None,
-                     key_from="eventId"),
-        note="the key column is `event_id`; the Event is named by the payload's "
-             "`eventId`/`id` (the fold's MERGE key), NEVER the `_emit_event` "
-             "envelope `event_id` — that is a per-record ULID, record-only",
+        # #15734 — keyed on the canonical `id`, with a fallback to the legacy
+        # `eventId` (`_key_value`). The fallback is not a second identity: a
+        # PRE-#15734 journal line carries only `eventId`, and the backlog must
+        # still fold; once folded, `id` and `eventId` are the same value.
+        NodeSnapshot(Node("event", "Event", "id"), path=None,
+                     key_from="id"),
+        note="the key column is `id`; the Event is named by the payload's "
+             "`id`/`eventId` (the fold's MERGE key is `id`, with `eventId` as "
+             "the mirrored read alias), NEVER the `_emit_event` envelope "
+             "`event_id` — that is a per-record ULID, record-only",
     ),
     "SourceCreated": Mutation(
-        NodeSnapshot(Node("source", "Source", "url"), path=None, key_from="url"),
+        # #15702 slice 2 — keyed on the canonical `id`, with the legacy `url`
+        # spelling as `_key_value`'s fallback. Not a second identity: every
+        # record either carries `id` (both doors stamp it) or names the identity
+        # by `url` alone, and the fallback derives the SAME id the graph fold
+        # heals an id-less node with.
+        NodeSnapshot(Node("source", "Source", "id"), path=None, key_from="id"),
     ),
     "DocumentCreated": Mutation(
-        NodeSnapshot(Node("source", "Source", "url"), path=None, key_from="url",
+        NodeSnapshot(Node("source", "Source", "id"), path=None, key_from="id",
                      drop=frozenset({"content", "doc_status", "docStatus",
                                      "objectKind", "object_kind",
                                      # `projection/entities.py`: these "ride the
@@ -1862,7 +1981,7 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
              "would leave the record holding state the node removed",
     ),
     "SourceVersioned": Mutation(
-        NodeSnapshot(Node("source", "Source", "url"), path=None, key_from="url",
+        NodeSnapshot(Node("source", "Source", "id"), path=None, key_from="id",
                      drop=frozenset({"previousContentHash", "previousValidTo"})),
         note="#5024/T6 — the prior version's hash and window are RECORD-ONLY "
              "keys (`_SOURCE_HANDLED` keeps them off the node; the single "
@@ -1935,7 +2054,9 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
         NodeDelete(
             Node("session", "Session", "id"), key_from="id",
             companion_deletes=(
-                (Node("source", "Source", "url"), "session:{key}"),
+                # named by a URL, so matched on the `url` COLUMN — the row's
+                # `id` is opaque and its `node_key` IS that id.
+                (Node("source", "Source", "url"), "session:{key}", ("url",)),
             ),
         ),
         note="#7951 — the hard-delete carrier; the session's agentSession "
@@ -1976,6 +2097,39 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
             "it records is a calibration constant recomputed from the corpus, "
             "not a node property"
         ),
+    ),
+    # ── SKOS taxonomy (#15781, #15705 Phase 1) ───────────────────────────────
+    "ConceptSchemeUpserted": Mutation(
+        SkosMutation("upsert_scheme", table="concept_scheme"),
+        note="#15781 — SKOS ConceptScheme upsert into public.concept_scheme",
+    ),
+    "ConceptCreated": Mutation(
+        SkosMutation("upsert_concept", table="concept"),
+        note="#15781 — SKOS Concept upsert into public.node_identity + public.concept",
+    ),
+    "ConceptUpdated": Mutation(
+        SkosMutation("update_concept", table="concept"),
+        note="#15781 — partial attribute/status update on public.concept",
+    ),
+    "ConceptSuperseded": Mutation(
+        SkosMutation("supersede_concept", table="concept"),
+        note="#15781 — mark Concept superseded with superseded_by/superseded_at",
+    ),
+    "ConceptLinked": Mutation(
+        SkosMutation("link_concept", table="relation"),
+        note="#15781 — SKOS BROADER/RELATED/EXACT_MATCH edge in public.relation",
+    ),
+    "EntityKindSet": Mutation(
+        SkosMutation("set_entity_kind", table="relation"),
+        note="#15783 — set entity kind_concept_id/genre_concept_id + HAS_KIND/HAS_GENRE",
+    ),
+    "EntityTagged": Mutation(
+        SkosMutation("tag_entity", table="relation"),
+        note="#15782 — cross-layer Entity -[:TAGGED]-> Concept edge in public.relation",
+    ),
+    "EntityUntagged": Mutation(
+        SkosMutation("untag_entity", table="relation"),
+        note="#15782 — delete Entity -[:TAGGED]-> Concept edge from public.relation",
     ),
 }
 
@@ -3480,7 +3634,7 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # fourth, and without it the key would fall into the `source.props` jsonb
     # tail that `cache_projection._props_from_row` copies back onto the node
     # verbatim.
-    "_ingestedAtStored",
+    "_ingestedAtStored", "_skos_inferred",
     # Creating-record embedding identity (a DESCRIPTION of the record, never a
     # node property — the fold's `_POINT_HANDLED` drops them too).
     "embedding_model", "embedding_revision", "embedding_text_hash",
@@ -3760,6 +3914,9 @@ _BOOKKEEPING_COLUMNS: frozenset[str] = frozenset({
 #: column is not a node property — nothing produces one, and a copy in the tail
 #: would be a value the graph does not carry.
 GENERATED_COLUMNS: frozenset[str] = frozenset({
+    # The legacy SKOS bridge computes provenance in PostgreSQL. Keep these
+    # flags out of journal bindings and out of reconstructed cache properties.
+    "_skos_kind_auto", "_skos_genre_auto",
     "embedding_vec",
 })
 
@@ -3823,6 +3980,262 @@ DERIVED_COLUMNS: dict[str, frozenset[str]] = {
 }
 
 
+# ── #13207: the point baseline TRIPLE, normalized ATOMICALLY ──────────────────
+#
+# `public.point` carries TWO paired CHECKs, and the producer used to satisfy
+# neither:
+#
+#   chk_point_baseline_author_set  CHECK (baseline_source IS NULL
+#                                        OR baseline_source = 'set-by-author')
+#   chk_point_baseline_complete    CHECK ((baseline_source IS NULL)
+#                                              = (baseline_alpha IS NULL)
+#                                          AND (baseline_source IS NULL)
+#                                              = (baseline_beta IS NULL))
+#
+# The narrowed exception is DELIBERATE (#7955 correction to §17.5; the
+# migration header and `docs/epics/2026-10-10-7879-postgres-record/03-schema.md`
+# §3.1 both state it): `baseline_source='set-by-author'` with the
+# `(baseline_alpha, baseline_beta)` it names is a NON-RECONSTRUCTIBLE input and
+# therefore PRIMARY, while `system-default` / `inherited-from-source` are
+# RECOMPUTABLE — the same class as `ep_alpha`/`ep_beta`/`baseline_set` — and are
+# storable nowhere. This module must NOT widen either CHECK; it must stop
+# emitting a shape they refuse.
+#
+# The three keys are ONE value: a source with no pair breaks the completeness
+# CHECK, a pair with no source breaks it in the other direction, and a
+# recomputable token breaks the author-set CHECK. So the split's per-key loop is
+# the wrong grain — a lone `baseline_alpha` would be written while its siblings
+# were dropped. `_normalize_point_baseline` decides the triple ONCE, before the
+# loop, and either binds all three or none.
+#
+# WHY OMIT RATHER THAN RAISE (#11783 / #14746): a malformed or incomplete
+# triple is one node's defect, and raising would roll back the WHOLE batch —
+# the `record_runner` `REFUSED … ROLLED BACK` shape that costs every unrelated
+# record in the batch. So the rule is "store what can be stored, declare what
+# could not": WARN, omit the triple, land the rest of the row.
+#
+# ⛔ ALL THREE ARE OMITTED TOGETHER, never partially. On an UPSERT the absent
+# columns are simply not in the `SET` list, so an existing author-set row keeps
+# the prior it already holds instead of being half-cleared. On a PATCH the same
+# absence means "do not touch", which is the same rule from the other side.
+
+#: The ONE `baseline_source` token the record can hold (§3.1's narrowed
+#: exception). Anything else in this column is a CHECK violation by definition.
+_AUTHOR_BASELINE_SOURCE = "set-by-author"
+
+#: Tokens the record RECOMPUTES — never authority, never storable
+#: (`DERIVED_COLUMNS`' rule, spelled for the column that used to carry them).
+_RECOMPUTABLE_BASELINE_SOURCES = frozenset({
+    "system-default",
+    "inherited-from-source",
+})
+
+#: The three columns that are ONE atomic triple (#13207).
+_BASELINE_TRIPLE_COLUMNS = frozenset({
+    "baseline_source", "baseline_alpha", "baseline_beta",
+})
+
+
+def _baseline_number(value: Any) -> float | None:
+    """A Beta operand the `double precision` column holds EXACTLY, else None.
+
+    A Boolean is not a count (`True` is `1` to `float()` and would silently
+    become a prior — the #11702 cycle-21 refusal), a string is a parse rather
+    than a number, and NaN/±inf are storable-but-unreadable: every reader then
+    reports the prior ABSENT while the row claims one. All four are `None` here
+    so the caller's warning names the triple instead of the store raising.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError):  # pragma: no cover — guarded above
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _normalize_point_baseline(props: Mapping[str, Any]) -> dict[str, Any]:
+    """Return ``props`` with the `public.point` baseline triple made ATOMIC.
+
+    Three outcomes, and no fourth:
+
+      * **`set-by-author` with a usable pair** → all three keys bound, the pair
+        as `float`. The pair is read from `baseline_alpha`/`baseline_beta` and
+        falls back to the FalkorDB-shaped `ep_alpha`/`ep_beta` — the spelling
+        every journal written before this fix carries (the producer wrote the
+        author's prior under the names the record REFUSES). That fallback is
+        what lets a historical journal be replayed: without it, every point
+        ever created with a `credibility` would still be omitted, and a backfill
+        could never land those rows.
+      * **a recomputable token** (`system-default`, `inherited-from-source`) →
+        the triple is bound as ``(None, None, None)`` and NO warning is logged.
+        These are the normal, expected tokens on most points (every decide part
+        is born `system-default`), so warning here would bury the genuine
+        defects in a per-point wall of noise. ⛔ The explicit NULLs are
+        load-bearing, not tidiness: an OMITTED column is one an `UPDATE` /
+        `ON CONFLICT DO UPDATE` never touches, so a snapshot that carried the
+        token would leave a stale author triple in the record for ever and a
+        record-sourced rebuild would hydrate the author's discarded prior back
+        onto the graph — all-NULL is a legal row under both CHECKs.
+        ⛔ **SCOPE OF THAT GUARD:** the cleared arm fires when a payload carries
+        the recomputable token, and since #13207 the producer that moves an
+        author-set point to `inherited-from-source` DOES journal it —
+        `_apply_source_inheritance` calls `_set_point_baseline`, which appends a
+        `PointRevised` carrying the statement's outcome (token + pair cleared),
+        so this normalisation CLEARS the row on the transition instead of
+        leaving a stale triple for a record-sourced rebuild to hydrate back.
+        (`ep_alpha`/`ep_beta`/`baseline_set` stay in `_POINT_DENY` and no record
+        carries them; that residual is the writer's, not this normalisation's.)
+      * **anything else** — a missing/unknown source, an orphaned pair, a
+        non-finite or non-numeric operand, an incomplete author-set triple →
+        the triple is OMITTED (not cleared) and ONE warning names what was in
+        hand. Omitting keeps whatever the row already holds: a malformed
+        payload is a payload defect, and clearing a good prior because a
+        snapshot arrived mangled would lose the author's input.
+
+    The key spelling is normalized through :func:`snake` so `baselineAlpha` and
+    `baseline_alpha` are the same column, exactly as `_split_properties`
+    resolves them. ⛔ COLLISION PRECEDENCE IS CANONICAL-FIRST AND ORDER-STABLE:
+    when a payload carries two spellings of one column the snake spelling wins,
+    and within one spelling the FIRST key in the payload wins (dict insertion =
+    the journal line's own key order). Iterating a SET here made the winner
+    Python's string-hash order, so one journal line replayed to different rows
+    under different `PYTHONHASHSEED` values — a broken record fidelity no reader
+    could reproduce.
+    """
+    carried = {k for k in props if snake(k) in _BASELINE_TRIPLE_COLUMNS}
+    if not carried:
+        return dict(props)
+    # ORDER-STABLE precedence, never set iteration (see the docstring): the
+    # canonical spelling is consulted first, then the payload's own key order.
+    by_column: dict[str, Any] = {}
+    for canonical in ("baseline_source", "baseline_alpha", "baseline_beta"):
+        if canonical in props:
+            by_column[canonical] = props[canonical]
+    for key, value in props.items():
+        if key in carried and snake(key) not in by_column:
+            by_column[snake(key)] = value
+    remainder = {k: v for k, v in props.items() if k not in carried}
+    source = by_column.get("baseline_source")
+    # ⛔ `isinstance(source, str)` IS LOAD-BEARING, not defensive typing: a
+    # non-STR token (a list, a dict, a number) would make the set-membership
+    # test below raise `TypeError: unhashable type` out of the SPECIFIC
+    # `RecordProjectionError` taxonomy, and an uncaught TypeError refuses the
+    # WHOLE batch — the `REFUSED … ROLLED BACK` class this function exists to
+    # end (#11783/#14746). `EventAPI.add_point` journals caller `fields`
+    # verbatim (it never reaches `_sanitize_props`), so a list-valued token is
+    # reachable from a hand-authored journal replay. A non-str token is an
+    # UNKNOWN source and takes the warn-and-omit arm below, like any other.
+    if isinstance(source, str) and source in _RECOMPUTABLE_BASELINE_SOURCES:
+        # ⛔ CANONICAL ORDER, never the frozenset: `_BASELINE_TRIPLE_COLUMNS`
+        # is a SET, and iterating it here made the emitted column order depend
+        # on Python's string-hash seed (measured: three distinct orders across
+        # `PYTHONHASHSEED=0..5` for one `system-default` payload). The values
+        # are identical, but the ordered SQL text `_upsert_statement` builds
+        # varies per process, which flakes any statement-digest comparison —
+        # and this is the MOST COMMON shape (every decide part is born
+        # `system-default`).
+        cleared = dict(remainder)
+        for column in ("baseline_source", "baseline_alpha", "baseline_beta"):
+            cleared[column] = None
+        return cleared
+    alpha = _baseline_number(by_column.get("baseline_alpha"))
+    beta = _baseline_number(by_column.get("baseline_beta"))
+    if source == _AUTHOR_BASELINE_SOURCE:
+        # ⛔ BOTH OR NEITHER, never per-operand, and gated on PRESENCE rather
+        # than on resolution: the fallback exists for a HISTORICAL journal, where
+        # the producer wrote the prior ONLY under the graph's `ep_*` spelling and
+        # no canonical column is present. Two ways to get it wrong, both
+        # measured: a per-operand fallback assembles a pair the graph never held
+        # (`{baseline_alpha: 1.1, ep_beta: 9.9}` binds `(1.1, 9.9)`, and
+        # `{baseline_alpha: 1.1, baseline_beta: NaN, ep_beta: 7.0}` binds
+        # `(1.1, 7.0)`), and a RESOLUTION test falls back when the canonical pair
+        # is present but unusable (`{baseline_alpha: NaN, baseline_beta: NaN,
+        # ep_alpha: 1.1, ep_beta: 1.0}` bound `(1.1, 1.0)` — a DERIVED value in
+        # the PRIMARY column, in the shape arm 3 promises to omit). Either way a
+        # rebuild is handed a prior the live graph never used (§17.5). A
+        # half-canonical or canonical-but-unusable triple is an incomplete
+        # author-set triple and takes the warn-and-omit arm below.
+        if "baseline_alpha" not in by_column and "baseline_beta" not in by_column:
+            alpha = _baseline_number(props.get("ep_alpha"))
+            beta = _baseline_number(props.get("ep_beta"))
+        if alpha is not None and beta is not None:
+            out = dict(remainder)
+            out["baseline_source"] = _AUTHOR_BASELINE_SOURCE
+            out["baseline_alpha"] = alpha
+            out["baseline_beta"] = beta
+            return out
+        _LOGGER.warning(
+            "record projection: omitting an INCOMPLETE author-set baseline "
+            "(%r with alpha=%r beta=%r) — `chk_point_baseline_complete` "
+            "requires the pair, so the row lands WITHOUT a prior rather than "
+            "taking the batch down (#13207, #11783)",
+            source, by_column.get("baseline_alpha"),
+            by_column.get("baseline_beta"))
+        return remainder
+    if any(by_column.get(column) is not None
+           for column in _BASELINE_TRIPLE_COLUMNS):
+        _LOGGER.warning(
+            "record projection: omitting a baseline triple the record cannot "
+            "hold — baseline_source=%r (the column accepts only %r) with "
+            "alpha=%r beta=%r. A lone pair is stored nowhere either: "
+            "`chk_point_baseline_complete` pairs the columns (#13207)",
+            source, _AUTHOR_BASELINE_SOURCE, by_column.get("baseline_alpha"),
+            by_column.get("baseline_beta"))
+    return remainder
+
+
+_POINT_ADDRESSES = ("source_turn_id", "span_start", "span_end")
+
+
+def _point_address(value: Any) -> Any:
+    """Recover integer evidence addresses from TEXT, preserving opaque ids."""
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
+        number = int(value)
+        # Graph integers are signed 64-bit. Do not turn an opaque id into
+        # an unwritable value or collapse a zero-padded identifier.
+        if number < 2**63 and str(number) == value:
+            return number
+    return value
+
+
+# #9202: a numeric epoch names an instant, the same digits supplied as a
+# string do not. Preserve the original numeric type beside a TEXT window
+# column (including bool as in validity._names_an_instant). Rows without
+# that evidence remain text.
+_POINT_BOUNDS = {"valid_from": "validFrom", "valid_to": "validTo", "expired_at": "expiredAt"}
+
+
+def _point_bound(value: Any, original: Any) -> Any:
+    """Restore the input type only when the authoritative column agrees."""
+    if isinstance(original, bool) and value == str(original).lower():
+        return original
+    if type(original) in (int, float) and isinstance(value, str):
+        from decimal import Decimal, InvalidOperation
+
+        try:
+            if Decimal(value) == Decimal(str(original)):
+                return original
+        except InvalidOperation:
+            pass
+    return value
+
+
+def _merged_props(table: str, base: str, columns: Mapping, tail: Mapping) -> str:
+    """Replacing or clearing a window field also replaces its old type evidence."""
+    if table != "point":
+        return base
+    stale = [prop for column, prop in _POINT_BOUNDS.items() if column in columns and prop not in tail]
+    # PointInvalidated/Superseded and PointRevised spell these differently.
+    for name in ("validFromPrecision", "validToPrecision"):
+        if name in tail:
+            stale.append(snake(name))
+        elif snake(name) in tail:
+            stale.append(name)
+    # PostgreSQL binds subtraction more tightly than JSONB concatenation.
+    return f"({base})" + "".join(f" - '{key}'" for key in stale) if stale else base
+
+
 def _split_properties(
     table: str,
     props: Mapping[str, Any],
@@ -3871,7 +4284,21 @@ def _split_properties(
     node keeps; the other five declare their keys (`from_payload` / `renames` /
     `literals`) and none of them is a flatten column.
     """
+    if table == "point":
+        # #13207 — the baseline triple is ONE value, so it is decided BEFORE the
+        # per-key loop. Splitting it per key would write a lone `baseline_alpha`
+        # beside a dropped `baseline_source` and violate
+        # `chk_point_baseline_complete` / `chk_point_baseline_author_set`.
+        props = _normalize_point_baseline(props)
     cols = columns[table]
+    # Resolve aliases before snake() collapses them into the same column.
+    # Leave the journal and any properties without a typed column untouched.
+    if table in _LEGACY_KIND_COLUMN_BY_TABLE and "kind_concept_id" in cols:
+        from tortoise.skos_kind_resolver import _normalize_type_ids
+
+        normalized = dict(props)
+        _normalize_type_ids(normalized, axes=("kind", "genre") if "genre_concept_id" in cols else ("kind",))
+        props = normalized
     refused_here = refused.get(table, frozenset())
     # ⚠️ PER-TABLE, because §17.5 places `actor_user_id` as a PRIMARY property of
     # the EPISODIC (session) layer ONLY, and `session` is the one table with the
@@ -3917,6 +4344,11 @@ def _split_properties(
             continue
         else:
             tail[prop] = value
+    if table == "point":
+        for column, name in _POINT_BOUNDS.items():
+            number = col_values.get(column)
+            if isinstance(number, int) or (isinstance(number, float) and math.isfinite(number)):
+                tail[name] = number
     return col_values, tail
 
 
@@ -4137,29 +4569,80 @@ def _key_value(node: Node, payload: Mapping[str, Any], key_from: str,
         # MERGE key is `inner.get("id") or inner.get("eventId")`); the
         # envelope `event_id` is a per-record ULID and must never be used.
         value = payload.get("eventId") or payload.get("id")
-    # A `:Source`'s MERGE key is `url`, and `_upsert_source` resolves it as
-    # `raw_key = url or sid` — so a document record that names its identity `id`
-    # (the `EventAPI.add_document` shape: `id=doc_id`, no `url`) keys the node by
-    # that id LIVE. The record must key the row the SAME way, or every ingested
-    # document is refused and the record loses it (#9078).
+    elif value is None and key_from == "id" and node.label == "Event":
+        # ⛔ #15734 — `id` is the Event's CANONICAL key, and a PRE-#15734
+        # journal line carries only `eventId` (the old key). The record is
+        # `replay(journal)`, so the whole backlog has to fold; refusing these
+        # here would drop every historical Event out of the record. The
+        # fallback reads the ALIAS the line does carry, and what lands is the
+        # same value `id` would have held — a shape swap, never a second
+        # identity. Labelled, so the dispatch above (which resolves a bare
+        # `id` for Point/Object/Subject/Session) cannot be widened by it.
+        value = payload.get("eventId")
+    # ⛔ #15702 slice 2 — a `:Source`'s canonical key is its IMMUTABLE `id`
+    # (`NODE_TABLES["source"]`). Two record vintages reach this arm:
     #
-    # ⚠️ The gate is ABSENCE (`key_from not in payload`), never unusability. A
-    # `url` that is PRESENT but unusable (`""`, `None`) means the producer named
-    # an identity it cannot express, and there are two ways to be wrong about it:
-    # resolving `id` while the *props* still carry the unusable `url` emits a row
-    # whose `node_key` and `url` column disagree — refused by the schema's own
-    # `chk_source_node_key_is_contract_key`, AFTER the `node_identity` insert has
-    # already run inside the caller's transaction — and silently repairing the
-    # column instead would store a `url` the producer never emitted, hiding its
-    # bug. Refuse here, where the record is known (this docstring's rule).
-    # Absence is the one shape that is a real producer: `add_document` emits `id`
-    # and no `url` at all.
-    if key_from == "url" and key_from not in payload:
-        value = payload.get("id")
+    #   * `id` present — every line either door ever wrote (`SourceCreated`
+    #     stamps the source key, `DocumentCreated` the document id). Used
+    #     VERBATIM: for a pre-#15735 line that value is the node's `url`, which
+    #     is precisely the id the graph holds for that node, so carrying it is
+    #     what keeps this a shape swap instead of a key move.
+    #   * `id` absent — a hand-written or foreign line that names its identity
+    #     by `url` alone. The deterministic derivation is the SAME value the
+    #     graph fold heals an id-less node with (`_upsert_source` falls back to
+    #     `source_identity.deterministic_source_id`), so the two sides agree on
+    #     the identity instead of one of them inventing a key.
+    if key_from == "id" and node.label == "Source":
+        # ⛔ `url` is a PRESENT-but-unusable value, which is a different failure
+        # from an absent one and must NOT be repaired here: `public.source`
+        # pins `url IS NOT NULL` (it is the lookup property every by-url reader
+        # resolves), so emitting a row with `url = ''`/`NULL` is refused by the
+        # schema AFTER `node_identity` has already been inserted inside the
+        # caller's transaction. Refuse where the record is known (#9200 P2).
+        # ⛔ AN EXPLICIT `None` IS ABSENT, and this distinction is measured
+        # (#15735 review, P0). `EventAPI.add_document` — and every `tortoise
+        # ingest` door behind it — always EMITS `source_url`, with value `None`
+        # when the caller named no provenance. Treating a present key as "the
+        # producer named an identity it cannot express" refused EVERY such
+        # document record, permanently: `plan_refused` is a counter plus a
+        # warning, never a raise, and a replay of the same line re-refuses. The
+        # unusable arm is for a value the producer MEANT — `""` or a non-string.
+        _url = payload.get("url") or payload.get("source_url")
+        _named = any(
+            payload.get(k) is not None for k in ("url", "source_url"))
+        if _named and not (isinstance(_url, str) and _url):
+            raise RecordProjectionError(
+                f"record has no usable 'url' key for {node.label} "
+                f"(got {_url!r}) — `public.source.url` is NOT NULL and is the "
+                "lookup property every by-url reader resolves, so a row with an "
+                "unusable one cannot be written")
+        # ⛔ A line that carries NO id at all names its identity only by `url`
+        # (a hand-written or foreign journal). Its key is the DETERMINISTIC
+        # derivation, which is the SAME value the graph mints when the same
+        # identity reaches a fold-time stub with no node to adopt — so the two
+        # sides agree instead of one of them inventing a key.
+        #
+        # ⛔ A line that DOES carry an id keeps it VERBATIM, for EVERY record
+        # type. A pre-#15735 `SourceCreated` carries the source key (which was
+        # the url) and the graph's heal stamps exactly that value onto an id-less
+        # node, so carrying it is what makes the record and the graph agree; a
+        # `DocumentCreated` carries a `doc_<rel-path>` / ULID id the graph never
+        # re-derives. Deriving for either would MOVE a row off the key the graph
+        # holds — the class this slice exists to remove, re-introduced on the
+        # record side (`#15735` review).
+        from tortoise.source_identity import deterministic_source_id
+        _ids = payload.get("id")
+        if not (isinstance(_ids, str) and _ids) and (
+                isinstance(_url, str) and _url):
+            value = deterministic_source_id(_url)
     if fallback is not None and (not isinstance(value, str) or not value):
         value = fallback.get(key_from)
         if value is None and key_from in ("event_id", "eventId"):
             value = fallback.get("eventId") or fallback.get("id")
+        elif value is None and key_from == "id" and node.label == "Event":
+            # The same #15734 backlog arm as the envelope read above, one
+            # source over: a pre-#15734 line puts the id in the SNAPSHOT.
+            value = fallback.get("eventId")
     if not isinstance(value, str) or not value:
         raise RecordProjectionError(
             f"record has no usable {key_from!r} key for {node.label} "
@@ -4235,6 +4718,11 @@ def _identity_statement(org_id: str, graph_id: str, node: Node,
     )
 
 
+def _node_column_sql(column: str) -> str:
+    """Quote the reserved point."when" only in SQL, keeping binding metadata raw."""
+    return '"when"' if column == "when" else column
+
+
 def _upsert_statement(
     org_id: str,
     graph_id: str,
@@ -4242,6 +4730,8 @@ def _upsert_statement(
     key: str | _SqlExpr,
     col_values: Mapping[str, Any],
     tail: Mapping[str, Any],
+    *,
+    insert_only: bool = False,
 ) -> Statement:
     columns = ["org_id", "graph_id", "node_label", "node_key", *col_values, "props"]
     # `key` and any column value may be a database-computed `_SqlExpr` (#9956);
@@ -4282,21 +4772,40 @@ def _upsert_statement(
     # partial carrier (a second `SessionRecorded`, a `SourceVersioned`) that
     # omitted a prop an earlier record landed would otherwise drop it from the
     # record while the graph preserved it.
-    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in col_values)
+    # ⛔ #15735 review P2: `_upsert_source` ON MATCH never rewrites `s.url`
+    # (repeat URL variants append to `urlAliases` and leave the stored `url`
+    # intact). Overwriting `source.url` with `EXCLUDED.url` on conflict would
+    # make a variant re-registration diverge between graph and Postgres.
+    updates = ", ".join(
+        f"{c} = COALESCE(NULLIF({node.table}.{c}, ''), EXCLUDED.{c})"
+        if (node.table == "source" and c == "url")
+        else f"{c} = EXCLUDED.{c}"
+        for c in map(_node_column_sql, col_values)
+    )
     if updates:
         updates += ", "
-    updates += f"props = {node.table}.props || EXCLUDED.props"
+    # ⛔ `||` is a MERGE, not a replace (a later partial carrier that omits a key
+    # keeps the earlier value) — and it is a merge over ALREADY-DECIDED values.
+    # #15708 considered unioning `aliases` here in SQL and rejected it: the array's
+    # contents are admitted, deduped and capped by `alias_policy` on the write, and
+    # `_aliasText`'s ORDER is part of its value, so a SQL-side union/re-derivation
+    # would be a SECOND implementation of the policy with a different ordering —
+    # live and replay would then disagree on the very property the record exists to
+    # reproduce. The union lives in the writer (`projection.entities`), which sees
+    # the stored array; this layer stores what it was given.
+    merged = _merged_props(node.table, f"{node.table}.props || EXCLUDED.props", col_values, tail)
+    updates += f"props = {merged}"
     sql = (
-        f"INSERT INTO public.{node.table} ({', '.join(columns)}) "
+        f"INSERT INTO public.{node.table} ({', '.join(map(_node_column_sql, columns))}) "
         f"VALUES ({placeholders}) "
-        f"ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET {updates}"
+        "ON CONFLICT (org_id, graph_id, node_key) "
+        + ("DO NOTHING" if insert_only else f"DO UPDATE SET {updates}")
     )
-    # A `_SqlExpr` anywhere in the VALUES list adds its own placeholders, so the
-    # column list no longer pairs off against `params` positionally. Stating a
-    # pairing then would name the WRONG column's value on a failure line, which
-    # is worse than naming none (#10620).
+    # An expression with its own bindings makes positional attribution
+    # ambiguous (#10620). SQL literals like the inference flags consume no
+    # parameters and are already omitted from param_columns.
     exact = not isinstance(key, _SqlExpr) and not any(
-        isinstance(value, _SqlExpr) for value in col_values.values())
+        isinstance(value, _SqlExpr) and value.params for value in col_values.values())
     # ⛔ BOTH fields are named, never positional. `Statement` carries `sql, params,
     # param_columns, columns` — the fold's #9956 field is THIRD and main's #10620
     # field is FOURTH — so the pre-re-integration spelling (`Statement(sql, params,
@@ -4306,7 +4815,7 @@ def _upsert_statement(
     # `tests/test_record_searchkeys_10620.py` reds 4 pins on it.
     return Statement(sql, tuple(params),
                      param_columns=tuple(param_columns),
-                     columns=tuple(columns) if exact else None)
+                     columns=tuple(param_columns) if exact else None)
 
 
 def _patch_statement(
@@ -4320,21 +4829,23 @@ def _patch_statement(
 ) -> Statement:
     sets: list[str] = []
     params: list[Any] = []
-    # Aligned with `params` (see `Statement.param_columns`) — a patch binds
-    # exactly one parameter per column.
     param_columns: list[str] = []
     for column, value in col_values.items():
-        sets.append(f"{column} = %s")
-        params.append(_jsonb_or_scalar(column, value))
-        param_columns.append(column)
+        fragment, values = _render_value(_jsonb_or_scalar(column, value))
+        sets.append(f"{_node_column_sql(column)} = {fragment}")
+        params.extend(values)
+        param_columns.extend([column] * len(values))
+    merged = _merged_props(node.table, "props || %s::jsonb" if tail else "props", col_values, tail)
+    if merged != "props":
+        sets.append(f"props = {merged}")
     if tail:
-        sets.append("props = props || %s::jsonb")
         params.append(json.dumps(tail))
         param_columns.append("props")
     if not sets:
         # A patch with nothing to write is a 0-row no-op by construction; make
         # it a real statement so the caller still sees the record was consumed.
         sets.append("node_key = node_key")
+    written_columns = tuple(param_columns)
     params.extend([org_id, graph_id, *([key] * len(match))])
     # `match` NAMES the predicate columns (`_ENTITY_MATCH_COLUMNS["source"]` is
     # `("id", "node_key")`), so the names come from it — labelling every match
@@ -4354,7 +4865,7 @@ def _patch_statement(
     # WRITES); a patch has both, and taking one side left the other dead.
     return Statement(sql, tuple(params),
                      param_columns=tuple(param_columns),
-                     columns=tuple(col_values) + (("props",) if tail else ()))
+                     columns=written_columns)
 
 
 def _delete_statement(
@@ -4392,8 +4903,9 @@ def _identity_delete_statement(
 
     An Object/Subject delete matches on the `id` column — which since #9881 IS
     that label's canonical key — but the match column and the key column are not
-    the same column for every label (`source` matches on `id` or `node_key`
-    while its key is `url`; `session` keys `id` but matches `node_key`), so the
+    the same column for every label (`session` keys `id` but matches `node_key`;
+    a `:Source` is reachable by its `url` LOOKUP property while its key is the
+    `id`, since #15735), so the
     identity row's key is resolved from the node row — which still exists at
     this point, because this statement MUST run before `_delete_statement`. The
     subquery reads the node table, so the cascade then removes that row and
@@ -4539,7 +5051,8 @@ def _endpoint_resolution(
     `projection/entities.py::_fold_entity_linked_reason` — and that is what the
     producers emit (`sdk.py::link_entity` passes `o.id`;
     `subject_binding._resolve_target` returns `n.id`). But the RECORD's
-    canonical key is `Point`/`Session`→`id`, `Event`→`event_id`,
+    canonical key is `Point`/`Session`→`id`, `Event`→`id` (since #15734;
+    migration `20261210000005`, with `event_id` mirrored as a read alias),
     `Source`→`url`, `Object`/`Subject`→`id` (since #9881 — `name` is a mutable
     natural key, so it is the LOOKUP and never the identity;
     `node_identity.key_property`, re-declared by migration `20261027000001`), and
@@ -4568,7 +5081,7 @@ def _endpoint_resolution(
     *values* binds one value per *match* column (defaults to *journal_id* for
     every column). `extractedFrom` needs it because its two columns are matched
     against TWO DIFFERENT values — the raw ref and its canonical form — to
-    mirror `source_identity.resolve_source_key`, which the fold calls before it
+    mirror `source_identity.resolve_source`, which the fold calls before it
     MERGEs (see `_point_property_relation_statements`).
 
     *order_by* appends `ORDER BY <column> COLLATE "C" LIMIT 1`. A multi-column
@@ -4578,7 +5091,7 @@ def _endpoint_resolution(
     different Source than the graph did, on the same journal line.
 
     ⚠️ THE `COLLATE "C"` IS LOAD-BEARING, NOT DECORATION (#9967 review P1).
-    `resolve_source_key`'s `ORDER BY s.url LIMIT 1` is the GRAPH's ordering, and
+    `resolve_source`'s `ORDER BY s.url LIMIT 1` is the GRAPH's ordering, and
     FalkorDB compares strings by BYTE order. A bare `ORDER BY node_key` is
     ordered by the DATABASE's collation instead, and that is neither byte order
     nor even stable across builds — measured on the exact pair this file's
@@ -4651,7 +5164,8 @@ def _endpoint_resolution(
 
 
 def _source_key_resolution(org_id: str, graph_id: str,
-                           raw_key: str) -> _SqlExpr:
+                           raw_key: str, *,
+                           lookup_url: str | None = None) -> _SqlExpr:
     """`source_identity.resolve_source_key` as a SQL scalar subquery (#9956).
 
     THE DEFECT THIS CLOSES. The graph folds a URL-VARIANT document identity onto
@@ -4680,8 +5194,11 @@ def _source_key_resolution(org_id: str, graph_id: str,
     * **step 1/3** — an already-registered row whose `canonical_url` is this
       identity's canonical form, returning ITS key (`resolve_source_key` queries
       `MATCH (s:Source {canonicalUrl:$cu}) RETURN s.url`);
-    * on ties, the LOWEST key — `resolve_source_key`'s `ORDER BY s.url LIMIT 1`,
-      and `chk_source_node_key_is_contract_key` makes `node_key` the `url`;
+    * on ties, the LOWEST key — `resolve_source`'s `ORDER BY s.url LIMIT 1`.
+      ⚠️ Since #15735 the record orders by `node_key` (which is now the `id`)
+      while the graph orders by `url`, so the two agree on WHICH identity but not
+      on the tie-break; the tie population is the pre-#5012 duplicate set the
+      dedup backfill exists for, and it is named here rather than papered over;
     * **step 2** (adopt-on-touch) — a row stored under the inbound RAW spelling
       **or under the canonical spelling itself**.
       Both candidates, because the graph has both: `resolve_source_key`
@@ -4737,7 +5254,7 @@ def _source_key_resolution(org_id: str, graph_id: str,
     writer; it does not re-key a single existing row; and it makes the record
     agree with the graph on WHICH row one identity is.
     """
-    canonical = _normalize_source_url(raw_key)
+    canonical = _normalize_source_url(lookup_url or raw_key)
     select, params = _endpoint_resolution(
         org_id, graph_id, "Source", raw_key,
         # Three candidates, in the resolver's own order of concern: the RAW
@@ -4937,10 +5454,9 @@ _STRUCTURAL_REL_LABELS: dict[str, str] = {
 #: The structural repoint rels whose target is addressed by the descriptor's
 #: OWN label rather than by a label derived from the rel (#9836), and HOW each
 #: label is addressed: the node's own IDENTITY property — `id` for
-#: Point/Subject/Object, `eventId` for an `Event` (the meeting guard's SUFFIX
-#: branch keeps `id = <candidate>`, so two distinct Events can share one `id`;
-#: `eventId` is what this route files an Event under, `public.event.node_key =
-#: event_id`), `url` for a `:Source`. Restated from
+#: Point/Subject/Object **and Event** (`public.event.node_key = id` since
+#: #15734; `eventId` is the mirrored read alias, never the key) — and `url` for
+#: a `:Source`. Restated from
 #: `projection/edges.py::ID_ADDRESSED_STRUCTURAL_RELS` /
 #: `ID_ADDRESSED_TARGET_ADDRESSING` for the STANDALONE reason every other constant
 #: in this block is (the PGlite harness `spec_from_file_location`s this module, so
@@ -4970,8 +5486,15 @@ _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Point": "id",
     "Subject": "id",
     "Object": "id",
-    "Event": "eventId",
-    "Source": "url",
+    "Event": "id",
+    # #15702 slice 2 — a `:Source` is addressed by its IMMUTABLE `id`, the same
+    # property `NODE_TABLES["source"]` now keys the row on. Before this the
+    # scheme was `url` because a Source had no guaranteed id to address; that
+    # was the absence this slice removes, not a different addressing rule.
+    # `node_key` (which the resolver below matches) IS the `id`, so a descriptor
+    # written by the OLD emitter — carrying a url, which for every pre-#15735
+    # row IS its id — still resolves unchanged.
+    "Source": "id",
 }
 
 #: The five EDGE attributes a structural `DirectEdgeRepoint` carries, restated
@@ -5174,10 +5697,15 @@ def _terminal_point_sql(alias: str) -> str:
             # disagree.
             # `nullif(..., 'null'::jsonb)` is what keeps a JSON `null` (and an
             # absent prop) coalescing to `false`.
-            f"OR coalesce(nullif({alias}.props -> '{_POSITION_PROP_IS_CLOSED}', "
+            f"OR {_terminal_position_sql(alias)})")
+
+
+def _terminal_position_sql(alias: str) -> str:
+    """Position endings shared by the supersession walk and keyword reads."""
+    return (f"coalesce(nullif({alias}.props -> '{_POSITION_PROP_IS_CLOSED}', "
             f"'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
             f"OR coalesce({alias}.props ->> '{_POSITION_PROP_PIPELINE_SLOT}', '')"
-            f" = '{_TERMINAL_POINT_SLOT}')")
+            f" = '{_TERMINAL_POINT_SLOT}'")
 
 
 def _supersede_chain_cte(org_id: str, graph_id: str,
@@ -5299,12 +5827,11 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         # (`_ENTITY_MATCH_COLUMNS`) — and that is exactly what this call produces,
         # from the record's own rows, without minting.
         #
-        # ⛔ A `:Source` target is matched on `node_key` ALONE (`#9836` review P1):
-        # a Source's identity IS its `url` and `node_key` IS that url, while the
-        # Source's default match ALSO carries an `id` disjunct (`_ENTITY_MATCH_
-        # COLUMNS`) — a descriptor whose key is a url must not be allowed to
-        # resolve onto some Source's `id`. The graph's twin arm
-        # (`resolve_structural_target(by_url=True)`) is the same exact match, so one
+        # ⛔ A `:Source` target is matched on `node_key` (`id` since #15735)
+        # via the `by_id` arm or labelled pre-#15735 `url` fallback in
+        # `_endpoint_resolution` — never letting an unbound `url` string
+        # match an arbitrary Source `id` column. The graph's twin arm
+        # (`resolve_structural_target(by_url=...)`) resolves identically, so one
         # descriptor cannot land two different rows.
         #
         # ⛔ THE GRAPH RESOLVES IT THE SAME WAY and that is the whole point: pass-2b
@@ -5328,7 +5855,14 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
                 f"{label!r}, which is not an addressable target label "
                 f"({sorted(_ID_ADDRESSED_TARGET_ADDRESSING)})"
             )
-        if scheme == "url":
+        if scheme == "url" or label == "Source":
+            # ⛔ `node_key` ALONE, for a `:Source` (#15702 slice 2). `node_key`
+            # IS the `id` (`chk_source_node_key_is_contract_key`), so this is an
+            # exact identity match — and the label's DEFAULT predicate is the
+            # `id` OR `node_key` union (`_ENTITY_MATCH_COLUMNS`), which for a
+            # descriptor carrying a PRE-#15735 url would also be satisfiable by
+            # some row's `id`. One property, no union: a descriptor must not be
+            # able to land two different rows.
             return _endpoint_resolution(org_id, graph_id, label, key, alias,
                                         match=("node_key",))
         return _endpoint_resolution(org_id, graph_id, label, key, alias)
@@ -5340,8 +5874,14 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         )
     if label == "Source":
         # aboutDocument: RESOLVE-ONLY, and only a DOCUMENT. `node_key` IS the
-        # Source's `url` (`chk_source_node_key_is_contract_key`), which is the
-        # property the fold's `MATCH (s:Source {url:$url})` addresses.
+        # Source's `id` since #15702 slice 2 — the same property the fold's
+        # `resolve_structural_target` matches — so this arm stays as narrow as
+        # the fold's kind test. ⛔ It deliberately does NOT also match the `url`
+        # COLUMN: measured on the PGlite drill (#9972), a `url` disjunct let the
+        # descriptor resolve a PROVENANCE `:Source` the fold's
+        # `documentKind IS NOT NULL` test skips, and the row's `tgt_key` was
+        # rewritten onto it — the record LOOSER than the fold, which is the one
+        # direction Interface A forbids.
         return (
             f"(SELECT min(t.node_key) AS node_key FROM public.{table} t "
             "WHERE t.org_id = %s AND t.graph_id = %s AND t.node_key = %s "
@@ -5351,9 +5891,15 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         )
     column = "props ->> 'name'" if label == "Point" else "name"
     return (
-        f"(SELECT min(t.node_key) AS node_key FROM public.{table} t "
-        f"WHERE t.org_id = %s AND t.graph_id = %s AND t.{column} = %s "
-        "HAVING count(*) = 1)"
+        f"(SELECT COALESCE("
+        f"(SELECT t.node_key FROM public.{table} t "
+        f"WHERE t.org_id = v.org_id AND t.graph_id = v.graph_id "
+        f"AND t.node_key = v.key), "
+        f"(SELECT min(t.node_key) FROM public.{table} t "
+        f"WHERE t.org_id = v.org_id AND t.graph_id = v.graph_id "
+        f"AND t.{column} = v.key HAVING count(*) = 1)"
+        f") AS node_key "
+        f"FROM (VALUES (%s, %s, %s)) AS v(org_id, graph_id, key))"
         f"{' ' + alias if alias else ''}",
         [org_id, graph_id, key],
     )
@@ -5591,6 +6137,40 @@ def _op_dispatch_statements(
     node = Node(table, str(label), NODE_TABLES[table][1])
     state = payload.get("state")
     state = state if isinstance(state, Mapping) else {}
+    # ── #15708: derive the alias MIRROR, in Python, exactly once ──
+    # A record whose `state` carries `aliases` must also carry `_aliasText`, or the
+    # record leg's text expression (`record_lexical.LABEL_SERVED`, now
+    # `... || coalesce(props->>'_aliasText', '')`) indexes nothing for it — and a
+    # record-sourced rebuild would materialise a node the journal replay makes
+    # searchable. Deriving it here (rather than in the trigger/SQL) is deliberate:
+    # `_aliasText`'s ORDERING is part of its value — the graph's fold derives it
+    # with `alias_policy.derive_alias_text` — and a `string_agg(DISTINCT …)` in
+    # SQL has no stable order, which would make live and replay disagree on the
+    # property. ONE derivation, in the language the graph side uses.
+    # ⛔ A COPY: `payload["state"]` is the caller's dict and is also read by the
+    # journal; writing a derived key into it would change the record's own bytes.
+    _state = dict(state)
+    if "aliases" in _state and "_aliasText" not in _state:
+        # ⛔ ABSOLUTE, never a relative import: this module is loaded BY FILE PATH
+        # by `supabase/tests/pglite/validate.mjs` as a PACKAGE-LESS module, so a
+        # relative import anywhere on the plan path raises `ImportError` and kills
+        # the schema drill — the exact hazard the allocator note below records
+        # (measured again here: `#7969 record projection` died on it). The absolute
+        # form resolves under BOTH loads ONLY because the harness puts the repo
+        # root on `sys.path` for it: ⛔ THIS COMMENT STOOD HERE CLAIMING "the drill
+        # runs at the repo root and the tree is installed", AND BOTH HALVES WERE
+        # FALSE (measured on 1d8a2f23 — the workflow `cd`s into
+        # `supabase/tests/pglite` before `npm run validate`, so `-c`'s `sys.path[0]`
+        # was that directory and this line raised `ModuleNotFoundError: No module
+        # named 'tortoise'`, redding `schema-drill`). The premise is now carried by
+        # code, not by a sentence: `PROJECTION_PY` inserts the tree above
+        # `tortoise/` at `sys.path[0]` before it execs this file.
+        from tortoise.alias_policy import derive_alias_text
+
+        _derived_text = derive_alias_text(_state.get("aliases"))
+        if _derived_text is not None:
+            _state["_aliasText"] = _derived_text
+    state = _state
     # The record's identity is the journal `id` — the SAME key the graph fold
     # matches (`_ENTITY_ID_PROP`). Since #9881 that is also the table's `node_key`
     # for every label this dispatch reaches; `state.name`/`state.url` remain a
@@ -5643,6 +6223,10 @@ def _op_dispatch_statements(
             # `_record_column_value`).
             patch=True,
         )
+        # Mirror the graph: a trust edit keeps the existing type even
+        # when its explicit Concept equals the old tier's inferred one.
+        if not (table == "source" and op == "revise" and payload.get("source_trust")):
+            _inject_kind_concept_columns(table, col_values, columns, payload)
         # ⛔ A RENAME THAT APPLIES NO NAME IS THE SILENT-KEEP DEFECT (#9881).
         #
         # `_patch_statement`'s "a patch with nothing to write is a 0-row no-op by
@@ -5679,8 +6263,36 @@ def _op_dispatch_statements(
                 "graph's own fold does not read (#4769) and which would leave "
                 "the two stores disagreeing with no error at any layer. "
                 "Refusing here instead of emitting a 0-effect patch.")
-        return [_patch_statement(org_id, graph_id, node, key, col_values, tail,
-                                 match=match)]
+        predicate = " OR ".join(f"{c} = %s" for c in match)
+        if len(match) > 1:
+            predicate = f"({predicate})"
+        src_key_select = (
+            f"SELECT node_key FROM public.{node.table} "
+            f"WHERE org_id = %s AND graph_id = %s AND {predicate}"
+        )
+        src_params: tuple[Any, ...] = (org_id, graph_id, *([key] * len(match)))
+        # A typed provenance stub has no kind change in the patch, yet
+        # the inserted row needs its type edge. Constrain this to the
+        # stored assignment so a seed cannot replace a registration's pin.
+        if table == "source" and payload.get("source_trust") and not col_values.get("kind_concept_id"):
+            stub_kind = payload["source_trust"].get("kindConceptId")
+            if stub_kind and "kind_concept_id" in columns[table]:
+                src_key_select += " AND kind_concept_id = %s"
+                src_params = (*src_params, stub_kind)
+            else:
+                stub_kind = None
+        else:
+            stub_kind = None
+        rel_cols = {**col_values, "kind_concept_id": stub_kind} if stub_kind else col_values
+        return [
+            _patch_statement(org_id, graph_id, node, key, col_values, tail, match=match),
+            *_kind_concept_relation_statements(
+                org_id, graph_id, node.table, node.label,
+                col_values=rel_cols,
+                src_key_select=src_key_select,
+                src_params=src_params,
+            ),
+        ]
     raise RecordProjectionError(
         f"EntityMutated op={op!r} is neither patched nor deleted nor declared "
         "refused — an undeclared op is the silent-skip defect"
@@ -5705,15 +6317,27 @@ _NESTED_NODE_CARRIERS = ("event",)
 
 
 def _nested_node_carrier(record: Mapping[str, Any],
-                         key_from: str) -> Mapping[str, Any] | None:
+                         key_from: str,
+                         label: str | None = None) -> Mapping[str, Any] | None:
     """The nested mapping that CARRIES *key_from*, or None.
 
     Only consulted when the envelope itself cannot be keyed, so it can widen the
     accepted producer shapes and never re-point a record that already resolves.
+
+    *label* widens the SEARCH to the label's mirrored key aliases, and exists
+    because #15734 moved `Event`'s canonical key to `id` while the producers did
+    not move with it: `ConversationMiner` emits `{event: {eventId: …}}` with no
+    `id` at all, and a search for `id` alone would refuse every mined event
+    (#9078's defect, re-opened from the other side). The alias is a SEARCH key
+    here; what comes back is still resolved by `_key_value`, which is where the
+    canonical answer is decided.
     """
+    keys = (key_from, "eventId") if (label == "Event" and key_from == "id") \
+        else (key_from,)
     for name in _NESTED_NODE_CARRIERS:
         nested = record.get(name)
-        if isinstance(nested, Mapping) and nested.get(key_from) is not None:
+        if isinstance(nested, Mapping) and any(
+                nested.get(key) is not None for key in keys):
             return nested
     return None
 
@@ -6611,9 +7235,9 @@ def _epistemic_endpoint(
         # `name` → `id`) made it wrong: the resolver selected the row's `name`
         # while `node_identity` held its `id`, so every operator edge over a
         # Subject/Object landed a `tgt_key` the FK refused. `Point`→`id` and
-        # `Event`→`event_id` are the same columns the old expression reached (a
-        # Point's `id` IS its `node_key`, `event_id` is the Event's pin), so this
-        # is one rule for every label rather than a special case per label.
+        # `Event`→`id` (#15734; previously `event_id`) both derive from
+        # `NODE_TABLES`, so this is one rule for every label rather than a
+        # special case per label.
         key_column = NODE_TABLES[table][1]
         # The FOLD's match column is `s.id`, and WHICH record column carries it
         # is `_ENTITY_MATCH_COLUMNS`' own answer — DERIVED here, never restated.
@@ -6921,6 +7545,750 @@ def mutations_for(
     ]
 
 
+def _skos_mutation_statements(
+    org_id: str,
+    graph_id: str,
+    action: str,
+    record: Mapping[str, Any],
+    columns: Mapping[str, frozenset[str]],
+) -> list[Statement]:
+    """Emit SQL statements for a SKOS ConceptScheme / Concept / ConceptLinked / TAGGED event."""
+    from tortoise.concept_cache import (
+        SKOS_REL_TYPES,
+        TOPIC_ENTITY_LABELS,
+        VALID_CONCEPT_ORIGINS,
+        VALID_CONCEPT_STATUSES,
+        VALID_GOVERNANCE_MODES,
+        VALID_SCHEME_ROLES,
+    )
+    from tortoise.ids import concept_id_for_origin, deterministic_scheme_id
+
+    if action == "upsert_scheme":
+        slug = record.get("slug")
+        if not isinstance(slug, str) or not slug.strip():
+            raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'slug'")
+        sid = record.get("id") or deterministic_scheme_id(slug)
+        if not isinstance(sid, str) or not sid.strip():
+            raise RecordProjectionError("ConceptSchemeUpserted requires non-empty 'id'")
+        role = record.get("role") or "topic"
+        if role not in VALID_SCHEME_ROLES:
+            raise RecordProjectionError(f"ConceptSchemeUpserted invalid role {role!r}")
+        gov = record.get("governance_mode") or record.get("governanceMode") or "open"
+        if gov not in VALID_GOVERNANCE_MODES:
+            raise RecordProjectionError(
+                f"ConceptSchemeUpserted invalid governance_mode {gov!r}"
+            )
+        title = record.get("title") or slug
+        desc = record.get("description")
+        return [Statement(
+            "INSERT INTO public.concept_scheme "
+            "(org_id, graph_id, id, slug, role, governance_mode, title, description) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (org_id, graph_id, id) DO UPDATE SET "
+            "slug = EXCLUDED.slug, role = EXCLUDED.role, "
+            "governance_mode = EXCLUDED.governance_mode, "
+            "title = EXCLUDED.title, "
+            "description = COALESCE(EXCLUDED.description, public.concept_scheme.description), "
+            "updated_at = now()",
+            (org_id, graph_id, sid, slug, role, gov, str(title), desc),
+        )]
+
+    if action == "upsert_concept":
+        scheme_id = record.get("scheme_id") or record.get("schemeId")
+        slug = record.get("slug")
+        origin = record.get("origin") or "runtime"
+        scheme_slug = record.get("scheme_slug") or record.get("schemeSlug") or ""
+        if not isinstance(scheme_id, str) or not scheme_id.strip():
+            raise RecordProjectionError("ConceptCreated requires non-empty 'scheme_id'")
+        if not isinstance(slug, str) or not slug.strip():
+            raise RecordProjectionError("ConceptCreated requires non-empty 'slug'")
+        if origin not in VALID_CONCEPT_ORIGINS:
+            raise RecordProjectionError(f"ConceptCreated invalid origin {origin!r}")
+        cid = record.get("id")
+        if not cid and isinstance(scheme_slug, str) and scheme_slug.strip():
+            cid = concept_id_for_origin(origin, scheme_slug, slug)
+        if not isinstance(cid, str) or not cid.strip():
+            raise RecordProjectionError("ConceptCreated requires non-empty 'id'")
+        pref_label = record.get("pref_label") or record.get("prefLabel") or slug
+        if not isinstance(pref_label, str) or not pref_label.strip():
+            raise RecordProjectionError("ConceptCreated requires non-empty 'pref_label'")
+        status = record.get("status") or "live"
+        if status not in VALID_CONCEPT_STATUSES:
+            raise RecordProjectionError(f"ConceptCreated invalid status {status!r}")
+        raw_alts = record.get("alt_labels", record.get("altLabels", []))
+        if isinstance(raw_alts, str):
+            alts = [raw_alts.strip()] if raw_alts.strip() else []
+        elif isinstance(raw_alts, Sequence):
+            alts = [str(a).strip() for a in raw_alts if isinstance(a, str) and a.strip()]
+        else:
+            alts = []
+        definition = record.get("definition")
+        pack_id = record.get("pack_id") or record.get("packId")
+        raw_beh = record.get("behavior")
+        beh = raw_beh if isinstance(raw_beh, Mapping) else {}
+        emb = record.get("embedding")
+        emb_json = json.dumps(list(emb)) if isinstance(emb, Sequence) and not isinstance(emb, (str, bytes)) else None
+        scope_note = record.get("scope_note", record.get("scopeNote"))
+        sup_by = record.get("superseded_by") or record.get("supersededBy")
+        sup_at = record.get("superseded_at") or record.get("supersededAt")
+        known_keys = {
+            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+            "id", "scheme_id", "schemeId", "scheme_role", "schemeRole",
+            "scheme_slug", "schemeSlug", "slug", "pref_label", "prefLabel",
+            "alt_labels", "altLabels", "definition", "scope_note", "scopeNote",
+            "status", "origin", "pack_id", "packId", "behavior", "embedding",
+            "superseded_by", "supersededBy", "superseded_at", "supersededAt",
+        }
+        tail = {k: v for k, v in record.items() if k not in known_keys}
+        if isinstance(scope_note, str):
+            tail["scope_note"] = scope_note
+        _coalesce_assigns = ", ".join(
+            f"{col} = COALESCE(EXCLUDED.{col}, public.concept.{col})"
+            for col in ("definition", "pack_id", "embedding", "superseded_by", "superseded_at")
+        )
+        # ⛔ `behavior` must not be ASSIGNED blindly (#16015 review P1).
+        # `public.concept.behavior` is `NOT NULL DEFAULT '{}'`, so the INSERT always
+        # binds a real jsonb and `EXCLUDED.behavior` is `'{}'` — never NULL — when the
+        # record omits the value. `behavior = EXCLUDED.behavior` therefore WIPED the
+        # stored payload, while the FalkorDB fold of the same event keeps it
+        # (`entities.py::_upsert_concept`, `behaviorJson=coalesce($behavior_json,
+        # c.behaviorJson)`, where an empty dict binds `None`). Core/pack Concept ids are
+        # deterministic by design (`ids.deterministic_concept_id`: re-seeding
+        # reproduces the same canonical id), so a re-seed IS that replay — and the
+        # payload it would have lost is `behavior`, the pack/admin-only governance
+        # config nothing can re-derive (Q3), i.e. the record contradicting itself about
+        # the very thing it is the System of Record for. The guard is expressed as an
+        # EMPTY-OBJECT test rather than an extra parameter, because the empty object is
+        # exactly what the INSERT binds in the omission case; it also removes the
+        # inverse divergence the same review measured (an explicit `{}` clearing the
+        # column while the graph kept its value — now neither store clears).
+        behavior_json = json.dumps(dict(beh))
+        return [
+            Statement(
+                "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                "VALUES (%s, %s, 'Concept', %s) "
+                "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
+                (org_id, graph_id, cid),
+            ),
+            Statement(
+                "INSERT INTO public.concept "
+                "(org_id, graph_id, node_key, id, scheme_id, slug, pref_label, "
+                "alt_labels, definition, status, origin, pack_id, behavior, "
+                "embedding, superseded_by, superseded_at, props) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET "
+                "scheme_id = EXCLUDED.scheme_id, slug = EXCLUDED.slug, "
+                "pref_label = EXCLUDED.pref_label, alt_labels = EXCLUDED.alt_labels, "
+                "status = EXCLUDED.status, origin = EXCLUDED.origin, "
+                "behavior = CASE WHEN EXCLUDED.behavior = '{}'::jsonb "
+                "THEN public.concept.behavior ELSE EXCLUDED.behavior END, "
+                f"{_coalesce_assigns}, "
+                "props = EXCLUDED.props, updated_at = now()",
+                (
+                    org_id, graph_id, cid, cid, scheme_id, slug, pref_label,
+                    json.dumps(alts), definition, status, origin, pack_id,
+                    behavior_json, emb_json, sup_by, sup_at,
+                    json.dumps(tail),
+                ),
+            ),
+        ]
+
+    if action == "update_concept":
+        cid = record.get("id")
+        if not isinstance(cid, str) or not cid.strip():
+            raise RecordProjectionError("ConceptUpdated requires non-empty 'id'")
+        pref_label = record.get("pref_label", record.get("prefLabel"))
+        has_alts = "alt_labels" in record or "altLabels" in record
+        alts_json = None
+        if has_alts:
+            raw_alts = record.get("alt_labels", record.get("altLabels", []))
+            if isinstance(raw_alts, str):
+                alts = [raw_alts.strip()] if raw_alts.strip() else []
+            elif isinstance(raw_alts, Sequence):
+                alts = [str(a).strip() for a in raw_alts if isinstance(a, str) and a.strip()]
+            else:
+                alts = []
+            alts_json = json.dumps(alts)
+        definition = record.get("definition")
+        scope_note = record.get("scope_note", record.get("scopeNote"))
+        status = record.get("status")
+        if status is not None and status not in VALID_CONCEPT_STATUSES:
+            raise RecordProjectionError(f"ConceptUpdated invalid status {status!r}")
+        raw_beh = record.get("behavior")
+        beh_json = json.dumps(dict(raw_beh)) if isinstance(raw_beh, Mapping) else None
+        if isinstance(scope_note, str):
+            return [Statement(
+                "UPDATE public.concept SET "
+                "pref_label = COALESCE(%s, pref_label), "
+                "alt_labels = COALESCE(%s, alt_labels), "
+                "definition = COALESCE(%s, definition), "
+                "status = COALESCE(%s, status), "
+                "behavior = COALESCE(%s, behavior), "
+                "props = public.concept.props || jsonb_build_object('scope_note', %s::text), "
+                "updated_at = now() "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                (pref_label, alts_json, definition, status, beh_json, scope_note,
+                 org_id, graph_id, cid),
+            )]
+        return [Statement(
+            "UPDATE public.concept SET "
+            "pref_label = COALESCE(%s, pref_label), "
+            "alt_labels = COALESCE(%s, alt_labels), "
+            "definition = COALESCE(%s, definition), "
+            "status = COALESCE(%s, status), "
+            "behavior = COALESCE(%s, behavior), "
+            "updated_at = now() "
+            "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+            (pref_label, alts_json, definition, status, beh_json,
+             org_id, graph_id, cid),
+        )]
+
+    if action == "supersede_concept":
+        cid = record.get("id")
+        if not isinstance(cid, str) or not cid.strip():
+            raise RecordProjectionError("ConceptSuperseded requires non-empty 'id'")
+        merged_into = record.get("merged_into") or record.get("mergedInto")
+        sup_by = (
+            record.get("superseded_by")
+            or record.get("supersededBy")
+            or merged_into
+        )
+        sup_at = record.get("superseded_at") or record.get("supersededAt") or record.get("ts")
+        stmts = [Statement(
+            "UPDATE public.concept SET "
+            "status = 'superseded', "
+            "superseded_by = COALESCE(%s, superseded_by), "
+            "superseded_at = COALESCE(%s, now()), "
+            "updated_at = now() "
+            "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+            (sup_by, sup_at, org_id, graph_id, cid),
+        )]
+        has_merge_fields = (
+            merged_into is not None
+            or "absorbed_alt_labels" in record
+            or "absorbedAltLabels" in record
+        )
+        if isinstance(sup_by, str) and sup_by.strip() and sup_by != cid and has_merge_fields:
+            raw_absorbed = record.get("absorbed_alt_labels", record.get("absorbedAltLabels", []))
+            if isinstance(raw_absorbed, str):
+                absorbed = [raw_absorbed.strip()] if raw_absorbed.strip() else []
+            elif isinstance(raw_absorbed, Sequence):
+                absorbed = [str(a).strip() for a in raw_absorbed if isinstance(a, str) and a.strip()]
+            else:
+                absorbed = []
+            if absorbed:
+                stmts.append(Statement(
+                    "UPDATE public.concept "
+                    "SET alt_labels = ("
+                    "SELECT COALESCE(jsonb_agg(elem ORDER BY first_ord), '[]'::jsonb) "
+                    "FROM ("
+                    "SELECT elem, min(ord) AS first_ord "
+                    "FROM jsonb_array_elements_text(public.concept.alt_labels || %s::jsonb) "
+                    "WITH ORDINALITY AS t(elem, ord) "
+                    "GROUP BY elem"
+                    ") dedup"
+                    "), updated_at = now() "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                    (json.dumps(absorbed), org_id, graph_id, sup_by),
+                ))
+            # Drop incoming TAGGED + SKOS edges on old concept that would become self-loops
+            # or duplicate an existing edge onto target.
+            stmts.append(Statement(
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type IN ('TAGGED', 'BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND r.tgt_label = 'Concept' AND r.tgt_key = %s "
+                "AND ("
+                "(r.src_label = 'Concept' AND r.src_key = %s) "
+                "OR EXISTS ("
+                "SELECT 1 FROM public.relation dup "
+                "WHERE dup.org_id = r.org_id AND dup.graph_id = r.graph_id "
+                "AND dup.rel_type = r.rel_type "
+                "AND dup.src_label = r.src_label AND dup.src_key = r.src_key "
+                "AND dup.tgt_label = 'Concept' AND dup.tgt_key = %s "
+                "AND dup.idx = r.idx"
+                ")"
+                ")",
+                (org_id, graph_id, cid, sup_by, sup_by),
+            ))
+            # Drop incoming BROADER edges on old concept that would close a
+            # transitive [:BROADER*1..16] cycle onto target when repointed.
+            stmts.append(Statement(
+                "WITH RECURSIVE broader_anc(node_key, depth) AS ("
+                "SELECT r0.tgt_key, 1 FROM public.relation r0 "
+                "WHERE r0.org_id = %s AND r0.graph_id = %s "
+                "AND r0.rel_type = 'BROADER' AND r0.src_label = 'Concept' AND r0.tgt_label = 'Concept' "
+                "AND r0.src_key = %s "
+                "UNION "
+                "SELECT r1.tgt_key, a.depth + 1 "
+                "FROM broader_anc a "
+                "JOIN public.relation r1 "
+                "ON r1.org_id = %s AND r1.graph_id = %s "
+                "AND r1.rel_type = 'BROADER' AND r1.src_label = 'Concept' AND r1.tgt_label = 'Concept' "
+                "AND r1.src_key = a.node_key "
+                "WHERE a.depth < 16"
+                ") "
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type = 'BROADER' AND r.src_label = 'Concept' AND r.tgt_label = 'Concept' "
+                "AND r.tgt_key = %s "
+                "AND r.src_key IN (SELECT node_key FROM broader_anc)",
+                (org_id, graph_id, sup_by, org_id, graph_id, org_id, graph_id, cid),
+            ))
+            stmts.append(Statement(
+                "UPDATE public.relation SET tgt_key = %s "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('TAGGED', 'BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND tgt_label = 'Concept' AND tgt_key = %s "
+                "AND EXISTS ("
+                "SELECT 1 FROM public.concept c "
+                "WHERE c.org_id = %s AND c.graph_id = %s AND c.node_key = %s"
+                ")",
+                (sup_by, org_id, graph_id, cid, org_id, graph_id, sup_by),
+            ))
+            # Drop outgoing SKOS edges on old concept that would become self-loops
+            # or duplicate an existing edge from target, then re-point remaining outgoing SKOS edges.
+            stmts.append(Statement(
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type IN ('BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND r.src_label = 'Concept' AND r.tgt_label = 'Concept' "
+                "AND r.src_key = %s "
+                "AND ("
+                "r.tgt_key = %s "
+                "OR EXISTS ("
+                "SELECT 1 FROM public.relation dup "
+                "WHERE dup.org_id = r.org_id AND dup.graph_id = r.graph_id "
+                "AND dup.rel_type = r.rel_type "
+                "AND dup.src_label = 'Concept' AND dup.src_key = %s "
+                "AND dup.tgt_label = r.tgt_label AND dup.tgt_key = r.tgt_key "
+                "AND dup.idx = r.idx"
+                ")"
+                ")",
+                (org_id, graph_id, cid, sup_by, sup_by),
+            ))
+            # Drop outgoing BROADER edges on old concept that would close a
+            # transitive [:BROADER*1..16] cycle onto target when repointed.
+            stmts.append(Statement(
+                "WITH RECURSIVE broader_desc(node_key, depth) AS ("
+                "SELECT r0.src_key, 1 FROM public.relation r0 "
+                "WHERE r0.org_id = %s AND r0.graph_id = %s "
+                "AND r0.rel_type = 'BROADER' AND r0.src_label = 'Concept' AND r0.tgt_label = 'Concept' "
+                "AND r0.tgt_key = %s "
+                "UNION "
+                "SELECT r1.src_key, d.depth + 1 "
+                "FROM broader_desc d "
+                "JOIN public.relation r1 "
+                "ON r1.org_id = %s AND r1.graph_id = %s "
+                "AND r1.rel_type = 'BROADER' AND r1.src_label = 'Concept' AND r1.tgt_label = 'Concept' "
+                "AND r1.tgt_key = d.node_key "
+                "WHERE d.depth < 16"
+                ") "
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type = 'BROADER' AND r.src_label = 'Concept' AND r.tgt_label = 'Concept' "
+                "AND r.src_key = %s "
+                "AND r.tgt_key IN (SELECT node_key FROM broader_desc)",
+                (org_id, graph_id, sup_by, org_id, graph_id, org_id, graph_id, cid),
+            ))
+            stmts.append(Statement(
+                "UPDATE public.relation SET src_key = %s "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND src_label = 'Concept' AND src_key = %s "
+                "AND tgt_label = 'Concept' "
+                "AND EXISTS ("
+                "SELECT 1 FROM public.concept c "
+                "WHERE c.org_id = %s AND c.graph_id = %s AND c.node_key = %s"
+                ")",
+                (sup_by, org_id, graph_id, cid, org_id, graph_id, sup_by),
+            ))
+        return stmts
+
+    if action == "link_concept":
+        src_id = record.get("src_id") or record.get("srcId") or record.get("src")
+        tgt_id = record.get("tgt_id") or record.get("tgtId") or record.get("tgt")
+        rel_type = record.get("rel_type") or record.get("edge_type") or record.get("relType")
+        if not isinstance(src_id, str) or not src_id.strip():
+            raise RecordProjectionError("ConceptLinked requires non-empty 'src_id'")
+        if not isinstance(tgt_id, str) or not tgt_id.strip():
+            raise RecordProjectionError("ConceptLinked requires non-empty 'tgt_id'")
+        if not isinstance(rel_type, str) or rel_type not in SKOS_REL_TYPES:
+            raise RecordProjectionError(f"ConceptLinked invalid rel_type {rel_type!r}")
+        known = {
+            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+            "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
+            "rel_type", "edge_type", "relType",
+        }
+        tail = {k: v for k, v in record.items() if k not in known}
+        return [Statement(
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            "SELECT %s, %s, %s, 'Concept', src.node_key, 'Concept', tgt.node_key, 0, %s "
+            "FROM (SELECT node_key FROM public.concept "
+            "WHERE org_id = %s AND graph_id = %s AND node_key = %s) src, "
+            "(SELECT node_key FROM public.concept "
+            "WHERE org_id = %s AND graph_id = %s AND node_key = %s) tgt "
+            "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+            "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
+            (
+                org_id, graph_id, rel_type, json.dumps(tail),
+                org_id, graph_id, src_id,
+                org_id, graph_id, tgt_id,
+            ),
+        )]
+
+    if action == "set_entity_kind":
+        entity_id = (
+            record.get("entity_id")
+            or record.get("entityId")
+            or record.get("id")
+            or record.get("key")
+        )
+        entity_label = (
+            record.get("entity_label")
+            or record.get("entityLabel")
+            or record.get("label")
+        )
+        _entity_tables = {
+            "Object": "object",
+            "Subject": "subject",
+            "Point": "point",
+            "Event": "event",
+            "Source": "source",
+        }
+        if not isinstance(entity_id, str) or not entity_id.strip():
+            raise RecordProjectionError("EntityKindSet requires non-empty 'entity_id' / 'id'")
+        if not isinstance(entity_label, str) or entity_label not in _entity_tables:
+            raise RecordProjectionError(
+                f"EntityKindSet invalid entity_label {entity_label!r}"
+            )
+        table = _entity_tables[entity_label]
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        _reg_cc = _record_concept_cache()
+        from tortoise.skos_kind_resolver import explicit_type_ids
+
+        type_ids = explicit_type_ids(record)
+        kcid = type_ids.get("kind")
+        infer_kind = not (isinstance(kcid, str) and kcid.strip())
+        if infer_kind:
+            raw_kind = (
+                record.get("kind")
+                or record.get("objectKind")
+                or record.get("subjectKind")
+                or record.get("pointKind")
+                or record.get("eventKind")
+                or record.get("sourceKind")
+            )
+            kcid = (
+                resolve_kind_concept_id(
+                    raw_kind, table=table, concept_cache=_reg_cc,
+                    fallback_to_other=False,
+                )
+                if isinstance(raw_kind, str)
+                else None
+            )
+        gcid = type_ids.get("genre")
+        infer_genre = not (isinstance(gcid, str) and gcid.strip())
+        if table == "source" and infer_genre:
+            raw_genre = (
+                record.get("genre")
+                or record.get("documentKind")
+                or record.get("document_kind")
+            )
+            gcid = (
+                resolve_kind_concept_id(
+                    raw_genre, table="document", concept_cache=_reg_cc,
+                    fallback_to_other=False,
+                )
+                if isinstance(raw_genre, str)
+                else None
+            )
+        if not kcid and not (table == "source" and gcid):
+            raise RecordProjectionError(
+                "EntityKindSet requires kindConceptId/kind_concept_id or genreConceptId/genre_concept_id"
+            )
+        stmts: list[Statement] = []
+        set_clauses: list[str] = []
+        update_params: list[Any] = []
+        col_values: dict[str, Any] = {}
+        for axis, cid, inferred in (("kind", kcid, infer_kind), ("genre", gcid, infer_genre)):
+            if not cid or (axis == "genre" and table != "source"):
+                continue
+            col_values[f"{axis}_concept_id"] = cid
+            set_clauses.append(f"{axis}_concept_id = %s")
+            update_params.append(cid)
+            flag = f"_skos_{axis}_auto"
+            if inferred and flag in columns.get(table, ()):
+                col_values[flag] = _SqlExpr("TRUE")
+                set_clauses.append(f"{flag} = TRUE")
+        if table == "source":
+            where_sql = (
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND (id = %s OR node_key = %s OR url = %s)"
+            )
+            where_params: tuple[Any, ...] = (
+                org_id, graph_id, entity_id, entity_id, entity_id,
+            )
+            src_key_select = (
+                "SELECT node_key FROM public.source "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND (id = %s OR node_key = %s OR url = %s) "
+                "ORDER BY (id = %s) DESC, (node_key = %s) DESC, "
+                "node_key COLLATE \"C\" LIMIT 1"
+            )
+            src_params: tuple[Any, ...] = (
+                org_id, graph_id, entity_id, entity_id, entity_id,
+                entity_id, entity_id,
+            )
+        elif table in ("object", "subject"):
+            where_sql = "WHERE org_id = %s AND graph_id = %s AND id = %s"
+            where_params = (org_id, graph_id, entity_id)
+            src_key_select = (
+                f"SELECT node_key FROM public.{table} "
+                "WHERE org_id = %s AND graph_id = %s AND id = %s"
+            )
+            src_params = (org_id, graph_id, entity_id)
+        else:
+            where_sql = "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
+            where_params = (org_id, graph_id, entity_id)
+            src_key_select = (
+                "SELECT node_key FROM public.node_identity "
+                "WHERE org_id = %s AND graph_id = %s AND node_label = %s AND node_key = %s"
+            )
+            src_params = (org_id, graph_id, entity_label, entity_id)
+        stmts.append(Statement(
+            f"UPDATE public.{table} SET {', '.join(set_clauses)} {where_sql}",
+            (*update_params, *where_params),
+        ))
+        stmts.extend(_kind_concept_relation_statements(
+            org_id, graph_id, table, entity_label,
+            col_values=col_values,
+            src_key_select=src_key_select,
+            src_params=src_params,
+        ))
+        return stmts
+
+    if action in ("tag_entity", "untag_entity"):
+        entity_label = record.get("entity_label") or record.get("entityLabel")
+        entity_id = record.get("entity_id") or record.get("entityId")
+        concept_id = record.get("concept_id") or record.get("conceptId")
+        if not isinstance(entity_label, str) or entity_label not in TOPIC_ENTITY_LABELS:
+            raise RecordProjectionError(
+                f"{record.get('type') or action} invalid entity_label {entity_label!r}"
+            )
+        if not isinstance(entity_id, str) or not entity_id.strip():
+            raise RecordProjectionError(
+                f"{record.get('type') or action} requires non-empty 'entity_id'"
+            )
+        if not isinstance(concept_id, str) or not concept_id.strip():
+            raise RecordProjectionError(
+                f"{record.get('type') or action} requires non-empty 'concept_id'"
+            )
+        if action == "untag_entity":
+            return [Statement(
+                "DELETE FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type = 'TAGGED' "
+                "AND src_label = %s AND src_key = %s "
+                "AND tgt_label = 'Concept' AND tgt_key = %s",
+                (org_id, graph_id, entity_label, entity_id, concept_id),
+            )]
+        known = {
+            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+            "entity_label", "entityLabel", "entity_id", "entityId",
+            "concept_id", "conceptId",
+            "tag_label", "tagLabel", "tag_labels", "tagLabels",
+        }
+        tail = {k: v for k, v in record.items() if k not in known}
+        return [Statement(
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            "SELECT %s, %s, 'TAGGED', %s, src.node_key, 'Concept', tgt.node_key, 0, %s "
+            "FROM (SELECT node_key FROM public.node_identity "
+            "WHERE org_id = %s AND graph_id = %s AND node_label = %s AND node_key = %s) src, "
+            "(SELECT node_key FROM public.concept "
+            "WHERE org_id = %s AND graph_id = %s AND node_key = %s) tgt "
+            "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+            "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
+            (
+                org_id, graph_id, entity_label, json.dumps(tail),
+                org_id, graph_id, entity_label, entity_id,
+                org_id, graph_id, concept_id,
+            ),
+        )]
+
+    raise RecordProjectionError(f"unknown SKOS mutation action {action!r}")
+
+
+_LEGACY_KIND_COLUMN_BY_TABLE: dict[str, str] = {
+    "object": "object_kind",
+    "subject": "subject_kind",
+    "point": "point_kind",
+    "event": "event_kind",
+    "source": "source_kind",
+}
+
+
+def _kind_concept_relation_statements(
+    org_id: str,
+    graph_id: str,
+    table: str,
+    entity_label: str,
+    *,
+    col_values: Mapping[str, Any],
+    src_key_select: str,
+    src_params: tuple[Any, ...],
+) -> list[Statement]:
+    """Emit idempotent ``HAS_KIND`` / ``HAS_GENRE`` ``public.relation`` statements."""
+    if table not in _LEGACY_KIND_COLUMN_BY_TABLE:
+        return []
+    stmts: list[Statement] = []
+    axes = ("kind", "genre") if table == "source" else ("kind",)
+    for axis in axes:
+        column = f"{axis}_concept_id"
+        cid_val = col_values.get(column)
+        if not isinstance(cid_val, str) or not cid_val.strip():
+            continue
+        cid_clean = cid_val.strip()
+        rel_type = "HAS_" + axis.upper()
+        select, params = src_key_select, src_params
+        if f"_skos_{axis}_auto" in col_values:
+            # The bridge may retain an explicit assignment. Never undo its
+            # edge with the candidate inferred before the row was locked.
+            select = (
+                f"SELECT node_key FROM public.{table} WHERE org_id = %s AND graph_id = %s "
+                f"AND {column} = %s AND node_key IN ({src_key_select})"
+            )
+            params = (org_id, graph_id, cid_clean, *src_params)
+        stmts.append(Statement(
+            "DELETE FROM public.relation "
+            "WHERE org_id = %s AND graph_id = %s AND rel_type = %s "
+            "AND src_label = %s AND tgt_label = 'Concept' AND tgt_key <> %s "
+            f"AND src_key IN ({select})",
+            (
+                org_id, graph_id, rel_type, entity_label, cid_clean,
+                *params,
+            ),
+        ))
+        stmts.append(Statement(
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            f"SELECT %s, %s, %s, %s, src.node_key, 'Concept', tgt.node_key, 0, '{{}}'::jsonb "
+            f"FROM ({select}) src, "
+            "(SELECT node_key FROM public.concept "
+            "WHERE org_id = %s AND graph_id = %s AND node_key = %s) tgt "
+            "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+            "tgt_label, tgt_key, idx) DO NOTHING",
+            (
+                org_id, graph_id, rel_type, entity_label,
+                *params,
+                org_id, graph_id, cid_clean,
+            ),
+        ))
+    return stmts
+
+
+def _record_concept_cache() -> Any:
+    """Return loaded PackRegistry ConceptCache for custom-pack resolution, or None."""
+    try:
+        from tortoise.domain_loader import _get_registry
+
+        reg = _get_registry()
+        return getattr(reg, "concept_cache", None) if reg is not None else None
+    except Exception:
+        return None
+
+
+def _inject_kind_concept_columns(
+    table: str,
+    col_values: dict[str, Any],
+    columns: Mapping[str, frozenset[str]],
+    record: Mapping[str, Any],
+) -> None:
+    """Keep resolved SDK IDs replayable without pinning them as explicit (#16191).
+
+    Unmarked IDs retain their historical explicit semantics. Raw kinds still
+    resolve here for older journals and writers without SDK-side resolution.
+    """
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    legacy = _LEGACY_KIND_COLUMN_BY_TABLE.get(table)
+    if legacy is None:
+        return
+    tbl_cols = columns.get(table, frozenset())
+    inferred = record.get("_skos_inferred")
+    axes = [("kind", table, legacy)]
+    if table == "source":
+        axes.append(("genre", "document", "document_kind"))
+    for axis, scheme, raw_column in axes:
+        column = f"{axis}_concept_id"
+        if column not in tbl_cols:
+            continue
+        raw = col_values.get(raw_column)
+        value = col_values.get(column)
+        if value and not (isinstance(value, str) and not value.strip()):
+            if not isinstance(inferred, list) or axis not in inferred:
+                continue
+        else:
+            col_values.pop(column, None)
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            cid = resolve_kind_concept_id(
+                raw, table=scheme, concept_cache=_record_concept_cache(),
+                fallback_to_other=False,
+            )
+            if cid is None:
+                continue
+            col_values[column] = cid
+        flag = f"_skos_{axis}_auto"
+        if flag in tbl_cols:
+            col_values[flag] = _SqlExpr("TRUE")
+
+
+def _bind_derived_columns(
+    node: Node,
+    col_values: dict[str, Any],
+    derived: Mapping[str, Any] | None,
+    columns: Mapping[str, frozenset[str]],
+) -> None:
+    """Bind the RECORD's own derived column values onto a node's column map.
+
+    #13220 — the values the RECORD computes that the JOURNAL does not carry
+    (`object`/`subject` fingerprints, an event's composed vector, a SOURCE
+    row's text vector, and since #15975 a `PointRevised` content edit's point
+    vector). Bound AFTER `_split_properties` and not merged into `props`, so one
+    name cannot behave differently depending on who supplied it in the same
+    dict — the rule nobody could read.
+
+    ⛔ NOT ONLY `DERIVED_COLUMNS` ANY MORE. `event`/`document`/`source` are
+    served from the record (`record_vector.LABEL_SERVED`) and their payloads DO
+    carry `embedding` (a caller's passthrough, e.g. `_SOURCE_EXTRA_PROPS`), so on
+    those three the payload may write the column through the ordinary split.
+    What is enforced here is "the record's derivation is the LAST writer WHERE IT
+    WRITES", not "the payload may not write it" (which is what the original
+    comment said, and it was false for three of the five labels) and not "a
+    carried value is always overwritten": `event`, `source` and `PointRevised`
+    derive NOTHING when the record carries a vector, so there the payload's own
+    value is the one that stands (see the `source` paragraph on
+    `DERIVED_COLUMNS`). `DERIVED_COLUMNS` still names the labels where a
+    payload value is REFUSED (`object`/`subject`).
+
+    ONE helper on BOTH the `NodeSnapshot` and the `NodePatch` arms — a second
+    copy of this rule is how the patch arm came to drop the derived column
+    altogether (#15975).
+    """
+    for column, value in (derived or {}).items():
+        if column in GENERATED_COLUMNS or column in _BOOKKEEPING_COLUMNS:
+            # Postgres computes it / the payload may not write it: the same two
+            # arms the split applies, restated here so a derived name cannot
+            # reach a column the schema refuses.
+            continue
+        if column in columns.get(node.table, frozenset()):
+            col_values[column] = value
+
+
 def _declared_mutations(
     record: Mapping[str, Any],
     *,
@@ -6945,8 +8313,30 @@ def _declared_mutations(
     if isinstance(effect, NoRecordEffect):
         return []
     if isinstance(effect, OpDispatch):
-        return _op_dispatch_statements(org_id, graph_id, effect, record,
-                                       columns, refused)
+        patches = _op_dispatch_statements(org_id, graph_id, effect, record, columns, refused)
+        if (record.get("label") == "Source" and record.get("op") == "revise"
+                and record.get("source_trust")):
+            # A Point can mint only a cache stub. Establish its exact key in
+            # this transaction before patching, even when another Source
+            # owns that ID as a URL. Never replace an existing snapshot.
+            from tortoise.source_identity import _trust_source_stub
+
+            key = record["id"]
+            node = Node("source", "Source", "id")
+            stub = _trust_source_stub(record["source_trust"])
+            values, tail = _split_properties("source", {"id": key, **stub},
+                                             columns=columns, refused=refused)
+            # Only a newly inserted placeholder gets this marker. A trust
+            # write cannot attest to the registration's contents or to
+            # earlier extractedFrom edges. Keep it out of automatic eviction
+            # even after a metadata edit, until the record is repaired.
+            tail["_sourceTrustSeed"] = True
+            return [_identity_statement(org_id, graph_id, node, key),
+                    _upsert_statement(org_id, graph_id, node, key, values, tail, insert_only=True),
+                    *patches]
+        return patches
+    if isinstance(effect, SkosMutation):
+        return _skos_mutation_statements(org_id, graph_id, effect.action, record, columns)
     if isinstance(effect, RelationUpsert):
         if record.get("delete_only") is True:
             # #2489/#7969: a `delete_only` descriptor is the graph's pass-2b
@@ -6997,7 +8387,9 @@ def _declared_mutations(
             # (…event:{eventId:…}) and flat (eventId at top level) formats
             # transparently"). Without this leg every mined event was refused
             # (#9078 review, measured) — the record would lose them in silence.
-            nested = _nested_node_carrier(record, effect.key_from) if effect.path is None else None
+            nested = _nested_node_carrier(
+                record, effect.key_from,
+                label=node.label) if effect.path is None else None
             if nested is None:
                 raise
             key = _key_value(node, nested, effect.key_from)
@@ -7010,40 +8402,111 @@ def _declared_mutations(
             else:
                 props = {k: v for k, v in snapshot.items() if k not in _RECORD_ONLY_KEYS}
                 props[effect.key_from] = key
+        # ── #15708: the alias MIRROR on the SNAPSHOT arm too ──
+        # `ObjectRegistered`/`SubjectAdded`/`PointAdded` carry a node's `aliases`
+        # array and no `_aliasText` (the graph derives it on write). Without this
+        # the record leg — the leg that ANSWERS on a record-backed store, since
+        # `#15597` retires the graph index — indexed NOTHING for a captured alias,
+        # and a record-sourced rebuild materialised a node whose text index the
+        # journal replay would have populated. Derived with the SAME function the
+        # graph uses, for the same ordering reason the `EntityMutated` arm states.
+        # ⛔ The gate is `derive_alias_text`, not an `isinstance(list|tuple)` test:
+        # `aliases` is undeclared-but-writable, so an ENTITY payload can carry a
+        # BARE STRING (`create_entity(..., aliases="Acme Corp")` passes
+        # `_sanitize_props` verbatim and is journaled as a string). A type test
+        # skipped exactly that shape, leaving it with no mirror AND a string where
+        # the node holds an array — the alias unsearchable on the record leg, and
+        # the two stores disagreeing about the property's shape.
+        # ⛔ AND THE ENTITY CONCESSION DOES NOT EXTEND TO `:Point` (#15708 review
+        # P3). A `Point`'s writer is `entities.stated_point_aliases`, which
+        # requires a `list`/`tuple` and writes NOTHING for a bare string, whereas
+        # `normalize_entity_aliases` DOES accept one for an entity. Wrapping here
+        # for BOTH labels made the record hold and index an alias the point's node
+        # never accepted — the inverse of the divergence this block closes:
+        # `search_knowledge` on the record leg returned a point the graph could not
+        # resolve for that spelling. The label decides, exactly as the writer does.
+        from tortoise.alias_policy import derive_alias_text
+
+        if "aliases" in props:
+            _raw_aliases = props["aliases"]
+            if node.label != "Point" and isinstance(_raw_aliases, str):
+                _raw_aliases = [_raw_aliases]
+            # ⛔ THE SAME NORMALISATION THE WRITER APPLIES, not a blank-filter
+            # approximation of it. The entity writer unions through
+            # `normalize_entity_aliases` (dedupe on the fold, cap 16, length/word
+            # bounds), so a store-side value taken from the RAW array would hold
+            # (and index) spellings the node refused — and `record_lexical` serves
+            # `props->>'_aliasText'` VERBATIM, so a 40-item array would be indexed
+            # in full while the node holds 16. A `Point`'s writer is the lighter
+            # `stated_point_aliases` (no cap: a forced merge is bounded already),
+            # so the label decides which rule this row mirrors.
+            _alias_list: list[str] = []
+            if isinstance(_raw_aliases, (list, tuple)):
+                if node.label == "Point":
+                    _alias_list = [a for a in _raw_aliases
+                                   if isinstance(a, str) and a.strip()]
+                else:
+                    from tortoise.alias_policy import normalize_entity_aliases
+
+                    _alias_list = normalize_entity_aliases(
+                        _raw_aliases, canonical_name=props.get("name"),
+                        filter_generic=False)
+            _derived_alias_text = derive_alias_text(_alias_list)
+            if _alias_list and _derived_alias_text is not None:
+                props = {**props, "aliases": _alias_list,
+                         "_aliasText": _derived_alias_text}
+            else:
+                # ⛔ AND THE KEY IS DROPPED WHEN NOTHING WOULD BE WRITTEN. The
+                # graph writer states aliases only when the array is non-empty
+                # (`entities._union_entity_aliases` / `stated_point_aliases`), so
+                # recording `aliases: ""`/`[]`/`7` would make the two stores
+                # disagree about the property AND about its SHAPE — the invariant
+                # this whole block exists to hold, one case short of it before
+                # this line. Dropping the key is also what keeps `props ||` doing
+                # the right thing: a record carrying no alias key leaves an earlier
+                # array alone, exactly as the node keeps its stored array.
+                props = {k: v for k, v in props.items() if k != "aliases"}
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
-        if derived:
-            # #13220 — the values the RECORD computes that the JOURNAL does not
-            # carry (`object`/`subject` fingerprints, an event's composed vector,
-            # a SOURCE row's text vector — a document's `_searchText` and a
-            # plain `:Source`'s `_searchText`, `#13412`/`#13418`). Bound
-            # AFTER the split and not merged into `props`, so one name cannot
-            # behave differently depending on who supplied it in the same dict —
-            # the rule nobody could read.
-            #
-            # ⛔ NOT ONLY `DERIVED_COLUMNS` ANY MORE. `event`/`document`/`source`
-            # are served from the record (`record_vector.LABEL_SERVED`) and their
-            # payloads DO carry `embedding` (a caller's passthrough, e.g.
-            # `_SOURCE_EXTRA_PROPS`), so on those three the payload may write the
-            # column through the ordinary split. What is enforced here is "the
-            # record's derivation is the LAST writer WHERE IT WRITES", not "the
-            # payload may not write it" (which is what this comment said, and it
-            # was false for three of the five labels) and not "a carried value is
-            # always overwritten": `event` and `source` derive NOTHING when the
-            # record carries a vector, so there the payload's own value is the one
-            # that stands (see the `source` paragraph on `DERIVED_COLUMNS`).
-            # `DERIVED_COLUMNS` still names the two labels where a payload value is
-            # REFUSED (`object`/`subject`).
-            for column, value in derived.items():
-                if column in GENERATED_COLUMNS or column in _BOOKKEEPING_COLUMNS:
-                    # Postgres computes it / the payload may not write it: the
-                    # same two arms the split applies, restated here so a derived
-                    # name cannot reach a column the schema refuses.
-                    continue
-                if column in columns.get(node.table, frozenset()):
-                    col_values[column] = value
-        if node.key_column not in col_values:
+        _inject_kind_concept_columns(node.table, col_values, columns, record)
+        _bind_derived_columns(node, col_values, derived, columns)
+        if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
+        # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA
+        # DEMANDS IT IN EVERY ROW (#15734).
+        #
+        # `20261210000005_record_event_id_key.sql` pins
+        # `CHECK (id IS NOT NULL AND event_id IS NOT NULL AND node_key = id)`: the
+        # key moved to `id`, but `event_id` stays NOT NULL because it is the read
+        # alias every `.eventId` consumer and every response contract still reads
+        # — "a row without it is a row a reader cannot find its identity on". So a
+        # row that binds `id` MUST bind `event_id` to the SAME value.
+        #
+        # The split cannot supply it, and that is the whole defect this closes: a
+        # producer that emits the canonical `id` and no `eventId` (measured:
+        # `TortoiseSDK.checkpoint()` at `sdk.py:48256`) puts `id` in the column set
+        # and NOTHING on `event_id`, so the INSERT below omitted the column and
+        # Postgres refused the row — every checkpoint record was unprojectable,
+        # and `derived == replay(journal)` failed on it. The legacy `eventId`-only
+        # line was fine by accident (its `eventId` prop snake-cases onto the
+        # column); the canonical line was not.
+        #
+        # ⚠️ ALWAYS OVERWRITE, never "only when the payload omitted it". A mirror
+        # that may disagree with what it mirrors is not a mirror — and here the
+        # disagreement is REAL, not hypothetical: a payload carrying `id: A` and
+        # `eventId: B` would otherwise land a row whose `id`/`node_key` is `A`
+        # while every `.eventId` reader resolves `B`, two identities for one
+        # Event. It would also break the very invariant this file exists for,
+        # because the GRAPH fold resolves the same pair the same way and does NOT
+        # honour a carried alias: `projection/entities.py::_upsert_event` computes
+        # `eid = inner.get("id") or inner.get("eventId")` and then writes
+        # `props = {"id": eid, …, "eventId": eid}` — the canonical key OVERWRITES
+        # the payload's `eventId`. So a replay produces `id == eventId == A`, and
+        # a record that preserved `B` would be the one place the two rebuild
+        # routes disagree. The carried alias is repaired to the canonical key.
+        # Pinned by `tests/test_15734_event_canonical_id.py`.
+        if node.table == "event" and "event_id" in columns.get("event", frozenset()):
+            col_values["event_id"] = key
         # ⛔ THE `:Source` ROW KEY IS A RESOLUTION, NOT THE RECORD'S RAW SPELLING
         # (#9956 — the record half of #5140 finding 12, whose graph half landed
         # in #9952). The graph folds a URL-variant document identity onto ONE
@@ -7097,8 +8560,16 @@ def _declared_mutations(
         # someone coalesces it deliberately; a rebuild from an empty record now
         # yields ONE row, where it used to yield two).
         resolved_key: str | _SqlExpr = key
+        _raw_url: Any = None
         if node.table == "source":
-            resolved_key = _source_key_resolution(org_id, graph_id, key)
+            # Ordinary payloads cannot set or clear eviction evidence.
+            tail.pop("_sourceTrustSeed", None)
+            tail.pop("_preserveSearchText", None)
+            _raw_url = col_values.get("url")
+            if not (isinstance(_raw_url, str) and _raw_url):
+                _raw_url = key
+            resolved_key = _source_key_resolution(
+                org_id, graph_id, key, lookup_url=_raw_url)
             col_values[node.key_column] = resolved_key
         # #9553 review P1: the Source's CANONICAL identity is a pure function of
         # its MERGE key (`normalize_source_url(url)`), and the record's
@@ -7134,13 +8605,55 @@ def _declared_mutations(
         # Pinned by `test_a_document_source_row_derives_its_canonical_identity_too`.
         if (node.table == "source"
                 and "canonical_url" in columns.get("source", frozenset())):
-            col_values.setdefault("canonical_url", _normalize_source_url(key))
+            # #15702 slice 2: the key is the node's IMMUTABLE `id`, so the
+            # canonical identity is now derived from the `url` COLUMN (the
+            # lookup property) and only falls back to the key when the record
+            # carries no url at all (a `DocumentCreated`, whose identity IS its
+            # `did`). Deriving from the key unconditionally would canonicalise
+            # the id — a `src_…` value normalises to itself, i.e. the column
+            # would hold the id and the very subquery that resolves a URL
+            # variant (`_source_key_resolution`) could no longer find the row.
+            _canon = _normalize_source_url(_raw_url)
+            col_values.setdefault("canonical_url", _canon)
+            # `url` is NOT NULL on the table and is the property every by-url
+            # reader resolves, so a record that names its identity by `id`
+            # alone (`DocumentCreated`) still lands one.
+            col_values.setdefault("url", _canon)
+            # `chk_source_node_key_is_contract_key` pins `node_key = id`, and
+            # `resolved_key` is the resolved row key, so the `id` COLUMN has to
+            # follow it — exactly as the Event arm above repairs `event_id` to
+            # the canonical key. A payload `id` that survived here would leave a
+            # row whose key and identity column disagree, which the CHECK
+            # refuses mid-transaction.
+            if "id" in columns.get("source", frozenset()):
+                col_values["id"] = resolved_key
+        if isinstance(resolved_key, _SqlExpr):
+            _node_src_select = (
+                f"SELECT node_key FROM public.{node.table} "
+                "WHERE org_id = %s AND graph_id = %s "
+                f"AND node_key = {resolved_key.sql}"
+            )
+            _node_src_params: tuple[Any, ...] = (
+                org_id, graph_id, *resolved_key.params,
+            )
+        else:
+            _node_src_select = (
+                f"SELECT node_key FROM public.{node.table} "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
+            )
+            _node_src_params = (org_id, graph_id, resolved_key)
         return [
             _identity_statement(org_id, graph_id, node, resolved_key),
             _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
                               tail),
             # AFTER the identity + node upsert: an edge endpoint must already
             # be in `node_identity` or the composite FK refuses the insert.
+            *_kind_concept_relation_statements(
+                org_id, graph_id, node.table, node.label,
+                col_values=col_values,
+                src_key_select=_node_src_select,
+                src_params=_node_src_params,
+            ),
             *_envelope_relation_statements(
                 org_id, graph_id, record, record_type, key, columns, refused),
             # AND the edges this record's own PROPERTIES derive (R5 class 1).
@@ -7189,14 +8702,29 @@ def _declared_mutations(
                                             # property, so the column must
                                             # clear too (#11783, measured). ⛔ `OperatorAnnotated` ALSO rides this branch but folds annotator dims only — on it the column clears while the node keeps its value (round 27 P3).
                                             patch=True)
-        return [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        _bind_derived_columns(node, col_values, derived, columns)
+        if record_type == "PointRevised":
+            _inject_kind_concept_columns(node.table, col_values, columns, record)
+        stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        if record_type == "PointRevised":
+            stmts.extend(_kind_concept_relation_statements(
+                org_id, graph_id, node.table, node.label,
+                col_values=col_values,
+                src_key_select=(
+                    f"SELECT node_key FROM public.{node.table} "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
+                ),
+                src_params=(org_id, graph_id, key),
+            ))
+        return stmts
     if isinstance(effect, NodeDelete):
         node = effect.node
         key = _key_value(node, record, effect.key_from)
         statements = _delete_statements(org_id, graph_id, node, key)
-        for companion, template in effect.companion_deletes:
+        for companion, template, companion_match in effect.companion_deletes:
             statements += _delete_statements(
-                org_id, graph_id, companion, template.format(key=key)
+                org_id, graph_id, companion, template.format(key=key),
+                match=companion_match,
             )
         return statements
     if isinstance(effect, NodesDelete):
@@ -7353,7 +8881,10 @@ def _narrative_statements(
     """
     carrier: Mapping[str, Any] = record
     if _session_coordinate(record) is None:
-        nested = _nested_node_carrier(record, "eventId")
+        nested = (
+            _nested_node_carrier(record, "id")
+            or _nested_node_carrier(record, "eventId")
+        )
         if nested is None:
             return []
         carrier = nested
@@ -7363,9 +8894,9 @@ def _narrative_statements(
 
     # A DELETED SESSION TAKES ITS NARRATIVE WITH IT. The record's own delete path
     # (`hosted_api._delete_session_sync`) emits, in one journal segment, one
-    # `EntityMutated` (`op=delete`) per removed turn Point PLUS one
-    # `SessionDeleted`; `SessionDeleted`'s declared mutation removes the session
-    # row and the `session:` Source stub (the turns go with their own records,
+    # `EntityMutated` (`op=delete`) per removed turn PLUS one `SessionDeleted`;
+    # `SessionDeleted`'s declared mutation removes the session row and the
+    # `session:` Source stub (the turns go with their own records,
     # `delete_ops={"delete"}`). This table is not a node table (no
     # `node_identity` parent), so it cannot ride `companion_deletes` and carries
     # its own statement — attached to `SessionDeleted` because that is the
@@ -7374,6 +8905,19 @@ def _narrative_statements(
     # has, and a same-id re-capture would inherit the deleted incarnation's
     # narrative. Journal order still decides: a narrative record arriving AFTER
     # the delete re-creates the row, which is the graph fold's own semantics.
+    #
+    # ⚠️ THOSE PER-TURN DELETES ARE ENUMERATED FROM THE RECORD, NOT THE GRAPH
+    # (#10297). This comment used to say "per removed turn Point", which was true
+    # only while the turns were graph nodes: since #10000 an armed capture writes
+    # no turn `:Point` (`sdk.py:4212`), so `_delete_session_sync`'s
+    # `MATCH (s:Session)-[:CONTAINS]->(p:Point) DETACH DELETE p` walk finds none and
+    # the arm that owned these rows emitted nothing. The delete path now asks
+    # `record_read.turn_keys_at_or_above` for the session's turn keys and journals
+    # `EntityMutated op=delete` for each record-held turn the graph walk did not
+    # ALREADY name (the dedup: on a mixed lane a pre-#10000 turn is both a graph
+    # node and a record row, and one removal gets one record) — so the sentence
+    # above is true again, for the right reason. Nothing changes HERE: the
+    # narrative row's removal was never the broken half.
     if record.get("type") == "SessionDeleted":
         return [Statement(
             f"DELETE FROM public.{NARRATIVE_TABLE} "

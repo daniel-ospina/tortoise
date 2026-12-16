@@ -72,6 +72,7 @@ import stat
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 #: The marker token.  A canonical marker is a column-0 comment line of the
 #: form ``# tortoise-hook-version: <int>`` (shell) or
@@ -561,6 +562,18 @@ class HookScriptSpec:
     rel_command: str
     source_subdir: str | None = None
     source_name: str | None = None
+    # #15816: capability classification drives bidirectional capture/inject
+    # decoupling (`record off` removes only "capture", leaving "inject" and
+    # "both" intact). `optional_on_upgrade` marks per-turn read hooks that can
+    # be individually uninstalled (`install <h> --uninstall`) so `detect_install`
+    # / `upgrade_install` treat them as present-only optional and never re-add
+    # them on `hooks upgrade`.
+    capability: Literal["capture", "inject", "both"] = "capture"
+    optional_on_upgrade: bool = False
+    # Optional CLI arguments appended to the registered command (e.g.
+    # `("claude",)` for Claude's `volunteer-turn.sh claude`, `("codex",)` for
+    # Codex's `volunteer-turn.sh codex`).
+    command_args: tuple[str, ...] = ()
 
     @property
     def source(self) -> Path:
@@ -654,6 +667,13 @@ class HarnessLayout:
     #: the write to its own hook and flipping this flag, not by the reader
     #: guessing.
     writes_hook_run: bool = False
+    #: The subdirectory a WORKSPACE-scoped install lives under, when the harness
+    #: has one. Antigravity reads project hooks from
+    #: ``<workspace>/.agents/hooks.json`` (docs ``antigravity.google/docs/hooks``),
+    #: so an explicit ``--dir`` naming the workspace must resolve to
+    #: ``<workspace>/.agents`` — see :func:`workspace_scope_root`. ``None`` (every
+    #: other layout) means ``--dir`` IS the root.
+    workspace_subdir: str | None = None
 
     def hooks_root(self, root: Path) -> Path:
         return root / self.hooks_dir
@@ -670,11 +690,42 @@ def _spec_command(layout: HarnessLayout, spec: HookScriptSpec,
     ``absolute_command`` (Codex) needs the script's absolute path, quoted the
     ONE way the installer quotes it (``shlex.quote``) so the drift detector,
     ``upgrade`` and ``capture_install._install_home_scoped`` agree
-    byte-for-byte.
+    byte-for-byte. Appends ``spec.command_args`` when declared (#15816).
     """
     if not layout.absolute_command or root is None:
-        return spec.rel_command
-    return shlex.quote(str(layout.hooks_root(Path(root)) / spec.name))
+        base = spec.rel_command
+    else:
+        base = shlex.quote(str(layout.hooks_root(Path(root)) / spec.name))
+    if spec.command_args:
+        return " ".join([base, *(shlex.quote(a) for a in spec.command_args)])
+    return base
+
+
+def _command_is_simple(tokens: list[tuple[str, bool, bool]]) -> bool:
+    """True when ``_split_command`` tokens represent a single simple command
+    (no unquoted shell separators, pipes, redirects, or subshells)."""
+    for tok, quoted, _lead_lit in tokens:
+        if quoted:
+            continue
+        if tok in _SEPARATORS or any(ch in tok for ch in "<>|;&`()"):
+            return False
+    return True
+
+
+def _repair_command_args(command: str, spec: HookScriptSpec) -> str | None:
+    """If ``command`` is a simple invocation of ``spec`` missing ``spec.command_args``,
+    return the repaired command string; otherwise return ``None`` (no change or
+    compound command left untouched, #15816)."""
+    if not spec.command_args or not isinstance(command, str):
+        return None
+    tokens = _split_command(command)
+    if not tokens or not _command_is_simple(tokens):
+        return None
+    raw_args = [tok for tok, _q, _l in tokens]
+    n_args = len(spec.command_args)
+    if len(raw_args) >= n_args + 1 and tuple(raw_args[-n_args:]) == spec.command_args:
+        return None
+    return " ".join([command.rstrip(), *(shlex.quote(a) for a in spec.command_args)])
 
 
 _CLAUDE_HOOKS_DIR = ".claude/hooks"
@@ -693,10 +744,12 @@ def _claude_layout() -> HarnessLayout:
             HookScriptSpec(
                 "session-start.sh", "SessionStart", 60,
                 f"{_CLAUDE_HOOKS_DIR}/session-start.sh",
+                capability="both",
             ),
             HookScriptSpec(
                 "session-end.sh", "SessionEnd", 60,
                 f"{_CLAUDE_HOOKS_DIR}/session-end.sh",
+                capability="capture",
             ),
             # #3963: the CHEAP per-turn capture. Capture used to happen only at
             # SessionEnd, which is cancelled at its ~1.5s default (#3754) and
@@ -707,6 +760,16 @@ def _claude_layout() -> HarnessLayout:
             HookScriptSpec(
                 "session-turn.sh", "UserPromptSubmit", 30,
                 f"{_CLAUDE_HOOKS_DIR}/session-turn.sh",
+                capability="capture",
+            ),
+            # #15816: per-turn automatic memory injection wired by default on
+            # `tortoise install claude` / `tortoise onboard --harness claude`.
+            HookScriptSpec(
+                "volunteer-turn.sh", "UserPromptSubmit", 10,
+                f"{_CLAUDE_HOOKS_DIR}/volunteer-turn.sh",
+                capability="inject",
+                optional_on_upgrade=True,
+                command_args=("claude",),
             ),
         ),
     )
@@ -777,11 +840,13 @@ def _cursor_layout() -> HarnessLayout:
                 "tortoise-session-end.sh", "sessionEnd", None,
                 "hooks/tortoise-session-end.sh",
                 source_subdir="cursor-hooks", source_name="session-end.sh",
+                capability="capture",
             ),
             HookScriptSpec(
                 "tortoise-session-start.sh", "sessionStart", None,
                 "hooks/tortoise-session-start.sh",
                 source_subdir="cursor-hooks", source_name="session-start.sh",
+                capability="inject",
             ),
         ),
     )
@@ -811,6 +876,18 @@ def _codex_layout() -> HarnessLayout:
                 "tortoise-session-end.sh", "SessionEnd", None,
                 "hooks/tortoise-session-end.sh",
                 source_subdir="codex-hooks", source_name="session-end.sh",
+                capability="capture",
+            ),
+            # #15816: per-turn automatic memory injection in $CODEX_HOME/hooks.json
+            # (the live Codex hook source verified by #3818). Dedicated codex-hooks
+            # copy keeps Codex on its own single generation (v5).
+            HookScriptSpec(
+                "volunteer-turn.sh", "UserPromptSubmit", None,
+                "hooks/volunteer-turn.sh",
+                source_subdir="codex-hooks", source_name="volunteer-turn.sh",
+                capability="inject",
+                optional_on_upgrade=True,
+                command_args=("codex",),
             ),
         ),
     )
@@ -822,9 +899,13 @@ def _antigravity_layout() -> HarnessLayout:
     Antigravity reads lifecycle hooks from ``hooks.json`` — GLOBAL
     ``~/.gemini/config/hooks.json`` or WORKSPACE ``<root>/.agents/hooks.json``
     (docs ``antigravity.google/docs/hooks``, read 2026-12-08). The GLOBAL file
-    is the one this layout describes: ``root_home_default`` is
-    ``.gemini/config``, and there is NO config-dir env var (the docs name none,
-    unlike Codex's ``$CODEX_HOME``), so ``root_env`` stays ``None``.
+    is the one this layout describes as its DEFAULT root: ``root_home_default``
+    is ``.gemini/config``, and there is NO config-dir env var (the docs name
+    none, unlike Codex's ``$CODEX_HOME``), so ``root_env`` stays ``None``. The
+    WORKSPACE form is declared as ``workspace_subdir=".agents"`` so an explicit
+    ``--dir`` naming a workspace resolves to ``<workspace>/.agents``
+    (:func:`workspace_scope_root`) rather than to the workspace itself — which
+    would write a ``hooks.json`` the client never reads (#16017).
 
     ⛔ THE DOCUMENT IS KEYED BY HOOK NAME, NOT BY EVENT — the one shape fact
     that differs from every sibling seam. ``{"tortoise": {"Stop": [handler]}}``
@@ -858,11 +939,13 @@ def _antigravity_layout() -> HarnessLayout:
       content): the only SERVER-VISIBLE signal that the seam is installed on
       this machine, since the browser cannot stat the user's filesystem.
 
-    ⚠️ UNVERIFIED AGAINST A LIVE CLIENT (#15607): no Antigravity install exists
-    on the machine this was written on. The event names, the file locations and
-    the payload field names are read from the docs; the transcript SCHEMA is
-    undocumented, which is why the parser is tolerant rather than
-    shape-claiming.
+    ⚠️ MIXED VERIFICATION (#15607 / #16011 / #16022): the transcript's record
+    types (``USER_INPUT`` / ``PLANNER_RESPONSE``), the OAuth leg and lazy tool
+    loading were verified on a live macOS session, and ``session_import.parsers``
+    maps those records (#16012). The event names, file locations and payload
+    field names below come from ``antigravity.google/docs/hooks``, and the
+    ``Stop`` stdin payload itself has not been observed on a live run — so the
+    seam still reports what it wrote rather than claiming the client connected.
     """
     return HarnessLayout(
         harness="antigravity",
@@ -874,16 +957,19 @@ def _antigravity_layout() -> HarnessLayout:
         root_home_default=".gemini/config",
         flat_entry=True,
         hook_container="tortoise",
+        workspace_subdir=".agents",
         scripts=(
             HookScriptSpec(
                 "tortoise-session-end.sh", "Stop", None,
                 "hooks/tortoise-session-end.sh",
                 source_subdir="antigravity-hooks", source_name="session-end.sh",
+                capability="capture",
             ),
             HookScriptSpec(
                 "tortoise-session-start.sh", "SessionStart", None,
                 "hooks/tortoise-session-start.sh",
                 source_subdir="antigravity-hooks", source_name="session-start.sh",
+                capability="capture",
             ),
         ),
     )
@@ -1328,6 +1414,82 @@ ARTIFACT_CONTRACTS: dict[str, ArtifactContract] = {
     # is the module Hermes loads.
     "hermes": _hermes_artifact_contract(),
 }
+
+
+def workspace_scope_root(layout: HarnessLayout,
+                         directory: str | os.PathLike[str]) -> Path:
+    """The install root an explicit WORKSPACE path denotes for ``layout``.
+
+    A layout that declares ``workspace_subdir`` (Antigravity: ``.agents``)
+    reads its project-scoped document from ``<workspace>/<subdir>/hooks.json``,
+    so a directory naming the WORKSPACE resolves to ``<workspace>/.agents``.
+    Resolving it to ``<workspace>`` itself is not a cosmetic difference: on
+    Antigravity it made ``hooks upgrade --dir <repo>`` write ``<repo>/hooks.json``
+    plus a ``<repo>/hooks/`` script pair the client never reads, print
+    ``✅ … upgraded.``, and leave the real ``.agents`` seam stale — the
+    installed-but-reported-present class this module exists to remove (#16054
+    review, P1).
+
+    A path that ALREADY ends in the subdirectory is accepted as-is, so pasting
+    the resolved root from an install message back into ``--dir`` is not
+    double-nested. A layout with no workspace form returns ``directory``
+    unchanged. The result is ``~``-expanded and ABSOLUTE, like
+    :func:`default_root` — the registered hook command is an absolute path (the
+    handler runs from the agent's cwd), so a relative root would register a
+    relative command that never resolves.
+
+    ⛔ This is the WORKSPACE resolution and nothing else: it is what the
+    `scope="workspace"` WRITERS use, so it must turn ``--dir`` into a workspace
+    unconditionally. Round-tripping the layout's own ``$HOME`` root belongs in
+    :func:`explicit_dir_root`, which only the READERS call — kept here, it made
+    `record on --scope workspace --dir ~/.gemini/config` install the GLOBAL,
+    machine-wide recorder for a user who asked for a repo-only one (#16054
+    review round 6, P1).
+    """
+    path = Path(directory).expanduser().resolve()
+    subdir = layout.workspace_subdir
+    if subdir is None:
+        return path
+    if path.name == subdir:
+        return path
+    return path / subdir
+
+
+def explicit_dir_root(layout: HarnessLayout,
+                     directory: str | os.PathLike[str]) -> Path:
+    """The seam root a READER's explicit ``--dir`` denotes for ``layout``.
+
+    Two round trips, both measured as live defects on this seam:
+
+    * ``<workspace>/.agents`` is the seam itself, not a workspace one level up;
+    * the layout's OWN ``$HOME``-scoped root (``~/.gemini/config``) stays itself
+      — appending ``.agents`` made `hooks upgrade --harness antigravity --dir
+      ~/.gemini/config` write ``~/.gemini/config/.agents/…`` it had invented,
+      print the success line, and leave the real global seam stale (#16054
+      review round 5, P2).
+
+    Only readers use this. A ``scope="workspace"`` WRITER must never silently
+    answer the global root — it refuses ``--dir`` equal to it instead
+    (``capture_install``'s scope refusal), so "I asked for repo-only" cannot
+    become a machine-wide install (#16054 review round 6, P1).
+    """
+    path = Path(directory).expanduser().resolve()
+    subdir = layout.workspace_subdir
+    try:
+        global_root = default_root(layout, Path.home()).resolve()
+    except Exception:
+        # `default_root` raises on an unresolvable $HOME (a literal `~`, a
+        # relative one); that cannot be the row this guard is about, and a
+        # failed comparison must not fail the resolution.
+        return workspace_scope_root(layout, path)
+    # `<global root>/.agents` is NOT a workspace: the only workspace the client
+    # reads a `.agents` from is a REPOSITORY's. Treated as a seam it made
+    # `hooks upgrade --dir ~/.gemini/config/.agents` "upgrade" a path no client
+    # reads while the real global seam stayed stale (#16054 review round 8).
+    seam = path.parent if subdir is not None and path.name == subdir else path
+    if seam == global_root:
+        return global_root
+    return workspace_scope_root(layout, path)
 
 
 def default_root(layout: HarnessLayout, home: Path) -> Path:
@@ -3221,6 +3383,13 @@ def _settings_findings(layout: HarnessLayout, data: dict,
                 "settings-invalid-version",
                 f"{layout.harness} hooks.json {version}"))
     for spec in layout.scripts:
+        # #15816: inject-only scripts are present-only optional — if the script
+        # is not installed on disk (e.g. user ran `install <h> --uninstall` or
+        # capture-only install), its absent settings entry is NOT drift.
+        if (spec.optional_on_upgrade and root is not None
+                and not (layout.hooks_root(Path(root)) / spec.name).exists()
+                and not (layout.hooks_root(Path(root)) / spec.name).is_symlink()):
+            continue
         entries = hooks.get(spec.event)
         expected_entry = _expected_entry(layout, spec, root)
         if entries is None:
@@ -3271,6 +3440,15 @@ def _settings_findings(layout: HarnessLayout, data: dict,
                         f"{inner.get('command')!r}; expected the absolute "
                         f"path {expected_command!r} ({layout.harness} "
                         "resolves the command from its own cwd)",
+                        script=spec.name, event=spec.event,
+                    ))
+                elif (not layout.absolute_command
+                        and _repair_command_args(inner.get("command", ""), spec) is not None):
+                    findings.append(Finding(
+                        "settings-stale-command",
+                        f"{spec.event} entry for {spec.name} runs "
+                        f"{inner.get('command')!r}; missing required args "
+                        f"{' '.join(spec.command_args)!r}",
                         script=spec.name, event=spec.event,
                     ))
                 if spec.timeout is None:
@@ -3371,6 +3549,8 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
             ))
             continue
         if not installed.exists():
+            if spec.optional_on_upgrade:
+                continue
             findings.append(Finding(
                 "missing-script",
                 f"{installed} is not installed",
@@ -3863,6 +4043,8 @@ class UpgradeResult:
 
 def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
                     root: str | os.PathLike[str] | None = None,
+                    *,
+                    skip_missing_specs: frozenset[str] = frozenset(),
                     ) -> bool:
     """Ensure each script's settings entry exists with the required timeout.
 
@@ -3928,6 +4110,10 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
             "Tortoise did not write, so switching it on would start that "
             "script too. Re-enable it yourself if you want both to run")
     for spec in layout.scripts:
+        if spec.name in skip_missing_specs:
+            # #15816: absent optional inject-only spec — skip BEFORE touching
+            # `hooks[spec.event]` so we never insert an empty event list.
+            continue
         entries = hooks.get(spec.event)
         if not isinstance(entries, list):
             entries = []
@@ -3975,6 +4161,15 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
                         f"{expected_command!r})")
                     inner["command"] = expected_command
                     changed = True
+                elif not layout.absolute_command:
+                    repaired = _repair_command_args(inner.get("command", ""), spec)
+                    if repaired is not None:
+                        actions.append(
+                            f"settings: repaired {spec.event} command for "
+                            f"{spec.name} ({inner.get('command')!r} -> "
+                            f"{repaired!r})")
+                        inner["command"] = repaired
+                        changed = True
                 if spec.timeout is None:
                     continue
                 timeout = inner.get("timeout")
@@ -4096,6 +4291,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
 
     # ── plan the script writes (no writes yet) ──────────────────────────
     plan: list[tuple[HookScriptSpec, Path, int, bool]] = []
+    skip_missing_specs: set[str] = set()
     for spec in layout.scripts:
         expected = read_hook_version(spec.source)
         if expected is None:
@@ -4105,6 +4301,11 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             )
             return result
         installed = layout.hooks_root(root) / spec.name
+        if spec.optional_on_upgrade and not installed.exists():
+            # #15816: never re-introduce an uninstalled optional read hook
+            # during `hooks upgrade` — only refresh one that is present.
+            skip_missing_specs.add(spec.name)
+            continue
         found = before[spec.name]
         content_differs = (
             installed.exists()
@@ -4133,7 +4334,10 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     # ── settings plan (the #3801 half; mutates `data` + actions) ────────
     assert data is not None
     if settings_path is not None:
-        settings_changed = _merge_settings(layout, data, result.actions, root)
+        settings_changed = _merge_settings(
+            layout, data, result.actions, root,
+            skip_missing_specs=frozenset(skip_missing_specs),
+        )
     else:
         settings_changed = False  # scripts-only harness
 

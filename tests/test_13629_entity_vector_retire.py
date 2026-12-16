@@ -1715,7 +1715,7 @@ def test_a_writer_whose_labels_are_only_known_at_runtime_stays_in_the_population
 def test_the_gate_OPENS_when_every_declared_writer_asks(monkeypatch, tmp_path):
     """⛔ THE ANTI-INERT-ENFORCER TEST, and it needed a real verdict to be possible.
 
-    The gate refuses every label today, and once the writer population became the UNION of
+    The gate refused every label when this test was written, and once the writer population became the UNION of
     the fold map and `embed_writer_register`, a reviewer reasonably asked whether its firing
     condition can hold at ALL — an enforcer that can never open is a defect, not a guard.
     It can: one label, a population whose every writer asks the gate, and the coverage
@@ -1949,13 +1949,29 @@ def test_label_write_gate_requires_every_entity_type_addressing_the_label(monkey
 
 
 class _Projection:
-    """The projection's own graph-side vector count, as the real one answers it.
+    """The projection's graph-side vector count for a WHOLE-LABEL entity type.
 
-    `tortoise.projection._label_vector_count` is the ONE aggregate `#13610` added for
-    this denominator, and it is a full-label count of nodes carrying an `embedding`.
-    Reproducing it against `FakeGraph` (rather than returning a constant) keeps the
-    test on the statement shape the supplier really issues, so a supplier that asked
-    the wrong question would red here instead of passing on a stub.
+    ⛔ IT APPLIES NO KIND PREDICATE, and since `#14560` the real aggregate does — for the one
+    slice whose discriminator it declares, `operator`. `tortoise.projection.
+    _label_vector_count` is the ONE aggregate `#13610` added for this denominator, and it is
+    a full-label count of nodes carrying an `embedding` for the types that ARE their own
+    label (`point`, `object`, `subject`, `event`); for `operator` (a slice of `:Point`) it
+    splices `record_vector.graph_kind_filter` into the WHERE (`#14560`). ⛔ `document` and
+    `source` (both slices of `:Source`) are NOT narrowed: `GRAPH_KIND_FILTER` carries no
+    entry for them and `graph_kind_filter` answers ``""`` — a stated GAP, not a population
+    claim — so their `record >= graph` can still be unreachable and their cut-over remains
+    an operator act.
+
+    This double reproduces only the whole-label shape, so every assertion built on it is a
+    whole-label (`point`/`object`/`subject`/`event`) assertion. A kind-narrowed `operator`
+    denominator is NOT representable here — this `FakeGraph` counts by label and discards
+    the predicate — so citing one of these tests as evidence about the `operator` conjunct
+    is wrong. That arm is asserted against the real statements in
+    `tests/test_13610_graph_vector_copy.py`'s operator-denominator pin — named in full on the
+    plan test's docstring below — and against a real engine in
+    `tests/test_14560_operator_vectors.py`. What this double still buys is the
+    statement SHAPE (one label-scoped count carrying an `embedding` filter), so a supplier
+    that asked a different question would red here instead of passing on a constant.
     """
 
     def __init__(self, graph) -> None:
@@ -2043,10 +2059,11 @@ def test_the_gate_is_measured_from_a_fresh_process_when_the_population_is_suppli
     The second half supplies what a caller holding the graph handle always could — the
     denominator — plus the tenant this run declared on its command line, and the answer
     becomes the MEASUREMENT: the coverage half clears and the gate reaches `answers False`.
-    ⚠️ What refuses after that is a DIFFERENT question, `#13647`'s writer check, and on
-    this tree it refuses every label because the writers are not gated (`#13806`). This
-    test pins the coverage half being measured and its counts reported; it does not claim
-    the label is strippable.
+    ⚠️ `#13647`'s writer check is a DIFFERENT question and refuses nothing after this: it
+    refused every label when this test was written, because the writers were not gated
+    (`#13806`, since CLOSED), and every declared writer asks at this head. This test pins the
+    coverage half being measured and its counts reported; it does not claim the label is
+    strippable.
     """
     supply = _fresh_record_leg(monkeypatch, record_vectors=9200, graph_vectors=9200)
 
@@ -2101,18 +2118,22 @@ def test_the_plan_is_STRIP_READY_from_a_fresh_process_when_the_record_covers(
         stores, monkeypatch):
     """`strip_ready: True` and a reason an operator can check — acceptance #13796 (a).
 
-    ⛔ IT IS MET WITH THE WRITER HALF HELD CLOSED, AND END-TO-END ON ZERO LABELS ON THIS
-    TREE. The two halves ask different questions: coverage asks *"does the record hold this
+    ⛔ IT IS MET WITH THE WRITER HALF DRIVEN CLOSED. The two halves ask different questions: coverage asks *"does the record hold this
     label's vectors?"* (`#13796`, fixed here) and the writer check asks *"will a writer
-    re-add them?"* (`#13647`). On this tree the second still refuses every label, because
+    re-add them?"* (`#13647`). The body below stubs `_fold_consults_gate` to a certified
+    writer set on purpose: this test is about the coverage half, and the `:Point` census is
+    pinned separately by `test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask` below.
+    ⚠️ This docstring used to say the real check still refused every label, because
     `hosted_backup::restore_graph` and `sdk::_update_entity` (and, for `:Event`/`:Source`,
-    several more) store an `embedding` without asking the gate — measured, and owned by
-    `#13806`, which needs a write-semantics decision rather than a test change.
+    several more) stored an `embedding` without asking the gate; that was true when it was
+    written and `#13806` has since CLOSED, so the WRITER census answers ready for all five
+    labels at this head (coverage is a separate, per-run measurement — `Subject`/`Event` are
+    refused by the count on a production run, not by this census). The stub is a shortcut for
+    THIS test's subject, not a claim about the tree.
 
-    So the writer check is DRIVEN CLOSED here on purpose, and what this test pins is the
-    half this issue is about: with writers certified, a covering record makes the plan ready
-    IN A FRESH PROCESS and the reason beside `strip_ready` is the measurement, not the bare
-    word "ready".
+    What this test pins is the half this issue is about: with writers certified, a covering
+    record makes the plan ready IN A FRESH PROCESS and the reason beside `strip_ready` is the
+    measurement, not the bare word "ready".
     """
     graph, record = stores
     graph.add("Object", "obj-1")
@@ -2219,8 +2240,14 @@ def test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask(stores, monkeypatc
     EVERY served type of the label — `point` **and** `operator`
     (`parity.affected_entity_types`). The record-leg double below answers one count for
     every entity type, so this test proves the `point` half and CANNOT represent the
-    `operator` half (whose graph denominator is the whole `:Point` label, which is why the
-    tool's own docstring calls it unreachable while a plain point carries an embedding).
+    `operator` half (its graph denominator is narrowed by `record_vector.GRAPH_KIND_FILTER`,
+    so on a real graph its count is the operator slice rather than the whole `:Point` label
+    — see `test_13610_graph_vector_copy.py::
+    test_the_operator_denominator_applies_the_operator_predicate_so_the_gate_is_satisfiable`
+    and `tests/test_14560_operator_vectors.py`). ⚠️ This docstring used to say the tool
+    called that half unreachable. It no longer does — but NOT because `#14560` silently fixed
+    the prose: the tool's header kept saying it on `main` after the denominator became
+    kind-aware, and this change is what corrected it.
     On a deployment where `operator` is the only blocker the plan refuses and NAMES it;
     that is the tool's verdict to return, not this pin's to fake.
     """
@@ -2411,13 +2438,14 @@ def test_the_census_cli_hands_the_gate_its_own_projection_and_tenant(
     `test_13629 + test_13685` at 144 passed, 2 skipped. The probe `census()` receives is
     captured here and asked directly, so the argument expression is what is pinned.
 
-    ⛔ `ready` IS STILL FALSE HERE, AND THAT IS NOT A REGRESSION: the census's gate is the
-    stripper's, so it runs BOTH halves — the coverage half clears (below) and `#13647`'s
-    writer check refuses `:Object` because its writers are ungated on this tree (`#13806`).
-    The discriminator is therefore the MEASUREMENT, not the verdict: an unwired gate answers
-    "not proved" and carries no counts; a wired one carries them. (The two module objects
-    are also why this test cannot simply force the writer half closed the way the sibling
-    does — the census resolves the stripper by its top-level name.)
+    ⛔ `ready` CAN NOW BE TRUE HERE, AND THE DISCRIMINATOR IS STILL THE MEASUREMENT: the
+    census's gate is the stripper's, so it runs BOTH halves — the coverage half clears below,
+    and since `#13806` closed, `#13647`'s writer check no longer refuses `:Object` either
+    (every declared writer asks). What this docstring used to say — that `ready` stayed False
+    because the writers refused — described an earlier tree. The property it pins is
+    unchanged: an unwired gate answers "not proved" and carries no counts, a wired one
+    carries them. (This is also why the test cannot simply force the writer half closed the
+    way the sibling does — the census resolves the stripper by its top-level name.)
     """
     graph, record = stores
     # ⛔ TWO nodes, for the same reason as the preview sibling: one node lets a CONSTANT
@@ -2646,13 +2674,18 @@ def test_the_census_write_gate_degrades_to_the_unmeasured_fallback_on_an_old_str
     identity would pin which function came back without pinning what it says.
 
     ⛔ AND THE REFUSAL MUST BE THE COVERAGE ARM'S, or this asserts nothing about
-    measurement: on this tree `#13647`'s writer check refuses `:Object` first (#13806), so
-    an unpatched run answers `ready is False` for the WRITER's reason and a
-    `strip_readiness` that invented a denominator still passes (measured: **112 passed**
-    under `readiness_probe(graph_population=lambda _: 0)` before this correction). Two
-    gates are held open for that: the writers are certified, and an AMBIENT TENANT is
-    installed — without a tenant the verdict refuses at the tenant door and the invented
-    denominator is never consulted either.
+    measurement: when this was written `#13647`'s writer check refused `:Object` first
+    (`#13806`, since CLOSED), so an unpatched run answered `ready is False` for the WRITER's
+    reason and a `strip_readiness` that invented a denominator still passed (measured: **112
+    passed** under `readiness_probe(graph_population=lambda _: 0)` before this correction).
+    The patch below still certifies the writer half, but NOTHING IN THIS TEST CONSULTS IT
+    any more: the first arm returns at the unmeasured gate before the census is consulted
+    (`_fold_consults_gate` is never called — measured), and the second only asserts an
+    identity. It is kept as the certified shape the test was written against, not as a guard;
+    a future writer that stopped asking would not change this test's outcome. The AMBIENT
+    TENANT is the one that still has to be installed, because
+    without a tenant the verdict refuses at the tenant door and the invented denominator is
+    never consulted either.
     """
     graph, record = stores
     graph.add("Object", "obj-1")
@@ -3081,19 +3114,36 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
         strip.uri_fingerprint("docker://:pa/ss@falkordb.internal:6379/tortoise")
     assert ambiguous.value.token == strip.REFUSE_TARGET_UNPARSEABLE
     assert "pa/ss" not in str(ambiguous.value)
-    # The same ambiguity with an `@` in the NAME is the shape that used to fold two
-    # different hosts onto `docker://b`: prod and staging must never compare equal.
-    for target in ("docker://prod:6379/a@b", "docker://staging:6379/a@b"):
-        with pytest.raises(strip.Refusal):
-            strip.uri_fingerprint(target)
-    # ⛔ A PATH-LESS target has no `/`, so the ambiguity guard above cannot fire and the
-    # query used to survive INSIDE the host — returned verbatim into the plan, `--json`
-    # and the drift message. Measured regression against the previous commit.
+    # ⛔ AN `@` IN THE PATH IS REFUSED: urlparse cannot tell an `@` in the graph name
+    # (`docker://prod:6379/a@b`) from the tail of a raw `/` password whose pre-slash head
+    # parses as host:port (`docker://u:12/ss@prod:6379/g` → netloc `u:12`, path
+    # `ss@prod:6379/g`). Rendering the parsed fields reproduces the credential, so both
+    # the leak shape and its look-alike are refused rather than echoed.
+    for at_in_path in ("docker://prod:6379/a@b", "docker://staging:6379/a@b",
+                       "docker://u:12/ss@prod:6379/g",
+                       "docker://default:1234/secret@prod:6379/g",
+                       "docker://user:12/TOPSECRET?@prod:6379/g",
+                       "docker://user:12/TOPSECRET#@prod:6379/g"):
+        with pytest.raises(strip.Refusal) as at_ref:
+            strip.uri_fingerprint(at_in_path)
+        assert at_ref.value.token == strip.REFUSE_TARGET_UNPARSEABLE
+    with pytest.raises(strip.Refusal) as leak_ref:
+        strip.uri_fingerprint("docker://u:12/ss@prod:6379/g")
+    assert "12/ss" not in str(leak_ref.value)
+    with pytest.raises(strip.Refusal) as leak_q_ref:
+        strip.uri_fingerprint("docker://user:12/TOPSECRET?@prod:6379/g")
+    assert "TOPSECRET" not in str(leak_q_ref.value)
+    # ⛔ A PATH-LESS target: urlparse's authority ends at the `?`/`#` (RFC 3986 §3.2), so
+    # the query/fragment is dropped rather than surviving inside the host — on the
+    # previous revision it was returned verbatim into the plan, `--json` and the drift
+    # message. Measured regression against the previous commit. An empty path names the
+    # resolver's default graph (`tortoise`).
     assert strip.uri_fingerprint("docker://prod:6379?api_key=s3cret") == \
-        "docker://prod:6379"
+        "docker://prod:6379/tortoise"
     assert strip.uri_fingerprint("docker://:pw@host:6379?api_key=s3cret") == \
-        "docker://host:6379"
-    assert strip.uri_fingerprint("docker://prod:6379#frag") == "docker://prod:6379"
+        "docker://host:6379/tortoise"
+    assert strip.uri_fingerprint("docker://prod:6379#frag") == \
+        "docker://prod:6379/tortoise"
     assert strip.uri_fingerprint("docker://prod:6379?api_key=s3cret") != \
         strip.uri_fingerprint("docker://staging:6379?api_key=s3cret")
     # ⛔ …and the REFUSAL must still name the remedy. This assertion exists because the
@@ -3105,15 +3155,14 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
     # rather than re-emitted in the path.
     assert strip.uri_fingerprint("docker://prod:6379/g?api_key=s3cret") == \
         "docker://prod:6379/g"
-    # ⛔ A `?`/`#` INSIDE THE PASSWORD sits between the scheme and the `@`, so it belongs to
-    # the userinfo and is removed WITH it. Cutting the query first — the tidier-looking
-    # order — truncated the credential at that character and emitted the remainder as the
-    # HOST (`docker://:s3cret`), re-creating the exact #2983 leak this function cites.
+    # ⛔ A `?`/`#` INSIDE THE PASSWORD is NOT userinfo to urlparse: the authority ends at
+    # the first `#`/`?` (RFC 3986 §3.2), so the netloc is the password fragment and its
+    # port cast fails — these shapes are REFUSED rather than guessed. (The previous
+    # revision truncated the credential there and emitted the remainder as the HOST,
+    # re-creating the exact #2983 leak this function cites.)
     #
-    # ⛔ AND THESE REFUSE, because `urlsplit` terminates the authority at the `#`/`?`: the
-    # netloc is `:s3cret`, whose port cast fails, so neither address is one this tool could
-    # ever dial. A fingerprint naming `host:6379` there would name a deployment the resolver
-    # never connects to — the same rule that refuses `docker://?x@prod:6379`.
+    # A fingerprint naming `host:6379` there would name a deployment the resolver never
+    # connects to — the same rule that refuses `docker://?x@prod:6379`.
     for undialable in ("docker://:s3cret#frag@host:6379/tortoise",
                        "docker://:s3cret?q@host:6379/tortoise",
                        # a `?` BEFORE the host leaves the netloc as `:rot`, whose port
@@ -3124,23 +3173,25 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
             strip.uri_fingerprint(undialable)
     # A `?` AFTER a real host is a genuine query: the authority is `host:6379`, the query is
     # dropped, and the userinfo is gone. (Asserted above for the `:pw@host:6379?…` shape.)
-    assert strip.uri_fingerprint("docker://prod:6379?x@y/g") == "docker://prod:6379/g"
-    # …and an `@` inside the QUERY is the ambiguous shape, refused rather than folded.
-    with pytest.raises(strip.Refusal):
-        strip.uri_fingerprint("docker://prod:6379/g?api_key=x@y")
+    # ⛔ THE QUERY IS NOT A PATH: `?x@y/g` ends the authority at the `?` (RFC 3986 §3.2),
+    # so urlparse's path is `''` and the resolver opens its default graph — the tail is
+    # never dialed and never part of the key.
+    assert strip.uri_fingerprint("docker://prod:6379?x@y/g") == \
+        "docker://prod:6379/tortoise"
+    # …and an `@` AFTER a path is the ambiguous shape (refused above): a query `@` there
+    # could be the tail of a raw `/` password, so `docker://prod:6379/g?api_key=x@y` does
+    # not fingerprint.
     # …and the ordinary host-distinguishing property survives, so the refusal did not buy
     # safety by collapsing credentialed URIs to a constant.
     assert strip.uri_fingerprint("docker://:pa%2Fss@prod:6379/tortoise") == \
         "docker://prod:6379/tortoise"
-    # ⛔ A `?`/`#` INSIDE THE PASSWORD IS USERINFO, NOT A QUERY. Cutting the query first
-    # dropped the `@` before the ambiguity guard could see it, so the credential came back
-    # AND the host went missing: measured on the previous revision,
-    # `docker://:s3cret?xx@prod:6379/g` rendered `docker://:s3cret`, and prod/staging
-    # folded onto `docker://:pa`. The authority window is therefore resolved BEFORE the
-    # query is cut.
+    # ⛔ A `?`/`#` BEFORE THE HOST terminates the authority at the marker, so the netloc
+    # is the credential head (e.g. `:s3cret`) whose port cast fails — refused, not read as
+    # a query. (The previous revision's cut-query-first order emitted the credential and
+    # folded prod/staging onto `docker://:pa`.)
     #
-    # ⛔ BUT WHEN THE MARKER TERMINATES AN AUTHORITY THAT IS NOT A HOST, THE REFUSAL WINS.
-    # `urlsplit("docker://:s3cret?xx@prod:6379/g").netloc` is `":s3cret"` — the port cast
+    # ⛔ WHEN THE MARKER TERMINATES AN AUTHORITY THAT IS NOT A HOST, THE REFUSAL WINS.
+    # `urlparse("docker://:s3cret?xx@prod:6379/g").netloc` is `":s3cret"` — the port cast
     # fails, so this run could never dial that address, and returning `prod:6379/g` would
     # name a deployment the tool never connects to. The same reason the empty-authority
     # shapes (`docker://?x@prod:6379`) refuse: a fingerprint may not name a target the
@@ -3157,44 +3208,35 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
             strip.uri_fingerprint(unaddressable)
         assert unaddr.value.token == strip.REFUSE_TARGET_UNPARSEABLE
         assert "s3cret" not in str(unaddr.value) and "xx" not in str(unaddr.value)
-    # …and a query BEFORE a path (`host:6379?x@y/g`) resolves to its real host rather than
-    # letting the query tail become one.
-    # ⛔ BUT A QUERY TAIL THAT ITSELF LOOKS LIKE `host:port` IS NOT RESOLVED EITHER WAY —
-    # `prod:6379?x@y:123/g` reads BOTH as "a genuine query after host prod" AND as "a
-    # password containing `?` whose host is `y:123`", and nothing in the URI prefers one.
-    # Taking the query reading can print the userinfo into the plan and fold two
-    # deployments onto one fingerprint (`docker://admin:1234?x@prod:6379/g` did exactly
-    # that: prod/staging both rendered `docker://admin:1234/g`); taking the userinfo
-    # reading folds the other pair. So the class is REFUSED. Fail-closed and provable,
-    # instead of picking a reading and hoping the input was the kind we guessed.
-    for ambiguous in (
-        "docker://prod:6379?x@y:123/g",
-        "docker://staging:6379?x@y:123/g",
-        "docker://admin:1234?x@prod:6379/g",
-        "docker://admin:1234?x@staging:6379/g",
-        "docker://svc:1?pass@prod:6379/g",
-        "docker://user?pw@prod:6379/g",
-        "docker://prod:6379?x@other:6379",
-        # ⛔ THE `#` ARM NEEDS ITS OWN MEMBER. Every other member above uses `?`, so
-        # deleting `#` from the marker set left the whole suite green while
-        # `docker://prod:6379#x@other:6379` started rendering `docker://other:6379` — a
-        # host the tool never dials (`urlsplit` puts the whole `#…` in the fragment).
-        "docker://prod:6379#x@other:6379",
-        "docker://admin:1234#x@prod:6379/g",
-        "docker://prod:6379?ssl=true&addr=user@master:6379",
+    # ⛔ THE AUTHORITY ENDS AT THE FIRST `?` OR `#` (RFC 3986 §3.2 — urlparse's netloc),
+    # so a `?`/`#` after a real host:port is a query/fragment the resolver never dials and
+    # the key is derived from the address it DOES bind to. The tail can look like anything
+    # (a host:port, a `pass@host`) and still never becomes the target; prod and staging
+    # remain distinct on the host the key carries.
+    for ambiguous, expected in (
+        ("docker://prod:6379?x@y:123/g", "docker://prod:6379/tortoise"),
+        ("docker://admin:1234?x@prod:6379/g", "docker://admin:1234/tortoise"),
+        ("docker://svc:1?pass@prod:6379/g", "docker://svc:1/tortoise"),
+        ("docker://user?pw@prod:6379/g", "docker://user:16379/tortoise"),
+        ("docker://prod:6379?x@other:6379", "docker://prod:6379/tortoise"),
+        ("docker://prod:6379#x@other:6379", "docker://prod:6379/tortoise"),
+        ("docker://admin:1234#x@prod:6379/g", "docker://admin:1234/tortoise"),
+        ("docker://prod:6379?ssl=true&addr=user@master:6379",
+         "docker://prod:6379/tortoise"),
     ):
-        with pytest.raises(strip.Refusal) as amb:
-            strip.uri_fingerprint(ambiguous)
-        assert amb.value.token == strip.REFUSE_TARGET_UNPARSEABLE
-        # the refusal must not echo the credential material it could not classify
-        assert "1234" not in str(amb.value) and "pass@" not in str(amb.value)
-    # A bare-word tail is NOT a plausible second host, so it still resolves.
-    assert strip.uri_fingerprint("docker://host:6379?x@y/g") == "docker://host:6379/g"
+        assert strip.uri_fingerprint(ambiguous) == expected
+    # the query tail did not fold two different hosts onto one key
+    assert strip.uri_fingerprint("docker://prod:6379?x@y:123/g") != \
+        strip.uri_fingerprint("docker://staging:6379?x@y:123/g")
+    # A query BEFORE a path (`host:6379?x@y/g`) is still a query — the path is empty
+    # (urlparse), the resolver opens its default graph, and the tail is never a host.
+    assert strip.uri_fingerprint("docker://host:6379?x@y/g") == \
+        "docker://host:6379/tortoise"
     # ⛔ AND THE QUERY IS DROPPED FROM THE AUTHORITY TOO, not only from the path: with no
     # path segment it used to be re-emitted WHOLE into the plan (`?api_key=SECRET…`) —
     # measured, and reachable end to end because the resolver accepts that URI.
     assert strip.uri_fingerprint("docker://:pw@prod:6379?api_key=SECRETVALUE") == \
-        "docker://prod:6379"
+        "docker://prod:6379/tortoise"
     assert "SECRETVALUE" not in strip.uri_fingerprint(
         "docker://:pw@prod:6379?api_key=SECRETVALUE")
     # ⛔ WHEN THE FIRST `?` TERMINATES THE AUTHORITY TO NOTHING DIALABLE, THE REFUSAL WINS —
@@ -3206,16 +3248,21 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
                        "docker://:6379?x@prod:6379"):
         with pytest.raises(strip.Refusal):
             strip.uri_fingerprint(undialable)
-    assert strip.uri_fingerprint("docker://prod:6379#frag") == "docker://prod:6379"
-    assert strip.uri_fingerprint("docker://h:6379?") == "docker://h:6379"
+    assert strip.uri_fingerprint("docker://prod:6379#frag") == \
+        "docker://prod:6379/tortoise"
+    assert strip.uri_fingerprint("docker://h:6379?") == "docker://h:6379/tortoise"
     # Case is not identity (RFC 3986 §6.2.2.1): a re-run in another case must not be
     # refused as drift.
     assert strip.uri_fingerprint("DOCKER://H:6379/g") == \
         strip.uri_fingerprint("docker://h:6379/g") == "docker://h:6379/g"
     # ⛔ A `--uri` WITHOUT `://` IS PASSED THROUGH AS A DB PATH — but not when it carries
     # userinfo: measured, `docker::pw@host:6379/g` came back VERBATIM, password included.
-    with pytest.raises(strip.Refusal):
-        strip.uri_fingerprint("docker::pw@host:6379/g")
+    for no_sep in ("docker::pw@host:6379/g", ":pw@host:6379/g", "docker-x:pw@host:6379/g",
+                   "docker+x:pw@host:6379/g"):
+        with pytest.raises(strip.Refusal) as no_sep_ref:
+            strip.uri_fingerprint(no_sep)
+        assert no_sep_ref.value.token == strip.REFUSE_TARGET_UNPARSEABLE
+        assert "pw" not in str(no_sep_ref.value)
     assert strip.uri_fingerprint("/tmp/a@b.db") == "/tmp/a@b.db"
     # ⛔ THE NO-SCHEME REFUSAL MUST NOT ECHO THE TOKEN IT DETECTED. Its first cut
     # interpolated everything before the `@` — i.e. the userinfo it had just fired on — so
@@ -3236,9 +3283,29 @@ def test_uri_fingerprint_drops_the_credential_and_keeps_the_target():
             strip.uri_fingerprint(credential_shaped)
         assert shaped.value.token == strip.REFUSE_TARGET_UNPARSEABLE
         assert "hunter2" not in str(shaped.value)
+    # ⛔ AN AUTHORITY THAT NAMES NO HOST IS REFUSED UNIFORMLY — with or without a
+    # `?`/`#`: each has `hostname is None` (though its port casts), so the resolver
+    # would substitute `localhost`; a fingerprint carrying the URI's own text would
+    # name a target the run does not dial.
+    for hostless in ("docker://:6379", "docker://user@:6379", "docker://user@"):
+        with pytest.raises(strip.Refusal) as hostless_ref:
+            strip.uri_fingerprint(hostless)
+        assert hostless_ref.value.token == strip.REFUSE_TARGET_UNPARSEABLE
+    # ⛔ NOT the no-host arm: the port cast raises FIRST (`pa`), the same ValueError arm
+    # as `docker://:pa/ss@host:6379/g` — the resolver's own `parsed.port` raises here too.
+    with pytest.raises(strip.Refusal) as bad_port:
+        strip.uri_fingerprint("docker://admin:1234@:pa")
+    assert bad_port.value.token == strip.REFUSE_TARGET_UNPARSEABLE
     # the recognised shapes still fingerprint, so the arm is not a blanket refusal
-    assert strip.uri_fingerprint("docker://h:6379") == "docker://h:6379"
-    assert strip.uri_fingerprint("docker://localhost") == "docker://localhost"
+    assert strip.uri_fingerprint("docker://h:6379") == "docker://h:6379/tortoise"
+    # …the empty path names the resolver's default graph, so both spellings are equal
+    assert strip.uri_fingerprint("docker://h:6379/tortoise") == \
+        "docker://h:6379/tortoise"
+    # …and the port-less form names the effective port the resolver dials (16379)
+    assert strip.uri_fingerprint("docker://localhost") == \
+        "docker://localhost:16379/tortoise"
+    assert strip.uri_fingerprint("docker://h/g") == strip.uri_fingerprint(
+        "docker://h:16379/g")
     assert strip.uri_fingerprint("docker://:pa%2Fss@prod:6379/tortoise") != \
         strip.uri_fingerprint("docker://:pa%2Fss@staging:6379/tortoise")
     # A bare db-path carries no credential and is passed through unchanged, so the
@@ -3926,13 +3993,83 @@ def test_the_target_drift_check_covers_the_URI_not_just_its_name(stores, monkeyp
     assert graph.vector_keys("Object") == {"obj-1"}
 
 
+def test_a_rotated_credential_is_the_same_target_and_a_different_host_is_not(
+        stores, monkeypatch):
+    """The drift guard compares the ADDRESS the executor dials, never the password."""
+    _ready(monkeypatch)
+    graph, record = stores
+    graph.add("Object", "obj-1")
+    record.holds("object", "obj-1")
+    plan = strip.build_plan(
+        g=graph, record_dsn="postgresql://x", org_id="org", graph_id="graph",
+        graph_name="g", graph_uri="docker://:first@prod:6379/g", labels=["Object"],
+        batch=strip.DEFAULT_BATCH)
+    # a ROTATED credential on the SAME address is the same target and executes
+    result = _execute(graph, plan,
+                      graph_uri=strip.uri_fingerprint(
+                          "docker://:rotated@prod:6379/g"))
+    assert result["removed"] == 1
+    # a different ADDRESS is still refused
+    graph.add("Object", "obj-2")
+    record.holds("object", "obj-2")
+    plan2 = strip.build_plan(
+        g=graph, record_dsn="postgresql://x", org_id="org", graph_id="graph",
+        graph_name="g", graph_uri="docker://:first@prod:6379/g", labels=["Object"],
+        batch=strip.DEFAULT_BATCH)
+    with pytest.raises(strip.Refusal) as drift:
+        _execute(graph, plan2,
+                 graph_uri=strip.uri_fingerprint("docker://other:6379/g"))
+    assert drift.value.token == strip.REFUSE_TARGET_DRIFT
+
+
 def test_the_plan_never_circulates_the_graph_password():
     """The plan is what a human approves and pastes — it must not carry a credential."""
     assert strip.uri_fingerprint("docker://:s3cr3t@prod:6379/tortoise") == \
         "docker://prod:6379/tortoise"
-    # A URI with no graph path still strips the credential, and a bare path is untouched.
-    assert strip.uri_fingerprint("redis://user:pw@h:1") == "redis://h:1"
+    # A URI with no graph path still strips the credential (and names the default graph),
+    # and a bare path is untouched.
+    assert strip.uri_fingerprint("redis://user:pw@h:1") == "redis://h:1/tortoise"
     assert strip.uri_fingerprint("/tmp/embedded.db") == "/tmp/embedded.db"
+
+
+def test_plan_out_and_json_contain_no_graph_credential(tmp_path, monkeypatch, stores):
+    """⛔ THE WRITTEN APPROVAL ARTEFACT carries no password (#13756 acceptance).
+
+    Read the FILES `--plan-out` and `--json` actually wrote — the artefact is handed to a
+    human for approval and kept until execution, so the password may not be in it.
+    """
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://x")
+    graph, record = stores
+    graph.add("Object", "obj-1")
+    record.holds("object", "obj-1")
+    _ready(monkeypatch)
+
+    import tortoise.projection as projection
+
+    class _Proj:
+        g = graph
+
+    monkeypatch.setattr(projection, "FalkorProjection",
+                        type("P", (), {
+                            "from_uri": staticmethod(lambda *a, **k: _Proj()),
+                            "__init__": lambda self, *a, **k: None}))
+    monkeypatch.setattr(strip.census_mod, "resolve_graph_name", lambda *a, **k: "g")
+    monkeypatch.setattr(strip.census_mod, "_refuse_unless_graph_present",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(strip.census_mod, "empty_graph_target_flag",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(strip, "graph_vector_population", lambda proj: None)
+
+    plan_path = tmp_path / "plan.json"
+    json_path = tmp_path / "report.json"
+    rc = strip.main(["--uri", "docker://:s3cret@host:6379/g", "--graph-name", "g",
+                     "--org-id", "org", "--graph-id", "graph",
+                     "--plan-out", str(plan_path), "--json", str(json_path)])
+    assert rc == 0
+    for path in (plan_path, json_path):
+        text = path.read_text()
+        assert "s3cret" not in text, f"{path.name} carries the graph password"
+        assert json.loads(text)["graph_uri"] == "docker://host:6379/g"
 
 
 def test_a_narrowed_execution_records_the_labels_it_did_not_touch(stores, monkeypatch):

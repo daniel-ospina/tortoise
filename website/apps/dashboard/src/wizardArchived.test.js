@@ -1431,9 +1431,8 @@ test('review P1 / #3913: the build fork handler writes NO checkpoint step (the c
 // (`./harnesses.js` — the HARNESS_* vocabulary; `./wizardPrompts.js` — the
 // wizard's prompt builders) is classified by its READ SITES: `live` = the read
 // can render; `archived` = the read sits behind a gate that is provably false at
-// that point. The map is hand-pinned, so a constant that silently loses its last
-// live read site — the defect class — reds here with a named diff, and so does
-// one that GAINS a live read site (a shipped change, not a default).
+// that point. Guard the distinction between live copy and rollback-only
+// copy without freezing the number of reads of every import.
 //
 // HOW THE GATE IS DERIVED, not hardcoded. A DEAD FLAG is a `const NAME = false`
 // with EXACTLY ONE declarator of NAME in the file (a second declarator would be
@@ -1659,184 +1658,18 @@ const copyReadsByFile = Object.fromEntries(
   COPY_SOURCES.map((file) => [file, classifyCopyReads(readFileSync(join(__dirname, file), 'utf8'))]))
 const classified = mergeCopyReads(Object.values(copyReadsByFile))
 
-// Hand-pinned census of `name: [live, archived]`, summed over the app's render
-// modules (#4915 — `main.jsx` + `harnessStatusCard.jsx`), in import order.
-// `archived` reads are behind the LEGACY_WIZARD_ARCHIVED gate; `live` reads are
-// what a user (or a prompt card) actually receives. Reference-only today: the
-// HARNESS_* install/skill/persist family, whose LIVE carriers are the agent
-// PROMPT (`wizardPromptText`: the dashboard never shows `claude mcp add` — it
-// hands the agent "Add Tortoise MCP at <url>") and, for the capture step,
-// `HARNESS_CAPTURE_INSTALL` in the Memory-sources row.
-//
-// #4915 note: the numbers below did NOT move when the per-harness status rows
-// moved out of main.jsx. That is the point of summing across modules — the five
-// constants those rows read went on being read (live) from their new module, and
-// HARNESS_NAMES / HARNESS_ORDER each traded a main.jsx read for a card read. A
-// pin that had stayed main.jsx-only would have gone red here and, once re-pinned,
-// would have certified a surface that no longer included the rows.
-const COPY_READ_CENSUS = Object.freeze({
-  CANONICAL_MCP_URL: [4, 0],
-  CAPTURE_OPT_IN_LINE: [3, 0],
-  HARNESS_CAPTURE_INSTALL: [1, 0],
-  HARNESS_CAPTURE_REASON: [1, 0],
-  // #14918 c16: 1 → 2 → 1. Block 4 names the extra opt-in for the leaves that
-  // require it, through the SEAM-keyed map:
-  // `HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[leaf]]`. The count is back to
-  // ONE because the SECOND reader recorded here (the done screen's `doneCaptureClaim`
-  // clause) was deleted by #14907 wave 3, and the `wizardConnectHarness` spelling
-  // this note used to show is that same commit's deleted page-level alias — the
-  // group's `leaf` is the subject now. Nothing became reference-only: the one
-  // surviving read is live at block 4 exactly as the pin asks.
-  HARNESS_CAPTURE_REQUIRES_OPT_IN: [1, 0],
-  HARNESS_CAPTURE_SUPPORT: [1, 0],
-  HARNESS_CONTINUE_LABEL: [1, 1],
-  HARNESS_COPY_LABEL: [1, 1],
-  HARNESS_FAMILIES: [2, 0],
-  HARNESS_INSTALL: [0, 2],
-  HARNESS_INTRO: [1, 2],
-  // #14907 stage 4: 2 → 3 live reads. The Settings row's Copy control carries an
-  // `aria-label` that NAMES its own harness (`Copy — … (Claude Code)`), because
-  // four rows must not announce four identical controls; that is a new live read
-  // in `harnessStatusCard.jsx`, which this census sums with main.jsx's reads. No
-  // read became reference-only, which is what this pin exists to detect.
-  HARNESS_NAMES: [3, 1],
-  // #14907 wave 3: 2 → 3 — `primaryKeyless` (the advance label, on the page's
-  // primary pick) joins the group's `wizardKeyless`.
-  // #14907 wave 3 (code-review P2): 3 → 2 — the key-less rule was a second,
-  // narrower derivation inside the connect arm (the primary pick) and is now ONE
-  // hoisted derivation read by both the lede and the advance label.
-  // #15764 (#14907 wave 3 residual): 2 → 3 — `keyBlockLeaf` filters out OAuth
-  // leaves so `wizardKeyAffordance` (#wizard-paste-row) renders in at most one
-  // keyed harness group under multi-select.
-  HARNESS_OAUTH: [3, 1],
-  // #14907 stage 4: 1 → 2 live reads. The rows list still maps `HARNESS_ORDER`
-  // to render them, and the legend under the list now asks
-  // `HARNESS_ORDER.some(...)` whether ANY row offered an action before rendering
-  // (a legend over a list with nothing to copy promises a control that is not
-  // there). Both are live; nothing became reference-only.
-  HARNESS_ORDER: [2, 1],
-  HARNESS_PERSIST: [0, 2],
-  // #14907: the harness page renders block 4 ("Extract agent sessions into
-  // memory") only where a REAL recorder exists — `HARNESS_RECORDER` is that
-  // map, so it is read live. (It was `HARNESS_SELF_INSTALL` until review found
-  // that gate drops `codexDesktop`, the one leaf whose install IS a recorder:
-  // `HARNESS_SELF_INSTALL` is back to zero reads in this module and the map is
-  // the single live read.)
-  // #14918 c18 recorded 1 → 3 for the two opt-in clauses (block 4 AND the done
-  // screen). #14907 wave 3 deleted the done screen's, so ONE live read remains:
-  // block 4's, which still indexes this SEAM-keyed map through
-  // `HARNESS_RECORDER[<leaf>]` because a bare leaf index is `undefined` for
-  // `codexDesktop` — the one leaf whose recorder IS the gated `codex` seam.
-  // ⛔ #14918 c20 recorded 3 → 4 here for the capture claim's leaf→seam
-  // resolution on the done screen. #14907 wave 3 DELETED that page's claim, so
-  // the count drops back to the two remaining live reads (block 4's
-  // `recordingCapable` gate and its per-leaf opt-in clause). The leaf→seam
-  // resolution moved into `captureStatus.js::harnessConnectionEvidence`, which is
-  // where the harness step's evidence now comes from — it is not a read in THIS
-  // module, so it is correctly outside this census. #14907 wave 3 adds the third
-  // live read: the advance warning's population filter (only a leaf whose install
-  // writes a recorder can ever have evidence). #14907 wave 3 adds a fourth: the
-  // page-level `recordingBlockLeaf` derivation, which picks the ONE group allowed
-  // to render the Organization-wide switch. The fifth (code-review P2) is the
-  // status strip's Re-check control, which now renders only where a recorder
-  // exists — the control was offered on the three teach-human leaves, whose line
-  // it could never change.
-  // The harness page's poll no longer reads this map at all (code-review P2, sixth
-  // round): its population argument is gone — it runs while the PICKER is on screen
-  // and is bounded by an in-flight guard, a backoff and a cap — so the read that
-  // was the fifth belongs to the warning's filter and the block-4 derivation only.
-  // ⛔ and the STRIP's own gate is recorder-scoped, not just its Re-check control:
-  // on the three teach-human leaves the LINE was the false claim ("we haven't seen
-  // Claude Web call Tortoise yet", permanently, about a connector that works), so
-  // that gate moved to the whole strip and replaces the control's.
-  HARNESS_RECORDER: [5, 0],
-  // #15545 review: 0 → 1 live read. The connect page's two-block handshake used to
-  // be a RETYPED literal (`['pi','cursor','claude','codex']`), so a harness added
-  // to every table in harnesses.js — hermes — fell out of the page and rendered a
-  // numbered heading with nothing under it, unreachable from the prompt the same
-  // change wrote. The list is now DERIVED from this one (the leaves the agent
-  // installs for you, which is exactly the set that takes the handshake;
-  // `codexDesktop` is absent from it in both readings, by construction). The
-  // pre-existing zero-read note above was about the block-4 GATE, which still
-  // belongs to `HARNESS_RECORDER`.
-  HARNESS_SELF_INSTALL: [1, 0],
-  HARNESS_SKILLLESS: [0, 2],
-  HARNESS_SKILLS: [0, 2],
-  HARNESS_SKILLS_IN_PROMPT: [0, 2],
-  HARNESS_SKILLS_IN_STEPS: [0, 2],
-  HARNESS_STEPS: [0, 2],
-  // #9660: the ChatGPT install block reads these two in the LIVE render
-  // (one link per archive in SKILL_ARCHIVE_NAMES), so their reachability is
-  // live, not archived.
-  SKILL_ARCHIVE_NAMES: [1, 0],
-  skillArchiveUrl: [1, 0],
-  CODEX_DESKTOP_COMMAND: [1, 0],
-  WIZARD_CAPTIONS: [9, 0],
-  analyticsHarnessOf: [1, 0],
-  // #14907 wave 3: 1 → 2 → 3 — the advance warning names the pending harness(es)
-  // in its heading, and the multi-select group map names each group when more than
-  // one harness is ticked. #15764: 3 → 5 — secondary keyed groups point back to
-  // `harnessDisplayName(keyBlockLeaf)` instead of rendering duplicate key forms.
-  harnessDisplayName: [5, 0],
-  harnessFamilyOf: [1, 0],
-  // ⛔ #14907 wave 3 DROPPED `knownHarnessName` from this module's imports, and the
-  // code-review P2 DELETED the export itself: its only two readers were the done
-  // page's harness-name derivations (`doneHarnessName`, `doneHarnessHeadingName`),
-  // and that page names no harness at all now — it is a success screen
-  // (DECISION 12/13). The per-harness NAME lives on in the harness step's status
-  // strip, which reads `harnessDisplayName` and never needed the null-returning
-  // variant. An export nothing renders is a claim waiting for its next reader.
-  //
-  // #14907 wave 3 ADDS the two prompts the wizard now hands over as data:
-  // `DECIDE_PROMPT` (the end page's copyable block) and `COPY_PROMPT_LABEL` (the
-  // one control that copies it). Both are live reads of a rendered string — the
-  // #3802 reason this census exists.
-  // #15763 (amending #14907 wave 3): Step 5 renders the 3-option starter prompt
-  // switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`) and the
-  // 1-line payoff note (`DECIDE_PAYOFF_NOTE`).
-  DECIDE_PROMPT_OPTIONS: [3, 0],
-  DECIDE_PAYOFF_NOTE: [1, 0],
-  // #14907 wave 3 adds the advance warning's diagnosis prompt: ALSO a live read of
-  // a rendered string (the second copyable block), and also harness-agnostic.
-  HARNESS_DIAGNOSTIC_PROMPT: [1, 0],
-  // …and the label is now shared by BOTH blocks (the end page's and the warning's),
-  // which is why it reads twice.
-  COPY_PROMPT_LABEL: [2, 0],
-  wizardPromptText: [3, 0],
-  wizardWorkflowsText: [1, 0],
-})
-
-test('#3802: every copy constant main.jsx imports is classified live/archived, and the census is pinned', () => {
-  assert.deepEqual(classified.shadowed, [],
-    'a local declarator shadows an imported copy constant — this scan cannot tell its reads from the module\'s, '
-    + 'so the census below would certify a value the application never renders')
-  for (const [file, one] of Object.entries(copyReadsByFile)) {
-    const names = one.rows.map((r) => r.name)
-    assert.equal(new Set(names).size, names.length, `${file} imports a copy constant twice`)
-  }
-  const got = {}
-  for (const row of classified.rows) {
-    assert.ok(!(row.name in got), `duplicate row for ${row.name} — mergeCopyReads must key by name`)
-    got[row.name] = [row.live, row.archived]
-  }
-  assert.deepEqual(Object.keys(got).sort(), Object.keys(COPY_READ_CENSUS).sort(),
-    'the imported copy-constant surface changed — a new or removed import must be classified, never skipped')
-  assert.deepEqual(got, COPY_READ_CENSUS,
-    'the render reachability of the render modules\' copy constants changed. A constant that lost its last live '
-    + 'read site is now reference-only — an edit to it reaches no user, and any test asserting shipped behavior on '
-    + 'it needs the linked assertion on the live copy (#3802). A new live read site is a shipped change. Update '
-    + 'the pin deliberately.')
-})
-
-test('#3802: every imported copy constant is READ somewhere (no constant that only LOOKS wired)', () => {
-  // An import with zero reads is the same defect one step earlier than a
-  // reference-only constant: the name is in the module graph, so a reader assumes
-  // it is wired, while nothing consumes it. `HARNESS_SELF_INSTALL` was exactly
-  // that (imported at main.jsx:17, never read) until #3802 dropped the import —
-  // and #14907's review returned it there: the block-4 gate moved to
-  // `HARNESS_RECORDER`, so the self-install list is no longer imported.
-  const unread = classified.rows.filter((r) => r.live + r.archived === 0).map((r) => r.name)
-  assert.deepEqual(unread, [], 'imported but never read — drop the import or render it')
+test('#3802: imported wizard copy is reachable and unambiguous', () => {
+  assert.deepEqual(classified.shadowed, [], 'a shadowed import can hide the copy the wizard renders')
+  const unread = classified.rows.filter(r => !r.live && !r.archived).map(r => r.name)
+  assert.deepEqual(unread, [], 'imported but never read')
+  // An imported live value that silently moves behind the disabled wizard
+  // leaves agents following obsolete instructions. Only the legacy installer
+  // belongs exclusively to that archived wizard.
+  const archivedOnly = classified.rows.filter(r => !r.live && r.archived).map(r => r.name)
+  assert.deepEqual(archivedOnly.sort(), [
+    'HARNESS_INSTALL', 'HARNESS_PERSIST', 'HARNESS_SKILLLESS', 'HARNESS_SKILLS',
+    'HARNESS_SKILLS_IN_PROMPT', 'HARNESS_SKILLS_IN_STEPS', 'HARNESS_STEPS',
+  ])
 })
 
 test('#3802: the capture step a user receives is the RENDERED copy, not HARNESS_INSTALL', () => {
@@ -1846,7 +1679,7 @@ test('#3802: the capture step a user receives is the RENDERED copy, not HARNESS_
   // receives; `HARNESS_INSTALL` renders only inside the archived block, so it is
   // the A0 ROLLBACK copy — kept, and asserted, for the rollback path alone.
   const byName = Object.fromEntries(classified.rows.map((r) => [r.name, r]))
-  assert.equal(byName.HARNESS_INSTALL.archived, 2,
+  assert.ok(byName.HARNESS_INSTALL.archived > 0,
     'HARNESS_INSTALL must stay read by the archived block — the A0 rollback path renders it')
   assert.equal(byName.HARNESS_INSTALL.live, 0,
     'HARNESS_INSTALL is reference-only: do not assert shipped behavior on it without an assertion on the live copy')

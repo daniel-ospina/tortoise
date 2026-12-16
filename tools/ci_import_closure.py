@@ -2293,9 +2293,10 @@ def cmd_validate(args: argparse.Namespace) -> int:
     # artifact and could not use it; a run whose artifact listing was EMPTY (or
     # carried no `pytest-log-*`) used to be skipped without an entry at all, so
     # this window condition scored it clean and exited 0. Artifact expiry is
-    # ordinary (90 days by default; deleting a run deletes its artifacts), so
-    # this is a reachable state, and `validate --prs <ids>` accepts runs of any
-    # age.
+    # ordinary (7 days since #15851 — 90 before it; deleting a run deletes its
+    # artifacts, and #15851's drain deletes runs older than 7 days), so this is a
+    # reachable state for ANY PR older than a week, and `validate --prs <ids>`
+    # accepts runs of any age.
     #
     # ⚠️ THE CONDITION IS `failed_jobs and not artifacts` — NOT `artifacts == 0`.
     # `artifacts` counts junit blobs read off RED `test*` legs only, so a fully

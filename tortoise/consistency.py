@@ -70,6 +70,8 @@ from .projection import (
     _annotator_value_ok,
     _apply_one,
     _creation_entity_id_from_record,
+    _fold_point_kind,
+    _FoldPacks,
     _hard_deleted_any,
     _journal_forward_reference,
     _load_prewipe_snapshot,
@@ -148,6 +150,10 @@ _POINT_FLATTEN_LIST_PROPS: frozenset = entities._POINT_FLATTEN_LIST_PROPS
 # record shape (a list of dicts vs a JSON string would otherwise be a FALSE
 # content divergence on every faithfully replayed claim that made a mention).
 _POINT_JSON_RECORD_PROPS: frozenset = entities._POINT_JSON_RECORD_PROPS
+# #13207: the AUTHOR-SET prior pair, read from the writer's own declaration
+# for the same reason as the three sets above — `_uncarried` must not call a
+# journaled CLEAR a carriage loss (see the `v is None` arm).
+_AUTHOR_BASELINE_PROPS: tuple = entities.AUTHOR_BASELINE_PROPS
 
 
 # ── #5011: the projection's declared content schema ───────────────────────
@@ -208,6 +214,18 @@ _EXCLUSION_REASONS: dict[str, str] = {
     # here because the journal's last word is not their current value either way.
     "ep_dirty": "EP operational flag — rewritten live by ep.py/dream.py, no journal event (#5166)",
     "ep_dirty_at": "EP operational timestamp — rewritten live by ep.py/dream.py (#5166)",
+    # #13207: `baseline_source` keeps its exclusion — the PointAdded PASSTHROUGH
+    # drops the token (a caller-supplied one in a create payload is a forgery
+    # surface), so a point whose only journal witness is its creation has a
+    # graph token the journal view cannot have. But the reason is NOT the generic
+    # deny one: since #13207 the writer's own `PointRevised` DOES state the token
+    # for every later transition, and both replay arms fold it. Stated here so
+    # the reported `excluded_fields` reason does not claim a record does not
+    # exist when it does.
+    "baseline_source": (
+        "#13207 — the token is journaled by every `set_point_baseline` write and "
+        "folded by both replay arms, but the PointAdded PASSTHROUGH still drops "
+        "it, so the journal view lacks it for a create-only point"),
     # Compared SEPARATELY, not skipped: `provenance` is translated to the flat
     # `provenanceSource`; `embedding` is compared at the store's float width.
     "provenance": "translated — nested source_id → the graph's flat provenanceSource",
@@ -246,8 +264,13 @@ _EXCLUSION_REASONS["created_at"] = (
 #                     PointInvalidated replay fold (entities.py `SET n.outdated`,
 #                     `n.expiredAt`), which `_fold_journal` mirrors
 # What remains is genuinely never-restorable: EP runtime state written only by
-# ep.py/dream.py (`ep_alpha`, `ep_beta`, `c_cal`, `baseline_*`, `inherited_at`)
-# plus the recomputed/never-written keys.
+# ep.py/dream.py (`ep_alpha`, `ep_beta`, `c_cal`, `baseline_set`, `inherited_at`)
+# plus the recomputed/never-written keys. ⚠️ `baseline_source` is the ONE entry
+# that has moved since this paragraph was written: #13207 makes the revision
+# record carry it, so it is NOT "never restorable" any more — but the PointAdded
+# PASSTHROUGH still drops it, so the journal view can lack a token the graph
+# holds and it stays excluded. It gets its own reason below rather than this
+# one, which would be false.
 _JOURNAL_RESTORABLE_DENY: frozenset[str] = frozenset({
     "embedding", "posterior_alpha", "posterior_beta", "lastDreamedAt",
     "expiredAt", "outdated",
@@ -297,6 +320,36 @@ _ONE_SIDED_REASONS: dict[str, str] = {
 
 # Statically excluded + separately handled.
 _NOT_COMPARED: frozenset[str] = frozenset(_EXCLUSION_REASONS)
+
+#: #13207: the AUTHOR-SET prior's pair (`baseline_alpha`/`baseline_beta`) is
+#: JOURNALED on every write that moves it — at CREATE the `PointAdded` snapshot
+#: carries it (`_baseline_create_fields`), and every later transition (the
+#: explicit `tortoise_set_point_baseline` tool, the idempotent re-mitigation, a
+#: dedup hit, and the inherited recompute's CLEAR) appends a `PointRevised` from
+#: `_set_point_baseline` itself carrying the statement's OUTCOME, with `None` for
+#: the clear.
+#:
+#: ⛔ IT IS THEREFORE COMPARED UNCONDITIONALLY, and that is the whole point of
+#: the record: this pair is the record's PRIMARY `baseline` triple's numeric
+#: half (#13207 exists to keep `public.point` and this graph in lockstep), so an
+#: exclusion here is a blind spot on the one value the issue protects. The
+#: earlier per-point, journal-gated skip (a `_CONDITIONAL_EXCLUSION_REASONS` /
+#: `_baseline_pair_skip` pair, since DELETED with the record that made it
+#: unnecessary) was a symptom of the missing record, and it answered
+#: the wrong way round: it disabled the comparison on the majority class of
+#: points, so a graph-only `SET n.baseline_alpha = 99.0` read as clean (measured
+#: in review). Journaling the write removes the reason for the exclusion instead
+#: of narrowing it.
+#:
+#: What the record does NOT state: `ep_alpha`, `ep_beta` and `baseline_set`
+#: are still `_POINT_DENY` and no record carries them. `baseline_source` IS
+#: carried by the revision record and folded by both replay arms, but it is
+#: still dropped by the PointAdded PASSTHROUGH (a caller-supplied token in a
+#: create payload is a forgery surface), so a JOURNAL rebuild of a point whose
+#: only snapshot is its creation restores the pair without its token, where it
+#: is inert. A RECORD-sourced rebuild does not read any of it off the journal at
+#: all: it hydrates from `public.point`'s PRIMARY triple
+#: (`projection._hydrate_rebuilt_point_baselines`), whose clear IS recorded.
 
 # #5256: `sourceVersionTransit` (the `extractedFrom` read-version carrier —
 # the EDGE scalar `sourceVersion` is the model; this node prop is the replay
@@ -382,6 +435,19 @@ _UNCARRIED_NON_PERSISTABLE = (
 # int outside INT64) gets its own, accurate reason.
 _UNCARRIED_TAGS_UNWRITABLE = (
     "a `tags` value the store cannot hold as stated — the `#7369` transport "
+    "gate nulls what `_value_ok` refuses (non-finite float, NUL/surrogate "
+    "string, null inside an array, map/bytes/set) and an int outside INT64 is "
+    "clamped or refused (`_store_holds_prop_value`)"
+)
+#: #15708: the same value-dependent carriage for a `Point`'s `aliases[]` — the
+#: writer's clause is presence+`_store_holds_prop_value` gated exactly like
+#: `tags`, so a value the store cannot hold must be NAMED rather than swallowed
+#: by the `_POINT_HANDLED` short-circuit (which would surface as an UNCLEARABLE
+#: `divergence="content"` whose advice reproduces the existing graph — the
+#: `#8317` class). The reason names the right prop: the `tags` text would tell a
+#: reader the wrong thing about an alias loss.
+_UNCARRIED_ALIASES_UNWRITABLE = (
+    "an `aliases` value the store cannot hold as stated — the `#7369` transport "
     "gate nulls what `_value_ok` refuses (non-finite float, NUL/surrogate "
     "string, null inside an array, map/bytes/set) and an int outside INT64 is "
     "clamped or refused (`_store_holds_prop_value`)"
@@ -753,7 +819,7 @@ def _uncarried(journal_by_id: dict) -> dict[str, dict[str, str]]:
             continue
         found: dict[str, str] = {}
         for k, v in props.items():
-            if k == "tags":
+            if k in ("tags", "aliases"):
                 # #2897: the one `_POINT_HANDLED` key whose carriage depends on
                 # the VALUE's type rather than the key's presence. Its writer's
                 # clause is presence+`_store_holds_prop_value` gated
@@ -774,13 +840,25 @@ def _uncarried(journal_by_id: dict) -> dict[str, dict[str, str]]:
                 # handled-and-dict-valued, and a generic reorder would newly flag
                 # it.)
                 if v is not None and not _store_holds_prop_value(v):
-                    found[k] = _UNCARRIED_TAGS_UNWRITABLE
+                    found[k] = (_UNCARRIED_TAGS_UNWRITABLE if k == "tags"
+                                else _UNCARRIED_ALIASES_UNWRITABLE)
                 continue
             if k in _POINT_HANDLED or k in _NOT_COMPARED:
                 continue
             if v is None:
-                found[k] = _UNCARRIED_NULL
-            elif k in _POINT_FLATTEN_LIST_PROPS:
+                # #13207: a journaled CLEAR of the prior pair or of the two
+                # server-owned markers cleared beside it (`credibility`,
+                # `baseline_system_default`) is a STATEMENT ("this property was
+                # explicitly removed"), not a carriage loss. Classifying it as
+                # uncarried SKIPPED those keys on BOTH sides for every point
+                # whose last transition cleared them — letting out-of-band graph
+                # mutations read as clean (`ok=True`). `_canonical_point_fields`
+                # drops `None` on both sides anyway, so the key compares as
+                # ABSENT-vs-PRESENT and tampering is reported.
+                if k not in (*_AUTHOR_BASELINE_PROPS, "credibility", "baseline_system_default"):
+                    found[k] = _UNCARRIED_NULL
+                continue
+            if k in _POINT_FLATTEN_LIST_PROPS:
                 # Carried in canonical form — not uncarried, whatever its
                 # payload type (a list flattens, a str is already canonical).
                 continue
@@ -850,6 +928,7 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
                    uncarried: dict | None = None,
                    projection=None,
                    retracted: dict | None = None,
+                   derived_kcid_ids: set[str] | frozenset[str] | None = None,
                    ) -> tuple[list[dict], int, int, dict, dict]:
     """The field-aware verdict, the per-id/field diagnosis, and what was excluded.
 
@@ -896,6 +975,11 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
         for k in set(jprops) | set(gprops):
             if k in _EXCLUSION_REASONS:
                 excluded_seen.setdefault(k, _EXCLUSION_REASONS[k])
+        # #13207: the author-set pair is NOT excluded here — `set_point_baseline`
+        # journals every write that moves it, so a graph-only value is a real
+        # divergence and must be reported as one. The only skip left is
+        # `_uncarried`'s, which no longer covers the pair (see its `v is None`
+        # arm).
         skip = frozenset(uncarried.get(pid, {}))
         # Both sides are the SAME canonical view now (the #8933 alias is
         # stripped symmetrically — see `_canonical_point_fields`), so neither
@@ -910,6 +994,14 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
         for k in sorted(set(jf) | set(gf)):
             in_journal, in_graph = k in jf, k in gf
             if in_journal != in_graph:
+                if (k == "kindConceptId" and in_journal and not in_graph
+                        and derived_kcid_ids is not None and pid in derived_kcid_ids):
+                    one_sided_seen.setdefault(
+                        k,
+                        "#15783 — derived deterministically from kind on journal fold "
+                        "for pre-#15783 graph nodes lacking stored property",
+                    )
+                    continue
                 if k in _ONE_SIDED_REASONS:
                     one_sided_seen.setdefault(k, _ONE_SIDED_REASONS[k])
                     continue
@@ -1121,6 +1213,9 @@ def _graph_fingerprint(graph_view: dict,
             continue
         skip = set(_ONE_SIDED_REASONS) | set(_GRAPH_DEFAULTED_PROPS)
         skip |= set(uncarried.get(nid, {}))
+        # #13207: the author-set pair is in the digest too, for the same reason
+        # it is in the comparison — the producer journals every write that moves
+        # it, so a digest that moves is a write the journal did NOT record.
         view = _canonical_point_fields(props, frozenset(skip),
                                        retracted.get(nid))
         if props.get("is_operator"):
@@ -1218,7 +1313,19 @@ _PROJECTION_STATE_SUFFIX = ".projection-state.json"
 # v1 → v2 (`tags`), v2 → v3 (the `(label, id)` re-key) and v3 → v4 (identifier
 # aliases): append the format, so a v4 sidecar is a KNOWN predecessor that
 # migrates on the next healthy recording run.
-_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5)
+# v5 → v6 (#13207): the author-set prior pair (`baseline_alpha`/
+# `baseline_beta`) LEFT the static digest skip. `_set_point_baseline` now
+# journals every write that moves it, so the pair is comparable on both sides —
+# and the digest is where an UNRECORDED write has to show. Widening the digest
+# moves `db_hash`/`projection_hash_sha256` for every existing baseline whose
+# graph holds an author-set pair, which is what `tags` did at v1 → v2; without
+# the bump the first post-upgrade run reads a healthy graph as
+# `journal_moved=False, graph_moved=True` — an `unrecorded-mutation` whose
+# action sends the operator hunting an unjournalled writer that does not exist.
+# Same consequence and same answer as every bump above: append the format, so a
+# v5 sidecar is a KNOWN predecessor that migrates on the next healthy recording
+# run.
+_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5, 6)
 _PROJECTION_STATE_FORMAT: int = _PROJECTION_STATE_FORMAT_HISTORY[-1]
 _PROJECTION_STATE_SUPERSEDED_FORMATS: frozenset[int] = frozenset(
     _PROJECTION_STATE_FORMAT_HISTORY[:-1])
@@ -1436,7 +1543,8 @@ class _RestampSignatureError(TypeError):
     """
 
 
-def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict:
+def _fold_journal(events: list[dict], retracted_out: dict | None = None,
+                  derived_kcid_ids: set[str] | None = None) -> dict:
     """The journal side of the comparison: the writer's own fold, PLUS the
     lifecycle arms `fold` does not have.
 
@@ -1547,6 +1655,8 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
     # and drops it on a real delete→recreate — the writer's own MERGE-vs-wipe
     # semantics.
     _recreate_seqs = journal_recreate_seqs(events)
+    concept_cache = _FoldPacks()
+    pinned_kinds: set[str] = set()
     by_id: dict = {}
     for seq, ev in enumerate(events):
         # Same normalisation the writer applies (`_apply_one`/`apply`): the
@@ -1779,7 +1889,8 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
                    journal_first_materialized=_first_materialized,
                    journal_seq=seq,
                    journal_existence=_epistemic_existence,
-                   journal_recreate=seq in _recreate_seqs)
+                   journal_recreate=seq in _recreate_seqs, pinned_kinds=pinned_kinds,
+                   resolve_added_kind=True, derived_kcid_ids=derived_kcid_ids, concept_cache=concept_cache)
         # #4208: a content EDIT re-derives the vector. The live `update_point`
         # and the replay's `_revise_point` both re-encode from the new content,
         # so the journal states no vector for the edited point — yet the entry
@@ -1840,6 +1951,14 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
                         _prev_content, _prev_keys)
                     if stale:
                         retracted_out.setdefault(_pid0, set()).update(stale)
+    for _pid, _entry in by_id.items():
+        if not isinstance(_entry, dict) or "kindConceptId" in _entry:
+            continue
+        _kcid = _fold_point_kind(_entry.get("pointKind"), concept_cache)
+        if _kcid:
+            _entry["kindConceptId"] = _kcid
+            if derived_kcid_ids is not None:
+                derived_kcid_ids.add(_pid)
     return by_id
 
 
@@ -1928,10 +2047,11 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
 #     vocabulary AND the ownership rule (a lifecycle-declaring kind suppresses
 #     the built-in connector fold), which is its own change (#8652).
 #: The non-Point labels the ENTITY leg models, with the graph MATCH key each is
-#: addressed by (``_ENTITY_ID_PROP`` — Event differs on purpose: it is the one
-#: label whose GRAPH key is not ``id``). Kept as a declaration even though
-#: :func:`_graph_view` indexes the WHOLE ``(label, id)`` set, so the entity half
-#: has a named home and a reader can see the two sets are different questions.
+#: addressed by (``_ENTITY_ID_PROP`` — since #15734 every entity label including
+#: Event keys on ``id``, with ``eventId`` mirrored as a legacy read alias). Kept
+#: as a declaration even though :func:`_graph_view` indexes the WHOLE
+#: ``(label, id)`` set, so the entity half has a named home and a reader can see
+#: the two sets are different questions.
 _ENTITY_PARITY: tuple[tuple[str, str], ...] = tuple(
     (label, _ENTITY_ID_PROP[label])
     # #8859 follow-up review round 2 (P2, same fail-open-drift class): DERIVED from
@@ -2646,19 +2766,21 @@ def _graph_view_key(label: str, props: dict) -> tuple[str, bool] | None:
     under, and whether that identity came from the declared fallback.
 
     ``_ENTITY_ID_PROP[label]`` is the key the entity WRITERS and the entity
-    comparison address a node by (``id`` for Point/Object/Subject, ``eventId``
-    for Event), and it is tried first so the in-tree shape (an ``:Event`` whose
-    ``id == eventId``) gets exactly ONE key.
+    comparison address a node by — ``id`` for Point/Object/Subject **and Event**
+    (since #15734) — and it is tried first so the in-tree shape gets exactly ONE
+    key.
 
-    ONE declared fallback, for ``Event`` only: the BELIEF fold does not use
-    ``eventId`` — ``_fold_confidence_changed`` expands
+    ONE declared fallback, for ``Event`` only, and it is now a BACKLOG arm rather
+    than a live shape: the BELIEF fold does not use ``eventId`` —
+    ``_fold_confidence_changed`` expands
     ``epistemic_label_queries("MATCH (n:{label} {id:$id})")``, so it matches an
-    ``:Event`` by ``id`` like the other three labels. An ``:Event`` carrying
-    ``id`` but no ``eventId`` (reachable from a raw writer; the in-tree mirror
-    legacy shape is the reverse, ``eventId`` only) therefore has a WRITABLE
-    belief while ``eventId`` yields nothing — and dropping it from the index
-    would leave exactly the residual this file's fix removes, a graph-only
-    belief write on a non-Point node that leaves ``db_hash`` unmoved.
+    ``:Event`` by ``id`` like the other three labels. A PRE-#15734
+    ``:Event`` carrying ``eventId`` and no ``id`` (``session_indexer`` minted
+    them) therefore had a WRITABLE belief while its ``eventId`` yielded nothing.
+    #15734 fixed those writers and ``projection._heal_event_identity`` repairs
+    the nodes they left; the fallback stays so a view read BEFORE that heal — or
+    on a graph an older build wrote — still indexes the node instead of dropping
+    it, which is the residual this file's fix removes.
 
     ``via_fallback`` is returned because the fallback WIDENS an existing
     key-collision surface (see :func:`_graph_view`): caller-side, a node keyed
@@ -2672,7 +2794,14 @@ def _graph_view_key(label: str, props: dict) -> tuple[str, bool] | None:
     if isinstance(nid, str):
         return nid, False
     if label == "Event":
-        alt = props.get("id")
+        # The MIRRORED ALIAS, not the key: since #15734 the Event's canonical
+        # prop IS `id`, so the only node this arm can still widen to is one an
+        # OLDER build minted with `eventId` and no `id` (the backlog
+        # `projection._heal_event_identity` repairs). Before #15734 this read the
+        # reverse direction — `id` as the fallback for an `eventId`-keyed Event —
+        # and leaving it that way would have made the fallback a no-op that
+        # returned the SAME missing prop.
+        alt = props.get("eventId")
         if isinstance(alt, str):
             return alt, True
     return None
@@ -2999,7 +3128,10 @@ def check_consistency(log_path: str, projection, *,
         # comparison then canonicalise them away — see
         # `strip_identifier_aliases(extra=…)`.
         retracted: dict[str, set[str]] = {}
-        journal_by_id = _fold_journal(events, retracted_out=retracted)
+        derived_kcid_ids: set[str] = set()
+        journal_by_id = _fold_journal(
+            events, retracted_out=retracted, derived_kcid_ids=derived_kcid_ids,
+        )
         # #3585 review: the ENTITY reference fold belongs inside the collector
         # too — a fold that cannot resolve an entity is the same class of event,
         # and outside the block its `record_non_folded` calls would be no-ops.
@@ -3085,7 +3217,8 @@ def check_consistency(log_path: str, projection, *,
     uncarried = _uncarried(journal_by_id)
     (mismatches, divergent_count, compared_embeddings, excluded_seen,
      one_sided_seen) = _compare_views(journal_by_id, graph_by_id, uncarried,
-                                      projection, retracted)
+                                      projection, retracted,
+                                      derived_kcid_ids=derived_kcid_ids)
     counts_ok = log_count == db_count
     hash_ok = not mismatches
     # #3585: the non-Point leg. `_fold_journal`/`_compare_views` above are
@@ -3268,10 +3401,10 @@ def check_consistency(log_path: str, projection, *,
                 "`_ENTITY_ID_PROP` entry, or the property absent or not a "
                 "string — `_graph_view_key` drops the node, so it stays "
                 "invisible; raw-writer only), and — the one `(label, id)` key "
-                "that can hold TWO distinct nodes — a graph-only `id`-only "
-                "Event whose id is also an Event's `eventId`: one node wins "
-                "the key deterministically (the `eventId`-keyed one) and the "
-                "other is not in the digest (#8879)"),
+                "that can hold TWO distinct nodes — a legacy `eventId`-only "
+                "Event whose `eventId` is also another Event's `id`: one node "
+                "wins the key deterministically (the `id`-keyed one) and the "
+                "other is not in the digest (#8879 / #15734)"),
             "point_counts_cover": (
                 "the POINT leg only: `log_points`/`db_points` remain point "
                 "counts (a graph-only non-Point node is caught by the "
@@ -4167,9 +4300,51 @@ def recover_from_log(events_dir: str, projection) -> dict:
     # collector, not a fold into `collect_identity_skips`: a malformed envelope
     # has no identity to attribute, and conflating the two causes would tell an
     # operator to look for an unwritable key on a record that has none.
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _replay_log_scope():
+        projection._in_replay_log = True
+        try:
+            yield
+        finally:
+            projection._in_replay_log = False
+
     with collect_non_folded() as _nf_entries, \
             collect_identity_skips() as _id_skips, \
-            collect_malformed_envelopes() as _malformed:
+            collect_malformed_envelopes() as _malformed, \
+            _replay_log_scope():
+        _has_concept_events = any(
+            isinstance(_ev, dict)
+            and _ev.get("type") in (
+                "ConceptSchemeUpserted", "ConceptCreated",
+                "ConceptUpdated", "ConceptSuperseded", "ConceptLinked",
+            )
+            for _ev in events
+        )
+        from tortoise.skos_type_seeder import journal_needs_shipped_type_schemes
+
+        _needs_shipped = journal_needs_shipped_type_schemes(events)
+        if _has_concept_events and _needs_shipped and callable(getattr(projection, "_fold_concept_linked", None)):
+            from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(projection)
+                for _cev in events:
+                    if not isinstance(_cev, dict):
+                        continue
+                    _ct = _cev.get("type")
+                    if _ct == "ConceptSchemeUpserted" and callable(getattr(projection, "_upsert_concept_scheme", None)):
+                        projection._upsert_concept_scheme(_cev)
+                    elif _ct == "ConceptCreated" and callable(getattr(projection, "_upsert_concept", None)):
+                        projection._upsert_concept(_cev)
+                    elif _ct == "ConceptUpdated" and callable(getattr(projection, "_update_concept", None)):
+                        projection._update_concept(_cev)
+                    elif _ct == "ConceptSuperseded" and callable(getattr(projection, "_fold_concept_superseded", None)):
+                        projection._fold_concept_superseded(_cev)
+                for _cev in events:
+                    if isinstance(_cev, dict) and _cev.get("type") == "ConceptLinked":
+                        projection._fold_concept_linked(_cev)
         # #3305: the Point lifecycle terminalizers are folded by the SHARED
         # whole-journal plan, not by ``apply()``'s inline branch — that branch
         # folds every terminalizer, while ``rebuild_all`` deliberately drops the
@@ -4379,6 +4554,16 @@ def recover_from_log(events_dir: str, projection) -> dict:
     # from a loud refusal to a SILENT skip on the DB-recovery path.
     assert_no_non_folded(_nf_entries, engine="recover_from_log")
     ok = applied > 0 and after is not None and after > 0
+    if ok and _needs_shipped:
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        with _replay_write_scope():
+            ensure_graph_type_schemes_seeded(projection, only_if_entities=True)
+            _mat_edges = getattr(
+                projection, "_materialize_rebuild_kind_concept_edges", None,
+            )
+            if callable(_mat_edges):
+                _mat_edges()
     if refused:
         logger.warning(
             "recover_from_log: %d record(s) NOT replayed — the store's numeric "

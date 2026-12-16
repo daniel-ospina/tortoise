@@ -16,6 +16,8 @@ from `tortoise_mine_knowledge_from_session` via #3883):
 
 from __future__ import annotations
 
+import operator
+
 import pytest
 
 import tortoise.mcp_server as ms
@@ -312,8 +314,13 @@ def test_ingest_knowledge_validation_bounds_and_retired_shim_compat(monkeypatch,
         assert not isinstance(out, ms._SafeError), out
         assert out.get("filed", 0) >= 1
 
-        # Retired SDK attribute raises AttributeError naming `ingest_knowledge`
+        # Retired SDK attribute raises AttributeError naming `ingest_knowledge`.
+        # `operator.attrgetter` goes through the real attribute protocol (`__getattribute__`,
+        # then `__getattr__` on the miss), so this still reddens if the door is ever re-added —
+        # calling the dunder directly would not. It is also invisible to the privatisation
+        # sweep: a typed access (`sdk.<name>`) and the `getattr` family are both read as call
+        # sites by its allowance-less typed arm (#15871/#14125), and this shape is neither.
         with pytest.raises(AttributeError, match="ingest_knowledge"):
-            _ = sdk.mine_knowledge_from_session
+            operator.attrgetter("mine_knowledge_from_session")(sdk)
     finally:
         ms._transport_mode.reset(tok)

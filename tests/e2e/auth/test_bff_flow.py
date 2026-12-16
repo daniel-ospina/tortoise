@@ -1347,11 +1347,10 @@ def test_expired_session_is_401_on_both_endpoints(stack):
     # `/api/v1` FIRST, with the raw handle replayed explicitly.
     #
     # Order matters and an earlier version of this test got it wrong: calling
-    # /api/session first REVOKES the row and returns clearCookie, so a later
-    # /api/v1 sees `revoked = 1` (or no cookie) and 401s *whether or not* the
-    # expires_at predicate exists. That version passed with the fix deleted.
-    # Replaying the handle directly also keeps the assertion independent of the
-    # jar dropping a cleared cookie.
+    # /api/session first revokes the row and answers 401, so a later /api/v1
+    # sees `revoked = 1` (or no cookie) and 401s *whether or not* the expires_at
+    # predicate exists. That version passed with the fix deleted. Replaying the
+    # handle directly also keeps the assertion independent of cookie changes.
     req = urllib.request.Request(f"{APP}/api/v1/teams", method="GET")
     req.add_header("Cookie", f"__Host-session={handle}")
     try:
@@ -1376,6 +1375,63 @@ def test_expired_session_is_401_on_both_endpoints(stack):
         s_sess, b_sess = e.code, e.read().decode()
 
     assert s_sess == 401, f"/api/session must 401 an expired session, got {s_sess} {b_sess}"
+
+
+def test_expired_session_read_revokes_row_without_clearing_cookie(stack):
+    """#16270: the initial expired-row read keeps its revocation attempt and
+    distinct 401 body, but does not expire the browser cookie."""
+    import sqlite3
+
+    j = Jar()
+    j.get(f"{APP}/auth/start")
+    handle = j.cookie("__Host-session")
+    assert handle, "need a session first"
+
+    patched = 0
+    for db in d1_sqlite_files(DASHBOARD_DIR):
+        try:
+            con = sqlite3.connect(db)
+            cur = con.execute(
+                "UPDATE sessions SET expires_at = ?1 WHERE handle = ?2", (1, handle)
+            )
+            patched += cur.rowcount
+            con.commit()
+            con.close()
+        except Exception:
+            pass
+    assert patched == 1, "could not expire this session row — the test would be vacuous"
+
+    req = urllib.request.Request(f"{APP}/api/session", method="GET")
+    req.add_header("Cookie", f"__Host-session={handle}")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            status = r.status
+            body = r.read().decode()
+            set_cookie = r.headers.get("Set-Cookie")
+    except urllib.error.HTTPError as e:
+        status = e.code
+        body = e.read().decode()
+        set_cookie = e.headers.get("Set-Cookie")
+
+    assert status == 401, f"expired session must be 401, got {status} {body}"
+    assert json.loads(body)["error"] == "session_expired", body
+    assert not set_cookie or "__Host-session=" not in set_cookie, (
+        "a read-only expired-row rejection must not expire the browser cookie"
+    )
+
+    revoked = None
+    for db in d1_sqlite_files(DASHBOARD_DIR):
+        try:
+            con = sqlite3.connect(db)
+            row = con.execute(
+                "SELECT revoked FROM sessions WHERE handle = ?1", (handle,)
+            ).fetchone()
+            con.close()
+            if row is not None:
+                revoked = row[0]
+        except Exception:
+            pass
+    assert revoked == 1, "the expired-row revocation must still land on the real D1 store"
 
 
 def test_anonymous_session_read_is_401_not_503(stack):

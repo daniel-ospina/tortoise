@@ -1787,7 +1787,9 @@ def _supersession_evidence(
 
     try:
         edges = sdk._get_proj().g.query(
-            "MATCH (p:Point {id:$i})-[r]-() RETURN type(r) LIMIT 1",
+            "MATCH (p:Point {id:$i})-[r]-() "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+            "RETURN type(r) LIMIT 1",
             params={"i": successor_id},
         ).result_set
     except Exception:
@@ -2020,6 +2022,12 @@ def record_judgement(
     props: dict[str, Any] = {
         "judgementState": judgement.state,
         "judgementReason": judgement.reason,
+        # #11935 L6: the STRENGTH the prior was derived from, carried on the
+        # claim so a rebuild can re-derive the exact same `ep_alpha`/`ep_beta`
+        # pair instead of assuming `DEFAULT_STRENGTH`. Without it a
+        # `strength=0.8` judgement rebuilt as Beta(9,1) — a derived property
+        # that silently changed value across a journal replay.
+        "judgementStrength": float(strength),
         "comparator": target.comparator,
         "threshold": target.threshold,
         "dwell": target.dwell,

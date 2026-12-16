@@ -254,6 +254,9 @@ jobs:
             docs/ci-timing.md
             docs/ci-timing.json
           if-no-files-found: ignore
+          # #15851: 3 days. Consumed by the `refresh` job of THIS run; no
+          # other workflow reads it, and the committed artifact is the record.
+          retention-days: 3
 
       - name: Upload the refreshed durations map
         # #5215 Task 4b: the map rides its OWN artifact on purpose.
@@ -272,6 +275,8 @@ jobs:
           name: ci-durations-map
           path: config/ci-surfaces.yml
           if-no-files-found: ignore
+          # #15851: 3 days — same-run consumer (`refresh`) only.
+          retention-days: 3
 
   refresh:
     # Committed-artifact refresh — schedule/dispatch ONLY (never on the

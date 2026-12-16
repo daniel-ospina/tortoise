@@ -1,4 +1,4 @@
-# tortoise-hook-version: 2
+# tortoise-hook-version: 4
 """tortoise-hermes-plugin — the Hermes seam: volunteering memory (read) and
 session capture (write).
 
@@ -87,6 +87,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -120,6 +121,7 @@ MAX_PROMPT_CHARS = 4000
 _REFLEX_TIMEOUT_S = 5.0
 
 _TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"0", "false", "no", "off"}
 
 #: The breadcrumb kind the shipped shell hooks write when the install leg is
 #: inert (``hook_install.KIND_INSTALL_INERT``). An inert install must leave
@@ -143,7 +145,64 @@ _INSTALL_INERT_KIND = "install-inert"
 
 
 def _disabled() -> bool:
+    """Universal kill switch for Hermes automatic memory injection ONLY (#15816).
+
+    Never gates capture handlers (`on_session_end` / `on_session_finalize`).
+    """
+    raw_inject = os.environ.get("TORTOISE_INJECT")
+    if raw_inject is not None and raw_inject.strip().lower() in _FALSY:
+        return True
     return os.environ.get("TORTOISE_VOLUNTEER_DISABLE", "").strip().lower() in _TRUTHY
+
+
+def _capture_enabled_in_settings() -> bool:
+    """Read ``capture.harnesses.hermes`` live from ``~/.tortoise/settings.json`` (#15816)."""
+    home = os.environ.get("HOME")
+    if not home:
+        return True
+    cfg = Path(home) / ".tortoise" / "settings.json"
+    if not cfg.is_file():
+        return True
+    try:
+        doc = json.loads(cfg.read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            val = (doc.get("capture") or {}).get("harnesses", {}).get("hermes")
+            if isinstance(val, bool):
+                return val
+    except Exception:
+        pass
+    return True
+
+
+def _is_git_tracked(path: Path) -> bool:
+    """#10796 / #15816: refuse a git-tracked credential file (GIT_* env scrubbed)."""
+    try:
+        scrubbed = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        scrubbed["GIT_TERMINAL_PROMPT"] = "0"
+        res = subprocess.run(
+            ["git", "-C", str(path.parent), "ls-files", "--error-unmatch", "--", path.name],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env=scrubbed,
+            timeout=2.0,
+            check=False,
+        )
+        if res.returncode == 0:
+            return True
+        if res.returncode == 1:
+            return False
+    except Exception:
+        pass
+    cur = path.parent
+    while True:
+        try:
+            if (cur / ".git").exists():
+                return True
+        except OSError:
+            return True
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
 
 
 def _record_install_inert(detail: str) -> None:
@@ -231,7 +290,7 @@ def _tortoise_candidates() -> list[list[str]]:
     cmds: list[list[str]] = []
     exe = shutil.which("tortoise")
     if exe:
-        cmds.append([exe, "volunteer"])
+        cmds.append([exe, "volunteer", "--auto", "--harness", "hermes"])
     src = os.environ.get("TORTOISE_SRC_DIR", "").strip()
     if not src:
         try:
@@ -244,17 +303,17 @@ def _tortoise_candidates() -> list[list[str]]:
         module_dir = Path(src)
         venv_bin = module_dir / ".venv" / "bin" / "tortoise"
         if venv_bin.is_file():
-            cmds.append([str(venv_bin), "volunteer"])
+            cmds.append([str(venv_bin), "volunteer", "--auto", "--harness", "hermes"])
         else:
             owner = _venv_owner_of(module_dir)
             owner_bin = (owner / "bin" / "tortoise") if owner else None
             if owner_bin is not None and owner_bin.is_file():
-                cmds.append([str(owner_bin), "volunteer"])
+                cmds.append([str(owner_bin), "volunteer", "--auto", "--harness", "hermes"])
     venv = os.environ.get("VIRTUAL_ENV", "").strip()
     if venv:
         vb = Path(venv) / "bin" / "tortoise"
         if vb.is_file():
-            cmds.append([str(vb), "volunteer"])
+            cmds.append([str(vb), "volunteer", "--auto", "--harness", "hermes"])
     return cmds
 
 
@@ -285,15 +344,11 @@ def _prompt_text(user_message) -> str:
 def _reflex_block(user_message: str, session_id: str) -> str:
     """Run the shared reflex over one turn; "" on any failure (fail-open).
 
-    ``--session-id`` is Hermes' ``session_id`` — the reflex's continuity
-    input, which is what suppresses re-mentioning a pointer it already
-    surfaced earlier in the same session (cross-turn dedupe). No session id
-    means no continuity, never an error.
-
-    A turn where NO reflex resolves, or where every resolved reflex FAILS, is
-    an inert install or a broken one — not an empty graph — so it leaves an
-    ``install-inert`` breadcrumb before returning "" (an empty graph exits 0
-    and stays silent, which is the documented content fail-open).
+    #15948: pipes `json.dumps(user_message)` so raw user text can never parse as
+    a `{window, ...}` control dict; validates `session_id` and passes
+    `--session-id=<sid>` (`=` syntax); appends `--json` here (not in
+    `_tortoise_candidates`) with JSON-first + plain-text fallback and logs
+    `degraded_reason` to stderr (`#13041`).
     """
     if not user_message.strip():
         return ""
@@ -304,21 +359,40 @@ def _reflex_block(user_message: str, session_id: str) -> str:
             "PATH, the installer's ~/.tortoise/hook-src-dir record, and "
             "$VIRTUAL_ENV) and injected nothing")
         return ""
+    sid = ""
+    if isinstance(session_id, str):
+        sid = session_id.replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
+    wrapped_prompt = json.dumps(user_message)
     last_error = ""
     for argv in candidates:
-        cmd = list(argv)
-        if session_id:
-            cmd += ["--session-id", session_id]
+        cmd = [*argv, "--json"]
+        if sid:
+            cmd.append(f"--session-id={sid}")
         try:
             proc = subprocess.run(
-                cmd, input=user_message, capture_output=True, text=True,
+                cmd, input=wrapped_prompt, capture_output=True, text=True,
                 timeout=_REFLEX_TIMEOUT_S,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             last_error = f"{type(exc).__name__}: {exc}"
             continue
         if proc.returncode == 0:
-            return (proc.stdout or "").strip()
+            raw_out = (proc.stdout or "").strip()
+            if not raw_out:
+                return ""
+            try:
+                parsed = json.loads(raw_out)
+            except ValueError:
+                return raw_out
+            if isinstance(parsed, dict):
+                if parsed.get("policy_disabled") or parsed.get("status") == "error":
+                    return ""
+                deg = parsed.get("degraded_reason")
+                if isinstance(deg, str) and deg.strip():
+                    sys.stderr.write(f"tortoise: volunteer degraded: {deg.strip()}\n")
+                block = parsed.get("block")
+                return block.strip() if isinstance(block, str) else ""
+            return raw_out
         last_error = f"exit {proc.returncode}"
     _record_install_inert(
         "every resolved tortoise reflex failed "
@@ -455,7 +529,8 @@ def _capture_config() -> tuple[str, str] | None:
     manages, and never rewrites any line.
     """
     env_key = os.environ.get("TORTOISE_API_KEY", "").strip()
-    stored = _read_env_file(hermes_home() / ".env")
+    env_file = hermes_home() / ".env"
+    stored = {} if (env_file.is_file() and _is_git_tracked(env_file)) else _read_env_file(env_file)
     written = stored.get("MCP_TORTOISE_API_KEY", "").strip()
     handwritten = stored.get("TORTOISE_API_KEY", "").strip()
     if env_key:
@@ -749,7 +824,7 @@ def on_session_end(session_id: str = "", completed: bool = True,
     the debug log.
     """
     try:
-        if _disabled():
+        if not _capture_enabled_in_settings():
             return None
         logger.debug("tortoise-volunteer: on_session_end completed=%s "
                      "interrupted=%s platform=%s", completed, interrupted,
@@ -771,7 +846,7 @@ def on_session_finalize(session_id=None, platform: str = "", **kwargs):
     it may not fire at all.
     """
     try:
-        if _disabled():
+        if not _capture_enabled_in_settings():
             return None
         _capture_session(session_id or "", "", platform)
     except Exception:

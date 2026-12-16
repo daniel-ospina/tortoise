@@ -315,18 +315,29 @@ class TestResolveEntityId:
         with pytest.raises(AmbiguousEntityName):
             resolve_document_target_id(proj.g, "doc")
 
-    def test_document_target_doubly_claimed_id_refuses_via_target_space(
+    def test_document_target_duplicate_id_in_the_candidate_space_refuses(
             self, sdk_factory):
-        """`create_edge`'s TARGET OR-set is id|eventId, deduped by the node's own
-        identity. An Event keyed ``eventId='X'`` but carrying a DIFFERENT ``id``
-        resolves as a SECOND target alongside an Object ``id='X'`` — the
-        resolved artifact id would be addressed by two endpoints."""
+        """An id claimed by TWO candidates in the resolver's own space refuses.
+
+        ⚠️ #15734 rewrote this leg's FIXTURE, and the reason is worth stating
+        rather than hidden. It used to build `(e:Event {id:'Y', eventId:'X'})`
+        beside an `(o:Object {id:'X'})` and rely on the Event resolving to the
+        SAME coordinate through a DIFFERENT branch (`eventId`) — two distinct
+        endpoint idents for one value, the `endpoint-collision` arm. That
+        fixture is the split-brain #15734 removed: no writer mints a node whose
+        `id` and `eventId` disagree, and Event is now resolved by `id` like
+        every other label, so the two nodes genuinely share ONE ident and
+        collapse to a single endpoint under `create_edge`'s documented
+        first-branch-wins precedence (`_require_unique_id`'s stated LIMIT).
+        The invariant that remains — and is the corruption check that arm sits
+        beside — is check 1: an id claimed by two candidates in the SAME space
+        is raw corruption and refuses BEFORE any dedup can collapse it.
+        """
         sdk = sdk_factory()
         proj = sdk._get_proj()
         proj.g.query("CREATE (o:Object {id:'X', name:'doc', "
                      "objectKind:'thing', status:'live'})")
-        proj.g.query("CREATE (e:Event {id:'Y', eventId:'X', "
-                     "eventKind:'analysis', eventStatus:'completed'})")
+        proj.g.query("CREATE (s:Source {id:'X', url:'u', documentKind:'note'})")
         with pytest.raises(AmbiguousEntityName):
             resolve_document_target_id(proj.g, "doc")
 
@@ -1018,16 +1029,6 @@ _ALLOWED_OPERATOR = {
     'tortoise/sdk.py': {
         # D: SEARCH surface — the FTS/query clause. A name is the query.
         'clauses.append("(toLower(e.name) CONTAINS $q OR any(kw IN e.keywords WHERE toLower(kw) CONTAINS $q))")': 1,
-        # C: `update_point`'s TAGGED landing witness (#7405), the existence
-        # probe for the EDGE half of a write. `:Tag` identity IS its name —
-        # the reconciler MERGEs `(t:Tag {name:$tag})` in the same routine
-        # (`projection/edges.py::_sync_tags`), so a name here cannot name two
-        # carriers the way an Object/Subject name can, and there is no other
-        # coordinate to key on. It returns an aggregate COUNT, never a row, so
-        # it can never select one identity; the caller compares the count to
-        # the requested set and raises on a short landing. Name-keying is
-        # deliberate and narrow: `Tag` is a value node, not an identity family.
-        'rows = proj.g.query( "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) " "WHERE t.name IN $names RETURN count(DISTINCT t.name)", params={"pid": id, "names": _sync_wanted}, ).result_set': 1,
         # #12120 review round 3: the capture twin of the narrowing below — see
         # the near_dup_merge/hosted_api entries. Exactness only; the lookup beside
         # it is the writer's folded union.
@@ -1115,14 +1116,6 @@ _ALLOWED_KEYED = {
         # ADDRESSED (over the folded union) and this read is not reached. It still
         # refuses a spelling that its own key holds twice.
         'rows = g.query( "MATCH (s:Subject {name:$name}) RETURN ID(s), s.id LIMIT 2", params={"name": key}).result_set': 1,
-        # #12120 finding 1: the READ-BACK of the stub `_mint_subject_stub` has just
-        # MERGE'd — it cannot name two carriers, because the mint is guarded by a
-        # folded-union holder probe that returns BEFORE this write when any live
-        # holder exists. It returns the identity of the node the call wrote (the
-        # caller wires by that internal id), and a 2-row answer here is REFUSED
-        # rather than picked. The minted stub is the last name-keyed WRITE in the
-        # tree, migration-gated (owner: S3 identity/resolver).
-        'rows = g.query( "MATCH (s:Subject {name:$name}) RETURN ID(s), s.id LIMIT 2", params={"name": name}).result_set': 1,
         # E: the cascade's Subject-stub FALLBACK anchor (#8398 P1-2). Reached
         # only when no label matched by name — including no `:Subject`, raw OR
         # folded (`_resolve_subject_fold_target` runs first) — so the mint above

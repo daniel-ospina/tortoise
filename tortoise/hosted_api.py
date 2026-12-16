@@ -31,12 +31,12 @@ import re
 import threading
 import time
 import unicodedata
-import uuid
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Hashable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -207,6 +207,7 @@ from tortoise.onboarding import state as _os  # #2001 (W5) canonical FLOW-state 
 # records follow the removes they describe, so a journal-first lane would be a
 # false claim about it.
 from tortoise.projection import (
+    EVENT_ID_IDENTITY_HEAL_META_KEY,  # #15734: runtime `:Event` heal watermark
     DirectCacheWriteRefused,  # #9233: §17.1 refusal is not a crypto failure
     _declares_apply_first_write_lane,
     is_missing_graph_error,  # #2163: absent-graph GRAPH.DELETE family == success
@@ -262,12 +263,12 @@ from tortoise.sdk import (
     _capture_gate_window,  # #4897: strip synthetic markers before the empty/blank gate
     _capture_minted_ids,  # W5 Phase D (#2104): provenance-stamp gate (minted only)
     _capture_redaction_warning,  # #4911: the shared "a secret was redacted" receipt warning
-    _capture_resp_error_split,  # #2335 WI-2: customer error contract (headline/diagnostics)
     _capture_stamp_targets,  # #9350: the ids a guarded provenance stamp WOULD write
     _capture_turn_embeddings,  # #4194: batched local-embedder call for stored turn Points
     _capture_turn_id,  # #3551: the ONE offset-aware turn-id derivation
     _capture_turn_role_text,  # #4675: the inverse of the stored turn format
     _capture_turn_window,  # #1532 D1: shared stored-window truncation
+    _drop_vector_props,  # #15444: the wire shape of a served Point row (no stored vector)
     _emit_capture_observation,  # #2335 WI-1d: observation leg (hosted lane tag)
     _journal_write_failure_warning,  # #4240 F1: the shared "a journal append failed" receipt warning
     _refuse_inconsistent_goal_ending,  # #13065: the status/goalState AGREEMENT refusal, ONE home
@@ -340,8 +341,14 @@ def _error_ref() -> str:
     line carries the SAME id beside the full text, so a report quoting it can
     be matched to the failure it describes. ``err_`` so an id pasted into a
     support ticket reads as a server-side reference, not a key or graph id.
+
+    #16026: the allocator lives in ``tortoise.hosted_errors`` now — the hosted
+    boundary owns it, so every surface (REST, hosted MCP, async jobs) mints ids
+    of ONE shape. This stays as the local name its ~20 call sites already use.
     """
-    return "err_" + uuid.uuid4().hex[:12]
+    from tortoise.hosted_errors import error_ref as _hosted_error_ref
+
+    return _hosted_error_ref()
 
 
 # Embedded-fallback keep-alive: one anchored SDK per namespace (the FIRST
@@ -457,6 +464,18 @@ else:  # pragma: no cover — Python < 3.9
 # The wait-bound refusal's log line and its analytics prop both read ONE closed
 # vocabulary (`read_stages`), so the capture path marks into THAT timeline
 # rather than growing a second instrument that could not publish at all.
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    QueryOmitted as _QueryOmitted,
+)
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    bind_read_refusal as _bind_read_refusal,
+)
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    bind_transport_refusal as _bind_transport_refusal,
+)
+from tortoise.query_refusal import (  # noqa: E402 — grouped with the request seam
+    new_refusal_signal as _new_refusal_signal,
+)
 from tortoise.read_stages import (  # noqa: E402 — grouped with the capture seam
     STAGE_CAPTURE_EXTRACT,
     STAGE_CAPTURE_GATES,
@@ -753,6 +772,126 @@ _NO_JOIN = object()
 #: able to name what it is dropping. Membership is the only strong reference.
 _CAPTURE_TAIL_TASKS: set = set()
 
+# ── #14280: capture work owned by an event loop ────────────────────────────
+# A capture's status writes (phase/terminal), its completion producer and its
+# cleanup writes can outlive the request. The registry below keeps each item
+# attached to the loop that owns it so lifespan shutdown can wait on this
+# loop's work without breathing on a foreign loop, and without cancelling any
+# capture task or worker. Items are removed by their own done callbacks; the
+# callbacks are thread-safe (worker threads finish concurrent futures) and
+# never require a running loop.
+_CAPTURE_WORK_LOCK = threading.Lock()
+_CAPTURE_WORK: dict = {}
+#: The shared shutdown budget for capture work and detached telemetry. At most
+#: five seconds, inside the existing 20 s graceful-shutdown wait.
+_CAPTURE_SHUTDOWN_BUDGET_S = 5.0
+
+
+def _capture_register_work(loop, item) -> None:
+    """Attach one pending capture-work item to its owning loop."""
+    if loop is None:
+        return
+    try:
+        if loop.is_closed():
+            return
+    except Exception:
+        return
+    with _CAPTURE_WORK_LOCK:
+        bucket = _CAPTURE_WORK.get(loop)
+        if bucket is None:
+            bucket = {"items": set(), "waiters": []}
+            _CAPTURE_WORK[loop] = bucket
+        bucket["items"].add(item)
+
+
+def _capture_unregister_work(loop, item) -> None:
+    """Detach a finished item and wake this loop's shutdown waiter."""
+    waiters = []
+    with _CAPTURE_WORK_LOCK:
+        bucket = _CAPTURE_WORK.get(loop)
+        if bucket is None:
+            return
+        bucket["items"].discard(item)
+        if bucket["waiters"]:
+            waiters = bucket["waiters"]
+            bucket["waiters"] = []
+        if not bucket["items"] and not bucket["waiters"]:
+            _CAPTURE_WORK.pop(loop, None)
+    if not waiters or loop is None:
+        return
+    try:
+        if loop.is_closed():
+            return
+    except Exception:
+        return
+
+    def _wake() -> None:
+        for fut in waiters:
+            if not fut.done():
+                fut.set_result(None)
+
+    with suppress(RuntimeError):
+        loop.call_soon_threadsafe(_wake)
+
+
+def _capture_work_waiter(loop):
+    """Register (and return) a loop-side future resolved on work change."""
+    with _CAPTURE_WORK_LOCK:
+        bucket = _CAPTURE_WORK.get(loop)
+        if bucket is None:
+            bucket = {"items": set(), "waiters": []}
+            _CAPTURE_WORK[loop] = bucket
+        waiter = loop.create_future()
+        bucket["waiters"].append(waiter)
+        return waiter
+
+
+def _capture_remove_waiter(loop, waiter) -> None:
+    with _CAPTURE_WORK_LOCK:
+        bucket = _CAPTURE_WORK.get(loop)
+        if bucket is None:
+            return
+        with suppress(ValueError):
+            bucket["waiters"].remove(waiter)
+        if not bucket["items"] and not bucket["waiters"]:
+            _CAPTURE_WORK.pop(loop, None)
+
+
+def _capture_pending_for_loop(loop) -> list:
+    """Live capture-work items owned by ``loop`` (closed loops pruned)."""
+    with _CAPTURE_WORK_LOCK:
+        for lp in list(_CAPTURE_WORK):
+            try:
+                closed = lp.is_closed()
+            except Exception:
+                closed = True
+            if closed:
+                _CAPTURE_WORK.pop(lp, None)
+        bucket = _CAPTURE_WORK.get(loop)
+        items = list(bucket["items"]) if bucket else []
+    active = []
+    for item in items:
+        try:
+            if item.done():
+                _capture_unregister_work(loop, item)
+                continue
+        except Exception:
+            _capture_unregister_work(loop, item)
+            continue
+        active.append(item)
+    return active
+
+
+def _capture_track_future(loop, cfut) -> None:
+    _capture_register_work(loop, cfut)
+    cfut.add_done_callback(lambda f: _capture_unregister_work(loop, f))
+
+
+def _capture_track_task(task) -> None:
+    loop = task.get_loop()
+    _capture_register_work(loop, task)
+    task.add_done_callback(lambda t: _capture_unregister_work(loop, t))
+
 
 def _capture_ack_ceiling_s() -> float:
     """The join's ceiling: the ACK window, CLAMPED to half the transport bound.
@@ -821,22 +960,83 @@ def _write_capture_phase(proj, session_id: str, phase: str, at: str) -> None:
     )
 
 
+def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
+                                diag, sdk, diag_text, attempt) -> None:
+    """Write the terminal capture outcome, then finalize and journal it (#14280).
+
+    Runs on the capture pool as a tracked concurrent future. If the request
+    awaiter is cancelled while this is in flight, the worker still records the
+    successful outcome and emits the diagnostic journal event exactly once; the
+    attempt's completion callback observes that before deciding cleanup.
+    """
+    proj.g.query(
+        "MATCH (s:Session {id:$sid}) "
+        "SET s.capture_ok=$ok, "
+        "    s.capture_extractor=$extractor, "
+        # #14232: the TERMINAL record clears the in-flight phase in
+        # the SAME statement, so there is no instant at which a
+        # session carries a terminal outcome AND a phase (a reader
+        # would have to guess which one is current). FalkorDB deletes
+        # a property SET to null, which is exactly the "in flight no
+        # longer" state — no third sentinel value to interpret.
+        "    s.capture_extraction_phase=NULL, "
+        "    s.capture_extraction_phase_at=NULL, "
+        # #15541: the diagnostic, in the SAME statement as the
+        # outcome it describes — one write, so a crash cannot
+        # leave a session whose outcome is recorded and whose
+        # diagnostic is lost. ``coalesce`` (the SDK lane's own
+        # rule) keeps a previously persisted diagnostic when THIS
+        # attempt collected none; a session that never had one
+        # stays absent, because FalkorDB deletes on ``SET null``.
+        "    s.capture_diagnostics=coalesce($diag, "
+        "s.capture_diagnostics)",
+        params={"sid": session_id, "ok": ok,
+                "extractor": extractor, "diag": diag})
+    if attempt is not None:
+        attempt.mark_finalized()
+    if attempt is not None and diag_text is not None:
+        # #15541: the journal carrier for the property the SET above
+        # wrote. Required, not optional: a raw graph SET on the capture
+        # path with no trailing `SessionRecorded` leaves a journal-only
+        # rebuild with the field absent, mirroring the live coalesce.
+        # Emitted only when a value was collected.
+        try:
+            sdk._emit_event(
+                "SessionRecorded", id=session_id,
+                capture_diagnostics=diag_text)
+        except Exception:  # pragma: no cover - graph hiccup
+            _logger.exception(
+                "capture diagnostic journal append failed (session "
+                "%s) — a journal-only rebuild loses it", session_id)
+
+
 async def _mark_capture_extraction_phase(proj, session_id: str, phase: str,
-                                         now: str) -> None:
-    """Best-effort phase write: a phase must never fail a committed capture."""
+                                         now: str, attempt=None) -> None:
+    """Best-effort phase write: a phase must never fail a committed capture.
+
+    #14280: when the attempt owns this write, its concurrent future is submitted
+    and tracked BEFORE the awaiter yields, so cancelling the awaiter cannot lose
+    the write or let a later cleanup outrun it.
+    """
     try:
         from tortoise.session_projection import SESSION_EXTRACTION_PHASES
         if phase not in SESSION_EXTRACTION_PHASES:
             return
-        await _run_off_loop(_CAPTURE_EXECUTOR, _write_capture_phase,
-                            proj, session_id, phase, now)
+        if attempt is not None:
+            cfut = attempt.submit_status(
+                _CAPTURE_EXECUTOR, _write_capture_phase,
+                proj, session_id, phase, now)
+            await asyncio.wrap_future(cfut)
+        else:
+            await _run_off_loop(_CAPTURE_EXECUTOR, _write_capture_phase,
+                                proj, session_id, phase, now)
     except Exception:  # bookkeeping on a committed record
         _logger.debug("capture phase write failed (session %s)", session_id,
                       exc_info=True)
 
 
 async def _capture_extraction_started(proj, session_id: str, view: dict,
-                                      now: str) -> None:
+                                      now: str, attempt=None) -> None:
     """Say that the worker is now INSIDE the model call (#14232).
 
     No-op unless this request took the deferred lane (``view["armed"]``): the
@@ -862,12 +1062,17 @@ async def _capture_extraction_started(proj, session_id: str, view: dict,
     """
     if not view.get("armed"):
         return
-    await _mark_capture_extraction_phase(proj, session_id, "extracting", now)
+    if attempt is not None:
+        await _mark_capture_extraction_phase(
+            proj, session_id, "extracting", now, attempt=attempt)
+    else:
+        await _mark_capture_extraction_phase(
+            proj, session_id, "extracting", now)
     view["phase"] = "extracting"
 
 
 def _schedule_capture_completion(task, report, slot, proj, session_id,
-                                 state) -> None:
+                                 state, attempt=None) -> None:
     """Finish the capture behind the ACK (#14232).
 
     The ACK has already been sent, so this continuation owns the rest: it awaits
@@ -882,17 +1087,29 @@ def _schedule_capture_completion(task, report, slot, proj, session_id,
     the #3129 window this whole gate exists to close. One owner per phase: the
     request while it can still answer, this continuation after it has.
     """
-    async def _finish() -> None:
-        try:
+    if attempt is None:
+        async def _finish() -> None:
+            try:
+                await report(await task)
+            finally:
+                _capture_slot_finished(slot)
+    else:
+        async def _finish() -> None:
+            # #14280: the attempt's completion callback owns slot completion,
+            # cleanup ordering and pre-start cancellation; the coroutine only
+            # performs the work.
             await report(await task)
-        finally:
-            _capture_slot_finished(slot)
 
     follow = asyncio.create_task(_finish())
     _CAPTURE_TAIL_TASKS.add(follow)
     follow.add_done_callback(_CAPTURE_TAIL_TASKS.discard)
-    follow.add_done_callback(lambda f: _capture_tail_failed(
-        f, proj, session_id, state))
+    _capture_track_task(follow)
+    if attempt is None:
+        follow.add_done_callback(lambda f: _capture_tail_failed(
+            f, proj, session_id, state))
+    else:
+        attempt.bind_task(follow, role="follow")
+        attempt.mark_handed_off()
 
 
 def _capture_slot_finished(slot) -> None:
@@ -1017,6 +1234,333 @@ def _capture_tail_failed(task, proj, session_id, state) -> None:
             "(session %s) — shutdown in the middle of an extraction", session_id)
 
 
+class _CaptureAttempt:
+    """One capture attempt's completion boundary (#14280).
+
+    Every status write (phase and terminal) is submitted through this object and
+    its CONCURRENT future is held until settlement. The attempt stays alive
+    until its producer(s) can submit no more work AND those writes have
+    settled; then it either finalizes (terminal outcome landed) or submits ONE
+    cleanup write (abandoned marker for cancellation, phase clear for an
+    exception / no-outcome exit) once those writers have settled (#16274: the
+    cleanup is scheduled by the last settlement callback instead of blocking
+    the shared marker worker on another session's write). The slot's session
+    key is held across every transition by attaching ``hold_until`` to each
+    submitted future and reserving a counted transition hold before the tail
+    completes the slot.
+    """
+
+    def __init__(self, loop, slot, proj, session_id, state):
+        self.loop = loop
+        self.slot = slot
+        self.proj = proj
+        self.session_id = session_id
+        self.state = state
+        self.lock = threading.RLock()
+        self.status_futures: set = set()
+        self.producer_tasks: set = set()
+        self.producer_open = True
+        self.cancelled = False
+        self.raised = False
+        self.exception: BaseException | None = None
+        self.finalized = False
+        self._finalizer_scheduled = False
+        self._finalizer_future = None
+        self._finalizer_done = False
+        self._finalizer_failure_handled = False
+        self._slot_completed = False
+        self._closed = False
+        self._work_done = False
+        self._logged = False
+        self._handed_off = False
+        self._request_context = contextvars.copy_context()
+        self._transition_hold = False
+        self._deferred_continuation = None
+        self._extraction_task = None
+        _capture_register_work(loop, self)
+
+    # ── registry protocol ────────────────────────────────────────────────
+    def done(self) -> bool:
+        with self.lock:
+            return self._work_done
+
+    def mark_finalized(self) -> None:
+        with self.lock:
+            self.finalized = True
+            self.state["finalized"] = True
+
+    def mark_cancelled(self) -> None:
+        with self.lock:
+            self.cancelled = True
+
+    def mark_raised(self, exc: BaseException | None = None) -> None:
+        with self.lock:
+            self.raised = True
+            if self.exception is None:
+                self.exception = exc
+
+    # ── status writes ────────────────────────────────────────────────────
+    def submit_status(self, executor, fn, *args, **kwargs):
+        with self.lock:
+            if self._closed:
+                raise RuntimeError("capture attempt is closed")
+            cfut = _submit_off_loop(executor, fn, *args, **kwargs)
+            self.status_futures.add(cfut)
+        if self.slot is not None:
+            self.slot.hold_until(cfut)
+        _capture_track_future(self.loop, cfut)
+        cfut.add_done_callback(self._status_done)
+        return cfut
+
+    def _status_done(self, cfut) -> None:
+        continuation = None
+        with self.lock:
+            self.status_futures.discard(cfut)
+            if (not self.status_futures
+                    and self._deferred_continuation is not None):
+                continuation = self._deferred_continuation
+                self._deferred_continuation = None
+        _capture_unregister_work(self.loop, cfut)
+        if not cfut.cancelled():
+            with suppress(Exception):
+                cfut.exception()
+        if continuation is not None:
+            continuation()
+
+    # ── producer tasks ───────────────────────────────────────────────────
+    def bind_task(self, task, *, role: str = "task") -> None:
+        with self.lock:
+            if role == "extraction":
+                self._extraction_task = task
+            self.producer_tasks.add(task)
+        _capture_track_task(task)
+        task.add_done_callback(
+            lambda t, r=role: self._on_producer_done(t, r))
+
+    def mark_handed_off(self) -> None:
+        with self.lock:
+            self.producer_open = False
+            self._handed_off = True
+        self._maybe_schedule_finalizer()
+
+    def finish_inline(self) -> None:
+        with self.lock:
+            self.producer_open = False
+        self._maybe_schedule_finalizer()
+
+    def _on_producer_done(self, task, role: str) -> None:
+        cancelled = task.cancelled()
+        exc: BaseException | None = None
+        if not cancelled:
+            try:
+                exc = task.exception()
+            except asyncio.CancelledError:
+                cancelled = True
+            except BaseException as e:
+                exc = e
+        other = None
+        with self.lock:
+            self.producer_tasks.discard(task)
+            if cancelled:
+                self.cancelled = True
+                if role == "follow":
+                    other = self._extraction_task
+            elif exc is not None:
+                self.raised = True
+                if self.exception is None:
+                    self.exception = exc
+            if (other is not None and other is not task
+                    and not other.done()):
+                with suppress(Exception):
+                    other.cancel()
+        _capture_unregister_work(self.loop, task)
+        self._maybe_schedule_finalizer()
+
+    # ── final completion boundary ────────────────────────────────────────
+    def _maybe_schedule_finalizer(self) -> None:
+        with self.lock:
+            if (self._finalizer_scheduled or self.producer_open
+                    or self.producer_tasks):
+                return
+            self._finalizer_scheduled = True
+            self._closed = True
+            pending_status = bool(self.status_futures)
+            attempted = bool(self.state.get("attempted"))
+            finalized = self.finalized or bool(self.state.get("finalized"))
+            need_cleanup = attempted and not finalized
+            cancelled = self.cancelled
+            kind = "abandon" if cancelled else "clear"
+            lane = self.state.get("lane") or _capture_lane()
+            immediate = not pending_status and not need_cleanup
+            if immediate:
+                self._finalizer_done = True
+                self._work_done = True
+            elif pending_status:
+                # Reserve one counted hold BEFORE exposing the continuation and
+                # before the tail completes, so the session key cannot fall in
+                # the gap between the last status hold and the cleanup hold.
+                if self.slot is not None:
+                    self.slot.reserve_hold()
+                    self._transition_hold = True
+                self._deferred_continuation = (
+                    lambda k=kind, ln=lane: self._submit_finalizer(k, ln))
+        if immediate:
+            self._log_completion_problem(attempted, finalized)
+            _capture_unregister_work(self.loop, self)
+            self._complete_slot_once()
+            return
+        if pending_status:
+            # Complete the tail and any unbound capacity at the original close,
+            # without waiting on the writes; the transition hold keeps the key
+            # and the attempt stays registered until cleanup settles.
+            self._complete_slot_once()
+            return
+        self._submit_finalizer(kind, lane)
+
+    def _log_completion_problem(self, attempted: bool,
+                                finalized: bool) -> None:
+        """Log a completion warning/error only when the outcome warrants it."""
+        with self.lock:
+            if self._logged or not attempted:
+                return
+            cancelled = self.cancelled
+            raised = self.raised
+            exc = self.exception
+            if not (cancelled or raised):
+                return
+            self._logged = True
+        handed_off = self._handed_off
+        if cancelled and not finalized:
+            if handed_off:
+                _logger.warning(
+                    "capture completion CANCELLED before its terminal record "
+                    "(session %s) — shutdown in the middle of an extraction",
+                    self.session_id)
+            else:
+                _logger.warning(
+                    "capture attempt CANCELLED before its terminal record "
+                    "(session %s)", self.session_id)
+        elif raised:
+            if finalized:
+                _logger.error(
+                    "capture completion failed after its terminal record "
+                    "landed (session %s)",
+                    self.session_id, exc_info=exc)
+            elif handed_off:
+                _logger.error(
+                    "capture completion failed after its record landed "
+                    "(session %s) — the client holds an `accepted` receipt; "
+                    "the session's terminal state is the abandoned marker or "
+                    "`capture_ok` is unrecorded",
+                    self.session_id, exc_info=exc)
+            else:
+                _logger.error(
+                    "capture attempt failed before its terminal record "
+                    "(session %s)", self.session_id, exc_info=exc)
+
+    def _submit_finalizer(self, kind: str, lane: str) -> None:
+        # Run the delayed submission and every completion decision under the
+        # original request context, never whichever worker context happened to
+        # complete the last status future.
+        try:
+            self._request_context.run(
+                self._submit_finalizer_in_context, kind, lane)
+        except Exception:
+            _logger.exception(
+                "capture cleanup submit failed (session %s)",
+                self.session_id)
+            self._handle_finalizer_submit_failure()
+
+    def _submit_finalizer_in_context(self, kind: str, lane: str) -> None:
+        def _finalize():
+            # All previously pending status writes have already settled; re-read
+            # the attempt under the lock at execution and never marker a
+            # success.
+            with self.lock:
+                finalized = self.finalized or bool(
+                    self.state.get("finalized"))
+                attempted = bool(self.state.get("attempted"))
+            self._log_completion_problem(attempted, finalized)
+            if finalized or not attempted:
+                return None
+            if kind == "abandon":
+                _capture_abandoned_marker(
+                    self.proj, self.session_id, lane)
+            else:
+                _clear_capture_phase(self.proj, self.session_id)
+            return None
+
+        try:
+            cfut = _submit_off_loop(_CAPTURE_MARKER_EXECUTOR, _finalize)
+        except Exception:
+            _logger.exception(
+                "capture cleanup submit failed (session %s)",
+                self.session_id)
+            self._handle_finalizer_submit_failure()
+            return
+        with self.lock:
+            self._finalizer_future = cfut
+        if self.slot is not None:
+            self.slot.hold_until(cfut)
+        _capture_track_future(self.loop, cfut)
+        # Complete the tail/capacity before registering the finalizer callback:
+        # an immediately-finished finalizer must not unregister the attempt
+        # while its slot transition is still open.
+        self._complete_slot_once()
+        self._release_transition_hold()
+        cfut.add_done_callback(self._on_finalizer_done)
+
+    def _handle_finalizer_submit_failure(self) -> None:
+        with self.lock:
+            if self._finalizer_failure_handled:
+                return
+            self._finalizer_failure_handled = True
+            attempted = bool(self.state.get("attempted"))
+            finalized = self.finalized or bool(
+                self.state.get("finalized"))
+        self._log_completion_problem(attempted, finalized)
+        self._complete_slot_once()
+        self._release_transition_hold()
+        with self.lock:
+            self._finalizer_done = True
+            self._work_done = True
+        _capture_unregister_work(self.loop, self)
+
+    def _release_transition_hold(self) -> None:
+        with self.lock:
+            if not self._transition_hold:
+                return
+            self._transition_hold = False
+            slot = self.slot
+        if slot is not None:
+            slot.release_hold()
+
+    def _on_finalizer_done(self, cfut) -> None:
+        _capture_unregister_work(self.loop, cfut)
+        if not cfut.cancelled():
+            try:
+                exc = cfut.exception()
+            except Exception:
+                exc = None
+            if exc is not None:
+                _logger.error(
+                    "capture cleanup failed (session %s)",
+                    self.session_id, exc_info=exc)
+        with self.lock:
+            self._finalizer_done = True
+            self._work_done = True
+        _capture_unregister_work(self.loop, self)
+
+    def _complete_slot_once(self) -> None:
+        with self.lock:
+            if self._slot_completed:
+                return
+            self._slot_completed = True
+            slot = self.slot
+        if slot is not None:
+            _capture_slot_finished(slot)
+
+
 class _CaptureSlot:
     """One reserved capture slot (#3060).
 
@@ -1044,9 +1588,9 @@ class _CaptureSlot:
     """
 
     __slots__ = (
-        "_cleanup_done",
         "_done",
         "_handed_off",
+        "_pending_holds",
         "_release_lock",
         "_request_done",
         "_session_key",
@@ -1077,8 +1621,9 @@ class _CaptureSlot:
         # Nothing to release, so both sides are trivially satisfied.
         self._session_released = session_key is None
         self._request_done = False
-        # #3129: False while an abandonment-marker write is in flight.
-        self._cleanup_done = True
+        # #3129/#14280: number of submitted status/cleanup futures still in
+        # flight. The key stays held until EVERY one of them settles.
+        self._pending_holds = 0
         self._worker_bound = False
         # #14232: True unless a deferred completion owns the capture; see
         # ``tail_pending``. Default True so every non-deferred lane (and every
@@ -1146,19 +1691,36 @@ class _CaptureSlot:
             self._tail_done = True
             self._release_session()
 
+    def reserve_hold(self) -> None:
+        """Reserve one counted session-key hold without a future (#16274).
+
+        Used to bridge the transition between the last status write settling
+        and the cleanup future's own hold being installed. Under the lock only
+        the counter changes; no callback runs here.
+        """
+        with self._release_lock:
+            self._pending_holds += 1
+
+    def release_hold(self) -> None:
+        """Release one counted hold and re-check the session key."""
+        with self._release_lock:
+            if self._pending_holds > 0:
+                self._pending_holds -= 1
+        self._release_session()
+
     def hold_until(self, cfut) -> None:
         """Keep the session key until this concurrent future lands (#3129).
 
-        Used for the abandonment-marker write: if the key were released first,
-        a same-session retry could be admitted and served the NULL→replay
-        payload the marker exists to prevent.
+        Used for status and cleanup writes: if the key were released first, a
+        same-session retry could be admitted while an older write is still
+        pending. Multiple outstanding futures are counted, so one completing
+        cannot release the key while another can still land (#14280).
         """
-        self._cleanup_done = False
+        self.reserve_hold()
         cfut.add_done_callback(self._cleanup_finished)
 
     def _cleanup_finished(self, _fut=None) -> None:
-        self._cleanup_done = True
-        self._release_session()
+        self.release_hold()
 
     def _release_session(self) -> None:
         """Pop the session key once BOTH the worker and the request are done.
@@ -1177,11 +1739,13 @@ class _CaptureSlot:
         with self._release_lock:
             if self._session_released:
                 return
-            if not self._cleanup_done:
+            if not self._request_done:
+                return
+            if self._pending_holds > 0:
                 return
             if not self._tail_done:
                 return
-            if self._handed_off and not (self._done and self._request_done):
+            if self._handed_off and not self._done:
                 return
             self._session_released = True
         _capture_session_release(self._session_key)
@@ -2956,6 +3520,14 @@ async def _health_probe_loop() -> None:
     never die: a raise here would freeze the reported DB verdict forever.
     """
     while True:
+        # #13722: the host CPU evidence is sampled HERE, on the refresher, and
+        # never in the handler — `/health` reads the cached block (#2850). It is
+        # sampled BEFORE the DB probe so a slow/unreachable store cannot delay
+        # the first reading of a fresh process.
+        try:
+            _monitoring.refresh_capacity()
+        except Exception as exc:  # a refresher must not die
+            _logger.warning("capacity sample failed: %s", exc)
         try:
             await _HEALTH_PROBE.run()
         except asyncio.CancelledError:
@@ -4210,50 +4782,16 @@ async def _lifespan(app):
         # `submit()` with "cannot schedule new futures after shutdown".
         with suppress(Exception):
             await _stop_liveness(app)
-        # #10893: drain the detached telemetry writes. They are NOT awaited by
-        # the request that scheduled them, so a still-pending one would be
-        # destroyed with the loop — losing the last ``last_used_at`` bump before
-        # a deploy, which is the #1854 class (a live credential that looks
-        # never-used gets rotated first). A wedged write must not hold the
-        # shutdown open, and a telemetry drain must never become a shutdown
+        # #10893/#14280: drain THIS loop's remaining capture work AND detached
+        # telemetry writes inside ONE shared bounded deadline. They are NOT
+        # awaited by the request that scheduled them, so a still-pending one
+        # would be destroyed with the loop — losing the last ``last_used_at``
+        # bump (#1854) or a capture's terminal outcome (#14280). A wedged write
+        # must not hold shutdown open, and neither drain may become a shutdown
         # FAILURE — hence the suppression, matching the step above.
         with suppress(Exception):
-            # ⛔ ONLY THIS LOOP'S TASKS, RE-FILTERED INSIDE THE SUPPRESSION. A
-            # lifespan may run more than once in a process (this repo's own
-            # suite does), and a task from a closed loop makes ``asyncio.wait``
-            # raise "Event loop is closed" or pay its full timeout on every
-            # later shutdown. An entry on a CLOSED loop can never settle, so
-            # only that one is dropped; an entry on a LIVE foreign loop is left
-            # alone (see below) — this set is its only strong reference. The
-            # filter is applied here, immediately before the wait, because
-            # another thread's loop can add one between any earlier snapshot and
-            # this call.
             _loop = asyncio.get_running_loop()
-            # ⛔ DROP ONLY UNFINISHABLE ENTRIES, AND BUILD THE WAIT LIST rather
-            # than filtering the SET: a foreign loop that is still RUNNING in
-            # another thread will settle on its own, and this set is the only
-            # strong reference keeping it from being collected before it runs —
-            # removing it would be exactly the silent drop the set exists to
-            # prevent. Only a task whose loop is CLOSED can never settle, so only
-            # that one lingers and only that one is discarded.
-            for _task in list(_DETACHED_TELEMETRY):
-                if _task.get_loop().is_closed():
-                    _DETACHED_TELEMETRY.discard(_task)
-            _waiting = [t for t in _DETACHED_TELEMETRY if t.get_loop() is _loop]
-            if _waiting:
-                _settled, pending = await asyncio.wait(_waiting, timeout=5.0)
-                if pending:
-                    _telemetry_logger.warning(
-                        "shutdown: %d detached telemetry write(s) still pending "
-                        "after 5 s — those last_used_at bumps may be lost. The "
-                        "window is NOT released here (a cancelled submission "
-                        "may still be running in its worker, so a release could "
-                        "double-submit): a CONTINUING process waits out the "
-                        "window, while a restarted one starts with an empty "
-                        "window and bumps on its first request",
-                        len(pending))
-                    for task in pending:
-                        task.cancel()
+            await _drain_shutdown_work(_loop)
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
@@ -4359,7 +4897,22 @@ app.add_middleware(
     # session-auth 503 carries (#3284) — the "retryable, not an outage" signal
     # would exist only for non-browser clients. Starlette emits
     # ``Access-Control-Expose-Headers`` only for listed names.
-    expose_headers=["Retry-After"],
+    #
+    # ⛔ THE EXPORT DISCLOSURE HEADERS ARE THE SAME DEFECT (#16192 review, P2).
+    # ``X-Export-Redacted`` (the POLICY statement) and ``X-Export-Redactions``
+    # (the OUTCOME count) ride every export response, and for
+    # ``format=jsonld|turtle`` the body IS the document — so the header is the
+    # ONLY channel that carries the number. An unexposed header is unreadable to
+    # a cross-origin ``fetch()``, which is exactly the caller class
+    # (``app.premiselabs.co``, allowed at ``_ALLOWED_ORIGINS``) these headers
+    # exist to inform. Literal names, not the constants below: this middleware is
+    # constructed ~35k lines BEFORE ``EXPORT_REDACTIONS_HEADER`` is bound, and
+    # ``tests/test_portable_export.py`` asserts the two stay equal.
+    expose_headers=[
+        "Retry-After",
+        "X-Export-Redacted",
+        "X-Export-Redactions",
+    ],
 )
 
 
@@ -4530,9 +5083,12 @@ _DREAM_QUEUE_TTL_S = 600
 # auth path (`first_api_call` and `_abuse_post_auth`, both awaited on every
 # authenticated request; they ride the bounded ``abuse`` lane now), which
 # shortens no fuse: the shared pool is still unbounded-wait and still
-# `min(32, cpu+4)`. It is not empty of per-request hops — the `/mcp` side still
-# awaits `abuse.check_new_country` there (pre-existing, tracked as #10720) — so
-# read this as "one tenant moved", never "the hazard is gone". While `/health`
+# `min(32, cpu+4)`. It is not empty of per-request hops — the `/mcp` side
+# awaited `abuse.check_new_country` there too until #10720 moved that hook onto
+# the bounded ``abuse`` lane; the shared-pool tenants left on this path are
+# fire-and-forget writes (`/v1/agent/signup/recover`'s
+# `record_recovery`/`check_new_country`) — so read this as "some tenants moved",
+# never "the hazard is gone". While `/health`
 # stays green by design (#2850), nothing would notice. That
 # is the #3060 starvation path relocated, not removed. Dream therefore gets its
 # OWN pool: it can only ever starve itself.
@@ -6533,6 +7089,17 @@ app.add_middleware(InFlightMiddleware)
 #: its record.
 _TRANSPORT_WAIT_BOUND_EXEMPT = frozenset({("POST", "/v1/context")})
 
+#: #16154 — the two exact GET REST reads whose already-finally-refused
+#: queued query input may be omitted. Every other route keeps its work.
+_QUERY_REFUSAL_REST_ROUTES = frozenset({
+    ("GET", "/v1/search"), ("GET", "/v1/issue-insight"),
+})
+
+#: Private sentinel returned by an eligible read callable when it consumed a
+#: final-refusal omission; it distinguishes omitted work from a real offload
+#: domain_error without growing the published offload outcome vocabulary.
+_READ_QUERY_OMITTED = object()
+
 #: The PREFIX exemption — a CLASS, not another instance of the one above, and
 #: deliberately kept separate so the two readings stay distinguishable.
 #:
@@ -6667,6 +7234,7 @@ _WAIT_BOUND_LONG_ROUTES = (
     re.compile(r"^/webhooks/stripe/?$"),
     # whole-graph operations (a full dump, or a whole-graph rebuild)
     re.compile(r"^/v1/organizations/[^/]+/export/?$"),
+    re.compile(r"^/v1/graphs/[^/]+/export/?$"),
     re.compile(r"^/(v1/)?backups(/restore)?/?$"),
     re.compile(r"^/v1/dream/?$"),
     re.compile(r"^/v1/graphs/[^/]+/promote/?$"),
@@ -7502,11 +8070,24 @@ class WaitBoundMiddleware:
         # only for a load THIS request owns — never a concurrent request's.
         from tortoise.embeddings import request_load_owner
         from tortoise.read_stages import request_stages as _bind_read_stages
+        # #16154: bind a data-free per-exchange refusal marker while creating
+        # the app task, only on the two exact GET REST reads and the mounted MCP
+        # surface. On MCP the parent stays inactive until a recognized dispatch
+        # creates its child; REST reads are eligible directly.
+        _refusal_method = str(scope.get("method", "")).upper()
+        _rest_refusal_route = (_refusal_method, route_path) in _QUERY_REFUSAL_REST_ROUTES
+        refusal_signal = None
+        if _rest_refusal_route or _is_jsonrpc_surface(route_path):
+            refusal_signal = _new_refusal_signal()
         owner = object()
         with contextlib.ExitStack() as _bindings:
             _bindings.enter_context(request_load_owner(owner))
             if request_stages is not None:
                 _bindings.enter_context(_bind_read_stages(request_stages))
+            if refusal_signal is not None:
+                _bindings.enter_context(_bind_transport_refusal(refusal_signal))
+                if _rest_refusal_route:
+                    _bindings.enter_context(_bind_read_refusal(refusal_signal))
             task = asyncio.ensure_future(self.app(scope, receive, _guarded_send))
             # #10893 second cycle: the first boundary of the `pre_handler`
             # decomposition — arrival → the handler task EXISTS. After this line
@@ -7735,6 +8316,12 @@ class WaitBoundMiddleware:
                        if request_stages is not None else None)
         wire_stages = (request_stages.wire_snapshot()
                        if request_stages is not None else None)
+        # #16154: both diagnostic views are now preserved. Publish the final
+        # outer refusal on this committed pre-start branch BEFORE handing off
+        # the refusal; streaming continuations, task-done recovery and caller
+        # cancellation never reach this line.
+        if refusal_signal is not None:
+            refusal_signal.publish()
         _emit_wait_bound_breach(org_id or "", safe_route_path,
                                 scope.get("method", ""),
                                 int((time.monotonic() - t0) * 1000),
@@ -8665,6 +9252,33 @@ def _capture_health() -> dict:
     }
 
 
+def _capacity_health() -> dict:
+    """#13722: the host's CPU evidence, as `/health` reports it.
+
+    The block itself is built and windowed by ``monitoring.refresh_capacity``
+    (see its section comment for every field and for why each mechanism has its
+    own figure). This wrapper exists for two reasons only:
+
+    * ``/health`` must answer from MEMORY (#2850). It reads the cached snapshot
+      and samples nothing — the refresher (``_health_probe_loop``) does the
+      reading, so a `/health` under load costs no syscall; and
+    * a monitoring read must never 5xx, and an error arm that carries a
+      different key set is how a consumer binds to a field that exists only on
+      the bad path (the rule ``wait_bound_breaches`` states). The degraded arm
+      here is the SAME block with every reading ``null`` plus ``error``.
+
+    ⛔ It does NOT fold into `status`: a box under CPU pressure is still up, and
+    folding a capacity reading in would make Fly restart a healthy process
+    forever (#10185/#10620). `reasons` names what was true in the sample; it is
+    evidence for correlating `db.latency_ms`, never a verdict.
+    """
+    try:
+        return _monitoring.capacity_snapshot()
+    except Exception as exc:  # a monitoring read must never 5xx
+        return _monitoring.capacity_unavailable(
+            f"capacity unreadable: {type(exc).__name__}")
+
+
 def _change_feed_health() -> dict:
     """#9208: degraded `:GraphEvent` feeds, as `/health` reports them.
 
@@ -8680,19 +9294,25 @@ def _change_feed_health() -> dict:
     deploy's liveness/readiness over a single tenant's graph and (worse)
     restart-loop the worker that holds the only acknowledgement path.
 
-    It carries NO graph names or store identities, only counts per stage. This
-    endpoint is unauthenticated; tenant graph names are not ours to publish, and
-    the operator who needs the name gets it from the authenticated 503 detail,
-    from `event_store.degraded_graphs()` inside the worker, or from the boot
-    logs. Never raises: a health path must always answer.
+    ⛔ EVERY RETURN CARRIES THE SAME KEYS (#15857 review, P2). The three
+    `#15857` fields are computed BEFORE the latch read, because all three helpers
+    swallow their own exceptions and cannot raise: an error return that omitted
+    them would `KeyError` a monitor indexing `change_feed["coverage_refusals"]` on
+    exactly the degraded path where it is looking for an answer — the defect this
+    module names for another block at `_capacity_block`'s sibling rule.
     """
+    mode = _change_feed_mode()
+    mirror_deficits = _mirror_deficit_count()
+    coverage_refusals = _coverage_refusal_report()
     try:
         from tortoise.event_store import degraded_graphs
 
         rows = degraded_graphs()
     except Exception as exc:  # liveness must answer, always
         return {"degraded": False, "feeds": 0, "stages": [],
-                "error": str(exc)[:200]}
+                "error": str(exc)[:200],
+                "mode": mode, "mirror_deficits": mirror_deficits,
+                "coverage_refusals": coverage_refusals}
     stages: dict[str, int] = {}
     for row in rows:
         stages[row["stage"]] = stages.get(row["stage"], 0) + 1
@@ -8701,7 +9321,64 @@ def _change_feed_health() -> dict:
         "feeds": len(rows),
         "stages": [{"stage": k, "feeds": v} for k, v in sorted(stages.items())],
         "error": None,
+        # ── #15857: the coverage gate's own state, beside the latch above ──
+        # The GATE is not the LATCH and the two must not be read as one: `degraded`
+        # above is permanent-until-acknowledged (an event is lost); a coverage
+        # refusal is a REMEASURABLE verdict that clears itself within
+        # `event_record.COVERAGE_TTL_SECONDS` of the record catching up. Publishing
+        # only the first would make a backfill look like it had not worked.
+        "mode": mode,
+        # Counts, never names — same rule as `stages` (this route is
+        # unauthenticated, and tenant graph names are not ours to publish).
+        "mirror_deficits": mirror_deficits,
+        "coverage_refusals": coverage_refusals,
     }
+
+
+def _change_feed_mode() -> str | None:
+    """Which rung of the cutover ladder this worker is on (`#15857`).
+
+    Reported because the gate's answer is only meaningful WITH the rung: `null`
+    or ``graph`` says the coverage gate is not consulted at all, and an operator
+    reading a 503 needs to know which home was asked. An unrecognised value raises
+    at every read by design (`event_record.event_store_mode`), so this reports the
+    refusal as a string rather than 5xxing the health route.
+    """
+    try:
+        from tortoise.event_record import event_store_mode
+
+        return event_store_mode()
+    except Exception as exc:  # noqa: BLE001, RUF100 — health must answer
+        return f"invalid: {type(exc).__name__}"
+
+
+def _mirror_deficit_count() -> int:
+    """How many mirror writes this process has seen REFUSED (`#15857`).
+
+    ⛔ THE COUNT IS REFUSED WRITES, not `(graph, stage)` PAIRS (#15857 review,
+    non-blocking note): `deficits()` returns one row per pair, so
+    ``len(deficits())`` answered "how many distinct kinds of failure" while
+    `.env.example` and this block call it a refused-write count — a number that
+    reads as data loss and is not. The process-local limit is the same one
+    `event_record.deficits` states: a peer worker's deficit is invisible here, and
+    the census — not this count — is the authority on coverage.
+    """
+    try:
+        from tortoise.event_record import deficits
+
+        return sum(int(row.get("lost") or 0) for row in deficits())
+    except Exception:  # noqa: BLE001, RUF100 — health must answer
+        return 0
+
+
+def _coverage_refusal_report() -> dict:
+    """Coverage refusals served by this process, by reason (`#15857`)."""
+    try:
+        from tortoise.event_record import coverage_refusals
+
+        return coverage_refusals()
+    except Exception:  # noqa: BLE001, RUF100 — health must answer
+        return {"total": 0, "reasons": []}
 
 
 def _backup_watcher_health() -> dict:
@@ -8975,6 +9652,7 @@ def _record_health() -> dict:
             record_position_unproven_count,
             record_refusing,
             record_write_applied_count,
+            record_write_failure_cause_counts,
             record_write_failure_counts,
             record_write_failure_durability_counts,
             record_write_retry_outcome_counts,
@@ -8991,6 +9669,12 @@ def _record_health() -> dict:
                 # #14860: present-and-null for the same reason as every key
                 # above — a missing key must not read as "nothing was lost".
                 "record_write_failures_durability": None,
+                # #12822 review P2-2: the cause map is a SIBLING of the split
+                # above and is seeded on this arm for the same reason — a key
+                # present in one arm and absent in the other reads as "no class
+                # of failure has happened", which is the one reading a failed
+                # snapshot must never make (#9548's missing-key class).
+                "record_write_failure_causes": None,
                 "record_write_retries": None,
                 "record_non_journal_skips": None,
                 "record_position_unproven": None,
@@ -9024,6 +9708,12 @@ def _record_health() -> dict:
                 # ``null`` meaning — so a consumer keying on
                 # ``b["degraded_durability"]`` must not raise here.
                 "degraded_durability": None,
+                # #12822 review P2-2: ``degraded_cause`` rides ``degraded`` and
+                # ``degraded_durability`` on this arm too, for the same reason
+                # the durability class is seeded here — a consumer keying on
+                # ``b["degraded_cause"]`` must not raise, and ``.get()`` must
+                # not read absence as "the site named no cause".
+                "degraded_cause": None,
                 # No ``refusing``: nothing was evaluated, so the key is ABSENT
                 # rather than ``None`` (#10648 review P3).
                 "counters_error": reason, "tenancy_error": reason,
@@ -9059,6 +9749,17 @@ def _record_health() -> dict:
         # the ``else`` arm is ABSENT exactly when the snapshot failed, and an
         # absent key reads as "nothing was lost".
         "record_write_failures_durability": None,
+        # #12822: WHY the refused writes failed — the innermost frame carrying a
+        # code, named class + SQLSTATE (`AdminShutdown/57P01`, `QueryCanceled/57014`),
+        # or the innermost frame's own class when NONE in the chain carries one
+        # (⚠️ which layer that names is not part of the contract: the driver's on a
+        # store fault, the allocator's `CursorNotActive` on a mis-armed counter, the
+        # projector's on a post-plan refusal — read the token, do not assume a
+        # source), keyed over
+        # the life of the process. Seeded ``None`` for the #9548 missing-key class
+        # above: an absent key reads as "no class of failure has happened", which
+        # is the one reading a failed snapshot must never make.
+        "record_write_failure_causes": None,
         # #14860 ask 2: the BOUNDED RETRY's own channel. `recovered` is writes the
         # bound SAVED from the map above; `exhausted` is writes that spent it and
         # are counted as lost/lagging like any other refusal.
@@ -9135,6 +9836,11 @@ def _record_health() -> dict:
         # the success arm only when the verdict could be read (``refusal_error``
         # names the other case).
         "degraded_durability": None,
+        # #12822: the newest refusal's CAUSE, beside its durability class. Seeded
+        # ``None`` on the same rule — and it stays ``None`` when the arm that
+        # refused holds no exception (a position refusal, a refused tenant), so
+        # ``None`` here means "the site named no cause", never "healthy".
+        "degraded_cause": None,
         # ⛔ NOT SEEDED HERE (#10648 review P3). WHAT is refusing and HOW LONG
         # AGO is set on the SUCCESS path only — ``{"reason", "age_s"}`` or
         # ``None``. ``degraded`` is this block's boolean; ``refusing`` is its
@@ -9173,6 +9879,12 @@ def _record_health() -> dict:
         # zero-padded set (`{"lost": {}, "lagging": {}, "unstated": {}}`), so a
         # class with no refusals is a real empty dict and never an absent key.
         failures_by_durability = record_write_failure_durability_counts()
+        # #12822: WHY, read in the SAME snapshot (all-or-nothing, like every key
+        # beside it). One token (`write_failed`) covers a connect fault, a
+        # statement fault and a failed commit, whose remedies are three different
+        # things; the class existed only in the platform's log, so the counter
+        # could not be asked — the datum six turns of that issue were blocked on.
+        failure_causes = record_write_failure_cause_counts()
         # #14860: the bounded retry's outcomes, same snapshot.
         retries = record_write_retry_outcome_counts()
         # The sibling keys, not folded into the counter above: a
@@ -9221,6 +9933,7 @@ def _record_health() -> dict:
         # arm — a split published on a different arm than its total is exactly
         # the half-read snapshot this block refuses (#9548 cycles 3-4).
         block["record_write_failures_durability"] = failures_by_durability
+        block["record_write_failure_causes"] = failure_causes
         block["record_write_retries"] = retries
         block["record_non_journal_skips"] = skips
         block["record_position_unproven"] = unproven
@@ -9364,6 +10077,10 @@ def _record_health() -> dict:
             # answer, always" contract every sibling read here keeps.
             block["degraded_durability"] = (
                 refusing.get("durability") if refusing else None)
+            # #12822: the same rule one field over — `.get`, never indexed, so a
+            # stand-in that answers the pre-#12822 shape keeps this read alive.
+            block["degraded_cause"] = (
+                refusing.get("cause") if refusing else None)
             block["degraded_reasons"] = (
                 {reason: failures.get(reason, 0)}
                 if isinstance(reason, str) else {})
@@ -9860,6 +10577,20 @@ async def health():
     (``_embedder_health``'s never-raise branch) returns the SAME key set with
     every value ``null`` plus ``error`` — ``available: null`` therefore means
     "this block could not be read", NOT "the model is unavailable".
+
+    Capacity check (#13722): ``capacity`` publishes the HOST's CPU evidence —
+    windowed cgroup throttling (``throttle.window_share``), CPU steal
+    (``steal.window_pct``), PSI (``pressure``), load per EFFECTIVE cpu, and the
+    conditions those figures name in ``reasons``. It exists because this issue
+    measured ``db.latency_ms`` at 3 -> 241 -> 319 ms and could not adjudicate
+    its own indicator 1 (pool / instance / migration) from outside the process:
+    the block is the datum the "instance saturation" candidate was decided by,
+    and none of it was on any surface. Every figure is WINDOWED between two
+    refresher samples, because a cumulative counter would pin "starved" for the
+    life of the process (#10185/#10620). It is REPORTED, never folded into
+    ``status`` (a box under CPU pressure is still up), and ``reasons`` names
+    what was true in the sample rather than concluding that the store is slow.
+    The handler itself reads it from memory and samples nothing (#2850).
     """
     try:
         db = _HEALTH_PROBE.snapshot()
@@ -10015,7 +10746,17 @@ async def health():
             # helping" rather than "can the dense leg run at all". Reported,
             # never folded into `status`: a backing that is merely batched is not
             # a degraded deployment.
-            "embed_seam": _embed_seam_health()}
+            "embed_seam": _embed_seam_health(),
+            # #13722: the host's CPU evidence — windowed cgroup throttling, CPU
+            # steal, PSI and load, with the conditions they name. It exists
+            # because this issue measured `db.latency_ms` at 3 -> 241 -> 319 ms
+            # and could not adjudicate its own three candidates (pool / instance
+            # / migration) from OUTSIDE the process; the 2026-12-04
+            # re-measurement then found the inflation present on a route that
+            # touches no store at all (`/health` 1.13 s vs a 116-121 ms floor),
+            # i.e. a capacity signature nothing here could name. Reported, never
+            # folded into `status` — see `_capacity_health`'s docstring.
+            "capacity": _capacity_health()}
 
 
 @app.get("/health/ready")
@@ -10616,23 +11357,30 @@ async def get_current_org(request: Request) -> dict:
             # #1623: subscription_status/customer_email (the Stripe webhook's
             # store, #310) ride the same round-trip so the dashboard Billing
             # page can render plan state.
-            "MATCH (t:Team {id: $id}) RETURN t.tier, t.max_users, t.max_graphs, "
+            # #15816: t.auto_inject + default graph auto_inject ride the SAME
+            # round-trip so GET/POST /v1/context pay 0 extra round-trips.
+            "MATCH (t:Team {id: $id}) "
+            "OPTIONAL MATCH (dg:Graph {org_id: $id, kind: 'default'}) "
+            "WHERE coalesce(dg.status, 'active') <> 'deleted' "
+            "RETURN t.tier, t.max_users, t.max_graphs, "
             "t.max_points, t.max_api_keys, t.max_sessions, t.suspended_at, "
             "t.flagged_at, t.email, t.subscription_status, t.customer_email, "
-            "t.graph_name, t.backup_enabled",
+            "t.graph_name, t.backup_enabled, t.auto_inject, dg.auto_inject",
             params={"id": org_id},
         )
         row = org.result_set[0] if org.result_set else None
         if row:
             (tier, mu, mg, mp, mak, _ms, t_suspended, t_flagged, t_email,
              t_sub_status, t_customer_email, t_graph_name,
-             t_backup_enabled) = row
+             t_backup_enabled, t_auto_inject, dg_auto_inject) = row
         else:
             tier, mu, mg, mp, mak, _ms = ("free", None, None, None, None, None)
             t_suspended = t_flagged = t_email = None
             t_sub_status = t_customer_email = None
             t_graph_name = None
             t_backup_enabled = None
+            t_auto_inject = None
+            dg_auto_inject = None
         # #308 (R5): durable suspension check (registry mode — the
         # MemoryAbuseStore registry_write callback wired in
         # supabase_control.get_abuse_store writes these props).
@@ -10646,12 +11394,15 @@ async def get_current_org(request: Request) -> dict:
         # org_{org_id} for provision_tenant/signup-shaped Org nodes that
         # never store graph_name (history review P1).
         graph_namespace = t_graph_name or f"org_{org_id}"
+        graph_auto_inject = dg_auto_inject
         if graph_id:
             g_rows = sdk._get_registry().query(
-                "MATCH (g:Graph {id:$gid, org_id:$tid}) RETURN g.namespace",
+                "MATCH (g:Graph {id:$gid, org_id:$tid}) "
+                "RETURN g.namespace, g.auto_inject",
                 params={"gid": graph_id, "tid": org_id},
             ).result_set
             graph_namespace = g_rows[0][0] if (g_rows and g_rows[0][0]) else None
+            graph_auto_inject = g_rows[0][1] if g_rows else None
         # D2 (epic key model): legacy full-access = deleg NULL + empty scopes.
         legacy_full_access = (delegation_depth is None) and (scopes == [])
         from tortoise.pricing import tier_limits
@@ -10709,6 +11460,9 @@ async def get_current_org(request: Request) -> dict:
                 # #1148: dashboard key-login acceptance. Registry mode
                 # defaults true (selfhost operators control access directly).
                 "dashboard_key_login": True,
+                # #15816: org/graph auto-inject ceiling (None/absent -> True/inherit).
+                "auto_inject": True if t_auto_inject is None else t_auto_inject,
+                "graph_auto_inject": graph_auto_inject,
                 # C1 (#2110) tenancy fields — the resolution point (registry
                 # parity with supabase_control.resolve_api_key). graph_bound
                 # key → Graph node namespace; org-wide (graph_id NULL) →
@@ -11093,6 +11847,9 @@ async def _session_user_org(request: Request, user: dict) -> dict:
         # _check_dashboard_key_login by design, so this lane never consults
         # the flag for enforcement — only the UI renders from it.
         "dashboard_key_login": row.get("dashboard_key_login") is not False,
+        # #15816: org auto-inject ceiling (False or AUTO_INJECT_UNREADABLE preserved;
+        # None/absent defaults to True for drift/legacy rows).
+        "auto_inject": True if row.get("auto_inject") is None else row.get("auto_inject"),
     }
     # #10046: the RECORD tenant for a SESSION/JWT credential. This lane never
     # goes through `resolve_api_key`, so nothing else on it puts the org's
@@ -11129,13 +11886,18 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     _resolved_default_pair = await _cp_offload(
         lambda: default_graph_for_credential(
             cp, org_id, row.get("graph_name"),
-            context="session auth self-heal"),
+            context="session auth self-heal",
+            include_auto_inject=True),
         op="default_graph_row", best_effort=True)
-    _pair_namespace, _pair_row_id = (
-        _resolved_default_pair
-        if isinstance(_resolved_default_pair, tuple)
-        and len(_resolved_default_pair) == 2
-        else (None, None))
+    if isinstance(_resolved_default_pair, tuple) and len(_resolved_default_pair) == 3:
+        _pair_namespace, _pair_row_id, _pair_auto_inject = _resolved_default_pair
+    elif isinstance(_resolved_default_pair, tuple) and len(_resolved_default_pair) == 2:
+        _pair_namespace, _pair_row_id = _resolved_default_pair
+        _pair_auto_inject = None
+    else:
+        from tortoise.supabase_control import AUTO_INJECT_UNREADABLE
+        _pair_namespace, _pair_row_id = (None, None)
+        _pair_auto_inject = AUTO_INJECT_UNREADABLE
     org["default_graph_id"] = (
         _pair_row_id
         if isinstance(_pair_row_id, str) and _pair_row_id
@@ -11144,6 +11906,7 @@ async def _session_user_org(request: Request, user: dict) -> dict:
         _pair_namespace
         if isinstance(_pair_namespace, str) and _pair_namespace
         else row.get("graph_name"))
+    org["graph_auto_inject"] = _pair_auto_inject
     # #1913: post-auth abuse evaluation — the session-JWT lane was the
     # abuse-blind hole (key lanes call _abuse_post_auth in get_current_org /
     # _get_current_org_supabase; session-driven REST calls never recorded an
@@ -13132,113 +13895,52 @@ def _suspended_detail() -> dict:
 # rather than riding ``telemetry``: that pool also carries the UNRECOVERABLE
 # ``billing_notify`` (its ``WebhookEvent`` marker is already committed, so a
 # refused submission is a notification lost for good), and ``check_new_country``
-# holds a PROCESS-GLOBAL lock across a PostgREST round trip, so a cold geo cache
-# — the first request after every restart — could have offered that stall the
-# capacity a billing notify needs. On their own pool the hooks can only ever
-# starve themselves.
+# does a PostgREST round trip on a cold geo cache (its lookup USED to span a
+# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall could have offered
+# that round trip the capacity a billing notify needs. On their own pool the
+# hooks can only ever starve themselves.
 #
 # Delivery is PRESERVED, not traded: ``cancel_on_timeout=False`` (#4456) makes
 # the bound abandon only the AWAIT, so a submission still QUEUED when the bound
 # expires STILL RUNS, and the record lands later instead of vanishing. The only
 # real drop left is a genuinely REFUSED submission (the pool's backlog is
 # full), which is escalated to a rate-limited ERROR line
-# (``_log_abuse_offload_refused``) so a suppression is ATTRIBUTABLE — never
-# silent. That is deliberate: an attacker who can saturate the pool must not be
-# able to suppress their own velocity accounting INVISIBLY.
+# (``monitoring.log_abuse_hook_refused``) so a suppression is ATTRIBUTABLE —
+# never silent. That is deliberate: an attacker who can saturate the pool must
+# not be able to suppress their own velocity accounting INVISIBLY.
 #
 # The bound is short on purpose. These hooks are bookkeeping; a request must not
 # pay seconds for them, and because the bound is delivery-preserving a short one
 # costs LATENCY of the record, never the record itself.
-_ABUSE_OFFLOAD_TIMEOUT_S = 1.0
-
-#: Rate limit for the ``ABUSE_OFFLOAD_REFUSED`` ERROR floor (#10618, the #4456
-#: shape). ONE saturation refuses a hook per request for EVERY tenant — the repo
-#: already ruled against per-drop alert amplification
-#: (``operator_alert._log_shed``), so the line is shed-logged: one per window is
-#: enough to see it.
-_ABUSE_REFUSED_LOG_INTERVAL_S = 60.0
-#: ``None`` = never logged (NOT ``0.0`` — ``time.monotonic()``'s reference point
-#: is undefined, so a fresh-boot clock would suppress every line).
-_LAST_ABUSE_REFUSED_LOG: float | None = None
-_ABUSE_REFUSED_LOG_LOCK = threading.Lock()
-
-
-def _log_abuse_offload_refused(op: str) -> None:
-    """The rate-limited ERROR floor for a REFUSED hook (#10618).
-
-    Without it a refused submission is indistinguishable from routine
-    best-effort telemetry noise — a WARNING at most, and
-    ``record_control_plane_offload`` counts it on the ``bound_miss_refused``
-    outcome, neither of which says an abuse record was LOST for a request the
-    caller got a 200 for. Never raises (a reporting path must not become the
-    failure it reports).
-    """
-    global _LAST_ABUSE_REFUSED_LOG
-    with contextlib.suppress(Exception):
-        now = time.monotonic()
-        with _ABUSE_REFUSED_LOG_LOCK:
-            if (_LAST_ABUSE_REFUSED_LOG is not None
-                    and now - _LAST_ABUSE_REFUSED_LOG
-                    < _ABUSE_REFUSED_LOG_INTERVAL_S):
-                return
-            _LAST_ABUSE_REFUSED_LOG = now
-        _logger.error(
-            "ABUSE_OFFLOAD_REFUSED: %s was REFUSED by the control-plane "
-            "offload seam — the abuse/activation record for this request was "
-            "DROPPED (the abuse pool's backlog is full), so velocity "
-            "accounting is missing a request it served. One line per %.0fs "
-            "window.",
-            op, _ABUSE_REFUSED_LOG_INTERVAL_S)
+#
+# ⛔ THE SEAM ITSELF IS NOT HERE ANY MORE (#10720): it moved to
+# ``monitoring.run_abuse_hook_off_loop`` because `/mcp` carries the SAME
+# per-request hook (``mcp_auth.OrgResolutionMiddleware.dispatch``'s R4 geo
+# check) and ``mcp_auth`` may not import this module — so a copy here would have
+# been two implementations of one contract, free to drift. The bound and the
+# refusal floor are read from ``monitoring`` directly; there is deliberately NO
+# ``_ABUSE_OFFLOAD_TIMEOUT_S`` / ``_log_abuse_offload_refused`` alias left here
+# — a value copy of the bound would be an inert knob (patching it no-ops) and a
+# function alias with no caller is dead surface a reader mistakes for the live
+# one.
 
 
 async def _telemetry_hook_off_loop(fn, *, op: str) -> None:
-    """Run ONE per-request telemetry hook on the BOUNDED ``abuse`` lane.
+    """Run ONE per-request abuse/activation hook on the BOUNDED ``abuse`` lane.
 
-    #10618: never the loop's shared default executor (``min(32, cpu+4)``,
-    unbounded wait — a stalled tenant there parks a request BEFORE its
-    handler). Three properties are deliberate:
+    #10618 built this seam for the REST hooks; #10720 gave it a second caller
+    (`/mcp`) and moved the implementation to ``monitoring`` so both surfaces
+    share ONE copy. See ``monitoring.run_abuse_hook_off_loop`` for the three
+    deliberate properties (``cancel_on_timeout=False`` delivery preservation, a
+    REPORTED refusal, and no per-call line for a bound miss) and for why the
+    callable is wrapped in ``monitoring.confine_context`` per submission.
 
-    * ``cancel_on_timeout=False`` (#4456) makes the short bound
-      DELIVERY-preserving: the bound abandons only the AWAIT, so a submission
-      still QUEUED when it expires STILL RUNS. A saturated pool delays the
-      record; it does not drop it.
-    * A REFUSAL (backlog full — the callable never ran) is the ONE real drop,
-      and it is reported through ``_log_abuse_offload_refused`` (rate-limited)
-      instead of being swallowed.
-    * A BOUND MISS is NOT logged per call. ``_cp_offload(best_effort=True)``
-      emits an unthrottled WARNING on every miss, and this hook runs on EVERY
-      authenticated request — under saturation that would be one WARNING per
-      request, exactly the per-drop amplification the refusal line sheds, and
-      it would bury the one line worth reading. ``run_control_plane_call``
-      still records the miss on the ``bound_miss_running`` outcome and
-      attributes the abandoned work's eventual result (#4456), so nothing is
-      invisible — it is simply metered instead of shouted.
-
-    ⛔ CONTEXT: a pool thread is process-lifetime, so each invocation runs
-    under a FRESH COPY of the submitting context (``monitoring.confine_context``,
-    wrapped per submission because the wrapper binds the context it was created
-    with — #10612/#10642). That reproduces the ``asyncio.to_thread`` copy the
-    hooks relied on (a request's ContextVars are still visible inside the hook)
-    and guarantees a ContextVar set there cannot leak into the NEXT request the
-    worker serves — the same rule ``_graph_offload`` follows. None of today's
-    hook callables touches a ContextVar; this keeps that from becoming a silent
-    trap if one ever does.
-
-    A raise from the callable ITSELF still propagates to the caller's own guard
-    — same as the direct ``to_thread``/``await`` it replaces.
-    ``CancelledError`` is a ``BaseException`` and is untouched.
+    ⛔ Reached through the MODULE (``_monitoring.``), not a from-import binding:
+    a module-level name is captured at import, so a test that patches the seam
+    on ``monitoring`` would not reach this delegation and nothing could assert
+    it (``_monitoring`` is the #2924 call-time-read alias for the same reason).
     """
-    from tortoise.monitoring import ControlPlaneOffloadError
-    try:
-        await run_control_plane_call(
-            confine_context(fn), op=op, pool="abuse",
-            timeout=_ABUSE_OFFLOAD_TIMEOUT_S, cancel_on_timeout=False)
-    except ControlPlaneOffloadError as exc:
-        if exc.refused:
-            _log_abuse_offload_refused(op)
-        # A bound miss is not a drop: the queued submission still runs and the
-        # seam meters its outcome (``bound_miss_running`` + the abandoned-result
-        # callback). Deliberately no per-call line (#10618 review P2).
+    await _monitoring.run_abuse_hook_off_loop(fn, op=op)
 
 
 def _abuse_post_auth_sync(method: str, headers: dict, org: dict) -> None:
@@ -13574,6 +14276,10 @@ class OrgInfoResponse(BaseModel):
     # The Protect-your-account banner + the toggle read this. Registry mode
     # defaults true (selfhost operators control access directly).
     dashboard_key_login: bool = True
+    # #15816: organization-level ceiling for automatic memory injection
+    # (default True). Exposed on /v1/team so the Graphs tab can reflect
+    # Org-OFF > Graph-ON when rendering per-graph overrides.
+    auto_inject: bool = True
     # #3376: per-org backup eligibility — the second half of the sweep
     # predicate (backup_sweep.enumerate_eligible_orgs: ``tier != 'free' AND
     # backup_enabled = true``). Exposed so the Graphs tab's Last-backup column
@@ -13805,6 +14511,11 @@ DEFAULT_ONBOARDING_STATE = {
     # allowlist filter never drops them).
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #16013 (owner decision 2026-12-12, Option 2): tracks whether the user
+    # explicitly continued past Step 4 (Additional data sources) so resumeStep()
+    # lands on Step 4 instead of jumping over it to Done until either a data
+    # source is configured or Step 4 is explicitly reviewed/continued.
+    "data_sources_reviewed": False,
 }
 
 
@@ -14400,6 +15111,80 @@ _DETACHED_TELEMETRY: set[asyncio.Task] = set()
 _telemetry_logger = logging.getLogger("tortoise.api")
 
 
+async def _drain_shutdown_work(loop) -> None:
+    """Wait for this loop's capture work and detached telemetry (#14280).
+
+    ONE monotonic deadline (at most five seconds) is shared from the start, so
+    a slow telemetry write cannot starve capture work or buy a second five
+    seconds. Only work owned by ``loop`` is waited on; foreign live loops are
+    never driven, and closed-loop residue is pruned. Capture work is NEVER
+    cancelled to enforce the wait — the deadline only bounds how long shutdown
+    waits; telemetry keeps its own cancellation/warning policy.
+    """
+    deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
+
+    def _telemetry_pending() -> list:
+        # Drop only unfinishable entries: a task on a closed loop can never
+        # settle. Foreign live-loop tasks stay in the set (it is their only
+        # strong reference) and are simply not waited on here.
+        for _task in list(_DETACHED_TELEMETRY):
+            if _task.get_loop().is_closed():
+                _DETACHED_TELEMETRY.discard(_task)
+        return [t for t in list(_DETACHED_TELEMETRY)
+                if t.get_loop() is loop and not t.done()]
+
+    while True:
+        _telemetry = _telemetry_pending()
+        _capture = _capture_pending_for_loop(loop)
+        if not _telemetry and not _capture:
+            return
+        _remaining = deadline - time.monotonic()
+        if _remaining <= 0:
+            break
+        _waiter = _capture_work_waiter(loop)
+        try:
+            # Re-snapshot AFTER registering the waiter and BEFORE suspending.
+            _telemetry = _telemetry_pending()
+            _capture = _capture_pending_for_loop(loop)
+            if not _telemetry and not _capture:
+                return
+            _awaitables = list(_telemetry)
+            if _waiter is not None:
+                _awaitables.append(_waiter)
+            if _awaitables:
+                await asyncio.wait(
+                    _awaitables, timeout=_remaining,
+                    return_when=asyncio.FIRST_COMPLETED)
+            else:  # pragma: no cover - waiter always exists on a live loop
+                await asyncio.sleep(_remaining)
+        finally:
+            _capture_remove_waiter(loop, _waiter)
+        # Let completion callbacks run before re-checking: a finished task must
+        # not conceal a cleanup submitted by its done callback.
+        await asyncio.sleep(0)
+
+    _telemetry = _telemetry_pending()
+    if _telemetry:
+        _telemetry_logger.warning(
+            "shutdown: %d detached telemetry write(s) still pending "
+            "after 5 s — those last_used_at bumps may be lost. The "
+            "window is NOT released here (a cancelled submission "
+            "may still be running in its worker, so a release could "
+            "double-submit): a CONTINUING process waits out the "
+            "window, while a restarted one starts with an empty "
+            "window and bumps on its first request",
+            len(_telemetry))
+        for task in _telemetry:
+            task.cancel()
+    _capture = _capture_pending_for_loop(loop)
+    if _capture:
+        _logger.warning(
+            "shutdown: %d capture work item(s) still pending after %.1f s — "
+            "incomplete capture drain; remaining capture work was NOT "
+            "cancelled (a stuck writer or failed submit is not a successful "
+            "save)", len(_capture), _CAPTURE_SHUTDOWN_BUDGET_S)
+
+
 def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
                       key_id: str | None = None) -> None:
     """Keep a scheduled telemetry task alive until it settles (#10893).
@@ -14639,8 +15424,9 @@ def _capture_control_plane_unavailable() -> HTTPException:
 
     ⛔ That is a fact about THIS message, not a house rule — do not generalise it.
     Two existing strings in the same per-harness last-error slot keep an em dash
-    of their own: ``_capture_outcome_last_error``'s "session stored, extraction
-    failed — …" and the unexpected-500 arm's "internal capture error — …". They
+    of their own: ``hosted_errors.hosted_capture_last_error``'s "session stored,
+    extraction failed — …" and the unexpected-500 arm's "internal capture error —
+    …". They
     are deliberate and render as two separators on purpose; do NOT "fix" them to
     match this one.
     """
@@ -15783,7 +16569,8 @@ async def create_object(body: CreateObjectRequest, request: Request,
     # off-loop twin takes the same `sdk=` and forwards it to the count (a second
     # `_check_org_limit` beside it would count twice and open two 402 paths).
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the kind must not widen the graph's own approval set. #9572: only a
     # NAMED kind is checked — an absent one is not a kind, and the fold supplies
     # the ``'other'`` default ON CREATE. #9572 review P2: BLANK is not a kind
@@ -15794,6 +16581,9 @@ async def create_object(body: CreateObjectRequest, request: Request,
     _okind = named_kind(body.objectKind)
     if _okind is not None:
         await _require_approved_kind(sdk, _okind, door="create_object")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         props = {}
         if body.status:
@@ -15815,7 +16605,19 @@ async def create_object(body: CreateObjectRequest, request: Request,
         # worker thread so THIS pinned call cannot freeze the single event loop
         # while it runs. Same asyncio.to_thread pattern as /v1/search;
         # response and error semantics are unchanged.
-        node = await asyncio.to_thread(sdk._create_object, body.name, **props)
+        # #16385: thread the off-loop cache-fold verdict into the worker as data
+        # so the record-first writer skips FalkorDB on over-cap and fails closed
+        # with QuotaExceededError on journal-less deployments.
+        def _write_object() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_object(body.name, **props)
+
+        node = await asyncio.to_thread(_write_object)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_object failed")
@@ -15859,21 +16661,35 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     # writes (`_check_org_limit`'s `sdk:` doc) — and the ONE gate is the
     # off-loop twin, forwarding that same `sdk=` to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=True)
     # #5475: the same input constraint as /v1/objects, on the subject door
     # (#9572: only a NAMED kind — see CreateObjectRequest; BLANK is not a kind,
     # per ``kind_fallbacks.named_kind``).
     _skind = named_kind(body.subjectKind)
     if _skind is not None:
         await _require_approved_kind(sdk, _skind, door="create_subject")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sync FalkorDB I/O — off-loaded off the event loop (see
         # create_object above for the pattern and rationale). #9572: forward the
         # kind ONLY when the caller named one, so a bare re-create cannot reset
         # a stored kind to the default.
+        # #16385: thread the off-loop cache-fold verdict into the worker as data.
         _kind = ({"subjectKind": _skind} if _skind is not None else {})
-        node = await asyncio.to_thread(
-            sdk._create_subject, body.name, **_kind)
+
+        def _write_subject() -> dict:
+            with cache_fold_denial_scope(cache_fold):
+                return sdk._create_subject(body.name, **_kind)
+
+        node = await asyncio.to_thread(_write_subject)
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_subject failed")
@@ -15904,7 +16720,15 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+    # #16385: plain POST /v1/points is record-first (`PointAdded`); when
+    # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
+    # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
+    _point_truth_carried = not bool(body.about_object)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
         # I/O — both run in ONE worker thread (a single hand-off keeps the
@@ -15933,13 +16757,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # not clear; `update_knowledge` does.
             if body.goalState is not None:
                 _author_props["goalState"] = body.goalState
-            out = sdk._create_point(
-                content=body.content,
-                kind=body.kind,
-                tags=body.tags,
-                dedup=body.dedup,
-                **_author_props,
-            )
+            with cache_fold_denial_scope(cache_fold):
+                out = sdk._create_point(
+                    content=body.content,
+                    kind=body.kind,
+                    tags=body.tags,
+                    dedup=body.dedup,
+                    **_author_props,
+                )
             if body.about_object:
                 # #1643: ID-based edge (never the name-resolution path, which
                 # mints Subject stubs on miss — #334 class).
@@ -15956,6 +16781,11 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         result = await asyncio.to_thread(_write_point)
     except HTTPException:
         raise
+    except QuotaExceededError as e:
+        raise HTTPException(
+            status_code=402,
+            detail=quota_refusal_payload(e),
+        ) from None
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_point failed")
@@ -15984,24 +16814,25 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `_DREAM_DRAIN_GRAPHS`.)
     # (`_data_sdk` refuses the falsy-namespace org first with 403
     # GRAPH_NOT_FOUND, so that shape is latent rather than live.)
-    _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
-    _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
-                   # graph-bound key → ITS custom graph; org-wide/session →
-                   # the org-keyed drain, which opens the org's DEFAULT graph
-                   # — i.e. the same graph THIS request used, historical or
-                   # promoted
-                   graph_namespace=_dream_ns,
-                   # #9188: the record's tenant for the SAME graph, resolved
-                   # once from THIS request's credential. Nothing else in the
-                   # drain knows it (`_open_sdk` opens a namespace, not a
-                   # tenant), and an armed lane otherwise refuses every
-                   # dream-emitted record `no_tenant`.
-                   record_tenant=_dream_record_tenant(org, _dream_ns),
-                   # #10452 review P2: …and the GRAPH that tenant names, from
-                   # the SAME credential and the same instant, so the drain
-                   # cannot open a different one. I/O-FREE: this is the
-                   # resolver `_data_sdk` opened with on this very request.
-                   default_graph_name=_default_graph_name(org))
+    if cache_fold is None:
+        _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
+        _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
+                       # graph-bound key → ITS custom graph; org-wide/session →
+                       # the org-keyed drain, which opens the org's DEFAULT graph
+                       # — i.e. the same graph THIS request used, historical or
+                       # promoted
+                       graph_namespace=_dream_ns,
+                       # #9188: the record's tenant for the SAME graph, resolved
+                       # once from THIS request's credential. Nothing else in the
+                       # drain knows it (`_open_sdk` opens a namespace, not a
+                       # tenant), and an armed lane otherwise refuses every
+                       # dream-emitted record `no_tenant`.
+                       record_tenant=_dream_record_tenant(org, _dream_ns),
+                       # #10452 review P2: …and the GRAPH that tenant names, from
+                       # the SAME credential and the same instant, so the drain
+                       # cannot open a different one. I/O-FREE: this is the
+                       # resolver `_data_sdk` opened with on this very request.
+                       default_graph_name=_default_graph_name(org))
     # Log audit event
     await _async_audit(
         request, org["org_id"], "point_create",
@@ -16137,27 +16968,40 @@ async def list_points(
     if kind:
         conditions.append("n.pointKind = $kind")
         params["kind"] = kind
-    if tag:
-        # Query via TAGGED edges to :Tag nodes (#215)
-        tag_clause = "-[:TAGGED]->(t:Tag {name:$tag})"
-        params["tag"] = tag
-    else:
-        tag_clause = ""
-    query = (
-        f"MATCH (n:Point){tag_clause} WHERE "
-        + " AND ".join(conditions)
-        + " RETURN properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
-    )
+    def _fetch_rows() -> list:
+        proj = sdk._get_proj()
+        q_conditions = list(conditions)
+        q_params = dict(params)
+        if tag:
+            # Query via TAGGED edges to SKOS Topic :Concepts with downward
+            # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
+            _cids = sdk._resolve_filter_concept_ids(proj, tag)
+            _norm_tag = str(tag).strip().lower()
+            q_params["norm_tag"] = _norm_tag
+            if _cids:
+                tag_clause = "-[:TAGGED]->(tgt)"
+                q_conditions.append(
+                    "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
+                    "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
+                )
+                q_params["cids"] = _cids
+            else:
+                tag_clause = "-[:TAGGED]->(t:Tag)"
+                q_conditions.append("toLower(toString(t.name)) = $norm_tag")
+        else:
+            tag_clause = ""
+        query = (
+            f"MATCH (n:Point){tag_clause} WHERE "
+            + " AND ".join(q_conditions)
+            + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+        )
+        return proj.g.query(query, params=q_params).result_set
+
     # #3718 residual 2: the projection is SYNCHRONOUS FalkorDB (a blocking
     # socket client) — `_get_proj()` opens/attaches it and `g.query` is the
-    # round trip — so BOTH ride one worker hand-off. Nothing between the two
-    # touches thread-unsafe state, and the query string/params were already
-    # built on the loop. #10602: on the dedicated, BOUNDED read lane rather
-    # than the shared default executor (the write handlers keep their own
-    # lanes; this one is the read path's).
-    rows = await _read_offload(
-        lambda: sdk._get_proj().g.query(query, params=params).result_set,
-        op="list_points")
+    # round trip — so BOTH ride one worker hand-off. #10602: on the dedicated,
+    # BOUNDED read lane rather than the shared default executor.
+    rows = await _read_offload(_fetch_rows, op="list_points")
     # The candidate set AS THE PROBE CAN SEE IT — capped at ``limit+1``, so the
     # population is BOUNDED, while the VERDICT (``candidates > returned``) is
     # decided rather than estimated: it is true iff the store held more rows
@@ -16168,7 +17012,11 @@ async def list_points(
     candidates = len(rows)
     results = []
     for r in rows[:limit]:
-        d = r[0]
+        # #15444: `properties(n)` is the STORAGE shape, not the wire shape —
+        # a :Point row carries its stored vector whenever the embedder was
+        # armed. Project through the same rule as the search door (#15429)
+        # so an embedding (and its bookkeeping) never leaves this list route.
+        d = _drop_vector_props(r[0])
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
         results.append(d)
@@ -16247,8 +17095,9 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     ⛔ And coverage is a TWO-FACT conjunction, so no single
     repair clears it: every label a bare id can NAME must be SERVED at parity
     (`record_serve.ENTITY_UNION_JURISDICTION` is the resolver's five labels and
-    this union serves three of them; `Event` AND `Source` are the two it does not,
-    both for want of parity — #9721), AND none of those five may sit in
+    this union serves three of them; `Event` and `Source` are the two it does not,
+    for want of the writer-class gap #15940 and the create-clause parity #9710
+    respectively), AND none of those five may sit in
     `record_serve.ENTITY_UNION_ADDRESS_RESIDUALS` (`Source` does: the record keys
     it `url`, so a bare id does not address it — #13351, a residual that is not
     itself a parity gap but sits on top of one). Nor is the name chosen per label:
@@ -18007,12 +18856,27 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
             # executor, where this 40–80 ms round trip sat behind other tenants'
             # stalls and became a 3.7–14.6 s answer. Same callable, same result;
             # only WHERE it runs changes.
-            results = await _read_offload(
-                lambda: sdk._tortoise_fts_query(
-                    q, limit=limit, read_status_out=status_out,
-                    _truncation_out=trunc_out,
-                    _state_question_out=state_out),
-                op="search")
+            def _search_call():
+                try:
+                    return sdk._tortoise_fts_query(
+                        q, limit=limit, read_status_out=status_out,
+                        _truncation_out=trunc_out,
+                        _state_question_out=state_out)
+                except _QueryOmitted:
+                    # #16154: a private omission is not a failure of the
+                    # offload; return the private sentinel so the seam records
+                    # a completed call, then end this refused branch normally.
+                    return _READ_QUERY_OMITTED
+
+            results = await _read_offload(_search_call, op="search")
+            if results is _READ_QUERY_OMITTED:
+                # Consume the discarded outcome BEFORE iterating results or
+                # reading status/residency fields; the caller already has its
+                # final refusal.
+                return None
+        except _QueryOmitted:
+            # Defensive: the wrapper above consumes it; keep the branch normal.
+            return None
         except HTTPException:
             # #10602 review P1: the read lane's capacity refusal is an
             # ``HTTPException`` (503 ``graph_unavailable``) and it is raised
@@ -18343,6 +19207,8 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
         # Coerce None → True (legacy/registry dicts may omit it; a falsy None
         # would fail the Pydantic bool and 500 every /v1/team call).
         dashboard_key_login=org.get("dashboard_key_login", True) is not False,
+        # #15816: organization-level automatic memory injection ceiling.
+        auto_inject=org.get("auto_inject") not in (False, "unreadable"),
         # #1623: billing surface — subscription state + catalog-resolved
         # price ids (best-effort None/{} when STRIPE_PRICE_IDS is unset).
         subscription_status=org.get("subscription_status"),
@@ -19985,7 +20851,12 @@ async def get_batch(batch_id: str,
     # customer-facing field that reports someone else's work is a leak of
     # activity at best and a false "nothing is running" at worst (review, NB9).
     body["worker"] = {"ceiling": _BATCH_WORKER.ceiling}
-    return body
+    # #16026: every item `reason` passes the hosted boundary — the runner records
+    # the indexer's/driver's own message there, and this is the surface a customer
+    # polls. Curated, actionable reasons pass through unchanged.
+    from tortoise.hosted_errors import sanitize_hosted_batch_body
+
+    return sanitize_hosted_batch_body(org["org_id"], batch_id, body)
 
 
 @app.post("/v1/batches/{batch_id}/cancel")
@@ -20017,6 +20888,12 @@ async def cancel_batch(batch_id: str,
         _logger.exception("batch cancel failed (batch %s)", batch_id)
         raise HTTPException(status_code=503, detail="Batch could not be stopped")  # noqa: B904
     body = _batch_ingest.status_body(batch, items)
+    # #16026: same boundary as the GET — the cancel response is a status payload
+    # too, and an item's reason crosses it exactly the same way (#16026 review
+    # cycle 2: the second door was missed by cycle 1).
+    from tortoise.hosted_errors import sanitize_hosted_batch_body
+
+    body = sanitize_hosted_batch_body(org["org_id"], batch_id, body)
     # ⛔ THE COPY MUST AGREE WITH THE PAYLOAD (#14415 review round 2, NB5). It
     # used to be set unconditionally, so cancelling a batch that had already
     # settled returned `status: completed`, an empty `cancelled_at` — beside the
@@ -21158,12 +22035,14 @@ _DEMO_EPISTEMIC_POINTS = [
 # (pid, pointKind, content, tags)
 _DEMO_PROCEDURAL_POINTS = [
     ("proc_wf1", "workflow",
-     "CONTEXT-INJECTION: Before any coding task, call tortoise_suggest_entry_points() "
-     "to find related context from past sessions and decisions.",
+     "CONTEXT-INJECTION: When prior goals, decisions, or tradeoffs appear relevant, "
+     "call tortoise_search_knowledge() to find related context from past sessions — "
+     "skip if the task is self-contained.",
      ["workflow", "context"]),
     ("proc_wf2", "workflow",
-     "DECISION-CAPTURE: After making a design decision, call tortoise_create_point() "
-     "with kind='decision' so future agents can trace the reasoning chain.",
+     "DECISION-CAPTURE: After making a durable design decision, call "
+     "tortoise_write_question() (or tortoise_create_entity() for standalone claims) "
+     "so future agents can trace the options, evidence, and reasoning chain.",
      ["workflow", "decision"]),
     ("proc_wf3", "workflow",
      "REVIEW-GATE: Before merging any PR, verify that key decisions are filed in Tortoise. "
@@ -21237,13 +22116,9 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        _sync_tags = getattr(proj, "_sync_tags", None)
+        if callable(_sync_tags):
+            _sync_tags(pid, tags)
 
     # ── Episodic Layer — session events ──────────────────────────
     # #3554: the id comes from the ONE declaration (`session_schema.demo_session_id`),
@@ -21362,13 +22237,9 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "conf": confidence,
                     "now": now, "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        _sync_tags = getattr(proj, "_sync_tags", None)
+        if callable(_sync_tags):
+            _sync_tags(pid, tags)
 
     # ── Procedural Layer — workflows ─────────────────────────────
     procedural_points = _DEMO_PROCEDURAL_POINTS
@@ -21381,13 +22252,9 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        _sync_tags = getattr(proj, "_sync_tags", None)
+        if callable(_sync_tags):
+            _sync_tags(pid, tags)
 
     # ── Cross-layer links ────────────────────────────────────────
     # Link epistemic claim to supporting semantic fact
@@ -24018,6 +24885,16 @@ class VolunteerContextRequest(BaseModel):
     min_confidence: float = Field(0.7, ge=0.0, le=1.0)  # SETTLED only — see EOF
     max_pointers: int = Field(3, ge=1, le=5)
     why: bool = True
+    # #15816: automatic injection vs explicit manual read. Defaults to "auto"
+    # (fail-closed) so older hooks/clients omitting the field still obey the
+    # Organization -> Graph server ceiling.
+    intent: Literal["auto", "manual"] = "auto"
+    # #15948: stateless typed continuity & Turn-2+ AX decay inputs (optional,
+    # additive, backward-compatible — older clients omit them cleanly).
+    delivered_ids: list[str] | None = Field(None, max_length=500)
+    turn_index: int | None = Field(None, ge=1, le=10000)
+    session_start_injected: bool = False
+    turn_policy: Literal["balanced", "guardrail_only"] = "balanced"
 
 
 class ContextSubscriptionRequest(BaseModel):
@@ -24101,22 +24978,37 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
     harness — only the capture itself is observed.
     """
     _require_scope(org, "graphs:write", "capture_session")
+    # #14280: resolve the validated REST ID ONCE after scope and BEFORE the
+    # slot reservation, so admission, probe, write, receipt and cancellation all
+    # use the same value — including for server-minted ids. Omission, JSON null
+    # and the empty string mint; a real id (including a padded one) is used
+    # verbatim; the model boundary already refused invalid input. Nothing is
+    # written before admission.
+    from tortoise.ids import mint_session_id
+    _resolved_session_id = body.session_id or mint_session_id()
     try:
         # #3060: reserve ADMISSION before ANY state is written. Reserving (not
         # merely checking) bounds the queue under a concurrent burst, and a
         # 429 here cannot leave a half-created Session behind.
-        slot = _reserve_capture_slot(_capture_session_key(org, body.session_id))
+        slot = _reserve_capture_slot(
+            _capture_session_key(org, _resolved_session_id))
         # #3129: the impl records whether an ATTEMPT started and whether it
         # FINALIZED (recorded its outcome). If the request is cancelled between
         # the two, the Session would be left at `capture_ok=NULL`, which the
         # replay rule reads as "presumed captured" — a later same-session retry
         # would then be served 200 + a receipt with 0 turns extracted, forever.
-        _state: dict = {}
+        _state: dict = {"resolved_session_id": _resolved_session_id}
         try:
-            return await _capture_session_impl(body, request, org, slot=slot,
-                                               state=_state)
+            return await _capture_session_impl(
+                body, request, org, slot=slot, state=_state)
         except asyncio.CancelledError:
-            if _state.get("attempted") and not _state.get("finalized"):
+            _attempt = _state.get("attempt")
+            if _attempt is not None:
+                # The attempt's own completion boundary sequences any pending
+                # status write before the cleanup choice and holds the key.
+                _attempt.mark_cancelled()
+                _attempt.finish_inline()
+            elif _state.get("attempted") and not _state.get("finalized"):
                 # Off the loop (a dead graph socket would otherwise stall the
                 # liveness path), with the session key HELD until it lands:
                 # `hold_until` gates `slot.release()` in the finally below, so
@@ -24125,7 +25017,7 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                 try:
                     slot.hold_until(_submit_off_loop(
                         _CAPTURE_MARKER_EXECUTOR, _capture_abandoned_marker,
-                        _state.get("proj"), body.session_id,
+                        _state.get("proj"), _resolved_session_id,
                         _state.get("lane") or _capture_lane()))
                 except Exception:  # pragma: no cover - pool shut down
                     _logger.exception("abandoned-capture marker submit failed")
@@ -24150,25 +25042,34 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                     _observed_capture_harness(
                         org, body.harness,
                         await _stored_session_harness(
-                            org, body.session_id)),
+                            org, _resolved_session_id)),
                     e.detail)
             except Exception:
                 logging.getLogger("tortoise.api").exception(
                     "capture last-error state write failed (non-fatal)")
         raise
-    except Exception:
+    except Exception as e:
         # Review PR #1827: an unexpected 500 inside the impl must not leave a
         # STALE last-error on the dashboard — record a generic detail, then
         # re-raise (never swallow).
-        logging.getLogger("tortoise.api").exception(
-            "session capture failed (unexpected error)")
+        # #16026: the exception's own text never reaches the dashboard sub-line
+        # (it is a public surface): it goes to the log/Sentry with a ref, and the
+        # customer gets the ref to quote.
+        from tortoise.hosted_errors import record_hosted_fault
+
+        _ref = record_hosted_fault(
+            surface="session_capture_unexpected", raw=e,
+            org_id=org.get("org_id"), session_id=_resolved_session_id,
+            exc_info=True)
         try:
             _record_capture_last_error(
                 org["org_id"],
                 _observed_capture_harness(
                     org, body.harness,
-                    await _stored_session_harness(org, body.session_id)),
-                "internal capture error — see server logs")
+                    await _stored_session_harness(
+                        org, _resolved_session_id)),
+                f"internal capture error ({_ref}) — quote this reference if "
+                f"you report this")
         except Exception:
             logging.getLogger("tortoise.api").exception(
                 "capture last-error state write failed (non-fatal)")
@@ -24189,7 +25090,9 @@ _SWEEP_EVENT_DELETE_CYPHER = (
     "WITH count(s) AS present "
     "WHERE present = 0 "
     "MATCH (e:Event) WHERE e.eventId = $eid DETACH DELETE e "
-    "RETURN count(e)"
+    "WITH e, e.eventId AS eid "
+    "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DELETE pin "
+    "RETURN count(DISTINCT e)"
 )
 
 
@@ -24700,9 +25603,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # site and `extractor_v2`'s were the two hand-copies the ids.py helper
     # subsumes. A blank `body.session_id` never reaches here: `SessionRequest`
     # refuses it at the boundary (`_non_blank_session_id`).
-    from tortoise.ids import mint_session_id
+    resolved_session_id = (
+        state.get("resolved_session_id") if state is not None else None)
+    if resolved_session_id is not None:
+        session_id = resolved_session_id
+    else:
+        from tortoise.ids import mint_session_id
 
-    session_id = body.session_id or mint_session_id()
+        session_id = body.session_id or mint_session_id()
     now = datetime.now(UTC).isoformat()
     sdk, proj, session_row = await _capture_session_probe_off_loop(
         org, session_id)
@@ -24832,7 +25740,19 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 lambda: count_org_usage(org["org_id"], "points", sdk=sdk),
                 op="count_org_usage")
         except QuotaCheckError as e:
-            raise HTTPException(status_code=500, detail=f"Quota check failed: {e}")  # noqa: B904
+            # #16026: a quota-COUNT failure is a server-side fault — the
+            # exception's own text can name the store, the query or the plan
+            # table. Fail closed with a ref the customer can quote; the text
+            # goes to the log/Sentry beside it.
+            from tortoise.hosted_errors import record_hosted_fault
+
+            _ref = record_hosted_fault(
+                surface="capture_quota_check", raw=e,
+                org_id=org.get("org_id"), session_id=body.session_id)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Quota check failed ({_ref}). Quote the reference if "
+                       f"you report this.") from e
         max_points = org.get("max_points")
         if max_points is None:
             # #1859 P3-2 review (P4): the dict builders now guarantee
@@ -24930,8 +25850,16 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             raise HTTPException(
                 status_code=402, detail=quota_refusal_payload(e)) from None
         except QuotaCheckError as e:
+            # #16026: same fail-closed shape as the points-count gate above.
+            from tortoise.hosted_errors import record_hosted_fault
+
+            _ref = record_hosted_fault(
+                surface="capture_cohort_cost_gate", raw=e,
+                org_id=org.get("org_id"), session_id=body.session_id)
             raise HTTPException(
-                status_code=500, detail=f"Quota check failed: {e}") from None
+                status_code=500,
+                detail=f"Quota check failed ({_ref}). Quote the reference if "
+                       f"you report this.") from None
 
     # ⚠️ #10133 — the SAME VACUOUS PROXY the commit lane lost in #4051: since
     # #4010 every resolver supplies `max_sessions: None`, so the COUNTING half
@@ -25496,6 +26424,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # happened: the inline lanes finish before any reader could observe one, and
     # two extra graph round trips they cannot observe would be pure cost.
     _capture_phase_view = {"phase": "queued", "armed": False}
+    attempt = None
 
     async def _extract_capture() -> dict:  # the extraction lane
         """The post-record half of a capture: extract, then report what happened.
@@ -25636,7 +26565,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # #14232: the worker is entering the model call — say so on the
                 # record (no-op for the inline lanes; see the helper).
                 await _capture_extraction_started(
-                    proj, session_id, _capture_phase_view, now)
+                    proj, session_id, _capture_phase_view, now,
+                    attempt=attempt)
                 # #3060: same invariant as the v2 branch below — this extractor is
                 # synchronous (model calls included), so it must never run on the
                 # event loop, and never on the shared default pool either.
@@ -25648,7 +26578,20 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # 503 (mirrors the v2 branch below; belt-and-braces so an
                 # inner/outer drift never 500s, #1468). A keyless request never
                 # reaches here — it skips extraction entirely (#3892).
-                raise HTTPException(status_code=503, detail=str(e)) from e
+                # #16026: the ValueError's own text is the ADAPTER's provider
+                # message — it names DEEPSEEK_API_KEY / OPENROUTER_API_KEY and
+                # the switch that drifted, i.e. a server-config fact, not
+                # anything the tenant can act on. Fail closed with a ref.
+                from tortoise.hosted_errors import record_hosted_fault
+
+                _ref = record_hosted_fault(
+                    surface="capture_extract_m2", raw=e,
+                    org_id=org.get("org_id"), session_id=body.session_id)
+                raise HTTPException(
+                    status_code=503,
+                    detail=("Extraction service is temporarily unavailable "
+                            f"({_ref}). Please retry shortly or quote this "
+                            "reference if you report this.")) from e
         else:
             if state is not None:
                 state["attempted"] = True
@@ -25722,12 +26665,25 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # See tests/test_capture_loop_responsiveness.py.
                 # #14232: seen as `extracting` from any reader's side from here on.
                 await _capture_extraction_started(
-                    proj, session_id, _capture_phase_view, now)
+                    proj, session_id, _capture_phase_view, now,
+                    attempt=attempt)
                 extracted, meta = await _run_capture_bounded(
                     slot, sdk._extract_session_v2,
                     extraction, session_id, now, master=tenant_master)
             except ValueError as e:
-                raise HTTPException(status_code=503, detail=str(e)) from e
+                # #16026: fail closed (see the M2 twin above) — this ValueError
+                # is the extractor adapter's provider-gate drift, whose text
+                # names server-side key/switch state.
+                from tortoise.hosted_errors import record_hosted_fault
+
+                _ref = record_hosted_fault(
+                    surface="capture_extract_v2", raw=e,
+                    org_id=org.get("org_id"), session_id=body.session_id)
+                raise HTTPException(
+                    status_code=503,
+                    detail=("Extraction service is temporarily unavailable "
+                            f"({_ref}). Please retry shortly or quote this "
+                            "reference if you report this.")) from e
 
         # The lane's RESULT, handed to the report half. A dict rather than a
         # tuple because the three names are read by name everywhere below and a
@@ -25771,31 +26727,36 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # additive warnings are collected separately and folded into the same
         # fail-closed surface (never a silent drop).
         extraction_warnings.extend(_capture_source_warnings)
-        if not session_existed or retry_failed_capture:
-            # #2444: partial-extraction failures are the product's live error surface —
-            # surface them to Sentry (when enabled) with org/session context so an
-            # agent (or the inbound intake) can act on recurring signatures.
-            if extraction_errors:
-                try:
-                    from tortoise.sentry import capture_message as _sentry_msg
+        # #16026: the hosted boundary for this capture's errors. Computed ONCE
+        # here, from the raw list the extraction produced, because every consumer
+        # below (the receipt, the per-harness dashboard sub-line) must read the
+        # SAME sanitized answer — two independent sanitizations would let the
+        # receipt and the status line disagree about one fault. The raw text goes
+        # to the log/Sentry with the ref; the customer sees curated headlines, a
+        # ref, and `diagnostics: []`.
+        from tortoise.hosted_errors import (
+            hosted_capture_last_error,
+            sanitize_hosted_capture_errors,
+            sanitize_hosted_capture_stats,
+            sanitize_hosted_capture_warnings,
+        )
 
-                    _sentry_msg(
-                        f"capture extraction errors: {len(extraction_errors)} on session",
-                        level="warning",
-                        tags={
-                            "org_id": str(org.get("org_id", "")),
-                            "session_id": str(session_id or ""),
-                            "error_count": str(len(extraction_errors)),
-                        },
-                    )
-                except Exception:  # noqa: BLE001, RUF100 — capture must never break the API
-                    pass
-            # #2031 review: surface the tenant-vocab degradation as an additive
-            # capture warning (set by the v2 branch's fail-open path) — the
-            # default vocabulary produces no minted kinds to flag, so a log line
-            # alone would leave the degradation response-invisible.
-            if tenant_vocab_warning:
-                extraction_warnings.append(tenant_vocab_warning)
+        safe_errors, _safe_diagnostics, capture_error_ref = (
+            sanitize_hosted_capture_errors(
+                extraction_errors, org_id=org.get("org_id"),
+                session_id=session_id))
+        # #2444: partial-extraction failures are the product's live error
+        # surface. They reach Sentry (when enabled) from
+        # `sanitize_hosted_capture_errors` above — now WITH the raw text and the
+        # `error_ref` correlation, which the old `error_count`-only block here
+        # deliberately withheld (#16026).
+        # #2031 review: surface the tenant-vocab degradation as an additive
+        # capture warning (set by the v2 branch's fail-open path) — the default
+        # vocabulary produces no minted kinds to flag, so a log line alone would
+        # leave the degradation response-invisible.
+        if tenant_vocab_warning and (
+                not session_existed or retry_failed_capture):
+            extraction_warnings.append(tenant_vocab_warning)
 
         # Ontology v3.1 §4.5/§3.2 (#7882): also create an episodic :Event node
         # (eventKind: sessionCaptured) and stamp its eventId onto the extracted
@@ -26283,7 +27244,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                         "WITH count(s) AS present "
                         "WHERE present = 0 "
                         "MATCH (p:Point) WHERE p.id IN $ids DETACH DELETE p "
-                        "RETURN count(p)",
+                        # A nonempty sweep journals the full set below, including
+                        # record-only turns. The guard must also gate their pins.
+                        "WITH count(p) AS removed WHERE removed > 0 "
+                        "UNWIND $ids AS pid "
+                        "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + pid}) DELETE pin "
+                        "RETURN coalesce(max(removed), 0)",
                         params={"sid": session_id, "ids": point_ids},
                     )
                     # #7951: journal the sweep ONLY when the guarded delete
@@ -26352,7 +27318,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     "WITH count(s) AS present "
                     "WHERE present = 0 "
                     "MATCH (src:Source {url:$url}) DETACH DELETE src "
-                    "RETURN count(src)",
+                    "WITH src, coalesce(src.id, src.url) AS srcId "
+                    "OPTIONAL MATCH (pin:Meta {key:'skos:Source:' + srcId}) DELETE pin "
+                    "RETURN count(DISTINCT src)",
                     params={"sid": session_id, "url": f"session:{session_id}"},
                 )
                 source_removed = bool(
@@ -26933,17 +27901,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # a detail.
         _attempted_extraction = (
             not store_only and (not session_existed or retry_failed_capture))
-        try:
-            _record_capture_last_error(
-                org["org_id"], capture_harness,
-                _capture_outcome_last_error(extraction_errors, skipped)
-                if (not _capture_ok and _attempted_extraction) else None)
-        except Exception:
-            import logging
-            logging.getLogger("tortoise.api").exception(
-                "capture last-error state write failed (non-fatal)")
-            extraction_warnings.append(
-                "capture last-error state write failed (non-fatal)")
         # #3892: what THIS attempt RECORDS on the Session. A keyed attempt records
         # its real outcome + lane, exactly as before. A KEYLESS attempt records
         # capture_ok=False + lane "none" (no extraction lane ran) — recording
@@ -27003,6 +27960,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # legacy-replay instead of re-attempting. Additive warning names the
             # residue.
             _terminal_written = True
+            _diag_text = None
             try:
                 # ⛔ #10893 (second cycle): a graph round trip INLINE on the single
                 # uvicorn worker until now — the LAST one on this handler's tail.
@@ -27010,37 +27968,28 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # same non-fatal arm.
                 _diag_text = _capture_diagnostics_stored(
                     _diagnostics_collected)
-                await _run_off_loop(
-                    _CAPTURE_EXECUTOR,
-                    lambda: proj.g.query(
-                        "MATCH (s:Session {id:$sid}) "
-                        "SET s.capture_ok=$ok, "
-                        "    s.capture_extractor=$extractor, "
-                        # #14232: the TERMINAL record clears the in-flight phase in
-                        # the SAME statement, so there is no instant at which a
-                        # session carries a terminal outcome AND a phase (a reader
-                        # would have to guess which one is current). FalkorDB deletes
-                        # a property SET to null, which is exactly the "in flight no
-                        # longer" state — no third sentinel value to interpret.
-                        "    s.capture_extraction_phase=NULL, "
-                        "    s.capture_extraction_phase_at=NULL, "
-                        # #15541: the diagnostic, in the SAME statement as the
-                        # outcome it describes — one write, so a crash cannot
-                        # leave a session whose outcome is recorded and whose
-                        # diagnostic is lost. ``coalesce`` (the SDK lane's own
-                        # rule) keeps a previously persisted diagnostic when THIS
-                        # attempt collected none; a session that never had one
-                        # stays absent, because FalkorDB deletes on ``SET null``.
-                        "    s.capture_diagnostics=coalesce($diag, "
-                        "s.capture_diagnostics)",
-                        params={"sid": session_id, "ok": _capture_ok_record,
-                                "extractor": _capture_extractor_record,
-                                "diag": _diag_text}))
+                if attempt is not None:
+                    cfut = attempt.submit_status(
+                        _CAPTURE_EXECUTOR, _run_capture_terminal_write,
+                        proj, session_id, _capture_ok_record,
+                        _capture_extractor_record, _diag_text, sdk,
+                        _diag_text, attempt)
+                    await asyncio.wrap_future(cfut)
+                else:
+                    # Direct/MCP callers without an attempt keep the legacy
+                    # inline path unchanged, sharing the one terminal-write
+                    # statement (and its Cypher census site).
+                    await _run_off_loop(
+                        _CAPTURE_EXECUTOR, _run_capture_terminal_write,
+                        proj, session_id, _capture_ok_record,
+                        _capture_extractor_record, _diag_text, sdk,
+                        _diag_text, None)
             except Exception as exc:  # pragma: no cover - graph hiccup
                 _terminal_written = False
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
-            if _terminal_written and _diag_text is not None:
+            if (attempt is None and _terminal_written
+                    and _diag_text is not None):
                 # #15541: the journal carrier for the property the SET above
                 # wrote. ⛔ REQUIRED, not optional: a raw graph SET on the capture
                 # path with no trailing `SessionRecorded` leaves a journal-only
@@ -27116,20 +28065,67 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             _capture_relations_dropped(meta), _capture_relations_stated(meta))
         if _capture_connection_nudge:
             extraction_warnings.append(_capture_connection_nudge)
+        # ⛔ #16026: the ONLY place the warnings are sanitized, and it is HERE —
+        # immediately before the receipt is built — because this tail appends
+        # warnings all the way down to the last block above (the tenant-vocab
+        # notice, the write-verb enrichment residue, the `capture_ok` state-write
+        # failure, the redaction/journal notices, the connection nudge).
+        # Sanitizing any earlier would leave every later append unscreened;
+        # sanitizing per-append would give one fault many refs.
+        extraction_warnings, _warning_ref = sanitize_hosted_capture_warnings(
+            extraction_warnings, org_id=org.get("org_id"),
+            session_id=session_id, ref=capture_error_ref)
+        if _warning_ref and not capture_error_ref:
+            capture_error_ref = _warning_ref
+        # ⛔ #16026: `stats` gets the same treatment — the extractor folds a RAW
+        # `TypeName: …` into `stats.partial_gap_fill.error` on exactly the failure
+        # the receipt's `errors` are sanitized for, so leaving it would re-publish
+        # the leak in a sibling field (review cycle 1, P1).
+        _stats_out, _stats_ref = sanitize_hosted_capture_stats(
+            meta.get("stats") or {}, org_id=org.get("org_id"),
+            session_id=session_id, ref=capture_error_ref)
+        if _stats_ref and not capture_error_ref:
+            capture_error_ref = _stats_ref
+        # ⛔ AND the per-harness sub-line is written HERE, after every ref is
+        # known — it used to be written ~190 lines earlier, so a capture whose
+        # only fault was a late warning published an `error_ref` on the receipt
+        # while the dashboard sub-line carried none, i.e. the two surfaces of one
+        # fact disagreed (review cycle 1, P3). Nothing between the old site and
+        # this one reads the sub-line, and the #3520 rule it encodes is unchanged:
+        # ONE write per request, with a detail only for a genuine attempt that did
+        # not fully succeed.
+        try:
+            _record_capture_last_error(
+                org["org_id"], capture_harness,
+                hosted_capture_last_error(
+                    safe_errors, skipped, error_ref=capture_error_ref)
+                if (not _capture_ok and _attempted_extraction) else None)
+        except Exception:
+            _logger.exception(
+                "capture last-error state write failed (non-fatal)")
+            extraction_warnings.append(
+                "capture last-error state write failed (non-fatal)")
         resp = {"session_id": session_id, "turns": len(body.conversation),
                 "extracted": len(extracted), "points": extracted,
                 "surfaced": surfaced,
                 "extraction_mode": effective_mode,
-                # #2335 WI-2: customer error contract — headline errors + raw
-                # diagnostics (byte-parity with the sdk receipt).
-                "errors": _capture_resp_error_split(extraction_errors)[0],
+                # #2335 WI-2: customer error contract — curated headlines only on
+                # a hosted response. #16026: `diagnostics` stays PRESENT and is
+                # ALWAYS empty here — its raw strings are the leak (they ride the
+                # log/Sentry beside `error_ref` instead).
+                "errors": safe_errors,
                 "warnings": extraction_warnings,
-                "diagnostics": _capture_resp_error_split(extraction_errors)[1],
+                "diagnostics": [],
+                # #16026: the ref a customer can quote — published only when a
+                # fault actually happened, so a clean capture carries none.
+                **({"error_ref": capture_error_ref}
+                   if capture_error_ref else {}),
                 # #2335 WI-2: the report hook (bug_report.yml placeholder -> 2409).
                 **({"report_url": REPORT_HOOK_URL} if extraction_errors else {}),
                 # #2335 WI-1a: the hosted receipt carries the extractor
                 # telemetry (sdk meta stats - real on v2, {} on replayed/M2).
-                "stats": meta.get("stats") or {},
+                # #16026: through the boundary — see `_stats_out` above.
+                "stats": _stats_out,
                 # #15541: the #15473 capture diagnostic, under its OWN key — the
                 # SAME object `GET /v1/sessions/<id>` serves for this session
                 # (both are `sdk._capture_diagnostics` over the same witness).
@@ -27245,142 +28241,176 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # zero-write replay (#1727) never call the model, so their tail is already
     # inside the budget and deferring them would be pure churn — and a replay
     # must not arm anything at all (#3129's guard, cited below).
-    if request is None or store_only or (session_existed and not retry_failed_capture):
-        return await _report_capture(await _extract_capture())
-
-    # ⛔ #3129 — ARM THE ABANDONED-CAPTURE MARKER, and arm it HERE, where the
-    # attempt is KNOWN to be genuine (`not store_only` and fresh-or-retry, the
-    # same predicate the lane branches use). Hoisting this unconditionally
-    # above the branch chain would arm it for a REPLAY too, whose `finalized` is
-    # never set (`_record_session_state` is False there) — so a cancelled task
-    # would write `capture_ok=false` over an already-PROCESSED session, and the
-    # next re-POST would take the #2335 TRUE-retry and re-extract on top of it.
-    # The lane is recorded so the marker names the extractor that really ran.
     if state is not None:
-        state["attempted"] = True
-        state["proj"] = proj
-        state["lane"] = _capture_lane()
+        try:
+            _attempt_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _attempt_loop = None
+        attempt = _CaptureAttempt(
+            _attempt_loop, slot, proj, session_id, state)
+        state["attempt"] = attempt
 
-    # The phase the RECORD carries while the tail runs: `queued` from here until
-    # the worker picks the job up, `extracting` once it is inside the model call.
-    # Persisted (not just returned) because the read surfaces serve it to a
-    # caller polling `GET /v1/sessions/{id}` — a receipt alone would tell only
-    # the client that asked, and #2952's rule is that a queued/extracting session
-    # SAYS SO wherever it is read. Best-effort: a phase write must never fail a
-    # capture whose record already landed.
-    _capture_phase_view["armed"] = True
-    await _mark_capture_extraction_phase(proj, session_id, "queued", now)
-
-    # ⛔ ONE OWNER for capacity from here on. `hand_off()` before the task is
-    # created, because the endpoint's teardown runs `slot.release()` when the
-    # ack returns: without the hand-off that release decrements a slot the
-    # worker has not finished with, and the later `worker_done` decrements a
-    # SECOND time — a capacity UNDER-count, i.e. more captures admitted than
-    # `_CAPTURE_MAX_IN_FLIGHT` allows (#3060's ceiling is what makes this lane
-    # refuse instead of queueing without bound).
-    slot.hand_off()
-    slot.tail_pending()
-
-    task = asyncio.create_task(_extract_capture())
-    # A `create_task` future that nothing references can be garbage-collected
-    # mid-flight; the registry is the only thing that keeps it alive, and it is
-    # how a shutdown can name what it is waiting on.
-    _CAPTURE_TAIL_TASKS.add(task)
-    task.add_done_callback(_CAPTURE_TAIL_TASKS.discard)
-    # ⛔ THE TASK OWNS THE SLOT, not merely the extraction future. `hand_off()`
-    # above already told the request side to stop accounting, so if this task
-    # dies BEFORE `_run_capture_bounded` submits — a cancel at the first await,
-    # a dispatch failure (`_submit_off_loop` raises on a shut-down / broken
-    # pool), an exception on the lane — nothing else would ever run
-    # `worker_done`, and the leak would be SILENT in the one direction nobody
-    # can see: capacity ratchets to `_CAPTURE_MAX_IN_FLIGHT` (every later
-    # capture 429s) and this session id 409s forever. Both callbacks are
-    # idempotent, so binding them here is safe whether or not the extraction
-    # future also reports.
-
-    # ⛔ THE WINDOW IS ANCHORED ON ARRIVAL (`_capture_ack_grace_s`, which owns the
-    # arithmetic): the ack deadline is `arrival + _CAPTURE_ACK_DEADLINE_S`, so a
-    # slow RECORD phase SHRINKS the join instead of being paid twice. Measuring
-    # from here was the first implementation and it measured p95 ack 1.95 s
-    # against this issue's 1 s target — the record phase plus a full window that
-    # could never land. The transport bound is still a ceiling this cannot
-    # approach.
-    _grace = _capture_ack_grace_s(request)
-    _joined = _NO_JOIN
-    # ⛔ WHO RELEASES THE SLOT is decided ONCE, below, and the `finally` here is
-    # what makes it true on every exit — including the two the happy path never
-    # reaches. The extraction can RAISE inside the window (a provider that blew up,
-    # measured: `test_raise_shape_repost_replays_keeps_actor`, where the pre-change
-    # inline call raised into the same 500), and the caller's await can be
-    # CANCELLED (client gone, shutdown). In both cases the endpoint's own
-    # `slot.release()` no longer decrements anything — `hand_off()` moved the slot
-    # to the completion — so releasing only there would leave the session's
-    # in-flight key set forever and the next re-POST of that session getting a 409
-    # in place of the documented replay.
-    _handed_over = False
-    #: True when the REQUEST went away mid-join. The worker keeps the capacity
-    #: then (#3060's own contract, pinned by
-    #: `test_capture_loop_responsiveness.py::test_capture_slot_is_held_until_the_worker_finishes`):
-    #: the slot tracks REAL pool work, not the awaiting task, so releasing here
-    #: would let the cap be exceeded while the thread is still parked.
-    _abandoned = False
+    _handed_off_attempt = False
     try:
-        if _grace > 0.0:
-            try:
-                # `shield`, because a timeout must NOT cancel the work: the
-                # extraction is real, the record already landed, and cancelling it
-                # would be the one thing worse than answering late (the #2988
-                # doctrine — the bound abandons the AWAIT, never the worker).
-                _joined = await asyncio.wait_for(asyncio.shield(task), _grace)
-            except TimeoutError:
-                _joined = _NO_JOIN
-            except asyncio.CancelledError:
-                # The REQUEST went away mid-join. Today that abandoned the
-                # extraction, and the shape is preserved exactly: drop the
-                # coroutine, leave CAPACITY to the worker's own future (it cannot
-                # be cancelled), end the tail claim, and let the endpoint's
-                # `CancelledError` arm write the abandoned marker (it keys on
-                # `attempted and not finalized`, which is this state). Continuing
-                # the extraction under a cancelled request would race that marker
-                # against the terminal write, and the marker would land second.
-                _abandoned = True
-                task.cancel()
-                # ⛔ The task now has NOBODY else: the request is raising and the
-                # completion continuation is never created. Without this the slot
-                # was never released when the cancellation landed before the
-                # submit (measured: `_CAPTURE_IN_FLIGHT` stayed at 1 with the
-                # session key still held, forever). The helper is safe here
-                # precisely because it checks `worker_bound`: if the worker WAS
-                # submitted, its own future still owns the capacity.
-                task.add_done_callback(lambda _t: _capture_slot_finished(slot))
-                raise
+        if request is None or store_only or (session_existed and not retry_failed_capture):
+            return await _report_capture(await _extract_capture())
 
-        if _joined is not _NO_JOIN:
-            # Completion arrived inside the window: the caller gets today's
-            # receipt, built by today's code, on the same coroutine — the half that
-            # keeps this change additive for every client that reads the body. The
-            # REQUEST owns the slot here, exactly as it does on the non-extracting
-            # lanes.
-            return await _report_capture(_joined)
+        # ⛔ #3129 — ARM THE ABANDONED-CAPTURE MARKER, and arm it HERE, where the
+        # attempt is KNOWN to be genuine (`not store_only` and fresh-or-retry, the
+        # same predicate the lane branches use). Hoisting this unconditionally
+        # above the branch chain would arm it for a REPLAY too, whose `finalized` is
+        # never set (`_record_session_state` is False there) — so a cancelled task
+        # would write `capture_ok=false` over an already-PROCESSED session, and the
+        # next re-POST would take the #2335 TRUE-retry and re-extract on top of it.
+        # The lane is recorded so the marker names the extractor that really ran.
+        if state is not None:
+            state["attempted"] = True
+            state["proj"] = proj
+            state["lane"] = _capture_lane()
 
-        # Completion did not arrive (or the window was already spent): answer, and
-        # finish behind the answer.
-        _schedule_capture_completion(task, _report_capture, slot,
-                                     proj, session_id, state)
-        _handed_over = True
+        # The phase the RECORD carries while the tail runs: `queued` from here until
+        # the worker picks the job up, `extracting` once it is inside the model call.
+        # Persisted (not just returned) because the read surfaces serve it to a
+        # caller polling `GET /v1/sessions/{id}` — a receipt alone would tell only
+        # the client that asked, and #2952's rule is that a queued/extracting session
+        # SAYS SO wherever it is read. Best-effort: a phase write must never fail a
+        # capture whose record already landed.
+        _capture_phase_view["armed"] = True
+        if attempt is not None:
+            await _mark_capture_extraction_phase(
+                proj, session_id, "queued", now, attempt=attempt)
+        else:
+            await _mark_capture_extraction_phase(
+                proj, session_id, "queued", now)
+
+        # ⛔ ONE OWNER for capacity from here on. `hand_off()` before the task is
+        # created, because the endpoint's teardown runs `slot.release()` when the
+        # ack returns: without the hand-off that release decrements a slot the
+        # worker has not finished with, and the later `worker_done` decrements a
+        # SECOND time — a capacity UNDER-count, i.e. more captures admitted than
+        # `_CAPTURE_MAX_IN_FLIGHT` allows (#3060's ceiling is what makes this lane
+        # refuse instead of queueing without bound).
+        slot.hand_off()
+        slot.tail_pending()
+
+        task = asyncio.create_task(_extract_capture())
+        # A `create_task` future that nothing references can be garbage-collected
+        # mid-flight; the registry is the only thing that keeps it alive, and it is
+        # how a shutdown can name what it is waiting on.
+        _CAPTURE_TAIL_TASKS.add(task)
+        task.add_done_callback(_CAPTURE_TAIL_TASKS.discard)
+        _capture_track_task(task)
+        if attempt is not None:
+            attempt.bind_task(task, role="extraction")
+
+        # ⛔ THE TASK OWNS THE SLOT, not merely the extraction future. `hand_off()`
+        # above already told the request side to stop accounting, so if this task
+        # dies BEFORE `_run_capture_bounded` submits — a cancel at the first await,
+        # a dispatch failure (`_submit_off_loop` raises on a shut-down / broken
+        # pool), an exception on the lane — nothing else would ever run
+        # `worker_done`, and the leak would be SILENT in the one direction nobody
+        # can see: capacity ratchets to `_CAPTURE_MAX_IN_FLIGHT` (every later
+        # capture 429s) and this session id 409s forever. Both callbacks are
+        # idempotent, so binding them here is safe whether or not the extraction
+        # future also reports.
+
+        # ⛔ THE WINDOW IS ANCHORED ON ARRIVAL (`_capture_ack_grace_s`, which owns the
+        # arithmetic): the ack deadline is `arrival + _CAPTURE_ACK_DEADLINE_S`, so a
+        # slow RECORD phase SHRINKS the join instead of being paid twice. Measuring
+        # from here was the first implementation and it measured p95 ack 1.95 s
+        # against this issue's 1 s target — the record phase plus a full window that
+        # could never land. The transport bound is still a ceiling this cannot
+        # approach.
+        _grace = _capture_ack_grace_s(request)
+        _joined = _NO_JOIN
+        # ⛔ WHO RELEASES THE SLOT is decided ONCE, below, and the `finally` here is
+        # what makes it true on every exit — including the two the happy path never
+        # reaches. The extraction can RAISE inside the window (a provider that blew up,
+        # measured: `test_raise_shape_repost_replays_keeps_actor`, where the pre-change
+        # inline call raised into the same 500), and the caller's await can be
+        # CANCELLED (client gone, shutdown). In both cases the endpoint's own
+        # `slot.release()` no longer decrements anything — `hand_off()` moved the slot
+        # to the completion — so releasing only there would leave the session's
+        # in-flight key set forever and the next re-POST of that session getting a 409
+        # in place of the documented replay.
+        _handed_over = False
+        #: True when the REQUEST went away mid-join. The worker keeps the capacity
+        #: then (#3060's own contract, pinned by
+        #: `test_capture_loop_responsiveness.py::test_capture_slot_is_held_until_the_worker_finishes`):
+        #: the slot tracks REAL pool work, not the awaiting task, so releasing here
+        #: would let the cap be exceeded while the thread is still parked.
+        _abandoned = False
+        try:
+            if _grace > 0.0:
+                try:
+                    # `shield`, because a timeout must NOT cancel the work: the
+                    # extraction is real, the record already landed, and cancelling it
+                    # would be the one thing worse than answering late (the #2988
+                    # doctrine — the bound abandons the AWAIT, never the worker).
+                    _joined = await asyncio.wait_for(asyncio.shield(task), _grace)
+                except TimeoutError:
+                    _joined = _NO_JOIN
+                except asyncio.CancelledError:
+                    # The REQUEST went away mid-join. Cancel the extraction
+                    # coroutine so it cannot submit further status writes; the
+                    # attempt's completion boundary waits for its tracked writes
+                    # and its worker before choosing the abandonment marker.
+                    _abandoned = True
+                    task.cancel()
+                    if attempt is not None:
+                        attempt.mark_cancelled()
+                    else:
+                        # The task now has NOBODY else: the request is raising and the
+                        # completion continuation is never created. Without this the slot
+                        # was never released when the cancellation landed before the
+                        # submit (measured: `_CAPTURE_IN_FLIGHT` stayed at 1 with the
+                        # session key still held, forever). The helper is safe here
+                        # precisely because it checks `worker_bound`: if the worker WAS
+                        # submitted, its own future still owns the capacity.
+                        task.add_done_callback(
+                            lambda _t: _capture_slot_finished(slot))
+                    raise
+
+            if _joined is not _NO_JOIN:
+                # Completion arrived inside the window: the caller gets today's
+                # receipt, built by today's code, on the same coroutine — the half that
+                # keeps this change additive for every client that reads the body. The
+                # REQUEST owns the slot here, exactly as it does on the non-extracting
+                # lanes.
+                return await _report_capture(_joined)
+
+            # Completion did not arrive (or the window was already spent): answer, and
+            # finish behind the answer.
+            _schedule_capture_completion(
+                task, _report_capture, slot, proj, session_id, state,
+                attempt=attempt)
+            _handed_over = True
+            if attempt is not None:
+                _handed_off_attempt = True
+        finally:
+            if not _handed_over and attempt is None:
+                # The tail claim ends HERE whatever happened — with the request gone
+                # there is nothing left that would ever call `complete_tail`, and the
+                # key would then be held for the life of the process (a permanent 409
+                # for that session). `worker_done` is the other half and is NOT
+                # unconditional: when the worker still runs, its own future releases
+                # capacity (`_run_capture_bounded` binds it), and on the raising arm
+                # the call is idempotent with that binding — but on the ABANDONED arm
+                # calling it would free a slot the parked thread still occupies.
+                slot.complete_tail()
+                if not _abandoned:
+                    slot.worker_done()
+    except asyncio.CancelledError:
+        if attempt is not None:
+            attempt.mark_cancelled()
+        raise
+    except BaseException as exc:
+        if attempt is not None:
+            attempt.mark_raised(exc)
+        raise
     finally:
-        if not _handed_over:
-            # The tail claim ends HERE whatever happened — with the request gone
-            # there is nothing left that would ever call `complete_tail`, and the
-            # key would then be held for the life of the process (a permanent 409
-            # for that session). `worker_done` is the other half and is NOT
-            # unconditional: when the worker still runs, its own future releases
-            # capacity (`_run_capture_bounded` binds it), and on the raising arm
-            # the call is idempotent with that binding — but on the ABANDONED arm
-            # calling it would free a slot the parked thread still occupies.
-            slot.complete_tail()
-            if not _abandoned:
-                slot.worker_done()
+        if attempt is not None and not _handed_off_attempt:
+            attempt.finish_inline()
 
     # ── THE ACK ───────────────────────────────────────────────────────────
     # Built from the RECORD-phase facts only. ⛔ `extracted: 0` here is not a
@@ -27473,32 +28503,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
 
 
 # ── #1727 Slice 2 (Task 11): per-harness receipt + last-error helpers ──────
-def _capture_outcome_last_error(extraction_errors: list, skipped: int) -> str:
-    """#3520: the descriptive per-harness `last_error` for a GENUINE attempt
-    whose extraction did not fully succeed.
-
-    Called from exactly ONE site — the 2xx handler, from the SAME variables that
-    derive the session's extraction status — so the two surfaces report one
-    fact. The text names the FIRST error verbatim (an operator reading the
-    dashboard gets the provider's own words, not a category) and counts the
-    rest, plus the post-write-verification shortfall when that is the cause.
-
-    `skipped` is the fail-soft enrichment case (a point the graph did not
-    return after the write). It is reported as a shortfall rather than an
-    error because nothing raised — but it is NOT "ok": a capture that claims
-    to have processed a point it cannot find is the false positive this issue
-    exists to remove.
-    """
-    parts: list[str] = []
-    if extraction_errors:
-        first = str(extraction_errors[0])
-        rest = len(extraction_errors) - 1
-        parts.append(first if rest <= 0 else f"{first} (+{rest} more)")
-    if skipped:
-        parts.append(
-            f"{skipped} extracted point(s) missing from the graph post-write")
-    detail = "; ".join(parts) or "extraction did not complete"
-    return f"session stored, extraction failed — {detail}"
+# #16026: the descriptive per-harness `last_error` text moved to
+# ``tortoise.hosted_errors.hosted_capture_last_error`` — it is the SAME sentence
+# it always was, but built from the SANITIZED errors (the dashboard renders this
+# string, so it is a public surface by another route). The reason it moved rather
+# than being re-pointed here: the receipt and this sub-line must read one
+# sanitized answer, and that answer belongs to one module.
 
 
 def _record_capture_last_error(org_id: str, harness: str | None,
@@ -27511,7 +28521,8 @@ def _record_capture_last_error(org_id: str, harness: str | None,
     #3520: the 2xx half is no longer unconditional. It is called ONCE per
     capture request, from the handler's single outcome point, with a detail
     ONLY for a genuine extraction attempt that did not fully succeed
-    (``_capture_outcome_last_error``) and ``None`` everywhere else — a clean
+    (``tortoise.hosted_errors.hosted_capture_last_error``) and ``None``
+    everywhere else — a clean
     success, a replay, or a store-only capture (#3892/#4258: nothing ran, so
     nothing failed). The clear-on-2xx site in the receipt block is gone; two
     writers of one fact is how a status surface came to read "processed" for a
@@ -28495,25 +29506,41 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     # producer below (2b) is the `SessionNarrated` carrier — unchanged, and the
     # only PRODUCER this path contributes. `summary`/`title` stay: they are §4.6
     # metadata, not the prose.
-    proj.g.query(
-        "MERGE (s:Source {url:$did}) "
-        "SET s.id=coalesce(s.id, $did), "
-        "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
-        "    s.documentKind=CASE "
-        "        WHEN s.documentKind IS NOT NULL "
-        "             AND s.documentKind <> 'transcript' "
-        "        THEN s.documentKind "
-        "        ELSE 'transcript' END, "
-        "    s.title=$title, s.summary=$summary, "
-        "    s.sessionId=$sid, s.eventId=$eid, "
-        "    s.sourcePath=$srcpath, s.is_episodic=true, "
-        "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
-        "    s.updatedAt=$now",
-        params={"did": doc_id, "title": payload.summary or session_id,
-                "summary": payload.summary,
-                "sid": session_id, "eid": event_id,
-                "srcpath": document_basename, "now": now},
-    )
+    # #15702 slice 2: keyed on the canonical ID; `did` is the `url` LOOKUP
+    # property. ⛔ THE ID IS RESOLVED, NEVER ASSUMED (measured on #15735's
+    # `tests/test_quota.py::TestDocumentsQuota`): keying this MERGE on `$did`
+    # directly minted a SECOND `:Source` beside any node an authoritative writer
+    # had already registered at that url — the duplicate-`:Source` class #5012
+    # closed for url variants, reopened from the id side — and the visible
+    # symptom was the commit's `s.title` landing on the new node while
+    # `MATCH (s:Source {url:$did})` returned the registered one first. The
+    # resolver hands back the EXISTING node's identity when there is one, so
+    # this stays a MINT only for a session whose transcript is genuinely new (it
+    # also heals an id-less pre-#15735 node instead of minting beside it).
+    from tortoise.sdk import _source_merge_lock_for
+    from tortoise.source_identity import resolve_source
+    with _source_merge_lock_for(doc_id):
+        _doc_src = resolve_source(proj.g, doc_id)
+        proj.g.query(
+            "MERGE (s:Source {id:$src_id}) "
+            "SET s.url=coalesce(s.url, $url), "
+            "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
+            "    s.documentKind=CASE "
+            "        WHEN s.documentKind IS NOT NULL "
+            "             AND s.documentKind <> 'transcript' "
+            "        THEN s.documentKind "
+            "        ELSE 'transcript' END, "
+            "    s.title=$title, s.summary=$summary, "
+            "    s.sessionId=$sid, s.eventId=$eid, "
+            "    s.sourcePath=$srcpath, s.is_episodic=true, "
+            "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
+            "    s.updatedAt=$now",
+            params={"src_id": _doc_src.id, "url": _doc_src.url or doc_id,
+                    "title": payload.summary or session_id,
+                    "summary": payload.summary,
+                    "sid": session_id, "eid": event_id,
+                    "srcpath": document_basename, "now": now},
+        )
 
     # ── 2b. THE NARRATIVE'S JOURNAL CARRIER (#9555 / R7, §9.1). ──────────────
     # This carrier is now the narrative's only PRODUCER on the commit path
@@ -28606,8 +29633,10 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     # never land (review fix, PR #953). The Event is REQUIRED — a write
     # failure fails the commit closed (no non-fatal wrapper). ──
     proj.g.query(
-        "MERGE (e:Event {eventId:$eid}) "
-        "SET e.id=$eid, e.eventKind='AgentSession', e.name=$name, "
+        # ⛔ #15734 — keyed on the canonical `id`; `eventId` is written beside it
+        # as the mirrored read alias every `.eventId` consumer still uses.
+        "MERGE (e:Event {id:$eid}) "
+        "SET e.eventId=$eid, e.eventKind='AgentSession', e.name=$name, "
         "    e.capturedAt=$cap, e.startedAt=$cap, e.endedAt=$cap, "
         "    e.sessionId=$sid, e.summary=$sum, "
         "    e.is_episodic=true, e.keywords=$kw, e.eventStatus='pending', "
@@ -28618,9 +29647,9 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
                 "kw": [session_id], "now": now},
     )
     proj.g.query(
-        "MATCH (e:Event {eventId:$eid}), (s:Source {url:$did}) "
+        "MATCH (e:Event {eventId:$eid}), (s:Source {id:$src_id}) "
         "MERGE (e)-[:produces]->(s)",
-        params={"eid": event_id, "did": doc_id},
+        params={"eid": event_id, "src_id": _doc_src.id},
     )
 
     # ── 3b. Extracted occurrences — Event NODES (issue #1013: never points
@@ -28633,8 +29662,9 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     _deferred_about_objects: list[tuple[str, str, bool]] = []
     for ev in (payload.events or []):
         proj.g.query(
-            "MERGE (e:Event {eventId:$eid}) "
-            "SET e.id=$eid, e.eventKind=$ek, e.name=$name, e.content=$content, "
+            # #15734: canonical `id` key, `eventId` mirrored beside it.
+            "MERGE (e:Event {id:$eid}) "
+            "SET e.eventId=$eid, e.eventKind=$ek, e.name=$name, e.content=$content, "
             "    e.confidence=$conf, e.source_ref=$sref, e.is_episodic=true, "
             "    e.capturedAt=coalesce(e.capturedAt, $cap), "
             "    e.startedAt=coalesce(e.startedAt, $sat), e.updatedAt=$now",
@@ -30591,6 +31621,64 @@ def _open_record():
     return open_record()
 
 
+def _record_session_turn_ids(session_id: str,
+                             tenant: tuple[str, str]) -> list[str] | None:
+    """EVERY turn id the RECORD holds for this session — the delete path's set.
+
+    #10297: `_delete_session_sync` derived its delete set from a GRAPH walk
+    (`MATCH (s:Session)-[:CONTAINS]->(p:Point) DETACH DELETE p`), and since
+    #10000 a record-armed capture writes NO turn node at all (`sdk.py:4212`,
+    `if not _record_first:` — the graph batch is the arm where the graph is the
+    store). So on an armed deployment that walk returns an empty set, no
+    `EntityMutated op=delete` was emitted for a turn, and the turn rows in
+    `public.point` (`cache_tier='record_only'`, written by
+    `record_projection._turn_row_statements`) survived their session's delete —
+    with no FK to `public.session` to cascade them. `record_read.session_text`
+    then still served the transcript of a session the user deleted, because it
+    answers `None` only when BOTH halves are empty.
+
+    ⛔ IT ASKS THE STORE THAT HOLDS THE ROWS. The ids come from the record's own
+    reader (:func:`record_read.turn_keys_at_or_above`), never from a stored
+    count or an id-space `range()`: that reader exists precisely because a bound
+    derived from a stored integer is an allocation sized by a number nothing
+    validates (#10021 review P2, CWE-407/CWE-770). ``first_index=0`` is the
+    whole session — a turn index is ``[0-9]+``, so 0 IS the floor.
+
+    ``None`` — not ``[]`` — when the record cannot be asked, on the same
+    distinction every other record read in this module keeps: ``[]`` is the
+    clean answer "this session holds no turn row", ``None`` means the delete
+    could not look, and the residue is reported HERE (the one WARNING below) —
+    not by any caller, which treats ``None`` and ``[]`` alike. It never raises:
+    the graph destruction the caller has already performed is not reversible, so
+    a record outage must not turn a served delete into a 500.
+    """
+    if not session_id:
+        return None
+    conn = None
+    try:
+        # ⛔ THE UNPACK IS INSIDE THE GUARD: a tenant that is not a 2-sequence
+        # would raise `ValueError`/`TypeError` straight through the delete path
+        # otherwise, which is the 500-after-destruction this docstring forbids.
+        # "It never raises" now holds of the whole body, not of the part below
+        # (`hosted_api` step 3b already guards ITS call the same way).
+        org_id, graph_id = tenant
+        conn = _open_record()
+        return list(_record_read.turn_keys_at_or_above(
+            conn, org_id=org_id, graph_id=graph_id, session_id=session_id,
+            first_index=0))
+    except Exception:  # noqa: BLE001, RUF100
+        _logger.warning(
+            "could not read the record's turn rows for session %s — the delete "
+            "removed the session but its record turn rows may survive, and "
+            "the record is the system of record (#10297)",
+            session_id, exc_info=True)
+        return None
+    finally:
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+
 @app.get("/v1/sessions/{session_id}")
 async def get_session_detail(session_id: str, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Get a single session with its conversation turns and extracted points (#714).
@@ -32225,7 +33313,8 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    never deletes the issue/entity it referenced).
         deleted_point_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
-            "DETACH DELETE p RETURN p.id",
+            "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + p.id}) "
+            "DETACH DELETE p, pin RETURN DISTINCT p.id",
             params={"sid": session_id},
         ).result_set
         # #7951: journal each removed Point FROM THE DELETE'S OWN RESULT
@@ -32239,10 +33328,73 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
             if _row and _row[0]:
                 sdk._journal_entity_mutation("Point", _row[0], "delete")
 
+        # 3b) #10297: the turns the RECORD holds — the half the walk above can
+        #     no longer see. An armed capture writes no turn node (#10000), so
+        #     its transcript lives ONLY as `public.point` rows at
+        #     `cache_tier='record_only'`, and those rows have no FK to
+        #     `public.session` to cascade. Without a removal record they outlive
+        #     their session — and `record_read.session_text` / §9.4's
+        #     `source_narrative` keep answering with the raw turns of a session
+        #     the user deleted (the state `record_projection._narrative_statements`
+        #     says must not exist).
+        #
+        #     WHICH STORE, AND UNDER WHICH TENANT, IS NOT DECIDED HERE:
+        #     `_record_tenant_for_read` is the ONE declaration the capture writer
+        #     and the detail read already ask, and it answers `None` on a lane
+        #     whose turns are in the graph — where the statements above are
+        #     already the whole answer. Asking it inside this worker thread keeps
+        #     its reads off the event loop.
+        #
+        #     THE RECORD IS A HARD DELETE, NOT A DEMOTE (#10067): `cache_tier` is
+        #     deliberately not passed. `_journal_turn_removal` (the CAPTURE-side
+        #     surplus sweep) demotes, because there the graph copy is what goes
+        #     and the record keeps the row; here the session itself is gone, so
+        #     the row goes with it — the same `EntityMutated` op=delete the sweep
+        #     already emits for a record-held turn.
+        #
+        #     Deduped against the walk's own result: a PRE-#10000 session's turns
+        #     ARE graph nodes, so they were just journaled above, and a second
+        #     record for the same id would be a peer record for one removal.
+        #
+        #     THE DECLARATION IS INSIDE THE FAIL-SOFT ARM TOO. The tenant door
+        #     (`_record_tenant_for_read`) asks `record_holds_turns`, which
+        #     resolves the journal key and the tenant — a record-shaped read that
+        #     can raise — and it runs AFTER steps 2-3 have already destroyed and
+        #     journaled the Points. A raise there would 500 a delete whose graph
+        #     half is done (a retry completes, so this is not data loss, but it
+        #     is the same avoidable failure R2 forbids for the turn read).
+        #     `get_session_detail` can call the door unguarded because a failing
+        #     READ there has nothing irreversible behind it; this path does.
+        try:
+            _record_tenant = _record_tenant_for_read(org)
+        except Exception:  # noqa: BLE001, RUF100
+            _logger.warning(
+                "could not resolve which store holds session %s's turns — the "
+                "delete removed the session from the graph, but any turn rows "
+                "the record holds may survive (#10297)",
+                session_id, exc_info=True)
+            _record_tenant = None
+        if _record_tenant is not None:
+            _named = {r[0] for r in deleted_point_rows if r and r[0]}
+            _record_turn_ids = _record_session_turn_ids(session_id,
+                                                        _record_tenant)
+            # A record-only turn can retain an explicit type after eviction.
+            # End it only on this hard delete, using the tenant's own turn IDs.
+            _record_only = [tid for tid in dict.fromkeys(_record_turn_ids or ())
+                            if tid not in _named]
+            if _record_only:
+                proj.g.query(
+                    "UNWIND $ids AS tid MATCH (pin:Meta {key:'skos:Point:' + tid}) DELETE pin",
+                    params={"ids": _record_only},
+                )
+                for _tid in _record_only:
+                    sdk._journal_entity_mutation("Point", _tid, "delete")
+
         # 4) the sessionCaptured provenance Event(s) by the collected ids.
         if event_ids:
             proj.g.query(
-                "MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e",
+                "UNWIND $ids AS eid OPTIONAL MATCH (e:Event {eventId:eid}) "
+                "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DETACH DELETE e, pin",
                 params={"ids": event_ids},
             )
             # #7951: journal each removed Event (fold keys on `eventId`).
@@ -32250,10 +33402,7 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
                 sdk._journal_entity_mutation("Event", _eid, "delete")
 
         # 5) the agentSession Source stub (url = session:{id}) + the Session.
-        proj.g.query(
-            "MATCH (src:Source {url:$url}) DETACH DELETE src",
-            params={"url": url},
-        )
+        proj._delete_typed_entity("Source", "url", url, delete_missing=True)
         proj.g.query(
             "MATCH (s:Session {id:$sid}) DETACH DELETE s",
             params={"sid": session_id},
@@ -34343,6 +35492,7 @@ class GraphPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     recording: bool | None = None
+    auto_inject: bool | None = None
     name: str | None = None
 
     @field_validator("recording", mode="before")
@@ -34350,6 +35500,13 @@ class GraphPatch(BaseModel):
     def _strict_bool(cls, v):
         if v is not None and not isinstance(v, bool):
             raise ValueError("recording must be true, false or null")
+        return v
+
+    @field_validator("auto_inject", mode="before")
+    @classmethod
+    def _strict_auto_inject(cls, v):
+        if v is not None and not isinstance(v, bool):
+            raise ValueError("auto_inject must be true, false or null")
         return v
 
     @field_validator("name")
@@ -34366,9 +35523,10 @@ class GraphPatch(BaseModel):
 
     @model_validator(mode="after")
     def _at_least_one(self):
-        if "recording" not in self.model_fields_set \
-                and "name" not in self.model_fields_set:
-            raise ValueError("provide recording and/or name")
+        if ("recording" not in self.model_fields_set
+                and "auto_inject" not in self.model_fields_set
+                and "name" not in self.model_fields_set):
+            raise ValueError("provide recording, auto_inject, and/or name")
         # A provided-but-null name has no meaning (unlike recording null =
         # clear the override) — reject it instead of a silent 200 no-op.
         if "name" in self.model_fields_set and self.name is None:
@@ -34470,6 +35628,87 @@ async def _apply_graph_recording_override(
     if not written:
         raise HTTPException(status_code=404, detail="Unknown graph")
     return {"graph_id": graph_id, "recording": body.recording}
+
+
+async def _apply_graph_auto_inject_override(
+        graph_id: str, auto_inject: bool | None, org_id: str,
+        key_ctx: dict) -> dict:
+    """#15816 — Per-graph automatic memory injection override core.
+
+    Mirrors ``_apply_graph_recording_override`` (org ownership, suspension,
+    team:manage / owner-admin auth, default + custom graph resolution) AND
+    explicitly rejects graph-bound keys (403) so data-plane keys cannot alter
+    the server policy ceiling.
+    """
+    if key_ctx.get("org_id") != org_id:
+        raise HTTPException(status_code=404, detail="Unknown organization")
+    if key_ctx.get("graph_id") is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="Graph-bound keys cannot modify graph auto_inject policy",
+        )
+    org = await _org_node(org_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Unknown organization")
+    _ensure_not_suspended(org)
+    if key_ctx.get("key_id"):
+        scopes = key_ctx.get("scopes") or []
+        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
+            raise HTTPException(status_code=403,
+                                detail="Missing team:manage scope")
+    else:
+        membership = await _membership_org(
+            key_ctx.get("session_user_id") or "", org_id)
+        if membership is None or membership.get("role") not in ("owner", "admin"):
+            raise HTTPException(status_code=403,
+                                detail="Requires owner or admin role in team")
+    from tortoise.supabase_control import (
+        get_control_plane,
+        is_supabase_enabled,
+    )
+    from tortoise.supabase_control import set_graph_auto_inject as sb_set_ai
+    if is_supabase_enabled():
+        cp = get_control_plane()
+        if graph_id == "default":
+            kind = "default"
+        else:
+            rows = await _cp_offload(
+                lambda: cp.query(
+                    "graphs", select=["kind"],
+                    filters=[("id", "eq", graph_id), ("org_id", "eq", org_id),
+                             ("status", "eq", "active")],
+                ),
+                op="query")
+            kind = rows[0].get("kind") if rows else None
+        if kind is None:
+            raise HTTPException(status_code=404, detail="Unknown graph")
+        written = await _cp_offload(
+            lambda: sb_set_ai(cp, org_id, graph_id, auto_inject),
+            op="set_graph_auto_inject")
+    else:
+        def _apply_registry_auto_inject():
+            sdk = _make_sdk(namespace="registry")
+            try:
+                rows = sdk._get_registry().query(
+                    "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
+                    "coalesce(g.status, 'active')",
+                    params={"tid": org_id},
+                ).result_set
+                if graph_id == "default":
+                    found = any(r[1] == "default" and r[2] != "deleted" for r in rows)
+                else:
+                    found = any(r[0] == graph_id and r[2] != "deleted" for r in rows)
+                if not found:
+                    return False
+                return sdk._set_graph_auto_inject(org_id, graph_id, auto_inject)
+            finally:
+                sdk.close()
+
+        written = await _graph_offload(
+            _apply_registry_auto_inject, op="set_graph_auto_inject")
+    if not written:
+        raise HTTPException(status_code=404, detail="Unknown graph")
+    return {"graph_id": graph_id, "auto_inject": auto_inject}
 
 
 # ── #2728: per-graph pack selection — the management surface ──────────────
@@ -35054,6 +36293,15 @@ async def patch_graph(graph_id: str, body: GraphPatch,
     {graph_id, recording} shape).
     """
     result = {"graph_id": graph_id}
+    # #15816: reject graph-bound keys up front on compound PATCHes so a
+    # disallowed `auto_inject` never leaves `name`/`recording` partially mutated.
+    if ("auto_inject" in body.model_fields_set
+            and not key_ctx.get("session_user_id")
+            and key_ctx.get("graph_id") is not None):
+        raise HTTPException(
+            status_code=403,
+            detail="Graph-bound API keys cannot change graph auto_inject policy",
+        )
     if body.name is not None:
         renamed = await _apply_graph_rename(graph_id, body.name, org_id,
                                             key_ctx)
@@ -35063,6 +36311,10 @@ async def patch_graph(graph_id: str, body: GraphPatch,
             graph_id, GraphRecordingPatch(recording=body.recording),
             org_id, key_ctx)
         result["recording"] = rec["recording"]
+    if "auto_inject" in body.model_fields_set:
+        ai = await _apply_graph_auto_inject_override(
+            graph_id, body.auto_inject, org_id, key_ctx)
+        result["auto_inject"] = ai["auto_inject"]
     return result
 
 
@@ -36913,6 +38165,9 @@ async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_l
             # it in both lanes (registry node prop / supabase row); closes
             # the write-only override gap (PATCH echoes, list confirms).
             "recording": g.get("recording"),
+            # #15816: per-graph automatic memory injection override (None =
+            # inherit org default; Org-OFF > Graph-ON ceiling enforced at read).
+            "auto_inject": g.get("auto_inject"),
             "key_count": key_count,
         })
     return out
@@ -39161,7 +40416,20 @@ _EXPORT_MAX_EVENTS = 5000  # event log is a rolling window (30d retention)
 # 'calibration_milestone'} is DATA (Gate B state, read by the SDK's
 # calibration-milestone marker accessor) and MUST survive backup/restore.
 _EXPORT_SKIP_LABELS = {"GraphEventMeta", "TeamMeta", "EpMeta"}  # label-wide
-_EXPORT_SKIP_META_KEYS = frozenset({"point_fts_v2", "event_fts_v2"})
+# Every key here is a RUNTIME watermark re-derived on projection open or cache
+# invalidation token, so it is not content: counting it inflates a backup's
+# `node_count`, and restoring it plants a claim in the TARGET graph.
+# `event_id_canonical_v1` (#15734) is the sharp case — a restored graph carrying
+# it reads as "the `:Event` identity heal already ran", so the legacy
+# `eventId`-only nodes the restore just brought in would never be repaired.
+# `skos_revision` (#15782) is a runtime SKOS ConceptCache invalidation token
+# rotated on Concept mutations, not user content.
+_EXPORT_SKIP_META_KEYS = frozenset({
+    "point_fts_v2",
+    "event_fts_v2",
+    EVENT_ID_IDENTITY_HEAL_META_KEY,
+    "skos_revision",
+})
 
 
 def _is_export_skip_node(labels: list[str], props: dict | None) -> bool:
@@ -39305,6 +40573,12 @@ def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
                 "an empty event list would be indistinguishable from an empty "
                 "feed (#13094)")
         if _tenant is not None:
+            # ⛔ THE COVERAGE GATE (`#15857`). An export is a DR/portability
+            # artefact: an `events` list read from an uncovered record is not a
+            # degraded export, it is a WRONG one that a restore would copy. The
+            # gate runs on the export's own projection, so it measures the same
+            # tenant the rows come from.
+            _event_record.require_record_coverage(proj, tenant=_tenant)
             _conn = _event_record.open_record_for_read()
             try:
                 record_events, record_total = _event_record.record_recent_events(
@@ -39371,23 +40645,409 @@ def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
     return summary, points, entities, events, edges
 
 
+def _safe_export_filename_part(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value)).strip("._-")
+    return cleaned or "graph"
+
+
+#: ⛔ THE EXPORT DISCLOSES THAT IT MUTATED CONTENT, IN THE RESPONSE ITSELF (#16186
+#: review, P2). Every hosted export runs `tortoise.security.redact_secrets` over every
+#: point, entity and edge property, and before this header the only trace was a
+#: server-side audit `detail` the caller never sees — so a client diffing two exports
+#: could not tell "redaction happened" from "my data is gone". The redaction itself
+#: STAYS: "hosted API never disables redaction" is the recorded decision (the CLI's
+#: `--no-redact` is a self-host escape hatch, and the hosted route has no equivalent
+#: by design). Disclosure is the part that was missing, not an opt-out.
+EXPORT_REDACTED_HEADER = "X-Export-Redacted"
+
+#: ⛔ THE BOOLEAN HEADER ABOVE CANNOT DISCLOSE ANYTHING ON ITS OWN (#16186 review,
+#: P3): it is an unconditional constant, so it reads identically on an export that
+#: rewrote four credentials and on one that rewrote nothing. The informative number
+#: already existed — `stats["redaction_total"]` on the portable arms and the same
+#: sum over `_redact_export_value` on the `tortoise` arms — but it only reached the
+#: audit log, which the caller never sees. This header carries it to the CALLER, on
+#: every format, so `0` (this pass rewrote nothing) is distinguishable
+#: from `N>0` (redaction happened) — which is the whole point of the disclosure.
+#: `X-Export-Redacted` keeps its meaning as the POLICY statement ("this surface
+#: redacts, it cannot be turned off"); this one states the OUTCOME.
+#:
+#: ⛔ AND THE UNIT IS CREDENTIAL SPANS, NOT VALUES (#16192 review, P3):
+#: `redact_secrets` tallies `pattern.subn` per rule, so ONE value carrying two
+#: credential spans counts 2. A caller reading this as "N values changed" would be
+#: off by the extra matches.
+#:
+#: ⛔ AND `0` MEANS "THIS REDACTION PASS REWROTE NOTHING" — NOT "THE BYTES ARE YOUR
+#: STORED BYTES" (#16192 review, P3). The two portable arms run a PROJECTION:
+#: `normalize_snapshot` / `_strip_and_redact_value` drop internal props (whatever
+#: `_is_internal_prop` names: `_`-prefixed keys AND the `INTERNAL_STRIP_PROPS` set),
+#: bookkeeping nodes, bytes, non-finite floats, null-valued props, and edges whose
+#: endpoints did not survive: all BEFORE this count is taken. So a portable document
+#: can lack whole events while reporting 0 (measured: a credential inside
+#: `_searchText`, or in `embedding`, gives portable 0, tortoise 1). The number is a
+#: redaction count; it is NOT a completeness guarantee, and nothing in this surface
+#: may imply one.
+EXPORT_REDACTIONS_HEADER = "X-Export-Redactions"
+
+
+def _export_security_headers(
+    *, redactions: int, filename: str | None = None
+) -> dict[str, str]:
+    """Security headers for an export response.
+
+    `redactions` is REQUIRED — deliberately (#16192 review, P3). It defaults to
+    nothing because `0` is the strongest benign claim this surface can make ("this
+    pass rewrote nothing"), so a new export arm that forgot the argument would
+    publish a FALSE disclosure indistinguishable from a true one — the fail-open
+    shape. A required keyword makes that arm fail at its own call site instead.
+    """
+    headers = {
+        "Cache-Control": "no-store, private",
+        "Pragma": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+        EXPORT_REDACTED_HEADER: "true",
+        EXPORT_REDACTIONS_HEADER: str(max(0, int(redactions))),
+    }
+    if filename is not None:
+        headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return headers
+
+
+def _redact_export_value(val, *, counts: dict[str, int] | None = None):
+    """Redact credential-shaped spans, tallying WHAT was changed when asked.
+
+    `counts` is the caller's accumulator: `redact_secrets` is idempotent and returns
+    per-kind counts only where a rule actually matched, so a zero after a full pass
+    means THIS PASS REWROTE NOTHING — the claim `X-Export-Redactions: 0` makes. It is
+    not a claim of byte-faithfulness (see `EXPORT_REDACTIONS_HEADER`): the portable
+    arms run a PROJECTION — `normalize_snapshot` / `_strip_and_redact_value` drop
+    internal props (whatever `_is_internal_prop` names: `_`-prefixed keys AND the
+    `INTERNAL_STRIP_PROPS` set), bookkeeping nodes, bytes, non-finite floats,
+    null-valued props, and edges whose endpoints did not survive, all before this
+    count is taken.
+    """
+    from tortoise.security import redact_secrets
+
+    if isinstance(val, str):
+        redacted, found = redact_secrets(val)
+        if counts is not None:
+            for kind, n in found.items():
+                counts[kind] = counts.get(kind, 0) + n
+        return redacted
+    if isinstance(val, list):
+        return [_redact_export_value(item, counts=counts) for item in val]
+    if isinstance(val, dict):
+        return {k: _redact_export_value(v, counts=counts) for k, v in val.items()}
+    return val
+
+
+def _filter_tortoise_export_snapshot(
+    points: list[dict],
+    entities: list[dict],
+    events: list[dict],
+    edges: list[dict],
+    *,
+    live_only: bool = False,
+    exclude_episodic: bool = False,
+) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, int]]:
+    from tortoise.export_formats import _is_episodic_node, _is_non_live_node, _is_type_pin
+
+    #: One accumulator for the whole export, so the count the caller is told is the
+    #: number of credential spans this response actually rewrote (see
+    #: EXPORT_REDACTIONS_HEADER; a span is a rule MATCH, so one value carrying two
+    #: credentials contributes 2).
+    redaction_counts: dict[str, int] = {}
+
+    def _keep_node(labels: list[str], props: dict) -> bool:
+        if (live_only or exclude_episodic) and _is_type_pin(labels, props):
+            return False
+        if live_only and _is_non_live_node(props):
+            return False
+        return not (exclude_episodic and _is_episodic_node(labels, props))
+
+    kept_points = []
+    excluded_ids: set[str] = set()
+    for point in points:
+        if _keep_node(["Point"], point):
+            kept_points.append(_redact_export_value(point, counts=redaction_counts))
+        elif point.get("id"):
+            excluded_ids.add(str(point["id"]))
+    kept_entities = [
+        _redact_export_value(e, counts=redaction_counts) for e in entities
+        if _keep_node(list(e.get("labels") or []), e)
+    ]
+    # ⛔ EVENTS GO THROUGH THE SAME PREDICATE AS POINTS AND ENTITIES (#16186 review,
+    # P2). This was `[] if exclude_episodic else [...]` — which dropped EVERY event,
+    # decision and provenance alike, while `_is_episodic_node` (imported two lines up
+    # and used for the other two lists) excludes only `eventKind ∈ {turn,
+    # sessionCaptured, AgentSession}`. So `?exclude_episodic=true` on
+    # `format=tortoise` quietly emptied `events` while the SAME flag on
+    # `format=jsonld`/`turtle` kept the non-episodic ones — one endpoint, two
+    # answers. `live_only` had the symmetric gap (no non-live test on events at all),
+    # and `_keep_node` already applies both.
+    # Revisions carry edited content and assignments without repeating the
+    # original kind. The feed may be newest first and the owner already cold.
+    if exclude_episodic:
+        for ev in events:
+            payload = ev.get("payload")
+            if (str(ev.get("type")).startswith("Point") and isinstance(payload, dict)
+                    and payload.get("id") and _is_episodic_node(["Event"], ev)):
+                excluded_ids.add(str(payload["id"]))
+    kept_events = []
+    for ev in events:
+        if not _keep_node(["Event"], ev):
+            continue
+        payload = ev.get("payload")
+        if (excluded_ids and str(ev.get("type")).startswith("Point") and isinstance(payload, dict)
+                and any(str(payload[k]) in excluded_ids for k in ("id", "new_id", "corrected_by")
+                        if payload.get(k))):
+            continue
+        kept_events.append(_redact_export_value(ev, counts=redaction_counts))
+
+    kept_ids: set[str] = set()
+    for p in kept_points:
+        for k in ("id", "name"):
+            if p.get(k):
+                kept_ids.add(str(p[k]))
+    for e in kept_entities:
+        for k in ("id", "eventId", "url", "name"):
+            if e.get(k):
+                kept_ids.add(str(e[k]))
+    # ⛔ EVENTS ARE SURVIVING NODES TOO (review P3). The edge filter below drops an
+    # edge whose endpoint is not in `kept_ids`, so leaving the surviving events out
+    # made `live_only`/`exclude_episodic` lose every edge INTO a kept Event — one
+    # endpoint, two answers, the same shape the event list was fixed for above.
+    for ev in kept_events:
+        for k in ("id", "eventId", "name"):
+            if ev.get(k):
+                kept_ids.add(str(ev[k]))
+
+    if live_only or exclude_episodic:
+        kept_edges = [
+            _redact_export_value(edge, counts=redaction_counts) for edge in edges
+            if str(edge.get("source")) in kept_ids and str(edge.get("target")) in kept_ids
+        ]
+    else:
+        kept_edges = [
+            _redact_export_value(edge, counts=redaction_counts) for edge in edges
+        ]
+
+    summary = {
+        "nodes": len(kept_points) + len(kept_entities) + len(kept_events),
+        "points": len(kept_points),
+        "entities": len(kept_entities),
+        "edges": len(kept_edges),
+        "events": len(kept_events),
+        # ⛔ THE COUNT, IN THE BODY (#16186 review, P3). The `tortoise` body is JSON and
+        # can carry the number natively; the portable formats' body IS the document, so
+        # the same number travels in `X-Export-Redactions` on every format.
+        "redaction_total": sum(redaction_counts.values()),
+    }
+    return kept_points, kept_entities, kept_events, kept_edges, summary
+
+
+def _resolve_default_record_graph_id_sync(org_id: str) -> str | None:
+    """Resolve the org's System-of-Record graph id, or ``None`` when it does not apply.
+
+    ⛔ THE SWALLOW IS SCOPED TO THE RUNG. On a GRAPH-reading deployment the record id
+    is a label (filename, audit field) and a control-plane fault must not fail the
+    export, so ``None`` is the right answer. On a RECORD-reading rung
+    (``record_read`` / ``record_only``) the record is the ONLY complete copy, so
+    ``None`` does not mean "not applicable" — it means the caller would fall through
+    to the graph, which on ``record_only`` holds nothing, and answer 200 with a
+    confidently EMPTY artifact. A control-plane/graph fault must not look green
+    (the rule ``_deferred_sensitive_op`` enforces for 5xx), so there it RAISES and
+    the endpoint classifies it as 500 instead of falling through.
+    """
+    try:
+        from tortoise.supabase_control import (
+            default_graph_id_for,
+            get_control_plane,
+            is_supabase_enabled,
+        )
+        if not is_supabase_enabled():
+            return None
+        return default_graph_id_for(get_control_plane(), org_id)
+    except Exception as exc:
+        from tortoise import event_record as _event_record
+
+        if _event_record.reads_from_record():
+            # A control-plane TRANSPORT outage is a typed 503 (#2380) rather than a
+            # generic 500; anything else stays loud and is classified 500 by the
+            # endpoint. Either way it is NOT swallowed into a graph fallback here.
+            _raise_503_if_cp_outage(exc)
+            raise
+        return None
+
+
+def _export_portable_payload_sync(
+    graph_name: str,
+    *,
+    org_id: str,
+    record_graph_id: str | None,
+    fmt: str,
+    live_only: bool,
+    exclude_episodic: bool,
+) -> tuple[bytes, dict]:
+    """Read the authoritative snapshot (Postgres SOR when armed, else FalkorDB) and serialize.
+
+    ⛔ THE READ RUNG IS THE DECLARED RUNG, NOT THE PRESENCE OF A DSN (#15704 review).
+    This branched on ``record_dsn() and record_graph_id``, which answers a different
+    question from "where is the authority?": on ``record_read``/``record_only`` a
+    control-plane fault that resolves ``record_graph_id`` to ``None`` (or a DSN that
+    is configured but rejected) silently produced a FALKORDB read — a 200 whose
+    artifact looks complete and is not the thing a restore would copy. The sibling
+    ``_export_graph_snapshot`` reads the record whenever
+    ``event_record.reads_from_record()`` holds, so the two formats of one endpoint
+    now agree on which store answered.
+
+    ⛔ AND A MISSING TENANT IS RESOLVED BEFORE IT IS REFUSED (#15704 review P1). The
+    Supabase control plane is not the only resolver a record-armed box has: on a
+    registry control plane it legitimately answers ``None`` for a tenant that IS
+    resolvable, and refusing there would 500 a healthy deployment. The tenant is
+    therefore resolved the way every other default-graph lane resolves it (#10047) —
+    ``resolve_tenant_for_proj``, then ``_bind_default_graph_record_tenant`` — and only
+    a tenant BOTH resolutions miss is refused: serving the FalkorDB cache instead
+    would ship a document claiming to be the System-of-Record snapshot (#13094).
+    """
+    from tortoise import event_record as _event_record
+    from tortoise.export import export_snapshot, serialize_export
+
+    sdk = None
+    try:
+        if _event_record.reads_from_record():
+            # ⛔ ONE PROJECTION FOR THE WHOLE RECORD RUNG. `pack_config` is read from
+            # the projection (the SOR holds no pack-install rows), so building it
+            # only on the tenant-RESOLUTION branch made the same request emit or
+            # drop the pack ontology depending on which branch supplied the graph id
+            # (review P2).
+            sdk = _make_sdk(graph_name=graph_name)
+            proj_for_pack = sdk._get_proj()
+            if not record_graph_id:
+                try:
+                    tenant = _event_record.resolve_tenant_for_proj(proj_for_pack)
+                    if tenant is None and org_id:
+                        _bind_default_graph_record_tenant(sdk, org_id)
+                        tenant = _event_record.resolve_tenant_for_proj(proj_for_pack)
+                except Exception as exc:
+                    _raise_503_if_cp_outage(exc)
+                    raise
+                if tenant is None:
+                    raise RuntimeError(
+                        "this deployment reads the System of Record "
+                        f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) "
+                        f"and no (org_id, graph_id) tenant is resolvable for this "
+                        f"{fmt} export of org {org_id!r} — exporting the graph instead "
+                        "would ship a document that claims to be the System-of-Record "
+                        "snapshot (#15704)"
+                    )
+                tenant_org, tenant_graph = tenant
+            else:
+                tenant_org, tenant_graph = org_id, record_graph_id
+            if tenant_org != org_id:
+                # ⛔ CROSS-TENANT REFUSAL (review P2). The resolved tenant can be the
+                # process-AMBIENT `TORTOISE_RECORD_ORG_ID` pair; on a box that set it
+                # and also serves a second org that is a WRONG tenant which fails
+                # silently, and the export would carry org X's rows under org A's
+                # body and audit row.
+                raise RuntimeError(
+                    "the resolved record tenant "
+                    f"({tenant_org!r}, {tenant_graph!r}) is NOT the authenticated "
+                    f"org {org_id!r} — refusing to export another tenant's graph "
+                    "(#15704)"
+                )
+            org_id, record_graph_id = tenant_org, tenant_graph
+            # ⛔ THE COVERAGE GATE (the sibling reader's own, #15857), and it is NOT
+            # redundant with the reader's empty-pair refusal: that one refuses only
+            # when the record returns ZERO rows EVERYWHERE, so a PARTIALLY backfilled
+            # record (the documented #15857 state) answers with a silently partial
+            # document that certifies itself `postgres_record` — while the SAME URL's
+            # `format=tortoise` refuses here, one function above. Two guards for two
+            # different shapes, the way the sibling binds them.
+            _event_record.require_record_coverage(
+                proj_for_pack, tenant=(tenant_org, tenant_graph)
+            )
+            from tortoise.event_record import open_record_for_read
+
+            conn = open_record_for_read()
+            try:
+                snapshot = export_snapshot(
+                    conn=conn,
+                    org_id=org_id,
+                    graph_id=record_graph_id,
+                    proj=proj_for_pack,
+                    graph_name=graph_name,
+                )
+            finally:
+                with suppress(Exception):
+                    conn.close()
+        else:
+            sdk = _make_sdk(graph_name=graph_name)
+            snapshot = export_snapshot(
+                proj=sdk._get_proj(),
+                org_id=org_id,
+                graph_id=record_graph_id or "default",
+                graph_name=graph_name,
+            )
+    finally:
+        if sdk is not None:
+            with suppress(Exception):
+                sdk.close()
+
+    return serialize_export(
+        snapshot,
+        fmt=fmt,
+        live_only=live_only,
+        exclude_episodic=exclude_episodic,
+        redact=True,
+    )
+
+
+def _export_failure(exc: BaseException, *, what: str) -> HTTPException:
+    """Classify an export failure ONCE, for every format of both export routes.
+
+    ⛔ ONE STATUS PER CONDITION, NOT ONE PER FORMAT (review P2). A
+    `ChangeFeedDegraded` (the record does not provably cover the graph, #15857) is a
+    DEGRADED STORE, not a bad request: `GET /v1/events` answers 503 for it, so the
+    export routes do too — on `format=tortoise` exactly as on `jsonld`/`turtle`.
+    ⛔ And a `RuntimeError` is NOT a control-plane outage: the portable path raises it
+    for two PERMANENT refusals (no resolvable tenant, cross-tenant), so mapping every
+    `RuntimeError` to `control_plane_unavailable` told the caller to retry something
+    that can never succeed. Transport faults are already classified where they are
+    raised (`_resolve_default_record_graph_id_sync` → `_raise_503_if_cp_outage`), so
+    they arrive here as `HTTPException`.
+    """
+    from tortoise.event_store import ChangeFeedDegraded
+
+    if isinstance(exc, ChangeFeedDegraded):
+        logging.getLogger("tortoise.api").warning("%s refused: %s", what, exc)
+        return HTTPException(
+            status_code=503,
+            detail="Export unavailable: the record does not cover this graph yet",
+        )
+    logging.getLogger("tortoise.api").exception(what)
+    return HTTPException(status_code=500, detail="Export failed")
+
+
 @app.get("/v1/organizations/{org_id}/export")
 @_deferred_sensitive_op("export")
-async def export_org(org_id: str, request: Request,
-                      user: dict = Depends(get_current_user)):  # noqa: B008
-    """E2E-6-D — owner-only JSON export of the org graph + control plane.
+async def export_org(
+    org_id: str,
+    request: Request,
+    user: dict = Depends(get_current_user),  # noqa: B008
+    format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
+    live_only: bool = False,
+    exclude_episodic: bool = False,
+):
+    """E2E-6-D + #15704 — owner-only export of the org graph + control plane.
 
-    Full data surface: every Point (full properties incl. confidence
-    scores), every relationship, entity nodes, and the recent event log
-    (capped at _EXPORT_MAX_EVENTS, newest-by-seq kept — events are a
-    rolling 30d window), plus control-plane metadata (org row, members,
-    plan/tier limits).
+    Supports ``format=tortoise`` (JSON snapshot + control-plane metadata),
+    ``format=jsonld`` (JSON-LD 1.1 with offline ``@context``), and
+    ``format=turtle`` (RDF Turtle with reified operators/edges). Hosted exports
+    always redact secrets via ``tortoise.security.redact_secrets``.
 
     AuthZ-first (security review, PR #873): a non-owner gets 403 whether
     or not the org exists or is delete-pending — no existence oracle.
-    Owner-only; per-IP rate limited; audit logged (org_export,
-    actor_user_id); idempotent by nature (GET). The graph read runs on a
-    worker thread (never blocks the event loop).
+    Owner-only; per-IP rate limited; audit logged; idempotent by nature (GET).
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
@@ -39404,15 +41064,66 @@ async def export_org(org_id: str, request: Request,
     # same disambiguation the rest of this module uses: keep the typed refusal typed, and classify
     # only a genuine read failure as 500.
     live = _org_graph_name(org_node, org_id)
+
+    if format in ("jsonld", "turtle"):
+        # ⛔ RESOLUTION AND EXPORT IN ONE `try` (#15704 review). A record-reading rung
+        # makes `_resolve_default_record_graph_id_sync` RAISE rather than answer None,
+        # and outside the `try` that raise escaped unclassified. The typed
+        # `HTTPException` (409 locator refusal, 404/410 above) still wins, and a
+        # genuine control-plane/read fault becomes the classified 500 below.
+        try:
+            record_graph_id = await asyncio.to_thread(
+                _resolve_default_record_graph_id_sync, org_id
+            )
+            payload_bytes, stats = await asyncio.to_thread(
+                _export_portable_payload_sync,
+                live,
+                org_id=org_id,
+                record_graph_id=record_graph_id,
+                fmt=format,
+                live_only=live_only,
+                exclude_episodic=exclude_episodic,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _export_failure(exc, what="team portable export failed") from None
+
+        await _async_audit(
+            request, org_id, "team_export",
+            resource_type="team", resource_id=org_id,
+            actor_user_id=user["user_id"],
+            detail={
+                "format": format,
+                "encrypted": False,
+                "redacted": stats["redacted"],
+                "redaction_total": stats["redaction_total"],
+                "live_only": live_only,
+                "exclude_episodic": exclude_episodic,
+                "node_count": stats["node_count"],
+                "edge_count": stats["edge_count"],
+            },
+        )
+        ext = "jsonld" if format == "jsonld" else "ttl"
+        media = "application/ld+json" if format == "jsonld" else "text/turtle; charset=utf-8"
+        safe_id = _safe_export_filename_part(record_graph_id or org_id)
+        return Response(
+            content=payload_bytes,
+            media_type=media,
+            headers=_export_security_headers(
+                filename=f"tortoise-export-{safe_id}.{ext}",
+                redactions=stats["redaction_total"],
+            ),
+        )
+
     try:
         summary, points, entities, events, edges = await asyncio.to_thread(
             _export_graph_snapshot, live, org_id
         )
     except HTTPException:
         raise
-    except Exception:
-        logging.getLogger("tortoise.api").exception("team export failed")
-        raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
+    except Exception as exc:
+        raise _export_failure(exc, what="team export failed") from None
 
     # #13094 PR 1: the record arm may have read only its newest window, so the
     # TOTAL comes from the summary it derived in one snapshot; the graph arm sets
@@ -39427,6 +41138,26 @@ async def export_org(org_id: str, request: Request,
         summary["events_total"] = total_events
         summary["events_truncated"] = True
 
+    points, entities, events, edges, filtered_summary = _filter_tortoise_export_snapshot(
+        points,
+        entities,
+        events,
+        edges,
+        live_only=live_only,
+        exclude_episodic=exclude_episodic,
+    )
+    # ⛔ THE TRUNCATION RECORD SURVIVES A FILTERED EXPORT (#15704 review, P2/P3).
+    # Replacing `summary` with `filtered_summary` wholesale on `live_only` /
+    # `exclude_episodic` dropped `events_total`/`events_truncated` — keys the
+    # truncation pass above had just set — so a TRUNCATED filtered export reported
+    # itself as complete. A filter narrows WHAT is exported; it never un-truncates
+    # the read, and the two are different claims. Re-attach unconditionally.
+    if "events_total" in summary:
+        filtered_summary["events_total"] = summary["events_total"]
+        if summary.get("events_truncated"):
+            filtered_summary["events_truncated"] = True
+    summary = filtered_summary
+
     from tortoise.pricing import tier_limits
     tier = org_node.get("tier", "free")
     plan = {"tier": tier, "limits": tier_limits(tier)}
@@ -39435,20 +41166,203 @@ async def export_org(org_id: str, request: Request,
         request, org_id, "team_export",
         resource_type="team", resource_id=org_id,
         actor_user_id=user["user_id"],
+        detail={
+            "format": "tortoise",
+            "encrypted": False,
+            "redacted": True,
+            "live_only": live_only,
+            "exclude_episodic": exclude_episodic,
+            "redaction_total": summary["redaction_total"],
+            "node_count": summary["nodes"],
+            "edge_count": summary["edges"],
+        },
     )
-    return {
-        "schema_version": 1,
-        "org_id": org_id,
-        "exported_at": datetime.now(UTC).isoformat(),
-        "summary": summary,
-        "points": points,
-        "entities": entities,
-        "edges": edges,
-        "events": events,
-        "team": org_node,
-        "members": members,
-        "plan": plan,
-    }
+    safe_org = _safe_export_filename_part(org_id)
+    return JSONResponse(
+        content={
+            "schema_version": 1,
+            "org_id": org_id,
+            # Disclosure, not decoration: `points`/`entities`/`edges` below carry
+            # `[REDACTED:<kind>]` where a credential-shaped value was (#16186 review,
+            # P2). The header says the same thing for the portable formats, whose
+            # body is the document and has nowhere to put a field.
+            "redacted": True,
+            "exported_at": datetime.now(UTC).isoformat(),
+            "summary": summary,
+            "points": points,
+            "entities": entities,
+            "edges": edges,
+            "events": events,
+            "team": org_node,
+            "members": members,
+            "plan": plan,
+        },
+        headers=_export_security_headers(
+            filename=f"tortoise-export-{safe_org}.json",
+            redactions=summary["redaction_total"],
+        ),
+    )
+
+
+@app.get("/v1/graphs/{graph_id}/export")
+@_deferred_sensitive_op("export")
+async def export_graph(
+    graph_id: str,
+    request: Request,
+    org_id: str,
+    user: dict = Depends(get_current_user),  # noqa: B008
+    format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
+    live_only: bool = False,
+    exclude_episodic: bool = False,
+):
+    """#15704 — owner-only per-graph export (tortoise JSON, JSON-LD 1.1, or Turtle).
+
+    AuthZ-first (no existence oracle): non-owners get 403 before org/graph existence
+    checks. Enforces strict ``(org_id, graph_id)`` tenant isolation, secret
+    redaction, rate limiting, security headers, and audit logging.
+    """
+    org_node = await _org_node(org_id)
+    deleted_at = org_node.get("deleted_at") if org_node else None
+    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    if org_node is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if deleted_at:
+        raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
+
+    namespace = await _resolve_graph_data_namespace(org_id, graph_id)
+    if namespace is None:
+        raise HTTPException(status_code=404, detail="Unknown graph")
+
+    if format in ("jsonld", "turtle"):
+        # ⛔ THE RESOLUTION IS INSIDE THE `try` THAT CLASSIFIES FAILURES (review P3).
+        # On a record-reading rung `_resolve_default_record_graph_id_sync` RAISES
+        # rather than answering None, so awaiting it OUTSIDE this `try` let the fault
+        # escape as the framework's unclassified 500 — no typed detail, no log line,
+        # no audit — exactly the defect `export_org` fixed one function up
+        # (:40170-40180). The `try` opens before the resolver so both the resolver
+        # and the reader are classified the same way.
+        try:
+            if graph_id == "default":
+                record_graph_id = await asyncio.to_thread(
+                    _resolve_default_record_graph_id_sync, org_id
+                )
+            else:
+                record_graph_id = graph_id
+            payload_bytes, stats = await asyncio.to_thread(
+                _export_portable_payload_sync,
+                namespace,
+                org_id=org_id,
+                record_graph_id=record_graph_id,
+                fmt=format,
+                live_only=live_only,
+                exclude_episodic=exclude_episodic,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _export_failure(exc, what="graph portable export failed") from None
+        await _async_audit(
+            request, org_id, "graph_export",
+            resource_type="graph", resource_id=graph_id,
+            actor_user_id=user["user_id"],
+            detail={
+                "format": format,
+                "encrypted": False,
+                "redacted": stats["redacted"],
+                "redaction_total": stats["redaction_total"],
+                "live_only": live_only,
+                "exclude_episodic": exclude_episodic,
+                "node_count": stats["node_count"],
+                "edge_count": stats["edge_count"],
+                "graph_id": record_graph_id or graph_id,
+            },
+        )
+        ext = "jsonld" if format == "jsonld" else "ttl"
+        media = "application/ld+json" if format == "jsonld" else "text/turtle; charset=utf-8"
+        safe_id = _safe_export_filename_part(record_graph_id or graph_id)
+        return Response(
+            content=payload_bytes,
+            media_type=media,
+            headers=_export_security_headers(
+                filename=f"tortoise-export-{safe_id}.{ext}",
+                redactions=stats["redaction_total"],
+            ),
+        )
+
+    try:
+        summary, points, entities, events, edges = await asyncio.to_thread(
+            _export_graph_snapshot, namespace, org_id
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _export_failure(exc, what="graph export failed") from None
+
+    total_events = int(summary.get("events_total") or len(events))
+    if total_events > _EXPORT_MAX_EVENTS:
+        events.sort(key=lambda e: e.get("seq") or 0, reverse=True)
+        events = events[:_EXPORT_MAX_EVENTS]
+        summary["events"] = len(events)
+        summary["events_total"] = total_events
+        summary["events_truncated"] = True
+
+    points, entities, events, edges, filtered_summary = _filter_tortoise_export_snapshot(
+        points,
+        entities,
+        events,
+        edges,
+        live_only=live_only,
+        exclude_episodic=exclude_episodic,
+    )
+    # ⛔ THE TRUNCATION RECORD SURVIVES A FILTERED EXPORT — see the twin block in
+    # `export_org` for the reasoning (#15704 review, P2/P3).
+    if "events_total" in summary:
+        filtered_summary["events_total"] = summary["events_total"]
+        if summary.get("events_truncated"):
+            filtered_summary["events_truncated"] = True
+    summary = filtered_summary
+
+    await _async_audit(
+        request, org_id, "graph_export",
+        resource_type="graph", resource_id=graph_id,
+        actor_user_id=user["user_id"],
+        detail={
+            "format": "tortoise",
+            "encrypted": False,
+            "redacted": True,
+            "live_only": live_only,
+            "exclude_episodic": exclude_episodic,
+            "redaction_total": summary["redaction_total"],
+            "node_count": summary["nodes"],
+            "edge_count": summary["edges"],
+            # ⛔ THE REQUESTED GRAPH ID, NOT THE RECORD'S (review P3). This branch never
+            # touches the record: resolving `_resolve_default_record_graph_id_sync`
+            # here aborted a format that works whenever that resolver raised (it
+            # raises by design on a record rung), for a value used only in a filename
+            # and an audit label. The body already reports `graph_id`, so the audit
+            # row names the same graph the caller asked for.
+            "graph_id": graph_id,
+        },
+    )
+    safe_gid = _safe_export_filename_part(graph_id)
+    return JSONResponse(
+        content={
+            "schema_version": 1,
+            "org_id": org_id,
+            "graph_id": graph_id,
+            "redacted": True,  # see the twin block in `export_org` (#16186 review, P2)
+            "exported_at": datetime.now(UTC).isoformat(),
+            "summary": summary,
+            "points": points,
+            "entities": entities,
+            "edges": edges,
+            "events": events,
+        },
+        headers=_export_security_headers(
+            filename=f"tortoise-export-{safe_gid}.json",
+            redactions=summary["redaction_total"],
+        ),
+    )
 
 
 # ── Graph import endpoint (#1230 Task 2) ─────────────────────────────────
@@ -41431,14 +43345,38 @@ def _drop_org_graph_impl(org_id: str, graph_name: str | None = None) -> None:
             raise
 
 
-def _drop_org_acl_users(org_id: str) -> None:
+def _drop_org_acl_users(org_id: str) -> bool:
     """C4 (#2113, second-model S1): an org-delete purge must drop the ACL
-    users of EVERY custom graph the org minted (the per-graph tenant users
-    are GLOBAL FalkorDB state — leaving them orphans the live credentials
-    forever). Registry: enumerate Graph nodes by org_id (incl. the default
-    node's gid — its drop hook is a harmless no-op, the default graph has
-    no ACL user). Supabase: the graphs table holds custom rows only.
-    Best-effort per graph (a committed purge never fails on a drop).
+    users of EVERY graph the org minted (the per-graph tenant users are GLOBAL
+    FalkorDB state — leaving them orphans the live credentials forever).
+    Registry: enumerate Graph nodes by org_id (incl. the default node's gid —
+    its drop hook is a harmless no-op when no graph-bound key minted a user).
+    Supabase: the org's rows of the graphs table, custom AND the
+    ``kind='default'`` row #14582 mints — the ``org_id`` filter is what makes
+    each of them this org's. Best-effort per graph (a committed purge never
+    fails on a drop).
+
+    RETURNS THE ENUMERATION'S VERDICT (#13287): ``True`` iff the gid walk was
+    CERTIFIED COMPLETE, ``False`` when it raised, came back uncertified, or the
+    seam cannot walk at all. ⛔ THE RETURN VALUE IS LOAD-BEARING — every caller
+    MUST refuse the IRREVERSIBLE half of the purge (the graph drops and the
+    control-plane row cascade) on ``False``, and both sites do (see
+    :func:`_acl_enumeration_refusal`). A caller that ignores it re-opens
+    #13287: this function used to return nothing, so one failed READ here (a
+    5xx on this single request) let the caller drop EVERY graph and cascade the
+    rows that named their gids one statement later — the whole org's
+    ``tenant_<gid>`` credentials orphaned with no #926 retry, because the purge
+    had committed. That was fail-OPEN, the opposite direction of the sibling
+    :func:`_org_graph_names` read, which refuses this same table on the same
+    conditions (review round 4, P1).
+
+    ⛔ DROPS STAY BEST-EFFORT; REFUSING TO CERTIFY AN ENUMERATION IS NOT A DROP.
+    The C4 policy recorded below (`e2131c6847`) is untouched: a per-graph
+    ``_acl_user_drop_hook`` failure is still swallowed, and an uncertified walk
+    still drops the users it DID see — they are users the same purge would drop
+    once it completes, so applying the intended erasure to them is not a new
+    loss. What may not happen is deleting a graph whose gid was never
+    enumerated, because after ``purge_org_control_plane`` nothing can name it.
 
     ⛔ THE ENUMERATION MUST BE COMPLETE, and it was ONE page (#13205 review
     round 7). `_org_graph_names` refuses a subset of this same table one
@@ -41452,50 +43390,28 @@ def _drop_org_acl_users(org_id: str) -> None:
     docstring calls orphaning "the live credentials forever". So the read is a
     certified `query_all` walk (cursor `id`, which must ride in `select`).
 
-    ⛔ AN UNCERTIFIED WALK IS NOT PROMOTED TO A FAILURE HERE. This function has
-    carried the policy "Best-effort per graph (a committed purge never fails on
-    a drop)" since C4 landed it (`e2131c6847`, PR #2220) — it is a REVIEW
-    FINDING RECORDED IN THIS DOCSTRING, not an issue-level decision: it is not
-    stated on #2113 or in the C4 plan, so cite THE COMMIT when this policy is
-    argued, and do not claim an issue said it. Its job is to drop users, not to
-    adjudicate the purge. The ONE site that reaches this read (the supabase lane
-    of `_purge_deleted_orgs_locked`) calls `_drop_org_graphs_strict` immediately
-    after, whose `_org_graph_names` walk certifies the SAME table with the SAME
-    filter, cursor and page bounds and RAISES when it cannot — so when the two
-    walks refuse TOGETHER, the graph drops and the row cascade never run and the
-    org row stays as the #926 retry anchor.
+    ⛔ THE POLICY THIS FUNCTION HAS CARRIED SINCE C4 IS ABOUT DROPS, and it is a
+    REVIEW FINDING RECORDED IN THIS DOCSTRING (`e2131c6847`, PR #2220) — not an
+    issue-level decision: it is not stated on #2113 or in the C4 plan, so cite
+    THE COMMIT when this policy is argued, and do not claim an issue said it.
+    "Best-effort per graph (a committed purge never fails on a drop)" is why the
+    per-graph drops below are swallowed and why an UNCERTIFIED walk is not
+    turned into an exception from this function. It was never a licence to
+    drop graphs from an enumeration that certified nothing — the arm #13287
+    closed by returning the verdict the caller refuses on.
 
-    ⛔ THEY ARE TWO INDEPENDENT WALKS OVER CHANGING STATE, so "refuse together"
-    is not a guarantee: a transient anomaly the client detects (a page that is
-    not strictly ascending, or a filter the server did not apply — both of which
-    make `query_all` refuse to certify) can leave `complete=False` HERE while the
-    sibling, re-reading a moment later, certifies. That purge DOES drop graphs
-    whose gids were never enumerated, and the credential is orphaned with no #926
-    retry — the residual #13287 owns. This warning therefore does not claim the
-    tail is safe; it announces the bound so the credential can be found and
-    dropped by hand, which is the one thing silence would prevent.
-
-    ⛔ THE SAME DIVERGENCE EXISTS WITHOUT `complete=False` AT ALL, and it is the
-    WORSE arm — do not read the paragraph above as the whole residual.
-    `query_all` RAISES on an outage by contract (`supabase_control.query_all`:
-    "Failures RAISE … an outage is not an incomplete result"), so an ordinary
-    5xx or timeout on this ONE request takes the `except` below, which logs
-    "enumeration failed (best-effort)" and RETURNS — with `ids == []`, before the
-    `LOWER BOUND` warning can fire. The sibling walk one statement later can
-    still certify on its own retry, and then `_drop_org_graphs_strict` deletes
-    EVERY graph and `purge_org_control_plane` cascades the rows away: every
-    `tenant_<gid>` credential of the org is orphaned. The only announcement is
-    that arm's own hedge that they "may be orphaned" — emitted before it can
-    know whether the sibling will certify — so nothing announces the LOSS once
-    it has happened.
-    Same #13287, and WORSE than the partial case rather than "ten times" it: the
-    partial arm loses only the rows past one page (`PAGE_READ_SIZE` = 1000 — so
-    ZERO for an org within a page, and a fraction that GROWS TOWARD THE WHOLE SET
-    as the org grows, since it is `1 - 1000/N`), while this arm loses the whole
-    set at every size — and it is the likelier trigger, an ordinary 5xx rather
-    than a store anomaly. One enumeration (deriving the gids
-    from the certified namespace list) closes both arms; until then the `except`
-    arm is a fail-open and is recorded as such.
+    ⚠️ Residual, stated rather than hidden: the gid walk and
+    :func:`_org_graph_names`'s namespace walk are still TWO reads of changing
+    state, so a row minted BETWEEN them is dropped by the second read while its
+    user was never seen by the first. Not reachable at an org this sweep can act
+    on: it only selects rows with ``deleted_at IS NOT NULL``, and the soft-delete
+    cascade revokes every API key and marks memberships ``removed`` BEFORE it
+    stamps ``deleted_at`` (:func:`_cascade_soft_delete_org_sync`, "access-kill
+    FIRST, stamp LAST") — the two things both mint doors require, so no row can
+    be minted after the stamp. The class is removed outright by deriving both
+    lists from ONE certified enumeration, which is the design change #13287
+    reserves for its own PR; this function closes the arms that lose credentials
+    with NO concurrent writer.
     """
     from tortoise.supabase_control import (
         get_control_plane,
@@ -41521,34 +43437,54 @@ def _drop_org_acl_users(org_id: str) -> None:
             ).result_set
             ids = [r[0] for r in rows]
     except Exception as e:
-        # ⛔ A fail-open arm, recorded above and owned by #13287: this RETURN
-        # does not stop the caller, which drops every graph and cascades the rows
-        # naming them while NO `tenant_<gid>` user was dropped. Nag loudly enough
-        # that the operator can act, since this arm emits no `LOWER BOUND` above.
+        # ⛔ THE FAIL-OPEN ARM #13287 CLOSED. `query_all` RAISES on an outage by
+        # contract (`supabase_control`: "Failures RAISE … an outage is not an
+        # incomplete result"), so an ordinary 5xx or timeout lands here with
+        # `ids == []`. Returning without a verdict used to let the caller drop
+        # EVERY graph and cascade the rows naming their gids while NO
+        # `tenant_<gid>` user was dropped. It now returns False, and the caller
+        # raises, so the org row survives as the #926 retry anchor. Still logged
+        # loudly: nothing else announces that this pass enumerated nothing.
         _logger.warning(
-            "team ACL-user enumeration failed for %s (best-effort): %s — the "
-            "graph drops that follow are NOT blocked, so this org's `tenant_*` "
-            "ACL users may be orphaned; check them by hand (#13287)",
+            "team ACL-user enumeration failed for %s: %s — the graph drops and "
+            "the row cascade that follow are REFUSED (no `tenant_<gid>` user was "
+            "dropped); the org row stays for the next sweep to retry (#13287)",
             org_id, e)
-        return
+        return False
     if not complete:
-        # Not fatal — the policy this docstring records (`e2131c6847`) — and not
-        # silent, which is the failure mode.
+        # An anomaly the client DETECTED (a page that is not strictly ascending,
+        # or a filter the server did not apply): the ids are a lower bound, so
+        # the rows past the bound were never enumerated. Their users are dropped
+        # below (best-effort, `e2131c6847`), but the graphs may not be dropped on
+        # a gid set that is missing them — the caller refuses on this verdict.
         _logger.warning(
             "team ACL-user enumeration for %s is a LOWER BOUND (%d gid(s), walk "
             "UNCERTIFIED): only the enumerated graphs' `tenant_<gid>` users are "
-            "dropped here. `_org_graph_names` walks the same table with the same "
-            "bounds and refuses this purge on the same condition, so this stays "
-            "best-effort (the `e2131c6847` policy) — but that is a SECOND walk, "
-            "not a derivation, "
-            "so a transient anomaly visible only here still orphans credentials "
-            "(#13287): check this org's `tenant_*` users by hand",
+            "dropped here, and the graph drops and row cascade that follow are "
+            "REFUSED; the org row stays for the next sweep to retry (#13287)",
             org_id, len(ids))
     for gid in ids:
         try:  # noqa: SIM105
             _acl_user_drop_hook(gid)
         except Exception:
             pass
+    return complete
+
+
+def _acl_enumeration_refusal(org_id: str) -> RuntimeError:
+    """The ONE refusal raised when the ACL-user pass could not certify (#13287).
+
+    Both purge lanes build it here so they cannot drift, and it names the half
+    that is being refused and the anchor that survives — the diagnosis the next
+    sweep, and the next reader of the log, needs.
+    """
+    return RuntimeError(
+        f"the ACL-user enumeration for org {org_id} could not be certified "
+        f"complete — refusing the irreversible half of the purge (the graph "
+        f"drops and the row cascade): those graphs' `tenant_<gid>` credentials "
+        f"would be orphaned with nothing left to name them. The org row stays "
+        f"as the #926 retry anchor and the next sweep completes the erasure "
+        f"(#13287)")
 
 
 def _purge_registry_org(sdk, org_id: str, graph_name: str | None = None) -> None:
@@ -41560,8 +43496,12 @@ def _purge_registry_org(sdk, org_id: str, graph_name: str | None = None) -> None
     the default graph alone and the custom ones would leak.
     """
     # C4 (#2113): drop the custom graphs' ACL users BEFORE the nodes go
-    # (the enumeration reads the nodes).
-    _drop_org_acl_users(org_id)
+    # (the enumeration reads the nodes). #13287: a pass that could not CERTIFY
+    # its enumeration refuses the cascade BEFORE any delete — the nodes are the
+    # only place these namespaces are named, so dropping them would make the
+    # union of both lists unrecoverable.
+    if not _drop_org_acl_users(org_id):
+        raise _acl_enumeration_refusal(org_id)
     graph_names = _org_graph_names(org_id, graph_name)
     reg = sdk._get_registry()
     reg.query(
@@ -41771,7 +43711,15 @@ def _purge_deleted_orgs_locked() -> None:
                         # default name alone left every custom
                         # `org_{org_id}_{gid}` graph on the instance after the
                         # row was gone, permanently.
-                        _drop_org_acl_users(org_id)
+                        # ⛔ #13287: the ACL pass's verdict gates BOTH of the
+                        # irreversible statements below. A pass that enumerated
+                        # NOTHING (an outage) or only a LOWER BOUND (a store
+                        # anomaly) must not be followed by the graph drops plus
+                        # the row cascade that erases the gids — that is how
+                        # every `tenant_<gid>` credential of an org came to be
+                        # orphaned with no #926 retry.
+                        if not _drop_org_acl_users(org_id):
+                            raise _acl_enumeration_refusal(org_id)
                         _drop_org_graphs_strict(org_id, row.get("graph_name"))
                     purge_org_control_plane(cp, org_id)
                     _audit_logger.append(
@@ -44432,14 +46380,41 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
     return resp
 
 
+def resolve_auto_inject_policy(
+    org: dict,
+) -> tuple[bool, Literal["org", "graph"] | None]:
+    """Evaluate the Organization -> Graph automatic memory injection ceiling (#15816).
+
+    Precedence: Org-OFF > Graph-ON. Default is allowed (True) when absent/None.
+    Non-drift DB read failures stamp ``AUTO_INJECT_UNREADABLE`` and fail closed.
+    """
+    from tortoise.supabase_control import AUTO_INJECT_UNREADABLE
+
+    org_val = org.get("auto_inject")
+    if org_val is False or org_val == AUTO_INJECT_UNREADABLE:
+        return (False, "org")
+    graph_val = org.get("graph_auto_inject")
+    if graph_val is False or graph_val == AUTO_INJECT_UNREADABLE:
+        return (False, "graph")
+    return (True, None)
+
+
 @app.get("/v1/context")
-async def session_context(org: dict = Depends(get_current_org_gated)):  # noqa: B008
+async def session_context(
+    intent: Literal["auto", "manual"] = Query("auto"),
+    org: dict = Depends(get_current_org_gated),  # noqa: B008
+):
     """Memory digest for agent session-start hooks (tortoise context CLI).
 
     Mirrors TortoiseSDK.session_context() so hosted users get the same
     injection payload as local users.
     """
     _require_scope(org, "graphs:read", "session_context")
+    if intent == "auto":
+        allowed, scope = resolve_auto_inject_policy(org)
+        if not allowed:
+            from tortoise.recall_neighborhood import empty_session_context
+            return empty_session_context(policy_disabled=True, policy_scope=scope)
     # #3718: BOTH the construction and the round trip were inline here. Building
     # the SDK on the loop froze it on the handler's first statement (embedded
     # `_make_sdk` probes the anchor and may eagerly connect with the socket
@@ -44657,12 +46632,29 @@ async def volunteer_context(
             prior_context=body.prior_context,
             min_confidence=body.min_confidence,
             max_pointers=body.max_pointers, why=body.why,
+            delivered_ids=body.delivered_ids,
+            turn_index=body.turn_index,
+            session_start_injected=body.session_start_injected,
+            turn_policy=body.turn_policy,
         )
     except VolunteerValidationError as e:
         raise HTTPException(
             status_code=422,
             detail={"error_code": e.code, "message": e.message},
         ) from e
+
+    # #15816: server-plane Organization -> Graph ceiling check BEFORE any
+    # FalkorDB read or SDK open (0 graph reads, degraded_reason=None so hooks
+    # never trip circuit breakers or log failures).
+    if body.intent == "auto":
+        allowed, scope = resolve_auto_inject_policy(org)
+        if not allowed:
+            from tortoise.volunteer import empty_response
+            return {
+                **empty_response(),
+                "policy_disabled": True,
+                "policy_scope": scope,
+            }
 
     # Metering: the per-key read rate limit is enforced by the shared
     # RateLimitMiddleware (429 + Retry-After) — reads are not charged.
@@ -44687,6 +46679,8 @@ async def volunteer_context(
                 window,
                 body.session_id, body.prior_context,
                 body.min_confidence, body.max_pointers, body.why,
+                body.delivered_ids, body.turn_index,
+                body.session_start_injected, body.turn_policy,
             ),
             timeout=SLO_MS * 8 / 1000.0,
         )
@@ -44748,6 +46742,11 @@ async def issue_insight(title: str, body: str | None = None,
     try:
         return await asyncio.to_thread(
             sdk._issue_insight, title=title, body=body, repo=repo, limit=limit)
+    except _QueryOmitted:
+        # #16154: consume the private omission only inside the already
+        # finally-refused REST exchange; end this abandoned branch normally
+        # before the broad error arm could log a false failure.
+        return None
     except Exception:
         logging.getLogger("tortoise.api").exception("issue_insight failed")
         raise HTTPException(status_code=500, detail="Insight unavailable")  # noqa: B904
@@ -44828,6 +46827,9 @@ _ONBOARDING_DEFAULT_STATE = {
     # PATCH model — the state-key registration test pins all four surfaces.
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #16013 (owner decision 2026-12-12, Option 2): dashboard Step 4 Continue
+    # PATCHes this so resumeStep() stops landing on Step 4 once reviewed.
+    "data_sources_reviewed": False,
 }
 
 _ALLOWED_STATE_KEYS = set(_ONBOARDING_DEFAULT_STATE.keys())
@@ -46395,6 +48397,42 @@ def _graph_available(org_id: str) -> bool:
         return False
 
 
+def _org_auto_inject_read(org_id: str) -> bool:
+    """Read the org's ``auto_inject`` column directly (never JSONB, #15816)."""
+    from tortoise.supabase_control import (
+        get_control_plane,
+        get_org_auto_inject,
+        is_supabase_enabled,
+    )
+    if is_supabase_enabled():
+        return get_org_auto_inject(get_control_plane(), org_id)
+    sdk = None
+    try:
+        sdk = _make_sdk(namespace="registry")
+        rows = sdk._get_registry().query(
+            "MATCH (t:Team {id: $id}) RETURN t.auto_inject",
+            params={"id": org_id},
+        ).result_set
+        if rows and rows[0][0] is not None:
+            return bool(rows[0][0])
+    except Exception:
+        pass
+    finally:
+        if sdk is not None:
+            # #15816: releasing the handle is CLEANUP, never part of the
+            # answer. This helper's contract is fail-open (`True`) and its
+            # caller `_get_onboarding_projection` invokes it BEFORE any
+            # try/except on the read path, so a raise here would not be
+            # degraded to `flow_unavailable()` — it would escape the whole
+            # projection and turn GET /v1/onboarding/state (and the MCP
+            # onboarding gate) into a 500. The `except Exception` above cannot
+            # cover it: an exception raised in `finally` REPLACES the one it
+            # was catching.
+            with contextlib.suppress(Exception):
+                sdk.close()
+    return True
+
+
 def _get_onboarding_projection(org_id: str) -> dict:
     """Merged onboarding state — OPERATIONAL keys from jsonb (the raw
     reader, byte-unchanged) + FLOW keys from the OnboardingState node
@@ -46410,6 +48448,9 @@ def _get_onboarding_projection(org_id: str) -> dict:
     ONE projection site for GET + PATCH echo + the MCP gate/tool — they
     cannot diverge."""
     raw = _get_onboarding_state(org_id)
+    # #15816: project organizations.auto_inject / Team.auto_inject directly
+    # (never dual-written into onboarding_state JSONB).
+    org_auto_inject = _org_auto_inject_read(org_id)
     # #4661: ONE registry probe per projection. The existence verdict and the
     # graph OPEN below both need the listing, and each used to run its own
     # `_registry_existing_graphs()` — in URI mode a fresh FalkorDB connection
@@ -46428,6 +48469,7 @@ def _get_onboarding_projection(org_id: str) -> dict:
     moved = _org_default_namespace(org_id) if listed else _NAMESPACE_NOT_RESOLVED
     if not _graph_has_org_namespace(org_id, listed=listed, moved=moved):
         state = dict(raw)
+        state["auto_inject"] = org_auto_inject
         state.update(_os.flow_defaults())
         state["onboarding_complete"] = _os.resolve_wire_completion(
             None, bool(raw.get("onboarding_complete")), [])
@@ -46450,6 +48492,7 @@ def _get_onboarding_projection(org_id: str) -> dict:
         steps = _os.completed_steps(proj, org_id) if node is not None else []
     except Exception:
         state = dict(raw)
+        state["auto_inject"] = org_auto_inject
         state.update(_os.flow_unavailable())
         # graph-down must NEVER fabricate a completion verdict from stale
         # legacy jsonb — 'unavailable' keeps the wire honest and the MCP
@@ -46461,6 +48504,7 @@ def _get_onboarding_projection(org_id: str) -> dict:
         state["restart_pending"] = "unavailable"
         return state
     state = dict(raw)
+    state["auto_inject"] = org_auto_inject
     if node is None:
         state.update(_os.flow_defaults())
         state["onboarding_complete"] = _os.resolve_wire_completion(
@@ -46563,7 +48607,18 @@ class OnboardingStatePatchRequest(BaseModel):
     # #4258: per-org user setting (default ON, #3892 owner ruling) — off means a
     # capture stores its turns but skips extraction into memory points.
     capture_extract: bool | None = None
+    # #15816: organization-level ceiling for automatic memory injection
+    # (written directly to organizations.auto_inject / Team.auto_inject, NEVER
+    # to onboarding_state JSONB). Strict bool — explicit null or string/int is 422.
+    auto_inject: bool | None = None
     org_created: bool | None = None
+
+    @field_validator("auto_inject", mode="before")
+    @classmethod
+    def _strict_auto_inject(cls, v):
+        if v is None or not isinstance(v, bool):
+            raise ValueError("auto_inject must be true or false")
+        return v
     prompt_pasted: bool | None = None
     onboarding_complete: bool | None = None
     # #1725 (Slice 0): registered state keys (see the registration table).
@@ -46652,6 +48707,8 @@ class OnboardingStatePatchRequest(BaseModel):
     # (appended at class end for #1894 merge hygiene — keep append-only)
     github_issues_scope: list[str] | None = None
     github_docs_scope: list[dict] | None = None
+    # #16013 (owner decision 2026-12-12): persisted Step 4 Continue marker.
+    data_sources_reviewed: bool | None = None
     # #2001 (W5): FLOW keys DECLARED on the PATCH surface so a stray client
     # send is REJECTED loudly (403/422) instead of silently dropped — and
     # catalog-presented, the ONE step key a client may still PATCH (step-edge
@@ -46828,6 +48885,7 @@ async def get_onboarding_state(org: dict = Depends(get_current_org_session_ungat
 
 @app.patch("/v1/onboarding/state", response_model=OnboardingStateResponse)
 async def patch_onboarding_state(body: OnboardingStatePatchRequest,
+                                request: Request,
                                 org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Merge provided onboarding fields into the org's state.
 
@@ -46837,7 +48895,33 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
     # C5 #2114: onboarding state lives on the DEFAULT graph + the registry
     # Org node — a graph-bound key writing it would be a cross-graph write.
     _reject_graph_bound_org_surface(org, "onboarding")
+    # #15816: field-scoped management authorization for `auto_inject` runs at
+    # the TOP of the handler (before analytics beacons or JSONB writes) so a
+    # member, read-only key, delegated key, or disabled dashboard-key-login key
+    # gets 403 cleanly with zero side effects.
+    has_auto_inject = "auto_inject" in body.model_fields_set
+    auto_inject_val: bool | None = None
+    if has_auto_inject:
+        _reject_minted_delegated_key(org, "auto_inject")
+        _check_dashboard_key_login(org, request)
+        _ensure_not_suspended(org)
+        if org.get("key_id"):
+            scopes = org.get("scopes") or []
+            if "team:manage" not in scopes and not org.get("legacy_full_access"):
+                raise HTTPException(
+                    status_code=403, detail="Missing team:manage scope")
+        else:
+            membership = await _membership_org(
+                org.get("session_user_id") or "", org["org_id"])
+            if membership is None or membership.get("role") not in ("owner", "admin"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Requires owner or admin role in team")
+        auto_inject_val = bool(body.auto_inject)
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    # Never write auto_inject into onboarding_state JSONB — it lives solely on
+    # organizations.auto_inject / Team.auto_inject.
+    updates.pop("auto_inject", None)
     # #1727 (Task 11): translate underscore PATCH fields back to hyphenated
     # per-harness state keys (pydantic cannot carry hyphens; the allowlist
     # filter would silently drop the underscore form).
@@ -46972,7 +49056,36 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
     # (and the #3540 partition) asserts against.
     if "session_recording" in updates and "capture_revised" not in updates:
         updates["capture_revised"] = True
-    state = _update_onboarding_state(org["org_id"], **updates)
+    # #15816: persist organizations.auto_inject / Team.auto_inject AFTER
+    # sibling validation succeeds and BEFORE the JSONB/projection read so the
+    # echo reflects the new column value (no JSONB dual-write).
+    if has_auto_inject:
+        from tortoise.supabase_control import (
+            get_control_plane,
+            is_supabase_enabled,
+            set_org_auto_inject,
+        )
+        if is_supabase_enabled():
+            cp = get_control_plane()
+            await _cp_offload(
+                lambda: set_org_auto_inject(cp, org["org_id"], bool(auto_inject_val)),
+                op="set_org_auto_inject",
+            )
+        else:
+            def _write_registry_auto_inject():
+                reg_sdk = _make_sdk(namespace="registry")
+                try:
+                    reg_sdk._get_registry().query(
+                        "MATCH (t:Team {id: $id}) SET t.auto_inject = $val",
+                        params={"id": org["org_id"], "val": bool(auto_inject_val)},
+                    )
+                finally:
+                    reg_sdk.close()
+            await asyncio.to_thread(_write_registry_auto_inject)
+    if updates:
+        state = _update_onboarding_state(org["org_id"], **updates)
+    else:
+        state = await _get_onboarding_projection_off_loop(org["org_id"])
     if catalog is True:
         try:
             # grandfathered no-re-onboarding: seed the create-on-write node's
@@ -48474,6 +50587,39 @@ def _telemetry_drop_block() -> dict:
         "markers": markers,
         "marker_cap": _TELEMETRY_DROP_MAX_MARKERS,
     }
+
+
+def _alert_deferred_block(cfg=None) -> dict:
+    """#3412: the app's ALERT-PATH health, published for the DR driver.
+
+    Rides the SAME internal endpoint the driver and an operator already read, so
+    a deaf alert path is observable without a scrape and without tailing logs.
+
+    This is the signal the #3033 disposition said was missing ("implement only
+    with a real app-side health signal"): `AlertStore._become_filer` DEFERS a
+    filing when its GitHub search fails (#3029 fail-closed) and nothing
+    human-visible fired, so a persistent search failure left the entire app-side
+    alert path silent while the watcher heartbeat stayed perfectly healthy.
+
+    ``age_s`` is the driver's measurement and ``window_s`` the app's own "how
+    recent is still degraded" window — published together so the two sides
+    cannot drift (`_analytics_heartbeat_block` publishes `silent_threshold_s`
+    for the same reason), and ``uptime_s`` is how long this process has been up —
+    the same device that block uses, because ``age_s: null`` alone cannot tell a
+    fresh boot from a healthy process that has simply never had to defer.
+    Fields are counts, timestamps, kind NAMES and an exception TYPE name: nothing
+    here is caller-supplied text.
+    """
+    from tortoise.alert_store import alert_path_health
+
+    # The WINDOW is derived from the LIVE watcher cadence, never from a second
+    # copy of it: `BACKUP_WATCHER_POLL_SECONDS` is operator-settable, and the
+    # window exists to exceed the gap between recordings, so a constant here
+    # would stop covering that gap as soon as the knob moved — and the driver
+    # would read a still-deaf channel as RECOVERED (#15957 review). `cfg` is
+    # None on a ConfigError deployment; `alert_path_health` falls back to the
+    # declared default for an unusable cadence.
+    return alert_path_health(watcher_poll_seconds=getattr(cfg, "watcher_poll_seconds", None))
 
 
 _ANALYTICS_FALLBACK_PATH = None
@@ -50102,8 +52248,22 @@ async def _revoke_github_token(token: str) -> tuple[bool, str]:
     return False, f"http_{r.status_code}"
 
 
-def _github_repos_count(token: str) -> int | None:
+def _github_repos_count(token: str, org: str | None = None) -> int | None:
     """Best-effort repo count for a connected token (None on any failure).
+
+    Counts the SAME set ``GET /v1/onboarding/github/repos`` lists (#16014), so
+    the status count and the selector can never describe different sets:
+
+    * ``org`` names a GitHub org → ``/orgs/{org}/repos`` (that org's repos).
+    * personal connection (no org, or a **404** on the org lookup because the
+      stored ``github_org`` IS the login) → ``/user/repos?affiliation=owner``,
+      which includes private repos. ``/users/{login}/repos`` would only list
+      public ones, and the ``affiliation`` DEFAULT (``owner,collaborator,
+      organization_member``) counts every org the user belongs to — the
+      mismatch #16014 was filed for.
+    * any OTHER org failure (403/429/5xx) is UNKNOWN → ``None``, never the
+      token user's own count: reporting a personal number for an org the API
+      would not answer is the same count≠list defect behind a false claim.
 
     Extracted for tests — the github_status endpoint keeps its behavior.
     (Blocking call inside the async endpoint — pre-existing behavior.)
@@ -50112,14 +52272,28 @@ def _github_repos_count(token: str) -> int | None:
     try:
         import httpx
         with httpx.Client(timeout=10) as client:
-            r = client.get(f"{_GITHUB_API}/user/repos?per_page=1",
-                           headers={"Authorization": f"Bearer {token}",
-                                    "Accept": "application/vnd.github+json"})
-            if r.status_code == 200:
+            def _count(url: str) -> tuple[int, int | None]:
+                r = client.get(url,
+                               headers={"Authorization": f"Bearer {token}",
+                                        "Accept": "application/vnd.github+json"})
+                if r.status_code != 200:
+                    return r.status_code, None
                 import re
                 link = r.headers.get("Link", "")
-                m = re.search(r'page=(\d+)>; rel="last"', link)
-                repos_count = int(m.group(1)) if m else len(r.json())
+                m = re.search(r'[?&]page=(\d+)[^>]*>;\s*rel="last"', link)
+                return 200, (int(m.group(1)) if m else len(r.json()))
+
+            org_status = 200
+            if org:
+                org_status, repos_count = _count(
+                    f"{_GITHUB_API}/orgs/{org}/repos?per_page=1")
+                if repos_count is None and org_status != 404:
+                    # Not a personal-account 404 — the org exists but could not
+                    # be read. `None` (unknown), not the user's own repo count.
+                    return None
+            if repos_count is None:
+                _, repos_count = _count(
+                    f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=1")
     except Exception:
         repos_count = None
     return repos_count
@@ -50965,7 +53139,7 @@ async def github_status(org: dict = Depends(get_current_org_session_ungated)):  
     # #3498 (the audit's §A1 item 9): _github_repos_count is a BLOCKING
     # httpx.Client call to api.github.com — off the loop.
     repos_count = await _cp_offload(
-        lambda: _github_repos_count(token), op="github_repos_count",
+        lambda: _github_repos_count(token, gh_org), op="github_repos_count",
         best_effort=True)
     if repos_count is OFFLOAD_REFUSED:
         # #4456: a REFUSED best-effort offload never ran; keep the pre-seam
@@ -51401,6 +53575,14 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     ``tests/test_read_routes_loop_responsiveness.py`` pins the exact remaining
     sites so this cannot drift back into a silent claim.
     """
+    # #16026: the hosted job boundary — this job's `error`/`errors` fields are a
+    # customer-polled surface (``GET /v1/index/github/{job_id}``), so a foreign
+    # exception's text is logged with a ref and never published.
+    from tortoise.hosted_errors import (
+        has_internal_error_markers,
+        hosted_index_item_errors,
+        hosted_job_failure,
+    )
     from tortoise.indexer.github_indexer import _INDEX_EXECUTOR, GitHubFetchError, GitHubIndexer
     # P2: generation/owner token stamped at mint. A liveness-evicted entry
     # (presumed-dead, replaced by a newer run) must not let THIS run keep
@@ -51553,7 +53735,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             totals["statements_superseded"] += result["statements_superseded"]
             totals["events_minted"] += result["events_minted"]
             totals["issues_beyond_window"] += result["issues_beyond_window"]
-            totals["errors"].extend(result["errors"])
+            totals["errors"].extend(hosted_index_item_errors(
+                result["errors"], org_id=org_id, job_id=job_id))
             if result.get("cursor"):
                 cursors[repo_name] = result["cursor"]
             if result.get("quota_hit"):
@@ -51588,11 +53771,35 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         # items) — a re-run resumes without gaps/dupes (idempotent writes
         # make overlap harmless). The status itself is written in the
         # `finally`, AFTER the persist.
+        #
+        # #16026: a GitHubFetchError is CUSTOMER-ACTIONABLE when it describes
+        # their own connection (401/403/404/429 on their token, an org it cannot
+        # see) — those stay readable, byte-identical to before. It stops being
+        # customer-actionable when the indexer WRAPPED a server-side fault in it
+        # (`docs staging failed for …`) or when its text carries a server fact;
+        # then it fails closed through the shared job boundary.
+        #
+        # ⛔ `ignore_url_and_path_shapes=True` IS LOAD-BEARING (review cycle 1,
+        # P2): every message this class raises about a customer's connection
+        # quotes the API URL it called ("GitHub auth failed (401) for
+        # https://api.github.com/repos/acme/api — token may be expired or lack
+        # repo scope"), so a bare URL must not disqualify it — otherwise the one
+        # actionable sentence in the class is destroyed and the customer is told
+        # to retry work that can never succeed.
         terminal_status = "failed"
-        terminal_error = str(e)
+        if ("docs staging failed for " in str(e)
+                or has_internal_error_markers(
+                    str(e), ignore_url_and_path_shapes=True)):
+            terminal_error = hosted_job_failure(
+                "index_job_fetch", e, org_id=org_id, job_id=job_id)
+        else:
+            terminal_error = str(e)
     except Exception as e:
+        # #16026: an UNEXPECTED exception is by definition not something we worded
+        # for the customer — fail closed with a ref the operator can correlate.
         terminal_status = "failed"
-        terminal_error = str(e)
+        terminal_error = hosted_job_failure(
+            "index_job_unexpected", e, org_id=org_id, job_id=job_id)
     finally:
         # ── #4709: THE single state persist, then the terminal status. ──
         #
@@ -51652,9 +53859,12 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 if terminal_status is not None:
                     if terminal_status == "completed":
                         terminal_status = "failed"
+                    _persist_failure = hosted_job_failure(
+                        "index_job_state_persist", e, org_id=org_id,
+                        job_id=job_id, prefix="state persist failed")
                     terminal_error = (
-                        f"state persist failed: {e}" if not terminal_error
-                        else f"{terminal_error}; state persist failed: {e}")
+                        _persist_failure if not terminal_error
+                        else f"{terminal_error}; {_persist_failure}")
                 _logger.warning(
                     "index state persist failed (team=%s): %s", org_id, e)
 
@@ -51995,6 +54205,12 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
     specific branch (branch-qualified). None/empty scopes = ALL repos with
     the default branch (the pre-#1845 org-wide behavior).
     """
+    # #16026: the hosted job boundary (see `_run_indexing`'s twin import).
+    from tortoise.hosted_errors import (
+        has_internal_error_markers,
+        hosted_job_failure,
+        record_hosted_fault,
+    )
     from tortoise.indexer.github_docs import GitHubDocsIndexer
     from tortoise.indexer.github_indexer import GitHubFetchError
     # P2: generation/owner token stamped at mint (see _run_indexing).
@@ -52036,9 +54252,21 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
     # ── Fail-closed sandbox check FIRST — no writes when unset (the tenant
     # path never falls through to the ingest_dir_is_safe unset-leniency). ──
     if not os.environ.get("TORTOISE_INGEST_BASE_DIR", "").strip():
+        # #16026: the SWITCH NAME is a server-configuration fact — a hosted tenant
+        # cannot set it, so naming it in the job body is an internals leak with no
+        # remedy attached (threat class 2). The operator gets the name via the log
+        # line beside the ref; the customer gets the actionable half.
+        _preflight_ref = record_hosted_fault(
+            surface="docs_index_preflight",
+            raw=("TORTOISE_INGEST_BASE_DIR is not set — docs indexing requires "
+                 "a server-owned ingest sandbox; no writes performed"),
+            org_id=org_id,
+            extra_tags={"job_id": job_id},
+        )
         _job(status="failed", error=(
-            "TORTOISE_INGEST_BASE_DIR is not set — docs indexing requires "
-            "a server-owned ingest sandbox; no writes performed"))
+            "Docs indexing is unavailable on this deployment "
+            f"({_preflight_ref}) — no writes were performed. Quote the "
+            "reference if you report this."))
         return
 
     totals = {"documents_indexed": 0, "documents_updated": 0,
@@ -52074,7 +54302,11 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             _job(status="failed", error=str(e))
             return
         except QuotaCheckError as e:
-            _job(status="failed", error=f"Quota check failed: {e}")
+            # #16026: a quota-COUNT failure names the store/plan internals — fail
+            # closed with a ref (the counting fault is logged beside it).
+            _job(status="failed", error=hosted_job_failure(
+                "docs_index_quota_check", e, org_id=org_id, job_id=job_id,
+                prefix="Quota check failed"))
             return
 
         indexer = GitHubDocsIndexer(token)
@@ -52165,7 +54397,20 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             except GitHubFetchError as e:
                 # Fix 4: a bad repo must not starve the others — record and
                 # continue; already-staged repos are ingested below.
-                totals["errors"].append(f"{repo_name}: {e}")
+                # #16026: customer-actionable unless the indexer WRAPPED a
+                # server-side fault in it — `github_docs.py` raises
+                # `GitHubFetchError(f"docs staging failed for {repo}: {e}")`
+                # around an ingest-sandbox/graph failure, which is what turns a
+                # customer-facing class into an internals carrier.
+                if ("docs staging failed for " in str(e)
+                        or has_internal_error_markers(
+                            str(e), ignore_url_and_path_shapes=True)):
+                    totals["errors"].append(
+                        f"{repo_name}: " + hosted_job_failure(
+                            "docs_index_stage", e, org_id=org_id,
+                            job_id=job_id))
+                else:
+                    totals["errors"].append(f"{repo_name}: {e}")
                 continue
 
             # Fix 3: re-check the DOCUMENTS gate immediately BEFORE each ingest
@@ -52182,7 +54427,11 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     str(org_root), file_type="doc", extract_metadata=False,
                     corpus_name=f"{org}-docs")
             except Exception as e:
-                totals["errors"].append(f"corpus ingest: {e}")
+                # #16026: `corpus ingest` is OUR words for the step; the
+                # exception's own text is not (it is a graph/extractor message).
+                totals["errors"].append(hosted_job_failure(
+                    "docs_index_corpus_ingest", e, org_id=org_id,
+                    job_id=job_id, prefix="corpus ingest"))
             else:
                 totals["documents_indexed"] += ingest.get("indexed", 0)
                 totals["documents_updated"] += ingest.get("updated", 0)
@@ -52207,9 +54456,19 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
         # status with a readable error; the manifest was NOT advanced past
         # the failed run — a re-run resumes without gaps (idempotent
         # staging + file-hash dedup make overlap harmless).
-        _job(status="failed", error=str(e))
+        # #16026: readable only while it describes the CUSTOMER's connection
+        # (see the `ignore_url_and_path_shapes=True` note in `_run_indexing`).
+        if ("docs staging failed for " in str(e)
+                or has_internal_error_markers(
+                    str(e), ignore_url_and_path_shapes=True)):
+            _job(status="failed", error=hosted_job_failure(
+                "docs_index_fetch", e, org_id=org_id, job_id=job_id))
+        else:
+            _job(status="failed", error=str(e))
     except Exception as e:
-        _job(status="failed", error=str(e))
+        # #16026: unexpected ⇒ not worded for the customer — fail closed.
+        _job(status="failed", error=hosted_job_failure(
+            "docs_index_unexpected", e, org_id=org_id, job_id=job_id))
     finally:
         # github_docs_indexed flips True ONLY on real progress (>=1 repo
         # processed): a 0-repo failure (quota preflight, unset base) leaves
@@ -53699,15 +55958,23 @@ async def backups_sweep(request: Request):
                     )
                 # A platform subject has two spellings in the store: `_` (what
                 # `_key()` writes for an empty subject) and a literal `global`
-                # (the restore-drill path files that one). They are DIFFERENT
-                # objects, so match whichever is open and resolve BOTH when both
-                # are (resolving only the matched one left the other open forever
-                # — cycle-3/4 review).
-                spellings = [subject] if subject else ["", "global"]
-                targets = [
-                    t for t in spellings
-                    if (t or "_") in open_cache[kind]
-                ]
+                # (the driver's legacy alias). Resolve the PLATFORM incident
+                # (`org_id=""`) when EITHER is open: its alias set is both keys,
+                # so one call clears both — a subject-scoped read of the
+                # spelling `global` is body-discriminated (#3402) and would skip
+                # a body-less platform sentinel as not its own, stranding it.
+                #
+                # The match itself is asked of the STORE (#3402 review): the
+                # listing reports raw key segments, and which spellings an
+                # incident can occupy is `_keys()`'s table — a real subject
+                # named `global` files `global#subject.json`, so comparing this
+                # candidate's own subject against the segments would never see
+                # its open incident and the sweep would silently stop clearing
+                # it.
+                if alerts.is_open_in_listing(kind, subject, open_cache[kind]):
+                    targets = [subject]
+                else:
+                    targets = []
                 if not targets:
                     continue
                 for target in targets:
@@ -53887,7 +56154,11 @@ async def backups_status(request: Request):
                 # in-process state, and an unusable object store must not hide
                 # the "always counts" guarantee of `_report_unregistered`.
                 "analytics": _analytics_heartbeat_block(),
-                "telemetry": _telemetry_drop_block()}
+                "telemetry": _telemetry_drop_block(),
+                # #3412: and the same rule for the ALERT PATH's own health. A
+                # storage error is exactly the moment an operator needs to know
+                # whether the alert channel can still file anything.
+                "alert_deferred": _alert_deferred_block(cfg)}
     lock_block = _lock_status_block(cfg)
     watcher = _WATCHER
     now = datetime.now(UTC)
@@ -54033,6 +56304,11 @@ async def backups_status(request: Request):
         # read, so a drop is observable without a scrape (the hosted app serves
         # no `/metrics`) and without waiting for a test run.
         "telemetry": _telemetry_drop_block(),
+        # #3412: the app-side alert path's own health — the writer's input for
+        # ALERTER_DOWN (#3033). Read by the DR driver on EVERY run, before the
+        # sweep switch gate, so a deliberate backups pause cannot hide a deaf
+        # alert channel.
+        "alert_deferred": _alert_deferred_block(cfg),
     }
 
 @app.post("/v1/internal/driver/heartbeat")
@@ -57853,7 +60129,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 215 tracked files (505 distinct
+# ABSOLUTE line number from 215 tracked files (504 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

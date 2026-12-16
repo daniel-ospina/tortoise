@@ -7,6 +7,7 @@ import {
   LEGACY_VERIFY_HARNESSES,
   WIZARD_STEP2_TEXT,
   verifyFileStepText,
+  antigravityLocalSetupText,
   wizardPromptText,
   wizardWorkflowsText,
 } from './wizardPrompts.js'
@@ -25,11 +26,14 @@ import {
   HARNESS_OAUTH, CANONICAL_MCP_URL, ONBOARDING_INSTRUCTIONS_URL, SKILLS_CLAIM,
   SKILLS_LIST,
   CAPTURE_OPT_IN_ENV, CAPTURE_OPT_IN_LINE, CLAUDE_WEB_FILING, HARNESS_CAPTURE_REQUIRES_OPT_IN,
-  HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, preferredSurface,
+  HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, nextWizardFamilyOpen, preferredSurface,
   harnessDisplayName,
   HARNESS_ANALYTICS_ALIASES, analyticsHarnessOf,
   HARNESS_RECORDER,
   SERVED_SKILLS_ORIGIN, servedSkillUrl, WORKFLOWS_PROMPT, SKILLS_INSTALL_URL,
+  HARNESS_OAUTH_FIRST, HARNESS_OAUTH_FIRST_LOCAL_LANE, harnessMcpKeyless,
+  connectKeyBlockLeaf, allMcpKeyless, recordingBlockLeaf,
+  localLaneSelected, groupOwnsKeyAffordance,
 } from './harnesses.js'
 
 const KEY = 'tt_w2_test_key'
@@ -81,6 +85,109 @@ test('DE2E-5: the 9-harness vocabulary — self-install (6) + teach-human (3, in
     'OAuth harnesses are never self-install (no key-mint surface)')
   assert.equal(HARNESS_OAUTH.filter((h) => !HARNESS_TEACH_HUMAN.includes(h)).length, 0,
     'OAuth harnesses are teach-human')
+})
+
+test('#16016: Antigravity is OAuth-FIRST for the hosted MCP, and HARNESS_OAUTH does not move', () => {
+  // Owner decision 2026-12-13 (#16016 comment 7682671435): the hosted Antigravity
+  // MCP connection starts on OAuth; the local CLI/hooks are an opt-in that still
+  // needs a key. `HARNESS_OAUTH` means "no key anywhere", so adding Antigravity
+  // there would delete the local lane's only key entry point. It stays untouched.
+  assert.deepEqual(HARNESS_OAUTH, ['claude-desktop', 'claude-web', 'chatgpt'],
+    'the unconditional key-less list must not move: other harnesses are out of scope')
+  assert.deepEqual([...HARNESS_OAUTH_FIRST], ['antigravity'],
+    'the OAuth-FIRST vocabulary holds exactly the leaf the owner approved')
+  for (const leaf of HARNESS_OAUTH_FIRST) {
+    assert.ok(!HARNESS_OAUTH.includes(leaf),
+      `${leaf}: OAuth-FIRST is not OAuth-only — its local lane still needs a credential`)
+    assert.ok(HARNESS_FAMILY_IDS.includes(leaf), `${leaf}: an OAuth-FIRST leaf must be choosable`)
+    assert.ok(HARNESS_RECORDER[leaf],
+      `${leaf}: a local lane is only meaningful where the install writes a real recorder`)
+    assert.ok(HARNESS_OAUTH_FIRST_LOCAL_LANE[leaf],
+      `${leaf}: the local lane must be declared, not implied`)
+  }
+  // The ONE predicate: does the MCP connection need a key?
+  assert.equal(harnessMcpKeyless('antigravity'), true)
+  for (const leaf of HARNESS_OAUTH) assert.equal(harnessMcpKeyless(leaf), true, leaf)
+  for (const leaf of ['claude', 'codex', 'codexDesktop', 'cursor', 'pi', 'hermes']) {
+    assert.equal(harnessMcpKeyless(leaf), false, `${leaf}: a keyed MCP connection must ask for a key`)
+  }
+  assert.equal(harnessMcpKeyless(null), false, 'an unpicked leaf asks for nothing')
+})
+
+test('#16016: the connect step\'s key block, lede and capture owner follow the leaf set', () => {
+  // Behavioural coverage for the three cases the wizard must get right without
+  // rendering React: NEW (Antigravity only), RETURNING (existing key / probe),
+  // and MIXED (Antigravity plus a keyed leaf).
+  // New user, Antigravity only: no key block anywhere.
+  assert.equal(connectKeyBlockLeaf(['antigravity']), null)
+  assert.equal(connectKeyBlockLeaf(['antigravity', 'claude-web']), null,
+    'OAuth-FIRST plus OAuth-only is still a key-free page')
+  assert.equal(connectKeyBlockLeaf([]), null, 'nothing picked, nothing asked')
+  // Mixed: the first keyed leaf owns the single key block, in tick order.
+  assert.equal(connectKeyBlockLeaf(['antigravity', 'cursor']), 'cursor')
+  assert.equal(connectKeyBlockLeaf(['cursor', 'antigravity']), 'cursor')
+  assert.equal(connectKeyBlockLeaf(['codex', 'cursor']), 'codex')
+  // The lede reads the WHOLE set. A keyless page may say "no key"; a mixed page
+  // may not, or the key block below contradicts the sentence above.
+  assert.equal(allMcpKeyless(['antigravity']), true)
+  assert.equal(allMcpKeyless(['antigravity', 'claude-web']), true)
+  assert.equal(allMcpKeyless(['antigravity', 'cursor']), false)
+  assert.equal(allMcpKeyless([]), false, 'an empty selection claims nothing')
+  assert.equal(allMcpKeyless(['cursor']), false)
+})
+
+test('#16016: the capture switch follows a recorder that is actually installed', () => {
+  // Block 4 ("Extract agent sessions into memory") is the ORG setting, so it
+  // renders once, on the first ticked leaf whose install writes a recorder. An
+  // OAuth-FIRST leaf only writes one after the user selects its local lane.
+  const noLane = () => false
+  const laneOn = (leaf) => leaf === 'antigravity'
+  assert.equal(recordingBlockLeaf(['antigravity'], noLane), null,
+    'no recorder on this machine yet, so no capture switch may be promised')
+  assert.equal(recordingBlockLeaf(['antigravity'], laneOn), 'antigravity')
+  assert.equal(recordingBlockLeaf(['antigravity', 'cursor'], noLane), 'cursor',
+    'a later recorder leaf still owns the switch — the local lane being off must not delete it')
+  assert.equal(recordingBlockLeaf(['antigravity', 'cursor'], laneOn), 'antigravity',
+    'tick order decides, as it does for every other recorder pair')
+  assert.equal(recordingBlockLeaf(['claude'], noLane), 'claude', 'a non-lane leaf is unaffected')
+  assert.equal(recordingBlockLeaf(['claude-desktop'], noLane), null, 'a teach-human leaf has no recorder')
+})
+
+test('#16016: a local choice applies only to the chosen team and a supported agent', () => {
+  for (const orgId of [null, 'team-a']) {
+    const choice = { orgId }
+    assert.equal(localLaneSelected(choice, 'antigravity', orgId), true)
+    assert.equal(localLaneSelected(choice, 'antigravity', 'team-b'), false)
+    assert.equal(localLaneSelected(undefined, 'antigravity', orgId), false)
+    assert.equal(localLaneSelected(null, 'antigravity', orgId), false)
+    assert.equal(localLaneSelected(choice, 'cursor', orgId), false)
+  }
+})
+
+test('#16016: the key affordance is reachable on an Antigravity-only page', () => {
+  // The page has ONE key affordance. A keyed leaf owns it; when NO ticked leaf
+  // needs a key, the optional lane owns it — otherwise the lane's only key path
+  // renders `harnessDisplayName(null)` and nothing else (three PROVE reviewers
+  // found exactly that dead end).
+  assert.equal(groupOwnsKeyAffordance('antigravity', null, true), true,
+    'keyless page + lane on: this group must render the mint/paste affordance')
+  assert.equal(groupOwnsKeyAffordance('antigravity', null, false), false,
+    'lane off: no key is requested')
+  assert.equal(groupOwnsKeyAffordance('antigravity', 'cursor', true), false,
+    'mixed page: the keyed leaf owns it, this group only points at it')
+  assert.equal(groupOwnsKeyAffordance('cursor', 'cursor', false), true,
+    'the keyed owner renders it, exactly as before')
+  assert.equal(groupOwnsKeyAffordance('codex', 'cursor', false), false)
+  // The two answers are mutually exclusive for every leaf set, which is the
+  // no-duplicate property R2 rests on.
+  for (const [owner, lane] of [[null, true], [null, false], ['cursor', true], ['cursor', false]]) {
+    // A leaf with no local lane is never "lane on" — the caller passes its own
+    // effective state, exactly as main.jsx does.
+    const owners = ['antigravity', 'cursor'].filter(
+      (leaf) => groupOwnsKeyAffordance(leaf, owner, leaf === 'antigravity' && lane))
+    assert.equal(owners.length, owner === null ? (lane ? 1 : 0) : 1,
+      `owner=${owner} lane=${lane}: exactly one (or zero) group renders the affordance`)
+  }
 })
 
 test('#14907: HARNESS_RECORDER is the real recorder map, and it is the one gate that keeps codexDesktop recordable', () => {
@@ -191,6 +298,22 @@ test('#2912: family resolution + preferred surface + display names', () => {
   assert.equal(harnessDisplayName('claude-desktop'), 'Claude Desktop')
 })
 
+test('#15970: nextWizardFamilyOpen preserves multi-surface row and clears stale active when unticking single-surface family', () => {
+  const claude = HARNESS_FAMILIES.find((f) => f.id === 'claude')
+  const pi = HARNESS_FAMILIES.find((f) => f.id === 'pi')
+  // Multi-surface family click always opens its surfaces
+  assert.equal(nextWizardFamilyOpen(null, claude, false), 'claude')
+  assert.equal(nextWizardFamilyOpen('pi', claude, true), 'claude')
+  // Ticking a single-surface family ON opens it
+  assert.equal(nextWizardFamilyOpen(null, pi, false), 'pi')
+  assert.equal(nextWizardFamilyOpen('claude', pi, false), 'pi')
+  // Unticking a single-surface family OFF when another family is open keeps that family open
+  assert.equal(nextWizardFamilyOpen('claude', pi, true), 'claude')
+  // Unticking a single-surface family OFF when it was open clears to null (fallback to remaining primary or none)
+  assert.equal(nextWizardFamilyOpen('pi', pi, true), null)
+  assert.equal(nextWizardFamilyOpen(null, pi, true), null)
+})
+
 // ── #2936: the copy-attribution vocabulary bridge ──────────────────────────
 // The beacon may only name a harness the SERVER's frozen analytics vocabulary
 // accepts. This module owns the exception table; the server owns the
@@ -278,7 +401,16 @@ test('DE2E-5: the RENDERED self-install prompts carry the MCP URL and the skill 
       .filter(Boolean).join('\n')
     assert.ok(text.length > 0, `${h}: renders a connect prompt`)
     assert.match(text, /https:\/\/api\.premiselabs\.co\/mcp\/?/, `${h}: rendered prompt names the MCP URL`)
-    assert.match(text, /install-tortoise-skills\.sh/, `${h}: rendered prompt names the skill installer`)
+    // #16016 (owner decision 2026-12-13): an OAuth-FIRST leaf's hosted prompt
+    // deliberately installs NOTHING, so the skill installer moved to its optional
+    // local prompt. The guard is relocated, not dropped: every self-install leaf
+    // still names the installer in the copy a user is handed.
+    if (HARNESS_OAUTH_FIRST.includes(h)) {
+      assert.match(antigravityLocalSetupText(KEY, 'included'), /install-tortoise-skills\.sh/,
+        `${h}: the OPTIONAL local prompt names the skill installer`)
+    } else {
+      assert.match(text, /install-tortoise-skills\.sh/, `${h}: rendered prompt names the skill installer`)
+    }
   }
   // ⛔ AND THE INSTALLER MUST ACCEPT EVERY HARNESS THE PROMPT SENDS IT (#15545
   // review): the assertion above only proved the prompt NAMES the installer. A

@@ -322,16 +322,7 @@ test('#14907 w3: the status strip names the harness, prints nothing before a pic
   // The control's own opening tag: the label comes after `onClick`/`disabled`, so
   // the window runs from just before the label back over its attributes.
   const afterStrip = mainJsx.slice(recheckAt - 400, recheckAt + 100)
-  // (1) ALL THREE gates, in the strip's own opening condition
-  // #14907 wave 3: the strip lives INSIDE a group (one per ticked harness), so the
-  // "a pick exists" half is the group map itself — a group exists only for a ticked
-  // leaf. The remaining gates are the READ (nothing prints over an unread
-  // projection) and the RECORDER (nothing prints a claim no evidence can ever
-  // contradict).
-  assert.match(mainJsx.slice(Math.max(0, stripStart - 300), stripStart),
-    /\{onboarding && HARNESS_RECORDER\[leaf\] && \(/,
-    'the strip requires a READ and a RECORDER — no line over an unread projection, '
-    + 'and none for a leaf the product cannot observe (the teach-human leaves)')
+  // The dashboard journey exercises visibility with local setup on and off.
   assert.match(mainJsx, /\{wizardHarnesses\.map\(\(leaf\) => \(\s*<div className="harness-connect-group" key=\{leaf\}>/,
     'and it only exists inside a group, i.e. for a ticked harness — no pick, no group, no strip')
   // ⛔ code-review P2: the text pin above cannot FAIL for the reason it names —

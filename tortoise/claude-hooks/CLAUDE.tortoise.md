@@ -1,14 +1,16 @@
 # Tortoise memory (add this block to your project's CLAUDE.md)
 
 > Tortoise gives this project persistent, cross-session memory. A memory digest
-> is injected at session start (SessionStart hook). Use it, and contribute back.
+> is injected at session start (SessionStart hook). Use it when relevant, and
+> contribute durable decisions back.
 
 ## At session start
 
-- If the injected digest contains relevant prior decisions/points, start from
-  them instead of re-deriving.
-- Call `mcp__tortoise__tortoise_suggest_entry_points(query)` before answering
-  a question that may have been decided before.
+- If the injected digest contains relevant prior goals, decisions, or disputes,
+  start from them instead of re-deriving.
+- When prior goals, decisions, or tradeoffs appear relevant, query Tortoise via
+  `mcp__tortoise__tortoise_search_knowledge(query)` — skip if the task is
+  self-contained.
 
 ## At session end
 
@@ -19,17 +21,21 @@
   the key for the MCP `Authorization: Bearer` header does not enable capture
   (#3615). If the hook isn't installed, or capture is off, file durable
   decisions manually via
-  `mcp__tortoise__tortoise_create_point(kind="decision", ...)`.
+  `mcp__tortoise__tortoise_write_question(...)` (or
+  `mcp__tortoise__tortoise_create_entity(...)` for standalone claims/goals).
 
 ## While working
 
 - When you make a durable decision (architecture choice, API contract, naming,
-  "why X over Y"), file it: `mcp__tortoise__tortoise_create_point(kind="decision", content=...)`.
-- When you resolve a contradiction or update a belief, create an operator
-  (`mcp__tortoise__tortoise_create_operator`) so confidence propagates.
+  "why X over Y"), file it with `mcp__tortoise__tortoise_write_question(...)`
+  so future sessions inherit the options, evidence, and rationale.
+- When you weigh competing alternatives, use `mcp__tortoise__tortoise_rank_options(...)`;
+  when you record supporting or contradicting evidence, connect entities with
+  `mcp__tortoise__tortoise_link_entities(...)` so confidence propagates.
 
 ## Rules
 
-- Memory is a floor, not a ceiling — always answer from the current context too.
+- Memory is a floor, not a ceiling — always verify against the current codebase
+  and context too.
 - Keep entries short and self-contained (they'll be injected in future sessions).
 - Do NOT file transient state (task progress, TODOs). File durable knowledge.

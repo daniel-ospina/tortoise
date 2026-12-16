@@ -24,13 +24,15 @@ milestone evals are allowed to be slow.
 
 Every claim below comes from `config/ci-surfaces.yml`'s committed `durations:` map (a shard-layout input,
 refreshed by `tools/ci_timing.py --refresh-durations` from junit sweeps) — not from a local reading, which the
-map explicitly forbids as a layout input.
+map explicitly forbids as a layout input. ⛔ **The map is refreshed, so a row is true of the CAPTURE it names**
+(each row that prices the map carries its own `durations_captured_at`); re-derive from the committed map rather
+than carrying any figure here forward.
 
 | fact | value |
 |---|---|
-| whole suite, measured weight | **14,222.8 s over 1,317 files** (`durations_captured_at: 2026-11-09T09:15:00Z`) |
-| capstone-adjacent files | **16 files, 155.5 s total — 1.093 % of the suite** (Σ over the `durations:` rows matching `*capstone*` / `*7949*` / `*v4_declared*` / `*graph_census*`; the sixteen are named below, so the number is reproducible) |
-| heaviest three | `test_9664_capstone_verdict_ledger.py` **39.0 s** · `test_graph_census_7949.py` **21.5 s** · `test_capstone_preregistration_9075.py` **20.9 s** (all sixteen are ranked in the table below) |
+| whole suite, measured weight | **14,222.8 s over 1,317 files** (`durations_captured_at: 2026-11-09T09:15:00Z`) — ⛔ **the CAPTURE, not this head**: the committed map now reads **16,962.3 s over 1,557 files**, so read this row as the denominator the sample rows below were priced against, never as today's suite |
+| capstone-adjacent files | ⛔ **A SAMPLE OF A TREE THAT NO LONGER EXISTS — not this head's figure.** `durations_captured_at: 2026-11-09T09:15:00Z` returned **16 files, 155.5 s — 1.093 % of the 14,222.8 s suite**, and **10 of those sixteen files are now deleted** (three commits, not four: `#15745` wave 1 ×7, `#14924` ×1, `#14948` wave 5 ×2 — ⛔ the B4 cut of 2026-11-23 deleted NONE of them, it removed helpers; each row is marked ⛔ in the table below), so an edit to `ci-surfaces.yml` today cannot reproduce it. Re-derived at this head by the SAME Σ over the SAME predicate (`*capstone*` / `*7949*` / `*v4_declared*` / `*graph_census*`): **9 files, 171.9 s — 1.013 % of 16,962.3 s over 1,557 files**. ⛔ Re-run that Σ; never carry a number from this row |
+| heaviest three (re-derived at this head) | `test_13036_capstone_v2.py` **114.7 s** · `test_9567_record_capstone.py` **29.4 s** · `test_graph_census_7949.py` **17.3 s**. ⚠️ The sample's heaviest three were `test_9664_capstone_verdict_ledger.py` 39.0 · `test_graph_census_7949.py` 21.5 · `test_capstone_preregistration_9075.py` 20.9 — **two of the three are gone**, and only ONE of those two deletions is this wave's (`#14948` deleted the 9664 ledger suite; `#15745` deleted the 9075 preregistration suite) |
 | the eval lane already exists and is dispatch-only | `eval-suite-manual.yml` and `evals-on-demand.yml` — **both `workflow_dispatch` ONLY**, no `push`, no `pull_request`, no `schedule`; `on_demand:` in `ci-surfaces.yml` excludes `eval/**` + `longmem_eval/**` from merge gating (#10194, owner decision A 2026-10-27). ⚠️ **Dispatch-only is not the same as able to run this epic's measurements** — neither workflow can execute an A-row (§5.2a of `04-plan.md`, restated in conclusion 2 below) |
 | capstone files in `carve_out:` / `uri_requiring:` / `slow_files:` | `carve_out:` holds **one**: `test_pack_logic_writeprobe_11083.py` — cited by the BLOCK and by `ci-surfaces.yml` / "the manifest", **never by a line number**: `surfaces:` sits ABOVE `carve_out:` in the manifest and `tools/ci_selection.py::register_tests` splices a new entry into a two-space-indented `<surface>:` block on every registration (it never writes the hand-curated `carve_out:` block itself), shifting this entry down the file — so a number printed here is a value line churn moves under it. The pin USED to read the block with the repo's strict loader (`tests/test_7949_capstone_measure.py::_parse_manifest` → `tools/ci_selection.parse_manifest_text`; `_section_entries` read the block off that parsed mapping) and required this sentence to name the entry, so the claim was checked without a number anywhere; ⛔ BOTH HELPERS (`_parse_manifest` and `_section_entries`) AND THE ARM THAT CALLED THEM WERE CUT in the B4 test cut (2026-11-23), so this sentence is UNGRADED now — re-check it by hand against `config/ci-surfaces.yml`'s `carve_out:` block. That is the bundle's own D5 policy in `05-verify.md` — the symbol/block is authoritative, the line number is a convenience — applied to the one cite here that a TOOL owns rather than a human. That is the **E6** lane this artifact maps at §2 row `10a`; it builds a `TortoiseSDK(<tmpfile>)` and is carve-out for exactly that reason. `uri_requiring:` and `slow_files:` hold none |
 
@@ -40,16 +42,22 @@ of the artifact already refuted: §4 prices `21.5 + 19.2 + 10.0 + 20.9 + 4.1 = 7
 sixteen, i.e. 1.18× the stated total for all of them. At `durations_captured_at` the same predicate returns **the
 same sixteen files, Σ = 155.5 s = 1.093 %**:
 
+⛔ **This table is the record of that capture, not a live cost map: six of its sixteen files still exist**
+(`test_graph_census_7949`, `test_7950_capstone_probe`, `test_9664_capstone_connector_to_record`,
+`test_9567_record_capstone`, `test_graph_census_8882`, `test_9889_capstone_probes`); the other ten are marked
+⛔ below. Its weights are the junit reading for the file AS IT WAS — a surviving file's weight is now whatever
+`ci-surfaces.yml`'s `durations:` row says, and §0's re-derived row is the live family figure.
+
 | file | s | | file | s |
 |---|---:|---|---|---:|
-| `test_9664_capstone_verdict_ledger.py` | 39.0 | | `test_7949_capstone_verdict_check.py` | 10.0 |
-| `test_graph_census_7949.py` | 21.5 | | `test_7949_capstone_measure.py` | 4.1 |
-| `test_capstone_preregistration_9075.py` | 20.9 | | `test_7950_capstone_probe.py` | 3.9 |
-| `test_v4_declared_mechanisms.py` | 19.2 | | `test_capstone_1976_report_claims.py` | 1.1 |
-| `test_7949_c2_door.py` | 17.5 | | `test_9664_capstone_connector_to_record.py` | 0.9 |
-| `test_9567_record_capstone.py` | 15.5 | | `test_capstone_a_rows_10982.py` | 0.9 |
+| ⛔ `test_9664_capstone_verdict_ledger.py` — DELETED `#14948` wave 5 | 39.0 | | ⛔ `test_7949_capstone_verdict_check.py` — DELETED `#15745` wave 1 | 10.0 |
+| `test_graph_census_7949.py` | 21.5 | | ⛔ `test_7949_capstone_measure.py` — DELETED `#15745` wave 1 | 4.1 |
+| ⛔ `test_capstone_preregistration_9075.py` — DELETED `#15745` wave 1 | 20.9 | | `test_7950_capstone_probe.py` | 3.9 |
+| ⛔ `test_v4_declared_mechanisms.py` — DELETED `#14948` wave 5 | 19.2 | | ⛔ `test_capstone_1976_report_claims.py` — DELETED `#14924` | 1.1 |
+| ⛔ `test_7949_c2_door.py` — DELETED `#15745` wave 1 | 17.5 | | `test_9664_capstone_connector_to_record.py` | 0.9 |
+| `test_9567_record_capstone.py` | 15.5 | | ⛔ `test_capstone_a_rows_10982.py` — DELETED `#15745` wave 1 | 0.9 |
 | `test_graph_census_8882.py` | 0.6 | | `test_9889_capstone_probes.py` | 0.2 |
-| `test_7949_e5_section10_writeback.py` | 0.1 | | `test_7949_e5_population_reconcile.py` | 0.1 |
+| ⛔ `test_7949_e5_section10_writeback.py` — DELETED `#15745` wave 1 | 0.1 | | ⛔ `test_7949_e5_population_reconcile.py` — DELETED `#15745` wave 1 | 0.1 |
 
 Four of the sixteen postdate this artifact (`test_9664_capstone_verdict_ledger.py`, `test_7949_c2_door.py`,
 `test_capstone_a_rows_10982.py`, `test_7949_e5_population_reconcile.py`). The **twelve that predate it still sum
@@ -57,7 +65,7 @@ to 98.0 s**, so the erratum is not "new tests arrived" — the row was wrong whe
 
 ⇒ **Two conclusions up front, and they change the design:**
 
-1. **The capstone is not a CI-cost problem today** — **1.1 %** of the suite (155.5 s of 14,222.8 s). So the
+1. **The capstone is not a CI-cost problem today** — **1.013 %** of the suite (**171.9 s of 16,962.3 s**, re-derived at this head; the 2026-11-09 capture that the sample rows in §0 price was 155.5 s of 14,222.8 s = 1.09 %, and ten of its sixteen files are now deleted — read the live figure from §0's re-derived row, never from that sample). So the
    discipline below is about **not creating one**, not about shrinking an existing one. The direction of that
    conclusion survives the corrected magnitude; only the number moved.
 2. **The right TIER for the expensive, non-deterministic work is already decided — the dispatch-only eval lane —
@@ -82,7 +90,7 @@ to 98.0 s**, so the erratum is not "new tests arrived" — the row was wrong whe
 | **the A-corpus capture** (`POST /v1/sessions`) | External service | Out → graph | request = curated payloads; response = receipt; **402 quota** at `hosted_api.py:18205` (`if count + est > max_points`) / `:18230` (`quota_refusal_payload`) — both stamped at `a577d0e25c`, not this head's addresses; harness resolution `#3681` |
 | **the graph the A-rows read** (hosted `live-v4` / per-run graph) | DB | Read | `:Object`/`:Event`/`:Point`/`:Subject` shapes; `hasPart` Object→Object (ONTOLOGY §3.7); `batch_id` on `RelationUpsert.attrs` |
 | **the pack declaration → write path** (`semantics`/`hierarchies`) | State | Read | `relation_write_verdict` returns `writable`; **unread legs**: `semantics` (surfaced at `pack_registry.py:472-484`), `hierarchies` (validated only, `:2492-2506`) |
-| **the declared-mechanism registry** (`config/v4-mechanisms.yml`) | Config | Read | 15 rows, read at `d05688df59` (13 when this map was written; `#11717` added `mention_record` and `#11794` `declared_pack_relations`); `state`/`code:`/`tests:`/`symbols:`/`pins:`/`preconditions:`; guard `tests/test_v4_declared_mechanisms.py` |
+| **the declared-mechanism registry** (`config/v4-mechanisms.yml`) | Config | Read | ⛔ **RETIRED (#14948):** its guard `tests/test_v4_declared_mechanisms.py` was DELETED in wave 5, so nothing validates this registry's DECLARATIONS against its markers now — read it as the design record (see the ⛔ Registry statement (F3) in `02-scope.md`). ⚠️ Its ROW TEXT is still read by `tests/test_state_value_verbatim_10360.py` and `tests/test_embed_decision_step_11086.py`, so editing a quoted sentence can still red a gate. 15 rows, read at `d05688df59` (13 when this map was written; `#11717` added `mention_record` and `#11794` `declared_pack_relations`); `state`/`code:`/`tests:`/`symbols:`/`pins:`/`preconditions:`; former guard `tests/test_v4_declared_mechanisms.py` — RETIRED, see the marker at the head of this cell |
 | **the sealed gold** (`a-corpus/gold/`, hash-pinned) | State | Read | two label sets (direct, transitive); labeller identity recorded; sealed **before** the rollup exists |
 | **the operator legal ≠** (unpatched `extract_session_v2`) | External (LLM) | Out | 15 planted edges; endpoint refs remapped; the only current test **monkeypatches** the extractor |
 | **the customer readers** (search `subject`, `get_org_structure`) | API | Out | non-empty answer vs structurally-empty |
@@ -103,8 +111,9 @@ composer goes to **Tier E** (the dispatch-only eval lane).
 numbered (when `#11673` registered the row), and it keeps its own label so the children that already cite `10a` do not have to be renumbered — **not**
 because the tracker carries it: `#11454`'s body still reads *"17 surfaces mapped; 8 CI-eligible, 9 Tier E"* and
 names neither `10a` nor E6 (correction relayed to that issue, DECISION RELAY; the stale `17 / 8 / 9` is the issue's,
-not this artifact's). So the map is **18 surfaces — 7 CI, 10 Tier E, 1 split** — not 17, the figure the earlier
-summary and the siblings carried.
+not this artifact's). So the map is **18 surfaces** — not 17, the figure the earlier summary and the siblings
+carried. ⛔ The per-layer split is stated ONCE, in the Layer summary below; do not restate it
+here, because a second copy is what drifted every time a gate was retired.
 
 | # | Surface | Test layer | **Runs where** | Why that tier | Key failure modes to test |
 |---|---|---|---|---|---|
@@ -122,15 +131,15 @@ summary and the siblings carried.
 | 11 | **E5** raw recovery arm | **eval** | **Tier E** | non-deterministic composer; the arm is a rate | ratio passing while the absolute floor fails |
 | 12 | pack declaration → write-path derivation (`semantics` consumer) | **contract** (unit) | **CI** | pure dict→predicate derivation; no graph | a second pack's predicate needing a code change; hard-coded predicate |
 | 13 | `create_edge` anchor boundary (`#5213` option 3) | **unit** | **CI** | already pinned, 269 lines | an implementer "fixing" the documented boundary |
-| 14 | declared-mechanism registry row | **config/contract** | **CI** | file + schema; already 19.2 s (see §4) | a row in a state its `code:`/`pins:` do not support |
+| 14 | ~~declared-mechanism registry row~~ | ~~**config/contract**~~ | ⛔ **none** — RETIRED by `#14948` (wave 5): the gate is deleted, the registry is an unvalidated design record | — (was: file + schema; 19.2 s, see §4) | — (was: a row in a state its `code:`/`pins:` do not support — now unpinned) |
 | 15 | sealed gold integrity | **contract** | **CI** | hash + identity in a file; no graph | gold edited after a run; a hash that proves *when* but not *who* |
 | 16 | **the rollup's ground-truth scoring** | **eval (milestone)** | **Tier E** | it IS the measurement | a gold fitted to the query by the same lane |
 | 17 | performance / cost of the pipeline | **eval (milestone)** | **Tier E** | by definition not a correctness signal (precedent: `test_perf_lane_volunteer_context.py` is already `on_demand`) | a p95 on a shared runner read as a regression |
 
-**Layer summary:** of the **18** rows, **7** are CI-only (1, 2, 3, 12, 13, 14, 15 — contract/unit, offline), **10**
+**Layer summary:** of the **18** rows, **6** are CI-only (1, 2, 3, 12, 13, 15 — contract/unit, offline; row 14's gate was RETIRED by `#14948`, so it is the one row now assigned **none**), **10**
 are Tier E (4–11, 16, 17 — integration/eval against a real graph or model), and **1** is split (10a: `declared` and
-`writable` are file/graph facts and run in CI; `written` needs a real capture and runs in Tier E). **No surface is
-assigned "none"**, and **no Tier-E surface may be promoted into merge gating** to "make it real" — that is the trade
+`writable` are file/graph facts and run in CI; `written` needs a real capture and runs in Tier E). **Row 14 is the one row now assigned "none"** — its gate was retired by `#14948`, not promoted or
+dropped — and **no Tier-E surface may be promoted into merge gating** to "make it real" — that is the trade
 the owner already ruled on (#10194).
 
 ---
@@ -159,27 +168,33 @@ candidate for one). ⚠️ **The `test_`-def and line counts are taken over tree
 was read at** — `900d4aafc6` for every count in this table, re-read there because the counts move with merges that
 touch no line these docs own (`#11759` added three functions to `test_v4_declared_mechanisms.py` mid-review). A
 count without a head stamp is indistinguishable from a current one; that is how the first version of this table
-went stale without going wrong.
+went stale without going wrong. ⚠️ **The `durations` WEIGHTS in this table are the
+`durations_captured_at: 2026-11-09T09:15:00Z` capture** — the same one §0 prices — and the committed map has been
+refreshed since. Where a cell states what the map prices *now*, it carries the newer
+`2026-12-07T04:38:02Z` stamp beside the figure; either way the map is the authority, so re-run it rather than
+carrying any weight here forward.
 
 | file | measured weight | verdict | why |
 |---|---|---|---|
-| **`test_graph_census_7949.py`** | **21.5 s** (20 tests; **16 drive a real `capture_session`** on the embedded lane, 4 are offline) | ⛔ **REFACTOR — highest-value change** | An **integration test sitting in a fast shard**. Keep the **4** offline pins in CI (the census arithmetic) and move the **16** live-capture cases to **Tier E** — including the `:Object`-has-no-derivation-link case, which takes the `captured` fixture and therefore cannot stay an offline pin. ⛔ **No recovered-seconds figure is quoted, because none is measured**: the `durations` map prices the FILE (21.5 s), not its live/offline split, so the *"~8–9 s"* carried here from an older 11.1 s reading is **unsourced**, and a proportional guess (21.5 × 16/20 ≈ 17 s) would be a different unmeasured number — substituting it would repeat the defect. The move's point is that a live graph stops being paid for in the fast shard; measure the split before pricing it. |
-| **`test_v4_declared_mechanisms.py`** | **19.2 s** (**153** defs, AST-counted at `900d4aafc6` — 150 at this bundle's review head, 140 when the table was first measured; `#11759` added three) | 🔧 **REFACTOR — investigate imports first** | 153 cases over a YAML file should not cost 19.2 s. Likely per-test pack-registry reload / source re-parse. A session-scoped fixture (load packs + parse sources once) is the fix; **measure before and after** and take the weight from a junit sweep, never a local reading. |
-| **`test_7949_capstone_verdict_check.py`** | **10.0 s** (**165** defs, AST-counted at `900d4aafc6` — 163 when first measured; `#11673` added two) | 🔧 **REFACTOR — share the throwaway repo** | Its own note says the subprocess-bound ancestry arms dominate and that a no-promisor throwaway repo took the file from 520 s → 6 s once. The remaining cost is one repo build **per test**; a session-scoped repo fixture should cut it. |
-| **`test_capstone_preregistration_9075.py`** | **20.9 s** | ✅ **KEEP** | It re-derives `fixtures_hash` over 7 sessions of fixtures + gold. That is the check that makes the whole record trustworthy; 20.9 s for the epic's foundation is correctly priced. |
-| **`test_7949_capstone_measure.py`** | **4.1 s** over **12,297 lines / 231 test functions** (re-read at `900d4aafc6`; the `0.2 s` in an earlier revision belongs to `test_9889_capstone_probes.py` — a duplicate-key episode left the two readings adjacent) | ⛔ **DO NOT REFACTOR FOR COST** | It is still one of the cheaper files in the family per line (4.1 s over 12,297 lines). Its length is *prose pins* (README/§10 sentences), and those pins have caught real re-staling. Splitting it for size would move ~0.2 s and risk losing a pin — the wrong trade. ⚠️ Its `durations` row history is contradictory (an earlier duplicate-key episode left `0.2` beside a note claiming `11.1` as an "upper bound"); **the pin that forbids a duplicate `durations` key is the thing to trust, and it is currently satisfied** (verified: zero duplicate keys). |
-| **`test_9889_capstone_probes.py`** (0.2 s) · **`test_7950_capstone_probe.py`** (3.9 s) | 4.1 s | 🔍 **AUDIT for overlap, do not delete blind** | Three "capstone probe" files exist for different bundles/epics (9889, 7950, 7949). Before adding the A-row pins, run an **overlap audit**: if two files pin the same sentence of the same bundle, unify; if they pin different bundles, leave them. Deleting a check that catches a real failure is worse than 2 s. |
-| ⛔ `test_extractor_v4_citation_rot.py` **DELETED by `#14924`** (document-shape pin — its 7.0 s leaves this row and the section's “zero checks are deleted” claim no longer holds) · `…_s4_stage_claims.py` (5.0 s) · the **four** 0.1 s doc guards (`…_step_list_consistency`, `…_doc_citations`, `…_failure_policy`, `…_redaction_reconciliation`) | **5.4 s (was 12.4 s)** (5.0 + 4 × 0.1) | ⚠️ **PARTLY KEPT** | Of the two named guards ONE is gone. The surviving doc-claim guards are still the cheapest defence this epic has against a claim true in a summary and stale in its copies, which is why they stay — but the citation-ROT half is no longer machine-checked at all, so a re-rotation is now found by a reader (`docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md`’s revision-pin preamble says so). ⚠️ This row said *"the five 0.1 s doc guards"* and 12.5 s; the map prices **four** at 0.1 (`…_s4_stage_claims` is 5.0 — named beside them, not part of the count). |
+| **`test_graph_census_7949.py`** | **21.5 s** (the `2026-11-09T09:15:00Z` capture — the committed map now prices it at **17.3 s**, `2026-12-07T04:38:02Z`) (20 tests; **16 drive a real `capture_session`** on the embedded lane, 4 are offline) | ⛔ **REFACTOR — highest-value change** | An **integration test sitting in a fast shard**. Keep the **4** offline pins in CI (the census arithmetic) and move the **16** live-capture cases to **Tier E** — including the `:Object`-has-no-derivation-link case, which takes the `captured` fixture and therefore cannot stay an offline pin. ⛔ **No recovered-seconds figure is quoted, because none is measured**: the `durations` map prices the FILE (21.5 s), not its live/offline split, so the *"~8–9 s"* carried here from an older 11.1 s reading is **unsourced**, and a proportional guess (21.5 × 16/20 ≈ 17 s, against the capture weight) would be a different unmeasured number — substituting it would repeat the defect. The move's point is that a live graph stops being paid for in the fast shard; measure the split before pricing it. |
+| ⛔ **`test_v4_declared_mechanisms.py` — DELETED by `#14948`** (wave 5; the weight and refactor verdict below are a `durations_captured_at: 2026-11-09T09:15:00Z` sample of a file that no longer exists) | **19.2 s** (**153** defs, AST-counted at `900d4aafc6` — 150 at this bundle's review head, 140 when the table was first measured; `#11759` added three) | ⛔ **VOID — the file is deleted** | 153 cases over a YAML file should not cost 19.2 s. Likely per-test pack-registry reload / source re-parse. A session-scoped fixture (load packs + parse sources once) is the fix; **measure before and after** and take the weight from a junit sweep, never a local reading. |
+| ⛔ **`test_7949_capstone_verdict_check.py`** — **DELETED by `#15745`** (wave 1; this row and its verdict are the record of why it cost 10.0 s, not an action — the file is not on disk) | **10.0 s** (**165** defs, AST-counted at `900d4aafc6` — 163 when first measured; `#11673` added two) | ⛔ **VOID — the file is deleted** | Its own note says the subprocess-bound ancestry arms dominate and that a no-promisor throwaway repo took the file from 520 s → 6 s once. The remaining cost is one repo build **per test**; a session-scoped repo fixture should cut it. |
+| ⛔ **`test_capstone_preregistration_9075.py`** — **DELETED by `#15745`** (wave 1) | **20.9 s** | ⛔ **VOID — the file is deleted** | It re-derives `fixtures_hash` over 7 sessions of fixtures + gold. That is the check that makes the whole record trustworthy; 20.9 s for the epic's foundation is correctly priced. |
+| ⛔ **`test_7949_capstone_measure.py`** — **DELETED by `#15745`** (wave 1, 2026-12-10; the B4 test cut of 2026-11-23 removed its two `carve_out:` helpers, not the file) | **4.1 s** over **12,297 lines / 231 test functions** (re-read at `900d4aafc6`; the `0.2 s` in an earlier revision belongs to `test_9889_capstone_probes.py` — a duplicate-key episode left the two readings adjacent) | ⛔ **VOID — the file is deleted** | It is still one of the cheaper files in the family per line (4.1 s over 12,297 lines). Its length is *prose pins* (README/§10 sentences), and those pins have caught real re-staling. Splitting it for size would move ~0.2 s and risk losing a pin — the wrong trade. ⚠️ Its `durations` row history is contradictory (an earlier duplicate-key episode left `0.2` beside a note claiming `11.1` as an "upper bound"); **the pin that forbids a duplicate `durations` key is the thing to trust, and it is currently satisfied** (verified: zero duplicate keys). |
+| **`test_9889_capstone_probes.py`** (0.2 s) · **`test_7950_capstone_probe.py`** (3.9 s) — the `2026-11-09T09:15:00Z` capture; ⛔ the committed map now prices them at **0.4 s** and **7.4 s** (`2026-12-07T04:38:02Z`), so the 4.1 s total in this row is the capture's, not this head's | 4.1 s | 🔍 **AUDIT for overlap, do not delete blind** | Three "capstone probe" files exist for different bundles/epics (9889, 7950, 7949). Before adding the A-row pins, run an **overlap audit**: if two files pin the same sentence of the same bundle, unify; if they pin different bundles, leave them. Deleting a check that catches a real failure is worse than 2 s. |
+| ⛔ `test_extractor_v4_citation_rot.py` **DELETED by `#14924`** (document-shape pin — its 7.0 s leaves this row and the section's “zero checks are deleted” claim no longer holds) · `…_s4_stage_claims.py` (5.0 s) · the **four** 0.1 s doc guards (`…_step_list_consistency`, `…_doc_citations`, `…_failure_policy`, `…_redaction_reconciliation`) | **5.4 s (was 12.4 s)** (5.0 + 4 × 0.1) | ⚠️ **PARTLY KEPT** | Of the two named guards ONE is gone. The surviving doc-claim guards are still the cheapest defence this epic has against a claim true in a summary and stale in its copies, which is why they stay — but the citation-ROT half is no longer machine-checked at all, so a re-rotation is now found by a reader (`docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md`’s revision-pin preamble says so). ⚠️ This row said *"the five 0.1 s doc guards"* and 12.5 s; in the `2026-11-09T09:15:00Z` capture the map priced **four** at 0.1 (`…_s4_stage_claims` is 5.0 — named beside them, not part of the count). ⛔ **At this head the committed map prices those four at 0.3 / 0.1 / 0.2 / 0.1 = 0.7 s, not 0.4 s**, so this row's `5.0 + 4 × 0.1 = 5.4 s` is the capture's arithmetic — re-derive the total before quoting one. |
 
 **Aggregate proposal:** the two refactors (`graph_census_7949` live half → Tier E; one shared fixture in the
 verdict/pack tests) are proposed on their **shape**, not on a recovered-seconds figure — **no measured split exists
-for either** (see the two rows above), so this paragraph states none, and **zero checks are deleted**. ⛔ **§4
+for either** (see the two rows above), so this paragraph states none, and **this proposal deletes no check**. ⛔ **§4
 prices a named population, and its rows must not be re-summed against §0's family total.** The rows above are
 `21.5 + 19.2 + 10.0 + 20.9 + 4.1 + (0.2 + 3.9) + 5.4` = **85.2 s**; that set **adds** the
 doc-guard files (`…_s4_stage_claims` and its four 0.1 s companions — none matches §0's
 family predicate) and **omits nine family files**:
 `39.0 + 17.5 + 15.5 + 1.1 + 0.9 + 0.9 + 0.6 + 0.1 + 0.1` — the audited family rows sum to **79.8 s** and the
-unaudited ones to **75.7 s**, which is how 79.8 + 75.7 = **155.5 s** reconciles with §0's family row. Different
+unaudited ones to **75.7 s**, which is how 79.8 + 75.7 = **155.5 s** reconciles with §0's family **sample** row
+(that reconciliation is arithmetic over the 2026-11-09 capture and stays true of it; **ten** of the sixteen files
+are now deleted, so it is not a reconciliation of this head — §0's re-derived row is the live figure). Different
 populations, both stated; neither is a total for "the capstone".
 
 **What NOT to do, stated so it is refused in advance:** do not move the **contract/unit** pins to the eval lane to

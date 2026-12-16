@@ -660,6 +660,12 @@ DR_RECOVERY_KINDS_3146 = frozenset({
     # re-armed delivery, so a rule flapping at its threshold produced an
     # issue open/close pair and a 🚨/✅ pair per crossing.
     "ABUSE_FLAG_RAISED", "abuse_review_needed",
+    # #3412: the app-side ALERT PATH. Its recovery condition is "the app's last
+    # deferred filing is older than its own published window" — an AGE against a
+    # THRESHOLD, i.e. the same bounded measurement as the plane above, so one
+    # lucky run must not clear it. (The hysteresis can only ever DELAY a clear,
+    # never the alert: the file side is unaffected.)
+    "ALERTER_DOWN",
 })
 
 
@@ -775,7 +781,11 @@ def _extract_function(sh: str, name: str) -> str:
 #: PURE ones — the gate and its count — with every side effect (aws, r2, gh)
 #: stubbed, so the test measures the decision rather than the network.
 _DRIVER_WINDOW_FUNCS = (
-    "kind_owner", "alert_key", "alert_keys_all", "recovery_streak_declared",
+    "kind_owner", "alert_key", "alert_keys_all",
+    # #3402: the streak read/write loops skip another incident's sentinel, so the
+    # shared body predicate (and its body reader) travel with them.
+    "body_subject", "object_owner_state", "object_owned_by",
+    "recovery_streak_declared",
     "_coerce_streak", "recovery_streak_for", "alert_streak_get",
     "alert_streak_set", "resolve_global",
 )
@@ -812,6 +822,10 @@ def _driver_window_harness(tmp_path, *, extra_functions=(), body="",
         "telegram() { :; }\n"
         "r2_get() { local f=\"$R2_STORE/${1//\\//_}\"; "
         "[ -f \"$f\" ] && cat \"$f\" || true; }\n"
+        # #3402: `r2_get_state` answers whether the READ happened, so a caller
+        # can tell a missing key (1) from a failed read (2).
+        "r2_get_state() { local f=\"$R2_STORE/${1//\\//_}\"; "
+        "[ -f \"$f\" ] || return 1; cat \"$f\"; }\n"
         "aws() { local key=\"\" body=\"\"; while [ $# -gt 0 ]; do "
         "case \"$1\" in --key) key=\"$2\"; shift 2;; --body) body=\"$2\"; shift 2;; "
         "*) shift;; esac; done; "
@@ -940,6 +954,32 @@ def test_driver_file_alert_resets_the_count_on_adoption(tmp_path):
     assert body["healthy_streak"] == 0, body
     assert _closes(close_log) == [], "an adoption never closes"
 
+
+
+def test_the_recovery_window_ignores_another_incidents_sentinel(tmp_path):
+    """#3402: the recovery count is only read from, and written to, OUR object.
+
+    A platform spelling can hold a real subject's sentinel (`global`/`_`), and
+    its ``healthy_streak`` is THAT incident's counter. Reading it would let the
+    platform's healthy readings clear the team's window (a fabricated recovery);
+    writing it would stamp the platform's count onto the team's object. Both
+    loops therefore skip an object whose body names another subject — exercised
+    on the shipping functions, so removing either guard reds this test.
+    """
+    seed = {"ops/alerts/R2_UNLISTABLE/_.json": {
+        "kind": "R2_UNLISTABLE", "team_id": "global", "issue_number": 42,
+        "filed_at": "2026-01-01T00:00:00Z", "healthy_streak": 1}}
+    proc, store, _close_log = _driver_window_harness(
+        tmp_path, seed=seed,
+        body=("alert_streak_get R2_UNLISTABLE ''\n"
+              "alert_streak_set R2_UNLISTABLE '' 0 || true\n"),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "0", (
+        f"the foreign counter was READ into the platform window: {proc.stdout!r}")
+    body = json.loads((store / "ops_alerts_R2_UNLISTABLE__.json").read_text())
+    assert body["healthy_streak"] == 1, (
+        f"the platform count was WRITTEN into the team's sentinel: {body}")
 
 
 def test_driver_recovery_streak_config_precedence(tmp_path):

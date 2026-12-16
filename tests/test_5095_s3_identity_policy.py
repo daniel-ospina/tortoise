@@ -454,16 +454,47 @@ class TestSearchGraphCoverage:
         assert out["query_results"]["failed"], "the failed KEY must be recorded"
         assert fp.lookup_state(out) == fp.LOOKUP_PARTIAL
 
-    def test_the_budget_starves_the_last_leg_and_says_so(self, monkeypatch, fake_search_backend):
+    def test_the_budget_starves_the_ENTITY_leg_not_the_claim_leg(self, monkeypatch, fake_search_backend):
+        """⛔ #15700 WU 3 REVERSED WHICH LEG IS STARVED, on purpose.
+
+        This test used to pin the DEFECT: one shared budget spent in
+        `_derive_queries`' insertion order (object/event/point) meant a small
+        `max_queries` ran the entity legs and never reached the point (CLAIM)
+        leg, so a re-ingest could not find the claim it duplicated and re-minted
+        it. That is the starvation #15700's Rung 2 exists to remove, so the
+        property to pin is now the opposite one and it is still a real property:
+        the claim leg is served FIRST and an over-tight budget starves an ENTITY
+        leg instead — and `coverage` still says which leg went unserved, which is
+        the half that must never regress (a silent starvation is the defect
+        either way).
+        """
         sdk = _FakeSDK()
         _install_fts(monkeypatch, sdk)
         embed = {"entities": [{"name": "a"}, {"name": "b"}],
                  "points": [{"content": "p1"}, {"content": "p2"}]}
         out = v2.search_graph(sdk, embed, "", max_queries=2)
-        assert out["query_coverage"]["ran"]["object"] == 2
-        assert out["query_coverage"]["ran"]["point"] == 0
+        # The CLAIM leg is served first, so it is never the starved one.
+        assert out["query_coverage"]["ran"]["point"] == 2
+        assert out["query_coverage"]["ran"]["object"] == 0
+        # …and the starved leg is still NAMED, not silent.
         assert fp.lookup_state(out) == fp.LOOKUP_PARTIAL
-        assert "point" in fp.lookup_note(out)
+        assert "object" in fp.lookup_note(out)
+
+    def test_a_leg_cannot_spend_the_whole_budget_on_itself(self, monkeypatch, fake_search_backend):
+        """The other half of Rung 2: a reservation is a CAP, not a floor.
+
+        A wide embed list would otherwise let the claim leg consume every query
+        the budget allows and starve the entity legs in the other direction —
+        which is why the fix is a per-leg cap AND an order, never the order
+        alone.
+        """
+        sdk = _FakeSDK()
+        _install_fts(monkeypatch, sdk)
+        embed = {"entities": [{"name": "a"}],
+                 "points": [{"content": f"p{i}"} for i in range(40)]}
+        out = v2.search_graph(sdk, embed, "", max_queries=15)
+        assert out["query_coverage"]["ran"]["point"] == v2._LEG_RESERVED["point"]
+        assert out["query_coverage"]["ran"]["object"] == 1
 
     def test_a_complete_lookup_is_resolved(self, monkeypatch, fake_search_backend):
         sdk = _FakeSDK()

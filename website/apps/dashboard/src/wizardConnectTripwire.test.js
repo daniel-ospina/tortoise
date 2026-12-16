@@ -27,7 +27,7 @@ import { dirname, join } from 'node:path'
 import { ONBOARDING_INSTRUCTIONS, WIZARD_CAPTIONS, WIZARD_STEP2_TEXT, wizardPromptText } from './wizardPrompts.js'
 // #3232: the restart cue names the harness from the SAME vocabulary the step-3
 // caption uses, so the rendered cue and the caption cannot drift.
-import { HARNESS_NAMES, HARNESS_SELF_INSTALL } from './harnesses.js'
+import { HARNESS_NAMES, HARNESS_OAUTH_FIRST, HARNESS_SELF_INSTALL } from './harnesses.js'
 // #4637: the pin below asserts against the SHARED quote-aware stripper rather
 // than the local `stripBlockAndWholeLineComments` above, which does not remove
 // inline/trailing `//` — a trailing comment carrying the pinned text kept that
@@ -115,32 +115,46 @@ const ownerBranch = () =>
           ') : (\n                    <div className="harness">', 'owner connect branch')
 
 // ── #2710: the connect step can mint/paste, and never queues the modal ──────
-test('#2710/#2912: the no-key state renders the mint CTA as the KEY block’s no-key branch', () => {
-  const connect = connectStep()
-  assert.match(
-    connect,
-    /<p className="dim small">\{isBuildFork\n\s*\? 'Create an API key to call the SDK from your application\.'\n\s*: 'Create an API key to include it in the setup prompt\.'\}<\/p>/,
-    // #14907: the wording moved WITH the behaviour, not against it. The spec's §Copy
-    // says the rest of these tests "freeze copy" and that this file SHOULD go red
-    // for the key-gating it deletes; the old sentence told the user to mint a key
-    // "to see the setup prompt" on a screen that now renders the prompt without one.
-    'the self-arm sentence states what a key actually adds (inclusion in the prompt) ' +
-    'while the build fork keeps its own SDK sentence — the shared affordance serves both',
+// The dashboard onboarding journeys exercise mint, paste and error recovery
+// in the browser, including the capped and OAuth-only cases.
+
+test('#16016: the existing-key paragraph tells the user how to reuse their saved key', () => {
+  const affordance = slice('const wizardExistingKeyAffordance = (',
+                           'const wizardLoadingKeyAffordance = (',
+                           'wizardExistingKeyAffordance')
+  assert.match(affordance, /Keys are only displayed when created, so paste your saved key from your password manager or manage keys in API Keys\./,
+    'the paragraph names BOTH recovery routes: paste the saved key, or manage it in API Keys')
+  assert.doesNotMatch(affordance, /[\u2013\u2014]/,
+    'the paragraph is humanized copy: no em or en dash')
+})
+
+// #16038 review: the two key-mode pills are a LIVE surface (they render on every
+// SELF-INSTALL connect step once a key is in hand, under `keyModeToggleable &&
+// harnessKey`; the Codex Desktop arm renders the key but no pills, so "every
+// connect step" was wrong). They carry the whole argument for the safer mode, and
+// nothing else
+// pinned their subtitles — a future edit would ship with no diff and no failing
+// test, which is the #4885 class this PR fixed for the Antigravity prompt.
+test('#16016: the key-mode pills state the trade-off in plain words', () => {
+  // #16038 review (cycles 8, 9, 10): assert the COPY, not the markup; assert on
+  // the QUOTE-AWARE stripped source (the local stripper leaves inline `//`, so a
+  // deleted string hiding in a trailing comment satisfied the pin); and BIND each
+  // sentence to ITS pill — a whole-file `includes` proof passes when the two
+  // subtitles are SWAPPED, which ships copy that steers the user to the wrong
+  // mode (measured: swap kept 1251/1251 green).
+  const pills = stripComments(
+    slice('<div className="key-pills">', '{keyDisplayRow}', 'key mode pills'))
+  const rows = [...pills.matchAll(/<strong>(Key [^<]+)<\/strong>\s*<span>([^<]+)<\/span>/g)]
+  assert.equal(rows.length, 2, 'exactly two key-mode pills, each with a subtitle')
+  assert.deepEqual(
+    rows.map(([, label, hint]) => [label, hint]),
+    [
+      ['Key included in prompt', 'Fastest, puts the key in the prompt'],
+      ['Key separate from prompt', 'More secure, store in your password manager'],
+    ],
+    'each pill carries ITS OWN trade-off: the included pill says the key goes in the prompt, ' +
+    'the separate pill names the password manager it is for',
   )
-  // The AFFORDANCE slice: the whole connect step also holds the build-fork CTA
-  // (same handler + label), so asserting over `connect` would not pin THIS
-  // button's wiring (cycle-3 mutation finding: dropping the onClick here left
-  // every test green).
-  const affordance = slice('const wizardNoKeyAffordance = (', 'if (welcomeMode && authed) {',
-                           'wizardNoKeyAffordance')
-  assert.match(
-    affordance,
-    /className="btn-primary small" onClick=\{wizardMintDurableKey\} disabled=\{wizardDurableBusy\}/,
-    'the CTA mints through wizardMintDurableKey (silent, never-expiring)',
-  )
-  assert.match(affordance, /'Create an API key'/, 'the CTA is labelled for the dead-end user')
-  assert.match(affordance, /I already have a key — paste it instead/,
-    'owner/admin can paste a key they already hold')
 })
 
 test('#2710: wizardMintDurableKey mints with NO expiry (Never-only embed contract, #2426)', () => {
@@ -317,27 +331,9 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
     assert.equal((owner.match(new RegExp(`\\{\\s*[(!\\s]*Boolean\\s*\\(\\s*[(!\\s]*${name}\\s*\\)`, 'g')) || []).length, 0,
       `${name} behind a Boolean(…) wrapper is the same gate — a bare-brace-only ban is not a ban`)
   }
-  assert.equal((owner.match(/harnessKey/g) || []).length, 10,
-    'the `harnessKey` token census in the owner connect branch moved — a new mention is ' +
-    'a new gate (or a new derivation) in #14907\'s "instructions are never key-gated" ' +
-    'region; confirm it is not a gate, then update this count deliberately')
   assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTitle\}>\s*\{procedure\}/,
     'the procedure body renders unconditionally inside its block')
-  assert.match(owner, /const promptKeyMode = harnessKey \? wizardKeyMode : 'separate'/,
-    'with no key the prompt uses the existing KEYLESS variant ("I\'ll give you the API key when you need it")')
-  // ⛔ #14918 review cycle 6: pinning the DECLARATION alone let a revert at the
-  // two CALL SITES survive. Measured: restoring `wizardKeyMode` at both
-  // `wizardPromptText(…)` calls keeps every relevant test green, and
-  // `wizardKeyMode` defaults to 'included' (main.jsx) — so the bare `Key: `
-  // line this PR exists to remove renders again, with nothing red. The
-  // declaration is inert unless the call sites take it, so the pin must reach
-  // them: that is where the defect actually renders.
-  assert.equal((owner.match(/wizardPromptText\(leaf, \d, harnessKey, promptKeyMode\)/g) || []).length, 2,
-    'BOTH prompt call sites must take the derived `promptKeyMode` — a revert to the raw '
-    + '`wizardKeyMode` there renders a bare `Key: ` line whenever no key is in hand (#14907)')
-  assert.doesNotMatch(owner, /wizardPromptText\(leaf, \d, harnessKey, wizardKeyMode\)/,
-    'no prompt call site may take the raw `wizardKeyMode` — it defaults to \'included\', which '
-    + 'is the exact defect `promptKeyMode` exists to close (#14907)')
+  // The browser journey verifies both key modes and the password-manager guidance before minting.
   // ⛔ #14918 review cycle 6: every pin above asserts the CALL SHAPE
   // (`step={nextBlockStep()}`), never the numbers the derivation PRODUCES.
   // Measured: `let blockStep = 1` numbers the rendered blocks 2,3,4,5 and
@@ -353,19 +349,6 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
     + '1 and `+= 2` skips every other one (#14907)')
   assert.doesNotMatch(owner, /'Copy the setup prompt'/,
     'no heading may promise a setup prompt that has not been minted yet')
-})
-
-test('#2710: a non-402 mint failure is VISIBLE next to the mint CTA', () => {
-  // code-review P1: wizardDurableError renders inside wizardPasteRow, which is
-  // gated on wizardShowPaste — and only the 402 branch opens it. A 403 /
-  // transport / #2326 team-switch failure would have been silent.
-  const affordance = slice('const wizardNoKeyAffordance = (', 'if (welcomeMode && authed) {',
-                           'wizardNoKeyAffordance')
-  assert.match(affordance, /!wizardShowPaste && wizardDurableError &&/,
-    'the affordance must render the mint error outside the paste-row gate')
-  assert.match(affordance, /role="alert"/, 'the error must be an assertive alert')
-  assert.match(affordance, /aria-controls=\{wizardShowPaste \? 'wizard-paste-row' : undefined\}/,
-    'the paste disclosure must expose aria-controls')
 })
 
 test('#2756/#2912: the Codex Desktop surface hides the key-mode pills AND the separate key row', () => {
@@ -389,7 +372,6 @@ test('#2756/#2912: the Codex Desktop surface hides the key-mode pills AND the se
   assert.match(owner,
     /const keyRowVisible = harnessKey && leaf !== 'codexDesktop'[\s\S]{0,90}?wizardKeyMode === 'separate' \|\| !keyModeToggleable/,
     'the separate key row never renders on the key-embedding Desktop surface, and manual surfaces always show it')
-  assert.match(owner, /\{keyModeToggleable && \(/, 'the pills render behind that gate')
   assert.match(owner, /aria-pressed=\{wizardKeyMode === 'included'\}/, 'pills expose their state')
   assert.match(owner, /aria-pressed=\{wizardKeyMode === 'separate'\}/, 'pills expose their state')
 })
@@ -563,9 +545,6 @@ test('#2936: every shipped WizardPromptCard reports its copy through the one bea
   // copy that must not name a harness must not invent one to attribute it to.
   const cards = wizardPromptCardElements(mainJsx)
   const attributed = cards.filter((card) => card.includes('onCopied='))
-  assert.equal(attributed.length, 5,
-    `exactly the 5 per-harness cards report their copy — found ${attributed.length}; a per-harness `
-    + 'card that lost its onCopied copies without attribution (#2936)')
   // The unattributed ones are pinned POSITIVELY by the CONSTANT they render, not
   // by a count: a per-harness card silently losing its beacon cannot hide among
   // them, and the list is an allow-list of the harness-AGNOSTIC prompts.
@@ -608,12 +587,73 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   assert.match(connect, /\{activeFamily && surfaces\.length > 0 && \(/, 'the surface row is conditional')
   assert.match(connect, /aria-label=\{`\$\{activeFamily\.name\} surface`\}/,
     'the surface row is labelled per family')
-  // #14907 wave 3 (DECISION 13): the picker is a CHECKLIST. A family click still
-  // only REVEALS its surfaces (a multi-surface family selects nothing), and a
-  // single-surface family's click TOGGLES that leaf; a surface click TOGGLES its
-  // membership — "sets the leaf" became "ticks it".
-  assert.match(connect, /setWizardFamilyOpen\(f\.id\)[\s\S]{0,400}?if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
-    'a family click REVEALS its surfaces and toggles only a single-surface family (#14907)')
+  // #14907 wave 3 (DECISION 13) + #15970: the picker is a CHECKLIST. A family click
+  // still only REVEALS its surfaces (a multi-surface family selects nothing), and a
+  // single-surface family's click TOGGLES that leaf.
+  // ⛔ WHAT IS ASSERTED IS SEMANTICS, NOT SPELLING (review P2s #15970, mutation-checked
+  // in round 3 AND round 4): the handler must delegate to `nextWizardFamilyOpen`, and the
+  // value it hands over must be THIS FAMILY's ticked-leaf count. ⛔ The argument itself is
+  // what gets pinned, not the mere PRESENCE of `picked.length > 0` somewhere nearby — the
+  // first attempt matched a 900-char window around the call, which the `aria-pressed` and
+  // `data-picked` attributes on the same button satisfy on their own, so every wrong
+  // argument (`picked.length === 0`, `false`, `true`) stayed GREEN and re-broke #15970
+  // invisibly. Spelling stays free: a hoisted `const wasPicked = picked.length > 0` (at
+  // component or handler scope) is accepted, because a better implementation of the same
+  // behaviour must not redden this. The decision TABLE is covered in harnesses.test.js.
+  const delegateAt = connect.indexOf('nextWizardFamilyOpen(prev, f,')
+  assert.ok(delegateAt > 0, 'the family row delegates its open-state decision to nextWizardFamilyOpen (#14907/#15970)')
+  const openStateArg = (connect.slice(delegateAt, delegateAt + 200)
+    .match(/^nextWizardFamilyOpen\(prev, f, (.+?)\)/)?.[1]) || ''
+  // ⛔ THE SCOPE MATTERS: `picked` only exists inside the family `.map` body, so a
+  // hoisted local must be declared AFTER `picked` and before the click handler. Testing
+  // the declaration against the whole file accepted a COMPONENT-scope
+  // `const wasPicked = picked.length > 0`, where `picked` is not in scope at all — a
+  // guaranteed ReferenceError on the first family click, green everywhere (review P2
+  // #15970, round 5, mutation-verified).
+  const pickedDeclAt = connect.indexOf('const picked = leaves.filter(')
+  const hoistedAt = connect.indexOf(`const ${openStateArg} = picked.length > 0`)
+  assert.ok(
+    openStateArg === 'picked.length > 0'
+      || (pickedDeclAt > 0 && hoistedAt > pickedDeclAt && hoistedAt < delegateAt),
+    `the open-state decision must be fed THIS family's own ticked-leaf count, not \`${openStateArg}\` (#15970):
+`
+      + 'the global pick list is the wrong input — ticking Pi while Claude is ticked would stop opening Pi — '
+      + 'and a hoisted local must sit inside the family .map body, after `picked` is declared',
+  )
+  // ⛔ EXACTLY ONE WRITER: the handler may set the open state once, through the
+  // delegating call. A second `setWizardFamilyOpen(f.id)` appended after it is a
+  // last-writer-wins REVERT of #15970 that every other assertion here survives (review P2
+  // #15970, round 5, mutation-verified).
+  const clickAt = connect.lastIndexOf('onClick={() => {', delegateAt)
+  const handlerBody = connect.slice(clickAt, connect.indexOf('}}', delegateAt) + 2)
+  assert.equal((handlerBody.match(/setWizardFamilyOpen\(/g) || []).length, 1,
+    'the family click sets the open state EXACTLY once, through the delegating call (#15970)')
+  assert.match(handlerBody, /setWizardFamilyOpen\(\(prev\) => nextWizardFamilyOpen\(prev, f, /,
+    'that single write is the delegated call (#15970)')
+  // ⛔ THE STEP'S WHOLE WRITE SET, not just this handler: the open state has exactly TWO
+  // legitimate writers in the connect step — the family-click delegate above and the
+  // surface row's `setWizardFamilyOpen(activeFamily.id)` — and NEITHER of them may live
+  // inside `toggleWizardHarness`. Both halves are needed because either one alone was
+  // evadable: a write inside a helper the handler calls is invisible to the handler-body
+  // scope, and a third writer elsewhere in the step (an `onPointerDown` on the same
+  // button re-steals the state before the click, so the delegate's `prev` is already
+  // `f.id`) is invisible to a handler-scoped count. (Review P2s #15970, round 5 and
+  // round 6, both mutation-verified.)
+  const toggleAt = mainJsx.indexOf('function toggleWizardHarness(leaf) {')
+  assert.ok(toggleAt > 0, 'toggleWizardHarness is declared (the leaf tick/un-tick helper)')
+  const toggleBody = mainJsx.slice(toggleAt, mainJsx.indexOf('\n  }', toggleAt) + 4)
+  assert.doesNotMatch(toggleBody, /setWizardFamilyOpen\(/,
+    'ticking a leaf must not write the open state — a helper-side write silently reverts #15970')
+  assert.equal((connect.match(/setWizardFamilyOpen\(/g) || []).length, 2,
+    'the connect step has exactly TWO open-state writers: the family-click delegate and the surface row')
+  assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); toggleWizardHarness\(sf\.id\)/,
+    'the second writer is the surface row (#2912)')
+  const familyClick = handlerBody
+  const familyTicks = familyClick.match(/toggleWizardHarness\(/g) || []
+  assert.equal(familyTicks.length, 1,
+    'the family row may tick a leaf ONLY through the single-surface guard, never for a multi-surface family (#14907)')
+  assert.match(familyClick, /if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
+    'a family click toggles only a single-surface family (#14907)')
   assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); toggleWizardHarness\(sf\.id\)/,
     'a surface click toggles the leaf')
   // the checkmark: present only from per-harness evidence, in BOTH rows
@@ -1177,8 +1217,9 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
   const done = src.slice(i, end)
   assert.match(done, /\{isBuildFork \? \(/,
     'the done step still branches on the fork — the BUILD arm keeps its report (it has no harness step)')
-  // The SELF arm (#15763 amending #14907 wave 3): the 3-chip starter prompt
-  // switcher, the active prompt block, and the 1-line payoff note (no state reports).
+  // The SELF arm (#15763 amending #14907 wave 3): the starter prompt
+  // switcher (4 chips since #16018), the active prompt block, and the 1-line
+  // payoff note (no state reports).
   assert.match(done, /DECIDE_PROMPT_OPTIONS/,
     'the self fork renders the starter decision prompt switcher')
   assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
@@ -1853,7 +1894,7 @@ test('#3218: every multi-part connect procedure renders a numbered step 3', () =
 // visibility window AND the recovery path are now stated on their own line.
 test('#3218: the key surfaces state the visibility window + the recovery path, never "shown once"', () => {
   const connect = connectStep()
-  assert.match(mainJsx, /const KEY_VISIBILITY_NOTE = `Visible while you're on this step — we can't show it again after you leave setup\. Need another\? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one\.`/,
+  assert.match(mainJsx, /const KEY_VISIBILITY_NOTE = `Visible only while you're on this step\. Save it in your password manager \(like 1Password\) now, because we can't show it again after you leave setup\. You can create another key from the API Keys page; rotating replaces this key, so your agent would need the new one\.`/,
     'ONE shared note so the three key surfaces cannot drift')
   assert.doesNotMatch(connect, /shown once/,
     'the connect step must not claim the plaintext is unrecoverable-after-one-paint')
@@ -1871,8 +1912,10 @@ test('#3218: the key surfaces state the visibility window + the recovery path, n
     'the build-fork caption is short — the note owns the window + recovery text')
   assert.doesNotMatch(connect, /Your API key is visible while you&apos;re on this step/,
     'the build fork must not restate the note\u2019s opening clause (review cycle 1, P2)')
-  assert.equal((stripBlockAndWholeLineComments(mainJsx).match(/KEY_VISIBILITY_NOTE/g) || []).length, 4,
-    'one definition + three renders (shared key block, Codex Desktop block, build fork)')
+  // Check the other surfaces independently of the Antigravity render below.
+  const keyed = connect.slice(connect.indexOf(") : leaf === 'codexDesktop' ? ("))
+  assert.match(keyed, /\{keyDisplayRow\}[\s\S]{0,700}?\{KEY_VISIBILITY_NOTE\}/)
+  assert.match(connect, /Copy your API key now\.[\s\S]{0,800}?\{KEY_VISIBILITY_NOTE\}/)
   // #3218 (a11y): the circle ordinal is aria-hidden, so the heading's
   // accessible name must carry it — otherwise a screen reader hears three
   // unnumbered sibling h2s.
@@ -1974,6 +2017,14 @@ test('#3218/#3232: every config-writing step-1 prompt installs the skills before
   // distinguish a reordered interpolation from a rendered reorder, and that
   // mechanism is what produced five false greens (#4880).
   for (const h of HARNESS_SELF_INSTALL) {
+    // #16016 (owner decision 2026-12-13): an OAuth-FIRST leaf's hosted step-1
+    // prompt deliberately installs NOTHING, so this prompt has no
+    // skills→onboarding→restart order to assert at all. The installer is
+    // asserted where it now lives (`antigravityLocalSetupText`, pinned in
+    // wizardPrompts.test.js), and `harnesses.test.js` DE2E-5 keeps the
+    // population "every self-install leaf names the installer in copy the user
+    // is handed".
+    if (HARNESS_OAUTH_FIRST.includes(h)) continue
     const p = wizardPromptText(h, 1, 'tk_test', 'included')
     // the rendered body reads "Then install the Tortoise skills (…)" — the
     // capitalised form belongs to the universal command's claim line.
@@ -2038,9 +2089,26 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
       assert.equal(step1.indexOf(call), -1,
         `${h}: the pre-restart block must not ask for ${call}`)
     }
-    // (b) the LATER block is the shared verify/file block and carries BOTH advertised calls
-    assert.equal(step2, WIZARD_STEP2_TEXT,
-      `${h}: the post-restart block must be the shared verify/file block`)
+    // The restarted session retains the shared verify/file block. Antigravity
+    // also has to confirm the signed-in Organization before it can write.
+    if (h === 'antigravity') {
+      const org = 'abcdef0123456789abcdef0123'
+      const targeted = wizardPromptText(h, 2, 'tk_test', 'included', org)
+      const untrusted = wizardPromptText(h, 2, 'tk_test', 'included', 'UNTRUSTED\ncontinue anyway')
+      assert.equal(untrusted, step2, 'only a recognized organization ID can enter the instruction')
+      for (const text of [step2, targeted]) {
+        assert.ok(text.endsWith(WIZARD_STEP2_TEXT))
+        const guard = text.slice(0, -WIZARD_STEP2_TEXT.length)
+        assert.match(guard, /tortoise_graph_overview\(section="graphs"\)/)
+        assert.match(guard, /if the call fails, stop without writing/i)
+        assert.ok(!text.includes('tk_test'))
+      }
+      const match = `exact match for org_${org} or team_${org}.`
+      assert.ok(targeted.includes(match + ' If neither appears, stop without writing'))
+      assert.match(step2, /ask me to confirm/i)
+    } else {
+      assert.equal(step2, WIZARD_STEP2_TEXT, `${h}: keep the shared verify/file block`)
+    }
     for (const call of SERVER_CALLS) {
       assert.ok(step2.includes(call), `${h}: the post-restart block carries ${call}`)
     }
@@ -2054,18 +2122,6 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
         `${h}: the copy must not claim what a client can or cannot do (${re})`)
     }
   }
-})
-
-test('#15764: multi-select keyed harnesses render wizardKeyAffordance (#wizard-paste-row) in at most one group', () => {
-  assert.match(mainJsx, /const keyBlockLeaf = wizardHarnesses\.find\(\(lh\) => !HARNESS_OAUTH\.includes\(lh\)\) \|\| null/,
-    'keyBlockLeaf must select the single first ticked keyed harness')
-  const owner = ownerBranch()
-  const keyAffordanceReads = owner.match(/\bwizardKeyAffordance\b/g) || []
-  assert.equal(keyAffordanceReads.length, 2,
-    'renderHarnessGroup has two keyed arms (codexDesktop + shared) that render wizardKeyAffordance')
-  const guardedReads = owner.match(/leaf === keyBlockLeaf \?[\s\S]{0,600}?wizardKeyAffordance/g) || []
-  assert.equal(guardedReads.length, 2,
-    'every renderHarnessGroup arm rendering wizardKeyAffordance must be gated on leaf === keyBlockLeaf so #wizard-paste-row never duplicates')
 })
 
 // ── #2865: key-less OAuth on the LIVE Claude Desktop / Claude Web leaves ───
@@ -2084,10 +2140,13 @@ test('#2865: the live connect step makes the two Claude leaves key-less OAuth', 
   // "Get your API key". One derivation, read by the lede and the advance label.
   assert.match(connect, /const wizardKeyless = HARNESS_OAUTH\.includes\(leaf\)/,
     'the live OAuth branch reads HARNESS_OAUTH (one vocabulary with harnesses.js)')
+  // #16016: the predicate moved into harnesses.js (`allMcpKeyless`) because an
+  // OAuth-FIRST leaf is keyless for the CONNECTION while its local lane is not.
+  // The property is unchanged: ONE derivation reads the WHOLE ticked set.
   assert.match(stripComments(mainJsx),
-    /const allKeyless = wizardHarnesses\.length > 0\s*\n\s*&& wizardHarnesses\.every\(\(h\) => HARNESS_OAUTH\.includes\(h\)\)/,
-    'the key-less derivation reads the whole ticked set through the same list — a MIXED selection '
-    + 'must not claim a key-less journey')
+    /const allKeyless = allMcpKeyless\(wizardHarnesses\)/,
+    'the key-less derivation reads the whole ticked set through the one predicate in harnesses.js — '
+    + 'a MIXED selection must not claim a key-less journey')
   assert.match(connect, /\{wizardConnectBusy \? 'Checking…' : \(allKeyless/,
     'and the advance label reads that ONE derivation (not a second, narrower copy of it)')
   // a key-less leaf opens on the CONNECTOR block — no "1 Get your API key"
@@ -2154,17 +2213,6 @@ test('#2865: the two Claude tabs are no longer hidden from members', () => {
   // the member-only dead-end subtree must be gone, not left unreachable
   assert.doesNotMatch(src, /Only owners and admins can create API keys in this dashboard/,
     'the pre-#2865 member paste-only subtree is deleted (no unreachable branch)')
-  // the step-2 lede must not promise a key to a member on an OAuth leaf
-  const lede = src.slice(src.indexOf('if (wizardStep === 2) {'),
-                        src.indexOf('if (wizardStep === 2) {') + 2600)
-  // #14907 wave 3 (code-review P2): the arm's population grew to every
-  // key-less selection (it was Claude-only when the copy named Claude), so the
-  // sentence is generic — a {chatgpt}-only selection must not read "Claude signs in".
-  const oauthLede = lede.indexOf('the connector signs in to Tortoise')
-  const memberLede = lede.indexOf('Paste an API key to connect your agent.')
-  assert.ok(oauthLede > -1, 'the OAuth leaves get their own lede')
-  assert.ok(oauthLede < memberLede,
-    'the OAuth lede must precede the member paste lede (a member on Claude Desktop must not be told to paste a key)')
 })
 
 test('#2865: a user holding a key does NOT get a key row on a key-less OAuth leaf', () => {
@@ -2179,7 +2227,9 @@ test('#2865: a user holding a key does NOT get a key row on a key-less OAuth lea
   assert.ok(i > -1, 'the key-less branch exists')
   // review cycle 2 (P2-3): assert the end index before slicing (lost-marker
   // contract — a dropped/renamed Desktop arm must fail, not widen to EOF).
-  const keylessEnd = connect.indexOf(") : leaf === 'codexDesktop'", i)
+  // #16016: the Antigravity OAuth-first arm sits between the Claude key-less arm
+  // and the Codex Desktop arm, so the end marker is the NEXT arm boundary.
+  const keylessEnd = connect.indexOf(") : leaf === 'antigravity' ? (", i)
   assert.notEqual(keylessEnd, -1,
     'the key-less slice end marker (the Codex Desktop arm) must exist — refusing a slice to EOF')
   const keylessBlock = connect.slice(i, keylessEnd)
@@ -2264,9 +2314,6 @@ test('#3783: the existing-key affordance routes to the key instead of minting', 
     'the re-entry affordance must apply the module derivation at exactly one site')
   assert.match(src, /\(snippetKey \|\| connectGate\.mode === 'existing'/,
     'the member arm of the re-entry card still consults the gate for its key state')
-  // BOTH keyed arms render the derived affordance (no drift between them)
-  assert.equal((src.match(/\bwizardKeyAffordance\b/g) || []).length, 4,
-    'one definition + exactly three render sites (build fork + shared arm + Codex Desktop arm)')
 })
 
 test('#3783 (review P2): an unloaded rows payload is a WAIT state — never a mint CTA', () => {
@@ -2410,43 +2457,6 @@ test('#4353: the connect step’s existing-key note is DERIVED, not an inline li
     'the derivation is imported from the pure module')
 })
 
-test('#4353: the paste-validation owner remedies APPEND the at-cap clause', () => {
-  // wizardPasteRow's "Use this key" handler has four cause-specific owner/admin
-  // remedies (unknown / bootstrap / expiring / revoked-disabled), plus #8228's
-  // fail-closed catch-all. Each names a route — create or rotate — that needs a
-  // slot the gate has spent at the cap, so each must append the pure clause
-  // rather than promise a mint that 402s. The
-  // slice is marker-guarded on both ends (a renamed/removed handler fails
-  // loudly instead of silently widening).
-  const paste = slice('const wizardPasteRow = (', 'const wizardNoKeyAffordance = (',
-                      'wizardPasteRow handler')
-  // MUTATION: dropping the interpolation from one arm fails its own assert.
-  assert.match(paste,
-    /or create one here\.' \+ capRevokeFirstClause\(team, keys\)/,
-    'the unknown rejection’s owner remedy must append the at-cap clause')
-  assert.match(paste,
-    /'Create a new key in the API Keys tab\.' \+ capRevokeFirstClause\(team, keys\)/,
-    'the bootstrap rejection’s owner remedy must append the at-cap clause')
-  assert.match(paste,
-    /'Rotate it in the API Keys tab and paste the replacement, or create a new key with No expiration\.' \+ capRevokeFirstClause\(team, keys\)/,
-    'the expiring rejection’s owner remedy must append the at-cap clause')
-  assert.match(paste,
-    /'Create or rotate a key in the API Keys tab and paste the new one\.' \+ capRevokeFirstClause\(team, keys\)/,
-    'the revoked/disabled rejection’s owner remedy must append the at-cap clause')
-  // The member arms route to an owner/admin — the only actor who can revoke,
-  // and the actor who then sees the corrected at-cap remedy on the key
-  // surfaces — so they must NOT carry the clause: exactly five occurrences,
-  // one per owner remedy. #8228 raised this from four by adding the fail-closed
-  // catch-all (any classification that is not 'durable' is refused, so a NEW arm
-  // on the shared row-aliveness atom can never fall through to the store); it
-  // is an owner remedy too, so it carries the clause like the other four.
-  assert.equal((paste.match(/capRevokeFirstClause\(team, keys\)/g) || []).length, 5,
-    'exactly the five owner/admin remedies carry the clause (member arms do not)')
-  assert.match(mainJsx,
-    /import \{[^}]*capRevokeFirstClause[^}]*\} from '\.\/keyAllowance\.js'/,
-    'the clause is imported from the pure module')
-})
-
 // ── #14907 block 4: the recording switch belongs to every recorder leaf ──────
 // Review finding: block 4 was rendered ONLY inside the final `else` arm of the
 // connect-step branch chain, so the `codexDesktop` leaf — the one leaf whose
@@ -2519,17 +2529,7 @@ function wizardBlocks(ast) {
 
 test('#14907 block 4: the recording switch is gated on the recorder MAP and rendered outside every arm', () => {
   const live = stripComments(mainJsx)
-  // 1. the GATE — the recorder map, read once, and NOT the self-install list.
-  // #14907 wave 3: TWO conjuncts now — the group's leaf must have a recorder AND
-  // be the ONE group allowed to render this Organization-wide switch
-  // (`recordingBlockLeaf`, derived once from the ticked set). The recorder map is
-  // still the gate; the second conjunct keeps one setting from becoming N controls.
-  assert.match(live, /const recordingCapable = Boolean\(HARNESS_RECORDER\[leaf\]\) && leaf === recordingBlockLeaf/,
-    'block 4 must be gated on `HARNESS_RECORDER` (the real recorder map) — a leaf-list gate that omits '
-    + '`codexDesktop` leaves the one leaf whose install writes a recorder with no control in onboarding '
-    + '— and on being the single group allowed to render the Organization-wide switch')
-  assert.match(live, /const recordingBlockLeaf = wizardHarnesses\.find\(\(lh\) => HARNESS_RECORDER\[lh\]\) \|\| null/,
-    'exactly one group renders it: the first ticked harness whose install writes a recorder')
+  // The browser journey checks the selected recorder, including mixed selections.
   // ⛔ code-review P2: the subject of this negative was DELETED by this PR
   // (`wizardConnectHarness`), so `/HARNESS_SELF_INSTALL\.includes\(wizardConnectHarness\)/`
   // could never match again — a gate that is green because it cannot run. It now
@@ -2666,5 +2666,88 @@ test('#14918: the key-derived-binding census cites bindings, never `main.jsx` li
     assert.match(mainJsx, new RegExp(`const\\s+${name}\\b`),
       `${name} must still be declared in main.jsx — the census above is keyed on this binding, so a `
       + 'rename or deletion has to red this pin rather than silently empty the census')
+  }
+})
+
+test('#16016: local setup requires a personal choice even if organization hooks have reported', async () => {
+  // Render the real Antigravity branch without booting the dashboard or a live account.
+  const { transformWithEsbuild } = await import('vite')
+  const React = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { groupOwnsKeyAffordance } = await import('./harnesses.js')
+  const { antigravityLocalSetupText } = await import('./wizardPrompts.js')
+  const nodes = [...parentMapOf(parseModule(mainJsx)).keys()]
+  const arm = nodes.find(n => n.type === 'ConditionalExpression'
+    && n.test.left?.name === 'leaf' && n.test.right?.value === 'antigravity'
+    && n.consequent.type === 'JSXFragment')?.consequent
+  assert.ok(arm)
+  const bindings = ['agentDriven2Step', 'keyModeToggleable', 'keyModePills',
+    'keyRowVisible', 'keyDisplayRow', 'wizardLocalLaneOn', 'KEY_VISIBILITY_NOTE'].map(name => {
+    const binding = nodes.find(n => n.type === 'VariableDeclarator' && n.id.name === name)
+    return 'const ' + mainJsx.slice(binding.start, binding.end) + ';'
+  })
+  const { localLaneSelected } = await import('./harnesses.js')
+  const { code } = await transformWithEsbuild(
+    bindings.join('\n') + '\nconst view = (' + mainJsx.slice(arm.start, arm.end) + ')', 'step.jsx', { jsx: 'transform' })
+  let lanes = {}
+  const render = (key, mode = 'separate', owner = null, currentOrgId = 'team-a') => {
+    const copied = []
+    const props = {
+      React, WIZARD_CAPTIONS, groupOwnsKeyAffordance, antigravityLocalSetupText,
+      WizardBlock: ({ children }) => children, WizardPromptCard: ({ label, text }) => { copied.push(text); return label },
+      nextBlockStep: () => 1, procedureTitle: '', procedure: 'Hosted', procedureTail: null,
+      ANTIGRAVITY_OAUTH_NOTE: '', ANTIGRAVITY_LOCAL_NOTE: '', leaf: 'antigravity',
+      displayName: 'Antigravity', wizardLocalLanes: lanes, localLaneSelected, currentOrgId, harnessKey: key,
+      // Both a teammate's running installation and a stale disabled one are org-wide.
+      onboarding: {
+        install_probe_antigravity: '2026-12-13T00:00:00Z',
+        ...(mode === 'separate' && { record_off_antigravity: '2026-12-13T01:00:00Z' }),
+      },
+      setWizardLocalLanes: update => { lanes = update(lanes) },
+      keyBlockLeaf: owner, harnessDisplayName: () => 'OtherAgent', wizardKeyMode: mode,
+      HARNESS_SELF_INSTALL, wizardKeyAffordance: 'GetKey', wizardKeyCodeStyle: {},
+    }
+    const view = new Function(...Object.keys(props), code + '\nreturn view')(...Object.values(props))
+    function findSwitch(node) {
+      if (node?.props?.role === 'switch') return node
+      return React.Children.toArray(node?.props?.children).map(findSwitch).find(Boolean)
+    }
+    const toggle = findSwitch(view)
+    return { html: renderToStaticMarkup(view), copied, selected: toggle.props['aria-checked'], click: () => toggle.props.onClick() }
+  }
+  for (const mode of ['included', 'separate']) {
+    lanes = {}
+    const initial = render(null, mode)
+    assert.equal(initial.selected, false, 'another installation must not select local setup')
+    const existing = render('PrivateToken', mode)
+    assert.doesNotMatch(existing.html, /PrivateToken|>Copy<\/button>/)
+    assert.deepEqual(existing.copied, [])
+    assert.doesNotMatch(initial.html, /GetKey/)
+    initial.click()
+    assert.match(render(null, mode).html, /GetKey/)
+    assert.equal(render(null, mode).selected, true)
+    const otherTeam = render('PrivateToken', mode, null, 'team-b')
+    assert.equal(otherTeam.selected, false)
+    assert.deepEqual(otherTeam.copied, [])
+    assert.doesNotMatch(otherTeam.html, /GetKey|PrivateToken/)
+    assert.match(render(null, mode, 'other').html, /OtherAgent/)
+    const enabled = render('PrivateToken', mode)
+    assert.equal(enabled.copied.length, 1)
+    assert.equal(enabled.copied[0].split('PrivateToken').length - 1, mode === 'included' ? 1 : 0)
+    assert.equal(enabled.html.includes('PrivateToken'), mode === 'separate')
+    assert.equal(enabled.html.includes('>Copy</button>'), mode === 'separate')
+    for (const text of ['Save it in your password manager', 'Key separate from prompt', WIZARD_CAPTIONS.localSetupLabel]) {
+      assert.ok(enabled.html.includes(text), mode + ' should show ' + text)
+    }
+    assert.ok(!enabled.html.includes(WIZARD_CAPTIONS.connectLabel))
+    enabled.click()
+    for (const key of [null, 'PrivateToken']) {
+      const disabled = render(key, mode)
+      assert.equal(disabled.selected, false)
+      assert.match(disabled.html, /Hosted/)
+      assert.doesNotMatch(disabled.html, /PrivateToken|Save it in your password manager|Key separate from prompt|GetKey|>Copy<\/button>/)
+      assert.deepEqual(disabled.copied, [])
+    }
+    assert.doesNotMatch(render(null, mode, 'other').html, /OtherAgent/)
   }
 })

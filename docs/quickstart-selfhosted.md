@@ -736,11 +736,13 @@ demonstrates the full mix (meeting + decision + friction).
 - MCP (stdio): `tortoise_ingest_knowledge(conversation=..., source_id=...)`
   for one transcript, or `tortoise_mine_knowledge_from_directory(directory=...)`
   for a batch — the two doors `tortoise_mine_conversations` was retired into
-  (#11609; row 16 widened into `tortoise_ingest_knowledge` in #15761). Hosted HTTP excludes the directory door entirely, and `tortoise_ingest_knowledge`
-  on its raw-transcript arm only (`conversation=` as a string with `source_id=`),
-  keeping the retired door's posture per-arm (security #1090) — run `tortoise serve`
-  locally (stdio) for those. Its other arms (`text=` for documents/notes, `conversation=` as a
-  turn list, and `items=`) are served over hosted HTTP.
+  (#11609; row 16 widened into `tortoise_ingest_knowledge` in #15761). Hosted HTTP
+  excludes the directory door entirely. `tortoise_ingest_knowledge` is excluded
+  there on its raw-transcript arm ONLY (`conversation=` as a string with
+  `source_id=`), keeping the retired door's posture per-arm (security #1090) — run
+  `tortoise serve` locally (stdio) for that arm. Its other arms (`text=` for
+  documents/notes, `conversation=` as a turn list, and `items=`) are served over
+  hosted HTTP.
 
 Mining details and the W-3 batch gate: `tortoise/mining.py`
 (`ConversationMiner`, `mine_conversation`, `mine_corpus`); the onboarding

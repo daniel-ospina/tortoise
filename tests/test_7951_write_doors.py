@@ -186,6 +186,10 @@ _DOORS: dict[tuple[str, str], tuple[str, int]] = {
     ("tortoise/backup.py", "restore"): ("exempt:replay", 2),
     ("tortoise/consistency.py", "recover_from_log"): ("exempt:replay", 2),
     ("tortoise/__main__.py", "_cmd_reconcile"): ("exempt:replay", 1),
+    # Deterministic SKOS Type Scheme & Concept seeder (journals first when
+    # `journal` is supplied, or runs idempotently under `_replay_write_scope`).
+    ("tortoise/skos_type_seeder.py", "seed_type_schemes_to_store"):
+        ("exempt:replay", 1),
 
     # ── NOT A PROJECTION — an in-memory fold over a read stream ───────────
     # `usage_signal._consume` folds serve events out of the usage LEDGER (a

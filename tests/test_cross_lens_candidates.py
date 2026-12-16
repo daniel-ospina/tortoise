@@ -80,15 +80,24 @@ def sdk(tmp_path, monkeypatch):
 
 def _seed_two_streams(sdk, n: int = 1) -> list[str]:
     """Seed two separately-ingested streams (sources s1/s2) with similar
-    points. Returns the created point ids (stream A then stream B)."""
+    points. Returns the created point ids (stream A then stream B).
+
+    ⛔ ``dedup=False`` because the premise is ``n`` points PER STREAM: the cost
+    cap these tests exercise counts CANDIDATE PAIRS, so thirty identical claims
+    per source are the fixture's device, not a product claim. Since #15700 the
+    write door folds identical content by default, which collapsed the 60-point
+    pool to 2 and made ``count == 200`` read ``1``.
+    """
     sdk.register_source(url="https://s1", sourceKind="document")
     sdk.register_source(url="https://s2", sourceKind="T2")
     ids = []
     for _ in range(n):
         ids.append(sdk._create_point(kind="statement", content="alpha one",
-                                    extractedFrom="https://s1")["id"])
+                                    extractedFrom="https://s1",
+                                    dedup=False)["id"])
         ids.append(sdk._create_point(kind="statement", content="beta two",
-                                    extractedFrom="https://s2")["id"])
+                                    extractedFrom="https://s2",
+                                    dedup=False)["id"])
     return ids
 
 
@@ -247,12 +256,19 @@ def test_registered_sourcekind_gate(sdk):
     sdk.register_source(url="https://s2", sourceKind="T2")        # registered tier form
     sdk.register_source(url="https://s3", sourceKind="custom_kind_xyz")  # NOT registered
     pa = sdk._create_point(kind="statement", content="alpha one",
-                          extractedFrom="https://s1")["id"]
+                          extractedFrom="https://s1", dedup=False)["id"]
     pb = sdk._create_point(kind="statement", content="beta two",
-                          extractedFrom="https://s2")["id"]
+                          extractedFrom="https://s2", dedup=False)["id"]
+    # ⛔ The SAME two contents under the UNREGISTERED kind and with no source:
+    # the D3 gate is asserted by ``pc``/``pd`` being DISTINCT points that carry
+    # an unregistered kind (resp. no source). A #15700 fold would attach both
+    # Sources to one node, so ``pc`` would BE ``pa`` and the gate would be
+    # untestable — the fixture asks for its twins explicitly. Assertions
+    # unchanged.
     pc = sdk._create_point(kind="statement", content="alpha one",
-                          extractedFrom="https://s3")["id"]
-    pd = sdk._create_point(kind="statement", content="beta two")  # no source
+                          extractedFrom="https://s3", dedup=False)["id"]
+    pd = sdk._create_point(kind="statement", content="beta two",
+                          dedup=False)["id"]
     res = sdk._get_cross_lens_candidates()
     assert res["count"] == 1  # only the registered-kind pair
     for c in res["candidates"]:

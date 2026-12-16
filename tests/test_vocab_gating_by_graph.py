@@ -213,8 +213,14 @@ class TestCompileValueBriefGating:
         ``_pack_namespaces`` is non-trivial and a narrowing is visible.
         """
         brief = compile_value_brief()
+        # #14936: `agent-ops` contributes no kindDef (`rule` is CORE now and its
+        # other kinds never had one), and a brief key is minted per kindDef — so
+        # the pack no longer appears here even though it IS installed. That is the
+        # consequence of the promotion, not a gating bug: its remaining prompt
+        # surface is `memory_granularity` (a RESERVED non-kind section) and its
+        # chain, and `agent-ops:ruleRevised` still reaches the classifier index.
         assert _brief_namespaces(brief) == {
-            DEV, MARKETING, "product-strategy", "pm", "agent-ops", "venture",
+            DEV, MARKETING, "product-strategy", "pm", "venture",
             "portfolio",
         }, "the default brief must still compile the whole catalog"
 
@@ -240,9 +246,9 @@ class TestCompileValueBriefGating:
         # tautology (None IS the default argument).
         empty_gate = compile_value_brief(installed_namespaces=frozenset())
         assert _brief_namespaces(default) == {
-            DEV, MARKETING, "product-strategy", "pm", "agent-ops", "venture",
-            "portfolio",
-        }, "fixture: the ungated brief must be non-trivially populated"
+            DEV, MARKETING, "product-strategy", "pm", "venture", "portfolio",
+        }, ("fixture: the ungated brief must be non-trivially populated "
+            "(#14936: `agent-ops` mints no brief key — see the sibling test)")
         assert _brief_namespaces(empty_gate) == set(), \
             "an EMPTY gate must narrow to core — otherwise None gates nothing"
         assert set(empty_gate) < set(default)

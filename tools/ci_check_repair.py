@@ -190,39 +190,33 @@ QUEUED_STATUSES = frozenset({"queued", "waiting", "requested", "pending"})
 #: an anomaly.
 #:
 #: THE BUDGET THIS FLOOR DEFERS TO, cited at each place for what it actually says:
-#: `docs/ops/ci-wall-clock.md` §1 line 50 is the MEASUREMENT (the table, 54 `python-ci`
+#: `docs/ops/ci-wall-clock.md` §1's first-job wait table is the MEASUREMENT (54 `python-ci`
 #: runs: p50 29.9 min, p95 77.0 min, max 81.9 min wait for a run's FIRST job);
-#: `tools/ci_queue_health.py:395` is the DERIVED VALUE,
-#: `DEFAULT_MAX_PR_WAIT_SECONDS = 90 * 60.0` (grep the symbol if the line has moved —
-#: it is the identifier that is load-bearing, the number is only a shortcut); and
-#: `docs/ops/ci-wall-clock.md` §6
-#: (lines 593-595) records that derivation in its own words — *"The budget's default is
+#: `tools/ci_queue_health.py`'s `DEFAULT_MAX_PR_WAIT_SECONDS` is the DERIVED VALUE,
+#: `= 90 * 60.0` (an identifier, not a coordinate: no line number is written down here, because
+#: one is a shortcut that goes silently stale while the name does not); and
+#: `docs/ops/ci-wall-clock.md` §6 records that derivation in its own words — *"The budget's default is
 #: derived from this document's own §1 measurement (max first-job wait 81.9 min →
 #: 90 min), so it fires past the measured-normal population rather than on it."* 5400 s
 #: sits on the same side of the same measurement: past the measured maximum, so a run
 #: named here has outlasted every first-job wait this repo has recorded.
 #:
-#: ⚠ THE SPAN MOVES ON THE NEXT INSERT (#6744): any commit that expands a section ABOVE §6
-#: pushes the derivation down — the first mover here was the two save-arm caps, which live in §2,
-#: NOT §7, which sits below §6 and moves nothing. An unmaintained coordinate in this note does
-#: not merely go stale, it sends a reader to the wrong section: the span this one replaced landed
-#: on §4's tail, four lines above the §5 heading, rather than on the derivation (§5's own kill
-#: table is further down, under "A timeout kill is one fact and no diagnosis"). That is why the
-#: numbers live in exactly ONE place — the `§6 (lines A-B)` citation above — and are read back
-#: out of it by
-#: `tests/test_ci_check_repair.py::test_the_floor_citations_RESOLVE_to_what_they_claim_at_this_head`,
-#: which reds on the NEXT insert NAMING the number to write, instead of leaving a stale
-#: coordinate to be found by a lane as a misreading. Re-anchor the number in the citation; do not
-#: delete the pin to make it pass. ⛔ This note restates NO line number, deliberately: a note that
-#: illustrates with live coordinates re-stales itself on every insert, which is the drift the pin
-#: exists to end.
+#: CITE §6 BY NAME, NEVER BY LINE SPAN. The coordinate this note used to carry was re-anchored
+#: on every insert that expanded a section above §6 — the re-pin treadmill the owner ruling of
+#: 2026-12-03 and #14948/#15350 deleted the pin family for. A span also fails at its own job: an
+#: unmaintained one does not merely go stale, it sends a reader to the wrong section — on
+#: `origin/main`, the tree this pin was already red on, the span it carried landed on §6's
+#: SECTION HEADING rather than on the derivation (that is the measured failure, not a
+#: hypothetical). The sentence quoted above is VERBATIM, which is what makes §6 findable
+#: BY NAME at any head.
 #:
 #: ⛔ CITE EACH PLACE FOR WHAT IT SAYS. §6 OPENS with *"**It does not bound queue
 #: wait.** §1. No `timeout-minutes` can."* — that sentence is about `timeout-minutes`,
-#: and the SAME BULLET, three lines later, supplies the 81.9 → 90 min derivation. Read
+#: and the SAME BULLET supplies the 81.9 → 90 min derivation a few lines further on
+#: (*"The budget's default is derived from this document's own §1 measurement"*). Read
 #: as a denial of a queue-wait budget it is a misreading that then discards the one
 #: section that supports this floor. A lane re-deriving 5400 s follows §1
-#: (measurement) → §6 / `ci_queue_health.py:395` (budget).
+#: (measurement) → §6 / `ci_queue_health.py`'s `DEFAULT_MAX_PR_WAIT_SECONDS` (budget).
 #:
 #: WHY THE ORDERING IS LOAD-BEARING: the repair for this class evaluates to
 #: cancel-then-rerun, and cancelling a run that is merely waiting for a slot discards

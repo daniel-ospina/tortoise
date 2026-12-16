@@ -1106,7 +1106,20 @@ def index_text(*parts) -> str:
 #:
 #: The BM25 leg joins this set for the ``Point`` family ONLY — ``quote`` is not
 #: a field any other label's FTS index declares (#11706 review P2-5).
-POINT_INDEX_TEXT_FIELDS: tuple[str, ...] = ("content", "search_keys", "quote")
+#:
+#: ⛔ AND THERE IS NOW A **FOURTH** FIELD: ``_aliasText`` (#15708). It is the
+#: alias MIRROR ``alias_policy.derive_alias_text`` derives from ``aliases[]`` —
+#: one flat string, because RediSearch does not index array-valued properties
+#: (``#5444``), which is the same reason ``quote`` is its own field and not text
+#: appended to ``search_keys``. A Point reached by a user-forced merge keeps the
+#: merged-away wording as an alias (``_preserve_point_merge_alias``), so without
+#: this field the oldest thing that point was called would stop matching the
+#: moment the merge re-stated its text. It is the SAME mirror ``Object`` /
+#: ``Subject`` carry, from the same single derivation — never a second one — and
+#: ``_REQUIRED_FULLTEXT_INDEXES`` / ``_POINT_FTS_TARGET_FIELDS`` name it too, so
+#: the widening is derived from this tuple rather than typed beside it.
+POINT_INDEX_TEXT_FIELDS: tuple[str, ...] = (
+    "content", "search_keys", "quote", "_aliasText")
 
 
 def point_index_text(point: dict) -> str:
@@ -1116,7 +1129,8 @@ def point_index_text(point: dict) -> str:
     The one join every mirror calls, so the field list lives in exactly one
     place: whatever ``point.get(field)`` returns joins (a list-valued legacy
     ``search_keys`` still flattens through :func:`index_text`; an absent
-    ``quote`` contributes nothing, so an UNQUOTED point's index text is
-    byte-identical to the pre-#11682 text).
+    ``quote`` contributes nothing, and an absent ``_aliasText`` likewise — so an
+    UNQUOTED, alias-less point's index text is byte-identical to the pre-#11682
+    text).
     """
     return index_text(*(point.get(field) for field in POINT_INDEX_TEXT_FIELDS))

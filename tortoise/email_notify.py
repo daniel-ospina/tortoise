@@ -23,6 +23,17 @@ Design (from docs/scoping/2026-08-13-307-email-notifications-scope.md, Approach 
   ``reserve_send_slot``). Abuse alerts are Telegram-only (#3639) and never
   touch Resend. The counter is per-process (N replicas × cap): a global cap
   needs shared state and is deliberately out of scope (#3631).
+  ⛔ ONE page-class send is DELIBERATELY outside the cap and inside the kill
+  switch: ``reserve_priority_send_slot`` (#16025) is for the operator page that
+  says the hosted provider credits are gone. A customer invite burst that has spent
+  100/100 must not be able to starve that email — the budget exists to protect
+  transactional mail from a bulk send, not to let it suppress an outage page. It
+  still honours the ``day_cap == 0`` / ``month_cap == 0`` operator kill switch.
+  The out-of-band balance monitor (``tortoise.provider_balance``) runs in GitHub
+  Actions, in its OWN process, so its sends never touch this counter at all —
+  which is exactly why the priority slot exists for the in-process path
+  (``tortoise.operator_alert``'s billing-exhausted leg) rather than by exempting
+  that leg from the accounting.
 - Secrets never logged: ``redact_safe`` on exception paths.
 """
 from __future__ import annotations
@@ -39,10 +50,28 @@ import httpx
 
 from tortoise.incident_kinds import KIND_INVITE_SEND_FAILED
 from tortoise.notify import file_incident, redact_safe
+from tortoise.provider_balance import (
+    DEFAULT_FROM_ADDRESS,
+    RESEND_URL,
+    RESEND_USER_AGENT,
+)
 
 logger = logging.getLogger(__name__)
 
-RESEND_URL = "https://api.resend.com/emails"
+#: The Resend CONTRACT — endpoint, sender identity and User-Agent — is DECLARED in
+#: ``tortoise/provider_balance.py`` and imported here (D5, #16025): the out-of-band
+#: balance monitor and this in-process sender post to the same endpoint with the
+#: same identity, and separate literals are how one leg silently moves while the
+#: other keeps posting to the old host (the UA in particular is the difference
+#: between delivered and a Cloudflare 403/1010). The DRIVERS stay separate on
+#: purpose — this one is async/httpx inside the app, that one is blocking/stdlib on
+#: a bare runner — so only the contract is shared.
+#: ⛔ ONE RESOLUTION DIFFERENCE, deliberate and stated so it is not "fixed" into a
+#: behaviour change: ``_from_address()`` below consults RESEND_FROM_EMAIL only,
+#: while ``provider_balance.send_resend_email`` also accepts BILLING_FROM_EMAIL.
+#: Transactional invites/OTP/onboarding must keep the shared sender; the billing
+#: leg that may want a different one is ``tortoise/notify.py``, which resolves
+#: ``_from_address`` itself.
 
 # Ops incident kind (the alert_store sink) for a failed invite DELIVERY — not
 # an invite event; see notify.file_incident for the dedup contract. The VALUE is
@@ -65,7 +94,8 @@ def _env(name: str) -> str | None:
 
 
 def _from_address() -> str:
-    return _env("RESEND_FROM_EMAIL") or "noreply@premiselabs.co"
+    """The shared transactional sender — see the DIFFERENCE note above."""
+    return _env("RESEND_FROM_EMAIL") or DEFAULT_FROM_ADDRESS
 
 
 def email_link_base() -> str:
@@ -196,11 +226,14 @@ def _refund_send() -> None:
 def reserve_send_slot() -> str | None:
     """Atomically check + reserve one shared Resend budget slot (#3631).
 
-    The single entry point for a Resend sender outside this module (billing
-    email, ``tortoise.notify``). Returns ``None`` when a slot was reserved,
-    else the exhausted-budget reason for the caller to log. The
+    The single entry point for a NORMAL (budgeted) Resend sender outside this
+    module (billing email, ``tortoise.notify``). Returns ``None`` when a slot was
+    reserved, else the exhausted-budget reason for the caller to log. The
     check-then-reserve pair is held under a lock so it stays atomic if a
     caller ever runs off the event loop; it never wraps the POST itself.
+
+    A page-class send takes :func:`reserve_priority_send_slot` instead — see its
+    docstring for why the budget must not be able to suppress an outage page.
     """
     with _budget_lock:
         exceeded, reason = _budget_exceeded()
@@ -208,6 +241,39 @@ def reserve_send_slot() -> str | None:
             return reason
         _reserve_send()
         return None
+
+
+def reserve_priority_send_slot() -> bool:
+    """Reserve a slot BYPASSING the caps but honouring the kill switch (#16025).
+
+    Purpose-built for the operator page that says the hosted provider's credits are
+    spent. The 100/day budget exists to stop a bulk INVITE blast from eating the
+    transactional allowance; letting that same allowance suppress the email that
+    says production cannot serve would be the budget defeating its own reason.
+    So the caps are bypassed — while the counters are still INCREMENTED, which is
+    the honest half: the send really was a send, and a later ``_budget_exceeded``
+    reading must see it (the cap is not a lie).
+
+    The operator KILL SWITCH is still honoured: ``RESEND_SEND_BUDGET_DAILY=0`` or
+    ``RESEND_SEND_BUDGET_MONTHLY=0`` means "send no Resend email", and a page that
+    ignored that would be unkillable. Returns ``True`` when a slot was reserved,
+    ``False`` when the kill switch refused it — the caller must NOT send on
+    ``False``, and must ``refund_send_slot()`` if its own send then fails.
+    """
+    with _budget_lock:
+        # Resolve the caps INSIDE the lock: `_reset_budget_if_new_period` mutates
+        # the counters, and reading the caps first would let a period rollover
+        # land between the two.
+        _reset_budget_if_new_period()
+        day_cap = _budget_limit("RESEND_SEND_BUDGET_DAILY", 100)
+        month_cap = _budget_limit("RESEND_SEND_BUDGET_MONTHLY", 3000)
+        if day_cap == 0 or month_cap == 0:
+            logger.warning(
+                "email notify: priority send REFUSED — the Resend budget kill "
+                "switch is engaged (daily=%s monthly=%s)", day_cap, month_cap)
+            return False
+        _reserve_send()
+        return True
 
 
 def refund_send_slot() -> None:
@@ -272,7 +338,7 @@ async def _send_resend(to: str, subject: str, html_body: str, text_body: str,
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "User-Agent": "tortoise-api/0.1",
+        "User-Agent": RESEND_USER_AGENT,
     }
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key

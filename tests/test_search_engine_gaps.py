@@ -38,6 +38,9 @@ from tortoise.search_engine import (
     MECHANISM_PGVECTOR,
     MECHANISM_SCAN_FALLBACK,
     VECTOR_MECHANISM_KEY,
+    VECTOR_SHORTFALL_KEY,
+    declared_degraded_read,
+    require_hybrid_read,
 )
 
 
@@ -589,6 +592,56 @@ class TestDegradationChain:
 
 # ── run_vector_query ────────────────────────────────────────────────────────
 
+class QueryNodesSim:
+    """A `db.idx.vector.queryNodes` double with the ONE behaviour that matters (#13911).
+
+    The engine picks its `$limit` candidate rows FIRST (nearest first) and the read's
+    own `#689` predicate is applied to that WINDOW afterwards — so a terminal row
+    inside the window shrinks the post-filter answer below `k`. That is the defect
+    `#13911` is about, and a double that hands back a fixed row list cannot express it
+    (it cannot answer differently for `$limit=10` and `$limit=20`).
+
+    ``cohort`` is ``[(pid, distance, is_terminal)]`` ordered nearest-first.
+    ``widen_from`` models the read's budget: an attempt at a WIDER window than this
+    raises, exactly as ``remaining_read_ms`` flooring at 1 ms makes a near-deadline
+    attempt raise on a real store — the shape that ABANDONS the widening with an
+    answer in hand. ``None`` = unlimited.
+
+    The `_window` column is what the engine yielded BEFORE the predicate, which is
+    what lets the leg tell "the filter ate two" from "the cohort holds eight".
+    """
+
+    def __init__(self, cohort: list, *, widen_from: int | None = None):
+        self.cohort = cohort
+        self.widen_from = widen_from
+        self.calls: list[str] = []
+
+    #: The `#4199` dense-scope probe's answer: nodes in scope, NONE of them embedded.
+    #: A hollow scope, which must clear any shortfall the leg measured.
+    HOLLOW_SCOPE_TOTAL = 2
+
+    def query(self, cypher, params=None, timeout=None):
+        self.calls.append(cypher)
+        if "count(n.embedding)" in cypher:
+            return MockResultSet([[self.HOLLOW_SCOPE_TOTAL, 0]])
+        k = int((params or {}).get("limit") or 0)
+        if self.widen_from is not None and k > self.widen_from:
+            raise RuntimeError(
+                "connection reset by peer (models remaining_read_ms flooring at 1 ms)")
+        window = self.cohort[:k]
+        # ⛔ THE PREDICATE IS PART OF THE STATEMENT in the real leg (it rides between
+        # YIELD and RETURN), so the double applies it only where the statement carries
+        # it — otherwise the leg's own `_index_yields_any_node` probe (a deliberately
+        # UNFILTERED k=1 read) would report an empty engine and the `#8429`
+        # fall-through would fire for the wrong reason.
+        filtered = "WHERE " in cypher
+        survivors = [row for row in window if not (filtered and row[2])]
+        return MockResultSet([
+            [pid, distance, "2026-01-01T00:00:00", len(window)]
+            for pid, distance, _terminal in survivors
+        ])
+
+
 class TestRunVectorQuery:
     """run_vector_query — HNSW index-accelerated vs brute-force paths."""
 
@@ -756,6 +809,263 @@ class TestRunVectorQuery:
         assert len(out) == 8, (
             "an EMPTY widened answer must keep the window already proved, not "
             f"hand the read to the zero-row path (got {len(out)} rows)")
+
+    def test_the_abandoned_widen_DECLARES_the_shortfall(self):
+        """#13911 M1 §4: a short answer the leg MEASURED is declared, not just counted.
+
+        `count < k` alone cannot say WHY, and the pre-fix trace recorded
+        `mechanism=index, reason=ok` over an 8-of-10 answer — the `#5090` Q2 class on
+        the leg the vector move keeps as its fallback. The widening loop recovers the
+        rows while it can; this pins what the leg SAYS when it cannot (the answer in
+        hand is kept rather than handed to the scan, but the caller is told the answer
+        is short, by how much, and how many rows the engine held behind it).
+
+        ⛔ AND IT IS NOT `degraded` (`#4999`'s recorded decision): a partial answer
+        still CONTRIBUTED semantic rows, so flipping `degraded` would make
+        `require_hybrid_read` refuse a read that did fuse them and `classify_leg_trace`
+        report `degraded` for a read that answered. Arms 1-2 assert the declaration
+        leaves that dimension alone, and arms 3-4 assert the key is ABSENT where there
+        is nothing to declare — a declaration that fires everywhere measures nothing.
+        """
+        # ARM 1 — the widened attempt RAISES: keep the 8 proved rows AND declare.
+        trace: list[dict] = []
+        graph = MultiCallGraph([
+            (self._windowed(8, 10), None),
+            (None, RuntimeError("connection reset by peer")),
+        ])
+        out = run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False,
+                               leg_trace=trace)
+        assert len(out) == 8, f"the proved window must be kept (got {len(out)} rows)"
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert entry.get(VECTOR_SHORTFALL_KEY) == {
+            "asked": 10, "returned": 8, "window": 10, "cause": "widen_failed",
+        }, f"expected a MEASURED shortfall, got {entry.get(VECTOR_SHORTFALL_KEY)!r}"
+        assert entry["degraded"] is False, (
+            "a partial answer is not a degraded leg (#4999): flipping `degraded` would "
+            "make require_hybrid_read refuse a read that DID fuse rows")
+        assert declared_degraded_read(trace) is None, (
+            "the read must not be declared vector-unavailable over a short answer")
+        assert require_hybrid_read(trace) == {"hybrid": True,
+                                             "vector_leg_unavailable": False}
+
+        # ARM 2 — the wider window answers NOTHING while the narrow one held rows: the
+        # same abandonment, named as the anomaly it is.
+        trace = []
+        graph = MultiCallGraph([
+            (self._windowed(8, 10), None),
+            (None, None),
+        ])
+        run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False,
+                         leg_trace=trace)
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert entry.get(VECTOR_SHORTFALL_KEY, {}).get("cause") == "widen_empty", (
+            f"expected the empty-widen cause, got {entry.get(VECTOR_SHORTFALL_KEY)!r}")
+
+        # ARM 3 — a window the engine could not fill IS the cohort: 3 rows is the true
+        # answer, so declaring a shortfall here would send an operator to repair a
+        # filter that is not eating anything.
+        trace = []
+        graph = MultiCallGraph([(self._windowed(3, 3), None)])
+        run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False,
+                         leg_trace=trace)
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert VECTOR_SHORTFALL_KEY not in entry, (
+            "an exhausted cohort is not a shortfall — the short list IS the answer: "
+            f"{entry}")
+
+        # ARM 4 — the widening FILLED the caller's `k`: nothing is missing.
+        trace = []
+        graph = MultiCallGraph([
+            (self._windowed(8, 10), None),
+            (self._windowed(10, 20), None),
+        ])
+        out = run_vector_query(graph, self.QUERY_VEC, limit=10, is_embedded=False,
+                               leg_trace=trace)
+        assert len(out) == 10
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert VECTOR_SHORTFALL_KEY not in entry, (
+            f"a filled `k` carries no shortfall: {entry}")
+
+    @staticmethod
+    def _sim_cohort(size: int, terminal: int, *, nearest: bool = False) -> list:
+        """`size` rows, nearest first, `terminal` of them carrying the `#689` status.
+
+        Spread EVENLY by default (every `size // terminal`-th row), because an evenly
+        spread population is what makes a window hold SOME terminal rows — the
+        partial-eaten shape this issue reports. `nearest=True` puts them all at the
+        front, the worst case where the predicate eats the WHOLE window.
+        """
+        marked = (set(range(terminal)) if nearest else
+                  {i * (size // max(1, terminal)) for i in range(terminal)})
+        return [(f"t{i}" if i in marked else f"l{i}", 0.0001 * i, i in marked)
+                for i in range(size)]
+
+    @pytest.mark.parametrize("entity_type", ["point", "object", "subject", "event"])
+    @pytest.mark.parametrize("cohort,terminal,selectivity", [
+        (2000, 2, "0.1%"),      # the known-boundary band M1 §3 names
+        (1000, 10, "1%"),
+        (100, 10, "10%"),
+        (100, 50, "50%"),
+    ])
+    def test_every_status_filtered_label_returns_k_or_declares_the_shortfall(
+            self, entity_type, cohort, terminal, selectivity):
+        """#13911 M1 §2/§3 — the issue's counter-test, PER LABEL and across selectivity.
+
+        The issue's own counter-test: *"with a known-terminal row planted in the
+        candidate set, the leg must either exclude it AND still return `k`, or declare
+        a shortfall. If the fixture cannot produce either branch, the test is not
+        measuring the bug."* Both branches are exercised: the unlimited-budget arm must
+        return `k` (never fewer, never a terminal row), the starved-budget arm must
+        DECLARE. `Point` alone says nothing about the labels whose mechanism is the
+        point of the move (`SEARCH-ARCHITECTURE.md` §9 M1), so all four
+        status-filtered families are graded, and the `0.1 %` band is one of them.
+        """
+        # Every arm must be a label the `#689` predicate actually filters — otherwise
+        # the parametrization would silently grade a label with no window to widen.
+        # ⛔ The discrimination is the leak assertion below plus the leg's own
+        # label→filter dispatch — dropping `Event` from `_STATUS_FILTERED_LABELS` reds
+        # the four `event` arms at that assertion. A `_status_vocab_for(label)` probe
+        # was tried here and could not fail: that function has NO raise path (a family
+        # with no arm falls back to the Object vocabulary), and the call's return was
+        # discarded, so it graded nothing while its comment claimed otherwise.
+        from tortoise.search_engine import entity_label
+        label = entity_label(entity_type)
+        assert label in ("Point", "Object", "Subject", "Event"), label
+
+        def _vectors(trace):
+            return [e for e in trace if e.get("leg") == "vector"]
+
+        # ARM A — enough budget: widening must RECOVER the caller's `k`.
+        trace: list[dict] = []
+        sim = QueryNodesSim(self._sim_cohort(cohort, terminal))
+        out = run_vector_query(sim, self.QUERY_VEC, limit=10, is_embedded=False,
+                               entity_type=entity_type, leg_trace=trace)
+        ids = [pid for pid, _score in out]
+        assert not any(pid.startswith("t") for pid in ids), (
+            f"{label} @ {selectivity}: a terminal row leaked into the answer ({ids})")
+        entry = _vectors(trace)[-1]
+        assert len(out) == 10 or VECTOR_SHORTFALL_KEY in entry, (
+            f"{label} @ {selectivity}: the leg returned {len(out)} of 10 and declared "
+            f"nothing — the `#5090` Q2 class (trace entry: {entry})")
+        assert len(out) == 10, (
+            f"{label} @ {selectivity}: an UNLIMITED budget must widen until `k` is "
+            f"filled (got {len(out)} over {len(sim.calls)} window(s))")
+
+        # ARM B — the budget dies after the first window: the leg must DECLARE, and
+        # keep what it had rather than pass the short list off as complete.
+        trace = []
+        sim = QueryNodesSim(self._sim_cohort(cohort, terminal), widen_from=10)
+        out = run_vector_query(sim, self.QUERY_VEC, limit=10, is_embedded=False,
+                               entity_type=entity_type, leg_trace=trace)
+        ids = [pid for pid, _score in out]
+        assert not any(pid.startswith("t") for pid in ids), (
+            f"{label} @ {selectivity}: a terminal row leaked into the answer ({ids})")
+        assert len(out) < 10, (
+            f"{label} @ {selectivity}: the starved arm was supposed to be short (got "
+            f"{len(out)}) — the fixture is not measuring the bug")
+        entry = _vectors(trace)[-1]
+        assert entry.get(VECTOR_SHORTFALL_KEY) == {
+            "asked": 10, "returned": len(out), "window": 10,
+            "cause": "widen_failed",
+        }, (
+            f"{label} @ {selectivity}: an abandoned widen must DECLARE the shortfall, "
+            f"got {entry.get(VECTOR_SHORTFALL_KEY)!r} in {entry}")
+
+    def test_the_predicate_eating_the_whole_window_is_declared(self):
+        """#13911 M1 §4: 0-of-`k` over a POPULATED cohort is a shortfall, not `ok`.
+
+        `#8429` review F2's branch (populated cohort, the predicate excluded the whole
+        window) returns `ok`/0 and pays NO scan — a recorded verdict this change does
+        not reopen. What is added is the DECLARATION: the leg's own probe just proved
+        the engine holds rows for this label, so 0 rows is a gap rather than an empty
+        corpus, and `count=0` with `reason=ok` was the last place `#13911` could still
+        pass a short answer off as a complete one.
+        """
+        trace: list[dict] = []
+        sim = QueryNodesSim(self._sim_cohort(100, 50, nearest=True))
+        out = run_vector_query(sim, self.QUERY_VEC, limit=10, is_embedded=False,
+                               leg_trace=trace)
+        assert out == [], f"no live row is inside the first window (got {out})"
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert entry["reason"] == "ok" and entry["degraded"] is False, (
+            "#8429 review F2's recorded verdict is preserved: the index DID answer, "
+            f"so this is not scan_fallback (entry: {entry})")
+        assert entry.get(VECTOR_SHORTFALL_KEY) == {
+            "asked": 10, "returned": 0, "window": None,
+            "cause": "predicate_ate_all",
+        }, f"a fully-eaten window must be declared (entry: {entry})"
+        assert not any("vec.euclideanDistance" in c for c in sim.calls), (
+            "the declaration must not turn the no-scan verdict into a label scan")
+
+    def test_an_all_terminal_cohort_declares_the_unmeasured_window(self):
+        """#13911: `predicate_ate_all` over a cohort SMALLER than `k`, pinned.
+
+        The zero-survivor branch cannot read a window at all: its evidence is the
+        pre-existing UNFILTERED k=1 probe, which proves the index holds a node for
+        the label — not that rows sit behind the window. So the payload is identical
+        for "the predicate ate a full window" and "the cohort holds three rows and
+        every one is terminal", and `window: None` means UNMEASURED
+        (``VECTOR_SHORTFALL_KEY``'s named exception). Pinned rather than left as prose:
+        if the branch ever grows a real window measurement, this arm must move with it.
+        """
+        trace: list[dict] = []
+        sim = QueryNodesSim(self._sim_cohort(3, 3, nearest=True))
+        out = run_vector_query(sim, self.QUERY_VEC, limit=10, is_embedded=False,
+                               entity_type="point", leg_trace=trace)
+        assert out == [], f"every row in this cohort is terminal (got {out})"
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert entry["reason"] == "ok" and entry["degraded"] is False, (
+            f"the #8429 review-F2 verdict is preserved (entry: {entry})")
+        assert entry.get(VECTOR_SHORTFALL_KEY) == {
+            "asked": 10, "returned": 0, "window": None,
+            "cause": "predicate_ate_all",
+        }, (
+            "an all-terminal cohort cannot be told apart from an eaten window, so "
+            f"the declaration must carry no measured window (entry: {entry})")
+
+    def test_a_floor_trimmed_full_window_is_a_relevance_verdict_not_a_shortfall(self):
+        """#13911: a `min_similarity` floor over a FULL window is not a corpus shortfall.
+
+        The `cause` vocabulary is about the CORPUS (a filter ate rows, a widen was
+        abandoned). A relevance floor trimming a window the engine DID fill is
+        `BELOW_RELEVANCE_FLOOR`'s axis — the caller asked for neighbours at least that
+        similar and fewer qualify — so declaring "6 of 10" there would send an
+        operator to repair a cohort that is not short. The widening loop never runs
+        (the first window is already full), so the leg has measured nothing to
+        declare; this pins that reading rather than the accident of a variable never
+        being set.
+        """
+        trace: list[dict] = []
+        sim = QueryNodesSim(self._sim_cohort(40, 0))
+        out = run_vector_query(sim, self.QUERY_VEC, limit=10, is_embedded=False,
+                               min_similarity=0.9995, leg_trace=trace)
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert 0 < len(out) < 10, (
+            f"the fixture must TRIM a full window, not empty it (got {len(out)})")
+        assert VECTOR_SHORTFALL_KEY not in entry, (
+            "a relevance floor is not a corpus shortfall — the engine filled the "
+            f"window the floor then trimmed: {entry}")
+
+    def test_a_hollow_scope_clears_the_measured_shortfall(self):
+        """#13911 R4: the payload cannot contradict the entry it rides on (`#4199`).
+
+        A hollow scope (the label holds nodes, none of them embedded) relabels the
+        record to `no_embeddings`/count 0, so a payload saying "9 of 10 returned"
+        would contradict its own row. The clear rides `_record`'s existing `#4199`
+        branch — the reason the payload must not survive — and nothing else exercises
+        the pair, so the guard was unpinned (measured: deleting it reddened nothing).
+        """
+        trace: list[dict] = []
+        sim = QueryNodesSim(self._sim_cohort(100, 10), widen_from=10)
+        run_vector_query(sim, self.QUERY_VEC, limit=10, is_embedded=False,
+                         entity_type="point", scope_kinds=("event",),
+                         leg_trace=trace)
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert entry["reason"] == "no_embeddings" and entry["count"] == 0, (
+            f"the hollow scope must keep its #4199 relabelling: {entry}")
+        assert VECTOR_SHORTFALL_KEY not in entry, (
+            "a shortfall payload contradicts a no_embeddings/0 row: "
+            f"{entry.get(VECTOR_SHORTFALL_KEY)!r}")
 
     def test_both_index_signatures_project_the_window_column(self):
         """#13911: the window measurement rides BOTH `_sig_cypher` forms.

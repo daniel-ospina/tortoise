@@ -4369,6 +4369,112 @@ def test_integrity_problems_agrees_with_the_integrity_cli(
         "(#6145) — otherwise the refresh writes what `--integrity` rejects")
 
 
+def _derived_manifest_fixture(tmp_path: Path) -> tuple[str, Path]:
+    """A self-contained manifest + tests dir with one UNLISTED test file.
+
+    Used to prove the two `effective_manifest()` wrappers in this module are
+    load-bearing (#2876 review F3): on the real tree derivation is the identity,
+    so only a fixture with an unlisted existing file observes the difference.
+    """
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("test_known.py", "test_new.py", "test_slow.py"):
+        (tests / name).write_text("")
+    text = """version: 1
+surfaces:
+  api: []
+  battery: []
+  ci_tooling: []
+  classify: []
+  core:
+  - test_known.py
+  - test_agent_signup.py
+  - test_slow.py
+  ep: []
+  eval: []
+  onboarding: []
+  sdk: []
+tier1:
+- test_known.py
+slow_files:
+- test_slow.py
+fast_shards: 2
+slow_shards: 2
+carve_shards: 1
+durations:
+  test_known.py: 10.0
+  test_slow.py: 5.0
+  test_new.py: 20.0
+"""
+    return text, tests
+
+
+def test_integrity_problems_derives_existing_unlisted_test_file(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`integrity_problems` must pass the effective manifest to the map checks.
+
+    If the `effective_manifest(...)` wrapper is reverted, `ci_manifest.check`
+    sees `test_new.py` only in `durations:` and reports it as an unclassified
+    durations key. With the wrapper, read-time derivation places the existing
+    file in `core` and no problem names it.
+    """
+    import ci_selection as cs
+
+    text, tests = _derived_manifest_fixture(tmp_path)
+    monkeypatch.setattr(cs, "TESTS_DIR", tests)
+    problems = ci_timing.integrity_problems(text)
+    assert not any("test_new.py" in p for p in problems), problems
+
+
+def test_integrity_problems_grades_a_slow_file_on_the_declared_manifest(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#2876 review F2: `slow_file_issues` must grade the DECLARED manifest.
+
+    Drop the only surface row of the slow file while keeping its `slow_files`
+    entry: read-time derivation would put the existing file into `core` and
+    mask the named red, so `integrity_problems` must report it.
+    """
+    import ci_selection as cs
+
+    text, tests = _derived_manifest_fixture(tmp_path)
+    declared = text.replace(
+        "  - test_known.py\n  - test_agent_signup.py\n  - test_slow.py\n",
+        "  - test_known.py\n  - test_agent_signup.py\n")
+    assert declared != text, "setup: the slow file's row must be removed"
+    monkeypatch.setattr(cs, "TESTS_DIR", tests)
+    problems = ci_timing.integrity_problems(declared)
+    assert any("test_slow.py" in p and "not in any surface" in p
+               for p in problems), problems
+
+
+def test_paid_vs_selected_cli_derives_existing_unlisted_test_file(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys) -> None:
+    """`paid_vs_selected_cli` must select from the effective manifest.
+
+    A diff touching the unlisted `tests/test_new.py` selects it (in `core`) and
+    its 20s duration is counted; without the wrapper the same diff selects only
+    the tier-1 `test_known.py` (10s) + the slow leg (5s) = 15s.
+    """
+    import argparse
+    import json
+
+    import ci_selection as cs
+
+    text, tests = _derived_manifest_fixture(tmp_path)
+    manifest_file = tmp_path / "ci-surfaces.yml"
+    manifest_file.write_text(text)
+    monkeypatch.setattr(cs, "TESTS_DIR", tests)
+    monkeypatch.setattr(ci_timing, "fetch_run",
+                        lambda r, i: {"created_at": "2026-10-06T10:00:00Z"})
+    monkeypatch.setattr(ci_timing, "fetch_jobs", lambda r, i: [])
+    args = argparse.Namespace(
+        run_id="1", changed_files="tests/test_new.py",
+        manifest=str(manifest_file), repo="o/r", event="pull_request")
+    assert ci_timing.paid_vs_selected_cli(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["selected_s"] == 35.0, out
+
+
 def test_integrity_problems_mirrors_the_spot_checked_validators() -> None:
     """W37/#5373 MUTATION PROOF: the refresh's gate must surface the same REAL
     violations as the gate of record.
@@ -7474,8 +7580,8 @@ def test_any_ci_surfaces_line_citation_here_resolves_to_a_durations_row() -> Non
     was the evidence for stayed put. No pin read citations inside a test docstring, so
     it would have shipped silently. ⚠️ NOT "the map pins its own citations, for the same
     reason" — a first draft said that and named a pin that reads a DIFFERENT artifact:
-    `tests/test_substrate_map.py::test_every_cited_line_in_this_section_still_carries_the_prose_it_describes`
-    resolves the SUBSTRATE map's `cache_eviction.py:<n>` pointers, and
+    the since-retired `tests/test_substrate_map.py` resolved the SUBSTRATE map's
+    `cache_eviction.py:<n>` pointers (#14948 deleted that file's doc pins), and
     `tests/test_deploy_workflow.py` pins its own workflow citations. Neither reads
     `config/ci-surfaces.yml`, which had no citation pin at all — that absence is exactly
     why the pin below exists instead of an existing one being pointed at.

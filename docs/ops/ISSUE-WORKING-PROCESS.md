@@ -108,7 +108,14 @@ IN FLIGHT: <ids> — branch <b> — box <c> — since <UTC>
   SOME of the issue's rows still closes the WHOLE issue, whatever qualifier surrounds it (#13946;
   `tools/issue_process_lint.py --arm pr-partial-close` reads the claim against the issue's own
   `## Satisfies` tick state or its declared row headings, and names the rows that would be closed
-  unmeasured).
+  unmeasured). ⛔ **Reading the closure back is now automatic**: GitHub closes on merge and nothing
+  pre-merge can refuse it, so `tools/partial_close_guard.py` runs on `issues: closed`, re-runs that
+  same arm on the closing PR, and when the claim is partial it **reopens the issue** and names the
+  rows the merge closed unmeasured (mounted as `.github/workflows/partial-close-guard.yml`). It
+  reopens ONCE: a second **merge-caused** close is treated as a human decision and only noted, while
+  a hand re-close is left alone silently (there is no merge to attribute it to). If a row genuinely
+  cannot be measured, record `UNMEASURED — <why>` on the issue and leave it open — that is the state
+  the guard is enforcing, not a state it invents.
 
 ## The instruments
 
@@ -117,6 +124,7 @@ IN FLIGHT: <ids> — branch <b> — box <c> — since <UTC>
 | Does a PR claim an issue that nothing resolves? | `tools/issue_process_lint.py` | **advisory: rc 0 clean / 3 findings / 2 unmeasured** |
 | Does an issue with WIP have a `## Satisfies` checklist? | `tools/issue_process_lint.py` | **advisory: same codes** |
 | Does a `Closes` resolve an issue whose own rows it has not all claimed? | `tools/issue_process_lint.py --arm pr-partial-close` | **advisory: same codes; MOUNTED warn-only on `.github/workflows/closes-coherence.yml`** |
+| Did a merge close a multi-row issue claiming only some of its rows? | `tools/partial_close_guard.py` | **writer (not a check): rc 0 nothing to do / 3 a partial close found — REOPENED, or STOOD DOWN on a second close (a note; nothing reversed) / 2 unmeasured; MOUNTED on `.github/workflows/partial-close-guard.yml` (`issues: closed`)** |
 | Has the surface actually moved toward its target? | `tools/surface-target-check.py` | refusal-capable (exit 1) |
 
 **“Advisory” is a property of the WIRING, not of the exit code.** The tool exits **3** when it finds
@@ -130,8 +138,43 @@ every PR under that same `continue-on-error: true` pin, so it warns and never re
 the mount is safe — the default runs BOTH PR-side arms, and `pr-unclaimed-issue`'s measured
 false-positive population is the reason it was never put on an every-PR surface. ⛔ **And the arm's
 dominant verdict is `UNANSWERABLE`**: measured at `#13946`'s head, 0 of the 30 newest open issues
-carry a `## Satisfies` checklist and 1 declares ≥2 row headings, so a green step is never read as
+carry a `## Satisfies` checklist and **0** declare ≥2 row headings (re-measured at #15887's head;
+neither reading ever made a green step readable as "every close was checked"), so a green step is never read as
 "every close was checked" — the `::notice` line carries the counts.
+
+⚠️ **A WARNING ON A MERGED PR IS READ BY NOBODY, so the third arm has a WRITER half** (#13946,
+proposal 3). `tools/partial_close_guard.py` is mounted on its own workflow
+(`.github/workflows/partial-close-guard.yml`, trigger `issues: closed`). It is the only workflow that
+**reopens** a closed issue, and it lives outside the read-only PR path — `closes-coherence.yml` stays
+`contents/pull-requests/issues: read`, which is the claim its header makes. ⛔ The narrower claim is the
+true one: `issues: write` is not unique to it (measured at this head, **21** workflow files declare it,
+and several of the older ones CLOSE issues from a script), so what is unique is the reopen, not the
+grant.
+
+1. finds the PRs GitHub recorded as closing the issue, and keeps only the one whose **merge time
+   is at most ten minutes BEFORE `closedAt`** — the window is one-sided on purpose: a merge that
+   happened after the close cannot have caused it, and the ref list does carry such merges
+   (measured: `#15629`, closed `2026-12-09T12:45:13Z`, lists `#15752`, merged 25 h later). The ref
+   list is also stale-prone (`#13036` still lists `#13886`, merged sixteen days before the close that
+   counts, beside `#15434`, one second before), so a close no merge precedes is a **HAND close and is
+   never reversed**.
+   ⛔ **Declared residual — a COMMIT-MESSAGE close is not guarded.** GitHub also closes an issue on a
+   closing keyword in a **commit message**, and that channel does **not** list the PR as a linked PR,
+   so the state is indistinguishable from a hand close in the artifacts this guard reads. Such a
+   partial close is left alone; the run log says so (`no linked pull request — closed by hand or by a
+   closing keyword in a commit message`) rather than asserting a hand close it did not measure;
+2. re-runs `issue_process_lint`'s own `classify_partial_close` on that PR's body — one grammar, two
+   surfaces, no second parser;
+3. `REOPEN`s the issue and posts one comment naming the unclaimed rows, why GitHub closes the whole
+   issue anyway, and what to write instead (`Satisfies #N: <ids>` + `Refs #N` until the last row).
+
+The reopen comment carries a machine-readable marker, so a re-run is idempotent and **a second close
+is deferred to** (one note, then silence). A failed read or write is `rc 2` and the job is RED — **including a failure to read the CLOSED
+ISSUE's own rows**, which the reader reports as `unread` and which this writer refuses to fold into
+"nothing to reopen" — the issue may still be wrongly closed, and a guard that cannot verify a close
+must never look like one that verified it. ⛔ `rc 3` covers BOTH mutations: a reopen, and the
+stand-down note on a second close (which reverses nothing). ⚠️ Its dominant outcome is `claim-complete-or-unanswerable`, so a green run means
+"no partial close could be PROVED here", never "every close was verified".
 
 ```bash
 uv run python tools/issue_process_lint.py --pr 11027            # one PR
@@ -141,6 +184,9 @@ uv run python tools/issue_process_lint.py --sweep               # the newest 50 
 uv run python tools/issue_process_lint.py --sweep-issues --label P0-blocker   # open issues, filtered
 uv run python tools/issue_process_lint.py --body-file /tmp/body.md            # a PR body, offline
 uv run python tools/issue_process_lint.py --issue-body-file /tmp/i.md --wip   # an issue, offline
+uv run python tools/partial_close_guard.py --issue 13036 --dry-run            # what would it reopen?
+# ⚠️ a LOCAL run posts its marker as YOUR account, and `MARKER_AUTHORS` only honours the bot's — so a
+# local reopen is ONE-SHOT: the guard will not recognise it as "already raised" on a later close.
 ```
 
 ⚠️ `--label` filters the **issue** population (`--sweep-issues`); `--sweep` reads PRs and has no

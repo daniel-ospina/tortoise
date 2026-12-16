@@ -198,15 +198,17 @@ _REF_TARGET_SESSIONS = (
 
 _OUT_TYPES = (
     "MATCH (old:Source {url:$u})-[r]->(t) "
+    "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
     "RETURN DISTINCT type(r) ORDER BY type(r)"
 )
 _IN_TYPES = (
     "MATCH (n)-[r]->(old:Source {url:$u}) "
+    "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
     "RETURN DISTINCT type(r) ORDER BY type(r)"
 )
 _DEGREE = (
     "MATCH (old:Source {url:$u}) "
-    "WITH old, size([(old)-[x]-(y) | x]) AS deg RETURN deg"
+    "WITH old, size([(old)-[x]-(y) WHERE NOT type(x) IN ['HAS_KIND', 'HAS_GENRE'] | x]) AS deg RETURN deg"
 )
 
 
@@ -274,7 +276,24 @@ def _rel_types(g, url: str) -> tuple[list[str], list[str]]:
 
 
 def _canonical_exists(g, canonical_url: str) -> bool:
-    return bool(_scalar(g, "MATCH (s:Source {url:$v}) RETURN s.url", v=canonical_url))
+    """True when the canonical identity already has a node.
+
+    ⛔ #15702 slice 2 — asked through the ONE resolver, because a canonical node
+    is no longer necessarily stored under ``url = canonical_url``: a door-written
+    `:Source` keys on its opaque `id` and carries the url as a lookup property.
+    A raw `{url: …}` probe would report "no canonical node" for one that exists,
+    and the caller would then MERGE a SECOND node beside it — the duplicate this
+    reconciler exists to remove.
+    """
+    # ⛔ READ-ONLY. `resolve_source` ADOPTS (it stamps `canonicalUrl`/`urlAliases`
+    # and heals a missing `id`), and this caller runs on the `dry_run` arm too —
+    # a plan that WRITES the population it is reporting on is not a dry run.
+    # Both branches of the resolver's lookup are asked here, in the same order,
+    # without the write.
+    return bool(_scalar(
+        g,
+        "MATCH (s:Source) WHERE s.url = $v OR s.canonicalUrl = $v "
+        "OR s.id = $v RETURN count(s)", v=canonical_url))
 
 
 def _attribution(g, url: str) -> dict:
@@ -410,7 +429,10 @@ def _merge_metadata(g, url: str, canonical_url: str, props: dict, *,
     state a writer did not produce (live-vs-replay divergence is the class this
     module's own durability argument rests on).
     """
-    existed = _canonical_exists(g, canonical_url)
+    from tortoise.source_identity import resolve_source
+    _resolved = resolve_source(g, canonical_url)
+    existed = _resolved.exists
+    new_id = _resolved.id
     spans = props.get("provenance_spans")
     spans = list(spans) if carry and isinstance(spans, (list, tuple)) else []
     stored_hash = props.get("contentHash")
@@ -419,8 +441,16 @@ def _merge_metadata(g, url: str, canonical_url: str, props: dict, *,
         and not is_pre_fix_url_hash(url, stored_hash)
     )
     g.query(
-        "MERGE (new:Source {url:$v}) "
-        "ON CREATE SET new.id = $v, new.canonicalUrl = $v, "
+        # #15702 slice 2: keyed on the canonical ID; `url` is the LOOKUP
+        # property written beside it. The id is resolved, not assumed to be the
+        # url: a canonical node created by a DOOR already carries an opaque
+        # `src_…` id, and MERGEing `{id: <url>}` would mint a duplicate beside
+        # it (`_canonical_exists` asks the same resolver). For a legacy
+        # population with no canonical node yet, the resolution derives the
+        # deterministic id — this migration ADOPTS an identity, it does not
+        # invent one.
+        "MERGE (new:Source {id:$new_id}) "
+        "ON CREATE SET new.url = $v, new.canonicalUrl = $v, "
         "              new.urlAliases = [$v], new.sourceKind = 'agentSession', "
         "              new.title = $v, "
         "              new.version = 1, new.ingestedAt = $now "
@@ -443,6 +473,7 @@ def _merge_metadata(g, url: str, canonical_url: str, props: dict, *,
         "        ELSE coalesce(new.urlAliases, []) + [$u] END",
         params={
             "v": canonical_url, "u": url,
+            "new_id": new_id,
             "now": datetime.now(UTC).isoformat(),
             "spans": spans,
             "hash": stored_hash if hash_ok else None,
@@ -506,11 +537,11 @@ def reconcile_after_replay(projection, *, engine: str) -> dict | None:
 
 
 def _delete_if_orphan(g, url: str) -> bool:
-    """DETACH DELETE the legacy node ONLY once nothing is left on it."""
+    """DETACH DELETE the legacy node ONLY once no domain edges remain on it."""
     rows = _rows(
         g,
         "MATCH (old:Source {url:$u}) "
-        "WITH old, size([(old)-[x]-(y) | x]) AS deg "
+        "WITH old, size([(old)-[x]-(y) WHERE NOT type(x) IN ['HAS_KIND', 'HAS_GENRE'] | x]) AS deg "
         "WHERE deg = 0 DETACH DELETE old RETURN old.url", u=url)
     return bool(rows)
 

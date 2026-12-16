@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import math
 import threading
 import time
 
@@ -281,6 +282,62 @@ PRE_HANDLER_PARTS: tuple[str, ...] = (
 PRE_HANDLER_PART_SET = frozenset(PRE_HANDLER_PARTS)
 
 
+#: Fixed key for the private encoding-time breakdown carried in a snapshot.
+#: It is LOG/TELEMETRY ONLY: :meth:`ReadStages.wire_snapshot` strips it so the
+#: refusal body and every caller field stay byte-identical (#16154).
+ENCODE_TIMING_KEY = "encode_timing"
+
+
+class _EncodeOperation:
+    """Request-local observation of ONE marked ``embed_encode`` visit.
+
+    The object is created by :meth:`ReadStages.mark` when the timeline enters
+    ``embed_encode`` and handed to the embed seam (through a ticket) so the
+    queue and backing-call boundaries can be recorded on the request's own
+    timeline. Every mutation checks that this is still the timeline's CURRENT
+    operation and is still open, so a late collector callback cannot attach to a
+    later visit or another request. It carries no text, vector, request or
+    tenant identifier.
+    """
+
+    __slots__ = ("_ambiguous", "_call_end", "_call_start", "_closed",
+                 "_finished", "_finished_at", "_queue_end", "_queue_start",
+                 "_started_at", "_submitted", "_timeline")
+
+    def __init__(self, timeline: ReadStages, started_at: float) -> None:
+        self._timeline = timeline
+        self._started_at = started_at
+        self._submitted = False
+        self._queue_start: float | None = None
+        self._queue_end: float | None = None
+        self._call_start: float | None = None
+        self._call_end: float | None = None
+        self._finished = False
+        self._finished_at: float | None = None
+        self._closed = False
+        self._ambiguous = False
+
+    def on_submitted(self, at: float) -> None:
+        """The submitter queued this request at ``at`` (monotonic)."""
+        self._timeline._encode_event(self, "submitted", at)
+
+    def on_batch_fired(self, at: float) -> None:
+        """This request's batch fired at ``at`` — queue wait ends here."""
+        self._timeline._encode_event(self, "fired", at)
+
+    def on_call_started(self, at: float) -> None:
+        """The backing encode invocation begins immediately after ``at``."""
+        self._timeline._encode_event(self, "call_started", at)
+
+    def on_call_finished(self, at: float) -> None:
+        """The backing encode call returned or raised at ``at``."""
+        self._timeline._encode_event(self, "call_finished", at)
+
+    def on_submission_finished(self, at: float) -> None:
+        """The submitting call stopped waiting (return, error or refusal)."""
+        self._timeline._encode_event(self, "finished", at)
+
+
 def _published(values: dict[str, float]) -> dict[str, float]:
     """Round a reading for publication, omitting entries that accrued no time.
 
@@ -307,8 +364,11 @@ class ReadStages:
     the same seam when its bound expires.
     """
 
-    __slots__ = ("_armed", "_last_part", "_lock", "_parts", "_parts_t0",
-                 "_spent", "_stage", "_stage_t0", "_started_at")
+    __slots__ = ("_armed", "_encode_done_call_ms", "_encode_done_queue_ms",
+                 "_encode_done_total_ms", "_encode_invalid", "_encode_op",
+                 "_encode_seen", "_last_part", "_lock", "_parts",
+                 "_parts_t0", "_spent", "_stage", "_stage_t0",
+                 "_started_at")
 
     def __init__(self, started_at: float | None = None) -> None:
         now = time.monotonic()
@@ -332,6 +392,15 @@ class ReadStages:
         self._parts_t0 = self._started_at
         self._parts: dict[str, float] = {}
         self._last_part: str | None = None
+        # #16154: encoding-time attribution. Completed visits are folded into
+        # the accumulators; the open visit lives in `_encode_op` and is read
+        # through the snapshot cut without mutating it.
+        self._encode_done_total_ms = 0.0
+        self._encode_done_queue_ms = 0.0
+        self._encode_done_call_ms = 0.0
+        self._encode_seen = False
+        self._encode_invalid = False
+        self._encode_op: _EncodeOperation | None = None
 
     # ── writing (the read path) ─────────────────────────────────────────────
 
@@ -365,10 +434,12 @@ class ReadStages:
             # construction" claim should not depend on nobody ever typing it
             # (#14086 review F5).
             return
-        now = time.monotonic()
         with self._lock:
             if stage == self._stage:
                 return
+            now = time.monotonic()
+            if self._stage == STAGE_EMBED_ENCODE:
+                self._close_encode_op_unlocked(now)
             if not self._armed:
                 # The FIRST mark is what promotes this request from `unmarked`
                 # to a timed read: everything so far belongs to `pre_handler`,
@@ -389,6 +460,9 @@ class ReadStages:
                     + (now - self._stage_t0) * 1000.0)
             self._stage = stage
             self._stage_t0 = now
+            if stage == STAGE_EMBED_ENCODE:
+                self._encode_op = _EncodeOperation(self, now)
+                self._encode_seen = True
 
     def note(self, part: str) -> None:
         """Attribute the interval that JUST ENDED to ``part`` (#10893).
@@ -405,10 +479,10 @@ class ReadStages:
         """
         if part not in PRE_HANDLER_PART_SET:
             return
-        now = time.monotonic()
         with self._lock:
             if self._armed:
                 return
+            now = time.monotonic()
             self._close_part_unlocked(part, now)
             self._last_part = part
 
@@ -446,6 +520,316 @@ class ReadStages:
                 return {}
             parts = dict(self._parts)
         return _published(parts)
+
+    # ── #16154: encoding wait/call attribution ─────────────────────────────
+
+    def _encode_event(self, op: _EncodeOperation, kind: str, at: float) -> None:
+        """Apply one collector observation to the CURRENT encoding operation.
+
+        This is an instrument on the read path: any malformed or out-of-order
+        observation withholds the private detail instead of corrupting it or
+        raising into a request. A callback from a detached/expired operation is
+        ignored — it can never attach to a later visit on the same timeline.
+        """
+        try:
+            with self._lock:
+                if self._encode_op is not op or op._closed:
+                    return
+                if self._encode_invalid:
+                    return
+                if isinstance(at, bool) or not isinstance(at, (int, float)):
+                    self._encode_invalid = True
+                    op._ambiguous = True
+                    return
+                at = float(at)
+                if not math.isfinite(at):
+                    self._encode_invalid = True
+                    op._ambiguous = True
+                    return
+                if op._finished and kind in ("fired", "call_started",
+                                             "call_finished"):
+                    # Timestamps are captured outside the timeline lock. A
+                    # callback that happened BEFORE the submitting call
+                    # finished may still arrive after the finish event; apply
+                    # it capped at `_finished_at`. A callback timestamped AFTER
+                    # the finish is a late callback and is ignored.
+                    if op._finished_at is None:
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    if at > op._finished_at + 1e-9:
+                        return
+                    if kind == "fired":
+                        if (not op._submitted or op._queue_start is None
+                                or at < op._queue_start - 1e-9
+                                or at < op._started_at - 1e-9):
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                            return
+                        if op._queue_end is None or \
+                                at < op._queue_end - 1e-9:
+                            op._queue_end = at
+                        elif at > op._queue_end + 1e-9:
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                        return
+                    if kind == "call_started":
+                        if (not op._submitted or op._queue_start is None
+                                or op._queue_end is None
+                                or op._call_start is not None
+                                or at < op._queue_end - 1e-9
+                                or at < op._started_at - 1e-9):
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                            return
+                        op._call_start = at
+                        if op._call_end is None or \
+                                op._call_end > op._finished_at + 1e-9:
+                            op._call_end = op._finished_at
+                        return
+                    # call_finished after finish: cap at finish, reject a
+                    # second/contradictory end timestamp.
+                    if (op._call_start is None
+                            or at < op._call_start - 1e-9):
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    if op._call_end is None or \
+                            at < op._call_end - 1e-9:
+                        op._call_end = at
+                    elif at > op._call_end + 1e-9:
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                    return
+                if kind == "submitted":
+                    if op._submitted or op._finished or \
+                            at < op._started_at - 1e-9:
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    op._submitted = True
+                    op._queue_start = at
+                elif kind == "fired":
+                    if (not op._submitted or op._queue_end is not None
+                            or op._queue_start is None
+                            or at < op._queue_start - 1e-9):
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    op._queue_end = at
+                elif kind == "call_started":
+                    if (not op._submitted or op._queue_end is None
+                            or op._call_start is not None
+                            or at < op._queue_end - 1e-9
+                            or at < op._started_at - 1e-9):
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    op._call_start = at
+                elif kind == "call_finished":
+                    if (op._call_start is None or op._call_end is not None
+                            or at < op._call_start - 1e-9):
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    op._call_end = at
+                elif kind == "finished":
+                    if op._finished:
+                        return
+                    if at < op._started_at - 1e-9:
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    if op._submitted:
+                        if op._queue_start is None or \
+                                at < op._queue_start - 1e-9:
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                            return
+                        # Reconcile callbacks that were already applied with a
+                        # timestamp AFTER this finish: they are late relative
+                        # to the submitting call and cannot extend its waits.
+                        if op._queue_end is not None and \
+                                op._queue_end > at + 1e-9:
+                            op._queue_end = at
+                            op._call_start = None
+                            op._call_end = None
+                        elif op._queue_end is None:
+                            op._queue_end = at
+                        if op._call_start is not None:
+                            if op._call_start > at + 1e-9:
+                                op._call_start = None
+                                op._call_end = None
+                            elif op._call_end is None or \
+                                    op._call_end > at + 1e-9:
+                                op._call_end = at
+                        elif op._call_end is not None:
+                            self._encode_invalid = True
+                            op._ambiguous = True
+                            return
+                    elif (op._queue_end is not None
+                            or op._call_start is not None
+                            or op._call_end is not None):
+                        self._encode_invalid = True
+                        op._ambiguous = True
+                        return
+                    op._finished_at = at
+                    op._finished = True
+        except Exception:  # pragma: no cover — defensive, never break a request
+            try:
+                with self._lock:
+                    self._encode_invalid = True
+                    op._ambiguous = True
+            except Exception:
+                pass
+
+    def _current_encode_operation(self) -> _EncodeOperation | None:
+        """The open operation IF this timeline is currently in ``embed_encode``."""
+        with self._lock:
+            if self._stage != STAGE_EMBED_ENCODE or self._encode_op is None:
+                return None
+            if self._encode_op._closed or self._encode_invalid:
+                return None
+            return self._encode_op
+
+    @staticmethod
+    def _interval_bounds(op: _EncodeOperation, end: float) -> \
+            tuple[float, float, float] | None:
+        """Validate one visit through ``end`` and return its (total, q, c) ms.
+
+        Open queue/call segments are included through ``end`` (the snapshot cut
+        or the stage transition). Any negative, non-finite, out-of-order or
+        boundary-crossing interval returns ``None`` so the caller omits the
+        whole detail rather than publishing an impossible breakdown.
+        """
+        if op._ambiguous:
+            return None
+        if not math.isfinite(op._started_at) or not math.isfinite(end):
+            return None
+        if end < op._started_at - 1e-9:
+            return None
+        if op._submitted:
+            if op._queue_start is None or \
+                    op._queue_start < op._started_at - 1e-9:
+                return None
+        elif op._queue_start is not None:
+            return None
+        queue_ms = 0.0
+        if op._queue_start is not None:
+            queue_end = op._queue_end if op._queue_end is not None else end
+            if queue_end < op._queue_start - 1e-9 or \
+                    queue_end > end + 1e-9:
+                return None
+            queue_ms = max(0.0, (queue_end - op._queue_start) * 1000.0)
+        elif op._queue_end is not None:
+            return None
+        call_ms = 0.0
+        if op._call_start is not None:
+            if (not op._submitted or op._queue_start is None
+                    or op._queue_end is None
+                    or op._call_start < op._queue_end - 1e-9
+                    or op._call_start < op._started_at - 1e-9):
+                return None
+            call_end = op._call_end if op._call_end is not None else end
+            if call_end < op._call_start - 1e-9 or \
+                    call_end > end + 1e-9:
+                return None
+            call_ms = max(0.0, (call_end - op._call_start) * 1000.0)
+        elif op._call_end is not None:
+            return None
+        if op._finished and op._finished_at is not None:
+            if end < op._finished_at - 1e-9:
+                return None
+            for boundary in (op._queue_end, op._call_start, op._call_end):
+                if boundary is not None and \
+                        boundary > op._finished_at + 1e-9:
+                    return None
+        total_ms = max(0.0, (end - op._started_at) * 1000.0)
+        if queue_ms + call_ms > total_ms + 1e-6:
+            return None
+        return total_ms, queue_ms, call_ms
+
+    def _close_encode_op_unlocked(self, now: float) -> None:
+        """Fold the open encoding visit into the completed accumulators."""
+        op = self._encode_op
+        self._encode_op = None
+        if op is None:
+            return
+        try:
+            bounds = self._interval_bounds(op, now)
+            if bounds is None:
+                self._encode_invalid = True
+            else:
+                total_ms, queue_ms, call_ms = bounds
+                other_ms = total_ms - queue_ms - call_ms
+                if other_ms < -1e-6:
+                    self._encode_invalid = True
+                else:
+                    self._encode_done_total_ms += total_ms
+                    self._encode_done_queue_ms += queue_ms
+                    self._encode_done_call_ms += call_ms
+        finally:
+            op._closed = True
+
+    def _encode_timing_unlocked(self, cut: float) -> dict[str, float] | None:
+        """The private encoding breakdown through ``cut``, or ``None``.
+
+        The caller holds ``_lock`` and supplies the one monotonic cut used for
+        the whole snapshot. Completed visits are summed with the open visit
+        through that cut; ``other`` is derived from the same total before
+        rounding, then reconciled so the displayed parts add up to the displayed
+        total.
+        """
+        if self._encode_invalid or not self._encode_seen:
+            return None
+        total_ms = self._encode_done_total_ms
+        queue_ms = self._encode_done_queue_ms
+        call_ms = self._encode_done_call_ms
+        op = self._encode_op
+        if op is not None:
+            bounds = self._interval_bounds(op, cut)
+            if bounds is None:
+                return None
+            live_total, live_queue, live_call = bounds
+            total_ms += live_total
+            queue_ms += live_queue
+            call_ms += live_call
+        if any(not math.isfinite(v) or v < 0.0
+               for v in (total_ms, queue_ms, call_ms)):
+            return None
+        other_ms = total_ms - queue_ms - call_ms
+        if other_ms < -1e-6:
+            return None
+        other_ms = max(0.0, other_ms)
+        # Round for publication in tenths with exact sum reconciliation.
+        # Independent rounding can mismatch by up to 0.2 ms and a naive drift
+        # fold into `other` can make it negative (dropping a valid detail).
+        # Distribute whole tenths by largest remainder so every part stays
+        # within display precision of its raw value and the displayed parts
+        # sum exactly to the displayed total.
+        raw_parts = (queue_ms, call_ms, other_ms)
+        scaled = [v * 10.0 for v in raw_parts]
+        floors = [math.floor(v + 1e-9) for v in scaled]
+        target = math.floor(total_ms * 10.0 + 0.5 + 1e-9)
+        if target < sum(floors):
+            target = sum(floors)
+        remain = target - sum(floors)
+        order = sorted(range(3), key=lambda i: scaled[i] - floors[i],
+                       reverse=True)
+        tenths = list(floors)
+        for index in range(remain):
+            tenths[order[index % 3]] += 1
+        total_pub = target / 10.0
+        queue_pub, call_pub, other_pub = (v / 10.0 for v in tenths)
+        pairs = ((total_pub, total_ms), (queue_pub, queue_ms),
+                 (call_pub, call_ms), (other_pub, other_ms))
+        if any(not math.isfinite(pub) or pub < 0.0
+               or abs(pub - raw) > 0.1 + 1e-9 for pub, raw in pairs):
+            return None
+        if abs(total_pub - (queue_pub + call_pub + other_pub)) > 1e-9:
+            return None
+        return {"total_ms": total_pub, "queue_ms": queue_pub,
+                "call_ms": call_pub, "other_ms": other_pub}
 
     # ── reading (the transport seam, at the deadline) ───────────────────────
 
@@ -499,9 +883,11 @@ class ReadStages:
         accessors keep their own for callers that want one reading only.
         """
         with self._lock:
+            cut = time.monotonic()
             stage = self._stage
             spent = _published(self._spent)
             parts = _published(self._parts) if self._armed else {}
+            encode_timing = self._encode_timing_unlocked(cut)
         view = {"stage": stage, "stages_ms": spent}
         if parts:
             # #10893 second cycle: the decomposition rides the SAME snapshot, so
@@ -509,6 +895,11 @@ class ReadStages:
             # (not empty) when nothing was noted — an empty table would read as
             # "measured, cost nothing" rather than "no boundary was observed".
             view["pre_handler_parts"] = parts
+        if encode_timing is not None:
+            # #16154: private wait/call attribution for the encoding stage. It
+            # rides the snapshot for the LOG only; the wire view strips it and
+            # the analytics emitter selects its own fixed keys.
+            view[ENCODE_TIMING_KEY] = encode_timing
         return view
 
     def wire_snapshot(self) -> dict | None:
@@ -532,6 +923,9 @@ class ReadStages:
         # before my handler ran" nor any other part, so publishing one would be
         # noise on a wire contract that three shipped tests pin byte for byte.
         view.pop("pre_handler_parts", None)
+        # #16154: the encoding wait/call breakdown is private log detail too —
+        # never a caller-visible field on the outer or inner refusal.
+        view.pop(ENCODE_TIMING_KEY, None)
         return view
 
 
@@ -592,6 +986,20 @@ def mark(stage: str) -> None:
         stages.mark(stage)
 
 
+def current_encode_operation() -> _EncodeOperation | None:
+    """The bound timeline's open encoding operation, or ``None``.
+
+    Called by the embed seam on the submitter's thread BEFORE queueing, so only
+    an existing, currently encoding request gets its wait attributed. Unbound
+    callers (CLI, tests, direct ``encode_texts``, the dense expansion outside
+    the stage) get ``None`` and behave exactly as before.
+    """
+    stages = _stages.get()
+    if stages is None:
+        return None
+    return stages._current_encode_operation()
+
+
 def stage_view() -> dict | None:
     """``snapshot()`` of the bound timeline, or ``None`` when none is bound.
 
@@ -630,5 +1038,22 @@ def log_suffix(view: dict | None) -> str:
     # mechanisms that produce it need opposite fixes.
     parts = view.get("pre_handler_parts")
     suffix = "" if not parts else f" pre_handler_parts={parts}"
+    timing = view.get(ENCODE_TIMING_KEY)
+    if isinstance(timing, dict):
+        # Format only bounded numeric data from the fixed key set; a malformed
+        # or non-numeric detail is omitted rather than echoed into the log.
+        try:
+            nums = tuple(float(timing[key]) for key in
+                         ("total_ms", "queue_ms", "call_ms", "other_ms"))
+        except (KeyError, TypeError, ValueError):
+            nums = ()
+        if len(nums) == 4 and all(math.isfinite(v) and v >= 0.0
+                                  for v in nums):
+            total_ms, queue_ms, call_ms, other_ms = (round(v, 1)
+                                                     for v in nums)
+            suffix += (
+                " encode_timing="
+                f"{{'total_ms': {total_ms}, 'queue_ms': {queue_ms}, "
+                f"'call_ms': {call_ms}, 'other_ms': {other_ms}}}")
     return (f" (stage={view.get('stage')} spent_ms={view.get('stages_ms')}"
             f"{suffix})")

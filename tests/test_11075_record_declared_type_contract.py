@@ -324,6 +324,12 @@ def _corpus() -> list[dict[str, Any]]:
     stamp = "2026-11-06T00:00:00Z"
     records = [{**record, "ts": stamp} for record in _everything_records()]
     return [*records,
+        # #15783 / #16191: the minimal object and event carry unrecognised
+        # kinds. Known kinds also bind the two SKOS concept ID columns.
+        {"type": "ObjectRegistered", "ts": stamp, "id": "o-11075",
+         "name": "Roadmap", "objectKind": "core:Project"},
+        {"type": "EventRecorded", "ts": stamp, "id": "e-11075",
+         "eventId": "e-11075", "eventKind": "meeting"},
         {"type": "SessionRecorded", "ts": stamp, "id": "sess-11075",
          "turn_count": 2, "is_episodic": True, "capture_redactions": 3},
         {"type": "PointAdded", "ts": stamp, "id": "p-11075",
@@ -691,6 +697,14 @@ def test_the_pin_judges_a_real_population():
 #: payload, not a value invented here — an invented value proves only that the
 #: predicate agrees with itself).
 NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
+    # #16191. The compatibility triggers own these provenance flags. They
+    # never travel in the journal or bind a value from a Python producer.
+    "point._skos_kind_auto",
+    "subject._skos_kind_auto",
+    "object._skos_kind_auto",
+    "event._skos_kind_auto",
+    "source._skos_kind_auto",
+    "source._skos_genre_auto",
     # ── the vector move (#11642) ────────────────────────────────────
     # GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED on each
     # table, so NO Python value can ever be bound to it: Postgres refuses a
@@ -883,6 +897,12 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "subject.created_at",
     "subject.superseded_at",
     "subject.superseded_by",
+    # ── concept_scheme & concept (#15781) ───────────────────────────
+    "concept_scheme.created_at",   # database DEFAULT now()
+    "concept_scheme.updated_at",   # database DEFAULT now() / SQL now() on conflict
+    "concept.node_label",          # database DEFAULT 'Concept'
+    "concept.created_at",          # database DEFAULT now()
+    "concept.embedding_vec",       # GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED
 })
 
 

@@ -371,6 +371,51 @@ jobs:
           # silently would make the reporter's own failure invisible, which is the
           # defect class #15589 is about. So a failed write warns, and still exits
           # 0. The step reports and never gates.
+      # ── #15851: GHCR retention — the container-storage half of the bill ──────
+      #
+      # Every release pushes semver + `latest` tags, and container storage bills at
+      # $0.25/GB-month with no expiry of its own. This step bounds the UNTAGGED tail
+      # (interrupted pushes, re-pushed digests) — it does NOT prune released semver
+      # images, because `_PROTECTED_TAG` keeps every `X.Y.Z`/`X.Y`/`latest` version on
+      # purpose: those are what users pin in a compose file, and deleting one breaks a
+      # pull. ⛔ So per-RELEASE image storage is bounded by nothing here — that is a
+      # stated residual in `docs/ops/ci-storage-retention.md` §7, not an oversight.
+      #
+      # ⛔ `if: always()` and EXPLICITLY NOT a gate: a build that failed has still
+      # published nothing new, and cleanup must never turn a green publish red — but a
+      # sweep that could not READ the package list must not read as clean either, which
+      # is why exit 3 (UNMEASURED) is a `::warning::` naming the missing scope rather than
+      # silence, while exit 2 is argparse's usage code and is never a verdict.
+      # (`read:packages` is not grantable to `GITHUB_TOKEN` for a user-namespaced
+      # package; when GitHub refuses the LIST, the warning says so and a human with a
+      # scoped PAT prunes by hand. That residual is stated, not hidden.)
+      - name: Prune superseded image versions (#15851)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          if ! command -v python3 >/dev/null 2>&1; then
+            echo "::warning::python3 is absent on ${RUNNER_NAME:-this runner} — GHCR retention did NOT run (not a clean pass)"
+            exit 0
+          fi
+          rc=0
+          python3 tools/ci_storage_prune.py --repo "$GITHUB_REPOSITORY" \
+            --scope packages --package tortoise-selfhost --package-keep 5 --apply \
+            2>&1 | tee -a "${GITHUB_STEP_SUMMARY:-/dev/stdout}" || rc=$?
+          # ⛔ EVERY ARM EXITS 0, including a failed delete. This job PUBLISHES, and
+          # `smoke:` runs `needs: build-and-publish` with no `if:` — so a red cleanup
+          # would skip the only job that verifies the image boots. The invariant is
+          # stated at the attribution step above: a reporting/cleanup step must never
+          # turn a published image into a red one. A failure is a loud warning, and a
+          # scope that could not be MEASURED (exit 3) is warned separately so "not
+          # bounded" is never confused with "bounded".
+          case "$rc" in
+            0) ;;
+            3) echo "::warning::GHCR retention could not MEASURE the package list (needs read:packages) — image storage was NOT bounded this run" ;;
+            *) echo "::warning::GHCR retention FAILED (exit $rc) — image storage was NOT bounded this run" ;;
+          esac
+
   smoke:
     needs: build-and-publish
     # #14733: POOL-ONLY pin — `docs/ops/ci-runner-x64.md`, departure 5. This job

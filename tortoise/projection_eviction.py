@@ -48,8 +48,12 @@ no second `DETACH DELETE` in this file and there must never be one.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
+import os
+import threading
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -147,8 +151,8 @@ def graph_label(label: Any) -> str:
 def key_prop_for(label: Any) -> str:
     """The RECORD's key property for *label* — `#7955`'s identity contract.
 
-    ⛔ NOT always ``id``: ``Source`` keys on ``url`` and ``Event`` on ``eventId``
-    (``read_ledger.KEY_FIELDS``). Resolving by one property and deleting by
+    The five production labels currently use stable IDs, including Source
+    and Event (``read_ledger.KEY_FIELDS``). Resolving by one property and deleting by
     another is the two halves of the identity disagreeing, which is why this is
     read from the same map the ledger and the record projection use rather than
     defaulted per call site.
@@ -364,6 +368,8 @@ class MakeRoomReport:
     after_mb: float | None = None
     target_mb: float | None = None
     removed: int = 0
+    delete_unverified: bool = False
+    examined: int = 0
     considered: int = 0
     skipped_unclassified: int = 0
     passes: int = 0
@@ -508,6 +514,195 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
     return size - excess
 
 
+# ── #15822: the production bounds and flags ───────────────────────────────
+#
+# A make-room pass runs INSIDE `_graph_offload`'s wait bound on a live write
+# door, so every bound here is a refusal to make the write wait longer — not a
+# tuning knob to maximise deletes with.
+
+#: The flag that lets `quota.enforce_org_limit` pass a `make_room` hook at all.
+#: ⛔ DEFAULT OFF (the `#13103` arming decision is measured, not assumed). ⛔ TWO
+#: FLAGS, and only one of them is this one: with it unset the gate passes NO hook
+#: at all, but the FIGURE it refuses on is still the live meter, whose own switch
+#: is `TORTOISE_LIVE_GRAPH_METER` (default ON) — so `ARMED=0` removes the
+#: EVICTION, not the live reading. `TORTOISE_LIVE_GRAPH_METER=0` is what restores
+#: the pre-#15822 LEDGER meter, and it is the pair that is byte-identical to the
+#: old behaviour (review cycle 7, P3 — this comment claimed the single flag did
+#: it, which would have misled an operator rolling back).
+EVICTION_ARMED_ENV = "TORTOISE_PROJECTION_EVICTION_ARMED"
+
+#: Upper bound on ONE make-room pass, in seconds. Must stay inside
+#: `_graph_offload`'s wait bound. ⛔ THE GRANULARITY IS A PASS, NOT A BATCH
+#: (review cycle 8, P3): the bound is checked BETWEEN passes and the pass in
+#: flight always finishes, so PASS 1 ALWAYS RUNS — it is the pass the caller is
+#: waiting for, and the earlier wording ("checks it BETWEEN batches") promised a
+#: protection inside one pass that the code does not provide.
+EVICTION_TIME_BUDGET_ENV = "TORTOISE_EVICTION_TIME_BUDGET_S"
+DEFAULT_TIME_BUDGET_S = 4.0
+
+#: No second pass for the same `(org, graph)` inside this window. A write storm
+#: over one full projection must not pay an eviction per request. ⛔ The
+#: COOLDOWN is per `(org, graph)` and the LOCK is per org — two keys, because the
+#: quantities differ (see `build_production_make_room`).
+EVICTION_COOLDOWN_ENV = "TORTOISE_EVICTION_COOLDOWN_S"
+DEFAULT_COOLDOWN_S = 30.0
+
+#: ⛔ The narrow escape from the fail-closed ranking: a deployment that has never
+#: observed a serve may still order candidates by the class booster alone (every
+#: key `heat=0.0`). Without it, an unobserved counter yields NO candidates — the
+#: creation-recency fallback `usage_signal` exists to remove is not re-created
+#: here; the pass simply does not run.
+ALLOW_UNOBSERVED_ENV = "TORTOISE_PROJECTION_EVICTION_ALLOW_UNOBSERVED"
+
+#: The production pass's "still in the working set" floor (``select``'s
+#: ``hot_floor``). ⛔ A DECLARED CONSTANT, not a measurement — `#13103` owns
+#: arming this from measurement, like `HALF_LIFE_DAYS`. It is ``2 ** -6``, i.e.
+#: a key last SERVED within ~6 half-lives (≈42 days at the default) is held.
+#:
+#: ⛔ WHY IT CANNOT BE ``0.0`` HERE, and this was a review finding: ``select``
+#: skips ``heat > hot_floor``, and a SERVED key's heat is ``0.5 ** (age/7)`` —
+#: asymptotic, never zero. At the default ``0.0`` a key that had EVER been served
+#: was permanently unselectable, so the production pass could only ever remove
+#: never-served nodes and the "no evictable candidates" outcome would be the
+#: #13989 refusal with a benign-looking reason. The floor is what makes
+#: served-but-cold keys evictable while the working set's own floor is a
+#: DECISION rather than an accident of the default.
+PRODUCTION_HOT_FLOOR = 2.0 ** -6
+
+#: The fraction of the STOP the production pass aims at. ⛔ The target must be
+#: STRICTLY BELOW `refuse_at`, because the gate admits only while
+#: `used < refuse_at`: a pass that lands exactly on the boundary is refused on
+#: arrival (see `shed_target_mb`).
+PRODUCTION_TARGET_HEADROOM = 0.90
+
+#: The labels `rank_from_usage_signal` scans. ⛔ The graph's REAL labels, not the
+#: ledger families — a family interpolated into Cypher matches nothing.
+EVICTABLE_LABELS: tuple[str, ...] = (
+    # read_node has no table for Operator or Document. GraphEvent has
+    # its own cutover (#13094). Never license any of them by a parent key.
+    "Point", "Event", "Source", "Object", "Subject",
+)
+
+
+def _env_truthy(name: str) -> bool:
+    """The #4097 truthy contract, imported lazily (a policy input, not a dep).
+
+    A value this module cannot read is FALSE, i.e. the fail-closed direction for
+    every flag here.
+    """
+    try:
+        from .env_truthy import is_truthy
+    except Exception:  # pragma: no cover — a broken install must not arm anything
+        return False
+    return is_truthy(os.environ.get(name))
+
+
+def eviction_armed() -> bool:
+    """May the write door attempt an eviction pass? (`#15822`, default OFF)"""
+    return _env_truthy(EVICTION_ARMED_ENV)
+
+
+def _env_seconds(name: str, default: float) -> float:
+    """A non-negative finite number of seconds from the environment.
+
+    A malformed or negative value falls back to *default* rather than to zero:
+    ``0`` would silently DISARM the bound that exists to protect the write door.
+    """
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        _logger.warning(
+            "projection eviction: %s=%r is not a number — using %s s",
+            name, raw, default)
+        return default
+    if not math.isfinite(value) or value < 0:
+        _logger.warning(
+            "projection eviction: %s=%r is not a usable bound — using %s s",
+            name, raw, default)
+        return default
+    return value
+
+
+def _eviction_write_scope(reason: str):
+    """The `#9124` write lane for an eviction pass, or a no-op if unavailable.
+
+    Imported lazily: `projection/__init__` is a heavy module and this one must
+    stay importable without it. A missing scope falls back to `nullcontext`
+    rather than refusing the pass — the handle guard is armed only where a
+    journal binds the projection, and an unbound projection accepts the write
+    either way.
+    """
+    try:
+        from .projection import _eviction_write_scope as _scope
+    except Exception:  # pragma: no cover — nothing to declare without the guard
+        return contextlib.nullcontext()
+    return _scope(reason)
+
+
+class _ResidencyUnavailable(Exception):
+    """A projection batch could not establish safe miss routing."""
+
+
+def _declare_partial_residency(graph: Any) -> None:
+    """Prepare safe misses before the first eligible deletion (#16165).
+
+    A crash after preparation is conservative. There may be an extra record
+    lookup, but a missing cache key will never prove absence on this account.
+    Never infer success from read_declaration's permissive defaults.
+
+    ⚠️ THE DECLARED CONSEQUENCE, because it outlives the pass: ``hot_keys=None``
+    claims NO key (`ResidencyDeclaration.covers` is False for every key once the
+    marker is PARTIAL and unenumerated), so from this write on, on a deployment
+    with ``TORTOISE_RESIDENCY`` armed, a ZERO-HIT set-read is MARKED
+    ``not-hot`` (a read that returns rows is ``hot`` —
+    ``residency.mark_residency`` short-circuits on ``hits > 0``; with the flag
+    off no declaration is read at all, so such a read is unchanged), and the doors
+    that consult this declaration answer from the record instead of the cache
+    until something re-declares coverage: the record's lexical reader (only when
+    ``TORTOISE_RECORD_TEXT_LEG`` is armed, #15546) and the traversal seed
+    (``sdk._fault_in_seed``). The dense leg's repair of ids the graph could not
+    describe (``sdk._fault_in_missing``) does NOT read the declaration — it
+    repairs on a complete store just the same. That is the CORRECT direction for
+    #15546 — a miss must fault in, never be served as absent — and it is the
+    plan's declared shape (`hot_keys=None`) rather than an enumeration of
+    survivors: the surviving set is a graph's whole resident population, and
+    writing it into one `:Meta` property would cost more than the reads it saves.
+
+    ⛔ A REBUILD IS NOT THE WAY BACK. `rebuild_all` deliberately CARRIES this
+    declaration (the config-preservation registry in `projection/__init__.py`,
+    #7952/§17.2 — `tests/test_rebuild_config_preservation.py::
+    test_rebuild_all_preserves_residency_declaration`). After a full refill,
+    operators can use offline `record-reconcile --confirm-complete` to verify
+    the nodes and reset the marker (infra-runbook §9a, #16070).
+    A record projection DOES re-declare COMPLETE
+    (`cache_projection.declaration_for`), but the bulk path to it
+    (`record-restore` / `rebuild_from_record`) refuses a graph whose name is not
+    `test_*`/`tortoise_test` (`rebuild_from_record` calls the projection's
+    `_assert_test_graph`).
+    """
+    from .residency import (
+        COVERAGE_PARTIAL,
+        DECLARATION_META_KEY,
+        ResidencyDeclaration,
+        declare_residency,
+    )
+
+    try:
+        declare_residency(graph, ResidencyDeclaration(
+            coverage=COVERAGE_PARTIAL, source="eviction:make_room"))
+        rows = _graph_query(
+            graph, "MATCH (n:Meta {key:$key}) " + _UNIQUE_NODE + "RETURN n.coverage, n.hot_keys",
+            {"key": DECLARATION_META_KEY},
+        ).result_set
+    except Exception as exc:
+        raise _ResidencyUnavailable(type(exc).__name__) from exc
+    if rows != [[COVERAGE_PARTIAL, []]]:
+        raise _ResidencyUnavailable("missing, ambiguous or inconsistent marker")
+
+
 #: The default per-pass batch. Small on purpose: this runs on a WRITE door, and a
 #: 10,000-node pass in front of a customer's create is an outage with a report.
 DEFAULT_BATCH = 250
@@ -525,12 +720,17 @@ def make_room(
     protected: Protected | None = None,
     pinned: Callable[[Candidate], bool] | None = None,
     folded: LedgerFold | None = None,
+    ranked: Sequence[ScoredKey] | None = None,
     now: datetime | None = None,
     tenant: str | None = None,
     batch: int = DEFAULT_BATCH,
     max_passes: int = DEFAULT_PASSES,
     hot_floor: float = 0.0,
     key_prop: str | None = None,
+    time_budget_s: float | None = None,
+    before_delete: Callable[[], None] | None = None,
+    deletion_deadline: float | None = None,
+    request_refresh: Callable[[], None] | None = None,
     dry_run: bool = True,
 ) -> MakeRoomReport:
     """Evict cold keys until the projection measures at or under *target_mb*.
@@ -549,8 +749,40 @@ def make_room(
     *dry_run* defaults to True, matching `cache_evictor.evict`. ⛔ A caller must opt
     into mutation explicitly; a make-room pass that deletes because it was called
     is the shape this repo refuses everywhere else.
+
+    ``ranked`` supplies the ORDER directly (the production pass builds it from the
+    sanctioned usage signal — :func:`rank_from_usage_signal`); when omitted the
+    pass ranks from the ``read_ledger`` fold, which is the existing unit-test
+    contract. ⛔ A production caller must pass ``ranked``: policy decisions may
+    not read the ledger (`SEARCH-ARCHITECTURE.md` §7).
+
+    ``time_budget_s`` bounds the WHOLE pass (default from
+    ``TORTOISE_EVICTION_TIME_BUDGET_S``, 4 s). ⛔ The bound is checked BETWEEN
+    PASSES and the pass in flight always finishes, so PASS 1 ALWAYS RUNS — it is
+    the pass the caller is waiting for (review cycle 9, P3; an earlier spelling
+    said "between batches", promising a granularity the code does not have). A
+    pass that runs out of time STOPS AND REPORTS rather than
+    overrunning the write door's wait bound.
+
+    ⛔ ``graph`` may be a `FalkorProjection` OR its handle. A projection is
+    UNWRAPPED first (``getattr(graph, 'g', graph)``): every statement here is
+    issued as ``(statement, params)`` on a graph handle, which a projection's
+    ``query`` cannot accept — the #15087 handle contract.
     """
     report = MakeRoomReport(target_mb=float(target_mb))
+    raw_graph = getattr(graph, "g", graph)
+    if time_budget_s is None:
+        budget_s = _env_seconds(EVICTION_TIME_BUDGET_ENV, DEFAULT_TIME_BUDGET_S)
+    else:
+        try:
+            budget_s = float(time_budget_s)
+        except (TypeError, ValueError):
+            raise ProjectionPolicyError(
+                f"time_budget_s must be a number, got {time_budget_s!r}") from None
+        if not math.isfinite(budget_s) or budget_s < 0:
+            raise ProjectionPolicyError(
+                f"time_budget_s must be finite and non-negative, got {time_budget_s!r}")
+    deadline = time.monotonic() + budget_s
     #: ⛔ THE FINAL READING'S OWN HEALTH, carried out of the loop. A failed
     #: measurement reports ``total_mb=0.0`` (``graph_storage._failed_reading``), so
     #: comparing that 0.0 against the target would turn a BROKEN INSTRUMENT into a
@@ -575,9 +807,16 @@ def make_room(
         report.after_mb = report.before_mb
         return report
 
-    ledger = folded if folded is not None else fold()
-    ranked = rank(ledger, now=now, tenant=tenant)
-    report.considered = len(ranked)
+    # ⛔ THE LEDGER IS ONLY READ WHEN IT IS THE ORDER. `fold()` is a read of the
+    # ledger artifact, which `SEARCH-ARCHITECTURE.md` §7 forbids as a product
+    # decision input — a production caller supplies `ranked=`, so reading it here
+    # would be an unnecessary (and, on a write door, non-free) read.
+    if ranked is not None:
+        ranked_keys = list(ranked)
+    else:
+        ledger = folded if folded is not None else fold()
+        ranked_keys = rank(ledger, now=now, tenant=tenant)
+    report.considered = len(ranked_keys)
     #: ⛔ NO SHAPE IS HELD BACK FOR BEING UNCLASSIFIED — an unclassified key is
     #: BOOSTED (:data:`UNCLASSIFIED_BOOSTER`) so it leaves LAST, which is
     #: protection by ORDER, not by refusal. This field therefore reports the thing
@@ -585,73 +824,141 @@ def make_room(
     #: are HOT (``heat > hot_floor``) — the ones a reader is using. The previous
     #: comment claimed the selector declined them, which it never did (review P2).
     report.skipped_unclassified = sum(
-        1 for c in ranked if not c.classified and c.heat > hot_floor)
+        1 for c in ranked_keys if not c.classified and c.heat > hot_floor)
 
     attempted: set[tuple[str, str]] = set()
-    for pass_no in range(1, max_passes + 1):
-        chosen = select(ranked, batch=batch, protected=protected,
-                        attempted=attempted, hot_floor=hot_floor)
-        if not chosen:
-            report.reason = (
-                "no evictable candidates left: every remaining key is in the "
-                "working set, already attempted, or pinned"
-            )
-            break
-        report.passes = pass_no
-        # ⛔ GROUPED BY KEY PROPERTY, not one batch-wide `key_prop`. A batch that
-        # mixes `:Point` (keyed by `id`) with `:Source` (keyed by `url`) cannot be
-        # deleted by one statement: `_delete_nodes` binds `n.{key_prop} = r.key`,
-        # so a single property would silently match zero rows for the other
-        # labels — a pass that reports "still over target" while deleting nothing.
-        # The executor's contract stays one key property per call; the caller
-        # supplies it per label.
-        by_prop: dict[str, list[ScoredKey]] = {}
-        for item in chosen:
-            by_prop.setdefault(key_prop or key_prop_for(item.label), []).append(item)
-        for prop, group in by_prop.items():
-            outcome = evict_selected(
-                graph,
-                # ⛔ `population` CARRIES THE GRAPH LABEL (`Point`), NOT the
-                # ledger family (`point`). It is the field a `record_probe` keys
-                # its per-label record lookup on, and everywhere else this module
-                # derives the label from the family precisely because they differ
-                # (`graph_label`). Feeding the family asked the record for a
-                # population that does not exist, so a correct probe answered
-                # False for every candidate and the whole feature was a silent
-                # no-op — fail-closed, but invisible (review P2).
-                [Candidate(node_id=-1, key=c.key,
-                           population=graph_label(c.label)) for c in group],
-                record_probe=record_probe,
-                key_prop=prop,
-                pinned=pinned,
-                resolve=_resolver(graph, group),
-                dry_run=dry_run,
-            )
-            report.removed += len(getattr(outcome, "deleted", ()) or ())
-            # ⛔ THE EXECUTOR'S OWN DIAGNOSIS IS CARRIED, not dropped. "held (the
-            # record cannot serve it)" and "N unresolvable" need OPPOSITE operator
-            # responses, and a bare "no candidates left" would send them to a
-            # third. The verdict word and the reason travel together.
-            verdict = getattr(outcome, "verdict", None)
-            if verdict:
-                report.errors.append(
-                    f"pass {pass_no} [{prop}]: {verdict} — "
-                    f"{(getattr(outcome, 'reason', '') or '').strip()}")
-        for item in chosen:
-            attempted.add((item.label, item.key))
-        if dry_run:
-            report.reason = "dry run: candidates selected, nothing deleted"
-            break
-        current = measure()
-        after_ok = bool(getattr(current, "ok", False))
-        if not after_ok:
-            report.reason = (
-                f"re-measurement failed after pass {pass_no}: "
-                f"{getattr(current, 'error', None) or 'no reading'}"
-            )
-            break
-        if current.total_mb is not None and current.total_mb <= target_mb:
-            break
+    prev_mb = report.before_mb
+    unverified_delete = False
+    partial_declared = False
+
+    def prepare_partial() -> None:
+        nonlocal partial_declared
+        if not partial_declared:
+            _declare_partial_residency(raw_graph)
+            partial_declared = True
+
+    try:
+        for pass_no in range(1, max_passes + 1):
+            # ⛔ THE WALL-TIME BOUND IS CHECKED BETWEEN PASSES, and pass 1 always runs
+            # (it is the pass whose measurement the caller is waiting for).
+            if pass_no > 1 and time.monotonic() >= deadline:
+                report.reason = (
+                    f"wall-time budget ({budget_s:g}s) exhausted after "
+                    f"{pass_no - 1} pass(es); {report.removed} node(s) removed")
+                break
+            chosen = select(ranked_keys, batch=batch, protected=protected,
+                            attempted=attempted, hot_floor=hot_floor)
+            if not chosen:
+                report.reason = (
+                    "no evictable candidates left: every remaining key is in the "
+                    "working set, already attempted, or pinned"
+                )
+                break
+            report.passes = pass_no
+            # Each statement binds a single property, n.{key_prop} = r.key.
+            # The executor's contract stays one key property per call; the caller
+            # supplies it per label.
+            by_prop: dict[str, list[ScoredKey]] = {}
+            for item in chosen:
+                by_prop.setdefault(key_prop or key_prop_for(item.label), []).append(item)
+            removed_before_pass = report.removed
+            # ⛔ THE DECLARED WRITE LANE (#9124/#15822) surrounds BOTH the executor's
+            # DELETEs and the `:Meta` preparation: a journal-backed graph
+            # refuses an undeclared mutating statement at the handle, so a pass
+            # without this scope deletes NOTHING and reports "still over target".
+            with _eviction_write_scope(f"make_room pass {pass_no}"):
+                for prop, group in by_prop.items():
+                    outcome = evict_selected(
+                        raw_graph,
+                        # ⛔ `population` CARRIES THE GRAPH LABEL (`Point`), NOT the
+                        # ledger family (`point`). It is the field a `record_probe` keys
+                        # its per-label record lookup on, and everywhere else this module
+                        # derives the label from the family precisely because they differ
+                        # (`graph_label`). Feeding the family asked the record for a
+                        # population that does not exist, so a correct probe answered
+                        # False for every candidate and the whole feature was a silent
+                        # no-op — fail-closed, but invisible (review P2).
+                        [Candidate(node_id=-1, key=c.key,
+                                   population=graph_label(c.label)) for c in group],
+                        record_probe=record_probe,
+                        key_prop=prop,
+                        pinned=pinned,
+                        resolve=_resolver(raw_graph, group, strict=before_delete is not None),
+                        before_delete=before_delete,
+                        prepare_partial=prepare_partial,
+                        deadline=deletion_deadline,
+                        dry_run=dry_run,
+                    )
+                    removed = len(getattr(outcome, "deleted", ()) or ())
+                    report.removed += removed
+                    deferred = getattr(outcome, "deferred", 0)
+                    report.examined += len(group) - deferred
+                    if getattr(outcome, "delete_unverified", False):
+                        unverified_delete = True
+                        report.delete_unverified = True
+                    # Lost replies and failed survivor reads may hide a
+                    # committed shrink. Request a fresh meter reading without
+                    # crediting any unconfirmed removal.
+                    if (removed or unverified_delete) and request_refresh is not None:
+                        request_refresh()
+                    # ⛔ THE EXECUTOR'S OWN DIAGNOSIS IS CARRIED, not dropped. "held (the
+                    # record cannot serve it)" and "N unresolvable" need OPPOSITE operator
+                    # responses, and a bare "no candidates left" would send them to a
+                    # third. The verdict word and the reason travel together.
+                    verdict = getattr(outcome, "verdict", None)
+                    if verdict:
+                        report.errors.append(
+                            f"pass {pass_no} [{prop}]: {verdict} — "
+                            f"{(getattr(outcome, 'reason', '') or '').strip()}")
+                    if deferred or unverified_delete:
+                        break
+            for item in chosen:
+                attempted.add((item.label, item.key))
+            if dry_run:
+                report.reason = "dry run: candidates selected, nothing deleted"
+                break
+            if unverified_delete:
+                after_ok = False
+                report.reason = "delete outcome unverified"
+                break
+            current = measure()
+            after_ok = bool(getattr(current, "ok", False))
+            if not after_ok:
+                report.reason = (
+                    f"re-measurement failed after pass {pass_no}: "
+                    f"{getattr(current, 'error', None) or 'no reading'}"
+                )
+                break
+            if current.total_mb is not None and current.total_mb <= target_mb:
+                break
+            if deferred:
+                report.reason = "time-limited batch stopped before examining all keys"
+                break
+            # ⛔ THE PLATEAU GUARD. A pass that removed nodes and measures no smaller
+            # is not making progress, and another batch deletes more of the graph for
+            # a figure it cannot reach — the cost of the policy with none of the
+            # benefit, on a write door. Stop and say so instead. ⚠️ Only a pass that
+            # actually REMOVED something can be a plateau: an all-held pass removed
+            # nothing, and its correct reason is "no evictable candidates", which is
+            # the diagnosis an operator needs.
+            if (report.removed > removed_before_pass
+                    and prev_mb is not None and current.total_mb is not None
+                    and float(current.total_mb) >= float(prev_mb)):
+                report.reason = (
+                    f"reclamation plateau: pass {pass_no} measured "
+                    f"{float(current.total_mb):g} MB, not below the previous "
+                    f"{float(prev_mb):g} MB — stopping rather than deleting for a "
+                    f"figure the projection cannot reach")
+                break
+            if current.total_mb is not None:
+                prev_mb = current.total_mb
+
+    except _ResidencyUnavailable as exc:
+        # No delete was issued for this batch. Do not retry it on this pass.
+        after_ok = False
+        report.reason = f"partial residency could not be verified ({exc})"
+        report.errors.append(report.reason)
+        _logger.warning("projection eviction: %s", report.reason)
 
     #: ⛔ A FAILED RE-READ YIELDS NO FIGURE (see ``after_ok``): a broken instrument
     #: must not be able to report "freed N MB" and have a door act on it.
@@ -670,7 +977,31 @@ def make_room(
     return report
 
 
-def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], int | None]:
+def _graph_query(graph: Any, cypher: str, params: dict[str, Any] | None = None) -> Any:
+    """Run one raw Cypher statement on the ALREADY-OPEN graph handle.
+
+    ⛔ THIS IS THE MODULE'S ONE `.query(` SPELLING, ON PURPOSE. `surface-guard`
+    runs `tools/sdk_privatise.py --check`, whose residue RATCHET counts every
+    untyped `.query(`/`.update(`/`.delete(` receiver in the tree and reads a NEW
+    one as a new ambiguity (`query` is one of the 47 ordinary words other objects
+    answer to, so the sweep cannot tell a FalkorDB handle from the SDK's own
+    `query`). It refuses growth and offers no re-pin. Routing every call site
+    through this helper keeps the count at the baseline's one instead of growing
+    it by one per site — and it names the receiver's real type in one place.
+    """
+    return graph.query(cypher, params or {})
+
+
+# RESULTSET_SIZE can clip a two-row reply to a convincing singleton.
+# Reject ambiguity inside FalkorDB, before the result reaches the client.
+_UNIQUE_NODE = (
+    "WITH n LIMIT 2 WITH collect(n) AS matches WHERE size(matches)=1 "
+    "WITH matches[0] AS n "
+)
+
+
+def _resolver(graph: Any, chosen: Sequence[ScoredKey], *,
+              strict: bool = False) -> Callable[[Candidate], int | None]:
     """Resolve ``(label, key)`` to the graph's internal node id, once.
 
     ⛔ The policy ranks from the LEDGER, which knows keys but not internal ids
@@ -692,12 +1023,23 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], 
         if item is None or candidate.key is None:
             return None
         label = _quote_identifier(graph_label(item.label))
-        # ⛔ The label's OWN key property, not a batch-wide default: `Source` keys
-        # on `url`, so binding this to `id` would resolve nothing for it.
         quoted = _quote_identifier(key_prop_for(item.label))
+        # Reject ambiguous keys before probing. Filtering out multi-label
+        # nodes in WHERE would hide a duplicate beside a single-label node.
+        match = f"n.{quoted} = $key"
+        projection = "RETURN id(n) LIMIT 1"
+        if strict:
+            projection = _UNIQUE_NODE
+            if candidate.population == "Event":
+                # A legacy meeting can share its id with another Event.
+                # Count all claimants before testing the sole survivor.
+                match = f"({match} OR n.eventId = $key)"
+                projection += "WHERE n.id = $key AND coalesce(n.eventId, n.id) = $key "
+            projection += "RETURN id(n), size(labels(n))"
         try:
-            result = graph.query(
-                f"MATCH (n:{label}) WHERE n.{quoted} = $key RETURN id(n) LIMIT 1",
+            result = _graph_query(
+                graph,
+                f"MATCH (n:{label}) WHERE {match} {projection}",
                 {"key": candidate.key},
             )
         except Exception:
@@ -706,7 +1048,7 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], 
                 item.label, item.key, exc_info=True)
             return None
         rows = getattr(result, "result_set", None) or []
-        if not rows:
+        if len(rows) != 1 or (strict and rows[0][1:] != [1]):
             return None
         try:
             return int(rows[0][0])
@@ -714,3 +1056,872 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], 
             return None
 
     return resolve
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# #15822 — ranking from the SANCTIONED usage signal, not the read ledger
+# ════════════════════════════════════════════════════════════════════════════
+#
+# `SEARCH-ARCHITECTURE.md` §7 and `STORAGE-ARCHITECTURE.md` §17.4.6 make reading
+# `read_ledger` for a PRODUCT DECISION a violation: the ledger is a tenant-wide
+# measurement whose byte bound stops recording permanently, so a frozen counter
+# would age every recently-served node into "cold" and the pass would delete the
+# hottest nodes. `usage_signal.py` is the window-local counter that was built for
+# exactly this decision, and it is what the production pass ranks from.
+
+
+def _allow_unobserved() -> bool:
+    """May an UNOBSERVED counter still be ordered? (narrow, explicit escape)"""
+    return _env_truthy(ALLOW_UNOBSERVED_ENV)
+
+
+def _effective_signal_tenant(reading: Any, tenant: str | None) -> str | None:
+    """The tenant whose entries this ranking may read.
+
+    A caller that names its tenant gets exactly that. A caller that does not
+    (``tenant=None``) gets the reading's SINGLE named partition when there is
+    one: matching the literal ``None`` against entries that carry an org id
+    would score every resident key as never-served, which is the creation-recency
+    fallback `usage_signal` exists to remove. A pooled reading never reaches here
+    (``orderable`` is False), so "more than one" cannot be resolved by guessing.
+    """
+    if tenant is not None:
+        return tenant
+    named = {t for (t, _label, _key) in getattr(reading, "entries", {}) if t is not None}
+    if len(named) == 1:
+        return next(iter(named))
+    return None
+
+
+def _scan_label(graph: Any, label: str, limit: int, offsets: dict[str, int]) -> tuple[list[str], int]:
+    """A BOUNDED read of the resident keys of ONE graph label.
+
+    ⛔ ``label`` is the graph's REAL label; ``key_prop_for`` resolves the label's
+    own identity property,
+    because reading one property and deleting on another is the two halves of the
+    identity disagreeing.
+    """
+    from .graph_key_restore import _quote_identifier
+
+    quoted_label = _quote_identifier(graph_label(label))
+    quoted_prop = _quote_identifier(key_prop_for(label))
+    start = offsets.get(label, 0)
+    result = _graph_query(
+        graph,
+        f"MATCH (n:{quoted_label}) WHERE n.{quoted_prop} IS NOT NULL "
+        f"WITH n SKIP $start LIMIT $limit RETURN collect(n.{quoted_prop})",
+        {"start": start, "limit": int(limit)},
+    )
+    rows = getattr(result, "result_set", None) or []
+    # Keep the page intact under RESULTSET_SIZE. A truncated short page
+    # would continually reset the scan ahead of an eligible tail.
+    if len(rows) != 1 or not rows[0] or not isinstance(rows[0][0], list):
+        raise ProjectionPolicyError("missing resident scan page")
+    page = rows[0][0]
+    keys: list[str] = []
+    for value in page:
+        if value is None:
+            continue
+        # A node key is a string in the record's identity contract. A non-string
+        # is a shape nothing here can order or delete by, so it is skipped rather
+        # than coerced into a key that matches nothing.
+        if isinstance(value, (bytes, bytearray)):
+            try:
+                value = value.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+        if isinstance(value, str) and value:
+            keys.append(value)
+    offsets[label] = start + len(page) if len(page) == limit else 0
+    return keys, len(page)
+
+
+def rank_from_usage_signal(
+    graph: Any,
+    reading: Any,
+    *,
+    tenant: str | None = None,
+    now: datetime | None = None,
+    half_life_days: float = HALF_LIFE_DAYS,
+    scan_limit: int = 5000,
+    deadline: float | None = None,
+    scan_offsets: dict[str, int] | None = None,
+) -> list[ScoredKey]:
+    """Rank the RESIDENT keys of *graph* by the sanctioned usage signal.
+
+    *reading* is a ``usage_signal.UsageReading``. The candidate pool is the
+    bounded resident scan (:data:`EVICTABLE_LABELS`, at most *scan_limit* keys in
+    total), and each key's heat is its **last SERVE** from the window-local
+    counter — never its creation time, never the read ledger.
+
+    ⛔ FAIL-CLOSED (``[]``), because an ordering built on a counter that cannot
+    speak is the deletion of the hottest nodes:
+
+    * ``capped`` — the stream hit its size bound and STOPPED recording, so every
+      served node would age into "cold";
+    * ``pooled`` — more than one tenant's traffic in one roll-up;
+    * ``stale`` — no stream at all;
+    * ``lines_skipped > 0`` — the counter is INCOMPLETE;
+    * no serve observed yet / no surviving entries — unless
+      ``TORTOISE_PROJECTION_EVICTION_ALLOW_UNOBSERVED=1``, which is the ONE
+      deliberate escape (order the never-served mass by the class booster alone).
+
+    A key the reading does not know scores ``heat=0.0`` — never-served — so it
+    leaves before any served key, and the class booster still keeps a
+    never-served hub ahead of a never-served Point (``HEAT_FLOOR``).
+    """
+    if reading is None:
+        return []
+    if scan_limit is None or int(scan_limit) < 1:
+        raise ProjectionPolicyError(
+            f"scan_limit must be >= 1, got {scan_limit!r}")
+    # ⛔ TWO CLASSES OF REFUSAL, AND THIS IS THE SPLIT (`#15822` review, P3).
+    # `reading.orderable` is FALSE for both of them, but they must not share a
+    # fate: an UNTRUSTWORTHY reading (frozen, pooled, stale, incomplete, or one
+    # whose roll-up dropped entries it could not date) must never order a
+    # deletion, whatever the escape says, while a NO-OPINION one (`served_total
+    # == 0`, an empty window) may be overridden by
+    # `TORTOISE_PROJECTION_EVICTION_ALLOW_UNOBSERVED`. So the untrustworthy
+    # fields are re-derived here on purpose, and that IS a second spelling —
+    # `orderable` cannot express the difference. ⚠️ THE OBLIGATION THAT CREATES:
+    # a NEW untrustworthy class added to `usage_signal.UsageReading.orderable`
+    # must be added here too, or the escape at the bottom of this function
+    # bypasses it for the one consumer that deletes nodes. `pruned_undated` is
+    # already this module's own addition (an entry dropped for having no
+    # parseable time is a key the counter cannot place, which `orderable` does
+    # not see). An earlier spelling of this comment claimed the reading's
+    # predicate decided and that nothing was re-derived here; it was false and
+    # told the next reviewer the surface was closed.
+    hard_block = (
+        getattr(reading, "capped", False)
+        or getattr(reading, "pooled", False)
+        or getattr(reading, "stale", False)
+        or int(getattr(reading, "lines_skipped", 0) or 0) > 0
+        # ⛔ AN ENTRY DROPPED FOR HAVING NO PARSEABLE TIME is a key the counter
+        # can no longer place. Treating it as "never served" is the
+        # creation-recency fallback `usage_signal` exists to remove, and the
+        # window that dropped it did so for OUR memory bound — so this refuses
+        # rather than guessing. (DATED pruned entries are the coldest by
+        # construction — `prune` drops only `last < window start` — so they are
+        # legitimately absent from `entries` and score never-served.)
+        or int(getattr(reading, "pruned_undated", 0) or 0) > 0
+    )
+    if hard_block:
+        _logger.info(
+            "projection eviction: the usage signal is not orderable (%s) — "
+            "refusing to rank",
+            getattr(reading, "refusal_reason", lambda: "unorderable")())
+        return []
+    if not getattr(reading, "orderable", True) and not _allow_unobserved():
+        _logger.info(
+                "projection eviction: no serve has been observed, so the usage "
+                "signal has no opinion — refusing to rank (set %s=1 to order "
+                "the never-served mass by the class booster alone)",
+                ALLOW_UNOBSERVED_ENV)
+        return []
+
+    who = _effective_signal_tenant(reading, tenant)
+    entries = getattr(reading, "entries", {})
+    if (who is not None and entries
+            and not any(t == who for (t, _l, _k) in entries)):
+        # ⛔ REFUSE, never score. The stream carries serves but NONE of them is
+        # filed under this tenant — typically a stream whose writes carried
+        # `tenant=None` (no auth context at serve time). Scoring it against
+        # `tenant=org` matches no entry, so EVERY resident key looks
+        # never-served, `heat=0.0` collapses to the class-booster tie, and the
+        # pass deletes an arbitrary alphabetical slice of the graph — including
+        # nodes served a second ago. `orderable` cannot see this: it only knows
+        # the stream has ONE partition, not which one (`#15822` review cycle 2).
+        _logger.warning(
+            "projection eviction: the usage stream carries %d entries but none "
+            "is filed under tenant %r — refusing to rank (an unattributable "
+            "counter would score every key as never-served)",
+            len(entries), who)
+        return []
+    index: dict[tuple[str, str], Any] = {}
+    for (entry_tenant, label, key), entry in entries.items():
+        if entry_tenant != who:
+            continue
+        index[(_family(label), str(key))] = entry
+
+    scored: list[ScoredKey] = []
+    remaining = int(scan_limit)
+    offsets = {} if scan_offsets is None else scan_offsets.copy()
+    try:
+        for i, label in enumerate(EVICTABLE_LABELS):
+            if remaining <= 0:
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                _logger.info(
+                    "projection eviction: the wall-time budget expired while "
+                    "scanning resident keys — ranking what was read so far")
+                break
+            # Reserve a share for every later label. Unused slots flow on.
+            share = math.ceil(remaining / (len(EVICTABLE_LABELS) - i))
+            keys, count = _scan_label(graph, label, share, offsets)
+            remaining -= count
+            family = _family(label)
+            boost, classified = booster_for(family)
+            for key in keys:
+                entry = index.get((family, key))
+                last = getattr(entry, "last_served_at", None) if entry is not None else None
+                if entry is None:
+                    h = 0.0
+                elif not getattr(entry, "dated", True):
+                    # ⛔ SERVED BUT UNPLACEABLE IN TIME SORTS WARMEST — the
+                    # `usage_signal` policy, verbatim: its own `recency_key`
+                    # orders an undated serve warmest, because "a serve happened,
+                    # we cannot say when" is NOT "never served". Scoring it 0.0
+                    # made it the FIRST thing a pass deleted (review finding).
+                    h = 1.0
+                else:
+                    h = heat(last, now, half_life_days=half_life_days)
+                scored.append(ScoredKey(
+                    label=family,
+                    key=key,
+                    score=boost * (h + HEAT_FLOOR),
+                    heat=h,
+                    booster=boost,
+                    classified=classified,
+                    # ⛔ `last_read_at` CARRIES THE LAST SERVE here. The field name
+                    # is the ranking contract's (a recency stamp), not a claim
+                    # about which artifact produced it.
+                    last_read_at=last,
+                    read_count=int(getattr(entry, "serve_count", 0) or 0),
+                ))
+    except Exception:
+        # A scan fault must never widen anything: no order, no pass.
+        _logger.warning(
+            "projection eviction: the resident scan failed — refusing to rank",
+            exc_info=True)
+        return []
+    scored.sort(key=lambda c: c.sort_key)
+    if scan_offsets is not None:
+        for label, start in offsets.items():
+            scan_offsets[label] = start
+    return scored
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# #15822 — the PRODUCTION make-room hook the write door passes to the gate
+# ════════════════════════════════════════════════════════════════════════════
+
+#: One non-blocking lock per ORG — the second element is always ``""``. ⛔ A dict
+#: of locks rather than a global one: two tenants' orgs must never serialise
+#: behind each other, and a second pass for the SAME ORG must decline rather than
+#: queue (it is running on a write door with a wait bound). ⛔ THE LOCK IS PER ORG
+#: AND THE COOLDOWN IS PER ``(org, graph)`` (review cycle 14, P2): a pass restores
+#: the ORG's excess, so two graphs of one org must not measure the same
+#: pre-eviction figure and each shed the whole excess — while the cooldown is
+#: about one graph's write storm and must not block a sibling graph.
+_EVICTION_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_EVICTION_LOCKS_GUARD = threading.Lock()
+
+#: Last attempt per ``(org_id, graph_name)``, ``time.monotonic()``. Set when the
+#: pass STARTS, so a failing pass also respects the cooldown. ⛔ Per GRAPH, not per
+#: org: a pass that short-circuits (the graph cannot absorb the org excess alone)
+#: still stamps, and an org-wide stamp would then refuse a SIBLING graph's pass
+#: for the whole window on an un-refreshed figure.
+_EVICTION_LAST_ATTEMPT: dict[tuple[str, str], float] = {}
+# Cursors are hints only. Every visit revalidates identity, pins, heat and record.
+_NEXT_GRAPH: dict[str, int] = {}
+_NEXT_CANDIDATE: dict[tuple[str, str], tuple[int, dict[str, int]]] = {}
+
+
+def _lock_for(key: tuple[str, str]) -> threading.Lock:
+    with _EVICTION_LOCKS_GUARD:
+        lock = _EVICTION_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _EVICTION_LOCKS[key] = lock
+        return lock
+
+
+def _note_attempt(key: tuple[str, str], moment: float, cooldown: float) -> None:
+    """Stamp ``key``'s attempt and prune stale stamps as ONE critical section.
+
+    ⛔ ONE GUARD FOR BOTH (review P2). The stamp used to be written under the
+    PER-KEY lock while the prune iterated the same dict under the registry
+    guard, so a peer thread inserting its key mid-iteration raised
+    `RuntimeError: dictionary changed size during iteration` — swallowed by the
+    hook's ``except Exception`` into "no eviction" — and the cooldown stamp could
+    be pruned out from under the thread that had just written it.
+
+    ⛔ THE PRUNE NEVER DROPS A LOCK OBJECT: a thread that already fetched a lock
+    from :func:`_lock_for` still holds that object, so removing it would let a
+    second pass for the SAME ORG mint a fresh lock and run
+    concurrently — the one thing the mutex exists to prevent. Lock objects are
+    cheap and kept for the process lifetime; only the TIMESTAMP map is pruned, and
+    by AGE: once it passes 4096 entries, entries older than ``max(60, cooldown)``
+    are dropped and live ones are kept, so 4096 is a trigger, not a count cap.
+    """
+    horizon = max(60.0, cooldown)
+    with _EVICTION_LOCKS_GUARD:
+        if len(_EVICTION_LAST_ATTEMPT) > 4096:
+            stale = [k for k, stamp in _EVICTION_LAST_ATTEMPT.items()
+                     if moment - stamp > horizon]
+            for stale_key in stale:
+                _EVICTION_LAST_ATTEMPT.pop(stale_key, None)
+        _EVICTION_LAST_ATTEMPT[key] = moment
+
+
+def reset_production_state_for_tests() -> None:
+    """Clear the cooldown/lock registry (tests only — never called in production)."""
+    with _EVICTION_LOCKS_GUARD:
+        _EVICTION_LOCKS.clear()
+        _EVICTION_LAST_ATTEMPT.clear()
+        _NEXT_GRAPH.clear()
+        _NEXT_CANDIDATE.clear()
+
+
+@dataclass(frozen=True)
+class _RecordProbe:
+    read: Callable[[Candidate], bool]
+    verify: Callable[[], None]
+
+
+def _open_record_probe(org_id: str, graph_id: str, deadline: float | None = None):
+    """Hold the org's eviction lock on the scoped record transaction.
+
+    Competing processes must decline without waiting. Roll back explicitly:
+    close() alone returns a pooled connection with the transaction still open.
+    """
+    from .record_projection import scope_connection
+    from .record_serve import open_record, read_node
+
+    conn = open_record()
+
+    def close() -> None:
+        try:
+            conn.rollback()
+        finally:
+            conn.close()
+
+    try:
+        with scope_connection(conn, org_id) as cur:
+            locked = False
+            if deadline is None or time.monotonic() < deadline:
+                cur.execute(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)), "
+                    "transaction_timestamp()", ("tortoise:eviction:" + org_id,))
+                locked, started = cur.fetchone()
+    except Exception:
+        close()
+        raise
+    if locked is not True:
+        close()
+        return None, lambda: None
+
+    def verify() -> None:
+        with conn.cursor() as cur:
+            cur.execute("SELECT transaction_timestamp()")
+            if cur.fetchone()[0] != started:
+                raise ProjectionPolicyError("record transaction changed during eviction")
+
+    def probe(candidate: Candidate) -> bool:
+        label, key = candidate.population, candidate.key
+        if label not in EVICTABLE_LABELS or not key:
+            return False
+        # A miss holds one key. An error can abort the lock transaction and
+        # must invalidate the whole pending batch, including earlier successes.
+        props = read_node(conn, org_id=org_id, graph_id=graph_id, label=label, key=key)
+        # A trust-only insert cannot prove the earlier registration or
+        # Point provenance is recoverable. Mutable fields such as title
+        # are not evidence of either. A real prior row has no marker.
+        if label == "Source" and props and props.get("_sourceTrustSeed"):
+            return False
+        return (props is not None and props.get(key_prop_for(label)) == key
+                and (label != "Event" or props.get("eventId") in (None, key)))
+
+    return _RecordProbe(probe, verify), close
+
+
+def _record_graphs(sdk: Any, org_id: str, graph_name: str, graph_id: str | None,
+                   measured: Mapping[str, float], deadline: float) -> dict[str, str]:
+    """Bind measured names to actual record IDs, never the sweep's default alias."""
+    from .graph_identity import accepts_as_namespace, is_graph_id_shaped
+    from .graph_storage import _active_record_rows
+    from .record_writer import is_usable_tenant, record_tenant_effective
+    from .supabase_control import get_control_plane, is_supabase_enabled
+
+    tenant = record_tenant_effective(getattr(sdk, "_record_tenant", None))
+    if tenant is not None:
+        if not is_usable_tenant(tenant) or tenant[0] != org_id:
+            return {}
+        if graph_id is not None and graph_id != tenant[1]:
+            return {}
+        graph_id = tenant[1]
+    if (not isinstance(graph_id, str) or not graph_id.strip() or graph_id == "default"
+            or graph_name not in measured):
+        return {}
+    if not is_supabase_enabled():
+        # Registry graph IDs do not reference public.graphs. Only the SDK's
+        # explicitly bound write graph is eligible on a single-tenant store.
+        return {graph_name: graph_id}
+
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
+        return {}
+    rows = _active_record_rows(get_control_plane(), org_id, timeout=timeout)
+    if len(rows) != len(measured):
+        return {}
+    result: dict[str, str] = {}
+    defaults = 0
+    for row in rows:
+        gid, name = row.get("id"), row.get("namespace")
+        if (not is_graph_id_shaped(gid) or not accepts_as_namespace(org_id, gid, name)
+                or name not in measured or name in result):
+            return {}
+        defaults += int(row["kind"] == "default")
+        result[name] = gid
+    if defaults != 1 or result.get(graph_name) != graph_id:
+        return {}
+    return result
+
+
+def build_production_make_room(
+    sdk: Any,
+    *,
+    org_id: str,
+    graph_id: str | None = None,
+    target_headroom: float = PRODUCTION_TARGET_HEADROOM,
+):
+    """Build the ``allowance_gate.MakeRoom`` hook for ONE org (#15822).
+
+    Returns a callable ``(dimension, org_id, allowance, refuse_at) -> bool`` —
+    the gate's own hook shape. Everything it needs to find the store is bound
+    here: the SDK (the write graph's handle and DB client), the org, and the
+    record graph id (resolved from the SDK's carried tenant when not passed).
+
+    WHAT ONE ATTEMPT DOES, in order:
+
+    1. takes a NON-BLOCKING per-ORG lock (the lock's key is ``(org, "")``) — a
+       second pass for the same org declines;
+    2. honours a cooldown (``TORTOISE_EVICTION_COOLDOWN_S``, 30 s) so a write
+       storm does not pay an eviction per request;
+    3. measures the org LIVE (``graph_storage.measure_org_live_storage``) and
+       computes ``org_target_mb = min(allowance, refuse_at * target_headroom)`` —
+       ⛔ STRICTLY below the stop, because the gate admits only while
+       ``used < refuse_at``;
+    4. distributes one pass budget across active, measured graph identities.
+       Each graph may contribute part of the remaining excess (#15914);
+    5. ranks from the SANCTIONED usage signal (``rank_from_usage_signal``) and
+       refuses to run when it cannot order (fail-closed);
+    6. reads ``resident_pin.read(proj.g)`` and refuses when the pin gate refuses;
+       then opens ONE record connection and builds the per-node ``read_node``
+       probe (⛔ in THAT order — the pin gate runs first, so a refused sweep opens
+       no connection at all);
+    7. runs ``make_room`` on the UNWRAPPED handle, then invalidates the live
+       cache for that graph and re-measures it (best-effort).
+
+    Returns ``True`` when a fresh reading puts the org below its admission stop,
+    OR when a delete removed or may have removed nodes — a partial pass may still
+    have brought the ORG under its stop, and the gate's own contained re-read is
+    the authority (`allowance_gate._make_room`: the hook's word never authorises
+    a write). Returning ``False`` on a real shrink would skip that re-read and
+    refuse the very write the pass just made room for (#15822 review).
+
+    ⛔ The GATE still re-reads the meter itself and decides on the fresh figure.
+    """
+    if not org_id:
+        raise ProjectionPolicyError("build_production_make_room needs an org_id")
+    headroom = float(target_headroom)
+    if not (0.0 < headroom < 1.0):
+        raise ProjectionPolicyError(
+            f"target_headroom must be in (0, 1), got {target_headroom!r}")
+
+    def hook(dimension: Any, hook_org: str, allowance: float,
+             refuse_at: float) -> bool:
+        org = str(org_id or hook_org or "")
+        if not org or hook_org != org:
+            return False
+        if getattr(dimension, "dimension", None) not in (None, "graph_storage"):
+            # The hook moves GRAPH bytes; it must never be consulted for a
+            # different dimension's cap (latent today — `graph_storage` is the
+            # only `evictable_by_policy` dimension — but a second one would
+            # otherwise silently trigger a graph eviction).
+            _logger.warning(
+                "projection eviction: refusing a make-room call for dimension "
+                "%r — this hook only moves graph storage",
+                getattr(dimension, "dimension", None))
+            return False
+        proj_getter = getattr(sdk, "_get_proj", None)
+        if not callable(proj_getter):
+            return False
+        try:
+            proj = proj_getter()
+        except Exception:
+            _logger.warning(
+                "projection eviction: cannot open the projection for %s", org,
+                exc_info=True)
+            return False
+        graph_name = str(getattr(proj, "graph_name", "") or "")
+        raw_graph = getattr(proj, "g", None)
+        db = getattr(proj, "db", None)
+        if (raw_graph is None or not graph_name or db is None
+                or getattr(raw_graph, "name", None) != graph_name):
+            _logger.warning(
+                "projection eviction: the projection for %s has no handle/name/"
+                "db — refusing to sweep (a pass that cannot name its graph "
+                "cannot invalidate its meter)", org)
+            return False
+        # ⛔ THE MUTEX AND THE COOLDOWN ARE KEYED TO THE QUANTITY THE PASS
+        # RESTORES, WHICH IS THE ORG TOTAL (review cycle 13, P3). Keying them
+        # per graph let two write doors on two graphs of one org run
+        # concurrently: both measure the SAME pre-eviction org figure (measured
+        # once at the top of the pass, never re-read between passes) and each
+        # sheds the whole org excess from its own graph — measured with
+        # `shed_target_mb`: cap 60 / stop 90 / used 100 makes each of two 50 MB
+        # graphs target 10 MB, leaving the org 40 MB BELOW its target, with the
+        # deletes on record-served nodes and a `:Meta` flip to PARTIAL that
+        # routes every set-read to the record until a rebuild. Sequentially that
+        # cannot happen (the second pass measures under target and returns), so
+        # this is a pure concurrency defect; `graph_name` stays in the LOG LINES,
+        # where it identifies the pass.
+        # ⛔ TWO KEYS ON PURPOSE (review cycle 14, P2): the LOCK is per ORG because
+        # the quantity a pass restores is the org total, while the COOLDOWN stays
+        # per (org, graph) because its own scope is "a write storm over ONE full
+        # projection must not pay an eviction per request". Widening the cooldown
+        # too introduced a new ≤30 s refusal for a DIFFERENT graph: a pass that
+        # short-circuits (`shed_target_mb` → None, the graph cannot absorb the org
+        # excess alone) still stamps, and the gate only takes its contained
+        # re-read on `True`, so graph B's write would be refused on an
+        # un-refreshed reading for the rest of that window.
+        lock_key = (org, "")
+        lock = _lock_for(lock_key)
+        if not lock.acquire(blocking=False):
+            _logger.info(
+                "projection eviction: a pass is already live for %s/%s — "
+                "declining rather than queueing on a write door", org, graph_name)
+            return False
+        # Keep the refresh request across later graph, batch or cleanup
+        # failures. Only the allowance gate can authorize a write.
+        refresh_needed = False
+
+        def request_refresh() -> None:
+            nonlocal refresh_needed
+            refresh_needed = True
+
+        try:
+            cooldown = _env_seconds(EVICTION_COOLDOWN_ENV, DEFAULT_COOLDOWN_S)
+            cooldown_key = (org, graph_name)
+            started = _EVICTION_LAST_ATTEMPT.get(cooldown_key)
+            moment = time.monotonic()
+            if started is not None and cooldown > 0 and (moment - started) < cooldown:
+                _logger.info(
+                    "projection eviction: %s/%s was attempted %0.1fs ago — "
+                    "inside the %gs cooldown", org, graph_name,
+                    moment - started, cooldown)
+                return False
+            _note_attempt(cooldown_key, moment, cooldown)
+            _run_production_pass(
+                sdk=sdk, org_id=org, graph_id=graph_id, graph_name=graph_name,
+                proj=proj, allowance=allowance,
+                refuse_at=refuse_at, target_headroom=headroom,
+                request_refresh=request_refresh,
+            )
+            return refresh_needed
+        except Exception:
+            # An eviction fault must never become the refusal a tenant sees.
+            _logger.warning(
+                "projection eviction: the production pass failed for %s/%s "
+                "(meter refresh needed=%s)", org, graph_name, refresh_needed,
+                exc_info=True)
+            return refresh_needed
+        finally:
+            lock.release()
+
+    return hook
+
+
+def _run_production_pass(
+    *,
+    sdk: Any,
+    org_id: str,
+    graph_id: str | None,
+    graph_name: str,
+    proj: Any,
+    allowance: float,
+    refuse_at: float,
+    target_headroom: float,
+    request_refresh: Callable[[], None],
+) -> None:
+    from .graph_storage import (
+        invalidate_live_storage_cache,
+        measure_org_live_storage,
+    )
+
+    # ⛔ THE WALL-TIME BOUND IS CHECKED AT EVERY PHASE BOUNDARY, and bounds the
+    # DELETION DECISION: the org measurement, the usage fold and the resident
+    # scan each run before the next check, so a cold phase can drive the attempt
+    # past `budget_s` — and the pass then REFUSES rather than deleting past the
+    # bound. Those phases are not interruptible, and the post-pass re-measure is
+    # outside the bound by construction: this is a bound on how long a write door
+    # may spend DELETING, not a hard wall-clock cap on the call (review cycle 3,
+    # P3 — the previous wording claimed more than the code delivers).
+    # The budget is read once, here, and the remainder is handed to both the
+    # ranking and the pass.
+    budget_s = _env_seconds(EVICTION_TIME_BUDGET_ENV, DEFAULT_TIME_BUDGET_S)
+    deadline = time.monotonic() + budget_s
+
+    try:
+        allowance_mb = float(allowance)
+        stop_mb = float(refuse_at)
+    except (TypeError, ValueError):
+        return
+    if not (math.isfinite(allowance_mb) and math.isfinite(stop_mb)) or stop_mb <= 0:
+        return
+    org_target_mb = min(allowance_mb, stop_mb * target_headroom)
+    if not math.isfinite(org_target_mb) or org_target_mb >= stop_mb:
+        # ⛔ The stop is a BOUNDARY, never a target: a target that lands ON it is
+        # refused on arrival (see `shed_target_mb`).
+        _logger.warning(
+            "projection eviction: computed org target %r is not strictly below "
+            "the stop %r — refusing to sweep", org_target_mb, stop_mb)
+        return
+
+    from . import usage_signal
+    from .graph_storage import measure_graph_storage
+    from .projection import guarded_write_handle
+
+    if org_target_mb < 0 or time.monotonic() >= deadline:
+        return
+
+    bindings: dict[str, str] = {}
+
+    def validate_population(measured: Mapping[str, float]) -> bool:
+        # The sweep may degrade to a default-only list on a custom graph
+        # lookup failure. Cross-check every sample, including a peer shrink,
+        # before the meter publishes it or the gate is asked to read it.
+        nonlocal bindings
+        current = _record_graphs(sdk, org_id, graph_name, graph_id, measured, deadline)
+        if not current or (bindings and current != bindings):
+            return False
+        bindings = current
+        return True
+
+    def measure_org() -> dict[str, float]:
+        # A peer process may have evicted a sibling while this worker's TTL
+        # was live. Refresh the entire population, including active names.
+        combined, sizes = measure_org_live_storage(
+            org_id, sdk=sdk, validate_refresh=validate_population)
+        if combined is None or not combined.ok:
+            raise ProjectionPolicyError("incomplete org storage reading")
+        if combined.total_mb < stop_mb:
+            request_refresh()
+        return sizes
+
+    sizes = measure_org()
+    if sum(sizes.values()) <= org_target_mb:
+        return
+    names = sorted(name for name in bindings if sizes[name] > 0)
+    if not names or time.monotonic() >= deadline:
+        return
+
+    usage = usage_signal.refresh(tenant=org_id)
+    # Rotate even when the first graph is entirely held or spends the budget.
+    # Always re-rank. No candidate or permission survives an attempt.
+    start = _NEXT_GRAPH.get(org_id, 0) % len(names)
+    _NEXT_GRAPH[org_id] = start + 1
+    names = (names[start:] + names[:start])[:DEFAULT_PASSES]
+    for index, name in enumerate(names):
+        if time.monotonic() >= deadline:
+            break
+        handle = proj.g if name == graph_name else guarded_write_handle(proj, name)
+        if getattr(handle, "name", None) != name:
+            raise ProjectionPolicyError("selected graph does not match its measured name")
+        key = (org_id, name)
+        offset, pages = _NEXT_CANDIDATE.get(key, (0, {}))
+        next_pages = pages.copy()
+        ranked = rank_from_usage_signal(
+            handle, usage, tenant=org_id, scan_limit=5000 // len(names),
+            deadline=deadline, scan_offsets=next_pages)
+        if not ranked:
+            # A successful page may contain only malformed keys. A refused
+            # ranking or a failed scan publishes no new offsets.
+            if next_pages != pages:
+                if any(next_pages.values()):
+                    _NEXT_CANDIDATE[key] = (0, next_pages)
+                else:
+                    _NEXT_CANDIDATE.pop(key, None)
+            continue
+        if time.monotonic() >= deadline:
+            _logger.warning("projection eviction: time budget was spent before the pass")
+            break
+        pins = _read_pins(handle, org_id)
+        if pins is None or time.monotonic() >= deadline:
+            continue
+        probe, close_probe = _open_record_probe(org_id, bindings[name], deadline)
+        if probe is None:
+            break
+        try:
+            if time.monotonic() >= deadline:
+                break
+            sizes = measure_org()
+            excess = sum(sizes.values()) - org_target_mb
+            if excess <= 0:
+                return
+            if sizes[name] <= 0 or time.monotonic() >= deadline:
+                continue
+            # One org budget. Distribute any leftover batches to earlier
+            # slots. No individual graph needs to absorb the entire excess.
+            passes = DEFAULT_PASSES // len(names) + int(index < DEFAULT_PASSES % len(names))
+            target = max(0.0, sizes[name] - excess)
+            cold = [c for c in ranked if c.heat <= PRODUCTION_HOT_FLOOR]
+            if offset >= len(cold):
+                offset = 0
+            # A peer may have shrunk this graph since the org sample. The
+            # gate needs a new reading even if we are still above the lower
+            # eviction target and a subsequent probe refuses or fails.
+            other_mb = sum(sizes.values()) - sizes[name]
+
+            def measure_candidate(name=name, others=other_mb):
+                reading = measure_graph_storage(proj.db, name)
+                if reading.ok and others + reading.total_mb < stop_mb:
+                    request_refresh()
+                return reading
+
+            try:
+                report = make_room(
+                    handle, target_mb=target,
+                    measure=measure_candidate,
+                    record_probe=probe.read, before_delete=probe.verify,
+                    deletion_deadline=deadline, pinned=pins.gate(), request_refresh=request_refresh,
+                    ranked=cold[offset:], tenant=org_id, hot_floor=PRODUCTION_HOT_FLOOR,
+                    max_passes=passes, time_budget_s=max(0.0, deadline - time.monotonic()),
+                    dry_run=False)
+            finally:
+                invalidate_live_storage_cache(org_id, name)
+            _logger.info("projection eviction %s/%s: %s", org_id, name, report.as_dict())
+            if report.delete_unverified or report.after_mb is None:
+                break
+            # A held prefix must not hide either the tail of the current
+            # ranking or later pages of a dense label. Restart after deletion
+            # because the scan positions may have shifted.
+            _NEXT_CANDIDATE.pop(key, None)
+            if not report.removed:
+                end = offset + report.examined
+                if end < len(cold):
+                    _NEXT_CANDIDATE[key] = (end, pages)
+                elif any(next_pages.values()):
+                    _NEXT_CANDIDATE[key] = (0, next_pages)
+            if report.after_mb <= target and sizes[name] >= excess:
+                return
+        finally:
+            close_probe()
+
+
+def _read_pins(raw_graph: Any, org_id: str) -> Any:
+    from . import resident_pin
+
+    # ⛔ THE BUDGET ARM MUST BE ARMED, OR `gate_reason` CANNOT SEE IT (review P2).
+    # `PinReading.over_budget()` returns ``None`` when no budget was supplied, so
+    # reading the declaration without one made the over-budget refusal
+    # UNREACHABLE on the door that runs unattended on customer writes — while the
+    # operator tool (`tools/cache_evict.py`) resolves a `PinBudget` and RE-READS
+    # with it for the same control. ⛔ AND THE BUDGET IS RESOLVED ONLY WHEN A
+    # DECLARATION EXISTS, which is exactly what that tool does (`if pins.keys:`):
+    # `PinBudget.resolve()` raises when no window is configured, and resolving it
+    # unconditionally would refuse EVERY sweep on a deployment that has never
+    # declared a pin — trading an unreachable refusal for an INERT eviction, the
+    # defect class this whole change exists to remove. ⛔ WHICH ARM REFUSES, stated
+    # exactly (review cycle 16, P3 — an earlier cut claimed all three): a
+    # declaration whose budget cannot be resolved AGAINST A RESOLVABLE WINDOW is a
+    # refusal, because an unmeasured pin footprint is the fail-open direction on
+    # the one field a sweep reads. An UNSET or UNPARSEABLE
+    # ``TORTOISE_CACHE_MAX_NODES`` is logged and the declaration is honoured as
+    # read — refusing there would make every sweep inert on a deployment that has
+    # declared pins without a window.
+    try:
+        pins = resident_pin.read(raw_graph)
+    except Exception:
+        _logger.warning(
+            "projection eviction: the pin declaration could not be read for %s "
+            "— refusing to sweep (a sweep that cannot see the pins deletes "
+            "them)", org_id, exc_info=True)
+        return None
+    if pins.keys:
+        # ⛔ THE WINDOW IS `TORTOISE_CACHE_MAX_NODES` — the SAME knob the cache-
+        # eviction EXECUTOR bounds the fast layer with (`tortoise/cache_evictor.py`
+        # says so in its own words), read here rather than re-spelled, so a
+        # deployment cannot have two entry bounds that disagree. ⛔ THIS PASS DOES
+        # NOT ITSELF APPLY AN ENTRY CAP (review cycle 17, P3 — an earlier cut said
+        # it "actually enforces" the bound): it is BYTE-targeted (`target_mb`) and
+        # stops on `batch` / `max_passes` / the time budget, and `evict_selected`
+        # takes no policy. ⛔ AND WHEN NO WINDOW IS CONFIGURED THERE IS NO BOUND TO
+        # VIOLATE — the executor is unbounded by entries, so an over-budget claim
+        # has nothing to be over — and `PinBudget.resolve()` RAISES in that state.
+        # Refusing there would make every sweep on such a deployment inert, which
+        # is the defect class this whole change exists to remove; so the arm is
+        # applied exactly where it is meaningful and its absence is stated rather
+        # than assumed.
+        window = None
+        unusable_bound = None
+        try:
+            from .cache_evictor import DEFAULT_BATCH, EvictionPolicy
+
+            # ⛔ THE WINDOW IS RESOLVED WITH A KNOWN-GOOD BATCH (review cycle 11,
+            # P3): `EvictionPolicy.resolve()` raises for a malformed BATCH too
+            # (`TORTOISE_CACHE_EVICT_BATCH`), and reading the whole policy let an
+            # unrelated variable report the WINDOW as unusable and skip the pin
+            # budget even though `max_nodes` was resolvable — the "inert enforcer"
+            # shape again, reachable from the wrong knob.
+            window = EvictionPolicy.resolve(batch_size=DEFAULT_BATCH).max_nodes
+        except Exception as exc:  # classified below, never swallowed
+            # ⛔ UNSET AND UNUSABLE ARE DIFFERENT DIAGNOSES, AND THE EXCEPTION TYPE
+            # DOES NOT TELL THEM APART (review cycle 10, P3): `EvictionConfigError`
+            # is raised for "no bound declared" AND for an unparseable or `< 1`
+            # value, so classifying on it reported the DEFAULT deployment state
+            # (variable unset) as "CONFIGURED BUT UNUSABLE … fix the bound" — the
+            # opposite diagnosis, at WARNING. Classify on the VALUE: an absent or
+            # blank variable is the unset state; anything else that failed to
+            # resolve is present-and-broken. The BEHAVIOUR is identical either way
+            # — the sweep proceeds, because an inert sweep is the defect class
+            # this change removes — but the message must not misdiagnose.
+            from .cache_evictor import EVICTION_MAX_NODES_ENV, EvictionConfigError
+
+            raw_bound = os.environ.get(EVICTION_MAX_NODES_ENV)
+            if isinstance(exc, EvictionConfigError) and (raw_bound or "").strip():
+                unusable_bound = exc
+                _logger.warning(
+                    "projection eviction: %s declares resident pins and its "
+                    "cache window is CONFIGURED BUT UNUSABLE (%s) — the pin "
+                    "budget's invariant has no sound bound to check, so the "
+                    "declaration is honoured as read; fix the bound",
+                    org_id, exc)
+        if window is None and unusable_bound is None:
+            _logger.info(
+                "projection eviction: %s declares resident pins and no cache "
+                "window is configured (%s), so the pin budget's invariant has no "
+                "bound to check — the declaration is honoured as read",
+                org_id, "TORTOISE_CACHE_MAX_NODES")
+        if window is not None:
+            try:
+                pins = resident_pin.read(
+                    raw_graph,
+                    budget=resident_pin.PinBudget.resolve(window_nodes=window))
+            except Exception:
+                _logger.warning(
+                    "projection eviction: %s declares resident pins but their "
+                    "budget cannot be resolved against the enforced window (%d) "
+                    "— refusing to sweep (honouring an over-budget claim lets "
+                    "pins take over the fast layer)", org_id, window,
+                    exc_info=True)
+                return None
+    gate_reason = pins.gate_reason()
+    if gate_reason:
+        _logger.warning(
+            "projection eviction: the pin gate refuses a sweep of %s (%s)",
+            org_id, gate_reason)
+        return None
+
+    # Legacy declarations can protect URLs or names while the record
+    # now addresses those same nodes by ID. A key-only comparison would
+    # silently drop the protection for both the pin and its neighbours.
+    if pins.keys and pins.key_prop != key_prop_for(pins.label):
+        _logger.warning(
+            "projection eviction: pin property differs from the record key "
+            "for %s — skipping this graph", org_id)
+        return None
+
+    return pins

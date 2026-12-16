@@ -617,7 +617,9 @@ class TestBindFailClosed:
         assert out == []  # the event role is never processed
         assert _edge(sdk, pid) == []
         r = sdk._get_proj().g.query(
-            "MATCH (:Point {id:$p})-[r]->() RETURN count(r) > 0",
+            "MATCH (:Point {id:$p})-[r]->() "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+            "RETURN count(r) > 0",
             params={"p": pid}).result_set
         assert r[0][0] is False
 

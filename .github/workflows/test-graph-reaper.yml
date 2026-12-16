@@ -23,16 +23,23 @@ name: test-graph-reaper
 # where someone would be tempted to add it "just for the noisy ones". A graph the
 # tool refuses stays refused, and is REPORTED (see DURABLE LOG).
 #
-# CADENCE — every 15 minutes (`*/15 * * * *`), and the arithmetic is the leak's:
-# the measured burst was 109 graphs / 90 min ≈ 1.2 graphs/min, so a 96-run day
-# bounds a burst's resident cost at ~18 graphs ≈ 26 MB between sweeps (1.46 MB per
+# CADENCE — every 30 minutes (`*/30 * * * *`), and the arithmetic is the leak's:
+# the measured burst was 109 graphs / 90 min ≈ 1.2 graphs/min, so a 48-run day
+# bounds a burst's resident cost at ~36 graphs ≈ 53 MB between sweeps (1.46 MB per
 # graph, measured by DELETE — the create-probe's 346 KiB is a false negative, see
-# the tool's docstring). Hourly would let a burst bank ~70 graphs ≈ 100 MB against
-# a 1 GB instance that already carried 138. GitHub does not guarantee a scheduled
-# run's punctuality (it may be delayed, and a run may be skipped under load), so
-# the cadence is a bound the sweep needs, not a promise: a DELAYED run only means
-# a larger next batch, which is why the band below is checked on the count and not
-# on the clock.
+# the tool's docstring). That is ~5.5x under the 200-graph / 292 MB resident band
+# this workflow enforces, i.e. the band is reached by under 3 hours (200 ÷ 1.2
+# graphs/min ≈ 167 min) of UNBROKEN burst, not by one skipped tick. The original 15-minute cadence (96 runs/day,
+# ~18 graphs) bought ~26 MB of additional headroom (18 graphs x 1.46 MB) and cost a
+# hosted-runner wake
+# every quarter hour — #15851 measured 642 runs in 7 days and moved every internal
+# housekeeping cron UP one tick to take the free half. Hourly was rejected on the
+# same arithmetic (~70 graphs ≈ 100 MB against a 1 GB instance that already
+# carried 138); 30 minutes is deliberately the midpoint, not the cheapest tick.
+# GitHub does not guarantee a scheduled run's punctuality (it may be delayed, and
+# a run may be skipped under load), so the cadence is a bound the sweep needs, not
+# a promise: a DELAYED run only means a larger next batch, which is why the band
+# below is checked on the count and not on the clock.
 #
 # THE RESIDENT BAND (stated, checked every run):
 #   * `reapable` after the run = 0 — the sweep's own invariant, measured by a
@@ -56,7 +63,9 @@ name: test-graph-reaper
 #                                 reported as measured, never as a per-graph cost.
 #   verify  `--json`            → the post-run dry run. Its `reapable` count is
 #                                 the invariant above: 0 means the deletions took.
-# All three JSON documents are uploaded as a per-run artifact (90-day retention),
+# All three JSON documents are uploaded as a per-run artifact (7-day retention,
+# #15851 — the window is a billing lever, not a durability one: anything a human
+# must act on is ALSO filed as an issue below),
 # and the SAME numbers are written into the job summary. That is what makes a
 # `refused-unresolved` an entry in a record instead of a line someone had to be
 # watching for — with a stated residual: an artifact expires, so a finding is
@@ -77,7 +86,7 @@ name: test-graph-reaper
 #     is the `total == 0` guard's mirror image: a restored/empty project or a key
 #     scoped elsewhere turns every graph into an unresolved orphan, so `reapable`
 #     is 0 and the total is healthy while the sweep deletes nothing forever —
-#     green, every 15 minutes. A CLUSTER of orphans (some, not all) is the tool
+#     green, on every tick. A CLUSTER of orphans (some, not all) is the tool
 #     working as designed. ⛔ ALL of them being unresolved is NOT on its own a
 #     fault: the reserved control-plane graphs (`tortoise`, `registry_*`) are
 #     `refused-unresolved` BY DESIGN — `classify_graph` refuses them before any
@@ -131,7 +140,7 @@ name: test-graph-reaper
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       execute:
@@ -518,10 +527,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-graph-reaper-${{ github.run_id }}-${{ github.run_attempt }}
-          # 90 days is the maximum this repo's plan allows; a finding that
-          # outlives it is filed as an issue by the step below, so nothing that
-          # needs a human depends on the retention window.
-          retention-days: 90
+          # 7 days (#15851; was 90). This is a */30 cron producing three JSON
+          # reports per run — 90 days of them was ~4,300 artifacts of pure billing.
+          # A finding that outlives the window is filed as an issue by the step
+          # below, so nothing that needs a human depends on the retention window.
+          retention-days: 7
           # ⛔ `error`, never `warn`: the artifact IS the durable log, so a green run
           # that uploaded nothing is the fail-open shape this step exists to close.
           # The verdict reds anyway when no pass ran, so the two agree.
@@ -585,7 +595,7 @@ jobs:
           lines += [
               "",
               "The per-run plan / execute / verify JSON reports are attached to the",
-              "workflow run (artifact, 90-day retention).",
+              "workflow run (artifact, 7-day retention since #15851).",
               "",
               "Remediation: `docs/runbook/14559-test-graph-reaper.md`.",
               "",

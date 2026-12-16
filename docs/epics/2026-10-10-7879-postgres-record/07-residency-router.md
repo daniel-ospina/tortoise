@@ -143,7 +143,8 @@ cannot see comes back as a NODE with its content, labelled `residency: "faulted-
 instead of an empty subgraph. ⛔ It does not consult `TORTOISE_RECORD_SERVE`: the
 licence is the marker's `not-hot`, which already means *"ask the record"* (§17.3),
 and gating it on a second switch would make an armed marker silently stop faulting
-in. A seed naming `Event`/`Source` is not faulted in yet — parity (`#9721`) and the
+in. A seed naming `Event`/`Source` is not faulted in yet — parity (`Event` #15940,
+`Source` #9710) and the
 `Source` addressing residual decide that, not a loop bound.
 
 ## 6. Not a fifth status term, and not the sufficiency router

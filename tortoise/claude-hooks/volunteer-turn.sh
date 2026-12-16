@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# tortoise-hook-version: 14
 # Tortoise per-turn volunteering-memory injection (epic #2080 end-state seams).
 #
 # UserPromptSubmit-style hook for the Claude-hooks-compatible harness family
@@ -35,6 +36,15 @@
 #     reader misses it and would hand the reflex the raw JSON envelope.
 # A non-JSON stdin is still accepted as a raw text blob (older harnesses).
 set -euo pipefail
+
+# 0ms kill-switch fast-path (#15816): TORTOISE_INJECT falsy or
+# TORTOISE_VOLUNTEER_DISABLE truthy skips per-turn injection with zero spawns.
+case "${TORTOISE_INJECT:-}" in
+  0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) exit 0 ;;
+esac
+case "${TORTOISE_VOLUNTEER_DISABLE:-}" in
+  1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) exit 0 ;;
+esac
 
 # ── The interpreter guard (#4848) ─────────────────────────────────────────
 # BEGIN tortoise-interp-guard (#4848)
@@ -334,10 +344,14 @@ _record_breadcrumb() {
 HARNESS="${1:-codex}"
 IN="$(cat)"
 
-# ── Extract the user prompt from the hook input ──────────────────────────
-PROMPT=""
+# ── Extract validated SESSION_ID + JSON-wrapped PROMPT in one python3 call ─
+# Wrapping the user prompt via `json.dumps(...)` guarantees user prompt text
+# can never parse as a `{window, ...}` control dict (#15819/#15948).
+SESSION_ID=""
+PROMPT_JSON=""
 if [ -n "$IN" ]; then
-  PROMPT="$(printf '%s' "$IN" | python3 -c '
+  if command -v python3 >/dev/null 2>&1; then
+    EXTRACTED="$(printf '%s' "$IN" | python3 -c '
 import sys
 # CWE-427: drop the process cwd before importing `json` — `python -c` puts cwd
 # at sys.path[0], so a planted ./json.py in the session workspace would execute
@@ -345,29 +359,55 @@ import sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 import json
 
+raw = sys.stdin.read()
+sid = ""
+prompt = ""
+is_hook_dict = False
 try:
-    d = json.load(sys.stdin)
+    d = json.loads(raw)
 except Exception:
-    sys.exit(0)  # not JSON — caller falls back to the raw stdin text
+    d = None
 if isinstance(d, str):
-    print(d)
+    prompt = d
 elif isinstance(d, dict):
-    p = d.get("prompt") or d.get("userPrompt") or ""
-    if not p:
-        # Cline nests it: {"userPromptSubmit": {"prompt": "…"}}
-        # (hooks.proto `UserPromptSubmitData user_prompt_submit = 12`).
-        ups = d.get("userPromptSubmit")
-        if isinstance(ups, dict):
-            p = ups.get("prompt") or ""
+    ups = d.get("userPromptSubmit") if isinstance(d.get("userPromptSubmit"), dict) else {}
+    if any(k in d for k in ("prompt", "userPrompt", "userPromptSubmit", "window")):
+        is_hook_dict = True
+    for cand in (
+        d.get("session_id"), d.get("sessionId"), d.get("taskId"),
+        ups.get("session_id"), ups.get("sessionId"), ups.get("taskId"),
+    ):
+        if isinstance(cand, str) and cand.strip():
+            sid = cand.replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
+            break
+    p = d.get("prompt") or d.get("userPrompt") or ups.get("prompt") or ""
     if isinstance(p, str):
-        print(p)
+        prompt = p
+if not is_hook_dict and not prompt:
+    prompt = raw
+prompt = prompt.replace("\r", "")[:15000]
+if not prompt.strip():
+    sys.exit(0)
+print(sid)
+print(json.dumps(prompt))
 ' 2>/dev/null || true)"
-fi
-if [ -z "$PROMPT" ]; then
-  PROMPT="$IN"
-fi
-PROMPT="$(printf '%s' "$PROMPT" | tr -d '\r' | head -c 15000 || true)"
-if [ -z "$(printf '%s' "$PROMPT" | tr -d '[:space:]')" ]; then
+    if [ -z "$EXTRACTED" ]; then
+      exit 0
+    fi
+    SESSION_ID="${EXTRACTED%%$'\n'*}"
+    PROMPT_JSON="${EXTRACTED#*$'\n'}"
+    if [ -z "$(printf '%s' "$PROMPT_JSON" | tr -d '[:space:]')" ]; then
+      exit 0
+    fi
+  else
+    # Fallback strictly when python3 is unavailable on PATH
+    PROMPT_FALLBACK="$(printf '%s' "$IN" | tr -d '\r' | head -c 15000 || true)"
+    if [ -z "$(printf '%s' "$PROMPT_FALLBACK" | tr -d '[:space:]')" ]; then
+      exit 0
+    fi
+    PROMPT_JSON="$PROMPT_FALLBACK"
+  fi
+else
   exit 0
 fi
 
@@ -518,9 +558,13 @@ if [ -z "$REFLEX_ERR" ]; then
 fi
 trap 'rm -f "$REFLEX_ERR"' EXIT
 
-BLOCK=""
+VOL_ARGS=("volunteer" "--auto" "--harness" "$HARNESS" "--json")
+if [ -n "$SESSION_ID" ]; then
+  VOL_ARGS+=("--session-id=${SESSION_ID}")
+fi
+RAW_OUT=""
 if [ -n "$TORTOISE_BIN" ]; then
-  BLOCK="$(printf '%s' "$PROMPT" | "$TORTOISE_BIN" volunteer 2>"$REFLEX_ERR" || true)"
+  RAW_OUT="$(printf '%s' "$PROMPT_JSON" | "$TORTOISE_BIN" "${VOL_ARGS[@]}" 2>"$REFLEX_ERR" || true)"
 else
   # Module fallback: run the resolved checkout via ``-c``. The path travels
   # via ENV and is prepended INSIDE the ``-c`` source — never via ``-m``
@@ -529,25 +573,77 @@ else
   # the user and its stdout is injected into the model context, CWE-427)
   # and never string-interpolated into the source (a quote in the path must
   # not inject code).
-  BLOCK="$(printf '%s' "$PROMPT" | \
-    "$PYTHON_BIN" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' "$TORTOISE_MODULE" volunteer 2>"$REFLEX_ERR" || true)"
+  RAW_OUT="$(printf '%s' "$PROMPT_JSON" | \
+    "$PYTHON_BIN" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' "$TORTOISE_MODULE" "${VOL_ARGS[@]}" 2>"$REFLEX_ERR" || true)"
 fi
 # Relay the #2369 endpoint-mode note (marker-filtered; only emitted on
 # hosted-against-file runs) to the hook's stderr for the harness log.
 if [ -s "$REFLEX_ERR" ]; then
   grep -F "tortoise: hosted-mode note:" "$REFLEX_ERR" >&2 || true
 fi
+if [ -z "$(printf '%s' "$RAW_OUT" | tr -d '[:space:]')" ]; then
+  exit 0
+fi
+
+# ── Parse --json contract once (raw output via env — safe for quotes/newlines).
+#    Handles --json contract (with policy_disabled / status=="error" silence
+#    and visibility=="marker" metadata) AND plain-text fallback for stubs (#15816).
+export TORTOISE_VOLUNTEER_RAW="$RAW_OUT"
+PARSED_META="$("$PY3" -c "
+import sys
+sys.path[:] = [p for p in sys.path if p and p != '.']
+import json, os
+raw = os.environ.get('TORTOISE_VOLUNTEER_RAW', '')
+block = raw
+vis = 'silent'
+ptr_count = 0
+try:
+    parsed = json.loads(raw)
+    if isinstance(parsed, dict):
+        if parsed.get('policy_disabled') or parsed.get('status') == 'error':
+            raise SystemExit(0)
+        deg = parsed.get('degraded_reason')
+        if isinstance(deg, str) and deg.strip():
+            sys.stderr.write('tortoise: volunteer degraded: ' + deg.strip() + '\n')
+        if 'block' not in parsed:
+            raise SystemExit(0)
+        block = parsed.get('block') or ''
+        vis = parsed.get('visibility') or 'silent'
+        ptrs = parsed.get('pointers')
+        if isinstance(ptrs, list):
+            ptr_count = len(ptrs)
+except ValueError:
+    block = raw
+if not isinstance(block, str) or not block.strip():
+    raise SystemExit(0)
+print(vis + '|' + str(ptr_count))
+sys.stdout.write(block)
+" || true)"
+if [ -z "$PARSED_META" ]; then
+  exit 0
+fi
+HEADER_LINE="${PARSED_META%%$'\n'*}"
+if [ "$HEADER_LINE" = "$PARSED_META" ]; then
+  exit 0
+fi
+BLOCK="${PARSED_META#*$'\n'}"
+VIS="${HEADER_LINE%%|*}"
+PTR_COUNT="${HEADER_LINE#*|}"
 if [ -z "$(printf '%s' "$BLOCK" | tr -d '[:space:]')" ]; then
   exit 0
 fi
 
 # ── Emit the per-harness hook output contract (block via env — safe for
-#    quotes/backslashes/newlines) ─────────────────────────────────────────
+#    quotes/backslashes/newlines).
 export TORTOISE_VOLUNTEER_BLOCK="$BLOCK"
+export TORTOISE_VOLUNTEER_HARNESS="$HARNESS"
+export TORTOISE_VOLUNTEER_VIS="$VIS"
+export TORTOISE_VOLUNTEER_PTR_COUNT="$PTR_COUNT"
 case "$HARNESS" in
   claude|codex|devin)
     # Claude-hooks-shaped: hookSpecificOutput.additionalContext (Codex
     # UserPromptSubmit and Devin hooks.v1 use the identical contract).
+    # Claude Code also renders top-level systemMessage when visibility=="marker".
     "$PY3" -c "
 import sys
 # CWE-427: -c puts the cwd at sys.path[0], so a planted ./json.py or ./os.py
@@ -559,9 +655,20 @@ import sys
 # three bogus commands here on every prompt.
 sys.path[:] = [p for p in sys.path if p and p != '.']
 import json, os
-print(json.dumps({'hookSpecificOutput': {
+block = os.environ.get('TORTOISE_VOLUNTEER_BLOCK', '')
+harness = os.environ.get('TORTOISE_VOLUNTEER_HARNESS', '')
+vis = os.environ.get('TORTOISE_VOLUNTEER_VIS', 'silent')
+try:
+    ptr_count = int(os.environ.get('TORTOISE_VOLUNTEER_PTR_COUNT', '0'))
+except ValueError:
+    ptr_count = 0
+out = {'hookSpecificOutput': {
     'hookEventName': 'UserPromptSubmit',
-    'additionalContext': os.environ.get('TORTOISE_VOLUNTEER_BLOCK', '')}}))
+    'additionalContext': block}}
+if harness == 'claude' and vis == 'marker':
+    label = '1 memory' if ptr_count == 1 else (str(ptr_count) + ' memories' if ptr_count > 0 else 'memory')
+    out['systemMessage'] = 'Tortoise recalled ' + label
+print(json.dumps(out))
 " 2>/dev/null || true
     ;;
   cline)

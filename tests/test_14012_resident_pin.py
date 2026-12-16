@@ -104,12 +104,11 @@ class _FakeGraph:
         self.statements.append(statement)
         params = params or {}
 
-        if "MATCH (n:Meta {key:$key}) RETURN n.label, n.key_prop, n.keys" in statement:
+        if "MATCH (n:Meta {key:$key}) WITH n LIMIT 2" in statement:
             entry = self.meta.get(params["key"])
-            if entry is None:
-                return _Result([])
-            return _Result([[entry.get("label"), entry.get("key_prop"),
-                             entry.get("keys")]])
+            pins = [] if entry is None else [[entry.get("label"), entry.get("key_prop"),
+                                               entry.get("keys")]]
+            return _Result([[pins]])
 
         if "MERGE (n:Meta {key:$key}) SET n += $props" in statement:
             self.meta.setdefault(params["key"], {}).update(params["props"])
@@ -131,7 +130,7 @@ class _FakeGraph:
                     sorted(nbrs),
                     [self.nodes[i]["id"] for i in sorted(nbrs) if "id" in self.nodes[i]],
                 ])
-            return _Result(rows)
+            return _Result([[rows]])
 
         # ⛔ The label count MUST be matched before the bare count: `"MATCH (n) RETURN
         # count(n)"` is a substring of neither, but the bare form would otherwise be
@@ -986,7 +985,7 @@ class _LabelledGraph(_FakeGraph):
                         if self.nodes[i].get("label", "Point") == label}
                 rows.append([key, sorted(nbrs),
                              [self.nodes[i].get("id") for i in sorted(nbrs)]])
-            return _Result(rows)
+            return _Result([[rows]])
         return super().query(statement, params=params)
 
 

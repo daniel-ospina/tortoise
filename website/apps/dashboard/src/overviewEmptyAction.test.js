@@ -159,8 +159,8 @@ test('#3890 wiring: the D5 empty state renders the guarded action (no inline des
   // (the count alone leaves any single deletion green):
   assert.match(mainJsx, /const section = resolveSectionHash\(h\)\n\s*if \(section\) return section\.tab/,
     'initialTab must resolve a section hash (middle-click / new-tab / shared URL)')
-  assert.match(mainJsx, /React\.useRef\(resolveSectionHash\(landingHash\)\)/,
-    'the pending route must be seeded from the landing hash (cold-load focus)')
+  // The account-switch browser flow checks actual focus on a cold section link
+  // and navigation away from it before the dashboard changes accounts.
   assert.match(mainJsx, /const section = resolveSectionHash\(window\.location\.hash\)\n\s*if \(section && section\.tab === tab\) return/,
     'the tab-sync effect must preserve a section deep-link for its own tab')
   assert.match(mainJsx, /focusDeepLinkTarget\(document, route\.sectionId\)/,

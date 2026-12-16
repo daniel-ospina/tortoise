@@ -1469,26 +1469,29 @@ def endpoint_permits_operator_promotion(
 #: ``ranking.resolve_contested_relevance`` — each of which used to spell
 #: ``coalesce(id, eventId)`` inline with nothing pinning them together.
 #:
-#: ``id`` FIRST, deliberately, and it DIVERGES from
-#: ``projection._CANONICAL_ENTITY_ID_PROPS`` (which names ``eventId`` as the
+#: ``id`` FIRST, deliberately. It used to DIVERGE from
+#: ``projection._CANONICAL_ENTITY_ID_PROPS`` (which named ``eventId`` as the
 #: Event family's PRIMARY identity key) and from
-#: ``consistency._graph_view_key`` (eventId first for ``Event``): those answer
+#: ``consistency._graph_view_key`` (eventId first for ``Event``): those answered
 #: "which key identifies this node for the graph view", this answers "which key
-#: does a READ hand back". ``id`` is the right answer for the second because the
-#: belief fold addresses an Event's belief BY ``id`` (#7936), and
-#: ``session_indexer`` writes ``eventId`` only — which is the case the second key
-#: exists for.
+#: does a READ hand back". #15734 removed the divergence — ``id`` is the
+#: canonical key for every epistemic label, ``eventId`` is the Event's mirrored
+#: read alias, and both registries above now say ``id`` too. This tuple keeps
+#: ``eventId`` as the SECOND entry, because it is the alias a pre-#15734 node
+#: carries and the value a caller may still hold.
 #:
 #: ⛔ The coalesced value is NOT a unique identity, and must not be used as one.
-#: ``_upsert_event`` sets ``id = eid`` on the plain path, but
-#: ``_event_guarded_merge``'s SUFFIX branch MERGEs on the suffixed ``eventId``
-#: while ``id`` keeps the CANDIDATE — so two distinct Events both coalesce to the
-#: candidate value. The cross-key shape ``consistency`` already models (#8879:
-#: ``:Event {id:'X'}`` beside ``:Event {eventId:'X'}``) collides the same way.
-#: Use this for DISPLAY and for handing a value back to a caller; use ``id(n)``
-#: (the internal node id) for every COMPARISON (a self-reference guard) and every
-#: DEDUPE key. Both bugs are recorded: a value-collision silently dropped a real
-#: counter-claim, and a value-collision dedupe dropped a distinct Event row.
+#: Pre-#15734 graphs could hold ``:Event {id:'X'}`` beside ``:Event
+#: {eventId:'X'}`` (the cross-key shape ``consistency`` models, #8879), and the
+#: SUFFIX branch could mint two Events sharing one ``id``. #15734 fixed those
+#: WRITERS and heals the legacy nodes on graph open
+#: (``projection._heal_event_identity``); the coalesce is kept for anything read
+#: before that heal runs. Use this for DISPLAY and for handing a value back to a
+#: caller; use ``id(n)`` (the internal node id) for every COMPARISON (a
+#: self-reference guard) and every DEDUPE key. Both historical bugs are recorded
+#: because a read path that resumes trusting the coalesced value as unique
+#: re-creates them: a value-collision silently dropped a real counter-claim, and
+#: a value-collision dedupe dropped a distinct Event row.
 EPISTEMIC_ID_KEYS = ("id", "eventId")
 
 

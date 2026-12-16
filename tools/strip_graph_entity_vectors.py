@@ -67,8 +67,10 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     call, so the requirement this gate enforces is **every declared writer of the label
     asks the gate** — not "the fold does". The gate therefore refused all four entity
     labels until `#13854` closed them, and it refused `:Point` on TWO INDEPENDENT arms until
-    `#14552` closed the WRITER one (the COVERAGE arm still refuses — see below): the coverage
-    verdict (which measured a shortfall when this paragraph was written, and is measured
+    `#14552` (PR `#14567`) closed the WRITER one (the COVERAGE arm refused too, and since
+    `#14560` its verdict is a MEASUREMENT rather than an impossibility — ⛔ do not read it as a
+    standing refusal; the coverage-prong note below states the mechanism and its pins):
+    the coverage verdict (which measured a shortfall when this paragraph was written, and is measured
     afresh on every run: `#14560` has since made the `operator` conjunct satisfiable, and
     `point`'s own count is whatever that run measures) and the writer census, which named two
     of its four declared writers that had to keep the copy —
@@ -80,8 +82,8 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     label's coverage verdict and was reverted on review: that verdict is
     `record_vectors >= graph_vectors` over a LABEL, so blanking on it wrote those turns'
     vectors to NEITHER store. ⛔ `#14552` CLOSED THE WRITER ARM WITHOUT REVERSING THAT
-    FINDING, and left the COVERAGE arm open: the label aggregate is still never the whole
-    answer — the pass-1b SNAPSHOT RESTORE asks the record about the ids it is about to write
+    FINDING: each writer asks per ROW instead of only per LABEL, because the aggregate is
+    still never the whole answer — the pass-1b SNAPSHOT RESTORE asks the record about the ids it is about to write
     (`record_read.point_vector_keys`, one bounded read) and asks the label predicate
     (`mirror_required("point")`) only about an id the record ANSWERS, while the capture asks
     the label predicate per row on the lane where the record is
@@ -105,8 +107,11 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     TO THE `operator` CONJUNCT, and stated that way on purpose: `label_write_gate('Point')`
     ANDs every entity type addressing the label (`point` and `operator`), so this change
     removes ONE of the two reasons the coverage arm could refuse — what still refuses
-    `:Point` is whatever the OTHER conjunct and the writer census answer on the run in front
-    of you, measured per run and never assumed from this paragraph. The writer half is
+    `:Point` is whatever those conjuncts MEASURE on the run in front of you. The writer census
+    does not refuse this label at all any more (it is EMPTY, `#14552`), and NEITHER conjunct
+    refuses STRUCTURALLY: `operator` refuses only where the run measures the record short of
+    the operator slice (or the count unmeasurable), `point` only where it measures short of
+    the whole label. Measured per run, never assumed from this paragraph. The writer half is
     `#14552`'s subject: two declared `:Point` writers must keep the copy on the lanes where it
     is the sole carrier (`tortoise.sdk::_write_capture_turns`,
     `tortoise.projection::_rebuild_all_replay`).
@@ -140,27 +145,39 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     construction anyway — the live set no longer matches the plan and the re-run refuses
     with ``REFUSE_PLAN_STALE`` rather than stripping twice.
 ``REFUSE_TARGET_UNPARSEABLE``
-    The graph target's userinfo boundary cannot be determined, so no credential-free
-    fingerprint of it exists — see `uri_fingerprint`. Exit is ``2``. ⛔ Refused rather
-    than guessed because the two halves of the requirement cannot both be met on an
-    ambiguous URI: cutting at the last ``@`` keeps the password out of the plan but can
-    DROP the host, and dropping the host makes two different targets compare EQUAL, which
-    is a fail-open on the very check that stops a plan approved against production from
-    executing against staging. FOUR SHAPES reach it, with two different remedies:
+    The graph target cannot be named as a credential-free fingerprint of the address the
+    executor will dial — see ``uri_fingerprint``. Exit is ``2``. The key is derived from
+    the SAME ``urlparse`` fields ``resolve_db_endpoint`` /
+    ``FalkorProjection.from_uri`` use (host, port, path), so two distinct targets never
+    compare equal and a rotated credential on
+    the same address is still the same target. FOUR SHAPES reach it:
 
-    * an ``@`` after the first ``/`` (a password containing ``/``, or an ``@`` inside the
-      graph name) — percent-encode the credential (``/`` → ``%2F``), or pass the NAME out
-      of band with ``--graph-name`` (percent-encoding a name silently targets a different
-      graph);
-    * a ``?``/``#`` before the last ``@`` where no ``host:port`` follows it — the authority
-      cannot be separated from the credential; percent-encode ``?`` → ``%3F``, ``#`` →
-      ``%23``;
+    * an authority that is not a dialable ``host[:port]`` — its port does not cast to a
+      number (``docker://:pa/ss@host:6379/g``, a raw ``/`` in the password, which the
+      resolver's own port cast also raises on; ``docker://:hunter2``;
+      ``docker://:hunter2:6379``; ``docker://admin:1234@:pa``), the port is out of range,
+      or the authority is malformed. If the credential contains a raw delimiter,
+      percent-encode it (``/`` → ``%2F``, ``?`` → ``%3F``, ``#`` → ``%23``, ``@`` →
+      ``%40``); otherwise correct the authority so it parses as ``host[:port]``;
+    * an authority that names NO host (``docker://``, ``docker://?x``, ``docker://:6379``,
+      ``docker://user@:6379``, ``docker://user@``) — its port casts, but ``hostname`` is
+      None, so the resolver substitutes ``localhost`` and returning the URI's own text
+      would name a target the run does not dial. Pass a real host (or a bare
+      ``--db-path``);
     * userinfo on a target written without a scheme separator (``docker::pw@host:6379/g``),
-      which would otherwise be passed through verbatim as a db path;
-    * a CREDENTIAL WITH NO ``@`` at all (``docker://:pw``, ``docker://user:pw``,
-      ``docker://:pw:6379``) and an empty authority (``docker://``) — the shapes a
-      copy-paste that drops the ``@host`` tail produces, which the canonical masker
-      redacts as unrecognised and which used to be returned VERBATIM as the host.
+      which would otherwise be passed through verbatim as a db path. Write the target with
+      its scheme separator (or pass a bare ``--db-path``) so a credential-free fingerprint
+      can be derived;
+    * an ``@`` after the first ``/`` (``docker://prod:6379/a@b``,
+      ``docker://u:12/ss@prod:6379/g``, ``docker://user:12/TOPSECRET?@prod:6379/g``) —
+      it is either an ``@`` inside the graph name/query or the tail of a raw ``/``
+      password whose pre-slash head casts as a port, and nothing in the URI distinguishes
+      the readings; rendering the parsed fields would echo the credential. If the ``@``
+      is in the graph name, omit the path from the URI and pass the name with
+      ``--graph-name`` (percent-encoding it would target a different graph, since the
+      resolver does not percent-decode the path); if it is part of a credential,
+      percent-encode the credential (``/`` → ``%2F``, ``?`` → ``%3F``, ``#`` → ``%23``,
+      ``@`` → ``%40``).
 ``REFUSE_WRITE_FAILED``
     A removal statement raised AFTER at least one batch had already been stripped. Exit is
     ``6``, not ``2``: the graph is PART-STRIPPED, and the only correct next action is to
@@ -177,10 +194,11 @@ not mistake it for the others:
 
 1. **Structural impossibility (⭐, NOT implemented here).** One seam that refuses `embedding`
    for a retired label, being the only path that can put a property on a node — the gate would
-then have nothing to prove. `#13826` is its partial form (writers ask a gate at RUNTIME), and
-   until that lands, `#13806`'s population — the writers that never consult ANY gate, measured
-   at Object 2/3, Subject 2/3, Event 9/9 — is **not closed by this tool**, and no amount of
-   scanner quality can close it. That is `#13826`'s wiring, never a relaxation here.
+   then have nothing to prove. That seam is still not implemented, and this tool never claims
+   it. Its runtime approximation — "every declared writer asks a gate at RUNTIME" (`#13826`)
+   — HAS landed (`#13854` closed it), which is why `#13806`'s population (the writers that
+   never consult ANY gate, measured at Object 2/3, Subject 2/3, Event 9/9 when that was
+   written) is now ZERO, with the last two closed on `:Point` by `#14552`.
 2. **Fail-closed polarity (✅ IMPLEMENTED).** `gated=True` only for a stop arm the scanner can
    PROVE places nothing: an ALLOW-LIST of key shapes (`_stop_arm_key_values` and the resolvers
    beside it) that each answer with the set of strings they can produce, and **a shape no arm
@@ -390,12 +408,31 @@ redundant MIRROR — not a reason to keep it. ⛔ **AND SINCE `#14552` THE PLAN 
 REFUSES `:Point` ON THE WRITER ARM**: all four declared writers ask the gate, the two that
 keep the copy on their own lanes do so on a STATED sole-copy branch (the capture writes a
 turn's vector exactly where the record cannot hold that turn; the pass-1b restore writes one
-exactly where the record answers no vector for that id), and both are pinned by tests. The
-remaining refusal is the COVERAGE verdict — `operator`'s graph denominator is the whole
-`:Point` label, so it is unreachable while a plain point carries an embedding — which is an
-operator act, not a backfill. The tool's refusals are otherwise unchanged: it will not
-strip `:Point` unless the record's coverage for `point`/`operator` MEASURES true in this
-process. The population remains
+exactly where the record answers no vector for that id), and both are pinned by tests.
+
+⛔ **AND THE COVERAGE ARM IS MEASURABLE FOR THIS LABEL TOO — DO NOT READ IT AS A PERMANENT
+REFUSAL.** This paragraph used to say the opposite, that the coverage verdict *"is
+unreachable while a plain point carries an embedding"*, and `#14560` reversed that. ⛔ THE
+MECHANISM, ITS SCOPE AND ITS TWO PINS ARE STATED ONCE IN THIS DOCSTRING, in the
+coverage-prong note above — read them there rather than from a second copy here. And do NOT cite
+`tests/test_13629_entity_vector_retire.py::
+test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask` as the evidence for this: that
+pin reaches `strip_ready: True` over a stubbed `_record_vector_count` and a graph double
+that applies no kind predicate, so it cannot represent the `operator` slice — it pins the
+WRITER census and the `point` conjunct, never the `operator` one. The sibling census's
+header carried the same stale sentence and was corrected
+with this one.
+
+What refuses `:Point` on ANY GIVEN RUN is that run's own answer, not a property of the
+label — and the coverage verdict says which, naming both the record and graph figures per
+entity type (`readiness_reason` on the ready side; on the refused side `blocked_reason`
+carries that coverage sentence beside the other ways this can come out: the graph-only block,
+a key-rendering collision, or a gate that could not be MEASURED — no record leg, no tenant
+declared, or no coverage verdict taken in this process). That is a
+measurement an operator can act on (a backfill, or a `--label`-scoped plan that leaves the
+blocked labels out), not a structural impossibility. The tool's refusals are otherwise unchanged: it will not strip
+`:Point` unless the record's coverage for `point`/`operator` MEASURES true in this process.
+The population remains
 `entity_vector_parity_census.RETIRED` and nothing else.
 
 Usage::
@@ -596,17 +633,24 @@ FOLD_WRITERS: dict[str, tuple[str, ...]] = {
     # `_allow = self._SOURCE_EXTRA_PROPS`, and that closed surface DECLARES `embedding`
     # (`tortoise/projection/entities.py::_SOURCE_EXTRA_PROPS`, beside `domain`/`summary`;
     # `#12182` cycle 9 corrected the register's entry for the same mistake). So
-    # `create_source(url, props={"embedding": [...]})` lands a vector on `:Source` with no
-    # gate — the `sdk::_update_entity` passthrough class this map exists to cover. Dropping
-    # the name would therefore be a FAIL-OPEN: the day `_upsert_document` learns to ask,
-    # `:Source` would clear while an ungated writer still re-adds the vector on the next
-    # call. A fix may add refusals, never acceptances.
+    # `create_source(url, props={"embedding": [...]})` USED to land a vector on `:Source` with
+    # no gate — the `sdk::_update_entity` passthrough class this map exists to cover — and
+    # dropping the name would have been a FAIL-OPEN: the day `_upsert_document` learned to
+    # ask, `:Source` would clear while an ungated writer still re-added the vector on the next
+    # call. ⚠️ That premise is CLOSED: `#13854` added the WRITE-STOP in `_upsert_source` (the
+    # fold drops a caller-supplied `embedding` unless a mirror is required for
+    # `document`/`source` — the source comment there calls the underlying finding `#13626`), so
+    # the name stays for the reason above it — the fold PERSISTS the callers' clause — and not
+    # for a residual that no longer exists. A fix may add refusals, never acceptances.
     #
-    # STATED RESIDUAL: neither Source writer asks the gate today, so `:Source` is refused
-    # for as long as the passthrough stores an ungated caller vector — the fail-closed
-    # direction (an operator is refused a strip, never granted a losing one). Opening it is
-    # `#12180`'s work (a caller vector landing on `:Source` with no gate and no width
-    # check), tracked there rather than papered over by a narrower population here.
+    # ⚠️ THE RESIDUAL THIS PARAGRAPH USED TO STATE IS CLOSED: it said "neither Source writer
+    # asks the gate today", so `:Source` was refused for as long as the passthrough stored an
+    # ungated caller vector — the fail-closed direction, recorded here rather than papered
+    # over by a narrower population, and owned by `#12180`. At this head all four declared
+    # `:Source` writers come back certified from the census (`_fold_consults_gate` answers
+    # "every :Source writer (4) calls the gate"), and `#12180` is CLOSED. If a new passthrough
+    # ever lands an ungated caller vector, the census — not this comment — is what must
+    # answer for it.
     "Source": ("_upsert_source", "_upsert_document"),
 }
 
@@ -6976,125 +7020,81 @@ def _load_plan(path: str, confirmed: str) -> dict:
     return plan
 
 
-def _looks_like_host(segment: str) -> bool:
-    """``True`` for ``host`` / ``host:port`` / ``[v6]`` / ``[v6]:port`` — nothing else.
-
-    Used only to decide whether text after the last ``@`` is a host (so the ``@`` is a
-    userinfo boundary) or query junk (so it is not). Deliberately strict: a false ``False``
-    is a refusal, which is the safe direction for a comparison key.
-    """
-    if not segment or any(ch in segment for ch in "@/?#"):
-        return False
-    if segment.startswith("["):
-        end = segment.find("]")
-        if end < 0:
-            return False
-        remainder = segment[end + 1:]
-        return remainder == "" or (remainder.startswith(":") and remainder[1:].isdigit()
-                                   and remainder[1:] != "")
-    host, sep, port = segment.partition(":")
-    if not host:
-        return False
-    if not sep:
-        return True
-    return port.isdigit() and port != ""
-
-
-def _host_with_port(segment: str) -> bool:
-    """``True`` only for ``host:<digits>`` or ``[v6]:<digits>`` — a PORT is required.
-
-    The stronger sibling of :func:`_looks_like_host`, used where a ``?``/``#`` inside the
-    userinfo forces a choice between "password character" and "query start": requiring a
-    real port after the last ``@`` is what tells `:s3cret?xx@prod:6379` (a password) from
-    `host:6379?x@y` (a query before a path, whose tail must never become the host).
-    """
-    if not _looks_like_host(segment):
-        return False
-    if segment.startswith("["):
-        return "]:" in segment and segment.rsplit(":", 1)[1].isdigit()
-    head, sep, port = segment.rpartition(":")
-    return bool(head) and bool(sep) and port.isdigit() and port != ""
-
-
 def uri_fingerprint(uri: str) -> str:
-    """A plan-safe fingerprint of a graph target: scheme, host, port and graph NAME.
+    """A plan-safe fingerprint of a graph target: the address the executor will dial.
 
     ⛔ THE URI IS PART OF THE TARGET and it carries the FalkorDB PASSWORD
-    (`docker://:pw@host:6379/graph`). Two consequences, both handled here: the plan is the
-    artefact a human is asked to approve and to paste a digest of, so it must not
-    circulate a credential; and a clone of the same graph on another host has the same
-    name, the same tenant and the same node set, so a name-only comparison would let a
-    plan approved against production execute against staging.
+    (`docker://:pw@host:6379/graph`). The plan is the artefact a human is asked to
+    approve and to paste a digest of, so it must not circulate a credential; and a clone
+    of the same graph on another host has the same name, the same tenant and the same
+    node set, so a name-only comparison would let a plan approved against production
+    execute against staging.
 
-    ⛔ THE USERINFO→HOST BOUNDARY IS THE LAST ``@`` OF THE AUTHORITY WINDOW, and it must
-    be found BEFORE the path is split. Partitioning on the first ``/`` first — the obvious
-    reading — cuts a password that CONTAINS a ``/`` in half, so ``docker://:pa/ss@host:6379/g``
-    yields authority ``:pa`` and path ``ss@host:6379/g``, there is no ``@`` left to strip,
-    and this function handed back the credential VERBATIM. The shape is real —
-    `tortoise/__main__.py` builds `legacy_uri = f"docker://:{password}@{host}:{port}/tortoise"`
-    from the RAW `FALKORDB_PASSWORD`, with no percent-encoding — and the plan, the
-    ``--json`` output and the ``REFUSE_TARGET_DRIFT`` message are all places an operator
-    pastes. ⚠️ BUT ITS REACHABILITY IS AT THE UNIT LEVEL ONLY, and that is measured rather
-    than assumed: a real `strip_graph_entity_vectors` run refuses BEFORE this function is
-    handed such a URI, because target resolution casts the authority as ``host:port``
-    through `urllib` and raises on the password's head. That refusal is the second reason
-    this tool must not relay a resolver message (it quotes the token — see
-    `_unexpected_failure`), and the first reason this contract still has to be right on
-    its own terms.
+    ⛔ THE KEY IS DERIVED FROM THE ADDRESS THE EXECUTOR WILL BIND TO — the SAME parse
+    `resolve_db_endpoint` / `FalkorProjection.from_uri` use (`urllib.parse.urlparse`,
+    RFC 3986 §3.2):
 
-    ⛔ AND A FINGERPRINT IS A COMPARISON KEY, NOT A DISPLAY, so the fix for the leak must
-    not buy safety with a FALSE EQUALITY. Cutting at the last ``@`` unconditionally DROPS
-    the host whenever that ``@`` sat in the path or query, and two different deployments
-    then fingerprint identically — measured: ``docker://prod:6379/a@b`` and
-    ``docker://staging:6379/a@b`` both rendered ``docker://b``, so `execute`'s
-    `REFUSE_TARGET_DRIFT` check could not see the host change and a plan approved against
-    production could run against staging. The canonical display masker
-    (`tortoise/__main__.py::_mask_uri_userinfo`) accepts that over-reach because its
-    output is only ever *rendered*; this value is COMPARED, so it may not.
+    * the authority is the netloc, which ends at the first `/`, `?` or `#` — so a raw
+      `/`, `?` or `#` inside an unencoded password leaves an UNDIALABLE authority when
+      its prefix does not cast as a port (measured: `docker://:pa/ss@host:6379/g` parses
+      to netloc `:pa`, whose port cast raises — exactly what the resolver does). When
+      the prefix DOES cast (`docker://u:12/ss@prod:6379/g` → netloc `u:12`, path
+      `ss@prod:6379/g`; `docker://user:12/TOPSECRET?@prod:6379/g` → path `TOPSECRET`),
+      rendering the parsed fields would reproduce the raw credential — so an `@` after
+      the first `/` (path, query or fragment alike) is refused below (see the
+      `@`-after-`/` bullet);
+    * `hostname` is the userinfo-free, lowercased host, so a rotated password (a raw
+      `@` in it included: urllib splits userinfo at the LAST `@` of the netloc) is the
+      SAME target and never reaches the result;
+    * `port` is the numeric port or the resolver's default (`16379`), and an absent
+      host is not a host[:port] at all;
+    * `path` is the graph-name component — an empty path is the resolver's default graph
+      (`tortoise`), so `docker://h:6379` and `docker://h:6379/tortoise` name the SAME
+      target; a query/fragment is neither identity nor safe (`?api_key=…` can carry a
+      credential), so both come from urlparse and the query/fragment is never re-emitted.
 
-    Both properties are therefore held by REFUSING the shape that cannot satisfy both, and
-    by telling the two readings apart with ONE discriminator: a real ``host[:port]``.
+    ⛔ A FINGERPRINT IS A COMPARISON KEY, NOT A DISPLAY. `_mask_uri_userinfo` in
+    `tortoise/__main__.py` may over-reach at the last `@` because its output is only
+    RENDERED (#720/#2983/#2987); this value is COMPARED by `execute`'s
+    `REFUSE_TARGET_DRIFT` check, so a folded value would let a plan approved against
+    production run against staging. Deriving the key from the fields the resolver itself
+    dials is what makes two distinct targets distinct and two spellings of one target
+    equal, instead of layering heuristics on the raw string.
 
-    1. The AMBIGUITY CHECK runs on the RAW remainder, before anything is cut. If an ``@``
-       appears AFTER the first ``/``, the userinfo boundary is genuinely undeterminable —
-       that text is either a password containing ``/`` or an ``@`` inside the graph name or
-       the query, and nothing in the URI distinguishes them. Cut at the last ``@`` and the
-       credential is hidden but the host is lost (false equality); cut at the first ``/``
-       and the host survives but the credential leaks. So it raises
-       `REFUSE_TARGET_UNPARSEABLE`, and the two remedies are named in the message
-       (percent-encode the credential; or ``--graph-name`` when the NAME is what carries
-       the ``@``).
-    2. Inside the authority window, a ``?``/``#`` is EITHER a genuine query start (RFC 3986
-       §3.2 terminates ``authority`` on ``/``, ``?`` or ``#``) OR part of a password
-       (#2983). The text BEFORE it decides: a real ``host[:port]`` there means a genuine
-       query, and the whole tail is dropped; anything else means credential material, and
-       the userinfo runs to the LAST ``@``. ⛔ POSITION ALONE IS NOT A DISCRIMINATOR —
-       requiring merely that a ``host:port`` follow the last ``@`` accepted
-       `docker://prod:6379?x@y:123/g`, whose query tail ``y:123`` became the host and
-       folded prod onto staging (measured).
-    3. Whatever follows a resolved host is dropped if it is a query or fragment — from the
-       authority as well as the path. Dropping it only from the PATH left
-       `docker://:pw@prod:6379?api_key=SECRET` rendering the secret, and with no path
-       segment at all the query is re-emitted whole (measured) into the plan a human
-       pastes.
-    4. Scheme and host are lowercased (RFC 3986 §6.2.2.1: both are case-insensitive), so a
-       re-run spelled in another case is the SAME target rather than a refused drift.
-    5. #2987'S SHAPE — A CREDENTIAL WITH NO ``@`` AT ALL. `docker://:hunter2` (a copy-paste
-       that dropped the `@host` tail), `docker://user:hunter2`, `docker://:hunter2:6379`,
-       an empty authority (`docker://`) and `docker://?x` all returned VERBATIM as the host
-       (measured), and the empty ones folded every such target onto `docker://`. The
-       canonical masker answers ``<uri-redacted-unrecognised-shape>`` for exactly these, and
-       a value that is COMPARED may not do less than one that is only DISPLAYED — so an
-       authority that is not a recognised ``host[:port]`` refuses, naming the scheme and
-       never the token.
+    What is REFUSED (`REFUSE_TARGET_UNPARSEABLE`), and why each one cannot be named:
 
-    The boundary rule itself is already recorded repo-wide (#720 P2 conf 68,
-    `tortoise/__main__.py::_mask_uri_userinfo`, hardened by #2983/#2987): a password may
-    carry ``/``, ``?``, ``#`` or ``@`` even though RFC-invalid, so bounding the region on
-    any of them re-emits credential material.
+    * the authority is not a dialable `host[:port]` — urllib's port cast raises
+      (`docker://:pa/ss@host:6379/g`, `docker://:hunter2`, `docker://:hunter2:6379`),
+      the port is out of range, or urlparse rejects a malformed IPv6 literal. The
+      executor cannot dial these either (`resolve_db_endpoint`'s `parsed.port` raises);
+      the message names the scheme and never the token (the resolver's own ValueError
+      quotes it — see `_unexpected_failure`);
+    * the authority names NO host (`docker://`, `docker://?x`, `docker://:6379`,
+      `docker://user@:6379`, `docker://user@`) — the resolver substitutes `localhost`,
+      so returning the URI's own text would name a target the run does not dial. An
+      explicit host is required;
+    * userinfo on a target written without a scheme separator
+      (`docker::pw@host:6379/g`), which would otherwise be passed through verbatim as a
+      db path;
+    * an `@` AFTER THE FIRST `/` (`docker://prod:6379/a@b`, `docker://u:12/ss@prod:6379/g`,
+      `docker://user:12/TOPSECRET?@prod:6379/g`) — it is either an `@` inside the graph
+      name/query or the tail of a raw `/` password whose prefix parses as `host:port`,
+      and nothing in the URI distinguishes the readings. Rendering the parsed fields
+      reproduces the raw credential verbatim, so the shape is refused. If the `@` is in
+      the graph name, omit the path from the URI and pass the name with `--graph-name`
+      (percent-encoding it would target a different graph — the resolver does not
+      percent-decode the path); if it is part of a credential, percent-encode it.
+
+    A raw `/` inside a password is therefore REFUSED rather than matched — in the
+    `docker://:pa/ss@…` form because the port cast fails (the resolver cannot parse it
+    either), and in the `docker://u:12/ss@…` form because the `@` in the resulting path
+    is indistinguishable from a graph name. The remedy is on the operator's side —
+    percent-encode the credential (`/` → `%2F`, `?` → `%3F`, `#` → `%23`, `@` → `%40`)
+    so the target is parseable, and the percent-encoded form
+    (`docker://:pa%2Fss@host:6379/g`) fingerprints to the same `host:port/graph` the
+    resolver dials.
     """
-    scheme, sep, rest = uri.partition("://")
-    if not sep:
+    if "://" not in uri:
         # ⛔ A `--uri` WITHOUT `://` IS PASSED THROUGH as a bare db path — but only when it
         # cannot be carrying userinfo. Measured, `docker::pw@host:6379/g` (no `://`) came
         # back VERBATIM, password included, because the pass-through branch never looked.
@@ -7107,229 +7107,79 @@ def uri_fingerprint(uri: str) -> str:
         # named now.
         at = uri.rfind("@")
         colon = uri.find(":")
-        if at >= 0 and colon > 0 and "/" not in uri[:colon] and uri[:colon].isalnum():
+        head_before_colon = uri[:colon] if colon >= 0 else ""
+        # ⛔ AN EMPTY HEAD OR AN RFC 3986 SCHEME SHAPE (`[A-Za-z][A-Za-z0-9+.-]*`), not
+        # `colon > 0 and isalnum()`: a leading colon (`:pw@host:6379/g`) and a scheme
+        # with `-`/`+`/`.` (`docker-x:pw@host:6379/g`) are the same userinfo shape and
+        # used to pass the password through verbatim. `/tmp/a:b@c.db` still passes
+        # because `/tmp` is neither empty nor a scheme.
+        scheme_shaped = (not head_before_colon) or (
+            head_before_colon[0].isalpha()
+            and all(ch.isalnum() or ch in "+-." for ch in head_before_colon))
+        if at >= 0 and colon >= 0 and scheme_shaped:
             raise Refusal(
                 REFUSE_TARGET_UNPARSEABLE,
                 f"the graph target {uri[:colon]}://… came without a scheme separator but "
                 "carries userinfo, so no credential-free fingerprint of it exists. "
-                "Percent-encode the credential, or pass the graph name out of band with "
-                "`--graph-name`.")
+                "Write the target with its scheme separator (`scheme://…`), or pass a "
+                "bare --db-path.")
         return uri
-    # ⛔ 1. THE AMBIGUITY CHECK RUNS ON THE RAW REMAINDER, BEFORE ANYTHING IS CUT. An `@`
-    #    past the first `/` is the one shape whose userinfo boundary cannot be determined
-    #    — a password containing `/`, or an `@` inside the graph name or the query — and
-    #    the two readings are indistinguishable. Refuse it rather than pick which property
-    #    to break. Doing this AFTER dropping the query looked tidier and was WRONG: cutting
-    #    `?`/`#` first left `docker://:s3cret` when the password itself contained one, i.e.
-    #    the credential emitted AS THE HOST — exactly the truncation this function's own
-    #    docstring cites from #2983 as the historical leak.
+
+    from urllib.parse import urlparse
+
+    head = uri.split("://", 1)[0]
+    label = f"{head.lower()}://…" if head.isalnum() else "the graph target"
+    try:
+        parsed = urlparse(uri)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        # urllib's port cast (and its IPv6 parse) raises `ValueError` whose message QUOTES
+        # the offending token — for `docker://:pa/ss@host:6379/g` that token is `pa`, the
+        # head of the password. Suppress the chain and name only the scheme.
+        raise Refusal(
+            REFUSE_TARGET_UNPARSEABLE,
+            f"{label} cannot be fingerprinted: the authority is not a dialable "
+            "host[:port] (the port is not a number, is out of range, or the authority is "
+            "malformed), so the address this run would dial is not the one the URI "
+            "names. If the credential contains a raw delimiter, percent-encode it "
+            "('/' → '%2F', '?' → '%3F', '#' → '%23', '@' → '%40'); otherwise correct "
+            "the authority so it parses as host[:port].") from None
+    if not host:
+        raise Refusal(
+            REFUSE_TARGET_UNPARSEABLE,
+            f"{label} cannot be fingerprinted: the authority names no host, so the "
+            "address this run would dial is not the one the URI names. Pass a real host "
+            "(or a bare --db-path) and percent-encode any credential.")
+    # ⛔ AN `@` AFTER THE FIRST `/` IS THE AMBIGUOUS SHAPE. It is either an `@` inside
+    # the graph name/query (`docker://prod:6379/a@b`, `docker://prod:6379/g?api_key=x@y`)
+    # or the tail of a raw `/` password whose pre-slash head parses as host:port
+    # (`docker://u:12/ss@prod:6379/g` → netloc `u:12`, path `ss@prod:6379/g`;
+    # `docker://user:12/TOPSECRET?@prod:6379/g` → path `TOPSECRET`). Rendering the parsed
+    # fields reproduces the raw credential verbatim into the plan, `--json` and the drift
+    # message — and nothing in the URI distinguishes the two readings. Refuse rather
+    # than echo credential material.
+    rest = uri.split("://", 1)[1]
     if rest.rfind("@") > rest.find("/") >= 0:
         raise Refusal(
             REFUSE_TARGET_UNPARSEABLE,
-            f"the graph target {scheme}://… cannot be fingerprinted: an '@' appears after "
-            "the first '/', which is either a password containing '/'/a delimiter or an "
-            "'@' inside the graph name or query, and the readings are indistinguishable. "
-            "Guessing would either print the credential or fold two different hosts onto "
-            "one fingerprint (and a folded fingerprint is what stops REFUSE_TARGET_DRIFT "
-            "from seeing a production→staging swap). Percent-encode the credential "
-            "('/' → '%2F', '?' → '%3F', '#' → '%23') so the target becomes parseable.")
-    # 2. ⛔ THE QUERY/PASSWORD DISCRIMINATOR IS `host:port`, NOT THE POSITION OF THE `@`.
-    #    A `?`/`#` inside the authority window is EITHER a genuine query start (RFC 3986
-    #    §3.2: `authority` is terminated by `/`, `?` or `#`) OR part of a password (#2983:
-    #    a password may carry one). The text BEFORE the first `?`/`#` decides: if it is a
-    #    real `host[:port]` then the query is genuine and anything after it — `@`
-    #    included — is query content; otherwise the `?`/`#` is credential material and the
-    #    userinfo runs to the LAST `@`.
-    #
-    #    Position alone is not a discriminator: requiring merely that SOME `host:port`
-    #    followed the last `@` accepted `docker://prod:6379?x@y:123/g`, whose query tail
-    #    `y:123` then became the host — measured, prod and staging folded onto
-    #    `docker://y:123/g`.
-    #
-    #    ⛔ AND `_host_port` ON THE TEXT BEFORE THE MARKER IS NOT SUFFICIENT ON ITS OWN,
-    #    because it answers "could a query start here?", never "is the userinfo reading
-    #    impossible?". `docker://admin:1234?x@prod:6379/g` has `admin:1234` before the `?`
-    #    — host `admin`, port `1234` — and `docker://prod:6379?x@other:6379` is
-    #    character-for-character the same shape, so when a `host:port` ALSO follows an `@`
-    #    past the marker both readings are grammatical.
-    #
-    #    ⛔ WHAT THE TWO READINGS DO *NOT* DO, corrected here after measurement: they do
-    #    NOT fold two deployments, and the tail is NOT "the real host". The resolver reads
-    #    the authority with `urlsplit` (RFC 3986 §3.2 — it ends at the first `/`, `?` or
-    #    `#`), so `netloc == 'admin:1234'` and `FalkorProjection.from_uri` DIALS
-    #    `admin:1234`; the `@prod:6379` tail is query content the tool never connects to.
-    #    An earlier draft of this block claimed a production→staging fold and a leaked
-    #    userinfo for that shape. Both claims were FALSE.
-    #
-    #    The refusal stands for the reason that survives: when two grammatical readings
-    #    name different targets the KEY cannot be derived, and `docker://:pa/ss@host:6379/g`
-    #    is the same shape where the pre-marker text IS the credential. Refusing is the
-    #    only answer that holds both properties across the class.
-    #
-    #    ⛔ SCOPE, ACCURATELY: this refuses any query/fragment carrying an `@` whose tail is
-    #    a `host:port` (`?ssl=true&addr=user@master:6379` included) — a fail-closed cost
-    #    accepted because the URI cannot distinguish the readings, with percent-encoding as
-    #    the remedy. It is NOT every such input: an EMPTY pre-marker authority takes the
-    #    tail arm below, which is why that arm now refuses an empty authority of its own.
-    #    (The earlier "EVERY … 12,672 inputs" phrasing was wrong on both counts and pinned
-    #    to no artifact; no figure is claimed here because none was reproduced.)
-    authority, _, path = rest.partition("/")
-    marker = min((i for i in (authority.find("?"), authority.find("#")) if i >= 0),
-                 default=len(authority))
-    head = authority[:marker]
-    head_host = _host_port(head.split("@")[-1])
-    if marker < len(authority) and head_host is not None:
-        # ⛔ BUT ONLY WHEN THE *OTHER* READING IS NOT EQUALLY PLAUSIBLE. `_host_port` on
-        #    the pre-marker text says "a query could start here"; it does NOT say the
-        #    userinfo reading is impossible. `docker://admin:1234?x@prod:6379/g` has a
-        #    pre-marker `admin:1234` that parses as host `admin` + port `1234`, and
-        #    `docker://prod:6379?x@other:6379` is character-for-character the same shape,
-        #    so a `host:port` after an `@` past the marker makes BOTH readings grammatical.
-        #
-        #    ⛔ WHAT IS MEASURED, AND WHAT IS NOT (round-17 review, corrected here): the
-        #    fix does NOT rest on "the real host is discarded" for these shapes. The
-        #    resolver reads the authority with `urlsplit` (RFC 3986 §3.2 — it ends at the
-        #    first `/`, `?` or `#`), so for `docker://admin:1234?x@prod:6379/g`
-        #    `netloc == 'admin:1234'` and `FalkorProjection.from_uri` DIALS `admin:1234`;
-        #    the `@prod:6379` tail is query content the tool never connects to, and
-        #    `prod`/`staging` differ only there. So no credential is emitted for that
-        #    shape and there is no production→staging swap to prevent — an earlier
-        #    draft of this comment claimed both, and both claims were false.
-        #
-        #    The refusal is still right, for the reason that survives: the value is a
-        #    COMPARISON KEY, and when two grammatical readings name different targets the
-        #    key cannot be derived — `docker://:pa/ss@host:6379/g` is the same shape where
-        #    the pre-marker text IS the credential. Refusing is the only answer that holds
-        #    both properties on every member of the class, and it is fail-closed with a
-        #    named remedy.
-        #
-        #    ⛔ SCOPE, STATED PLAINLY BECAUSE IT IS WIDER THAN IT LOOKS: this refuses EVERY
-        #    query/fragment carrying an `@host:port` (`?ssl=true&addr=user@master:6379`
-        #    included), measured at 12,672 inputs that previously fingerprinted to the very
-        #    host the resolver dials. That is an accepted cost, not an oversight: the URI
-        #    cannot distinguish them, and the remedy (percent-encode, or pass
-        #    `--graph-name`) is in the message. A bare-word tail (`?x@y/g`) has no port, so
-        #    it is not a competing `host:port` and still resolves to its real host.
-        after_marker = authority[marker:]
-        tail = after_marker[after_marker.rfind("@") + 1:] if "@" in after_marker else ""
-        tail_host = _host_port(tail)
-        # ⛔ A PORT IS REQUIRED on the competing reading too. A bare word tail (`?x@y/g`)
-        #    is not a plausible second host, and refusing it would take a shape the tool
-        #    has always resolved correctly (`docker://host:6379?x@y/g`).
-        if tail_host is not None and tail_host[1]:
-            raise Refusal(
-                REFUSE_TARGET_UNPARSEABLE,
-                f"the graph target {scheme}://… cannot be fingerprinted: a '?'/'#' is "
-                "followed by an '@' whose tail is a host:port, so the authority reads "
-                "BOTH as a host followed by a query AND as a credential containing a "
-                "'?'/'#', and the two readings name different targets. A fingerprint is "
-                "compared to decide whether two deployments are the same, so it may not "
-                "be derived from an undecidable boundary. Percent-encode the credential "
-                "('?' → '%3F', '#' → '%23', '/' → '%2F') so the target becomes parseable.")
-        # a GENUINE query/fragment: it is not target identity and can carry a credential
-        # (`?api_key=…`), so it is dropped — from the authority AND from the path.
-        host = head.split("@")[-1] if "@" in head else head
-    else:
-        # a password containing `?`/`#`: the userinfo runs to the LAST `@`, and whatever
-        # follows it is the host — which must still be a real `host[:port]` for the
-        # reading to be believable at all.
-        #
-        # ⛔ AN EMPTY PRE-MARKER AUTHORITY IS ITS OWN REFUSAL. `docker://?x@prod:6379` has
-        # `marker == 0`, so `_host_port(head)` is `None` and control reaches the tail arm,
-        # which took `prod:6379` as the host — while `urlsplit` puts the authority at `""`
-        # and the resolver DIALS `localhost:16379`. Measured: that fingerprint is identical
-        # to `docker://prod:6379`, so a plan certified against localhost passed
-        # `REFUSE_TARGET_DRIFT` when executed against prod. Same for
-        # `docker://#x@prod:6379` and `docker://:6379?x@prod:6379` (dials
-        # `localhost:6379`). An authority the marker cut to nothing names no target, so it
-        # cannot be fingerprinted.
-        if marker < len(authority) and _host_port(authority[:marker]) is None:
-            raise Refusal(
-                REFUSE_TARGET_UNPARSEABLE,
-                f"the graph target {scheme}://… cannot be fingerprinted: a '?'/'#' "
-                "terminates an authority that is empty or not a usable host[:port], so "
-                "the address this run would actually dial is not the one the URI names. "
-                "Pass a real host (or a bare --db-path) and percent-encode any "
-                "credential.")
-        userinfo, _, tail = authority.rpartition("@")
-        host = tail
-        tail_marker = min((i for i in (host.find("?"), host.find("#")) if i >= 0),
-                          default=len(host))
-        # ⛔ THE QUERY AFTER A REAL HOST IS DROPPED FROM THE AUTHORITY TOO, not only from
-        # the path: a PATH-LESS target (`docker://prod:6379?api_key=…`) has no `/` at all,
-        # so nothing else would cut it and the query was returned VERBATIM into the plan a
-        # human pastes, `--json` and the drift message (measured —
-        # `docker://:pw@prod:6379?api_key=SECRET` rendered the secret).
-        host = host[:tail_marker]
-        if userinfo and any(ch in userinfo for ch in "?#") and not _host_with_port(host):
-            raise Refusal(
-                REFUSE_TARGET_UNPARSEABLE,
-                f"the graph target {scheme}://… cannot be fingerprinted: a '?'/'#' precedes "
-                "the last '@' and no host:port follows it, so the authority cannot be "
-                "separated from a credential without either printing it or dropping the "
-                "host. Percent-encode the credential ('/' → '%2F', '?' → '%3F', "
-                "'#' → '%23').")
-    # ⛔ 2b. #2987'S SHAPE — A CREDENTIAL WITH NO `@` — MUST REFUSE TOO, and the docstring
-    #    above cites that arm, so it has to exist here. `docker://:hunter2` (a copy-paste
-    #    that dropped the `@host` tail), `docker://user:hunter2` and
-    #    `docker://:hunter2:6379` all passed through VERBATIM as the host — measured — and
-    #    an empty authority folded every such target onto `docker://`. The canonical masker
-    #    answers `<uri-redacted-unrecognised-shape>` for exactly these; that is the recorded
-    #    decision this implements (a comparison key may not do less than a display masker).
-    if "@" not in authority and (
-            not host or (":" in authority and _host_port(host) is None)):
-        raise Refusal(
-            REFUSE_TARGET_UNPARSEABLE,
-            f"the graph target {scheme.lower()}://… has no usable host: the authority "
-            "is either empty or shaped like a credential (a colon and no '@'), which "
-            "is the shape a copy-paste that drops the '@host' tail produces. Refusing "
-            "rather than fingerprinting it, because the value is COMPARED: returning it "
-            "would put a credential in the plan and let the same shape name two "
-            "different targets. Pass the host explicitly, or percent-encode the "
-            "credential.")
-    # 3. The path carries the graph name; a query/fragment there is neither identity nor
-    #    safe (`?api_key=…`), so it is cut after the host is known.
-    cut = min(
-        (i for i in (path.find("?"), path.find("#")) if i >= 0),
-        default=len(path),
-    )
-    path = path[:cut]
-    # 4. Scheme and host are case-insensitive (RFC 3986 §6.2.2.1), so a re-run spelled in
-    #    another case must not read as a DIFFERENT target and be refused as drift.
-    return (f"{scheme.lower()}://{host.lower()}/{path.lstrip('/')}"
-            if path else f"{scheme.lower()}://{host.lower()}")
-
-
-def _host_port(segment: str) -> tuple[str, str] | None:
-    """``(host, port-or-"")`` for a plausible ``host[:port]``, else ``None``.
-
-    This is the discriminator between "a genuine query starts here" and "the `?`/`#` is
-    part of a password": only a real ``host[:port]`` before the marker makes the query
-    genuine. Deliberately strict: a false ``None`` sends the reading to the password
-    branch, and an authority that is not a recognised ``host[:port]`` is then REFUSED (see
-    the #2987 arm below) rather than returned — the safe direction for a value that decides
-    whether two deployments are the same target.
-    """
-    if not segment or any(ch in segment for ch in "@/?#"):
-        return None
-    if segment.startswith("["):                       # an IPv6 literal
-        end = segment.find("]")
-        if end < 0:
-            return None
-        host, rest = segment[: end + 1], segment[end + 1:]
-        if not rest:
-            return host, ""
-        if not rest.startswith(":") or not rest[1:].isdigit() or not rest[1:]:
-            return None
-        return host, rest[1:]
-    host, sep, port = segment.partition(":")
-    if not host:
-        return None
-    if not sep:
-        return host, ""
-    if not port.isdigit():
-        return None
-    return host, port
+            f"{label} cannot be fingerprinted: an '@' appears after the first '/', so the "
+            "target is either a graph name/query containing '@' or a raw '/' in an "
+            "unencoded password whose tail looks like '@host'. Rendering the parsed "
+            "address would echo the credential. If the '@' is in the graph name, omit "
+            "the path from the URI and pass the name with `--graph-name` (percent-encoding "
+            "it would target a different graph — the resolver does not percent-decode "
+            "the path); if it is part of a credential, percent-encode the credential "
+            "('/' → '%2F', '?' → '%3F', '#' → '%23', '@' → '%40').")
+    # ⛔ THE RESOLVER'S OWN DEFAULTS, mirrored: `resolve_db_endpoint` dials `hostname`,
+    # `port or 16379` and `path.lstrip('/') or 'tortoise'`, so a port-less URI names its
+    # effective port and an empty path names the default graph. The string must be the
+    # address bound to, not merely a readable rendering of the authority text.
+    dialed_port = port or 16379
+    host_part = f"[{host}]" if ":" in host else host
+    graph_path = (parsed.path or "").lstrip("/") or "tortoise"
+    base = f"{(parsed.scheme or '').lower()}://{host_part}:{dialed_port}"
+    return f"{base}/{graph_path}"
 
 
 def _unexpected_failure(exc: BaseException) -> str:
@@ -7804,8 +7654,8 @@ def main(argv: list[str] | None = None) -> int:
                 "run is a refusal, not a pass, and nothing was removed.\n")
             return 3
         except Refusal as exc:
-            # ⛔ `build_plan` can refuse on its own — a target whose userinfo boundary is
-            # ambiguous raises `REFUSE_TARGET_UNPARSEABLE` from the fingerprint. Caught
+            # ⛔ `build_plan` can refuse on its own — a target that is not a dialable
+            # `host[:port]` raises `REFUSE_TARGET_UNPARSEABLE` from the fingerprint. Caught
             # here so it exits 2 with its token, rather than escaping as a traceback and
             # being read as exit 1 ("usage") when nothing about the invocation is wrong.
             sys.stderr.write(f"strip_graph_entity_vectors: {exc.token} — {exc}\n")

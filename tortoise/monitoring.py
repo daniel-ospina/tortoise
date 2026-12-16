@@ -936,17 +936,19 @@ CACHE_LEG_FAILURE_COUNT = Counter(
 #:   match** — `_upsert_subject`/`_upsert_object`, whose `ON MATCH` never rewrites
 #:   `name`. `_upsert_event` (`ON MATCH SET e += $props`, carrying
 #:   `subject`/`object`) and `_upsert_document`
-#:   (`s._searchText=coalesce($st, …)`) DO rewrite their text, and they preserve
-#:   the stored vector while doing it — so a cold re-write of changed text leaves
-#:   a **STALE** vector, describing text the node no longer holds. That is not a
-#:   missing vector and not a counted hole above: the null-only repair cannot
-#:   collect it, and `_residual_missing` / `--dry-run` therefore read CLEAN over
-#:   it. Measured 2026-11-18. Of the repair tool's two modes only
-#:   `--force-re-embed` collects it — the null-only default cannot — while a
-#:   later WARM re-write of the same row re-derives the vector and self-heals it
-#:   (measured), so the staleness lasts until either happens; the fold-level fix
-#:   is #13451. Read the repair's reading as exact for `embedding IS NULL`,
-#:   never as "no divergence here".
+#:   (`s._searchText=coalesce($st, …)`) DO rewrite their text — so before
+#:   `#13451` a cold re-write of CHANGED text left a **STALE** vector describing
+#:   text the node no longer held, and the null-only repair could not collect it
+#:   (`_residual_missing` / `--dry-run` read CLEAN over it: a false PASS,
+#:   measured 2026-11-18). ⛔ **FIXED in `#13451`**: both folds now issue
+#:   `vector_write.clear_stale_embedding` before their write, so a declined
+#:   encode over MOVED text lands the row at `embedding IS NULL` — the one state
+#:   the shipped NULL-only repair DOES collect — instead of leaving a vector for
+#:   the old text. So read the repair's reading as exact for `embedding IS NULL`
+#:   and, for these two labels, as no longer blind to staleness created by this
+#:   window. What the count still cannot see is the same-text case in the
+#:   paragraph above: `graph_fold` remains an UPPER BOUND on new holes, because a
+#:   re-write that stored the SAME text lost nothing.
 #: * **ONE live create can decline once per LEG.** There are TWO bounded call
 #:   sites, not one: the four graph folds (`projection/entities.py`) and the
 #:   RECORD's own derivation (`record_writer.derived_embedding_columns`, #13220),
@@ -965,15 +967,17 @@ CACHE_LEG_FAILURE_COUNT = Counter(
 #:   `graph-scripts/backfill_embeddings.py` (it recomputes from the row text).
 #: * ``record_derivation`` — the RECORD row's embedding column is NULL. Repair:
 #:   a **live re-write** (re-derivation) through `RecordWriter.write`, which is
-#:   `derived_embedding_columns`' ONLY caller. ⛔ **A journal replay is NOT a
+#:   `derived_embedding_columns`' caller on the LIVE path (its second caller is the
+#:   repair CLI itself, `tools/record_vector_backfill.py`, `#15738`). ⛔ **A journal replay is NOT a
 #:   repair today**, and saying so is the point: `record_projection.replay()`
 #:   re-derives only when its caller passes `derived=`, and the shipped
 #:   `tools/record_runner.py` fold passes none — so a replay leaves the column
 #:   NULL on the rows it creates (`tortoise/record_projection.py` records the
 #:   same limitation at its `DERIVED_COLUMNS` note, and the record migration's
-#:   header states it). There is **no operator CLI for this leg yet**; the graph
-#:   backfill is not one either (it reads graph nodes and would report 0 residual
-#:   over this population).
+#:   header states it). Since `#15738` this leg HAS an operator CLI —
+#:   `tools/record_vector_backfill.py`, which walks the NULL rows and re-derives
+#:   each through `derived_embedding_columns`. The graph backfill is still not
+#:   one (it reads graph nodes and would report 0 residual over this population).
 #:
 #: ``decline`` vocabulary — ``"<leg>:<cause>"``, where ``cause`` is the value
 #: ``EmbeddingModel.await_write_ready_reason`` returned. The four causes need
@@ -1002,10 +1006,12 @@ DERIVED_EMBED_DECLINE_COUNT = Counter(
     "DERIVED-entity embedding writes that produced no vector because the write "
     "bound skipped a cold embedder (#13417). Unit = a declined WRITE: "
     "graph_fold is an UPPER BOUND on rows the dense leg lost (an ON MATCH "
-    "re-write preserves a stored vector, and for Event/Document a changed-text "
-    "re-write leaves a STALE one that the null-only repair reports clean, "
-    "#13451), record_derivation has no operator repair CLI yet, and one live "
-    "create can decline once per leg.",
+    "re-write that stores the SAME text preserves a stored vector and loses "
+    "nothing; #13451 made the ATTEMPTED-encode changed-text case land at "
+    "NULL instead of leaving a stale vector the null-only repair reported clean, "
+    "while an arm that skips the encode still does, #15945), record_derivation is "
+    "repaired by tools/record_vector_backfill.py, and one live create can "
+    "decline once per leg.",
     ["decline"],
 )
 
@@ -1388,12 +1394,89 @@ if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
 #: restart, and the cumulative totals keep the history.
 RECORD_REFUSAL_WINDOW_SECONDS = 300.0
 
-#: ``(monotonic_ts, reason, durability)`` of the most recent counted refusal,
-#: or ``None``. Process memory on purpose — the same lifetime as the counter it
-#: annotates; persisting it would need a store the health path may not touch
-#: (#2850: no I/O on ``/health``). A single tuple assignment is atomic under the
-#: GIL, so the read below can never see a torn value.
-_RECORD_LAST_REFUSAL: tuple[float, str, str] | None = None
+#: ``(monotonic_ts, reason, durability, cause)`` of the most recent counted
+#: refusal, or ``None``. Process memory on purpose — the same lifetime as the
+#: counter it annotates; persisting it would need a store the health path may
+#: not touch (#2850: no I/O on ``/health``). A single tuple assignment is atomic
+#: under the GIL, so the read below can never see a torn value.
+#:
+#: ⛔ THE FOURTH FIELD IS THE CAUSE (#12822), and it is read DEFENSIVELY: a stamp
+#: written by anything that predates it (a test stand-in, a stale tuple) is
+#: three long, and a caller indexing ``[3]`` would turn a monitoring read into an
+#: ``IndexError`` on the endpoint Fly probes. See :func:`record_refusing`.
+_RECORD_LAST_REFUSAL: tuple[float, str, str, str | None] | None = None
+
+#: How many DISTINCT causes the bounded map below keeps (#12822). The reason set
+#: is a closed vocabulary; a cause is the innermost frame CARRYING a code, with
+#: that frame's class + SQLSTATE (class and code come from the SAME frame, which
+#: may be an OUTER wrap), or the innermost frame's own class when NO frame
+#: carries one — open-ended in principle, so BOUNDED here rather than trusted,
+#: the same rule every other in-process map in this module keeps.
+RECORD_FAILURE_CAUSE_CAP = 8
+
+#: The bucket every cause past :data:`RECORD_FAILURE_CAUSE_CAP` lands in. ⛔ A
+#: refusal is never DROPPED to stay in bounds: the counts must still sum to the
+#: number of refusals that STATED a cause, or this channel would silently
+#: under-report the thing it exists to expose. (The map holds at most
+#: ``RECORD_FAILURE_CAUSE_CAP`` real tokens PLUS ``other``. An arm that holds no
+#: exception in scope contributes no bucket at all. That family is the door's
+#: refusals that hold NO exception — the pre-write ones (a position refusal, a
+#: refused tenant, ``circuit_open``) AND the POST-write ``position_divergence``
+#: guard, which has already run its statements when it refuses, so ``{}`` beside
+#: ``write_failed`` never means "the write did not start". ⛔ "Pre-write" is not
+#: the boundary in EITHER direction: the door's ``malformed_dsn`` arm is pre-write
+#: and DOES hold one (a tracked gap, not a member), and the divergence guard holds
+#: none while sitting on the far side of the write. The family is defined by the
+#: RULE ("holds no exception"), not by those names: do not read the list as the
+#: complete set. ``circuit_open`` is silent for a second, stronger reason too —
+#: the breaker only opens on a ``RecordConnectError`` whose own refusal is counted
+#: WITH its class, so a bucket here would report one failure as the many writes
+#: it silenced. And
+#: ``journal_collision`` states none deliberately: its REASON token already
+#: names its class. ⚠️ Two more hold an exception and still name no class: the
+#: SDK's own writer and the door's ``malformed_dsn`` arm — GAPS rather than
+#: decisions, filed as #16159, and the exception each seals adds nothing over the
+#: reason token (of the SDK's three sites only ``malformed_dsn`` holds a
+#: ``RecordWriteError``; its seam import passes an ``ImportError`` and its arming
+#: probe an inline ``RuntimeError`` — so do not name one class for all three).
+#: (``plan_refused`` is NOT one of them: it states
+#: the PROJECTOR's class — see :func:`record_write_failure_cause_counts`.) Read the
+#: map BESIDE ``RECORD_WRITE_FAILURE_COUNT``, which is the total.)
+RECORD_FAILURE_CAUSE_OTHER = "other"
+
+#: ``{cause: count}`` over the life of the process — the channel that makes
+#: ``write_failed`` ASKABLE (#12822).
+#:
+#: WHY A SECOND CHANNEL AND NOT A THIRD METRIC LABEL. ``write_failed`` covers
+#: three different faults with three different remedies (a connect, a statement,
+#: a commit) and its only trace was the WARNING line, which lives in the
+#: platform's log. Six turns of #12822 were spent blocked on one ``flyctl logs``
+#: grep because the counter could not be asked; #15094's own suggested scope is
+#: this field. A prometheus label would multiply the series by a value set the
+#: driver owns (unbounded cardinality), while this map is one dict in process
+#: memory with a declared cap — no I/O on ``/health`` (#2850), no new metric
+#: contract, and the counts still sum to the refusals that stated a cause.
+RECORD_FAILURE_CAUSES: dict[str, int] = {}
+
+#: Serialises the CAP TEST and the increment below (#12822 review). Every other
+#: capped map in this module admits under a lock — ``_COMPUTE_LOCK`` (the
+#: compute-label loop bound), ``_EGRESS_LOCK`` (`_admit_egress_label`) and
+#: ``_WAIT_BOUND_RECENT_LOCK`` — for exactly this reason: ``token not in map``
+#: followed by ``len(map) >= CAP`` is a check-then-insert, and
+#: ``map[token] = map.get(token, 0) + 1`` is a read-modify-write. Neither is
+#: atomic (#2051's class), and the record's write path is driven by a worker
+#: POOL (``hosted_api._CAPTURE_EXECUTOR``, up to 8 threads) where refusals arrive
+#: in bursts (#11783: 182 in one window). MEASURED without this lock — 4 threads
+#: x 25 000 increments summed 72 000-86 000 of 100 000: the map under-reported
+#: most when the write path was busiest, which is precisely backwards for the
+#: channel that exists to explain a burst. It sits on an already-failed path, so
+#: the lock costs nothing that matters.
+_RECORD_FAILURE_CAUSE_LOCK = threading.Lock()
+
+#: Longest cause token kept, in characters. A class name plus a SQLSTATE is well
+#: under this; the bound exists because nothing reaching this map may be sized by
+#: the caller (the same rule as `_IDENTITY_VALUE_LIMIT` on the log line).
+RECORD_FAILURE_CAUSE_LIMIT = 60
 # #9231 review P2: an armed record write into a lane whose log is NOT a journal.
 # SEPARATE from ``RECORD_WRITE_FAILURE_COUNT`` on purpose: this is a DECLINE, not
 # a loss. The record is ``replay(journal)``, and these lanes have no journal at
@@ -2823,8 +2906,99 @@ def record_write_durability(lost: bool | None) -> str:
     return RECORD_WRITE_DURABILITY_UNSTATED
 
 
+def record_write_failure_cause_counts() -> dict[str, int]:
+    """``{cause: count}`` — WHY the record's refused writes failed (#12822).
+
+    ``write_failed`` is one token over a connect fault, a statement fault and a
+    failed commit, whose remedies are three different things (retry the
+    statement, fix the statement's CAUSE, or reconnect). Until this channel the
+    class existed only in the WARNING line, so the only way to read it was the
+    platform's log — which is the datum six turns of #12822 were blocked on.
+
+    Cause tokens follow :func:`tortoise.record_writer._failure_cause` exactly:
+    the innermost frame CARRYING a code (which may be an OUTER wrap), named
+    class + SQLSTATE (``AdminShutdown/57P01``, ``QueryCanceled/57014``), or —
+    when NO frame in the chain carries one — the innermost frame's own class. On
+    ``plan_refused`` it is the projector's (that arm holds no connection); on
+    ``write_failed`` it is USUALLY the driver's, but not always — a refusal
+    raised AFTER the plan was built (the tenant-GUC read-back raises a bare
+    ``RecordProjectionError``, no ``from``) lands on this same token with a
+    PROJECTOR class, so a bare bucket names a fault and never proves which layer
+    raised it. Bounded to
+    :data:`RECORD_FAILURE_CAUSE_CAP` real tokens PLUS
+    :data:`RECORD_FAILURE_CAUSE_OTHER`; everything past the cap is
+    folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
+    the number of refusals that STATED a cause rather than silently dropping the
+    rare class. ⚠️ An arm that holds no exception in scope states none, and the
+    family is the door's refusals that hold NO exception: the pre-write ones (a
+    position refusal, a refused tenant, ``circuit_open``, whose class the refusal
+    that TRIPPED the breaker already counted) AND the POST-write
+    ``position_divergence`` guard, which refuses AFTER its statements ran, so a
+    ``{}`` beside ``write_failed`` never means "the write did not start". ⛔
+    "Pre-write" is not the boundary in EITHER direction: the door's
+    ``malformed_dsn`` arm is pre-write and DOES hold one, so it is a tracked gap
+    (below), not a member of this family. Read the family as a RULE,
+    not a list: the set is "the arms holding no exception", and a fifth name is
+    not a defect. And ``journal_collision`` states none deliberately — its REASON
+    token already names its class. Two more hold an exception and name no class:
+    the SDK's own
+    writer and the door's ``malformed_dsn`` arm (both GAPS, not decisions, filed
+    as #16159 — the exception each seals adds nothing over the reason token, and
+    it is not one class: of the SDK's three sites only ``malformed_dsn`` holds a
+    ``RecordWriteError``, while its seam import passes an ``ImportError`` and its
+    arming probe an inline ``RuntimeError``). None of those contributes a bucket,
+    so read this BESIDE
+    :func:`record_write_failure_counts`, which is the total. ⚠️ The
+    ``plan_refused`` arm DOES state a class, but it is an OPEN set and never a
+    driver one: the plan build runs before any statement and holds no
+    connection, so no frame it raises can carry a code — the token is then the
+    innermost frame's own name: the projector's classes, a
+    ``TypeError``/``ValueError`` from payload serialization, an
+    ``OSError``/``UnicodeDecodeError`` from the migrations-file read. ⛔ Do not
+    write that down as a closed list: it is open for the same reason this map is
+    capped rather than published as a metric label, and three review rounds each
+    found a "complete" list missing one. ⚠️ And "never a driver one" is a fact
+    about TODAY's plan build rather than a structural guard — this count walks the
+    whole chain to the innermost CODED frame, so a plan-build refusal that ever
+    wrapped a driver error would publish that pair. A bare class on this map means
+    "the frame named itself and nothing in its chain carried a code" — a different
+    fact from a ``class/SQLSTATE`` pair, and a different thing again from "no
+    refusal happened".
+
+    Read it as a RATIO over the lifetime counters (``record_write_failures`` /
+    this / ``record_writes_applied``), never as a verdict: a class that stopped
+    failing keeps its count here, exactly like the reason counter beside it.
+    """
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        return dict(RECORD_FAILURE_CAUSES)
+
+
+def _note_failure_cause(cause: str | None) -> None:
+    """Count one cause into the BOUNDED map, never raising (#12822).
+
+    ``None`` is not counted: an arm that holds no exception (a position refusal,
+    a refused tenant) states no cause, and inventing one would be a guess this
+    channel would then publish as a measurement.
+    """
+    if not cause:
+        return
+    token = str(cause)[:RECORD_FAILURE_CAUSE_LIMIT]
+    # ⛔ ONE lock over BOTH the cap test and the increment (#12822 review P2):
+    # re-taking the cap inside the lock is what `_admit_bounded_label` does for
+    # the same reason — a check taken outside the lock is a check against a map
+    # another thread is already changing. Without it a burst loses increments
+    # (the sum then under-reports the refusals, the one thing this channel
+    # exists to avoid) and two racing inserts can walk past the cap.
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        if token not in RECORD_FAILURE_CAUSES and (
+                len(RECORD_FAILURE_CAUSES) >= RECORD_FAILURE_CAUSE_CAP):
+            token = RECORD_FAILURE_CAUSE_OTHER
+        RECORD_FAILURE_CAUSES[token] = RECORD_FAILURE_CAUSES.get(token, 0) + 1
+
+
 def record_record_write_failure(reason: str, *,
-                                lost: bool | None = None) -> None:
+                                lost: bool | None = None,
+                                cause: str | None = None) -> None:
     """Count one ARMED record write that did not happen (#9188), and SAY whether
     it can be healed (#14860).
 
@@ -2941,19 +3115,25 @@ def record_record_write_failure(reason: str, *,
     """
     durability = record_write_durability(lost)
     RECORD_WRITE_FAILURE_COUNT.labels(reason=reason, durability=durability).inc()
+    # #12822: WHY it failed, bounded and in process memory. Counted BEFORE the
+    # stamp below so a reader can never see the newest stamp without the count
+    # that produced it (the same ordering rule the health block keeps).
+    _note_failure_cause(cause)
     # #10185: the CUMULATIVE counter above can never answer "refusing now", so
     # every counted refusal also stamps WHEN and WHY — and, since #14860,
-    # WHETHER it can be healed. `monotonic` (not wall clock) because only the
+    # WHETHER it can be healed, and since #12822 the failing CLASS beside the
+    # reason token. `monotonic` (not wall clock) because only the
     # AGE is published: a wall-clock read would report a negative age across an
     # NTP step and read as "not refusing" — the one direction this signal must
     # never fail in.
     global _RECORD_LAST_REFUSAL
-    _RECORD_LAST_REFUSAL = (time.monotonic(), reason, durability)
+    _RECORD_LAST_REFUSAL = (time.monotonic(), reason, durability,
+                            cause[:RECORD_FAILURE_CAUSE_LIMIT] if cause else None)
 
 
-def record_last_refusal() -> tuple[float, str, str] | None:
-    """``(monotonic_ts, reason, durability)`` of the newest counted refusal
-    (#10185, #14860).
+def record_last_refusal() -> tuple[float, str, str, str | None] | None:
+    """``(monotonic_ts, reason, durability, cause)`` of the newest counted
+    refusal (#10185, #14860, #12822).
 
     The RAW stamp, not a verdict — callers that want ``refusing-now`` semantics
     use :func:`record_refusing`, which applies the window.
@@ -2977,8 +3157,9 @@ def record_refusing() -> dict[str, object] | None:
     """The record's CURRENT refusal state, or ``None`` if it is not refusing.
 
     ``{"reason": <the newest counted reason>, "age_s": <seconds since it was
-    counted>, "durability": <its #14860 class>}`` inside
-    :data:`RECORD_REFUSAL_WINDOW_SECONDS`, else ``None``.
+    counted>, "durability": <its #14860 class>, "cause": <the #12822 class +
+    SQLSTATE, or ``None``>}`` inside :data:`RECORD_REFUSAL_WINDOW_SECONDS`, else
+    ``None``.
 
     This is the signal #10185 asks for: it CLEARS on a quiet window with no
     restart and without resetting or hiding any cumulative counter (indicator
@@ -2991,8 +3172,14 @@ def record_refusing() -> dict[str, object] | None:
     age = time.monotonic() - stamp[0]
     if age > RECORD_REFUSAL_WINDOW_SECONDS:
         return None
+    # ⛔ POSITIONAL, WITH A LENGTH TEST (#12822): `_RECORD_LAST_REFUSAL` is a
+    # module global a test stand-in may write, and a three-long stamp is the
+    # pre-#12822 shape. Indexing [3] unguarded would raise on the liveness
+    # endpoint — the contract every read in this module keeps is "must answer,
+    # always".
     return {"reason": stamp[1], "age_s": round(age, 1),
-            "durability": stamp[2]}
+            "durability": stamp[2],
+            "cause": stamp[3] if len(stamp) > 3 else None}
 
 
 def record_non_journal_skip(reason: str = "no_durable_journal") -> None:
@@ -3467,6 +3654,11 @@ def clear_record_write_failure_counters() -> None:
     """
     RECORD_WRITE_FAILURE_COUNT.clear()
     RECORD_WRITE_RETRY_COUNT.clear()
+    # #12822: the cause map is a third cumulative channel on the same subject, so
+    # a leg that resets two of three reads a number from a previous leg and calls
+    # it a measurement — the shape this helper exists to remove.
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        RECORD_FAILURE_CAUSES.clear()
 
 
 def record_write_retry(reason: str, outcome: str) -> None:
@@ -3678,9 +3870,9 @@ def record_derived_embed_decline(scope: str, reason: str) -> None:
 
     ``scope`` is the LEG the write belongs to and selects the REPAIR:
     ``graph_fold`` → ``graph-scripts/backfill_embeddings.py``;
-    ``record_derivation`` → a live re-write (re-derivation), NOT a journal
-    replay and NOT the graph backfill — see the Counter's own note for why a
-    replay does not re-derive and why this leg has no operator CLI yet.
+    ``record_derivation`` → `tools/record_vector_backfill.py` (a live
+    re-derivation), NOT a journal replay and NOT the graph backfill — see the
+    Counter's own note for why a replay does not re-derive.
     ``reason`` is the cause
     ``EmbeddingModel.await_write_ready_reason`` returned. They are emitted as
     ONE label value (``"<scope>:<reason>"``) rather than two labels because
@@ -4373,19 +4565,18 @@ CONTROL_PLANE_TELEMETRY_BACKLOG = 256
 
 #: #10618: a DEDICATED pool for the per-request ``#308`` telemetry hooks
 #: (``hosted_api._abuse_post_auth`` and its two siblings, plus
-#: ``first_api_call``), which are awaited on EVERY authenticated request.
+#: ``first_api_call``, AND — since #10720 — the `/mcp` R4 geo hook in
+#: ``mcp_auth.OrgResolutionMiddleware.dispatch``), which are awaited on EVERY
+#: authenticated request on either serving surface.
 #:
 #: They are not on ``telemetry`` because that pool also carries the
 #: **unrecoverable** ``billing_notify`` (its ``WebhookEvent`` marker is already
 #: committed, so a refused submission is a notification lost for good — see
-#: ``hosted_api._log_billing_notify_refused``). ``check_new_country`` holds a
-#: PROCESS-GLOBAL lock across a PostgREST round trip (``abuse.py``, a
-#: pre-existing defect), so a cold geo cache — i.e. the first request after
-#: every process restart, which #10602's own evidence shows happens every
-#: ~5–20 min in production — can stall every worker of whichever pool it rides.
-#: Putting the hooks on ``telemetry`` would have offered that stall the
-#: capacity a permanently-lost billing notify needs; on their OWN pool they can
-#: only ever starve themselves (#3060's rule).
+#: ``hosted_api._log_billing_notify_refused``). ``check_new_country`` does a
+#: PostgREST round trip on a cold geo cache (``abuse.py``; the lookup used to
+#: span a PROCESS-GLOBAL lock, fixed in #10720), so a cold geo stall could have
+#: offered that round trip the capacity a permanently-lost billing notify needs;
+#: on their OWN pool the hooks can only ever starve themselves (#3060's rule).
 CONTROL_PLANE_ABUSE_WORKER_NAME = "tortoise-abuse"
 
 #: Hook pool size. Each call is microseconds of accounting plus, on a cold geo
@@ -4394,7 +4585,7 @@ CONTROL_PLANE_ABUSE_WORKER_NAME = "tortoise-abuse"
 CONTROL_PLANE_ABUSE_WORKERS = 4
 
 #: Hook backlog — the same size as ``telemetry``'s. A refusal here is a real
-#: drop, so it is REPORTED (``hosted_api._log_abuse_offload_refused``) rather
+#: drop, so it is REPORTED (see ``log_abuse_hook_refused`` below) rather
 #: than swallowed.
 CONTROL_PLANE_ABUSE_BACKLOG = 256
 
@@ -5417,6 +5608,161 @@ def _log_abandoned_outcome(op: str):
                     "control-plane call %r abandoned at the wait bound then "
                     "FAILED: %r", op, exc)
     return _cb
+
+
+# ── #10618/#10720: the per-request abuse hook's ONE bounded lane ───────────
+# EVERY authenticated request on BOTH serving surfaces — REST
+# (``hosted_api._abuse_post_auth``, ``first_api_call``, ``record_points``,
+# ``evaluate_keys``) and `/mcp` (``mcp_auth.OrgResolutionMiddleware.dispatch``'s
+# R4 geo check) — awaits one of these hooks BEFORE its handler runs. They all
+# ride this seam or they ride the loop's SHARED default executor
+# (``asyncio.to_thread``, ``min(32, cpu+4)`` = **6** on prod's 2 vCPU) with an
+# UNBOUNDED wait and ~180 other ``to_thread`` tenants, so a few stalled tenants
+# park every worker and the request that cannot get one never reaches its
+# handler at all — the #10602 shape ("a 40–80 ms store behind a 3.7–14.6 s
+# answer").
+#
+# WHY IT LIVES HERE, IN ``monitoring``, AND NOT IN EITHER CALLER (#10720):
+# ``mcp_auth`` may not import ``hosted_api`` (cycle, and its *presence* in
+# ``sys.modules`` is the self-host deployment discriminator) and ``hosted_api``
+# imports ``mcp_auth``, so neither can own the seam the other calls. This module
+# imports neither, so it is the only home that gives the two surfaces ONE
+# implementation instead of two copies that drift — the same reason
+# ``mcp_auth.await_under_wait_bound`` is shared by both bound seams.
+#
+# The pool is ``abuse``, NOT ``telemetry``: ``telemetry`` also carries the
+# UNRECOVERABLE ``billing_notify`` (its ``WebhookEvent`` marker is already
+# committed, so a refused submission is a notification lost for good), and
+# ``check_new_country`` does a PostgREST round trip on a cold geo cache, so a
+# cold geo stall could otherwise consume the capacity a billing notify needs.
+# On its own pool a hook can only ever starve itself.
+#
+# Delivery is PRESERVED, not traded: ``cancel_on_timeout=False`` (#4456) makes
+# the bound abandon only the AWAIT, so a submission still QUEUED when the bound
+# expires STILL RUNS and the record lands later instead of vanishing. The only
+# real drop left is a genuinely REFUSED submission (the pool's backlog is
+# full), escalated to a rate-limited ERROR line so a suppression is
+# ATTRIBUTABLE rather than silent.
+
+#: Bound on the per-request abuse hook's AWAIT (#10618). Short on purpose:
+#: this is bookkeeping a request must not pay seconds for, and the bound is
+#: delivery-preserving, so a short one costs LATENCY of the record, never the
+#: record itself.
+ABUSE_HOOK_OFFLOAD_TIMEOUT_S = 1.0
+
+#: Rate limit for the ``ABUSE_OFFLOAD_REFUSED`` ERROR floor. ONE saturation
+#: refuses a hook per request for EVERY tenant, and the repo has already ruled
+#: against per-drop alert amplification (``operator_alert._log_shed``), so the
+#: line is shed-logged: one per window is enough to see it.
+ABUSE_REFUSED_LOG_INTERVAL_S = 60.0
+#: The floor is shed PER ``op`` — per SURFACE, not per process (#10720). A
+#: single process-global clock let whichever surface refused FIRST open the
+#: window and swallow the other surface's refusal for the next 60 s, which is
+#: exactly the attribution the ``op`` label exists to provide: with one clock, a
+#: saturated pool refuses ``/mcp`` and REST in the same instant and only ONE of
+#: them is ever named. Keyed by ``op``, each surface gets its own line per
+#: window, and the rule that matters (one line per window, never one per
+#: request — #4456/#10618) is unchanged.
+#:
+#: An absent (or non-positive-age) entry = never logged. ``time.monotonic()``'s
+#: reference point is undefined, so a fresh-boot clock must not suppress.
+#: Bounded by the closed set of ``op`` labels the hooks emit (a handful);
+#: entries older than the window are pruned on write.
+_LAST_ABUSE_REFUSED_LOG: dict[str, float] = {}
+_ABUSE_REFUSED_LOG_LOCK = threading.Lock()
+
+
+def log_abuse_hook_refused(op: str) -> None:
+    """The rate-limited ERROR floor for a REFUSED abuse hook, shed per ``op``.
+
+    Without it a refused submission is indistinguishable from routine
+    best-effort telemetry noise — a WARNING at most, and
+    ``record_control_plane_offload`` counts it on the ``bound_miss_refused``
+    outcome, neither of which says an abuse record was LOST for a request the
+    caller got a 200 for. Never raises (a reporting path must not become the
+    failure it reports).
+
+    ⛔ The window is PER ``op`` (#10720): REST and ``/mcp`` share the ``abuse``
+    pool, so a shared clock would let the first surface to refuse silence the
+    other's line — and a saturated pool refuses both at once. See
+    ``_LAST_ABUSE_REFUSED_LOG``.
+    """
+    with contextlib.suppress(Exception):
+        now = time.monotonic()
+        with _ABUSE_REFUSED_LOG_LOCK:
+            last = _LAST_ABUSE_REFUSED_LOG.get(op)
+            if last is not None and now - last < ABUSE_REFUSED_LOG_INTERVAL_S:
+                return
+            _LAST_ABUSE_REFUSED_LOG[op] = now
+            # Bounded memory: drop the entries whose window has already elapsed
+            # (they would log again anyway, so keeping them buys nothing).
+            for stale in [k for k, ts in _LAST_ABUSE_REFUSED_LOG.items()
+                          if now - ts >= ABUSE_REFUSED_LOG_INTERVAL_S]:
+                _LAST_ABUSE_REFUSED_LOG.pop(stale, None)
+        logger.error(
+            "ABUSE_OFFLOAD_REFUSED: %s was REFUSED by the control-plane "
+            "offload seam — the abuse/activation record for this request was "
+            "DROPPED (the abuse pool's backlog is full), so velocity "
+            "accounting is missing a request it served. One line per %.0fs "
+            "window per op.",
+            op, ABUSE_REFUSED_LOG_INTERVAL_S)
+
+
+async def run_abuse_hook_off_loop(fn, *, op: str) -> None:
+    """Run ONE per-request abuse hook on the BOUNDED ``abuse`` lane.
+
+    Never the loop's shared default executor (#10618, #10720). Three
+    properties are deliberate:
+
+    * ``cancel_on_timeout=False`` (#4456) makes the short bound
+      DELIVERY-preserving: the bound abandons only the AWAIT, so a submission
+      still QUEUED when it expires STILL RUNS. A saturated pool delays the
+      record; it does not drop it.
+    * A REFUSAL (backlog full — the callable never ran) is the ONE real drop,
+      and it is reported through :func:`log_abuse_hook_refused` (rate-limited)
+      instead of being swallowed.
+    * A BOUND MISS is NOT logged per call. ``_cp_offload(best_effort=True)``
+      emits an unthrottled WARNING on every miss, and this hook runs on EVERY
+      authenticated request — under saturation that would be one WARNING per
+      request, exactly the per-drop amplification the refusal line sheds, and
+      it would bury the one line worth reading. ``run_control_plane_call``
+      still records the miss on the ``bound_miss_running`` outcome and
+      attributes the abandoned work's eventual result (#4456), so nothing is
+      invisible — it is simply metered instead of shouted.
+
+    ⛔ CONTEXT: a pool thread is process-lifetime, so each invocation runs
+    under a FRESH COPY of the submitting context (``confine_context``, wrapped
+    per submission because the wrapper binds the context it was created with —
+    #10612/#10642). That reproduces the ``asyncio.to_thread`` copy these hooks
+    relied on (a request's ContextVars — the **#2600/C5 org/graph** ones the
+    caller sets on the loop, e.g. ``_current_org_id``/``_current_graph_id`` —
+    are still visible inside the hook) and guarantees a ContextVar set there
+    cannot leak into the NEXT request the worker serves.
+
+    ⛔ WHAT IS **NOT** IN THAT COPY: the #9192 RECORD tenant scope. For the
+    `/mcp` caller (``mcp_auth.OrgResolutionMiddleware.dispatch``) that scope's
+    ``tenant_scope``/``recording_scope`` are entered BELOW the hook (around
+    ``call_next``; no line count here — it has already rotted once), so no
+    record-layer scope is active inside a hook submitted from there. Stated
+    here, at the seam both surfaces share, because it is load-bearing: a RECORD
+    write added inside one of these hooks would be written UNATTRIBUTED.
+    (Review round 4 surfaced that this docstring still carried the old, wrong
+    example after both callers had been corrected.)
+
+    A raise from the callable ITSELF still propagates to the caller's own guard
+    — same as the direct ``to_thread``/``await`` it replaces.
+    ``CancelledError`` is a ``BaseException`` and is untouched.
+    """
+    try:
+        await run_control_plane_call(
+            confine_context(fn), op=op, pool="abuse",
+            timeout=ABUSE_HOOK_OFFLOAD_TIMEOUT_S, cancel_on_timeout=False)
+    except ControlPlaneOffloadError as exc:
+        if exc.refused:
+            log_abuse_hook_refused(op)
+        # A bound miss is not a drop: the queued submission still runs and the
+        # seam meters its outcome (``bound_miss_running`` + the abandoned-result
+        # callback). Deliberately no per-call line (#10618 review P2).
 
 
 async def run_control_plane_call(fn, *, op: str,
@@ -7341,6 +7687,440 @@ def _reset_loop_blocks() -> None:
         _LOOP_BLOCK_PERSIST_ERROR = None
 
 
+# ── capacity: was this box given the CPU it needed? (#13722) ───────────────
+#
+# WHY THIS EXISTS. #13722 measured `db.latency_ms` going 3 -> 241 -> 319 ms on
+# `api.premiselabs.co`, and its indicator 1 asks which of three candidates it
+# was: connection-pool saturation, instance saturation, or latency the
+# 2026-11-17 migration introduced. It could not be adjudicated from outside
+# because the serving process published NO CPU evidence at all — `db`,
+# `loop_stale_ms`, `record`, `capture` and the rest, and nothing about whether
+# the box itself had the CPU to answer. The re-measurement of 2026-12-04 made
+# that the live question: the inflation was present on a route that touches no
+# store at all (`/health` itself, 1.13 s against a 116-121 ms healthy floor),
+# which is a host/capacity signature the surface could not name. The issue's own
+# objective allows exactly this resolution — "a store round trip is back in
+# single-digit milliseconds **or the reason it cannot be is named and emitted**"
+# — and *named and emitted* is what this block is.
+#
+# WHAT EACH FIELD IS FOR (they measure different mechanisms, so none of them is
+# a substitute for another):
+#
+#   * `throttle.window_share` — the fraction of CFS periods in the sample window
+#     in which this cgroup had exhausted its CPU quota and was FORCED off the
+#     CPU. This is the kernel taking the CPU away, not an inference from
+#     latency.
+#   * `steal.window_pct` — the `steal` jiffies from `/proc/stat`: CPU time the
+#     hypervisor gave to somebody else. Separate from throttling because the
+#     mechanism is separate (quota vs. co-tenant on the host).
+#   * `pressure.cpu_*` — PSI, the kernel's own "% of wall time some/all tasks
+#     were stalled waiting for CPU". The only figure here that measures DEMAND
+#     rather than supply, which is why it moves first when work is queued.
+#   * `load.per_cpu` — 1/5/15-minute load divided by the EFFECTIVE cpus (see
+#     `effective_cpus`, which is quota- and affinity-aware; `os.cpu_count()`
+#     reports the host's CPUs and would read "quiet" on a quota-limited box).
+#   * `reasons` — the named conditions that were TRUE in this sample.
+#
+# ⛔ WINDOWED, not cumulative. Every raw counter here is cumulative since
+# container start, so one throttle twenty minutes ago would otherwise read as
+# "starved now" for the life of the process — the forever-red failure #10185
+# took out of `status` and #12477 answered with a WINDOW. `window_share` /
+# `window_pct` are deltas between two samples; the cumulative totals ride along
+# for context. On the first sample they are `null`, never `0` — "no reading yet"
+# and "measured, and clean" are different facts, which is the same rule
+# `refusals` and `wait_bound_breaches` are pinned by.
+#
+# ⛔ `reasons` IS EVIDENCE NAMING, NEVER A VERDICT. It does not feed `status` (a
+# box under CPU pressure is still up; folding it in would make Fly restart a
+# healthy process forever — the rule `_capture_health` and `record` state), and
+# it does not decide that the store is slow. It names the conditions so an
+# operator correlating `db.latency_ms` with this block can tell a starved box
+# from a slow store, which is indicator 1 and the one thing #13722 could not
+# answer from outside the process.
+
+#: Reporting thresholds for `capacity.reasons`. They are NAMING thresholds —
+#: each names the mechanism it detects — not verdicts, and none of them feeds
+#: `status`. A share is used rather than a raw count so a single throttled
+#: period in a quiet minute cannot name the box starved.
+CAPACITY_THROTTLE_SHARE_MIN = 0.05    # >= 5% of CFS periods quota-exhausted
+CAPACITY_STEAL_PCT_MIN = 5.0          # >= 5% of jiffies given to a co-tenant
+CAPACITY_PRESSURE_SOME_MIN = 20.0     # PSI `some avg10` >= 20% of wall time
+CAPACITY_LOAD_PER_CPU_MIN = 1.0       # runnable+uninterruptible >= cpus
+
+#: The closed set `capacity.reasons` draws from, in the order they are reported.
+CAPACITY_REASONS = ("cgroup-throttled", "cpu-steal", "cpu-pressure",
+                    "load-above-cpus")
+
+_CAPACITY_LOCK = threading.Lock()
+#: The previous sample's RAW counters (the delta baseline), and the published
+#: block with the monotonic stamp it was taken at. Both process-global: the
+#: refresher writes them and `/health` only ever reads, which is #2850's rule
+#: (a liveness surface must answer from memory).
+_CAPACITY_PREV: dict | None = None
+_CAPACITY_BLOCK: dict | None = None
+_CAPACITY_BLOCK_AT: float = 0.0
+
+
+def _capacity_text(path: str) -> str | None:
+    """Read a small in-memory filesystem file; ``None`` when it is not there.
+
+    Deliberately untyped about WHY it failed (absent, permission, a v1 host):
+    every caller's next move is the same — publish ``null`` for that figure
+    rather than a zero that reads as a clean measurement.
+    """
+    try:
+        with open(path, encoding="ascii", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _capacity_self_cgroup(proc_cgroup_text: str) -> str:
+    """The cgroup v2 UNIFIED path of this process, from `/proc/self/cgroup`.
+
+    That file carries one line per hierarchy, ``<id>:<controllers>:<path>``, and
+    only the ``0::`` line is the unified one. Deriving a v1 path from it (or
+    reading the mount root instead) is how a scoped box reads as unlimited —
+    the mechanism `tests/test_ep_local_395.py::_ac5_cgroup_paths` adjudicated
+    for a different requirement.
+    """
+    for line in proc_cgroup_text.splitlines():
+        hierarchy, _, rest = line.partition(":")
+        controllers, _, path = rest.partition(":")
+        if hierarchy.strip() == "0" and not controllers.strip():
+            return path.strip()
+    return ""
+
+
+def _capacity_quota(cgroup_root: str, unified: str) -> tuple[int, int] | None:
+    """The ``(quota, period)`` in force for this cgroup, or ``None``.
+
+    Walks this cgroup and every ancestor: a container's quota is usually set on
+    a slice ABOVE the cgroup the process lands in, so reading only its own
+    directory misses it. cgroup v2 only — ``cpu.max``; a v1 host publishes
+    ``null`` here rather than guessing from a differently-shaped file (the
+    hosted deployment is v2, and the other figures in the block are
+    unaffected).
+
+    ⛔ AN UNLIMITED LEAF IS SKIPPED, NOT A TERMINAL ANSWER (#15886 review, P2). Every
+    NON-ROOT cgroup on the path carries a `cpu.max` — the kernel's
+    `Documentation/admin-guide/cgroup-v2.rst` says *"A read-write two value file which
+    exists on non-root cgroups. The default is `max 100000`"* — so the first iteration
+    (the process's own cgroup) ALWAYS finds a file and reads `max` on any host that
+    declared the quota on an ancestor. Returning `None` there stopped the walk at the
+    leaf and left the ancestor half dead on every systemd host: the shape this
+    function first shipped, and the one `tests/test_ep_local_395.py::_ac5_quota_walk`
+    already `continue`s past.
+
+    When more than one level declares a quota the BINDING one is the SMALLEST — a
+    child can tighten its parent's limit, never exceed it — so the walk keeps the
+    tightest ratio rather than the first or the deepest.
+    """
+    rel = "/".join(p for p in unified.split("/") if p)
+    parts = [p for p in rel.split("/") if p]
+    best: tuple[int, int] | None = None
+    for depth in range(len(parts), -1, -1):
+        base = cgroup_root + ("/" + "/".join(parts[:depth]) if depth else "")
+        text = _capacity_text(base + "/cpu.max")
+        if not text:
+            continue
+        fields = text.split()
+        if len(fields) < 2 or fields[0] == "max":
+            continue
+        try:
+            quota_n, period_n = int(fields[0]), int(fields[1])
+        except ValueError:
+            continue
+        if quota_n <= 0 or period_n <= 0:
+            continue
+        # quota/period, compared by cross-multiplication so no float rounds a tie.
+        if best is None or quota_n * best[1] < best[0] * period_n:
+            best = (quota_n, period_n)
+    return best
+
+
+def _capacity_cpu_stat(text: str | None) -> dict:
+    """``cpu.stat``'s cumulative counters (cgroup v2 names).
+
+    Missing keys are ``None``, never ``0``: a counter this engine does not
+    publish and a counter that has not moved are different readings.
+    """
+    out = {"nr_periods": None, "nr_throttled": None, "throttled_usec": None}
+    for line in (text or "").splitlines():
+        name, _, value = line.partition(" ")
+        if name in out and value.strip():
+            try:
+                out[name] = int(value.strip())
+            except ValueError:
+                continue
+    return out
+
+
+def _capacity_steal(proc_stat_text: str | None) -> tuple[int, int] | None:
+    """``(steal_jiffies, total_jiffies)`` from `/proc/stat`'s ``cpu`` line.
+
+    Fields are ``user nice system idle iowait irq softirq steal guest
+    guest_nice``; ``total`` is the first eight (``guest``/``guest_nice`` are
+    already counted inside ``user``/``nice``, so including them double-counts).
+    """
+    for line in (proc_stat_text or "").splitlines():
+        if not line.startswith("cpu "):
+            continue
+        try:
+            values = [int(v) for v in line.split()[1:]]
+        except ValueError:
+            return None
+        if len(values) < 8:
+            return None
+        return values[7], sum(values[:8])
+    return None
+
+
+def _capacity_psi(text: str | None) -> dict:
+    """PSI ``some``/``full`` averages (%) from a ``*.pressure`` file."""
+    out: dict[str, float | None] = {}
+    for line in (text or "").splitlines():
+        kind, _, rest = line.partition(" ")
+        if kind not in ("some", "full"):
+            continue
+        for field in rest.split():
+            key, _, value = field.partition("=")
+            if key in ("avg10", "avg60"):
+                try:
+                    out[f"{kind}_{key}"] = float(value)
+                except ValueError:
+                    continue
+    return out
+
+
+def _capacity_effective_cpus(cpu_count: int, quota: tuple[int, int] | None) -> int:
+    """CPUs this process may actually use — affinity and quota aware.
+
+    `os.cpu_count()` reports the HOST's CPUs and `getloadavg()` is host-wide, so
+    a load ratio built on it reads "quiet" on a quota-limited box while the
+    process is genuinely starved. Every correction only reduces the count, and
+    a fractional quota is FLOORED (1.5 CPUs -> 1), so the derived ratio
+    overstates contention rather than understating it.
+    """
+    cpus = max(1, cpu_count)
+    with contextlib.suppress(AttributeError, OSError):
+        cpus = max(1, min(cpus, len(os.sched_getaffinity(0))))
+    if quota:
+        quota_n, period_n = quota
+        if quota_n > 0 and period_n > 0:
+            cpus = max(1, min(cpus, quota_n // period_n))
+    return cpus
+
+
+def _capacity_empty_block(error: str | None = None) -> dict:
+    """The block's FULL shape with every reading unknown.
+
+    One constructor for both arms, so the degraded path cannot carry a key the
+    success path lacks — the rule this module's `wait_bound_breaches` arm states
+    (a consumer must not bind to a field that exists only on the bad path).
+    """
+    return {
+        "sampled_age_s": None,
+        "window_s": None,
+        "cpu_count": None,
+        "effective_cpus": None,
+        "quota_cpus": None,
+        "load": {"one": None, "five": None, "fifteen": None,
+                 "per_cpu": None},
+        "throttle": {"periods": None, "throttled_periods": None,
+                     "throttled_usec": None, "window_periods": None,
+                     "window_throttled": None, "window_share": None},
+        "steal": {"cumulative_pct": None, "window_pct": None},
+        "pressure": {"cpu_some_avg10": None, "cpu_some_avg60": None,
+                     "cpu_full_avg10": None, "io_some_avg10": None,
+                     "io_full_avg10": None, "memory_full_avg10": None},
+        "reasons": [],
+        "error": error,
+    }
+
+
+def _capacity_raw(*, proc_cgroup: str, cgroup_root: str, proc_stat: str,
+                  pressure_root: str) -> dict:
+    """One sample's raw counters. Separated so the delta arithmetic is pure."""
+    unified = _capacity_self_cgroup(_capacity_text(proc_cgroup) or "")
+    cg = cgroup_root.rstrip("/") + unified
+    quota = _capacity_quota(cgroup_root.rstrip("/"), unified)
+    stat = _capacity_cpu_stat(_capacity_text(cg + "/cpu.stat"))
+
+    def psi(name: str) -> dict:
+        return _capacity_psi(_capacity_text(f"{cg}/{name}.pressure")
+                             or _capacity_text(f"{pressure_root}/{name}.pressure"))
+
+    cpu_psi = psi("cpu")
+    io_psi = psi("io")
+    memory_psi = psi("memory")
+    steal = _capacity_steal(_capacity_text(proc_stat))
+    try:
+        load = os.getloadavg()
+    except (AttributeError, OSError):
+        load = None
+    cpu_count = os.cpu_count() or 1
+    return {
+        "monotonic": time.monotonic(),
+        "cpu_count": cpu_count,
+        "quota": quota,
+        "effective_cpus": _capacity_effective_cpus(cpu_count, quota),
+        "stat": stat,
+        "steal": steal,
+        "load": load,
+        "psi": {**{f"cpu_{k}": v for k, v in cpu_psi.items()},
+                **{f"io_{k}": v for k, v in io_psi.items()},
+                **{f"memory_{k}": v for k, v in memory_psi.items()}},
+    }
+
+
+def _capacity_block(raw: dict, previous: dict | None) -> dict:
+    """Turn one raw sample (plus the previous one) into the published block."""
+    block = _capacity_empty_block()
+    block["cpu_count"] = raw["cpu_count"]
+    block["effective_cpus"] = raw["effective_cpus"]
+    block["quota_cpus"] = (round(raw["quota"][0] / raw["quota"][1], 3)
+                           if raw["quota"] else None)
+
+    if raw["load"]:
+        one, five, fifteen = raw["load"]
+        block["load"] = {
+            "one": round(one, 3), "five": round(five, 3),
+            "fifteen": round(fifteen, 3),
+            "per_cpu": round(one / raw["effective_cpus"], 3),
+        }
+
+    # ⛔ PER-KEY ASSIGNMENT, not `dict.update(`: `tools/sdk_privatise.py --check` counts
+    # untyped `.update(` receivers as residue and its ratchet reds on any INCREASE, so a
+    # `.update(` on a subscript here is a CI failure, not a style preference.
+    stat = raw["stat"]
+    throttle = block["throttle"]
+    throttle["periods"] = stat["nr_periods"]
+    throttle["throttled_periods"] = stat["nr_throttled"]
+    throttle["throttled_usec"] = stat["throttled_usec"]
+
+    def _cumulative_pct(counts: tuple[int, int] | None) -> float | None:
+        if not counts or counts[1] <= 0:
+            return None
+        return round(100.0 * counts[0] / counts[1], 3)
+
+    block["steal"]["cumulative_pct"] = _cumulative_pct(raw["steal"])
+
+    pressure = block["pressure"]
+    for key in pressure:
+        pressure[key] = raw["psi"].get(key)
+
+    # Windowed readings need TWO samples; the first is `null`, never 0.
+    if previous is not None:
+        elapsed = raw["monotonic"] - previous["monotonic"]
+        if elapsed > 0:
+            block["window_s"] = round(elapsed, 3)
+        cur_periods, prev_periods = stat["nr_periods"], previous["stat"]["nr_periods"]
+        cur_throttled = stat["nr_throttled"]
+        prev_throttled = previous["stat"]["nr_throttled"]
+        if None not in (cur_periods, prev_periods):
+            block["throttle"]["window_periods"] = cur_periods - prev_periods
+        if None not in (cur_throttled, prev_throttled):
+            block["throttle"]["window_throttled"] = cur_throttled - prev_throttled
+        if (block["throttle"]["window_periods"] or 0) > 0 \
+                and block["throttle"]["window_throttled"] is not None:
+            block["throttle"]["window_share"] = round(
+                block["throttle"]["window_throttled"]
+                / block["throttle"]["window_periods"], 4)
+        if raw["steal"] and previous["steal"]:
+            d_steal = raw["steal"][0] - previous["steal"][0]
+            d_total = raw["steal"][1] - previous["steal"][1]
+            if d_total > 0 and d_steal >= 0:
+                block["steal"]["window_pct"] = round(100.0 * d_steal / d_total, 3)
+
+    # ⛔ THE PUBLISHED SET IS BUILT THROUGH `CAPACITY_REASONS` (#15886 review, P3): the tuple
+    # was declared as "the closed set `reasons` draws from, in the order they are reported"
+    # and read by NOTHING, so the declaration and the emission could drift apart with no red.
+    # Now the tuple IS the emission order and the only source of the vocabulary.
+    share = block["throttle"]["window_share"]
+    steal_pct = block["steal"]["window_pct"]
+    some10 = block["pressure"]["cpu_some_avg10"]
+    per_cpu = block["load"]["per_cpu"]
+    true_conditions = {
+        "cgroup-throttled": share is not None and share >= CAPACITY_THROTTLE_SHARE_MIN,
+        "cpu-steal": steal_pct is not None and steal_pct >= CAPACITY_STEAL_PCT_MIN,
+        "cpu-pressure": some10 is not None and some10 >= CAPACITY_PRESSURE_SOME_MIN,
+        "load-above-cpus": per_cpu is not None and per_cpu >= CAPACITY_LOAD_PER_CPU_MIN,
+    }
+    block["reasons"] = [name for name in CAPACITY_REASONS if true_conditions[name]]
+    return block
+
+
+def refresh_capacity(*, proc_cgroup: str = "/proc/self/cgroup",
+                     cgroup_root: str = "/sys/fs/cgroup",
+                     proc_stat: str = "/proc/stat",
+                     pressure_root: str = "/proc/pressure") -> dict:
+    """Sample the host CPU evidence and publish it for `/health`. Never raises.
+
+    Called from the liveness REFRESHER (never from the request path), which is
+    #2850's contract: `/health` reads `capacity_snapshot()` from memory and
+    does no I/O of its own. The paths are injectable so the arithmetic is
+    pinned by a fixture instead of by whatever host the test happens to run on.
+    """
+    global _CAPACITY_PREV, _CAPACITY_BLOCK, _CAPACITY_BLOCK_AT
+    monotonic_now = time.monotonic()
+    try:
+        raw = _capacity_raw(proc_cgroup=proc_cgroup, cgroup_root=cgroup_root,
+                            proc_stat=proc_stat, pressure_root=pressure_root)
+        with _CAPACITY_LOCK:
+            block = _capacity_block(raw, _CAPACITY_PREV)
+            _CAPACITY_PREV = raw
+            _CAPACITY_BLOCK = block
+            _CAPACITY_BLOCK_AT = monotonic_now
+        return capacity_snapshot()
+    except Exception as exc:  # a monitoring read must never 5xx
+        block = _capacity_empty_block(
+            error=f"capacity sample failed: {type(exc).__name__}: {exc}"[:200])
+        with _CAPACITY_LOCK:
+            _CAPACITY_BLOCK = block
+            _CAPACITY_BLOCK_AT = monotonic_now
+        return _capacity_copy(block)
+
+
+def capacity_snapshot() -> dict:
+    """The last `capacity` block, age-stamped. Never raises, never does I/O."""
+    with _CAPACITY_LOCK:
+        block = _CAPACITY_BLOCK
+        at = _CAPACITY_BLOCK_AT
+    if block is None:
+        return _capacity_empty_block(error="not sampled yet")
+    out = _capacity_copy(block)
+    out["sampled_age_s"] = round(max(0.0, time.monotonic() - at), 3)
+    return out
+
+
+def capacity_unavailable(error: str) -> dict:
+    """The same full shape, every reading unknown — for a caller's own except."""
+    return _capacity_empty_block(error=error)
+
+
+def _capacity_copy(block: dict) -> dict:
+    """A one-level copy: the block nests exactly one dict deep.
+
+    The published block is shared module state, so handing a caller the live
+    dict is how a consumer's in-place edit silently rewrites the next reader's
+    reading.
+    """
+    return {key: (dict(value) if isinstance(value, dict)
+                  else list(value) if isinstance(value, list)
+                  else value)
+            for key, value in block.items()}
+
+
+def reset_capacity() -> None:
+    """Test seam: drop the cache AND the delta baseline."""
+    global _CAPACITY_PREV, _CAPACITY_BLOCK, _CAPACITY_BLOCK_AT
+    with _CAPACITY_LOCK:
+        _CAPACITY_PREV = None
+        _CAPACITY_BLOCK = None
+        _CAPACITY_BLOCK_AT = 0.0
+
+
 def start_loop_block_sampler(*, loop_thread_ident: int | None = None,
                              threshold_s: float | None = None,
                              poll_interval: float | None = None,
@@ -9087,9 +9867,20 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
     rows missing a vector (a cold re-write of an already-embedded row counts and
     loses nothing where the fold cannot rewrite its text on match), and its two
     legs have different repairs; see the counter's own docstring for both. The
-    repair's ``_residual_missing`` is exact for ``embedding IS NULL`` rows and
-    BLIND to a stale vector left by a changed-text re-write (#13451), so read it
-    as "no NULL vectors here", not as "no divergence here".
+    repair's ``_residual_missing`` is exact for ``embedding IS NULL`` rows — and
+    since #13451 the two folds that rewrite their text on match CLEAR a preserved
+    vector when the text moved, so a COLD-window changed-text re-write now lands
+    in the state that reading collects. Read it as "no NULL vectors here"; for a
+    cold window on `Event`/`Document` that is also "no vector for text this row no
+    longer holds". ⛔ NOT a property of those two labels in general (#15945): the
+    clear is gated on an encode having been ATTEMPTED, so every arm that skips the
+    encode keeps a stale vector — the index path's `suppress_embedding` document
+    re-write (the fold is meant to leave the row vectorless and let the sweep
+    produce it, `graph-scripts/backfill_embeddings.py`), an `:Event` re-emit whose
+    composed text becomes EMPTY (`event_content.strip()` gates the encode off), and
+    a guarded/meeting rewrite of a node that already carries one (`_event_guarded_merge`
+    writes no embedding clause at all). None is repaired by the NULL-only arm, so do
+    not read this number as a whole-label guarantee.
 
     ``db`` is the deep-check result ({ok, observed, latency_ms, error}) added
     by #1384 (#3683 added ``observed``); ``falkordb`` keeps the legacy message
@@ -9296,6 +10087,18 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
         # BEHIND (a line exists; a replay owns it). One token could not.
         "record_write_failures_durability":
             record_write_failure_durability_counts(),
+        # #12822: WHY the refused writes failed — the innermost frame CARRYING a
+        # code, with that frame's class + SQLSTATE (``AdminShutdown/57P01``; class
+        # and code from the SAME frame), or ``None``-less ``{}`` when no
+        # counted refusal STATED a cause. ⛔ Not "when no arm that holds an
+        # exception has fired": several do hold one and stay silent
+        # (``journal_collision``, the door's ``malformed_dsn``, the SDK's own
+        # writer), so ``{}`` beside a populated reason counter is a fired arm that
+        # named no class, never a quiet one. Beside the reason and the class,
+        # never instead of them: ``write_failed`` is one token over a connect, a
+        # statement and a commit fault, whose remedies are three different things
+        # and whose class used to exist only in the platform's log.
+        "record_write_failure_causes": record_write_failure_cause_counts(),
         # #14860: the bounded-retry channel. ``recovered`` is the count of writes
         # the bound SAVED from the loss counter above.
         "record_write_retries": record_write_retry_outcome_counts(),
