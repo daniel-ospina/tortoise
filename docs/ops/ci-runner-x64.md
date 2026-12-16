@@ -7,9 +7,9 @@ subjects.team: epistemic-team
 aboutSubjects: ci-runner-pool, ci-headroom-guards
 aboutObjects: tortoise, tools/install-ci-runner-x64.sh, scripts/ci_runner_gate.sh
 created: 2026-10-22
-updated: 2026-11-18
----
 updated: 2026-12-16
+---
+
 # x86_64 CI runners — the fallback pool's second architecture
 
 Operator runbook for the `pi-runner-x64-*` self-hosted Actions runners. They exist to add

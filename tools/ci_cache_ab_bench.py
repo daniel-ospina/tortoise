@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import shutil
 import statistics
@@ -64,7 +65,11 @@ def _stats(values: list[float]) -> dict[str, float | int | None]:
     if not values:
         return {"n": 0, "median": None, "p95": None, "max": None}
     ordered = sorted(values)
-    p95_index = min(len(ordered) - 1, max(0, round(0.95 * (len(ordered) - 1))))
+    # Nearest-rank p95: `ceil(0.95 * n)` — never `round`, which reports the p95
+    # one rank LOW for most n (measured: n=12 with eleven 1 s and one 100 s
+    # samples gives round(0.95*11)=10 -> p95 of 1 s instead of 100 s). The
+    # canonical rule is tools/acceptance_14232_drain.py::_percentile.
+    p95_index = min(len(ordered) - 1, max(0, math.ceil(0.95 * len(ordered)) - 1))
     return {
         "n": len(values),
         "median": round(statistics.median(ordered), 3),
@@ -91,6 +96,8 @@ def _runner_class(job: dict[str, Any]) -> str:
     if runner_name.startswith("GitHub Actions"):
         return "github-hosted"
     # A job with no runner recorded yet is not hosted spillover.
+    if not runner_name:
+        return "self-hosted"
     return "self-hosted" if labels else "github-hosted"
 
 
@@ -166,6 +173,29 @@ def _load_jobs_from_input(path: str) -> list[dict[str, Any]]:
     return jobs
 
 
+class BenchError(RuntimeError):
+    """A live read failed in a way the CLI reports instead of tracebacking."""
+
+
+def _gh(*args: str) -> str:
+    try:
+        proc = subprocess.run(
+            ["gh", *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise BenchError(f"gh {' '.join(args)} timed out after 120 s") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()[-400:]
+        raise BenchError(f"gh {' '.join(args)} failed (rc={exc.returncode}): {detail}") from exc
+    except OSError as exc:
+        raise BenchError(f"gh is not runnable: {exc}") from exc
+    return proc.stdout or ""
+
+
 def _live_jobs(repo: str, limit: int) -> list[dict[str, Any]]:
     """Read recent completed python-ci.yml runs and return their jobs.
 
@@ -173,28 +203,21 @@ def _live_jobs(repo: str, limit: int) -> list[dict[str, Any]]:
     candidate window and stop once ``limit`` runs with jobs were collected.
     """
     candidate_limit = max(limit * 20, 100)
-    runs = subprocess.run(
-        [
-            "gh",
-            "run",
-            "list",
-            "--repo",
-            repo,
-            "--workflow",
-            "python-ci.yml",
-            "--limit",
-            str(candidate_limit),
-            "--json",
-            "databaseId,status,conclusion",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=120,
+    runs = _gh(
+        "run",
+        "list",
+        "--repo",
+        repo,
+        "--workflow",
+        "python-ci.yml",
+        "--limit",
+        str(candidate_limit),
+        "--json",
+        "databaseId,status,conclusion",
     )
     candidates = [
         str(r["databaseId"])
-        for r in json.loads(runs.stdout or "[]")
+        for r in json.loads(runs or "[]")
         if r.get("status") == "completed" and r.get("conclusion") != "cancelled"
     ]
     jobs: list[dict[str, Any]] = []
@@ -202,18 +225,10 @@ def _live_jobs(repo: str, limit: int) -> list[dict[str, Any]]:
     for run_id in candidates:
         if used >= limit:
             break
-        proc = subprocess.run(
-            [
-                "gh",
-                "api",
-                f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&filter=all",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=120,
+        payload = json.loads(
+            _gh("api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&filter=all")
+            or "{}"
         )
-        payload = json.loads(proc.stdout or "{}")
         run_jobs = payload.get("jobs") or []
         if not run_jobs:
             continue
@@ -426,7 +441,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.input:
             jobs = _load_jobs_from_input(args.input)
         else:
-            jobs = _live_jobs(args.repo, args.limit)
+            try:
+                jobs = _live_jobs(args.repo, args.limit)
+            except BenchError as exc:
+                print(f"ci_cache_ab_bench: {exc}", file=sys.stderr)
+                return 2
         report = {"mode": "runs", "jobs": len(jobs), **aggregate_jobs(jobs)}
         exit_code = 0
 

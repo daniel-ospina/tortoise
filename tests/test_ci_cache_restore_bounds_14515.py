@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -50,8 +51,7 @@ def test_every_restore_step_has_a_bounded_timeout_and_fails_open() -> None:
     }
     assert not problems, f"unbounded or fail-closed cache restore step(s): {problems}"
 
-
-def test_the_restore_bound_predicate_rejects_each_mutation() -> None:
+    # The predicate above must not be vacuous: each mutation of a clean step is rejected.
     clean = {
         "name": "Restore pip",
         "uses": "actions/cache/restore@v4",
@@ -59,21 +59,14 @@ def test_the_restore_bound_predicate_rejects_each_mutation() -> None:
         "timeout-minutes": 3,
     }
     assert _restore_step_problems(clean) == []
-
-    missing_timeout = {k: v for k, v in clean.items() if k != "timeout-minutes"}
-    assert _restore_step_problems(missing_timeout), "dropping timeout-minutes must fail"
-
-    too_long = {**clean, "timeout-minutes": 10}
-    assert _restore_step_problems(too_long), "timeout-minutes > 5 must fail"
-
-    zero = {**clean, "timeout-minutes": 0}
-    assert _restore_step_problems(zero), "timeout-minutes 0 must fail"
-
-    fails_closed = {k: v for k, v in clean.items() if k != "continue-on-error"}
-    assert _restore_step_problems(fails_closed), "omitting continue-on-error must fail"
-
-    bool_timeout = {**clean, "timeout-minutes": True}
-    assert _restore_step_problems(bool_timeout), "a boolean timeout must fail"
+    for mutation, label in (
+        ({k: v for k, v in clean.items() if k != "timeout-minutes"}, "missing timeout"),
+        ({**clean, "timeout-minutes": 10}, "timeout > 5"),
+        ({**clean, "timeout-minutes": 0}, "timeout 0"),
+        ({k: v for k, v in clean.items() if k != "continue-on-error"}, "fails closed"),
+        ({**clean, "timeout-minutes": True}, "boolean timeout"),
+    ):
+        assert _restore_step_problems(mutation), label
 
 
 def test_test_job_install_step_emits_cache_timing_through_step_env() -> None:
@@ -98,10 +91,12 @@ def test_test_job_install_step_emits_cache_timing_through_step_env() -> None:
     ):
         assert field in run, f"CI_CACHE_TIMING line lost {field!r}"
     assert "${{" not in run, "step run interpolates ${{ ... }} directly into shell"
-    assert env.get("PIP_CACHE_HIT") == "${{ steps.pip-cache.outputs.cache-hit }}"
-    assert env.get("UV_CACHE_HIT") == "${{ steps.uv-cache.outputs.cache-hit }}"
-    assert any(s.get("id") == "pip-cache" for s in steps), "test job's pip restore lost id: pip-cache"
-    assert any(s.get("id") == "uv-cache" for s in steps), "test job's uv restore lost id: uv-cache"
+    step_ids = {str(s.get("id")) for s in steps if s.get("id")}
+    for var in ("PIP_CACHE_HIT", "UV_CACHE_HIT"):
+        expr = str(env.get(var) or "")
+        match = re.fullmatch(r"\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.cache-hit\s*\}\}", expr)
+        assert match, f"{var} must come from a restore step's cache-hit output, got {expr!r}"
+        assert match.group(1) in step_ids, f"{var} references step id {match.group(1)!r} that does not exist"
 
 
 def _bench(*args: str) -> dict:
@@ -169,6 +164,34 @@ def test_runs_mode_aggregates_by_runner_class_from_job_json(tmp_path: Path) -> N
     assert hosted["steps"]["Install package + test extras"]["median"] == 40.0
     assert hosted["queue_wait_s"]["n"] == 0
     assert report["hosted_spillover_minutes"] == 5.0
+
+    # Nearest-rank p95: eleven 1 s samples and one 100 s sample is a p95 of 100 s.
+    # (`round(0.95 * 11)` reported 1 s — the lenient direction.)
+    skewed = [
+        {
+            "name": "test (b)",
+            "labels": ["self-hosted"],
+            "runner_name": "pi-runner-x64-1",
+            "created_at": "2026-12-16T00:00:00Z",
+            "started_at": "2026-12-16T00:00:00Z",
+            "completed_at": "2026-12-16T00:01:40Z" if i == 0 else "2026-12-16T00:00:01Z",
+            "steps": [
+                {
+                    "name": "Restore pip dependency cache",
+                    "started_at": "2026-12-16T00:00:00Z",
+                    "completed_at": "2026-12-16T00:01:40Z" if i == 0 else "2026-12-16T00:00:01Z",
+                }
+            ],
+        }
+        for i in range(12)
+    ]
+    skewed_fixture = tmp_path / "skewed.json"
+    skewed_fixture.write_text(json.dumps({"jobs": skewed}), encoding="utf-8")
+    skewed_report = _bench("--mode", "runs", "--input", str(skewed_fixture), "--json")
+    stats = skewed_report["runner_classes"]["self-hosted"]["steps"]["Restore pip"]
+    assert stats["n"] == 12
+    assert stats["median"] == 1.0
+    assert stats["p95"] == 100.0 and stats["max"] == 100.0
 
 
 def test_local_mode_dry_run_keeps_all_caches_outside_home() -> None:
