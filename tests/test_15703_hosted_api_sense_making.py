@@ -529,3 +529,32 @@ def test_mitigate_rejects_invalid_credibility_before_mutating_direct_edge(sense_
     impl_after = [e for e in after.json()["edges"] if e["from_id"] == claim_id and e["to_id"] == opt_id]
     assert len(impl_after) == 1
     assert impl_after[0].get("operator_id") is None
+
+
+def test_create_standalone_goal_and_terminal_retract(sense_making_client):
+    client, org_state, _ = sense_making_client
+
+    org_state["org"]["membership_role"] = "viewer"
+    denied = client.post("/v1/sense-making/goals", json={"title": "Blocked goal"})
+    assert denied.status_code == 403, denied.text
+
+    org_state["org"]["membership_role"] = "owner"
+    created = client.post("/v1/sense-making/goals", json={"title": "Cut p99 latency below 150ms"})
+    assert created.status_code == 200, created.text
+    payload = created.json()
+    gid = payload["goal_id"]
+    assert payload["id"] == gid
+    assert payload["status"] == "live"
+    assert payload["goal_state"] == "active"
+    assert "#/map/goal/" in payload["workspace_url"]
+
+    goals = client.get("/v1/sense-making/goals")
+    assert goals.status_code == 200
+    assert any(g["id"] == gid and g["title"] == "Cut p99 latency below 150ms" for g in goals.json()["goals"])
+
+    # Retracting a Goal is terminal under ONTOLOGY §4.3 — attempting promote returns 422
+    ret_goal = client.post(f"/v1/sense-making/entities/{gid}/retract", json={"reason": "test"})
+    assert ret_goal.status_code == 200
+    assert ret_goal.json()["goal_state"] == "abandoned"
+    promote_terminal = client.post(f"/v1/sense-making/entities/{gid}/promote", json={})
+    assert promote_terminal.status_code == 422
