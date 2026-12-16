@@ -3702,13 +3702,23 @@ def apply_event_stream_folds(
     # on the name, and folding the lone live one would be the exact unrelated-
     # item damage #16224 reports.
     object_name_counts: dict[str, int] = {}
+    object_keys: set[str] = set()
     for _node in nodes_t:
         if _node.label == "Object":
+            if isinstance(_node.key, str):
+                object_keys.add(_node.key)
             _nm = _node.props.get("name")
             if isinstance(_nm, str) and _nm:
                 object_name_counts[_nm] = object_name_counts.get(_nm, 0) + 1
     for event in sorted(events, key=lambda e: e.seq):
-        if event.target_object_id:
+        # #16224: the live fold honours a carried `targetObjectId` ONLY when
+        # that Object exists (`_object_id_exists`) and falls back to name
+        # resolution when it is stale. Mirror that here: an id present in the
+        # population is pinned to that id; a stale id falls back to the
+        # name-keyed path (with the same ambiguity refusal).
+        _id_pinned = (event.target_object_id is not None
+                      and event.target_object_id in object_keys)
+        if _id_pinned:
             by_object_id.setdefault(event.target_object_id, []).append(event)
             # `about_entities` stay loose by-name mentions (the live fold's
             # `about_names` arm folds them by name); only the explicit `object`
@@ -4054,9 +4064,11 @@ def apply_event_stream_folds(
             # carried stable id names it — even when the display name differs,
             # and never when only the name matches (the name is no longer the
             # coordinate for an id-pinned event). A legacy event (no carried
-            # id) stays name-keyed; `by_target` already refused an ambiguous
-            # name, so reaching here means this name names exactly one Object.
-            if event.target_object_id is not None:
+            # id) OR a stale one (its id names no Object in the population)
+            # stays name-keyed; `by_target` already refused an ambiguous name,
+            # so reaching here means this name names exactly one Object.
+            if (event.target_object_id is not None
+                    and event.target_object_id in object_keys):
                 _connector_match = (event.target_object_id == node.key)
             else:
                 _connector_match = (event.object_name == name)

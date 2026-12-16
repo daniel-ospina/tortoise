@@ -1882,17 +1882,19 @@ class GitHubIndexer:
         def _stable_object_id(obj, subject):
             """Reconstruct the imported issue's stable Object id (#16224).
 
-            A legacy `-created` event predates `targetObjectId`, but its
-            display name `{repo}#{n}` (and `issue:`-prefixed subject) still
-            names the id `issue_to_object` registered — `github-issue-{repo}-{n}`.
-            Returning None for an unparseable name leaves the name-keyed
-            fallback, which refuses an ambiguous name rather than guessing.
+            A legacy `-created` event predates `targetObjectId`, but a GitHub
+            ISSUE event's `subject` is `issue:{repo}#{n}`, which still names
+            the id `issue_to_object` registered — `github-issue-{repo}-{n}`.
+            ⛔ Gate on the `issue:` subject, not on `obj` alone: this scan also
+            covers legacy `pm:cardCompleted` events whose `object` is an
+            arbitrary title (`"Release #12"`), and deriving an id from that
+            would fabricate a `targetObjectId`. Returning None leaves the
+            name-keyed fallback, which refuses an ambiguous name rather than
+            guessing.
             """
-            name = obj if isinstance(obj, str) and obj else ""
-            if not name and isinstance(subject, str) \
-                    and subject.startswith("issue:"):
-                name = subject[len("issue:"):]
-            repo, sep, number = name.rpartition("#")
+            if not isinstance(subject, str) or not subject.startswith("issue:"):
+                return None
+            repo, sep, number = subject[len("issue:"):].rpartition("#")
             if not sep or not repo or not number.isdigit():
                 return None
             return f"github-issue-{repo}-{number}"

@@ -1218,40 +1218,68 @@ def _read_row(conn: Any, *, org_id: str, graph_id: str, table: str,
     return rows[0] if rows else None
 
 
-def _needs_name_population(events: Any) -> bool:
-    """True when the fold's name-keyed refusal needs the full carrier set.
+def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
+                             label: str, nodes: Any, events: Any) -> tuple:
+    """The carrier population a #16224 replay decision needs.
 
-    #16224: a legacy connector event (no `targetObjectId`) folds by display
-    name, and `apply_event_stream_folds` refuses an ambiguous name. That refusal
-    must not depend on how many nodes the caller happened to pass, so the
-    single-row and batched doors fetch the same-named Object rows before
-    folding when any event is legacy-name-keyed (or carries loose
-    `about_names`). Birth / state-op events are id-keyed and need no population.
+    A legacy connector event (no `targetObjectId`) folds by display name and
+    the replay refuses an AMBIGUOUS name; an id-pinned event is honoured only
+    when its carried id exists (the live fold's `_object_id_exists` gate) and
+    falls back to name resolution when stale. Both decisions are properties of
+    the record's whole Object population, NOT of the subset of nodes a read
+    door happened to request — so a door holding a subset fetches the rows the
+    events reference (by name AND by stable id) before folding.
+
+    Only `:Object` carries the connector fold; other labels pass through.
     """
-    for event in events:
-        if event.about_names:
-            return True
-        if (event.target_object_id is None and event.target_id is None
-                and not event.is_birth and event.object_name):
-            return True
-    return False
-
-
-def _same_name_object_nodes(cur: Any, *, org_id: str, graph_id: str,
-                            names: Any) -> tuple:
-    """The record's :Object rows carrying any of ``names``, as fold nodes."""
     from .cache_projection import node_from_row
 
-    wanted = sorted({n for n in names if isinstance(n, str) and n})
-    if not wanted:
-        return ()
+    nodes = tuple(nodes)
+    if label != "Object" or not events:
+        return nodes
+    node_keys = {n.key for n in nodes if isinstance(n.key, str)}
+    needs_population = False
+    for event in events:
+        if event.about_names:
+            needs_population = True
+            break
+        if event.target_object_id is not None:
+            if event.target_object_id not in node_keys:
+                needs_population = True
+                break
+        elif (event.target_id is None and not event.is_birth
+                and event.object_name):
+            needs_population = True
+            break
+    if not needs_population:
+        return nodes
+    names = {n.props.get("name") for n in nodes
+             if isinstance(n.props.get("name"), str)}
+    ids = set(node_keys)
+    for event in events:
+        if isinstance(event.object_name, str) and event.object_name:
+            names.add(event.object_name)
+        for about in event.about_names:
+            if isinstance(about, str) and about:
+                names.add(about)
+        if isinstance(event.target_object_id, str) and event.target_object_id:
+            ids.add(event.target_object_id)
+    wanted_names = sorted(n for n in names if n)
+    wanted_ids = sorted(i for i in ids if i)
     rows = _rows(
         cur,
         "SELECT * FROM public.object "
-        "WHERE org_id = %s AND graph_id = %s AND name = ANY(%s)",
-        (org_id, graph_id, wanted),
+        "WHERE org_id = %s AND graph_id = %s "
+        "AND (name = ANY(%s) OR id = ANY(%s))",
+        (org_id, graph_id, wanted_names, wanted_ids),
     )
-    return tuple(node_from_row("Object", row) for row in rows)
+    by_key: dict[str, Any] = {}
+    for row in rows:
+        sibling = node_from_row("Object", row)
+        by_key[sibling.key] = sibling
+    for node in nodes:
+        by_key[node.key] = node
+    return tuple(by_key.values())
 
 
 def read_node(conn: Any, *, org_id: str, graph_id: str, label: str,
@@ -1352,19 +1380,17 @@ def read_node(conn: Any, *, org_id: str, graph_id: str, label: str,
             target=target if isinstance(target, str) and target else None,
             target_id=key)
         fold_nodes = (node,)
-        if label == "Object" and _needs_name_population(events):
-            # #16224: anchor the ambiguous-name refusal on the record's carrier
-            # population, not on the single node this door happened to read —
-            # otherwise `read_node` folds a legacy same-name event the rebuild
-            # refuses, splitting the two doors.
+        if label == "Object":
+            # #16224: anchor the ambiguity / stale-id decisions on the record's
+            # carrier population, not on the single node this door happened to
+            # read — otherwise `read_node` folds a legacy same-name event the
+            # rebuild refuses, splitting the two doors.
             from .record_projection import scope_connection
 
             cur = scope_connection(conn, org_id)
-            siblings = _same_name_object_nodes(
-                cur, org_id=org_id, graph_id=graph_id, names=[target])
-            by_key = {n.key: n for n in siblings}
-            by_key[node.key] = node
-            fold_nodes = tuple(by_key.values())
+            fold_nodes = carrier_population_nodes(
+                cur, org_id=org_id, graph_id=graph_id, label=label,
+                nodes=fold_nodes, events=events)
         folded = apply_event_stream_folds(fold_nodes, events)
         node = next(n for n in folded if n.key == node.key)
     return dict(node.props)
@@ -1441,16 +1467,13 @@ def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
         if events is None:
             events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id)
         fold_nodes = tuple(nodes)
-        if label == "Object" and _needs_name_population(events):
+        if label == "Object":
             # #16224: same guard as `read_node` — the batched subset must not
-            # fold an ambiguous legacy name the rebuild refuses.
-            siblings = _same_name_object_nodes(
-                cur, org_id=org_id, graph_id=graph_id,
-                names=[n.props.get("name") for n in nodes])
-            by_key = {n.key: n for n in siblings}
-            for n in nodes:
-                by_key[n.key] = n
-            fold_nodes = tuple(by_key.values())
+            # fold an ambiguous legacy name (or trust a stale id) the rebuild
+            # refuses.
+            fold_nodes = carrier_population_nodes(
+                cur, org_id=org_id, graph_id=graph_id, label=label,
+                nodes=fold_nodes, events=events)
         folded_by_key = {
             n.key: n for n in apply_event_stream_folds(fold_nodes, events)}
         nodes = [folded_by_key[node.key] for node in nodes]

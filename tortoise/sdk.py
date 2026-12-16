@@ -20007,8 +20007,17 @@ class TortoiseSDK:
                                             )
                                             for rk in rkeys
                                         ]
-                                        folded = apply_event_stream_folds(
-                                            rnodes, events)
+                                        fold_nodes = (
+                                            record_serve.carrier_population_nodes(
+                                                cur, org_id=org_id,
+                                                graph_id=graph_id, label=label,
+                                                nodes=rnodes, events=events))
+                                        folded_by_key = {
+                                            node.key: node
+                                            for node in apply_event_stream_folds(
+                                                fold_nodes, events)}
+                                        folded = [folded_by_key[node.key]
+                                                  for node in rnodes]
                                         resident_props = {
                                             rk: dict(node.props)
                                             for rk, node in zip(

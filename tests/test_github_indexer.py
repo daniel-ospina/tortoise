@@ -3566,6 +3566,47 @@ def test_backfill_carries_stable_id_and_spares_a_same_named_manual_item(sdk):
         f"the backfilled close also closed the manual item: {manual!r}")
 
 
+def test_backfill_does_not_fabricate_a_stable_id_for_a_card_event(sdk):
+    """#16224 review 3: only an `issue:` subject names an imported issue id.
+
+    The legacy backfill scan also covers `pm:cardCompleted` events whose
+    `object` is an arbitrary title. Deriving `github-issue-{repo}-{n}` from
+    such a string can fabricate a `targetObjectId` that points at a real
+    unrelated imported issue.
+    """
+    proj = sdk._get_proj()
+    repo = "acme/cardbackfill"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#5", objectKind="pm:issue")["node"]["id"]
+    imported_id = f"github-issue-{repo}-5"
+    proj.apply({"type": "ObjectRegistered", "id": imported_id,
+                "name": f"{repo}#5", "object_kind": "pm:issue"})
+    proj.apply({
+        "type": "EventRecorded",
+        "eventId": "github-issue-card-legacy-created",
+        "eventKind": "pm:cardCompleted",
+        "subject": "card:Release #5",
+        "object": f"{repo}#5",
+        "startedAt": "2026-07-10T10:00:00Z",
+        "endedAt": "2026-07-20T08:00:00Z",
+        "source": f"github:{repo}",
+        "sourceKind": "github_issue",
+        "participants": [],
+    })
+    indexer = _indexer(MockGitHubTransport(issues=[]))
+    assert indexer.backfill_legacy_closed(proj) == 1
+    rows = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": imported_id}).result_set
+    assert not rows or rows[0][0] is not True, (
+        f"a card-event backfill fabricated a target id and closed the "
+        f"unrelated imported issue: {rows!r}")
+    manual = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed",
+        params={"id": manual_id}).result_set
+    assert not manual or manual[0][0] is not True
+
+
 def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries():
     """#16224 review 4: the replay coordinate stays caller-unsettable.
 

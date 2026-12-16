@@ -2248,7 +2248,15 @@ class _FilteringFakeCursor(_FakeCursor):
         if "FROM public.object" not in sql:
             return
         params = params or ()
-        if "node_key = %s" in sql and len(params) > 2:
+        if "name = ANY(%s)" in sql and "id = ANY(%s)" in sql \
+                and len(params) > 3:
+            wanted_names = set(params[2] or [])
+            wanted_ids = set(params[3] or [])
+            self._current = [
+                r for r in self._current
+                if r.get("name") in wanted_names
+                or (r.get("node_key") or r.get("id")) in wanted_ids]
+        elif "node_key = %s" in sql and len(params) > 2:
             self._current = [r for r in self._current
                              if (r.get("node_key") or r.get("id")) == params[2]]
         elif "node_key = ANY(%s)" in sql and len(params) > 2:
@@ -3045,6 +3053,45 @@ def test_a_carried_stable_id_folds_the_one_object_not_every_same_named_carrier()
         "close — `target_object_id` must pin the fold to the imported Object")
 
 
+def test_a_stale_target_object_id_falls_back_to_name_on_replay():
+    """#16224 review 3: replay mirrors the live stale-id fallback.
+
+    The live fold trusts a carried id only when the Object exists
+    (`_object_id_exists`) and otherwise falls back to name resolution. Replay
+    must do the same: a stale id folds the uniquely-named Object, and an id
+    that exists elsewhere in the population pins the fold to THAT Object (a
+    same-named carrier is not folded by name).
+    """
+    obj = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7", "object_kind": "pm:issue",
+                   "props": {}})
+    stale = cp.LifecycleEvent(
+        seq=1, event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="github-issue-example/widgets-2-999")
+    folded = cp.apply_event_stream_folds((obj,), (stale,))
+    _assert_folded_stage(folded[0].props, "done", closed=True,
+                         outcome="completed")
+    # …the id names a DIFFERENT Object in the population: it must fold that
+    # one, never the same-named one by name.
+    target = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-9",
+                   "name": "example/widgets-2#9-renamed",
+                   "object_kind": "pm:issue", "props": {}})
+    pinned = cp.LifecycleEvent(
+        seq=2, event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="github-issue-example/widgets-2-9")
+    folded2 = cp.apply_event_stream_folds((obj, target), (pinned,))
+    by_key = {n.key: n.props for n in folded2}
+    assert "pipelineStageId" not in by_key[obj.key], (
+        "an existing targetObjectId naming another Object still folded a "
+        "same-named carrier by name")
+    _assert_folded_stage(by_key[target.key], "done", closed=True,
+                         outcome="completed")
+
+
 def test_an_id_pinned_close_folds_the_object_even_when_the_display_name_differs():
     """#16224: the stable id is the coordinate, not the display name.
 
@@ -3113,9 +3160,11 @@ def test_a_legacy_name_keyed_close_refuses_an_ambiguous_name_on_replay():
                              label="Object", key=oid)
         assert props is not None and "pipelineStageId" not in props, (
             f"read_node({oid}) folded a legacy ambiguous name: {props!r}")
+    # Request only ONE carrier: the batch door must still refuse the
+    # ambiguous name (its population fetch, not the requested row count,
+    # decides).
     batch = rs.read_nodes_batch(conn, org_id="o", graph_id="g",
-                                label="Object",
-                                keys=[imported_row["id"], manual_row["id"]])
+                                label="Object", keys=[imported_row["id"]])
     assert all("pipelineStageId" not in p for p in batch.values()), batch
     view = cp.read_record_view(conn, org_id="o", graph_id="g")
     assert all("pipelineStageId" not in n.props
