@@ -1153,7 +1153,11 @@ def due_subscription_count(graph, now: datetime | None = None,
     is 0.5/2.1 on an empty graph, 0.5–1.4/1.4–4.3 with 2000 unrelated
     ``:Filler`` nodes, 0.5–0.7/3.9–5.7 with 25 subscriptions (the per-graph cap,
     index present). The HEAD read (``event_head_seq``) is 0.6–1.9/3.7–9.8, and
-    the FULL gate (both clauses, both reads) is 1.4–3.5/10.5–17.4. Two things
+    the FULL gate (both clauses, both reads — the pre-#16399 shape) is
+    1.4–3.5/10.5–17.4. The #16399 early return adds one time-only COUNT read
+    (the COUNT cost above) ahead of the head: a graph with nothing temporally
+    due pays that ONE read and NO head read, while a graph with something due
+    pays the time-only COUNT, the head read and the two-clause COUNT. Two things
     that measurement is here to record: the cost is FLAT in graph SIZE (a label
     scan reads the label's node set, not the graph — which is also why the
     ``MAX_SUBSCRIPTIONS`` cap bounds it; the head is a property of ONE node) and
