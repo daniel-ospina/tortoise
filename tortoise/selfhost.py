@@ -925,6 +925,15 @@ from tortoise.gate_visibility import report_effective_switches  # noqa: E402
 
 report_effective_switches()
 
+# #15905 Slice 1: detect the self-hoster's BYO-LLM provider and state it in one
+# structured line (selected provider + model, or an actionable hint). NOT fired
+# at module import: detection is bounded NETWORK I/O (one 1.5 s probe),
+# so an importer / `importlib.reload` must not pay it or emit the boot line —
+# it runs once at daemon startup in `_lifespan` (off the event loop). The
+# signal never fails boot and never logs a secret value.
+# ``selfhost_llm`` is a separate module so the probes stay out of this file's
+# grep-gated import surface (no hosted/supabase machinery).
+
 # #8497: arm the self-host deployment's per-graph JSONL REBUILD journal.
 #
 # Both self-host write doors derive it from TORTOISE_EVENT_LOG_BASE_DIR
@@ -1005,6 +1014,16 @@ async def _lifespan(app: FastAPI):
     _probe_sdk_reset()
     _HEALTH_PROBE.reset()
     refresher = asyncio.get_running_loop().create_task(_health_probe_loop())
+    # #15905 Slice 1: the BYO-LLM boot signal, run once per daemon START rather
+    # than at module import (bounded network probes — an importer or reload must
+    # not pay them). A BACKGROUND task on a worker thread: the probes (up to
+    # ONE bounded 1.5 s probe) must not delay the bind, and fail-open — the
+    # daemon serves even when no provider is found.
+    from tortoise.selfhost_llm import emit_byo_llm_signal
+
+    byo_llm_task = asyncio.get_running_loop().create_task(
+        asyncio.to_thread(emit_byo_llm_signal)
+    )
     # #8544: arm the off-box backup DRIVER when the setup decision is
     # CONFIGURED — the same resolved state the boot signal reports, so the two
     # cannot disagree about whether this deployment claims an off-box copy.
@@ -1028,6 +1047,12 @@ async def _lifespan(app: FastAPI):
         refresher.cancel()
         with suppress(asyncio.CancelledError):
             await refresher
+        # Same discipline for the BYO-LLM signal task: cancel + await so a
+        # pending task is never destroyed at loop close (a running probe thread
+        # is bounded and daemon-side, so the cancel settles promptly).
+        byo_llm_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await byo_llm_task
         # Order matters only in that this runs at all: the backup thread is a
         # daemon, so a missed stop leaves it holding a graph handle past
         # interpreter teardown (the #2203 orphan class).

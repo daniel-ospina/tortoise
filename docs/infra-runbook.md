@@ -2085,8 +2085,12 @@ install defeats the purpose of hosting locally.
 
 - Local tooling (MCP server, SDK scripts, graph-scripts) resolves its DB target
   from `TORTOISE_DB_URI` — canonical local form
-  `docker://:falkordb@localhost:6379/tortoise` (compose publishes 127.0.0.1:6379;
-  `.env.example`). A **stdio** MCP entry sets its own `env` block; the compose
+  `docker://:<generated-password>@localhost:6379/tortoise` for the compose
+  stack (`docker-compose.yml` generates the FalkorDB password into the
+  `tortoise-secrets` volume on first boot — read it with
+  `docker compose exec falkordb cat /secrets/falkordb_password`; a hand-started
+  dev container keeps whatever `--requirepass` you gave it). Compose publishes
+  127.0.0.1:6379. A **stdio** MCP entry sets its own `env` block; the compose
   daemon resolves `TORTOISE_DB_URI` from its own environment, and the committed
   repo-root `.mcp.json`'s `tortoise` entry carries no `env` at all (see the
   exception above). The legacy `FALKORDB_*` trio defaults to the

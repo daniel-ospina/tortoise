@@ -197,10 +197,26 @@ class OllamaModel:
     think=False for the mechanical point tier (thinking is wasted and ~50x slower);
     think=True for the relation tier, which needs reasoning to find operators."""
 
-    def __init__(self, *, id: str, base_url: str = "http://localhost:11434",
+    def __init__(self, *, id: str, base_url: str | None = None,
                  timeout: int = 300, think: bool = False, temperature: float = 0.0):
+        # #15905: honor OLLAMA_HOST (the same env var the self-host daemon's
+        # BYO-LLM detection probes) when no explicit base_url is given, so an
+        # `ollama:<model>` spec actually reaches the server detection reported
+        # (e.g. the compose `--profile ollama` sidecar at http://ollama:11434).
+        # #15905: the ONE resolution rule for the Ollama base — the daemon's
+        # BYO-LLM detection probes the same ``OLLAMA_HOST``-else-localhost base
+        # (``selfhost_llm.ollama_base_urls``), so an ``ollama:<model>`` spec
+        # dials exactly the server detection reported. Explicit base_url wins.
+        if base_url is None:
+            from tortoise.selfhost_llm import ollama_base_urls
+
+            resolved = ollama_base_urls()[0]
+        else:
+            resolved = base_url.strip()
+            if "://" not in resolved:
+                resolved = "http://" + resolved
         self.id = id
-        self.base_url = base_url.rstrip("/")
+        self.base_url = resolved.rstrip("/")
         self.timeout = timeout
         self.think = think
         self.temperature = temperature
