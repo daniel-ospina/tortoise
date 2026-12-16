@@ -582,10 +582,13 @@ def _edge_signal_label(
     mechanism: str,
     src_belief: float | None,
     mitigations: Sequence[Mapping[str, Any]],
+    predicate: str | None = None,
 ) -> tuple[str, float]:
     """Weighted epistemic signal label (NEVER raw +2/-1 counts)."""
     if mechanism == "related":
         return "Related", 0.0
+    if predicate and predicate not in _ARGUMENT_PREDICATES and mechanism != "coherence":
+        return _edge_display_label(predicate, mechanism=mechanism), 0.0
     if not isinstance(src_belief, (int, float)):
         # EP-state honesty: an unmeasured/absent source has no belief to
         # weigh. Never fabricate the neutral 0.5 as a support/refute weight.
@@ -1528,6 +1531,7 @@ def goal_cascade_projection(
                 mechanism=step["mechanism"],
                 src_belief=step_source_belief,
                 mitigations=step["mitigations"],
+                predicate=step["predicate"],
             )
             ekey = (step["from_id"], step["to_id"], step["predicate"], step["operator_id"])
             if ekey not in seen_edge_keys:
@@ -1864,6 +1868,7 @@ def decision_argument_graph(
             mechanism=rec["mechanism"],
             src_belief=snode["belief"],
             mitigations=mits,
+            predicate=rec["predicate"],
         )
         edges.append({
             "id": rec["operator_id"] or f"{sid}::{rec['predicate']}::{tid}",
