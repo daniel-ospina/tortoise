@@ -7760,6 +7760,16 @@ _CAPACITY_PREV: dict | None = None
 _CAPACITY_BLOCK: dict | None = None
 _CAPACITY_BLOCK_AT: float = 0.0
 
+#: Single-flight background-refresh state, all guarded by ``_CAPACITY_LOCK``
+#: (#16474). The on-loop refresher hands the host I/O to ONE daemon thread and
+#: returns the cached snapshot at once, so a slow/unreachable cgroupfs read
+#: never blocks the asyncio loop (measured: up to 5.99 s on the MainThread).
+#: The generation counter invalidates a worker still running its sweep when
+#: ``reset_capacity`` (or a test) wants a clean slate.
+_CAPACITY_GEN: int = 0
+_CAPACITY_REFRESH_IN_FLIGHT: bool = False
+_CAPACITY_REFRESH_THREAD: threading.Thread | None = None
+
 
 def _capacity_text(path: str) -> str | None:
     """Read a small in-memory filesystem file; ``None`` when it is not there.
@@ -8051,6 +8061,110 @@ def _capacity_block(raw: dict, previous: dict | None) -> dict:
     return block
 
 
+def _on_running_event_loop() -> bool:
+    """True when this thread is currently running an asyncio loop.
+
+    ``refresh_capacity()`` rides ``_health_probe_loop()``, which is one event
+    loop; sampling the host there blocks every other coroutine (measured: up to
+    5.99 s on the MainThread, #16474). A ``get_running_loop()`` that does not
+    raise is exactly that condition. Called from a worker thread (or any thread
+    without a loop) it raises ``RuntimeError`` — the "off loop" case, where a
+    synchronous sample is safe.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _refresh_capacity_sync(*, proc_cgroup: str, cgroup_root: str,
+                           proc_stat: str, pressure_root: str,
+                           expected_gen: int | None = None) -> dict:
+    """One synchronous sample + publish. Never raises.
+
+    The whole of the original ``refresh_capacity`` body, unchanged except for
+    the ``expected_gen`` guard: a worker whose generation was superseded (a
+    ``reset_capacity`` mid-flight) discards its stale sample instead of
+    overwriting the newer state. ``expected_gen is None`` means "always write"
+    (the off-loop synchronous path).
+    """
+    global _CAPACITY_PREV, _CAPACITY_BLOCK, _CAPACITY_BLOCK_AT
+    monotonic_now = time.monotonic()
+    try:
+        raw = _capacity_raw(proc_cgroup=proc_cgroup, cgroup_root=cgroup_root,
+                            proc_stat=proc_stat, pressure_root=pressure_root)
+        with _CAPACITY_LOCK:
+            if expected_gen is None or expected_gen == _CAPACITY_GEN:
+                block = _capacity_block(raw, _CAPACITY_PREV)
+                _CAPACITY_PREV = raw
+                _CAPACITY_BLOCK = block
+                _CAPACITY_BLOCK_AT = monotonic_now
+        return capacity_snapshot()
+    except Exception as exc:  # a monitoring read must never 5xx
+        block = _capacity_empty_block(
+            error=f"capacity sample failed: {type(exc).__name__}: {exc}"[:200])
+        with _CAPACITY_LOCK:
+            if expected_gen is None or expected_gen == _CAPACITY_GEN:
+                _CAPACITY_BLOCK = block
+                _CAPACITY_BLOCK_AT = monotonic_now
+        return _capacity_copy(block)
+
+
+def _bg_capacity_refresh(gen: int, proc_cgroup: str, cgroup_root: str,
+                         proc_stat: str, pressure_root: str) -> None:
+    """One worker sample: measure, publish, and release single-flight.
+
+    Runs off the event loop, so its host I/O costs the loop nothing. If a test
+    (or ``reset_capacity``) has bumped the generation, the stale worker's
+    sample is discarded rather than overwriting the newer state.
+    """
+    global _CAPACITY_REFRESH_IN_FLIGHT, _CAPACITY_REFRESH_THREAD
+    try:
+        _refresh_capacity_sync(proc_cgroup=proc_cgroup, cgroup_root=cgroup_root,
+                               proc_stat=proc_stat, pressure_root=pressure_root,
+                               expected_gen=gen)
+    finally:
+        with _CAPACITY_LOCK:
+            _CAPACITY_REFRESH_IN_FLIGHT = False
+            if _CAPACITY_REFRESH_THREAD is threading.current_thread():
+                _CAPACITY_REFRESH_THREAD = None
+
+
+def _trigger_capacity_refresh(proc_cgroup: str, cgroup_root: str,
+                              proc_stat: str, pressure_root: str) -> None:
+    """Kick the single-flight background sample, unless one is already running.
+
+    The in-flight gate always applies: one worker is enough no matter how many
+    callers ask. A worker that fails to START must not strand the gate —
+    ``_bg_capacity_refresh``'s ``finally`` would never run, so
+    ``_CAPACITY_REFRESH_IN_FLIGHT`` would stay True and every later on-loop
+    ``refresh_capacity()`` would serve the cached block forever with no worker
+    to refresh it.
+    """
+    global _CAPACITY_REFRESH_IN_FLIGHT, _CAPACITY_REFRESH_THREAD
+    with _CAPACITY_LOCK:
+        if _CAPACITY_REFRESH_IN_FLIGHT:
+            return
+        _CAPACITY_REFRESH_IN_FLIGHT = True
+        gen = _CAPACITY_GEN
+        thread = threading.Thread(
+            target=_bg_capacity_refresh,
+            args=(gen, proc_cgroup, cgroup_root, proc_stat, pressure_root),
+            name="tortoise-capacity-refresh", daemon=True)
+        _CAPACITY_REFRESH_THREAD = thread
+    try:
+        thread.start()
+    except Exception:
+        with _CAPACITY_LOCK:
+            if _CAPACITY_REFRESH_THREAD is thread:
+                _CAPACITY_REFRESH_THREAD = None
+            _CAPACITY_REFRESH_IN_FLIGHT = False
+        logger.warning(
+            "capacity refresh thread failed to start; the single-flight gate "
+            "was released so the next caller retries", exc_info=True)
+
+
 def refresh_capacity(*, proc_cgroup: str = "/proc/self/cgroup",
                      cgroup_root: str = "/sys/fs/cgroup",
                      proc_stat: str = "/proc/stat",
@@ -8061,25 +8175,17 @@ def refresh_capacity(*, proc_cgroup: str = "/proc/self/cgroup",
     #2850's contract: `/health` reads `capacity_snapshot()` from memory and
     does no I/O of its own. The paths are injectable so the arithmetic is
     pinned by a fixture instead of by whatever host the test happens to run on.
+
+    #16474: on the asyncio event loop the sample is handed to ONE daemon thread
+    (single-flight) and the cached snapshot is returned at once — the loop is
+    never blocked. Off the loop the sample is synchronous, as before.
     """
-    global _CAPACITY_PREV, _CAPACITY_BLOCK, _CAPACITY_BLOCK_AT
-    monotonic_now = time.monotonic()
-    try:
-        raw = _capacity_raw(proc_cgroup=proc_cgroup, cgroup_root=cgroup_root,
-                            proc_stat=proc_stat, pressure_root=pressure_root)
-        with _CAPACITY_LOCK:
-            block = _capacity_block(raw, _CAPACITY_PREV)
-            _CAPACITY_PREV = raw
-            _CAPACITY_BLOCK = block
-            _CAPACITY_BLOCK_AT = monotonic_now
+    if _on_running_event_loop():
+        _trigger_capacity_refresh(proc_cgroup=proc_cgroup, cgroup_root=cgroup_root,
+                                  proc_stat=proc_stat, pressure_root=pressure_root)
         return capacity_snapshot()
-    except Exception as exc:  # a monitoring read must never 5xx
-        block = _capacity_empty_block(
-            error=f"capacity sample failed: {type(exc).__name__}: {exc}"[:200])
-        with _CAPACITY_LOCK:
-            _CAPACITY_BLOCK = block
-            _CAPACITY_BLOCK_AT = monotonic_now
-        return _capacity_copy(block)
+    return _refresh_capacity_sync(proc_cgroup=proc_cgroup, cgroup_root=cgroup_root,
+                                  proc_stat=proc_stat, pressure_root=pressure_root)
 
 
 def capacity_snapshot() -> dict:
@@ -8113,12 +8219,26 @@ def _capacity_copy(block: dict) -> dict:
 
 
 def reset_capacity() -> None:
-    """Test seam: drop the cache AND the delta baseline."""
+    """Test seam: drop the cache, the delta baseline AND any in-flight worker.
+
+    Bumping ``_CAPACITY_GEN`` invalidates a worker still running its sweep, so
+    its stale sample is discarded rather than overwriting the fresh state.
+    """
     global _CAPACITY_PREV, _CAPACITY_BLOCK, _CAPACITY_BLOCK_AT
+    global _CAPACITY_GEN, _CAPACITY_REFRESH_IN_FLIGHT, _CAPACITY_REFRESH_THREAD
     with _CAPACITY_LOCK:
+        _CAPACITY_GEN += 1  # invalidate any worker still running its sweep
+        thread = _CAPACITY_REFRESH_THREAD
         _CAPACITY_PREV = None
         _CAPACITY_BLOCK = None
         _CAPACITY_BLOCK_AT = 0.0
+        _CAPACITY_REFRESH_IN_FLIGHT = False
+        _CAPACITY_REFRESH_THREAD = None
+    if thread is not None and thread.is_alive() \
+            and thread is not threading.current_thread():
+        # Bounded: a worker that outlives the timeout is a test-only edge (tiny
+        # probe files make it ~impossible), and the next reset self-heals.
+        thread.join(timeout=2.0)
 
 
 def start_loop_block_sampler(*, loop_thread_ident: int | None = None,
