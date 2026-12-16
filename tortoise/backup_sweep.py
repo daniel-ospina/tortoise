@@ -1435,11 +1435,19 @@ def enumerate_org_graphs(source, org_id: str) -> list[dict[str, Any]]:
         except Exception as e:
             raise RuntimeError(
                 f"team-graph enumeration failed for {org_id}: {e}") from e
-        out = [
-            {"graph_id": r["graph_id"], "kind": r["kind"],
-             "namespace": r["namespace"]}
-            for r in rows
-        ]
+        out = []
+        for r in rows:
+            entry = {"graph_id": r["graph_id"], "kind": r["kind"],
+                     "namespace": r["namespace"]}
+            # #16405: a Supabase kind='default' row carries its REAL id in
+            # ``stable_id`` while ``graph_id`` is the "default" literal. Keep the
+            # real id so a demoted default can be swept under its own object key
+            # instead of colliding with the synthesized default. (Custom rows
+            # have stable_id == graph_id, so nothing is added for them.)
+            stable = r.get("stable_id")
+            if stable is not None and stable != entry["graph_id"]:
+                entry["stable_id"] = stable
+            out.append(entry)
         # graph_metadata is default-first + active-only already; keep a
         # deterministic order regardless of seam version.
         out.sort(key=lambda g: (0 if g["kind"] == "default" else 1,
@@ -1791,6 +1799,15 @@ def _sweep_graph_list(source, org_id: str, *,
     ``org_{tid}_{gid}``). kind='default' rows from the seam are skipped
     (the default is synthesized — never doubled).
 
+    #16405: the default pointer may ALIAS a custom row's namespace (a
+    promotion moved ``organizations.graph_name`` onto a custom graph whose
+    row still reads ``kind='custom'``). That namespace is then emitted ONCE
+    — as the synthesized default — never again as the custom row. And a
+    ``kind='default'`` row whose namespace is DISTINCT from the pointer
+    (the demoted graph, still ``kind='default'`` after a partial promotion)
+    is a real graph that must be measured/dumped under its OWN row id, not
+    the ``"default"`` literal the synthesized default already occupies.
+
     Rows: ``[{graph_id, kind, namespace, graph_name}]`` where
     ``graph_name`` is the dump/select name (namespace for customs; the
     seam-resolved default name). Fail-closed: any seam failure raises
@@ -1800,13 +1817,16 @@ def _sweep_graph_list(source, org_id: str, *,
     # A quota read supplies the complete, counted active set. Use the same
     # legacy default resolution and custom locator checks for both callers.
     rows = enumerate_org_graphs(source, org_id) if active_rows is None else active_rows
+    supabase = _is_supabase_source(source)
     graphs: list[dict[str, Any]] = [{
         "graph_id": "default", "kind": "default",
         "namespace": default_name, "graph_name": default_name,
     }]
     for r in rows:
-        if r.get("kind") == "default":
-            continue  # synthesized above — never doubled
+        if r.get("kind") == "default" and not supabase:
+            # Registry lane: the default :Graph node is a MARKER (its gid is the
+            # "default" literal) — the default is synthesized above, never doubled.
+            continue
         gid = r.get("graph_id")
         ns = r.get("namespace")
         if not gid or not ns:
@@ -1854,8 +1874,18 @@ def _sweep_graph_list(source, org_id: str, *,
                     "ID) — repair the row, do not re-provision it"),
             })
             continue
+        if ns == default_name:
+            # #16405: the default pointer aliases this row's namespace (a
+            # promotion) — the synthesized default above already emits it, so a
+            # custom row whose namespace IS the pointer must never be doubled.
+            continue
         graphs.append({
-            "graph_id": gid, "kind": r.get("kind", "custom"),
+            # A distinct-namespace row is a non-default graph; its object key is
+            # its REAL row id when the lane carries one (stable_id on the
+            # Supabase default row, the row's own id otherwise) — never the
+            # "default" literal, which the synthesized default occupies.
+            "graph_id": r.get("stable_id") or gid,
+            "kind": "custom",
             "namespace": ns, "graph_name": ns,
         })
     return graphs
