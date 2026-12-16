@@ -1,0 +1,101 @@
+export class WorkspaceApiError extends Error {
+  constructor(message, { status = 500, detail = null } = {}) {
+    super(message)
+    this.name = 'WorkspaceApiError'
+    this.status = status
+    this.detail = detail
+  }
+}
+
+function normalizeGraphParam(graphId) {
+  if (typeof graphId !== 'string') return null
+  const trimmed = graphId.trim()
+  if (!trimmed || trimmed === 'default') return null
+  return trimmed
+}
+
+export function createWorkspaceApi({ orgId, graphId = null, fetchImpl = null } = {}) {
+  const doFetch = fetchImpl || globalThis.fetch.bind(globalThis)
+  const scopedGraph = normalizeGraphParam(graphId)
+
+  function buildUrl(path, extraParams = {}) {
+    const params = new URLSearchParams()
+    if (orgId) params.set('org_id', String(orgId))
+    if (scopedGraph) params.set('graph_id', scopedGraph)
+    for (const [k, v] of Object.entries(extraParams)) {
+      if (v !== undefined && v !== null && v !== '') {
+        params.set(k, String(v))
+      }
+    }
+    const qs = params.toString()
+    return `/api/v1${path}${qs ? `?${qs}` : ''}`
+  }
+
+  async function requestJson(path, { method = 'GET', params = {}, body = undefined } = {}) {
+    const headers = {}
+    const init = { method, credentials: 'same-origin', headers }
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      const payload =
+        scopedGraph && body && typeof body === 'object' && !body.graph_id
+          ? { ...body, graph_id: scopedGraph }
+          : body
+      init.body = JSON.stringify(payload)
+    }
+    const res = await doFetch(buildUrl(path, params), init)
+    let data = null
+    try {
+      data = await res.json()
+    } catch {
+      data = null
+    }
+    if (!res.ok) {
+      const msg =
+        (data && (data.detail?.message || (typeof data.detail === 'string' ? data.detail : null) || data.message || data.error)) ||
+        `Request failed (${res.status})`
+      throw new WorkspaceApiError(msg, { status: res.status, detail: data?.detail || null })
+    }
+    return data
+  }
+
+  return {
+    listGoals: () => requestJson('/sense-making/goals'),
+    getGoalCascade: (goalId, depth = 2) =>
+      requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}`, { params: { depth } }),
+    listDecisions: () => requestJson('/sense-making/decisions'),
+    getDecisionGraph: (decisionId) =>
+      requestJson(`/sense-making/decisions/${encodeURIComponent(decisionId)}`),
+    getEntityHistory: (entityId) =>
+      requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}/history`),
+    getFeeds: () => requestJson('/sense-making/indicators/feeds'),
+    search: (q) => requestJson('/sense-making/search', { params: { q } }),
+    getCandidates: ({ suggest = false, ...body }) =>
+      requestJson('/relations/candidates', {
+        method: 'POST',
+        params: { suggest: suggest ? 'true' : 'false' },
+        body,
+      }),
+    linkRelation: (body) => requestJson('/relations/link', { method: 'POST', body }),
+    createGoalTarget: (goalId, body) =>
+      requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}/targets`, { method: 'POST', body }),
+    patchEntity: (entityId, body) =>
+      requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}`, { method: 'PATCH', body }),
+    promoteEntity: (entityId) =>
+      requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}/promote`, { method: 'POST', body: {} }),
+    retractEntity: (entityId, body = {}) =>
+      requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}/retract`, { method: 'POST', body }),
+    deleteOperator: (operatorId) =>
+      requestJson(`/operators/${encodeURIComponent(operatorId)}`, { method: 'DELETE' }),
+    mitigateRelation: (body) => requestJson('/relations/mitigate', { method: 'POST', body }),
+    selectDecisionOption: (decisionId, optionId) =>
+      requestJson(`/decisions/${encodeURIComponent(decisionId)}/select`, {
+        method: 'POST',
+        body: { option_id: optionId },
+      }),
+    promoteDecisionOption: (decisionId, optionId, goalId) =>
+      requestJson(`/decisions/${encodeURIComponent(decisionId)}/promote-option`, {
+        method: 'POST',
+        body: { option_id: optionId, goal_id: goalId },
+      }),
+  }
+}
