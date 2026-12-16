@@ -141,6 +141,9 @@ from tests.test_hosted_api import client as client
 from tortoise.sdk import TortoiseSDK
 
 HOSTED_API = Path(__file__).resolve().parent.parent / "tortoise" / "hosted_api.py"
+SENSE_MAKING_ROUTES = (
+    Path(__file__).resolve().parent.parent / "tortoise" / "sense_making_routes.py"
+)
 
 # A stall long enough to be unambiguous, short enough to keep CI quick. It is
 # also the TIMEOUT on the condition wait below, so it bounds the run.
@@ -2060,6 +2063,26 @@ def test_async_body_inventory_is_visible():
     assert len(bodies) > 150, (
         f"only {len(bodies)} async bodies parsed — the scan is not seeing the "
         "hosted surface it is supposed to guard")
+
+
+def test_sense_making_route_bodies_have_no_inline_graph_io():
+    """The sense-making router is mounted on hosted_api and owes its off-load
+    discipline too: no async route body may run sync FalkorDB I/O inline.
+
+    The graph calls live inside the ``_do`` closures handed to ``_run_read`` /
+    ``_run_write`` (which off-load them); this catches a future route that calls
+    a graph seam or SDK construction directly on the event loop.
+    """
+    tree = ast.parse(SENSE_MAKING_ROUTES.read_text())
+    bodies = [
+        (node.name, lines)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        and (lines := _has_inline_graph_io(node))
+    ]
+    assert not bodies, (
+        f"sense_making_routes.py runs sync FalkorDB I/O on the event loop: {bodies}"
+    )
 
 
 def test_graph_io_is_offloaded():

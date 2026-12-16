@@ -966,11 +966,6 @@ def _collect_indicator_surface(
         if registry is not None
         else {"indicator", "core:indicator", "dev:doraMetric"}
     )
-    target_kinds = (
-        set(registry.read_filter_kinds("target"))
-        if registry is not None
-        else {"target", "core:target", "portfolio:allocationTarget"}
-    )
 
     ind_rows = g.ro_query(
         "MATCH (g)-[r:measuredBy]->(ind) "
@@ -1044,9 +1039,6 @@ def _collect_indicator_surface(
             t_proj = _extract_target_payload(t_dict, list(tlbls or []), registry=registry)
             if t_proj["is_terminal"]:
                 continue
-            if t_proj["kind"] and t_proj["kind"] not in target_kinds and f"core:{t_proj['kind']}" not in target_kinds:
-                # Still admit explicit hasTarget link
-                pass
             seen_tgt.add(tid)
             targets.append(t_proj)
 
