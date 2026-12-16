@@ -231,13 +231,15 @@ def _create_draft_entity(
     if dlayer == "document":
         url = str(kw.get("url") or dtitle)
         rows = sdk._get_proj().g.ro_query(
-            "MATCH (s:Source) WHERE s.url = $u RETURN s.id LIMIT 1", params={"u": url}
+            "MATCH (s:Source) WHERE s.url = $u OR s.title = $t RETURN s.id LIMIT 1",
+            params={"u": url, "t": dtitle},
         ).result_set
         if rows and rows[0] and rows[0][0]:
             existing_id = str(rows[0][0])
             if not _admit_node(visibility, existing_id):
                 raise SenseMakingNotFoundError("Source not accessible")
             return existing_id, False
+        kw = {**kw, "url": url}
     if dlayer in ("point", "diary"):
         kw = {**kw, "dedup": False}
     result = sdk.create_entity(dlayer, dtitle, **kw)
@@ -896,6 +898,14 @@ async def post_relations_link(
             status_code=422,
             detail=f"Relation {pred!r} is operator-mediated; operator=False is not supported.",
         )
+    if req.operator is True and (pred in _STRUCTURAL_PREDICATES or (is_structural and pred not in ("addresses", "measuredBy", "hasTarget"))):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Relation {pred!r} is structural/neutral and must stay operator-less; "
+                "operator=True is not supported."
+            ),
+        )
     if pred == "coherence":
         if req.confidence is not None or req.weight is not None:
             raise HTTPException(status_code=422, detail="Coherence relations do not accept confidence or weight.")
@@ -1290,6 +1300,38 @@ async def patch_sense_making_entity(
                     "AND (type(rt) = 'hasTarget' OR (type(rt) = 'IMPL' AND rt.label = 'hasTarget')) "
                     "AND coalesce(g.is_operator, false) = false "
                     "AND coalesce(ind.is_operator, false) = false "
+                    "AND coalesce(g.status, 'live') <> 'archived' "
+                    "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
+                    "UNION ALL "
+                    "MATCH (g)-[rm]->(ind)-[:INPUT {idx:0}]->(op2:Point {is_operator:true})-[rt]->(t {id:$tid}) "
+                    "WHERE (type(rm) = 'measuredBy' OR (type(rm) = 'IMPL' AND rm.label = 'measuredBy')) "
+                    "AND coalesce(op2.label, rt.label, '') = 'hasTarget' "
+                    "AND coalesce(op2.status, 'live') = 'live' AND coalesce(op2.outdated, false) = false "
+                    "AND coalesce(op2.direction, rt.direction, '->') <> '-' "
+                    "AND coalesce(rt.idx, 1) >= 1 "
+                    "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
+                    "AND coalesce(g.status, 'live') <> 'archived' "
+                    "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
+                    "UNION ALL "
+                    "MATCH (g)-[:INPUT {idx:0}]->(op1:Point {is_operator:true})-[rm]->(ind)-[rt]->(t {id:$tid}) "
+                    "WHERE coalesce(op1.label, rm.label, '') = 'measuredBy' "
+                    "AND coalesce(op1.status, 'live') = 'live' AND coalesce(op1.outdated, false) = false "
+                    "AND coalesce(op1.direction, rm.direction, '->') <> '-' "
+                    "AND coalesce(rm.idx, 1) >= 1 "
+                    "AND (type(rt) = 'hasTarget' OR (type(rt) = 'IMPL' AND rt.label = 'hasTarget')) "
+                    "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
+                    "AND coalesce(g.status, 'live') <> 'archived' "
+                    "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId) "
+                    "UNION ALL "
+                    "MATCH (g)-[:INPUT {idx:0}]->(op1:Point {is_operator:true})-[rm]->(ind)"
+                    "-[:INPUT {idx:0}]->(op2:Point {is_operator:true})-[rt]->(t {id:$tid}) "
+                    "WHERE coalesce(op1.label, rm.label, '') = 'measuredBy' "
+                    "AND coalesce(op1.status, 'live') = 'live' AND coalesce(op1.outdated, false) = false "
+                    "AND coalesce(op1.direction, rm.direction, '->') <> '-' AND coalesce(rm.idx, 1) >= 1 "
+                    "AND coalesce(op2.label, rt.label, '') = 'hasTarget' "
+                    "AND coalesce(op2.status, 'live') = 'live' AND coalesce(op2.outdated, false) = false "
+                    "AND coalesce(op2.direction, rt.direction, '->') <> '-' AND coalesce(rt.idx, 1) >= 1 "
+                    "AND coalesce(g.is_operator, false) = false AND coalesce(ind.is_operator, false) = false "
                     "AND coalesce(g.status, 'live') <> 'archived' "
                     "RETURN DISTINCT coalesce(g.id, g.eventId), coalesce(ind.id, ind.eventId)",
                     params={"tid": canonical_id},

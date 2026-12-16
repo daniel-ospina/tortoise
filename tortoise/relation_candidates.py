@@ -256,7 +256,7 @@ def _existing_pair_state(
             else:
                 existing_mech = str(otype)
                 break
-    else:
+    if existing_mech is None:
         dir_rows = g.ro_query(
             "MATCH (a)-[r:IMPL|NAND|coherence]-(b) "
             "WHERE (coalesce(a.id, a.eventId) = $aid AND coalesce(b.id, b.eventId) = $bid) "

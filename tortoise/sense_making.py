@@ -327,7 +327,9 @@ def _project_node(
 
     if "Source" in labels:
         title = (
-            pub.get("name")
+            pub.get("title")
+            or raw_props.get("title")
+            or pub.get("name")
             or pub.get("url")
             or pub.get("id")
             or pub.get("eventId")
@@ -1092,9 +1094,17 @@ def _collect_indicator_surface(
         feed_sources = [
             {
                 "id": s_id,
-                "name": (s_props or {}).get("name") or (s_props or {}).get("url"),
+                "name": (
+                    (s_props or {}).get("title")
+                    or (s_props or {}).get("name")
+                    or (s_props or {}).get("url")
+                ),
                 "url": (s_props or {}).get("url"),
-                "source_type": (s_props or {}).get("sourceType"),
+                "source_type": (
+                    (s_props or {}).get("sourceType")
+                    or (s_props or {}).get("sourceKind")
+                    or (s_props or {}).get("documentKind")
+                ),
             }
             for s_id, s_props in src_rows
             if s_id and _admit_node(visibility, s_id)
@@ -1113,7 +1123,7 @@ def _collect_indicator_surface(
             "targets": targets,
             "readings": readings_list,
             "feed": {
-                "source_type": props.get("sourceType"),
+                "source_type": props.get("sourceType") or props.get("sourceKind"),
                 "feed_slug": props.get("feedSlug"),
                 "sources": feed_sources,
             },
@@ -2101,10 +2111,19 @@ def entity_history_and_sources(
         seen_sources.add(sid)
         sources.append({
             "id": sid,
-            "title": (sp or {}).get("name") or (sp or {}).get("url") or sid,
+            "title": (
+                (sp or {}).get("title")
+                or (sp or {}).get("name")
+                or (sp or {}).get("url")
+                or sid
+            ),
             "url": (sp or {}).get("url"),
             "credibility_tier": (sp or {}).get("credibilityTier"),
-            "source_type": (sp or {}).get("sourceType"),
+            "source_type": (
+                (sp or {}).get("sourceType")
+                or (sp or {}).get("sourceKind")
+                or (sp or {}).get("documentKind")
+            ),
         })
         if len(sources) >= cap:
             break
