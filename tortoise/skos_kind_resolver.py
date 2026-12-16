@@ -301,12 +301,13 @@ def kind_alias_spellings() -> tuple[str, ...]:
 
 
 def drop_null_kind_aliases(props: dict) -> dict:
-    """Drop explicit-null kind alias entries (a live ``SET`` map only).
+    """Drop explicit-null kind alias entries from a served/returned dict.
 
     ``normalize_kind_aliases(..., clear_alias=True)`` leaves the alias key as
     ``None`` so a graph map-merge removes a stale snake_case property. That
-    entry is not a journaled field (nor part of a returned property dict):
-    strip it before a journal payload or a return value is built.
+    entry belongs in a live ``SET`` map and in an ``EntityMutated`` journal
+    state (where replay's own map-merge needs the clear), but not in a
+    returned/served property dict or a snapshot-style payload.
     """
     aliases = frozenset(kind_alias_spellings())
     return {k: v for k, v in props.items() if not (k in aliases and v is None)}

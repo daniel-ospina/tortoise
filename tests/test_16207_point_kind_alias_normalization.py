@@ -218,7 +218,10 @@ def test_sdk_live_update_normalizes_kind_alias_before_write_and_journal(tmp_path
             and e.get("label") == "Object"
         )
         assert mutation["state"].get("objectKind") == "marketing:campaign"
-        assert "object_kind" not in mutation["state"]
+        # #16207: the journal state carries the alias only as an explicit null
+        # clear marker (so a rebuild removes a stale snake property); no raw
+        # snake alias VALUE is journaled.
+        assert mutation["state"].get("object_kind") is None
 
         proj.rebuild_all(str(tmp_path), confirm_destructive=True)
         rebuilt = object_props()
@@ -248,11 +251,12 @@ def test_record_projection_prefers_canonical_kind_spelling() -> None:
 def test_sdk_snake_kind_update_agrees_with_replay_and_rebuild(
     tmp_path, entity_type, create_kwargs, update_kwargs, prop, alias, expected_live,
 ) -> None:
-    """#16207: the live SDK door must not leave a stale snake_case kind behind.
+    """#16207: an alias update removes a stale snake_case kind property.
 
-    Before this fix `update_knowledge(id, point_kind=…)` applied the snake key
-    raw to the node while journalling the canonical spelling, so live, rebuild
-    and the consistency checker disagreed.
+    Seeds a stale snake property on the live node (the shape a pre-fix writer
+    or legacy snapshot leaves behind); the alias update must collapse onto the
+    canonical property AND clear the stale alias, and live, journal and
+    rebuild must agree.
     """
     from tortoise.sdk import TortoiseSDK
 
@@ -265,6 +269,10 @@ def test_sdk_snake_kind_update_agrees_with_replay_and_rebuild(
     try:
         created = sdk.create_entity(entity_type, "claim text", **create_kwargs)
         entity_id = created["node"]["id"] if "node" in created else created["id"]
+        proj.g.query(
+            f"MATCH (n {{id:$id}}) SET n.{alias}='core:stale'",
+            params={"id": entity_id},
+        )
         sdk.update_knowledge(entity_id, **update_kwargs)
 
         def assert_canonical(graph) -> None:
@@ -279,9 +287,11 @@ def test_sdk_snake_kind_update_agrees_with_replay_and_rebuild(
             assert verdict["divergent_points"] == []
 
         assert_canonical(proj)
-        revised = [r for r in EventLog(str(log_path)).read_all()
-                   if r.get("type") == "PointRevised"]
-        assert all("point_kind" not in r for r in revised), revised
+        for record in EventLog(str(log_path)).read_all():
+            if record.get("type") == "EntityMutated" and record.get("id") == entity_id:
+                assert (record.get("state") or {}).get(alias) is None, record
+            if record.get("type") == "PointRevised":
+                assert alias not in record, record
         proj.rebuild_all(str(case_dir), confirm_destructive=True)
         assert_canonical(proj)
     finally:
@@ -406,9 +416,19 @@ def test_explicit_null_alias_is_not_journaled_as_a_canonical_clear(tmp_path) -> 
         ).result_set[0][0]
         assert props.get("pointKind") == "statement"
         assert "point_kind" not in props
-        revised = [r for r in EventLog(str(log_path)).read_all()
-                   if r.get("type") == "PointRevised"]
+        records = EventLog(str(log_path)).read_all()
+        revised = [r for r in records if r.get("type") == "PointRevised"]
         assert all(r.get("pointKind") is not None for r in revised), revised
+        mutations = [
+            r for r in records
+            if r.get("type") == "EntityMutated"
+            and r.get("id") == point_id and r.get("label") == "Point"
+        ]
+        assert any(
+            (m.get("state") or {}).get("point_kind") is None
+            and "pointKind" not in (m.get("state") or {})
+            for m in mutations
+        ), mutations
         verdict = check_consistency(str(log_path), proj)
         assert verdict["ok"], verdict
     finally:
@@ -456,3 +476,208 @@ def test_imported_source_revision_normalizes_snake_kind_alias(tmp_path) -> None:
         assert "source_kind" not in props
     finally:
         live.close()
+
+
+def test_replayed_entity_mutated_null_alias_removes_stale_snake_property(tmp_path) -> None:
+    """#16207: a journaled explicit-null snake alias removes a stale snake
+    property in the graph fold AND in the reference fold (`check_consistency`).
+
+    The legacy `PointAdded` snapshot deliberately keeps the raw snake property
+    (snapshots stay unnormalised); the null-alias `EntityMutated` state is what
+    must remove it on replay.
+    """
+    case_dir = tmp_path / "null_state_alias"
+    case_dir.mkdir()
+    log = EventLog(str(case_dir / "events.jsonl"))
+    events = [
+        {"type": "PointAdded",
+         "point": {"id": "pt_null_alias", "content": "claim",
+                   "pointKind": "statement", "point_kind": "stale"}},
+        {"type": "EntityMutated", "op": "revise", "label": "Point",
+         "id": "pt_null_alias", "state": {"point_kind": None}},
+    ]
+    for event in events:
+        log.append(deepcopy(event))
+
+    def assert_clean(proj: FalkorProjection) -> None:
+        rows = proj.g.query(
+            "MATCH (n:Point {id:'pt_null_alias'}) RETURN properties(n)"
+        ).result_set
+        props = rows[0][0] if rows else {}
+        assert props.get("pointKind") == "statement"
+        assert "point_kind" not in props
+        verdict = check_consistency(log.path, proj, record_state=False)
+        assert verdict["ok"], verdict
+        assert verdict["divergent_points"] == []
+
+    live = _graph(tmp_path, "null_state_alias_live")
+    try:
+        for event in events:
+            live.apply(deepcopy(event))
+        assert_clean(live)
+        live.rebuild(log, confirm_destructive=True)
+        assert_clean(live)
+    finally:
+        live.close()
+
+    rebuilt = _graph(tmp_path, "null_state_alias_rebuilt")
+    try:
+        rebuilt.rebuild_all(str(case_dir), confirm_destructive=True)
+        assert_clean(rebuilt)
+    finally:
+        rebuilt.close()
+
+
+@pytest.mark.parametrize("door", ["update_knowledge", "_update_point"])
+def test_sdk_alias_clear_is_durable_for_journal_resident_stale_point(
+    tmp_path, door: str,
+) -> None:
+    """#16207: clearing a stale snake property is durable across rebuild_all.
+
+    The stale `point_kind` is journal-resident (a legacy PointAdded snapshot),
+    so a rebuild replays it; the update's explicit-null alias state must remove
+    it again on replay.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    point_id = f"pt_durable_{door.lstrip('_')}"
+    case_dir = tmp_path / f"durable_{door.lstrip('_')}"
+    case_dir.mkdir()
+    log_path = case_dir / "events.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / f"durable_{door.lstrip('_')}.db"),
+                      event_log_path=str(log_path), _skip_embed_warmup=True)
+    proj = sdk._get_proj()
+    try:
+        legacy = {"type": "PointAdded",
+                  "point": {"id": point_id, "content": "legacy claim",
+                            "pointKind": "statement", "point_kind": "stale"}}
+        EventLog(str(log_path)).append(deepcopy(legacy))
+        proj.rebuild(EventLog(str(log_path)), confirm_destructive=True)
+        stale_props = proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN properties(n)",
+            params={"id": point_id},
+        ).result_set[0][0]
+        assert stale_props.get("point_kind") == "stale"
+        if door == "update_knowledge":
+            sdk.update_knowledge(point_id, point_kind="goal")
+        else:
+            sdk._update_point(point_id, point_kind="goal")
+
+        def assert_clean() -> None:
+            rows = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                params={"id": point_id},
+            ).result_set
+            props = rows[0][0] if rows else {}
+            assert props.get("pointKind") == "goal"
+            assert "point_kind" not in props
+
+        assert_clean()
+        proj.rebuild(EventLog(str(log_path)), confirm_destructive=True)
+        assert_clean()
+    finally:
+        sdk.close()
+
+
+def test_create_point_dedup_hit_clears_stale_snake_kind(tmp_path) -> None:
+    """#16207: the create_point dedup-hit path clears a stale snake property."""
+    from tortoise.sdk import TortoiseSDK
+
+    case_dir = tmp_path / "dedup_stale"
+    case_dir.mkdir()
+    log_path = case_dir / "events.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "dedup_stale.db"),
+                      event_log_path=str(log_path), _skip_embed_warmup=True)
+    proj = sdk._get_proj()
+    try:
+        created = sdk._create_point("statement", "dedup claim", dedup=False)
+        pid = created["id"]
+        proj.g.query(
+            "MATCH (n:Point {id:$id}) SET n.point_kind='stale'",
+            params={"id": pid},
+        )
+        sdk._create_point("statement", "dedup claim",
+                          point_kind="statement", dedup=True)
+        duplicate_count = proj.g.query(
+            "MATCH (n:Point) WHERE n.content='dedup claim' RETURN count(n)"
+        ).result_set[0][0]
+        assert duplicate_count == 1
+        props = proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN properties(n)",
+            params={"id": pid},
+        ).result_set[0][0]
+        assert props.get("pointKind") == "statement"
+        assert "point_kind" not in props
+    finally:
+        sdk.close()
+
+
+def test_create_entity_doors_normalize_snake_kind_aliases(tmp_path) -> None:
+    """#16207: every create door collapses snake kind aliases to canonical.
+
+    `_create_entity` (relayed through create_entity/_create_object/_create_subject/
+    create_event/create_document) and `_create_source` must never persist a raw
+    snake kind property beside the canonical one, and snake-only input must be
+    accepted as its canonical spelling.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(str(tmp_path / "create_doors.db"), _skip_embed_warmup=True)
+    proj = sdk._get_proj()
+    try:
+        sdk._ensure_type_schemes_seeded()
+
+        sub = sdk.create_entity("subject", "Snake Subject",
+                                subject_kind="core:organization")
+        sub_id = sub["node"]["id"] if "node" in sub else sub["id"]
+        sub_props = proj.g.query(
+            "MATCH (n:Subject {id:$id}) RETURN properties(n)",
+            params={"id": sub_id},
+        ).result_set[0][0]
+        assert sub_props.get("subjectKind") == "core:organization"
+        assert "subject_kind" not in sub_props
+
+        obj = sdk.create_entity("object", "Snake Object",
+                                object_kind="marketing:campaign")
+        obj_id = obj["node"]["id"] if "node" in obj else obj["id"]
+        obj_props = proj.g.query(
+            "MATCH (n:Object {id:$id}) RETURN properties(n)",
+            params={"id": obj_id},
+        ).result_set[0][0]
+        assert obj_props.get("objectKind") == "marketing:campaign"
+        assert "object_kind" not in obj_props
+
+        ev_snake = sdk.create_entity("event", "Snake Event",
+                                     event_kind="meeting")
+        ev_snake_id = ev_snake["node"]["id"] if "node" in ev_snake else ev_snake["id"]
+        ev_both = sdk.create_entity("event", "Snake Event Both",
+                                    eventKind="meeting", event_kind="meeting")
+        ev_both_id = ev_both["node"]["id"] if "node" in ev_both else ev_both["id"]
+        for eid in (ev_snake_id, ev_both_id):
+            ev_props = proj.g.query(
+                "MATCH (n:Event {id:$id}) RETURN properties(n)",
+                params={"id": eid},
+            ).result_set[0][0]
+            assert ev_props.get("eventKind") == "meeting"
+            assert "event_kind" not in ev_props
+
+        doc = sdk.create_entity("document", "Snake Document",
+                                document_kind="brief")
+        doc_id = doc["node"]["id"] if "node" in doc else doc["id"]
+        doc_props = proj.g.query(
+            "MATCH (n:Source {id:$id}) RETURN properties(n)",
+            params={"id": doc_id},
+        ).result_set[0][0]
+        assert doc_props.get("documentKind") == "brief"
+        assert "document_kind" not in doc_props
+
+        url = "https://example.test/snake-source"
+        sdk.register_source(url, "document", document_kind="brief")
+        src_props = proj.g.query(
+            "MATCH (s:Source {url:$url}) RETURN properties(s)",
+            params={"url": url},
+        ).result_set[0][0]
+        assert src_props.get("documentKind") == "brief"
+        assert "document_kind" not in src_props
+    finally:
+        sdk.close()

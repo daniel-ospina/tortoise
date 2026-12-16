@@ -21999,7 +21999,9 @@ class TortoiseSDK:
         # camel `pointKind` always did. After the spelling-sensitive gates
         # above (the #9287 invisible-kind screen and the #5475 approval gate
         # read the caller's original aliases).
-        if any(_ka in props for _ka in kind_alias_spellings()):
+        _supplied_kind_aliases = tuple(
+            _ka for _ka in kind_alias_spellings() if _ka in props)
+        if _supplied_kind_aliases:
             props = dict(props)
             normalize_kind_aliases(props)
         # #9964: NOW the effective kind is final — the positional `kind`, then
@@ -23016,7 +23018,15 @@ class TortoiseSDK:
                         # instead of being skipped by it. Its RETURN is kept for
                         # the reply below (review P2b): on the denied arm it is the
                         # RECORD's view, not the stale cache row.
-                        _revision_applied = self._update_point(pid, **props) or {}
+                        # #16207: the create door popped the snake alias during
+                        # normalisation, so re-state each supplied alias as an
+                        # explicit null for the dedup-hit update — that is what
+                        # makes `_update_point`'s clear_alias arm remove a stale
+                        # snake property already on the hit node.
+                        _dedup_props = dict(props)
+                        for _ka_clear in _supplied_kind_aliases:
+                            _dedup_props.setdefault(_ka_clear, None)
+                        _revision_applied = self._update_point(pid, **_dedup_props) or {}
                     finally:
                         _WARN_SUPPRESS.reset(_tok)
                 else:
@@ -29741,6 +29751,13 @@ class TortoiseSDK:
         # out of the PointRevised record — that null is for the live `SET` map
         # only, and a journal-generic reader would copy it into a point dict.
         emit_props = drop_null_kind_aliases(emit_props)
+        # #16207: the explicit-null snake kind aliases stay in the live SET
+        # map, and are journaled as a state op so the clear is durable across
+        # rebuild_all (a legacy snapshot can carry a stale snake property).
+        _alias_clear_state = {
+            _ka: None for _ka in kind_alias_spellings()
+            if _ka in props and props[_ka] is None
+        }
         _promote_arm = 'status' in props
         _has_tags_update = "tags" in props
         _sync_raw_tags = (props["tags"] or []) if _has_tags_update else None
@@ -29879,6 +29896,13 @@ class TortoiseSDK:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(id, getattr(proj, "graph_name", None),
                                        _ws, operation="update_point")
+        if _alias_clear_state:
+            _alias_committed = self._journal_entity_mutation(
+                "Point", id, "revise", state=dict(_alias_clear_state))
+            if not _promote_arm and _alias_committed is False:
+                from .live_write import raise_write_not_landed
+                raise_write_not_landed(id, getattr(proj, "graph_name", None),
+                                       [], operation="update_point")
 
         # ⛔ #13829 (review P2, PR #13835) — THE CACHE DECLINES HERE TOO.
         # The verdict published for this write had two holes on the DEFAULT MCP
@@ -64721,6 +64745,15 @@ class TortoiseSDK:
         # arms (raw name differs, no `canonical_name`) and mints a second live
         # carrier. `setdefault` because a caller-supplied fold wins, and the value
         # is computed from the JOURNALED `name`, so live and replay agree.
+        # #16207: collapse equivalent snake_case kind spellings onto the
+        # canonical camelCase property at the create funnel, after the
+        # spelling-sensitive gates and intake above and before the event dict
+        # is built, so every create door (create_entity/create_object/
+        # create_subject/create_event/create_document/_create_source) writes
+        # and journals one canonical kind property.
+        if any(_ka in props for _ka in kind_alias_spellings()):
+            props = dict(props)
+            normalize_kind_aliases(props)
         if label in ("Object", "Subject") and "canonical_name" not in props:
             _ent_name = props.get("name")
             if isinstance(_ent_name, str) and _ent_name:
@@ -68480,9 +68513,17 @@ class TortoiseSDK:
                                 and k not in ("mentions", "pointKind", "point_kind",
                                               "kindConceptId", "kind_concept_id", "content")
                             }
-                            # #16207: no explicit-null alias entry belongs in a
-                            # journal state — that null is for the live `SET` map.
                             _other_pt_p = drop_null_kind_aliases(_other_pt_p)
+                            # #16207: keep the explicit-null snake kind aliases
+                            # in the EntityMutated state so the clear is durable
+                            # across rebuild_all (the fold's clear_alias arm
+                            # removes the stale snake property on replay too; the
+                            # record projection drops alias nulls, so no column
+                            # is cleared).
+                            _other_pt_p.update({
+                                _ka: None for _ka in kind_alias_spellings()
+                                if _ka in _pt_p and _pt_p[_ka] is None
+                            })
                             if _pr_updates or _pr_has_content:
                                 _pr_committed = self._emit_event(
                                     "PointRevised", id=_tjid,
@@ -68530,7 +68571,9 @@ class TortoiseSDK:
                                 _ue_result = _merged_pt
                     else:
                         _lp = _source_revision_props(_props_base) if _tlbl == "Source" else dict(_props_base)
-                        _lp = drop_null_kind_aliases(_lp)
+                        # #16207: keep explicit-null snake kind aliases in the
+                        # journal state — replay's fold needs the null to remove
+                        # a stale snake property (record projection drops it).
                         _mk_tuple = {
                             "Object": ("objectKind", "object_kind"),
                             "Subject": ("subjectKind", "subject_kind"),
@@ -68990,6 +69033,18 @@ class TortoiseSDK:
                         self._emit_event("PointRevised", id=_journal_id,
                                          _skos_inferred=["kind"] if _rk_pt_cid else None,
                                          **journaled_updates, **belief_updates)
+                    # #16207: journal the explicit-null snake kind aliases as a
+                    # state op so clearing a stale snake property is durable
+                    # across rebuild_all (not only the live SET map).
+                    if res.result_set and res.result_set[0][0]:
+                        _pt_alias_clears = {
+                            _ka: None for _ka in kind_alias_spellings()
+                            if _ka in point_props and point_props[_ka] is None
+                        }
+                        if _pt_alias_clears:
+                            self._journal_entity_mutation(
+                                "Point", _journal_id, "revise",
+                                state=dict(_pt_alias_clears))
                     # #15708: a Point's `aliases` is the ONE prop this door writes
                     # that `PointRevised` does not fold, so without this the value
                     # landed LIVE and a rebuild dropped it — the `#7951` class, on
@@ -69166,8 +69221,11 @@ class TortoiseSDK:
                             )
                     self._journal_entity_mutation(
                         label, _journal_id, classify_entity_mutation_op(props),
-                        state=drop_null_kind_aliases(
-                            dict(zip(keys, vals, strict=False))),
+                        # #16207: explicit-null snake kind aliases ride the state
+                        # so rebuild removes a stale snake property; record
+                        # projection's alias normalization drops them, so the
+                        # canonical column is untouched.
+                        state=dict(zip(keys, vals, strict=False)),
                         provenance={
                             "_skos_inferred": _inferred_type_axes(props, label_props),
                             **({"_source_id_bound": True} if label == "Source" else {}),
@@ -69371,6 +69429,12 @@ class TortoiseSDK:
             raise ValueError(
                 "'_server_id' is a server-managed field and cannot be set "
                 "via props.")
+        # #16207: normalize snake_case kind aliases at the public entity door
+        # too, before the per-type arms require eventKind/documentKind or route
+        # the kind to a layer.
+        if any(_ka in props for _ka in kind_alias_spellings()):
+            props = dict(props)
+            normalize_kind_aliases(props)
         t = _type_text(type)
         # ── #15144 / S3 RESOLVE: say WHICH the door did (I1) ────────────────
         # The entity arms resolve before minting (`resolve_or_mint`), so the
@@ -74155,6 +74219,11 @@ class TortoiseSDK:
         # recorded here rather than implied away, and pinned by the test's own
         # journal assertion (#11836 review, tortoise#11863).
         refuse_malformed_money(ev, door="create_source")
+        # #16207: collapse equivalent snake_case kind spellings onto the
+        # canonical camelCase property before the Source reaches either the
+        # record-first cache-denial payload or `_create_entity`.
+        if any(_ka in ev for _ka in kind_alias_spellings()):
+            normalize_kind_aliases(ev)
         # ── #5024 (T6): ONE clock for the transition ────────────────
         # `_upsert_source`'s ON MATCH sets `updatedAt = coalesce($updatedAt,
         # $now)` where `$now` is `_now_iso()` called INSIDE the fold. Reading
