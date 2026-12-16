@@ -49,20 +49,15 @@ Note: Antigravity lazy-loads MCP tools by default; invoke them via `call_mcp_too
 
 ### Claude Code
 
-- **Recommended (plugin — OAuth MCP + skills + opt-in capture hooks):**
-  ```bash
-  claude plugin marketplace add daniel-ospina/tortoise
-  claude plugin install tortoise@premise-labs
-  ```
-  (Or inside Claude Code: `/plugin marketplace add daniel-ospina/tortoise` then `/plugin install tortoise@premise-labs`. Session capture stays OFF unless the user also installs the CLI and sets `TORTOISE_CAPTURE=1`.)
+MCP-only (OAuth automatic; no local plugin, skills, or hooks):
 
-- **MCP-only (no plugin, OAuth automatic):**
-  ```bash
-  claude mcp add --transport http tortoise https://api.premiselabs.co/mcp
-  ```
-  If the user prefers a static API key instead of OAuth, have them supply `TORTOISE_API_KEY` from their password manager / secret store and use `--header 'Authorization: Bearer ${TORTOISE_API_KEY}'` (single-quoted when using `--scope project` so the literal key is never written into `.mcp.json`).
+```bash
+claude mcp add --transport http tortoise https://api.premiselabs.co/mcp
+```
 
-Tell the user when to restart Claude Code (or run `/mcp` to authenticate/approve).
+If the user prefers a static API key instead of OAuth, have them supply `TORTOISE_API_KEY` from their password manager / secret store and use `--header 'Authorization: Bearer ${TORTOISE_API_KEY}'` (single-quoted when using `--scope project` so the literal key is never written into `.mcp.json`).
+
+Tell the user when to restart Claude Code (or run `/mcp` to authenticate/approve). Optional plugin install (skills + opt-in capture hooks) lives in section 3.
 
 ### Codex (CLI & Desktop)
 
@@ -90,10 +85,35 @@ Create or merge `.cursor/mcp.json` (project scope, safe to commit — never put 
 
 Cursor discovers OAuth 2.1 automatically. If using an API key instead, add `"headers": { "Authorization": "Bearer ${env:TORTOISE_API_KEY}" }` and have the user inject `TORTOISE_API_KEY` via their password manager / secret store. Ask the user to restart Cursor.
 
-### Pi & Hermes
+### Hermes (OAuth-first)
 
-- **Hermes (OAuth-first):** `tortoise install hermes` writes `mcp_servers.tortoise` with `auth: oauth` into `$HERMES_HOME/config.yaml` (no API key needed).
-- **Pi (credential-free bridge):** `tortoise onboard --harness pi` registers `python3 -m tortoise.mcp_bridge`, which reads `TORTOISE_API_KEY` from the launching environment (e.g. via the user's password manager / secret store) without writing any key into `mcp.json`.
+Add the `mcp_servers.tortoise` entry to `$HERMES_HOME/config.yaml` (default `~/.hermes/config.yaml`; merge into existing YAML, do not overwrite other servers). No API key is needed:
+
+```yaml
+mcp_servers:
+  tortoise:
+    url: "https://api.premiselabs.co/mcp"
+    auth: oauth
+```
+
+Ask the user to start a new Hermes session and complete the browser OAuth sign-in. The local capture plugin is optional and lives in section 3.
+
+### Pi (OAuth-first)
+
+Add `mcpServers.tortoise` to `~/.pi/agent/mcp.json` (user scope; a `.pi/mcp.json` project entry is read only after project trust is granted). No API key is needed:
+
+```json
+{
+  "mcpServers": {
+    "tortoise": {
+      "url": "https://api.premiselabs.co/mcp",
+      "exposure": "direct"
+    }
+  }
+}
+```
+
+Then ask the user to run `pi mcp login tortoise` (or `/mcp login tortoise`) to complete the browser OAuth flow, or `pi mcp list` to verify. If the user prefers a static key, they can inject `TORTOISE_API_KEY` from their password manager / secret store and register the stdio bridge (`python3 -m tortoise.mcp_bridge`) manually in the same config — or use the opt-in local installer covered in section 3.
 
 ### Claude Desktop, Claude Web & ChatGPT (Teach-Human OAuth)
 
@@ -116,6 +136,14 @@ After restarting the harness and completing OAuth (or injecting `TORTOISE_API_KE
 
 Only run these if the user explicitly asks for local skills, CLI tooling, or session capture:
 
+- **Claude Code plugin** (OAuth MCP + skills + opt-in capture hooks):
+  ```bash
+  claude plugin marketplace add daniel-ospina/tortoise
+  claude plugin install tortoise@premise-labs
+  ```
+  (Or inside Claude Code: `/plugin marketplace add daniel-ospina/tortoise` then `/plugin install tortoise@premise-labs`. Session capture stays OFF unless the user also installs the CLI and sets `TORTOISE_CAPTURE=1`.)
+- **Hermes capture plugin:** `tortoise install hermes` installs the local `tortoise-volunteer` plugin and merges the `mcp_servers.tortoise` entry.
+- **Pi local installer:** `tortoise onboard --harness pi` writes the MCP bridge entry (reads `TORTOISE_API_KEY` from the launching environment — no key in config), installs capture/recall hooks, and adds a `tortoise:mcp-first` block to `AGENTS.md`. It is an opt-in local install, not part of MCP-only setup.
 - **Reusable skills** (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`):
   ```bash
   curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <claude|codex|cursor|pi|hermes|antigravity>

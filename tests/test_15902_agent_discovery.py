@@ -165,6 +165,14 @@ def test_agent_discovery_routes_headers_manifest_and_safety_contract() -> None:
     # Never instruct pasting a literal API key placeholder or using invalid client config type.
     assert "tt_YOUR_KEY" not in setup_md
     assert '"type": "streamable-http"' not in setup_md
+    # The MCP-only section must not invoke local-install commands (they install
+    # capture hooks / edit instruction files / copy plugins — opt-in only).
+    mcp_only, _, _ = setup_md.partition("## 3. Optional Local Add-Ons")
+    assert "## 3. Optional Local Add-Ons" in setup_md
+    for local_cmd in ("tortoise install ", "tortoise onboard "):
+        assert local_cmd not in mcp_only, (
+            f"MCP-only setup section must not invoke local installer {local_cmd!r}"
+        )
 
     # 7. README exposes the copyable 1-line coding-agent setup prompt.
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")

@@ -720,6 +720,13 @@ def test_the_retired_hosts_crawler_surface_covers_every_sitemap_in_the_tree() ->
     declared = _middleware_set("CRAWLER_SURFACE")
     served = {"/robots.txt", f"/{SITEMAP_INDEX.name}"}
     served |= {f"/{path.name}" for path in _published_sitemaps(WEBSITE)}
+    # Agent-native discovery root files (#15902) are served from the same Pages
+    # project root and must also 301 off the retired host in one hop.
+    served |= {
+        f"/{rel}"
+        for rel in ("llms.txt", "llms-full.txt", "setup.md", ".well-known/mcp.json")
+        if (WEBSITE / rel).is_file()
+    }
     assert declared == served, (
         "CRAWLER_SURFACE and the sitemaps this tree serves disagree — "
         f"served but not 301'd off the retired host: {sorted(served - declared)}; "
