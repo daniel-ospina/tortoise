@@ -330,6 +330,8 @@ class EmbedHttpServer:
     @property
     def url(self) -> str:
         host, port = self._server.server_address[:2]
+        if isinstance(host, bytes):
+            host = host.decode("utf-8", "replace")
         return f"http://{host}:{port}"
 
     @property
@@ -362,9 +364,9 @@ class EmbedHttpServer:
     def __enter__(self) -> EmbedHttpServer:
         return self.start()
 
-    def __exit__(self, *exc: Any) -> bool:
+    def __exit__(self, *exc: Any) -> None:
         self.shutdown()
-        return False
+        return None
 
 
 def build_parser() -> argparse.ArgumentParser:
