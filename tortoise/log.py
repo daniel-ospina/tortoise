@@ -2444,32 +2444,40 @@ class EventLog:
 
     def mark_cache_skipped(self) -> None:
         """Record that a journaled write was skipped from FalkorDB (#16385)."""
-        target = _cache_skipped_path(Path(self.path))
+        key = self._lock_key()
+        target = _cache_skipped_path(Path(key))
         try:
-            target.write_text("1\n", encoding="utf-8")
+            fd = _open_regular_for_write(target)
+            try:
+                os.pwrite(fd, b"1\n", 0)
+            finally:
+                _close_quietly(fd)
         except OSError as exc:
             logging.getLogger(__name__).warning(
                 "EventLog %s: could not write cache-skipped sidecar (%s); "
                 "using process-local fallback",
                 self.path, exc,
             )
-            _CACHE_SKIPPED_FALLBACK.add(os.path.realpath(str(self.path)))
+            _CACHE_SKIPPED_FALLBACK.add(key)
 
     def has_cache_skipped(self) -> bool:
         """Return True iff the journal may hold writes skipped from FalkorDB (#16385)."""
-        target = _cache_skipped_path(Path(self.path))
+        key = self._lock_key()
+        target = _cache_skipped_path(Path(key))
         try:
-            if target.exists():
-                return True
+            _read_regular_file(target)
+        except FileNotFoundError:
+            return key in _CACHE_SKIPPED_FALLBACK
         except OSError:
             return True
-        return os.path.realpath(str(self.path)) in _CACHE_SKIPPED_FALLBACK
+        return True
 
     def clear_cache_skipped(self) -> None:
         """Clear the cache-skipped marker after replay catches the cache up (#16385)."""
-        _CACHE_SKIPPED_FALLBACK.discard(os.path.realpath(str(self.path)))
+        key = self._lock_key()
+        _CACHE_SKIPPED_FALLBACK.discard(key)
         with contextlib.suppress(OSError):
-            _cache_skipped_path(Path(self.path)).unlink(missing_ok=True)
+            os.unlink(_cache_skipped_path(Path(key)))
 
     @classmethod
     def clear_cache_skipped_dir(cls, log_dir: str | Path) -> None:
