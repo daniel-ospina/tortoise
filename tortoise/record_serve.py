@@ -1390,7 +1390,21 @@ def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
     if label in EVENT_STREAM_FOLDS:
         events = lifecycle_events
         if events is None:
-            events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id)
+            # #16472: narrow the read to THIS batch's coordinates (the names
+            # and ids the fold could name) instead of an unfiltered
+            # tenant-wide `journal_event` scan — the batch SQL is an index seek
+            # where the single-row form was a post-scan filter.
+            targets: list[str] = []
+            target_ids: list[str] = []
+            for key, node in keyed:
+                name = node.props.get("name")
+                if isinstance(name, str) and name:
+                    targets.append(name)
+                for coord in (key, str(node.key), node.props.get("id")):
+                    if isinstance(coord, str) and coord:
+                        target_ids.append(coord)
+            events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,
+                                       targets=targets, target_ids=target_ids)
         nodes = list(apply_event_stream_folds(tuple(nodes), events))
     return {key: dict(node.props) for (key, _orig), node in zip(keyed, nodes, strict=True)}
 

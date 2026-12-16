@@ -3339,26 +3339,41 @@ _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
       f" AND ({_PAYLOAD_EVENT} ->> 'id') = %s))"
 )
 
-#: The batched-key narrowing (#16473 review P1): the SAME lifecycle statement,
-#: narrowed to a SET of Object/Subject coordinates so a resident-key batch can
-#: fold the record's own truth without shipping the whole tenant stream into
-#: Python. It preserves the single-row statement's two coordinates — NAME (the
-#: connector/pack `object` / `about_entities` join key) and ID (the state-op and
-#: CREATION record's stable key) — as `= ANY(%s)` / `unnest` predicates rather
-#: than one `= %s` per coordinate. ⚠️ Like `_LIFECYCLE_EVENTS_FOR_ONE_SQL` this
-#: narrows the PYTHON fold, not the table read: the only index is on the event's
-#: own subject (`idx_journal_event_node`), so Postgres still scans the tenant's
-#: journal_event range; what it stops doing is returning the 125k-row stream to
-#: the client. A read path that treated the cache as authority over this stream
-#: would serve stale statuses (#13829/#9974) — the bug this narrowing fixes.
-_LIFECYCLE_EVENTS_FOR_KEYS_SQL = (
+#: The same statement narrowed to the events that could name ANY of a whole
+#: batch of Objects/Subjects (#16472) — one read for a key set instead of one
+#: ``_LIFECYCLE_EVENTS_FOR_ONE_SQL`` round-trip per key. The four arms are the
+#: batch spellings of the single-row arms, and the parameters are
+#: ``(org_id, graph_id, names, names, names, ids)``:
+#:
+#: * the `EventRecorded` object-name arm — ``= ANY(%s::text[])`` over the
+#:   target NAMES (the connector/pack fold's coordinate);
+#: * the two `EventRecorded` `about_entities` arms — ``?| %s::text[]`` over the
+#:   target NAMES again (``?|`` reads an ARRAY and a bare STRING the same way,
+#:   the batch spelling of the single-row ``@>`` containment);
+#: * the id-coordinate arm — ``= ANY(%s::text[])`` over the target IDS
+#:   (``EntityMutated`` state-status writes and the Object/Subject CREATION
+#:   records both name their target by the stable id).
+#:
+#: ⚠️ EACH arm carries its own ``IS NOT NULL`` guard so an unindexed arm is a
+#: scan rather than a wrong row, and so the partial indexes (migration
+#: `2026121603000{0,1}`) match exactly the rows the arm can return.
+#: ⚠️ The three NAME arms are three DISTINCT parameters (one per placeholder)
+#: even though they all carry the same tuple — the caller passes ``names``
+#: three times, once per arm — because each arm is its own expression and a
+#: shared parameter would still need to be bound three times.
+_LIFECYCLE_EVENTS_FOR_BATCH_SQL = (
     _LIFECYCLE_EVENTS_SQL
-    + f" AND (({_PAYLOAD_EVENT} ->> 'object') = ANY(%s)"
-      f" OR (event_type IN ('EntityMutated', 'ObjectRegistered', 'SubjectAdded')"
-      f" AND ({_PAYLOAD_EVENT} ->> 'id') = ANY(%s))"
-      f" OR EXISTS (SELECT 1 FROM unnest(%s::text[]) AS _want(nm)"
-      f" WHERE ({_PAYLOAD_EVENT} -> 'about_entities') @> to_jsonb(_want.nm)"
-      f" OR ({_PAYLOAD_EVENT} -> 'aboutEntities') @> to_jsonb(_want.nm)))"
+    + f" AND ("
+      f"(event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} ->> 'object') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} ->> 'object') = ANY(%s::text[]))"
+      f" OR (event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} -> 'about_entities') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} -> 'about_entities') ?| %s::text[])"
+      f" OR (event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} -> 'aboutEntities') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} -> 'aboutEntities') ?| %s::text[])"
+      f" OR (((event_type = 'EntityMutated' "
+      f"AND jsonb_typeof(payload -> 'state' -> 'status') = 'string') "
+      f"OR event_type IN ('ObjectRegistered', 'SubjectAdded')) "
+      f"AND ({_PAYLOAD_EVENT} ->> 'id') = ANY(%s::text[])))"
 )
 
 
@@ -3380,8 +3395,8 @@ def _as_names(value: Any) -> tuple[str, ...]:
 def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
                       target: str | None = None,
                       target_id: str | None = None,
-                      targets: Sequence[str] | None = None,
-                      target_ids: Sequence[str] | None = None,
+                      targets: Any = None,
+                      target_ids: Any = None,
                       limit: int | None = None) -> tuple[LifecycleEvent, ...]:
     """The record's lifecycle rows as fold inputs, ordered by `seq`.
 
@@ -3391,6 +3406,17 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     they are OR-ed by the SQL, and a caller that holds both must pass both or the
     single-row fold disagrees with the rebuild (#9974 — a `restatus` names its
     target by id only).
+
+    ``targets`` / ``target_ids`` are the BATCH spelling (#16472): a whole key
+    set's names and ids, folded in ONE read through
+    :data:`_LIFECYCLE_EVENTS_FOR_BATCH_SQL` instead of one
+    ``_LIFECYCLE_EVENTS_FOR_ONE_SQL`` round-trip per key. When either is given
+    they are deduped and filtered to non-empty strings; if the deduped set is
+    empty on BOTH axes the function returns ``()`` without touching the cursor
+    (an empty batch cannot name any event). The single-row ``target``/``target_id``
+    pair and the batch pair are mutually exclusive in practice — a caller passes
+    one or the other — and the batch arm takes precedence when ``targets`` or
+    ``target_ids`` is set.
 
     ``limit`` is a ROW bound for a caller that cannot afford the whole stream
     (`record_vector._folded_terminal_keys`, whose prefetch runs an uncancellable
@@ -3411,14 +3437,20 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     # sends, so this bound cannot change an unbounded read's plan or pin.
     tail = "" if limit is None else " LIMIT %s"
     if targets is not None or target_ids is not None:
-        # Batched-key narrowing (#16473 review P1): one query for a resident
-        # key set, with both coordinates carried as `= ANY`/`unnest` lists.
-        names = [n for n in (targets or ()) if isinstance(n, str) and n]
-        ids = [i for i in (target_ids or ()) if isinstance(i, str) and i]
-        if not names and not ids:
+        t_names = list(dict.fromkeys(
+            t for t in (targets or ()) if isinstance(t, str) and t))
+        t_ids = list(dict.fromkeys(
+            t for t in (target_ids or ()) if isinstance(t, str) and t))
+        if not t_names and not t_ids:
             return ()
-        params = (org_id, graph_id, names, ids, names)
-        sql = _LIFECYCLE_EVENTS_FOR_KEYS_SQL + " ORDER BY seq" + tail
+        # ⛔ The three NAME arms are three DISTINCT parameters (one per
+        # placeholder) — they all carry the same list, bound once per arm.
+        # ⛔ LISTS, not tuples: psycopg2 adapts a Python list to a Postgres
+        # array (`ARRAY[...]`) for `= ANY(%s)` and `?| %s::text[]`, while a
+        # tuple adapts to a composite `ROW(...)` — which `::text[]` cannot
+        # cast, so a tuple would fail every batch read.
+        params = (org_id, graph_id, t_names, t_names, t_names, t_ids)
+        sql = _LIFECYCLE_EVENTS_FOR_BATCH_SQL + " ORDER BY seq" + tail
     elif target is None and target_id is None:
         params: tuple[Any, ...] = (org_id, graph_id)
         sql = _LIFECYCLE_EVENTS_SQL + " ORDER BY seq" + tail
@@ -3544,15 +3576,16 @@ def read_lifecycle_events(conn: Any, *, org_id: str, graph_id: str,
     :func:`_lifecycle_events` for why the witness is the row count and not the
     number of events returned.
 
-    ⚠️ What that buys is bounded, and it is not "avoids a scan": the predicate
-    is on `payload` expressions, while the table's only index is
-    `idx_journal_event_node (org_id, graph_id, node_label, node_key)`
-    (`20261012000001_record_event_stream.sql:141`) — keyed on the event's OWN
-    subject, not on the Objects it names. The narrowing therefore filters rows
-    AFTER the scope scan; it narrows the Python fold, not the read. Worth
-    saying plainly because the cheaper-sounding claim invites the next reader
-    to raise the single-row `LIMIT` or drop the predicate believing either is
-    an index win.
+    ⚠️ What that buys is bounded, and it is not "avoids a scan": the
+    single-row `target`/`target_id` predicate is on `payload` expressions
+    (`@>` / `= %s`) that the partial `journal_event` indexes
+    (`2026121603000{0,1}`) do NOT serve — those match only the BATCH form's
+    `= ANY(%s::text[])` / `?| %s::text[]` arms. The single-row narrowing
+    therefore filters rows AFTER the scope scan (over `idx_journal_event_node`,
+    keyed on the event's OWN subject, not on the Objects it names); it narrows
+    the Python fold, not the read. Worth saying plainly because the
+    cheaper-sounding claim invites the next reader to raise the single-row
+    `LIMIT` or drop the predicate believing either is an index win.
     """
     cur = _rp.scope_connection(conn, org_id)
     return _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,
