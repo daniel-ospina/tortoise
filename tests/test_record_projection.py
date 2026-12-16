@@ -2006,6 +2006,31 @@ def test_event_recorded_keys_on_the_domain_event_id_not_the_envelope():
     assert _node_insert(fallback, "event").params[3] == "e2"
 
 
+def test_target_object_id_is_record_only_never_an_event_prop():
+    """#16224 review 4: the carried stable id stays in the JOURNAL payload.
+
+    It is a replay coordinate the SQL narrowing reads, not Event content: the
+    record's node `props` tail must not carry it (a record-sourced rebuild
+    would then put it back on the `:Event` node, diverging from the graph fold
+    which skips it via `_META_KEYS`). It must NOT be in `ENVELOPE_KEYS`, which
+    filters the durable `journal_event.payload` the SQL reads.
+    """
+    assert "targetObjectId" in rp._RECORD_ONLY_KEYS
+    assert "targetObjectId" not in rp.ENVELOPE_KEYS
+    record = {"type": "EventRecorded", "ts": "T", "event_id": "ev-1",
+              "id": "e1", "eventId": "e1",
+              "eventKind": "github.issue.closed", "object": "repo#7",
+              "targetObjectId": "github-issue-repo-7"}
+    statements = rp.mutations_for(record, org_id="o", graph_id="g")
+    insert = _node_insert(statements, "event")
+    assert "targetObjectId" not in insert.params[-1], (
+        "the replay coordinate landed in event.props — a cache restore would "
+        "put it back on the node")
+    assert "github-issue-repo-7" not in insert.params, (
+        "the replay coordinate leaked into the event row")
+
+
+
 def test_entity_mutated_state_ops_match_the_entity_id_column_not_node_key():
     """Object/Subject `node_key` is `name`; the record identity is `id`.
 

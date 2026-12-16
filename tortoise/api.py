@@ -599,6 +599,13 @@ _UNCALLERABLE_RECORD_KEYS = frozenset({
     "extractedFromAll",
     "sourceVersion",
     "sourceVersions",
+    # #16224: the connector replay coordinate (`targetObjectId`) decides which
+    # Object a lifecycle event folds. A caller able to set it through the
+    # passthrough doors (`add_event` / `add_object` / `emit_belief`, which
+    # bypass `sdk._sanitize_props`) could re-point a close onto an arbitrary
+    # Object. Refused on both the payload and positional channels, like the
+    # other server-managed record keys above.
+    "targetObjectId",
 })
 
 #: The record facts a DOOR MINTS into the positional record it hands `_emit`
@@ -925,6 +932,16 @@ def _refuse_uncallerable_record_keys(fields: dict, type_: str, channel: str) -> 
     refuse a mismatch. On every other channel the key is refused outright.
     """
     forged = _named_from_caller(fields, _UNCALLERABLE_RECORD_KEYS)
+    # #16224: the fold unwraps `event.get("event", event)` and the record
+    # reader's `_PAYLOAD_EVENT` does the same, so a nested `event` map is a
+    # live channel for the SAME server-managed keys. One top-level-only check
+    # was bypassable through `event={...}` (measured: a forged
+    # `targetObjectId` inside `event` closed a victim Object).
+    _inner = fields.get("event") if isinstance(fields, dict) else None
+    if isinstance(_inner, dict):
+        for _nested in _named_from_caller(_inner, _UNCALLERABLE_RECORD_KEYS):
+            if _nested not in forged:
+                forged.append(_nested)
     if forged:
         raise ValueError(
             f"the `{type_}` {channel} does not take "

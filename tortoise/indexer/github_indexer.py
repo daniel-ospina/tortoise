@@ -1879,17 +1879,42 @@ class GitHubIndexer:
             str(r[0]) for r in proj.g.query(
                 "MATCH (x:Event) RETURN x.eventId").result_set
         }
+        def _stable_object_id(obj, subject):
+            """Reconstruct the imported issue's stable Object id (#16224).
+
+            A legacy `-created` event predates `targetObjectId`, but a GitHub
+            ISSUE event's `subject` is `issue:{repo}#{n}`, which still names
+            the id `issue_to_object` registered — `github-issue-{repo}-{n}`.
+            ⛔ Gate on the `issue:` subject, not on `obj` alone: this scan also
+            covers legacy `pm:cardCompleted` events whose `object` is an
+            arbitrary title (`"Release #12"`), and deriving an id from that
+            would fabricate a `targetObjectId`. Returning None leaves the
+            name-keyed fallback, which refuses an ambiguous name rather than
+            guessing.
+            """
+            if not isinstance(subject, str) or not subject.startswith("issue:"):
+                return None
+            repo, sep, number = subject[len("issue:"):].rpartition("#")
+            if not sep or not repo or not number.isdigit():
+                return None
+            return f"github-issue-{repo}-{number}"
+
         minted = 0
         for event_id, subject, obj, started_at, ended_at, source in rows:
             closed_id = str(event_id).replace("-created", "-closed")
             if closed_id in existing:
                 continue  # sibling already minted (idempotent)
+            target_object_id = _stable_object_id(obj, subject)
             record = {
                 "type": "EventRecorded",
                 "eventId": closed_id,
                 "eventKind": "github.issue.closed",
                 "subject": subject or "",
                 "object": obj or "",
+                # #16224: carry the stable id so the backfilled close folds
+                # the imported issue Object, never a same-named manual one.
+                **(({"targetObjectId": target_object_id})
+                   if target_object_id else {}),
                 "startedAt": started_at or "",
                 "endedAt": ended_at,
                 "source": source or "",
@@ -2042,9 +2067,21 @@ class GitHubIndexer:
             if "pull_request" in item:
                 stats["events_minted"] += self._project_pr(sdk, proj, repo, item)["events_minted"]
             else:
+                # #16224: open a non-folded-event collector so a lifecycle
+                # write the projection REFUSES (an `ambiguous-entity-name` /
+                # `unregistered-reference` identity miss) is surfaced as an
+                # explicit per-issue error instead of a silent 0-error run.
+                # The collector is a thread-local ContextVar opened on THIS
+                # worker thread, and `_project_issue` folds synchronously on
+                # the same thread, so every refusal it records lands here.
+                from tortoise.projection.nonfolded import (
+                    collect_non_folded,
+                    refused_events,
+                )
                 try:
-                    s_stats = self._project_issue(
-                        sdk, proj, repo, item, journal_ids=journal_ids)
+                    with collect_non_folded() as non_folded:
+                        s_stats = self._project_issue(
+                            sdk, proj, repo, item, journal_ids=journal_ids)
                 except UnapprovedKindNamespace:
                     # #5475: a refused KIND is not a per-issue failure. The pack
                     # this connector writes (``github_map.issue_to_object`` mints
@@ -2058,6 +2095,9 @@ class GitHubIndexer:
                 except Exception as e:
                     stats["errors"].append(f"{repo}#{n['number']}: {e}")
                     continue
+                for _refused in refused_events(non_folded):
+                    stats["errors"].append(
+                        f"{repo}#{n['number']}: {_refused}")
                 stats["points_created"] += s_stats["points_created"]
                 stats["statements_superseded"] += s_stats["statements_superseded"]
                 stats["events_minted"] += s_stats["events_minted"]

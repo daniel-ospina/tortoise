@@ -10316,6 +10316,21 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
             "'_ingestedAtStored' is a server-managed journal discriminator and "
             "cannot be set via props."
         )
+    # #16224: the connector event's stable Object id (`targetObjectId`) is a
+    # replay coordinate the projection folds and the record's SQL narrowing
+    # reads. A caller able to set it could re-point a connector lifecycle fold
+    # (or forge one onto a victim Object), so it is server-managed like the two
+    # discriminators above: hard-reject, never strip. The indexer writes it
+    # through `_apply_and_journal`, which never re-enters this intake.
+    # ⛔ Read the key's UNDERLYING string, not `"targetObjectId" in props` or
+    # `k == "targetObjectId"`: a `str` subclass can override `__hash__` OR
+    # `__eq__` so tests miss while JSON serializes the plain key the fold reads.
+    if any(isinstance(k, str) and str.__str__(k) == "targetObjectId"
+           for k in props):
+        raise ValueError(
+            "'targetObjectId' is a server-managed connector replay coordinate "
+            "and cannot be set via props."
+        )
     # #7951 (review round 5): `credibility` is NOT a generic prop — it is the
     # author's declared WORD, a documented input of `create_point` /
     # `mitigate_operator`, which validate it and run the authored-assertion
@@ -20074,9 +20089,22 @@ class TortoiseSDK:
                     RecordNode(label=lbl, key=cid, props=p)
                     for (lbl, cid), p in event_fold_nodes.items()
                 )
-                folded = apply_event_stream_folds(rnodes, events)
-                for p, fn in zip(event_fold_nodes.values(), folded,
-                                 strict=True):
+                # #16224: the hydrated set is a SUBSET of the record's Objects;
+                # anchor the ambiguous-name refusal and stale-id fallback on
+                # the record's carrier population, not on this subset.
+                obj_nodes = tuple(n for n in rnodes if n.label == "Object")
+                if obj_nodes:
+                    pop = record_serve.carrier_population_nodes(
+                        cur, org_id=org_id, graph_id=graph_id, label="Object",
+                        nodes=obj_nodes, events=events)
+                    pop_keys = {n.key for n in obj_nodes}
+                    fold_nodes = rnodes + tuple(
+                        n for n in pop if n.key not in pop_keys)
+                else:
+                    fold_nodes = rnodes
+                folded = apply_event_stream_folds(fold_nodes, events)
+                for p, fn in zip(event_fold_nodes.values(),
+                                 folded[:len(rnodes)], strict=True):
                     new_props = dict(fn.props)
                     p.clear()
                     # `|=`, not `p.update(...)`: the privatisation ratchet
