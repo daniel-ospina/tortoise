@@ -250,45 +250,64 @@ def _sdk_with_tenant():
 
 
 def test_record_graphs_binds_every_active_graph_and_refuses_duplicates(monkeypatch):
+    """#16405: live meter fed by _sweep_graph_list supplies ALL 4 graphs so _record_graphs binds every row."""
     from tortoise import graph_storage, supabase_control
     from tortoise.projection_eviction import _record_graphs
+
+    class _Db:
+        def select_graph(self, name, *a, **kw):
+            return object()
+
+    class _Proj:
+        db = _Db()
+        graph_name = PROMOTED_NS
+
+    class _Sdk:
+        _proj = _Proj()
+        _record_tenant = (ORG, PROMOTED_GID)
+
+    monkeypatch.setattr(graph_storage, "_live_storage_source", lambda sdk: _supabase_source())
+    monkeypatch.setattr(graph_storage, "measure_projection_storage", lambda p, **kw: _reading(p.graph_name, DATA_MB[p.graph_name]))
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: False)
+    with graph_storage._live_cache_lock:
+        graph_storage._live_cache.clear()
+        graph_storage._live_names_cache.clear()
+    combined, per_graph = graph_storage.measure_org_live_storage(ORG, sdk=_Sdk())
+    assert combined is not None and combined.ok
+    assert set(per_graph) == {PROMOTED_NS, LEGACY_NS, SIB1_NS, SIB2_NS}
 
     monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(supabase_control, "get_control_plane", lambda: object())
     rows = [
-        {"id": LEGACY_GID, "org_id": ORG, "namespace": LEGACY_NS,
-         "status": "active", "kind": "default"},
-        {"id": PROMOTED_GID, "org_id": ORG, "namespace": PROMOTED_NS,
-         "status": "active", "kind": "custom"},
-        {"id": SIB1_GID, "org_id": ORG, "namespace": SIB1_NS,
-         "status": "active", "kind": "custom"},
-        {"id": SIB2_GID, "org_id": ORG, "namespace": SIB2_NS,
-         "status": "active", "kind": "custom"},
+        {"id": LEGACY_GID, "org_id": ORG, "namespace": LEGACY_NS, "status": "active", "kind": "default"},
+        {"id": PROMOTED_GID, "org_id": ORG, "namespace": PROMOTED_NS, "status": "active", "kind": "custom"},
+        {"id": SIB1_GID, "org_id": ORG, "namespace": SIB1_NS, "status": "active", "kind": "custom"},
+        {"id": SIB2_GID, "org_id": ORG, "namespace": SIB2_NS, "status": "active", "kind": "custom"},
     ]
-    monkeypatch.setattr(graph_storage, "_active_record_rows",
-                        lambda source, org, timeout=None: rows)
+    monkeypatch.setattr(graph_storage, "_active_record_rows", lambda source, org, timeout=None: rows)
+    result = _record_graphs(_Sdk(), ORG, PROMOTED_NS, PROMOTED_GID, per_graph, time.monotonic() + 60.0)
+    assert result == {LEGACY_NS: LEGACY_GID, PROMOTED_NS: PROMOTED_GID, SIB1_NS: SIB1_GID, SIB2_NS: SIB2_GID}
 
-    measured = {PROMOTED_NS: 5.0, LEGACY_NS: 3.0, SIB1_NS: 2.0, SIB2_NS: 1.0}
-    deadline = time.monotonic() + 60.0
-    result = _record_graphs(_sdk_with_tenant(), ORG, PROMOTED_NS, PROMOTED_GID,
-                            measured, deadline)
-    assert result == {
-        LEGACY_NS: LEGACY_GID,
-        PROMOTED_NS: PROMOTED_GID,
-        SIB1_NS: SIB1_GID,
-        SIB2_NS: SIB2_GID,
-    }
 
-    # A genuinely duplicated namespace still refuses (fail-closed, not a
-    # silent under-count): two distinct rows, one namespace.
-    dup_ns = f"org_{ORG}_g_3333333333333333"
-    dup_rows = [
-        {"id": "g_aaaaaaaaaaaaaaaa", "org_id": ORG, "namespace": dup_ns,
-         "status": "active", "kind": "custom"},
-        {"id": "g_bbbbbbbbbbbbbbbb", "org_id": ORG, "namespace": dup_ns,
-         "status": "active", "kind": "custom"},
-    ]
-    monkeypatch.setattr(graph_storage, "_active_record_rows",
-                        lambda source, org, timeout=None: dup_rows)
-    assert _record_graphs(_sdk_with_tenant(), ORG, PROMOTED_NS, PROMOTED_GID,
-                          {dup_ns: 5.0}, deadline) == {}
+def test_cleanly_promoted_twice_drifted_and_pre_graphs_fallback_shapes():
+    from tortoise.backup_sweep import _sweep_graph_list
+    from tortoise.graph_storage import _active_graph_names
+
+    def row(gid, ns, kind="custom"):
+        return {"id": gid, "org_id": ORG, "name": gid, "kind": kind, "namespace": ns, "status": "active", "recording": None, "auto_inject": None}
+
+    clean = _SupabaseSource(org_graph_name=PROMOTED_NS, default_rows=[row(PROMOTED_GID, PROMOTED_NS, "default")], custom_rows=[row(LEGACY_GID, LEGACY_NS), row(SIB1_GID, SIB1_NS)])
+    cr = _sweep_graph_list(clean, ORG)
+    assert not any(x.get("_invalid") for x in cr)
+    assert [(x["graph_id"], x["namespace"]) for x in cr] == [("default", PROMOTED_NS), (LEGACY_GID, LEGACY_NS), (SIB1_GID, SIB1_NS)]
+    assert _active_graph_names(clean, ORG, active_rows=[row(PROMOTED_GID, PROMOTED_NS, "default"), row(LEGACY_GID, LEGACY_NS), row(SIB1_GID, SIB1_NS)]) == [PROMOTED_NS, LEGACY_NS, SIB1_NS]
+
+    twice = _SupabaseSource(org_graph_name=PROMOTED_NS, default_rows=[row(SIB1_GID, SIB1_NS, "default")], custom_rows=[row(PROMOTED_GID, PROMOTED_NS)])
+    assert not any(x.get("_invalid") for x in _sweep_graph_list(twice, ORG))
+    assert [(x["graph_id"], x["namespace"]) for x in _sweep_graph_list(twice, ORG)] == [("default", PROMOTED_NS), (SIB1_GID, SIB1_NS)]
+
+    fb = _sweep_graph_list(_SupabaseSource(org_graph_name=PROMOTED_NS, default_rows=[], custom_rows=[]), ORG)
+    assert not any(x.get("_invalid") for x in fb) and [(x["graph_id"], x["namespace"]) for x in fb] == [("default", PROMOTED_NS)]
+
+    with pytest.raises(ValueError, match="Duplicate active graph namespace"):
+        _active_graph_names(_SupabaseSource(org_graph_name=LEGACY_NS, default_rows=[], custom_rows=[]), ORG, active_rows=[row(LEGACY_GID, LEGACY_NS, "default"), row(SIB2_GID, LEGACY_NS)])

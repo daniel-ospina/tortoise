@@ -1822,6 +1822,7 @@ def _sweep_graph_list(source, org_id: str, *,
         "graph_id": "default", "kind": "default",
         "namespace": default_name, "graph_name": default_name,
     }]
+    matched_default = False
     for r in rows:
         if r.get("kind") == "default" and not supabase:
             # Registry lane: the default :Graph node is a MARKER (its gid is the
@@ -1829,12 +1830,14 @@ def _sweep_graph_list(source, org_id: str, *,
             continue
         gid = r.get("graph_id")
         ns = r.get("namespace")
+        real_gid = r.get("stable_id") or (None if gid == "default" else gid)
+        row_gid = real_gid or gid
         if not gid or not ns:
             # A custom Graph row missing id/namespace cannot be dumped or
             # keyed — fail that graph closed (visible per-graph error), the
             # sweep never guesses a namespace.
             graphs.append({
-                "graph_id": gid or f"custom_{len(graphs)}",
+                "graph_id": row_gid or f"custom_{len(graphs)}",
                 "kind": r.get("kind", "custom"),
                 "namespace": "", "graph_name": "", "_invalid": True,
                 "_invalid_reason": (
@@ -1854,15 +1857,16 @@ def _sweep_graph_list(source, org_id: str, *,
 
         try:
             ns = assert_tenant_locator(
-                ns, org_id=org_id, graph_id=gid, where=f"sweep({org_id}/{gid})")
+                ns, org_id=org_id, graph_id=real_gid,
+                where=f"sweep({org_id}/{row_gid})")
         except GraphIdentityError as exc:
             logger.warning(
                 "sweep: graph %s/%s declares a namespace %r that is not a "
                 "storage name for this tenant (%s) — refused (per-graph error, "
                 "never a guessed name)",
-                org_id, gid, ns, exc)
+                org_id, row_gid, ns, exc)
             graphs.append({
-                "graph_id": gid, "kind": r.get("kind", "custom"),
+                "graph_id": row_gid, "kind": r.get("kind", "custom"),
                 "namespace": "", "graph_name": "", "_invalid": True,
                 # ⛔ The ROW DEFECT is the reason, not a missing column: this arm
                 # fires on a namespace that is PRESENT and wrong (an id, or a name
@@ -1874,17 +1878,21 @@ def _sweep_graph_list(source, org_id: str, *,
                     "ID) — repair the row, do not re-provision it"),
             })
             continue
-        if ns == default_name:
-            # #16405: the default pointer aliases this row's namespace (a
-            # promotion) — the synthesized default above already emits it, so a
-            # custom row whose namespace IS the pointer must never be doubled.
+        if ns == default_name and not matched_default:
+            # #16405: the default pointer aliases ONE row's namespace (either a
+            # cleanly promoted kind='default' row or a promoted custom row whose
+            # organizations.graph_name moved ahead of kind) — the synthesized
+            # default above already emits it, so skip it ONCE. Any additional
+            # row claiming the same default namespace still emits so callers
+            # like _active_graph_names detect Duplicate active graph namespace.
+            matched_default = True
             continue
         graphs.append({
             # A distinct-namespace row is a non-default graph; its object key is
-            # its REAL row id when the lane carries one (stable_id on the
-            # Supabase default row, the row's own id otherwise) — never the
-            # "default" literal, which the synthesized default occupies.
-            "graph_id": r.get("stable_id") or gid,
+            # its REAL row id (stable_id on the Supabase default row, or gid
+            # otherwise) — never the "default" literal, which the synthesized
+            # default occupies.
+            "graph_id": row_gid,
             "kind": "custom",
             "namespace": ns, "graph_name": ns,
         })
