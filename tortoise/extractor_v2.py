@@ -13742,6 +13742,15 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         _declared_meaning = item.get("semantics")
         if isinstance(_declared_meaning, str):
             _declared_meaning = _declared_meaning.strip()
+        # #15674 (owner decision 2026-12-10): `uses` is an alias/synonym of
+        # `access(read)`, matching `plan_relation_edges` so both doors agree.
+        if predicate == "uses" or _declared_meaning == "uses":
+            predicate = "access"
+            _declared_meaning = "access"
+            if qualifier is None or (
+                isinstance(qualifier, str) and not qualifier.strip()
+            ):
+                qualifier = "read"
         _qual_subject = qualifier_subject(_declared_meaning, predicate)
         _qual_value, _qual_refusal = validate_relation_qualifier(
             _qual_subject, qualifier)

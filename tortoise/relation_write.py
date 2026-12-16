@@ -399,6 +399,15 @@ def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
     return hid, kind
 
 
+def _predicate_in_plan(edges: list[RelationEdge], *,
+                       predicate: str, src_name: str, dst_name: str) -> bool:
+    """Did the stated ``predicate`` on ``src_name -> dst_name`` survive PLANNING?"""
+    return any(
+        (e.stated_predicate == predicate or predicate in e.folded)
+        and e.src_name == src_name and e.dst_name == dst_name
+        for e in edges)
+
+
 def _serves_in_plan(edges: list[RelationEdge], *,
                     provider: str, consumer: str) -> bool:
     """Did the `serves` statement ``provider -> consumer`` survive PLANNING?
@@ -435,10 +444,8 @@ def _serves_in_plan(edges: list[RelationEdge], *,
     fact, which must not suppress anything. The names keep the pair identity
     exactly as the story wrote it.
     """
-    return any(
-        (e.stated_predicate == "serves" or "serves" in e.folded)
-        and e.src_name == provider and e.dst_name == consumer
-        for e in edges)
+    return _predicate_in_plan(
+        edges, predicate="serves", src_name=provider, dst_name=consumer)
 
 
 def _endpoint_reason(entity_index: dict, name: str) -> str | None:
@@ -1310,27 +1317,25 @@ def plan_relation_edges(
     #: untouched — a prerequisite that is not a service ("the deploy cannot run
     #: until the build passes") writes exactly as it always did.
     served_pairs: set[tuple[str, str]] = set()
+    realised_pairs: set[tuple[str, str]] = set()
     for _rel in relations or ():
         if not isinstance(_rel, dict):
             continue
-        if str(_rel.get("predicate") or "").strip() != "serves":
+        _p = str(_rel.get("predicate") or "").strip()
+        _s = str(_rel.get("src") or "").strip()
+        _d = str(_rel.get("dst") or "").strip()
+        if not (_s and _d):
             continue
-        _provider = str(_rel.get("src") or "").strip()
-        _consumer = str(_rel.get("dst") or "").strip()
-        if _provider and _consumer:
-            served_pairs.add((_provider, _consumer))
-    #: #15666 review P2 — the `dependsOn` rows whose `serves` twin is STATED, held
-    #: back until the twin's fate is known. ⛔ The suppression below is decided
-    #: from the PLANNED edge set, never from the mere presence of the statement:
-    #: a stated `serves` can still be refused by the qualifier arm (or by any arm
-    #: after it), and suppressing its inverse on the strength of a statement that
-    #: wrote nothing lost BOTH halves of one fact (measured: `serves` with a
-    #: qualifier → refused, and the `dependsOn` it mirrored dropped with it,
-    #: `edges: []`). Order-independence is preserved by PLANNING the deferred rows
-    #: last, not by an earlier guess: they are decided against whatever survived
-    #: planning, whichever order the story listed them in. ⚠️ What the WRITER
-    #: then does with the twin is a later verdict this plan cannot see, so the
-    #: drop row states that much and no more (#15737 review P2).
+        if _p == "serves":
+            served_pairs.add((_s, _d))
+        elif _p == "realises":
+            realised_pairs.add((_s, _d))
+    #: #15666 review P2 / #15674 — inverse-spelling rows (`dependsOn` mirroring
+    #: `serves`, and `produces` mirroring `realises`) held back until the twin's
+    #: fate is known. ⛔ The suppression below is decided from the PLANNED edge
+    #: set, never from the mere presence of the statement: if the twin is refused
+    #: by any arm, the deferred row survives rather than dropping both halves of
+    #: one fact. Order-independence is preserved by PLANNING deferred rows last.
     inverse_spelling: list[dict] = []
     _in_order: list[dict] = []
     for _rel in relations or ():
@@ -1339,8 +1344,8 @@ def plan_relation_edges(
         _pred = str(_rel.get("predicate") or "").strip()
         _src = str(_rel.get("src") or "").strip()
         _dst = str(_rel.get("dst") or "").strip()
-        if (_pred == "dependsOn" and _src and _dst
-                and (_dst, _src) in served_pairs):
+        if ((_pred == "dependsOn" and _src and _dst and (_dst, _src) in served_pairs)
+                or (_pred == "produces" and _src and _dst and (_dst, _src) in realised_pairs)):
             inverse_spelling.append(_rel)
         else:
             _in_order.append(_rel)
@@ -1358,6 +1363,19 @@ def plan_relation_edges(
         stated_predicate = predicate
         semantics = rel.get("semantics")
         semantics = semantics if isinstance(semantics, str) else None
+        raw_qualifier = rel.get("qualifier")
+        # ── #15674 (owner decision 2026-12-10): `uses` is an alias/synonym of
+        # `access(read)`, never a separate competing edge type. Normalising here
+        # preserves `stated_predicate="uses"` on the receipt and lets `uses` and
+        # an explicit `access` on the same pair fold onto ONE edge instead of
+        # double-counting in retrieval and belief propagation.
+        if predicate == "uses" or (semantics and semantics.strip() == "uses"):
+            predicate = "access"
+            semantics = "access"
+            if raw_qualifier is None or (
+                isinstance(raw_qualifier, str) and not raw_qualifier.strip()
+            ):
+                raw_qualifier = "read"
         reason = _endpoint_reason(entity_index, src) \
             or _endpoint_reason(entity_index, dst)
         if reason is not None:
@@ -1376,27 +1394,12 @@ def plan_relation_edges(
         # `predicate: reads, semantics: access, qualifier: read` while letting
         # `semantics: access` through with no qualifier at all.
         qualifier, qualifier_refusal = validate_relation_qualifier(
-            qualifier_subject(semantics, predicate), rel.get("qualifier"))
+            qualifier_subject(semantics, predicate), raw_qualifier)
         if qualifier_refusal is not None:
             _drop_once(drops, seen_drops, src=src, dst=dst, predicate=predicate,
                        semantics=semantics, reason=qualifier_refusal)
             continue
-        # ── #15642 — ONE FACT, ONE EDGE. A stated `dependsOn` whose endpoints are
-        # the REVERSE of a stated `serves` is the consumer's dependency, i.e. the
-        # same fact already being written from the provider's end. The consumer's
-        # dependency is IMPLIED and never written, so this arm drops it and NAMES
-        # the reason rather than letting the graph hold both spellings.
-        # ⛔ #15666 review P2 — the refusal also requires the twin to have been
-        # PLANNED: every `serves` statement is planned by the time these rows are
-        # reached (the inverse-spelling rows are planned last), so
-        # `_serves_in_plan` reads the surviving plan. Suppressing on the
-        # STATEMENT's presence dropped BOTH halves of one fact whenever the
-        # `serves` was itself refused (measured: `serves` with a qualifier →
-        # refused, its inverse `dependsOn` dropped too, `edges: []`).
-        # ⚠️ #15737 review P2 — planned is still not WRITTEN, so the reason below
-        # claims only what the plan knows and points at the `serves` row for the
-        # writer's verdict; asserting "the `serves` edge is written" from here
-        # was a graph fact this leg cannot observe.
+        # ── #15642 / #15674 — ONE FACT, ONE EDGE.
         if (predicate == "dependsOn" and (dst, src) in served_pairs
                 and _serves_in_plan(edges, provider=dst, consumer=src)):
             _drop_once(
@@ -1411,6 +1414,20 @@ def plan_relation_edges(
                     f"fact, and whether it reached the graph is reported on "
                     f"that edge's own row — this leg cannot know it yet "
                     f"(#15737 review P2)"))
+            continue
+        if (predicate == "produces" and (dst, src) in realised_pairs
+                and _predicate_in_plan(
+                    edges, predicate="realises", src_name=dst, dst_name=src)):
+            _drop_once(
+                drops, seen_drops, src=src, dst=dst, predicate=predicate,
+                semantics=semantics,
+                reason=(
+                    f"`{src} produces {dst}` is the INVERSE SPELLING of "
+                    f"the stated `{dst} realises {src}` — one fact, one edge "
+                    f"(#15674): `realises` records concrete thing -> capability "
+                    f"and the opposite-end `produces` edge is not written "
+                    f"alongside it. `{dst} realises {src}` is the spelling "
+                    f"PLANNED for this fact"))
             continue
         # Where the twin wrote NOTHING (refused, or routed to a writer this leg
         # does not call) this statement is the only carrier of the fact, and it

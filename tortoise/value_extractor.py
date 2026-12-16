@@ -649,7 +649,11 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         # `core:goal` (the INTENDED end) and `core:indicator` (the MEASURE).
         "core:outcome": "An outcome — the REALISED end state: what actually "
                         "changed and why, as distinct from the goal it was "
-                        "intended to reach and the indicator that measures it",
+                        "intended to reach and the indicator that measures it. "
+                        "When an already-tracked goal is reached, update that "
+                        "goal (goalState: met) rather than minting a duplicate "
+                        "outcome node; emit outcome for realised end states "
+                        "not already tracked as a goal",
         # #14936 (owner ruling 2026-12-12): the operational directive/invariant.
         # The gloss names the contrast with `core:standard` because that is the
         # confusion the kind was promoted to settle (a standard is a formalized
