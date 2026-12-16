@@ -190,6 +190,7 @@ describe('MapView', () => {
       />,
     )
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Visible Goal' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('region', { name: 'Focal goal' }))
     fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
     fireEvent.change(screen.getByLabelText(/Edit entity title/i), { target: { value: 'Attempted rename' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -197,7 +198,7 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getAllByText(/graphs:write/i).length).toBeGreaterThan(0))
     // The rejected rename must not close the editor and discard the in-progress title.
     expect(screen.getByLabelText(/Edit entity title/i).value).toBe('Attempted rename')
-    expect(screen.queryByRole('heading', { name: 'Visible Goal' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy()
   })
 
   test('treats an absent capabilities signal as read-only, never assuming write access', async () => {
@@ -394,12 +395,84 @@ describe('MapView', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Visible Goal' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('region', { name: 'Focal goal' }))
     fireEvent.click(screen.getByRole('button', { name: 'Retract' }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
 
     await waitFor(() => expect(screen.getAllByText(/graphs:write/i).length).toBeGreaterThan(0))
     expect(screen.queryByText(/retracted and archived/i)).toBeNull()
     expect(screen.getByRole('button', { name: 'Confirm retract' })).toBeTruthy()
+  })
+
+  test('supports Pick on map inside ConnectComposer docked in the pinned side inspector', async () => {
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Visible Goal', kind_label: 'Goal' }], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Visible Goal', kind_label: 'Goal', status: 'live', ep_state: 'measured', belief: 0.78, belief_label: '78% confidence' },
+          measurement_status: 'met',
+          indicators: [],
+          targets: [],
+          nodes: [
+            { id: 'init-1', title: 'Canary gates', kind: 'core:Project', kind_label: 'Initiative', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured', depth: 1 },
+            { id: 'init-2', title: 'Shadow traffic', kind: 'core:Project', kind_label: 'Initiative', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured', depth: 1 },
+          ],
+          edges: [
+            { id: 'e-1', from_id: 'init-1', to_id: 'g-1', predicate: 'addresses', mechanism: 'IMPL' },
+            { id: 'e-2', from_id: 'init-2', to_id: 'g-1', predicate: 'addresses', mechanism: 'IMPL' },
+          ],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (init.method === 'POST' && s.includes('/relations/candidates')) {
+        return jsonResponse({
+          mode: 'node_pair',
+          auto_selected: true,
+          suggested_id: 'dependsOn',
+          candidates: [
+            { id: 'dependsOn', predicate: 'dependsOn', display_label: 'Depends on', preview: 'Canary gates depends on Shadow traffic', write_path: 'structural' },
+          ],
+          primary: [
+            { id: 'dependsOn', predicate: 'dependsOn', display_label: 'Depends on', preview: 'Canary gates depends on Shadow traffic', write_path: 'structural' },
+          ],
+          more: [],
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-1"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'goal', id: 'g-1', graphId: 'default' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Canary gates' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Connect from Canary gates' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pick on map' }))
+    expect(screen.getByText(/Click a highlighted card on the map/i)).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Focal goal' }).className).toContain('sm-pick-off')
+
+    // Pick eligible Shadow traffic node directly from the canvas
+    fireEvent.click(screen.getByRole('article', { name: 'Shadow traffic' }))
+    await waitFor(() => expect(screen.getByRole('radiogroup', { name: 'Allowed relationships' })).toBeTruthy())
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/relations/candidates'))).toBe(true)
   })
 
   test('renders a #/map/entity/<id> deep link as an item view, never the Goal Cascade focal-goal view', async () => {

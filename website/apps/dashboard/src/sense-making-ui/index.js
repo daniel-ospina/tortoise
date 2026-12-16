@@ -4,8 +4,22 @@ export { GoalCascadeMap } from './GoalCascadeMap.jsx'
 export { DecisionArgumentGraph } from './DecisionArgumentGraph.jsx'
 export { ConnectComposer } from './ConnectComposer.jsx'
 export { HistoryDrawer } from './HistoryDrawer.jsx'
-export { SpatialEdges } from './SpatialEdges.jsx'
+export { SpatialCanvas } from './SpatialCanvas.jsx'
+export { SpatialEdges, isEpistemicEdge, isMitigableEdge } from './SpatialEdges.jsx'
 export { DecisionRankingCard, GoalCascadeCard, EntitySummaryCard } from './InlineCards.jsx'
+export {
+  MAX_ZOOM,
+  MIN_ZOOM,
+  READABLE_ZOOM,
+  breakCycles,
+  computeInitialViewport,
+  computeLayoutMetrics,
+  computeLineage,
+  computeTransitiveImplied,
+  foldCompletedNodes,
+  layoutDecisionGraph,
+  layoutGoalCascade,
+} from './layoutEngine.js'
 export {
   CREDIBILITY_TIERS,
   DRAFT_KIND_OPTIONS,

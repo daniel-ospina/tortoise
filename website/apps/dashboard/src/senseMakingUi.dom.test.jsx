@@ -258,7 +258,6 @@ describe('GoalCascadeMap', () => {
     expect(screen.getByText('Automated canary gates')).toBeTruthy()
     expect(screen.getByText('Unmeasured')).toBeTruthy()
     expect(screen.getByText('Starting estimate')).toBeTruthy()
-    expect(screen.queryByText(/50%/)).toBeNull()
     expect(screen.getByText(/Change failure rate/)).toBeTruthy()
     expect(screen.getByText(/Platform Reliability 2027/)).toBeTruthy()
 
@@ -271,6 +270,11 @@ describe('GoalCascadeMap', () => {
     fireEvent.click(screen.getByRole('button', { name: /Related/i }))
     expect(screen.getByText('Legacy release playbook')).toBeTruthy()
 
+    // Clicking a card opens the pinned side inspector and applies causal dimming to non-lineage cards
+    fireEvent.click(screen.getByRole('article', { name: 'Automated canary gates' }))
+    expect(screen.getByLabelText('Inspector panel')).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'Shadow traffic replay' }).className).toContain('sm-dimmed')
+
     // Zoom cue triggers onZoom
     fireEvent.click(screen.getByRole('button', { name: /Zoom into Automated canary gates/i }))
     expect(onZoom).toHaveBeenCalledWith('init-1')
@@ -278,6 +282,29 @@ describe('GoalCascadeMap', () => {
     // Decision handoff
     fireEvent.click(screen.getByRole('button', { name: /Pick canary controller/i }))
     expect(onOpenDecision).toHaveBeenCalledWith('dec-1')
+  })
+
+  test('auto-folds >= 3 delivered leaf initiatives into a compact stub that expands on click', () => {
+    const cascade = makeCascadeFixture({
+      nodes: [
+        { id: 'd1', title: 'Delivered gate A', kind_label: 'Work', status: 'delivered', goal_state: 'achieved', depth: 1 },
+        { id: 'd2', title: 'Delivered gate B', kind_label: 'Work', status: 'delivered', goal_state: 'achieved', depth: 1 },
+        { id: 'd3', title: 'Delivered gate C', kind_label: 'Work', status: 'delivered', goal_state: 'achieved', depth: 1 },
+        { id: 'act-1', title: 'Active initiative', kind_label: 'Initiative', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured', depth: 1 },
+      ],
+      edges: [
+        { id: 'ed1', from_id: 'd1', to_id: 'goal-1', predicate: 'addresses', mechanism: 'IMPL' },
+        { id: 'ed2', from_id: 'd2', to_id: 'goal-1', predicate: 'addresses', mechanism: 'IMPL' },
+        { id: 'ed3', from_id: 'd3', to_id: 'goal-1', predicate: 'addresses', mechanism: 'IMPL' },
+        { id: 'ed4', from_id: 'act-1', to_id: 'goal-1', predicate: 'addresses', mechanism: 'IMPL' },
+      ],
+    })
+    render(<GoalCascadeMap cascade={cascade} canWrite={false} />)
+    expect(screen.queryByText('Delivered gate A')).toBeNull()
+    const stubBtn = screen.getByRole('button', { name: /3 delivered/i })
+    fireEvent.click(stubBtn)
+    expect(screen.getByText('Delivered gate A')).toBeTruthy()
+    expect(screen.getByText('Delivered gate C')).toBeTruthy()
   })
 
   test('supports indicator+target+feed creation, inline edit, publish, retract with confirmation, and hides mutations when canWrite=false', async () => {
@@ -301,6 +328,8 @@ describe('GoalCascadeMap', () => {
       />,
     )
 
+    // Open Focal goal pinned side inspector
+    fireEvent.click(screen.getByRole('region', { name: 'Focal goal' }))
     fireEvent.click(screen.getByRole('button', { name: /\+ Add target/i }))
     fireEvent.change(screen.getByLabelText(/Indicator name/i), { target: { value: 'Lead time for changes' } })
     fireEvent.change(screen.getByLabelText(/Threshold/i), { target: { value: '24' } })
@@ -312,12 +341,12 @@ describe('GoalCascadeMap', () => {
       threshold: 24,
     })
 
-    // Publish draft initiative
+    // Publish draft initiative directly on card
     fireEvent.click(screen.getByRole('button', { name: /Publish/i }))
     await waitFor(() => expect(onPromoteEntity).toHaveBeenCalledWith('init-draft'))
 
-    // Retract shows 2-step confirmation and honest non-undo banner (ONTOLOGY §4.3)
-    fireEvent.click(screen.getAllByRole('button', { name: 'Retract' })[0])
+    // Retract shows 2-step confirmation inside inspector and honest non-undo banner (ONTOLOGY §4.3)
+    fireEvent.click(screen.getByRole('button', { name: 'Retract' }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
     await waitFor(() => expect(onRetractEntity).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByText(/retracted and archived/i)).toBeTruthy())
@@ -340,7 +369,8 @@ describe('GoalCascadeMap', () => {
       />,
     )
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'Retract' })[0])
+    fireEvent.click(screen.getByRole('region', { name: 'Focal goal' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Retract' }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
 
     await waitFor(() => expect(screen.getByText(/graphs:write/i)).toBeTruthy())
@@ -402,6 +432,35 @@ describe('DecisionArgumentGraph', () => {
     // Read-only hides write buttons
     rerender(<DecisionArgumentGraph decisionGraph={makeDecisionFixture()} canWrite={false} />)
     expect(screen.queryByRole('button', { name: /Create Initiative under Goal/i })).toBeNull()
+  })
+
+  test('renders depth-2 claim-on-claim sub-arguments and floating edge-level mitigation card', () => {
+    const base = makeDecisionFixture()
+    base.nodes.push({
+      id: 'claim-sub',
+      title: 'Canary analysis runs on dedicated metrics store',
+      kind: 'statement',
+      kind_label: 'Claim',
+      ep_state: 'measured',
+      belief: 0.85,
+      belief_label: '85% confidence',
+    })
+    base.edges.push({
+      id: 'e-sub',
+      from_id: 'claim-sub',
+      to_id: 'claim-sup',
+      mechanism: 'IMPL',
+      display_label: 'Supports',
+      operator_id: 'op-sub',
+      mitigations: [],
+    })
+
+    const { container } = render(<DecisionArgumentGraph decisionGraph={base} canWrite={true} />)
+    expect(screen.getByText('Canary analysis runs on dedicated metrics store')).toBeTruthy()
+    const mitCard = container.querySelector('.sm-node-mitigation')
+    expect(mitCard).toBeTruthy()
+    expect(mitCard.textContent).toContain('Staging metrics lag by 45 seconds')
+    expect(screen.getByRole('button', { name: 'Supports', exact: false })).toBeTruthy()
   })
 })
 

@@ -33,6 +33,9 @@ export function ConnectComposer({
   targetEdge = null,
   contextView = null,
   defaultPredicate = null,
+  canPickOnGraph = false,
+  pickModeActive = false,
+  onTogglePickMode = null,
   onSearch = null,
   onFetchCandidates = null,
   onConnect = null,
@@ -317,11 +320,22 @@ export function ConnectComposer({
           <div className="sm-pill-group">
             <input
               className="sm-input"
-              style={{ flex: 1, minWidth: 220 }}
+              style={{ flex: 1, minWidth: 165 }}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search existing knowledge to connect..."
             />
+            {canPickOnGraph && typeof onTogglePickMode === 'function' && (
+              <button
+                type="button"
+                aria-pressed={Boolean(pickModeActive)}
+                className={`sm-chip-btn ${pickModeActive ? 'active' : ''}`}
+                onClick={onTogglePickMode}
+                title="Pick a visible card directly on the map"
+              >
+                {pickModeActive ? 'Picking on map…' : 'Pick on map'}
+              </button>
+            )}
             <button
               type="button"
               className="sm-btn"

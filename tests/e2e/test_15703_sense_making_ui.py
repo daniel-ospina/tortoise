@@ -132,8 +132,10 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
 
     sup_claim = _seed_calibrated(sdk, "Automated rollback cuts MTTR by 60%", alpha=9.0, beta=1.0)
     ref_claim = _seed_calibrated(sdk, "Requires CRD upgrade across clusters", alpha=7.0, beta=3.0)
+    sub_claim = _seed_calibrated(sdk, "Webhook latency spikes under burst load", alpha=7.0, beta=3.0)
     sdk.link_entities("supports", sup_claim, opt_a, operator=True, direction="->")
     sdk.link_entities("refutes", ref_claim, opt_b, operator=True, direction="->")
+    sdk.link_entities("refutes", sub_claim, sup_claim, operator=True, direction="->")
 
     wrapper = FastAPI()
 
@@ -307,54 +309,58 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         for bad_term in ("measuredBy", "hasTarget", "challenges", "opposes"):
             assert bad_term not in body_text, f"Unexpected backend/banned term on Map UI: {bad_term}"
 
-        # Create Indicator + Target on root goal
+        # Create Indicator + Target on root goal via Pinned Side Inspector
+        page.get_by_role("region", name="Focal goal").click()
         page.get_by_role("button", name="+ Add target").click()
         page.get_by_label("Indicator name").fill("Latency p95")
         page.get_by_label("Threshold").fill("200")
         page.get_by_role("button", name="Save target").click()
-        expect(page.get_by_text("Latency p95")).to_be_visible(timeout=10_000)
+        expect(page.get_by_text("Latency p95").first).to_be_visible(timeout=10_000)
 
-        # Inline rename root goal
+        # Inline rename root goal inside Pinned Side Inspector
         page.get_by_role("button", name="Rename").first.click()
         page.get_by_label("Edit entity title").fill("Zero-downtime releases v2")
         page.get_by_role("button", name="Save").click()
-        expect(page.get_by_role("heading", name="Zero-downtime releases v2")).to_be_visible(timeout=10_000)
+        expect(page.get_by_role("heading", name="Zero-downtime releases v2").first).to_be_visible(timeout=10_000)
 
-        # Open Related & Sources & History
+        # Open Related on canvas, inspect Related card, promote to composer, and open History
         page.get_by_role("button", name="Related (1)").click()
-        expect(page.get_by_text("Legacy runbook")).to_be_visible()
-        # Related-link Promote opens a composer pre-targeted at that item and loads candidates
+        expect(page.get_by_role("article", name="Legacy runbook")).to_be_visible()
+        page.get_by_role("article", name="Legacy runbook").click()
         page.get_by_role("button", name="Promote").click()
         expect(page.get_by_role("radiogroup", name="Allowed relationships")).to_be_visible(timeout=10_000)
         page.get_by_role("button", name="Close").first.click()
+        page.get_by_role("region", name="Focal goal").click()
         page.get_by_role("button", name="Sources & History").first.click()
         expect(page.get_by_label("Sources and History")).to_be_visible(timeout=10_000)
 
-        # Zoom into child initiative & see pinned Parent goals breadcrumb
+        # Zoom into child initiative & see pinned Parent goals bar
         page.get_by_role("button", name="Zoom into Automated canary gates").click()
         expect(page.get_by_role("button", name="↑ Zero-downtime releases v2")).to_be_visible(timeout=10_000)
 
-        # Exercise live ConnectComposer search (GET /api/v1/sense-making/search returns {items})
+        # Exercise live ConnectComposer search + Pick on map (GET /api/v1/sense-making/search returns {items})
         page.get_by_role("button", name="+ Connect").first.click()
+        expect(page.get_by_role("button", name="Pick on map")).to_be_visible()
         page.get_by_placeholder("Search existing knowledge to connect...").fill("runbook")
         expect(page.get_by_label("Search matches").get_by_role("button", name="Legacy runbook")).to_be_visible(timeout=10_000)
         page.get_by_label("Search matches").get_by_role("button", name="Legacy runbook").click()
         expect(page.get_by_role("radiogroup", name="Allowed relationships")).to_be_visible(timeout=10_000)
         page.get_by_role("button", name="Close").first.click()
 
-        # ── Scenario 2: Decision Argument Graph, Mitigation & Promote ─────────
+        # ── Scenario 2: Decision Argument Graph, Depth-2 Sub-Claim, Mitigation & Promote ──
         page.goto(f"{base_url}/#/map/decision/{dec_id}", wait_until="domcontentloaded", timeout=20_000)
         expect(page.get_by_role("heading", name="Pick canary controller")).to_be_visible(timeout=15_000)
         expect(page.get_by_role("heading", name="Argo Rollouts")).to_be_visible()
+        expect(page.get_by_text("Webhook latency spikes under burst load")).to_be_visible()
 
         dec_text = page.locator("main").inner_text()
         assert "+1/-0" not in dec_text and "+2/-1" not in dec_text
 
-        # Mitigate relevance on supporting line
+        # Mitigate relevance on supporting line via on-edge '+' control
         page.get_by_role("button", name="Adjust relevance").first.click()
         page.get_by_placeholder("e.g. Regional DNS TTL adds 45s delay").fill("Staging metrics lag 30s")
         page.get_by_role("button", name="Save relevance adjustment").click()
-        expect(page.get_by_text("Staging metrics lag 30s")).to_be_visible(timeout=10_000)
+        expect(page.locator(".sm-node-mitigation").get_by_text("Staging metrics lag 30s")).to_be_visible(timeout=10_000)
 
         # Choose & promote option to goal -> navigates back to Goal Cascade Map
         page.get_by_role("button", name="Choose").first.click()

@@ -10,6 +10,15 @@ import {
 import { createWorkspaceApi } from './workspaceApi.js'
 import { buildMapHash } from './workspaceRoute.js'
 
+function connectedIdsForSource(sourceId, edges = []) {
+  const out = new Set([sourceId])
+  for (const e of edges) {
+    if (e.from_id === sourceId && e.to_id) out.add(e.to_id)
+    if (e.to_id === sourceId && e.from_id) out.add(e.from_id)
+  }
+  return out
+}
+
 export function MapView({
   orgId,
   graphs = [],
@@ -47,6 +56,7 @@ export function MapView({
   const [copiedNotice, setCopiedNotice] = useState('')
 
   const [connectState, setConnectState] = useState(null)
+  const [pickModeActive, setPickModeActive] = useState(false)
   const [historyState, setHistoryState] = useState({ data: null, loading: false, error: '' })
   const [firstGoalTitle, setFirstGoalTitle] = useState('')
   const [createGoalOpen, setCreateGoalOpen] = useState(false)
@@ -62,6 +72,12 @@ export function MapView({
         : prev
     ))
   }, [graphId])
+
+  useEffect(() => {
+    if (!connectState || connectState.targetEdge) {
+      setPickModeActive(false)
+    }
+  }, [connectState])
 
   useEffect(() => {
     if (!initialRoute) return
@@ -200,6 +216,7 @@ export function MapView({
     setCascade(null)
     setDecisionGraph(null)
     setConnectState(null)
+    setPickModeActive(false)
     setHistoryState({ data: null, loading: false, error: '' })
     reloadWorkspace()
   }, [reloadWorkspace])
@@ -233,7 +250,10 @@ export function MapView({
   const handleFetchCandidates = useCallback((req) => api.getCandidates(req), [api])
   const handleConnect = useCallback((body) => runWrite(() => api.linkRelation(body)), [api, runWrite])
   const handleMitigate = useCallback((body) => runWrite(() => api.mitigateRelation(body)), [api, runWrite])
-  const handleCloseConnect = useCallback(() => setConnectState(null), [])
+  const handleCloseConnect = useCallback(() => {
+    setConnectState(null)
+    setPickModeActive(false)
+  }, [])
 
   async function handleCreateFirstGoal(e) {
     e.preventDefault()
@@ -282,6 +302,8 @@ export function MapView({
 
   async function handleOpenHistory(entityId) {
     const seq = ++historySeqRef.current
+    setConnectState(null)
+    setPickModeActive(false)
     setHistoryState({ data: null, loading: true, error: '' })
     try {
       const data = await api.getEntityHistory(entityId)
@@ -297,6 +319,75 @@ export function MapView({
   // load, not while loading, and not beside an error banner.
   const isEmptyGraph =
     loadedOnce && !loading && goals.length === 0 && decisions.length === 0 && !unavailableError && !actionError
+
+  const hasSpatialCanvas = (mode === 'goal' && cascade) || (mode === 'decision' && decisionGraph)
+  const historyOpen = Boolean(historyState.data || historyState.loading || historyState.error)
+
+  const pickMode = useMemo(() => {
+    if (!pickModeActive || !connectState?.fromEntity || connectState.targetEdge || !hasSpatialCanvas) {
+      return null
+    }
+    const activeEdges = mode === 'decision' ? (decisionGraph?.edges || []) : (cascade?.edges || [])
+    return {
+      active: true,
+      sourceId: connectState.fromEntity.id,
+      sourceTitle: connectState.fromEntity.title,
+      disabledIds: connectedIdsForSource(connectState.fromEntity.id, activeEdges),
+      onPick: (pickedNode) => {
+        setConnectState((prev) => (prev ? { ...prev, toEntity: pickedNode } : prev))
+        setPickModeActive(false)
+      },
+      onCancel: () => setPickModeActive(false),
+    }
+  }, [pickModeActive, connectState, hasSpatialCanvas, mode, decisionGraph?.edges, cascade?.edges])
+
+  const externalInspector = useMemo(() => {
+    if (!hasSpatialCanvas) return null
+    if (connectState && canWrite) {
+      return (
+        <ConnectComposer
+          fromEntity={connectState.fromEntity}
+          toEntity={connectState.toEntity}
+          targetEdge={connectState.targetEdge}
+          contextView={connectState.contextView}
+          defaultPredicate={connectState.defaultPredicate}
+          canPickOnGraph={!connectState.targetEdge}
+          pickModeActive={pickModeActive}
+          onTogglePickMode={() => setPickModeActive((v) => !v)}
+          onSearch={handleSearch}
+          onFetchCandidates={handleFetchCandidates}
+          onConnect={handleConnect}
+          onMitigate={handleMitigate}
+          onClose={handleCloseConnect}
+        />
+      )
+    }
+    if (historyOpen) {
+      return (
+        <HistoryDrawer
+          history={historyState.data}
+          loading={historyState.loading}
+          error={historyState.error}
+          onClose={() => setHistoryState({ data: null, loading: false, error: '' })}
+        />
+      )
+    }
+    return null
+  }, [
+    hasSpatialCanvas,
+    connectState,
+    canWrite,
+    pickModeActive,
+    handleSearch,
+    handleFetchCandidates,
+    handleConnect,
+    handleMitigate,
+    handleCloseConnect,
+    historyOpen,
+    historyState.data,
+    historyState.loading,
+    historyState.error,
+  ])
 
   return (
     <section className="sm-root" aria-label="Knowledge Map">
@@ -442,7 +533,7 @@ export function MapView({
         </section>
       )}
 
-      {connectState && canWrite && (
+      {!hasSpatialCanvas && connectState && canWrite && (
         <ConnectComposer
           fromEntity={connectState.fromEntity}
           toEntity={connectState.toEntity}
@@ -462,6 +553,8 @@ export function MapView({
           cascade={cascade}
           canWrite={canWrite}
           feeds={feeds}
+          externalInspector={externalInspector}
+          pickMode={pickMode}
           onZoom={(id) => {
             setMode('goal')
             setSelectedGoalId(id)
@@ -473,9 +566,15 @@ export function MapView({
             syncRoute('decision', did)
           }}
           onOpenHistory={handleOpenHistory}
-          onOpenConnect={(fromEntity, opts = {}) =>
+          onOpenConnect={(fromEntity, opts = {}) => {
+            setHistoryState({ data: null, loading: false, error: '' })
             setConnectState({ fromEntity, toEntity: opts.toEntity || null, contextView: opts.contextView || null, defaultPredicate: opts.defaultPredicate || null })
-          }
+          }}
+          onMitigateEdge={(edge) => {
+            setHistoryState({ data: null, loading: false, error: '' })
+            setConnectState({ targetEdge: edge })
+          }}
+          onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
           onCreateTarget={(gid, body) => runWrite(() => api.createGoalTarget(gid, body))}
           onPatchEntity={(eid, body) => runWrite(() => api.patchEntity(eid, body))}
           onPromoteEntity={(eid) => runWrite(() => api.promoteEntity(eid))}
@@ -488,6 +587,8 @@ export function MapView({
         <DecisionArgumentGraph
           decisionGraph={decisionGraph}
           canWrite={canWrite}
+          externalInspector={externalInspector}
+          pickMode={pickMode}
           onChooseOption={(oid) =>
             runWrite(() => api.selectDecisionOption(decisionGraph.decision.decision_id || decisionGraph.decision.id, oid)).catch(() => {})
           }
@@ -506,16 +607,20 @@ export function MapView({
               syncRoute('goal', gid)
             }
           }}
-          onMitigateEdge={(edge) => setConnectState({ targetEdge: edge })}
+          onMitigateEdge={(edge) => {
+            setHistoryState({ data: null, loading: false, error: '' })
+            setConnectState({ targetEdge: edge })
+          }}
           onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
-          onOpenConnect={(fromEntity, opts = {}) =>
+          onOpenConnect={(fromEntity, opts = {}) => {
+            setHistoryState({ data: null, loading: false, error: '' })
             setConnectState({ fromEntity, contextView: opts.contextView || 'claims_only', defaultPredicate: opts.defaultPredicate || null })
-          }
+          }}
           onOpenHistory={handleOpenHistory}
         />
       )}
 
-      {(historyState.data || historyState.loading || historyState.error) && (
+      {!hasSpatialCanvas && historyOpen && (
         <HistoryDrawer
           history={historyState.data}
           loading={historyState.loading}
