@@ -37651,7 +37651,9 @@ class TortoiseSDK:
             # not interchangeable, which is why `ended_scope`'s own docstring warns
             # that self-healing one into the other changes which question is answered.
             return self._tortoise_fts_query(
-                query=query, kind=kind, entity_type=entity_type,
+                query=query,
+                kind=(kind.strip() or None) if isinstance(kind, str) else kind,
+                entity_type=entity_type,
                 min_confidence=min_confidence, order_by=order_by,
                 limit=10 if limit is None else limit, threshold=threshold,
                 relationship_filter=relationship_filter,
@@ -37659,6 +37661,7 @@ class TortoiseSDK:
                 include_terminal=(include_retracted or scope_word == SCOPE_ALL),
                 ended_scope=(scope_word == SCOPE_HISTORY),
                 suppress_ended_route=_scope_given,
+                _include_decisions=True,
                 _scope_word=_scope_named if _scope_given else None)
         if mode == "full_text":
             return self.list_knowledge(
@@ -55403,6 +55406,8 @@ class TortoiseSDK:
         _kinds: tuple[str, ...] | list[str] | None = None,
         _include_internal_meta: bool = False,
         _skip_cold_embed_warmup: bool = False,
+        _include_decisions: bool = False,
+        _disable_structural: bool = False,
         pool_size: int | None = None,
         leg_trace: list[dict] | None = None,
         # B6 (#3892): the read-path status sink — one of the four recorded terms
@@ -56279,6 +56284,7 @@ class TortoiseSDK:
         # counter both address a Source (including a Document) by stored ID.
         # Keep this association local to this read and out of the response.
         source_ids: dict[str, str | None] = {}
+        _decision_ids: set[str] = set()
 
         def _with_read_status(rows: list[dict]) -> list[dict]:
             """Attach the recorded read status when the caller asked for it.
@@ -56355,10 +56361,17 @@ class TortoiseSDK:
                     _caller_trace.extend(status_trace or ())
             _tenant_id = _sdk_read_tenant_id(self)
             served = rows
+            if label == "Point" and _decision_ids and rows:
+                _pt_rows = [r for r in rows if r.get("id") not in _decision_ids]
+                _ev_rows = [r for r in rows if r.get("id") in _decision_ids]
+            else:
+                _pt_rows = served
+                _ev_rows = []
             if label == "Source" and _record_reads and rows:
                 # Translate only the final page. Missing identity is an
                 # unresolved read, never a touch of a URL-shaped sibling.
                 served = [{"id": source_ids.get(row["id"])} for row in rows]
+                _pt_rows = served
             if (
                 _read_ledger is not None
                 and _read_ledger_enabled
@@ -56369,7 +56382,12 @@ class TortoiseSDK:
                 # failure is swallowed inside the module (a measurement may not
                 # break the thing it measures).
                 if rows:
-                    _read_ledger.record_rows(label, served, tenant_id=_tenant_id)
+                    if _ev_rows:
+                        if _pt_rows:
+                            _read_ledger.record_rows("Point", _pt_rows, tenant_id=_tenant_id)
+                        _read_ledger.record_rows("Event", _ev_rows, tenant_id=_tenant_id)
+                    else:
+                        _read_ledger.record_rows(label, served, tenant_id=_tenant_id)
                 # #13084: the CALL is recorded whether or not it returned rows —
                 # the query mix counts questions asked, and an empty search is
                 # still a search (and the one that paid for a cold miss).
@@ -56388,7 +56406,12 @@ class TortoiseSDK:
             # because that block is skipped entirely when the measurement flag is
             # off: the two flags arm independently. `_record_reads` is threaded
             # through so a candidate POOL is never counted as a serve.
-            _usage_record_served(label, served, _record_reads, tenant_id=_tenant_id)
+            if _ev_rows:
+                if _pt_rows:
+                    _usage_record_served("Point", _pt_rows, _record_reads, tenant_id=_tenant_id)
+                _usage_record_served("Event", _ev_rows, _record_reads, tenant_id=_tenant_id)
+            else:
+                _usage_record_served(label, served, _record_reads, tenant_id=_tenant_id)
             return rows
 
         def _with_claim_class(rows: list[dict],
@@ -56535,10 +56558,19 @@ class TortoiseSDK:
         # Source: Source nodes, kind=sourceKind
         kind_field = {"point": "pointKind", "event": "eventKind", "subject": "subjectKind", "document": "documentKind", "object": "objectKind", "operator": "op_type", "source": "sourceKind"}[entity_type]
 
+        if isinstance(kind, str):
+            kind = kind.strip() or None
+        if _kinds is not None:
+            _kinds = [
+                k.strip() for k in _kinds if isinstance(k, str) and k.strip()
+            ] or None
+
         # 1. Classify query → determine active strategies
         strategies = classify_query(query, kind)
         if _lexical_only:
             strategies["vector"] = False
+            strategies["structural"] = False
+        if _disable_structural:
             strategies["structural"] = False
         is_full_scan = (query is None and kind is not None)
 
@@ -56566,6 +56598,190 @@ class TortoiseSDK:
             if _filter_kind_inputs
             else None
         )
+
+        # ── #15525: the DEFAULT point search must reach decision :Event rows ──
+        # Since #15147 a decision is an ``:Event {eventKind: decision}``, not a
+        # ``:Point {pointKind: decision}``, so the default hybrid text read
+        # (``entity_type="point"``) answered from Points only and a committed
+        # decision became unfindable. Armed ONLY for that read: a real query
+        # (never a full-scan enumeration, never an ended-scope state read), and a
+        # kind filter that does not exclude decisions. The supplemental leg is
+        # scoped to ``_read_filter_kinds("decision")`` (``decision`` + ``core:
+        # decision`` spellings), so telemetry Events (``AgentSession``,
+        # ``sessionCaptured``, ``meeting``, …) can never enter it.
+        _decision_leg_kinds: list[str] = list(self._read_filter_kinds("decision"))
+        _selected_decision_kinds: list[str] = (
+            [_sp for _sp in expanded_kinds if _sp in _decision_leg_kinds]
+            if expanded_kinds is not None
+            else list(_decision_leg_kinds)
+        )
+        _arm_decision_leg = (
+            entity_type == "point"
+            and _include_decisions
+            and not ended_scope
+            and not is_full_scan
+            and bool(query and query.strip())
+            and order_by != "graph"
+            and claim_class is None
+            and relationship_filter is None
+            and traversal_path is None
+            and min_confidence <= 0.0
+            and not _include_internal_meta
+            and (expanded_kinds is None or bool(_selected_decision_kinds))
+        )
+        # Run the supplemental decision leg ONCE, up front. Its rows are reused
+        # at both of the return points a default point read can reach: the
+        # relevance tail (merged with point hits) and the degraded/empty-point
+        # tier (served directly, instead of the TF-IDF fallback manufacturing a
+        # zero-score point hit). A full ``entity_type="event"`` read scoped to
+        # the decision spellings inherits the Event status vocabulary, the Event
+        # full-text index, and the full (untruncated) event text.
+        _decision_rows: list[dict] = []
+        _decision_trunc: dict = {}
+        _decision_trace: list[dict] = []
+        _decision_status: dict = {}
+        _decision_failed = False
+        _decision_degraded = False
+        _decision_filtered = False
+        if _arm_decision_leg:
+            try:
+                _decision_rows = self._tortoise_fts_query(
+                    query=query, entity_type="event",
+                    _kinds=_selected_decision_kinds,
+                    limit=limit,
+                    threshold=threshold,
+                    exclude_status=exclude_status,
+                    include_terminal=include_terminal,
+                    keep_numeric=keep_numeric,
+                    recency_field=recency_field,
+                    recency_boost=recency_boost,
+                    fusion_weights=fusion_weights,
+                    fusion_k=fusion_k,
+                    pool_size=pool_size,
+                    _elevated_timeout_ms=_elevated_timeout_ms,
+                    _lexical_only=_lexical_only,
+                    _skip_cold_embed_warmup=_skip_cold_embed_warmup,
+                    _include_decisions=False,
+                    _disable_structural=(kind is None and not _kinds),
+                    suppress_ended_route=True,
+                    _record_reads=False,
+                    leg_trace=(_decision_trace if (status_trace is not None or _truncation_out is not None or read_status_out is not None) else None),
+                    read_status_out=(_decision_status if (read_status_out is not None or _truncation_out is not None) else None),
+                    _truncation_out=(_decision_trunc if _truncation_out is not None else None),
+                )
+            except Exception as _dec_exc:
+                # Fail-soft: a decision leg that cannot answer must never turn a
+                # working point search into an error, while disclosing incomplete.
+                _logger.warning(
+                    "supplemental decision search leg failed — continuing with point results: %s",
+                    _dec_exc,
+                )
+                _decision_rows = []
+                _decision_failed = True
+            _decision_operational_failures = [
+                _de for _de in _decision_trace
+                if isinstance(_de, dict)
+                and _de.get("degraded")
+                and _de.get("leg") != "fallback"
+                and not (
+                    _de.get("leg") == "vector"
+                    and _de.get("reason") in ("no_embedder", "no_embeddings", "no_vector_index")
+                )
+            ]
+            _decision_degraded = (
+                _decision_failed or bool(_decision_operational_failures)
+            )
+            if _decision_degraded:
+                _trunc["incomplete"] = True
+                _trunc["exact"] = False
+                if status_trace is not None:
+                    _deg_reason = next(
+                        (str(_de.get("reason")) for _de in _decision_operational_failures
+                         if _de.get("reason")),
+                        "decision_leg_failed",
+                    )
+                    status_trace.append(_trace_entry(
+                        "decision_event", ran=True, degraded=True,
+                        reason=_deg_reason, count=len(_decision_rows)))
+            if exclude_status and _decision_rows:
+                _pre_filter_len = len(_decision_rows)
+                _decision_rows = [
+                    r for r in _decision_rows
+                    if (r.get("status") or "") not in exclude_status
+                ]
+                if len(_decision_rows) < _pre_filter_len:
+                    _decision_filtered = True
+            for _dr in _decision_rows:
+                if _dr.get("id"):
+                    _decision_ids.add(_dr["id"])
+
+        def _decision_leg_trunc_stats() -> tuple[int, bool, bool]:
+            if _decision_degraded:
+                _dc_est = len(_decision_rows) + (1 if _decision_trunc.get("truncated") else 0)
+                return _dc_est, False, True
+            if _truncation_out is not None and _decision_trunc:
+                _dt_exact = bool(_decision_trunc.get("_exact")) and not _decision_filtered
+                _dt_trunc = bool(_decision_trunc.get("truncated"))
+                if _dt_trunc and _dt_exact and _decision_trunc.get("total_available") is not None:
+                    return int(_decision_trunc["total_available"]), True, False
+                if not _dt_trunc and not _decision_filtered and len(_decision_rows) == 0:
+                    return 0, True, False
+                if not _dt_trunc and _dt_exact:
+                    return len(_decision_rows), True, False
+                if _dt_trunc:
+                    return len(_decision_rows) + 1, False, True
+                return len(_decision_rows), False, False
+            return len(_decision_rows), False, False
+
+        def _fold_decision_trunc(*, include_point_pool: bool = True) -> None:
+            if not _arm_decision_leg:
+                return
+            _dc, _de, _di = _decision_leg_trunc_stats()
+            if include_point_pool:
+                _trunc["candidates"] = _trunc["candidates"] + _dc
+                _trunc["exact"] = _trunc["exact"] and _de
+                _trunc["incomplete"] |= _di
+            else:
+                _trunc["candidates"] = _dc
+                _trunc["exact"] = _de and not _lost_legs
+                _trunc["incomplete"] |= _di or bool(_lost_legs)
+
+        def _merge_point_and_decision_rows(point_rows: list[dict]) -> list[dict]:
+            if not _decision_rows:
+                return point_rows
+            if order_by == "confidence":
+                # Decisions carry no EP belief and sit in tier 1 behind Points.
+                return (list(point_rows) + [dict(r) for r in _decision_rows])[:limit]
+            # Rank-preserving cross-family interleave (scale-invariant across
+            # BM25/RRF Points and Event scores). At equal rank index, a lexical
+            # hit precedes a vector/structural-only hit with no scores.fts.
+            _p_list = list(point_rows)
+            _d_list = [dict(r) for r in _decision_rows]
+
+            def _row_has_fts(row: dict) -> bool:
+                _f = (row.get("scores") or {}).get("fts")
+                return isinstance(_f, (int, float)) and not isinstance(_f, bool)
+
+            _merged: list[dict] = []
+            _i = 0
+            _j = 0
+            while _i < len(_p_list) and _j < len(_d_list) and len(_merged) < limit:
+                if _i == _j and _row_has_fts(_d_list[_j]) and not _row_has_fts(_p_list[_i]):
+                    _merged.append(_d_list[_j])
+                    _j += 1
+                elif _i <= _j:
+                    _merged.append(_p_list[_i])
+                    _i += 1
+                else:
+                    _merged.append(_d_list[_j])
+                    _j += 1
+            while _i < len(_p_list) and len(_merged) < limit:
+                _merged.append(_p_list[_i])
+                _i += 1
+            while _j < len(_d_list) and len(_merged) < limit:
+                _merged.append(_d_list[_j])
+                _j += 1
+            return _merged
 
         # ── #13302: the ENDED SCOPE is served HERE ────────────────────────────
         # Placed after the projection is obtained and its reachability proven
@@ -57396,42 +57612,30 @@ class TortoiseSDK:
             _lost_legs.add("fts")
 
         if not raw_results:
-            # #15546: the record found nothing or declined, then the graph
-            # answered with no matches. Ranking the entire cache with TF-IDF
-            # here manufactures zero-score hits (#15555). Preserve the miss:
-            # residency distinguishes a failed record read from a true empty.
-            # If graph FTS itself failed, keep the existing recovery path.
             _keyword_miss = _record_points and status_trace is not None and any(
                 entry.get("leg") == "fts" and entry.get("reason") == "empty_results"
                 and not entry.get("provenance")
                 for entry in status_trace[_chain_start:_bm25_trace_start]
             )
-            # #4028: the vector leg RAN and the relevance floor removed every
-            # near neighbour. That is an ANSWER (nothing relevant), not a leg
-            # failure — so the in-memory TF-IDF fallback, which returns a hit
-            # for almost any query, must NOT fire here.
+            # ── #15525: the decision leg answered while the POINT legs missed cleanly ──
+            # When Point legs finished without failing (empty store / clean miss /
+            # floored vector) and the decision leg matched, return those
+            # decisions without manufacturing TF-IDF noise (#15555). When a Point
+            # leg actually FAILED (``_lost_legs``), fall through so TF-IDF can
+            # still recover matching Points and merge them with ``_decision_rows``.
+            if _decision_rows and (
+                not _lost_legs or _keyword_miss or "vector" in _floored_legs
+            ):
+                _fold_decision_trunc(include_point_pool=False)
+                _mark_read_stage(STAGE_RESPONSE)
+                return _with_read_status(list(_decision_rows[:limit]))
             if _keyword_miss or "vector" in _floored_legs:
                 if leg_trace is not None and "vector" in _floored_legs:
                     leg_trace.append(_trace_entry(
                         "fallback", ran=False, degraded=False,
                         reason="relevance_floor_empty", count=0))
-                # A REACHED store that answered with nothing relevant is still
-                # an ANSWER — it must report a term like every other
-                # data-returning path here. The hosted route indexes
-                # ``status_out["status"]`` unguarded, so a missing term is a
-                # 500, not a null.
-                #
-                # #8447 (review round 6, P3): an ASKED leg that never answered
-                # is the ONE reason this "nothing relevant" answer is not
-                # complete — the floor emptied the dense leg while the sparse one
-                # could have failed in the same read. The total is withheld
-                # (``exact`` stays False), so the caller gets the third state.
+                _fold_decision_trunc(include_point_pool=False)
                 _trunc["incomplete"] |= bool(_lost_legs)
-                # #10893 review F2: this arm RETURNS with no graph work of its
-                # own, so without a terminal mark a breach here publishes
-                # ``retrieval`` — the stage that is still OPEN, whose legs have
-                # already answered. The right name for "read finished, answer
-                # late" is ``response``.
                 _mark_read_stage(STAGE_RESPONSE)
                 return _with_read_status([])
             # All strategies failed — fallback to in-memory TF-IDF (Point only).
@@ -57537,6 +57741,12 @@ class TortoiseSDK:
                     # on the served page, like every other call site.
                     from .ranking import _superseded_below_successor as _order_served_page
                     _decorated = _order_served_page(_decorated)
+                    if _arm_decision_leg:
+                        _dc, _, _di = _decision_leg_trunc_stats()
+                        _trunc["candidates"] += _dc
+                        _trunc["incomplete"] |= _di
+                        _decorated = _merge_point_and_decision_rows(_decorated)
+                        _decorated = _order_served_page(_decorated)
                     _mark_read_stage(STAGE_RESPONSE)
                     return _with_read_status(_decorated)
                 points = self._query(kind=kind,
@@ -57617,21 +57827,24 @@ class TortoiseSDK:
                 # carrier), so the same served-page application.
                 from .ranking import _superseded_below_successor as _order_served_page2
                 _decorated = _order_served_page2(_decorated)
+                if _arm_decision_leg:
+                    _dc, _, _di = _decision_leg_trunc_stats()
+                    _trunc["candidates"] += _dc
+                    _trunc["incomplete"] |= _di
+                    _decorated = _merge_point_and_decision_rows(_decorated)
+                    _decorated = _order_served_page2(_decorated)
                 _mark_read_stage(STAGE_RESPONSE)
                 return _with_read_status(_decorated)
             if status_trace is not None:
                 status_trace.append(_trace_entry(
                     "fallback", ran=True, degraded=True,
                     reason="no_fallback_applicable", count=0))
-            # #8447 (review round 6, P3): same fold as the floored return above —
-            # nothing was cut, but an asked leg that never answered means the
-            # empty answer is not a complete one.
+            _fold_decision_trunc(include_point_pool=False)
             _trunc["incomplete"] |= bool(_lost_legs)
-            # #10893 review F2: terminal mark — this arm does no graph work, so
-            # the time from here to the answer being written out is response
-            # assembly, not retrieval.
             _mark_read_stage(STAGE_RESPONSE)
-            return _with_read_status([])
+            return _with_read_status(
+                list(_decision_rows[:limit]) if _decision_rows else []
+            )
 
         # R4 (#1543): 1-2 hop IMPL/NAND expansion on TEXT hits (graph as
         # recall amplifier — graphiti episode-mentions pattern). Folds into
@@ -59171,7 +59384,7 @@ class TortoiseSDK:
                     current = _exclude_status_clause("n", vocab, include_outdated_flag=flag)
                 _ev_kcid_col = f", n.{kcid_field}" if (_record_events and _filter_kcids) else ""
                 columns = hit_columns(
-                    "n.eventId, n.id, coalesce(n.name, n.subject, ''), "
+                    "n.eventId, n.id, CASE WHEN n.content IS NOT NULL AND n.content <> '' THEN n.content WHEN n.name IS NOT NULL AND n.name <> '' THEN n.name ELSE coalesce(n.subject, '') END, "
                     "n.eventKind, n.status, n.endedAt, n.isClosed, n.pipelineSlot, n.outdated"
                     + (f", {current}" if current else "")
                     + _ev_kcid_col)
@@ -59785,6 +59998,15 @@ class TortoiseSDK:
         # Applied on the SERVED page for `_recall_state`'s reason: only rows
         # already in the page can move, and a successor past the page edge is
         # left alone rather than hiding both rows from the caller.
+        # ── #15525: fold decision :Event hits into the default point page ──
+        # The supplemental leg is a full ``entity_type="event"`` read scoped to
+        # the decision spellings, so it inherits the Event status vocabulary, the
+        # Event full-text index, and the full (untruncated) event text.
+        # Relevance merges by scale-invariant intra-family rank (breaking ties
+        # toward lexical hits over vector/structural-only rows without fts),
+        # while confidence places Decisions in tier 1 behind EP-scored Points.
+        _fold_decision_trunc(include_point_pool=True)
+        out = _merge_point_and_decision_rows(out)
         from .ranking import _superseded_below_successor as _order_served_page
         out = _order_served_page(out)
         from .ranking import annotate_belief_order as _belief_label
@@ -61275,6 +61497,7 @@ class TortoiseSDK:
             _search_kwargs={
                 "_rerank_candidates": False,
                 "_skip_cold_embed_warmup": getattr(self, "_skip_embed_warmup", False),
+                "_include_decisions": False,
             },
         )
 
@@ -71044,12 +71267,26 @@ class TortoiseSDK:
         return [_drop_vector_props(r) for r in out]
 
     def _get_events(self, eventKind: str | None = None, limit: int = 20) -> list[dict]:
-        """Get recent Events, optionally filtered by eventKind."""
+        """Get recent Events, optionally filtered by eventKind.
+
+        #15525: the filter is an ``IN`` over ``kind_equivalents(eventKind)``,
+        never an exact ``{eventKind: $ek}`` match. A decision written as
+        ``eventKind: 'decision'`` must answer for ``'core:decision'`` (and vice
+        versa) — the same spelling parity ``list_layer`` already honours via
+        ``kind_equivalents``. An arbitrary namespace (``zzz:goal``) stays exact.
+        """
         proj = self._get_proj()
+        if isinstance(eventKind, str):
+            eventKind = eventKind.strip()
         if eventKind:
+            from .entity_reads import kind_equivalents
+            eks = list(dict.fromkeys([
+                *self._read_filter_kinds(eventKind),
+                *kind_equivalents(eventKind),
+            ]))
             out = [r[0] for r in proj.g.query(
-                "MATCH (e:Event {eventKind: $ek}) RETURN properties(e) ORDER BY e.startedAt DESC LIMIT $lim",
-                params={"ek": eventKind, "lim": limit}
+                "MATCH (e:Event) WHERE e.eventKind IN $eks RETURN properties(e) ORDER BY e.startedAt DESC LIMIT $lim",
+                params={"eks": eks, "lim": limit}
             ).result_set]
             _ledger_record("Event", out, tenant_id=_sdk_read_tenant_id(self))  # #7983: a served page (the other branch too)
             return out

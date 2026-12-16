@@ -3163,6 +3163,17 @@ def recency_key_expr(alias: str) -> str:
     )
 
 
+_FTS_KIND_FIELDS = {
+    "point": "pointKind",
+    "event": "eventKind",
+    "subject": "subjectKind",
+    "object": "objectKind",
+    "document": "documentKind",
+    "source": "sourceKind",
+    "operator": "op_type",
+}
+
+
 def run_fts_query(
     graph, query: str, entity_type: str = "point", limit: int = 20,
     timeout_ms: int = 500, excluded_statuses: tuple | None = None,
@@ -3176,6 +3187,8 @@ def run_fts_query(
     #: catches into a `record_text_declined` trace entry — a false reason plus a
     #: silent fallback, on a store whose graph index may be retired.
     pg_text: Callable[..., list[tuple[str, float]]] | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
 ) -> list[tuple[str, float]]:
     """Run full-text search via FalkorDB FTS index.
 
@@ -3502,6 +3515,7 @@ def run_fts_query(
     # sdk.list_sources() (now the private `_list_sources`, retired into
     # `list_knowledge(kind='source')`) (documentKind IS NULL). All three legs mean one
     # thing: document ⟺ documentKind non-NULL, source ⟺ documentKind NULL.
+    where_clauses: list[str] = []
     if label in _STATUS_FILTERED_LABELS:
         # #3301: the OBJECT family shares this leg's exclusion — before it,
         # a retracted/superseded/deprecated/archived Object was SEARCH-VISIBLE
@@ -3510,14 +3524,32 @@ def run_fts_query(
         # not current state). The family rule (vocabulary + whether the
         # Point ``outdated`` flag applies) lives in ``_status_vocab_for``.
         _vocab, _flag = _status_vocab_for(label)
-        status_filter = ("" if excluded_statuses == ()
-                         else f"WHERE {_exclude_status_clause('node', excluded_statuses or _vocab, include_outdated_flag=_flag)} ")
+        if excluded_statuses != ():
+            _status_clause = _exclude_status_clause(
+                "node", excluded_statuses or _vocab, include_outdated_flag=_flag,
+            )
+            if _status_clause:
+                where_clauses.append(f"({_status_clause})")
     elif entity_type == "document":
-        status_filter = "WHERE node.documentKind IS NOT NULL "
+        where_clauses.append("node.documentKind IS NOT NULL")
     elif entity_type == "source":
-        status_filter = "WHERE node.documentKind IS NULL "
-    else:
-        status_filter = ""
+        where_clauses.append("node.documentKind IS NULL")
+
+    params: dict[str, Any] = {"query": fts_query, "limit": limit}
+    kind_field = _FTS_KIND_FIELDS.get(entity_type)
+    kcid_field = "genreConceptId" if entity_type == "document" else "kindConceptId"
+    kind_list = [k for k in (kinds or ()) if k]
+    concept_list = [c for c in (kind_concept_ids or ()) if c]
+    kind_clauses: list[str] = []
+    if kind_field and kind_list:
+        kind_clauses.append(f"node.{kind_field} IN $kinds")
+        params["kinds"] = kind_list
+    if concept_list:
+        kind_clauses.append(f"node.{kcid_field} IN $kind_concept_ids")
+        params["kind_concept_ids"] = concept_list
+    if kind_clauses:
+        where_clauses.append(f"({' OR '.join(kind_clauses)})")
+    status_filter = f"WHERE {' AND '.join(where_clauses)} " if where_clauses else ""
     try:
         start = time.monotonic()
         cypher = (
@@ -3532,7 +3564,7 @@ def run_fts_query(
             "LIMIT $limit"
         )
         rows = graph.query(
-            cypher, params={"query": fts_query, "limit": limit}, timeout=timeout_ms
+            cypher, params=params, timeout=timeout_ms
         ).result_set
         # Post-hoc timeout check (see docstring for rationale) — #561: log
         # latency, return the results (the driver-level timeout is the real
@@ -6091,6 +6123,10 @@ def degradation_chain(
         # are identity when their context is unarmed.
         if strategies.get("fts") and query:
             _fts_kwargs = _runner_kwargs("fts")
+            if expanded_kinds is not None and entity_type == "event":
+                _fts_kwargs["kinds"] = tuple(expanded_kinds)
+            if kind_concept_ids is not None and entity_type == "event":
+                _fts_kwargs["kind_concept_ids"] = tuple(kind_concept_ids)
             if pg_text is not None:
                 # #13103: merged ONLY when supplied — same pinned-contract posture
                 # as the dense leg's ``pg_vector`` above, so a default caller's
