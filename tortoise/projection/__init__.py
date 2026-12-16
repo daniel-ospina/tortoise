@@ -7624,7 +7624,7 @@ _POINT_RANGE_INDEX_PROPS: tuple[str, ...] = (
 )
 
 _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Meta", ("key",)),  # Explicit type assignments are checked on every typed write.
+    ("Meta", ("key", "sourceUrl", "sourceCanonicalUrl")),
     # #12047 review N5: ``canonical_name`` is the FOLDED key entity resolution
     # queries on every create (`entity_identity._live_holders_same_entity`, the
     # folded arm), and it was un-indexed — so that arm was a FULL LABEL SCAN
@@ -11543,18 +11543,19 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 from tortoise.skos_kind_resolver import (
                     _normalize_type_ids,
                     explicit_type_ids,
+                    normalize_kind_aliases,
                 )
 
                 patch = dict(ev["state"])
                 _normalize_type_ids(patch)
+                normalize_kind_aliases(patch)
                 if pinned_kinds is not None:
                     if "kind" in explicit_type_ids(patch, ev.get("_skos_inferred")):
                         pinned_kinds.add(_srid)
                     elif _srid in pinned_kinds:
                         patch.pop("kindConceptId", None)
                     elif "kindConceptId" not in patch:
-                        cid = _fold_point_kind(
-                            patch.get("pointKind", patch.get("point_kind")), concept_cache)
+                        cid = _fold_point_kind(patch.get("pointKind"), concept_cache)
                         if cid:
                             patch["kindConceptId"] = cid
                 if derived_kcid_ids is not None and "kindConceptId" in patch:
@@ -14244,17 +14245,25 @@ class FalkorProjection(
         "simplify" this back to `**kwargs`, and never drop the return.
         """
         wrote = [True]      # a fold's NORMAL path writes; `_skip()` says otherwise
-        result = self._apply_event(
-            event,
-            journal_object_surviving=journal_object_surviving,
-            journal_object_deleted=journal_object_deleted,
-            journal_first_materialized=journal_first_materialized,
-            journal_seq=journal_seq,
-            journal_existence=journal_existence,
-            journal_object_established=journal_object_established,
-            about_links_deferred=about_links_deferred,
-            _wrote=wrote,
-        )
+        # Full-journal restore and recovery pass their enumerated ordinal
+        # here. Scope it to this fold, just as rebuild_all does per record.
+        # Bare apply calls cannot assert a position via the event payload.
+        token = _REPLAY_SEQ.set(journal_seq) if journal_seq is not None else None
+        try:
+            result = self._apply_event(
+                event,
+                journal_object_surviving=journal_object_surviving,
+                journal_object_deleted=journal_object_deleted,
+                journal_first_materialized=journal_first_materialized,
+                journal_seq=journal_seq,
+                journal_existence=journal_existence,
+                journal_object_established=journal_object_established,
+                about_links_deferred=about_links_deferred,
+                _wrote=wrote,
+            )
+        finally:
+            if token is not None:
+                _REPLAY_SEQ.reset(token)
         if wrote[0]:
             note_live_write_target(self)
         return result
@@ -17258,9 +17267,22 @@ class FalkorProjection(
         pending_deleted: set[tuple[str, str]] = set()
         first_journal_point: dict[str, int] = {}
         journal_fold_ids: set[str] = set()
+        # A connector may replace a fallback with a permalink in pass 1b.
+        # Identify the addresses it can touch, without creating any owners.
+        from tortoise.source_identity import deterministic_source_id, normalize_source_url
+
+        from .entities import _connector_source_ref, _point_all_source_refs, _point_source_transit
+
+        connector_refs: set[str] = set()
         for seq, ev in enumerate(events):
             ev = self._norm(ev)
             t = ev.get("type")
+            if t == "EventRecorded":
+                inner = ev.get("event", ev)
+                ref = _connector_source_ref(inner) if isinstance(inner, dict) else None
+                if isinstance(ref, str) and _writable_id(ref) and not ref.startswith("session:"):
+                    connector_refs.add(normalize_source_url(ref))
+                    connector_refs.add(deterministic_source_id(ref))
             # A pre-wipe copy preserves properties but cannot establish that
             # a Point already existed before its first journal snapshot.
             if synthetic_events and event_source[seq] is not None and t in _JOURNAL_POINT_MATERIALIZATION_TYPES:
@@ -17897,6 +17919,30 @@ class FalkorProjection(
             return patch, inferred, skip_id
 
         # Pass 1b: apply revisions + other non-edge events AFTER all nodes exist
+        # Replay connector citations at their actual journal position. The
+        # first writer chooses the kind and a later poll must see exactly
+        # the readers still present then, even if it omits the channel.
+        # Leave unrelated refs (including session lifetimes) in pass 2.
+        deferred_refs: dict[int, list] = {}
+        linked_readers: set[str] = set()
+        snapshot_readers: dict[str, list[tuple[int, dict, str]]] = {}
+
+        def link_reader(reader_seq: int, reader: dict, ref: str) -> None:
+            with _fold_lane_for_event(reader_seq, event_source):
+                self._link_source(reader["id"], ref,
+                                  source_versions=dict(_point_source_transit(reader) or []))
+            linked_readers.add(reader["id"])
+
+        def detach_previous_reader(pid: str) -> None:
+            # Pass 1a hoists the replacement Point, so a delete followed
+            # by recreation skips node deletion. Its old citations still end.
+            if pid in linked_readers:
+                self.g.query(
+                    "MATCH (:Point {id:$pid})-[r:extractedFrom]->(:Source) DELETE r",
+                    params={"pid": pid},
+                )
+                linked_readers.remove(pid)
+
         for seq, ev in enumerate(events):
             # #7951 R2-P1: the Source-mint observer records the seq of the
             # record whose fold is running now.
@@ -17904,6 +17950,24 @@ class FalkorProjection(
             ev = self._norm(ev)
             t = ev.get("type")
             if t in ("PointAdded", "OperatorAdded"):
+                point = ev.get("point")
+                if connector_refs and isinstance(point, dict) and _writable_id(point.get("id")):
+                    refs = _point_all_source_refs(point)
+                    later = []
+                    for ref in refs:
+                        address = normalize_source_url(ref) if isinstance(ref, str) else None
+                        if address is None or address not in connector_refs:
+                            later.append(ref)
+                        elif event_source[seq] is None:
+                            # #548 prepends graph-only Points without a journal
+                            # position. Retain the ordinary late link unless a
+                            # connector actually writes its owner first.
+                            snapshot_readers.setdefault(address, []).append((seq, point, ref))
+                            later.append(ref)
+                        else:
+                            link_reader(seq, point, ref)
+                    if refs:
+                        deferred_refs[seq] = later
                 continue  # already handled in pass 1a
             elif t == "PointRetracted":
                 # #689: tombstone instead of hard delete.
@@ -18053,6 +18117,8 @@ class FalkorProjection(
                         # The merge removed only its predecessor.
                         if seq > last_ann_drop_seq.get(("Point", mid), -1):
                             self._delete(mid)
+                        else:
+                            detach_previous_reader(mid)
             elif t == "EntityMutated":
                 # #3299 pass-1b rebuild parity: apply() folds the
                 # write-surface mutation record; the rebuild chain needs the
@@ -18126,6 +18192,8 @@ class FalkorProjection(
                         # silent-drop divergence.
                         anchor = last_recreate_seq_any.get(rid)
                 if anchor is not None and seq <= anchor:
+                    if ev.get("op") == "delete" and _owns_point(_del_label):
+                        detach_previous_reader(rid)
                     # Point snapshots supersede ordinary state, but a type
                     # assignment has its own lifetime. Only pass those fields
                     # through to the per-field boundaries below.
@@ -18472,7 +18540,14 @@ class FalkorProjection(
                 # making the target edge exist.
                 edge_message_events.append((seq, ev))
             elif t == "EventRecorded":
-                self._upsert_event(ev)
+                # A late fallback for an existing permalink writes nothing.
+                # Such a poll cannot establish the snapshot reader's owner.
+                source_keys: list[str] = []
+                self._upsert_event(ev, _source_keys=source_keys)
+                for key in source_keys:
+                    for reader_seq, reader, ref in snapshot_readers.pop(normalize_source_url(key), []):
+                        link_reader(reader_seq, reader, ref)
+                        deferred_refs[reader_seq].remove(ref)
                 # #8398: BUFFER the about* links — see ``about_link_events`` at
                 # its declaration. Wired in a trailing sweep, because the replay
                 # stream is filename order and the target may not exist yet.
@@ -20119,7 +20194,7 @@ class FalkorProjection(
                 # payload reaches here would still ride the replay permit.
                 with _fold_lane_for_event(seq, event_source):
                     self._upsert_point_edges(
-                        p, contains_session=raw_contains_session)
+                        p, contains_session=raw_contains_session, deferred_refs=deferred_refs.get(seq))
 
         # ── Pass 2 entity-link sweep (#3664) ──────────────────────────────
         # Fold each deferred EntityLinked record into its idempotent about*
@@ -21928,6 +22003,16 @@ class FalkorProjection(
             self._ensure_indexes()
             self._materialize_skos_nodes(view)
             statements = project_records(self.g, plan)
+            # A deleted Source has no node to attach its retry decision to.
+            # Only a full restore carries this disconnected history.
+            if limit is None and getattr(view, "source_edits", None):
+                edits = [{"token": key, "owner": owner} for key, owner in view.source_edits.items()]
+                for start in range(0, len(edits), 1000):
+                    self._exec_skos_cypher(
+                        self.g,
+                        "UNWIND $edits AS edit MERGE (b:Meta {key:edit.token}) SET b.owner=edit.owner",
+                        {"edits": edits[start:start + 1000]},
+                    )
             # Pin only ordinary nodes selected by this restore. Concept targets
             # can be created before these entities on a compatible reader.
             type_pins = getattr(view, "skos_pins", {})
@@ -23102,6 +23187,8 @@ class FalkorProjection(
     #: was inert until these two entries were removed).
     _REQUIRED_RANGE_INDEXES = (
         ("Meta", "key", "RANGE"),
+        ("Meta", "sourceUrl", "RANGE"),
+        ("Meta", "sourceCanonicalUrl", "RANGE"),
         ("Point", "id", "RANGE"),
         ("Point", "pointKind", "RANGE"),
         ("Point", "content_hash", "RANGE"),
@@ -26255,7 +26342,10 @@ class FalkorProjection(
             # url-only :Source (no `id`; minted by `_link_source`) folds to a
             # MISS and `rebuild_all` resurrects it from the creation record.
             for match_prop in (prop, *secondary_entity_id_props(label)):
-                r = self._delete_typed_entity(label, match_prop, id_val, delete_missing=True)
+                r = self._delete_typed_entity(
+                    label, match_prop, id_val, delete_missing=True,
+                    legacy_only=label == "Source" and match_prop == "url",
+                )
                 deleted = (r.result_set[0][0] or 0) if r.result_set else 0
                 if deleted:
                     break
@@ -26345,13 +26435,21 @@ class FalkorProjection(
             # value escape into the journal view `fold()` compares against, which
             # is the #331 parity rule this fold exists to keep.
             state = dict(state)
+            from tortoise.skos_kind_resolver import (
+                _normalize_type_ids,
+                normalize_kind_aliases,
+            )
+
             if label in ("Point", "Subject", "Object", "Source", "Event"):
                 # Prior SDK journals can contain null or blank type IDs.
                 # They supplied no assignment and must not clear an existing
                 # mapping through SET += while leaving its edge behind.
-                from tortoise.skos_kind_resolver import _normalize_type_ids
-
                 _normalize_type_ids(state)
+            # Equivalent snake_case/camelCase kind spellings collapse onto the
+            # graph's canonical camelCase property before `SET n += $s`, so an
+            # imported revision can never leave a stale `point_kind` (or
+            # sibling) node property behind the replacement snapshot (#16207).
+            normalize_kind_aliases(state)
             # ``aliases[]`` and its derived flat mirror. A record written before
             # #15708 (an `#12047` merge journal, say) carries the array and no
             # mirror, so the DERIVATION here is what makes an existing graph's
@@ -26488,77 +26586,52 @@ class FalkorProjection(
                     "#10389/D1 (§9.1): the S1 narrative is text in Postgres, "
                     "never a node property",
                     ev.get("event_id"))
-            if _managed and not state:
-                # Nothing declared left to apply. Still a MATCH, so the
-                # survivor count reflects the record — but do not run an empty
-                # SET. #4649: the identity is an OR-SET here too. A url-only
-                # :Source carries no `id`, so an `id`-only probe would
-                # report a false fold-miss for a record that DID match —
-                # and #3998's filter arm is reachable by exactly that shape.
-                matched = 0
-                for match_prop in match_props:
-                    r = self.g.query(
-                        f"MATCH (n:{label} {{{match_prop}:$id}}) "
-                        "RETURN count(n)",
-                        params={"id": rid},
-                    )
-                    matched = (r.result_set[0][0] or 0) if r.result_set else 0
-                    if matched:
-                        break
-                if not matched:
+            if label == "Source" and state:
+                owner = self._source_edit_owner(ev, rid)
+                if not owner:
                     _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
-                return matched or 0
-            # #4649: OR-SET — primary key first, the label's secondary key on a
-            # miss (a url-only :Source has no `id`). Without the fallback the
-            # record folds to a MISS and `rebuild_all` reverts the write the
-            # live producer performed. #3998's :Source filter above feeds this
-            # SAME loop — the two fixes are orthogonal, not alternatives.
+                    return 0
+                rid = owner
+                match_props = ("id",)
+            else:
+                match_props = (prop, *secondary_entity_id_props(label))
+            # A fully filtered patch still counts a match without writing.
+            write = bool(state or not _managed)
             matched = 0
-            targets = [(prop, rid)]
             for match_prop in match_props:
-                # Older journals address Sources by their former URL. Once
-                # SET lands, only the IDs from this match reliably identify
-                # the renamed Sources. Aggregate so a reply cap loses none.
-                by_url = label == "Source" and match_prop == "url"
                 r = self.g.query(
-                    f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $s "
-                    "RETURN count(n)" + (", collect(n.id)" if by_url else ""),
-                    params={"id": rid, "s": state},
+                    f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                    + ("SET n += $s " if write else "") + "RETURN count(n)",
+                    params={"id": rid, "s": state} if write else {"id": rid},
                 )
                 matched = (r.result_set[0][0] or 0) if r.result_set else 0
                 if matched:
-                    targets = [(match_prop, rid)]
-                    if by_url:
-                        targets = [("id", sid) for sid in r.result_set[0][1] if sid]
-                        if not targets and state.get("url", rid):
-                            targets = [("url", state.get("url", rid))]
                     break
             if not matched:
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
-            else:
+            elif write:
                 _mut_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
                 _mut_gcid = (
                     (state.get("genreConceptId") or state.get("genre_concept_id"))
                     if label == "Source"
                     else None
                 )
-                for matched_prop, matched_id in targets:
-                    self._sync_entity_kind_concept_edges(
-                        label,
-                        matched_prop,
-                        matched_id,
-                        supplied=ev["state"], inferred=ev.get("_skos_inferred"),
-                        kind_concept_id=(
-                            _mut_kcid
-                            if isinstance(_mut_kcid, str) and _mut_kcid.strip()
-                            else None
-                        ),
-                        genre_concept_id=(
-                            _mut_gcid
-                            if isinstance(_mut_gcid, str) and _mut_gcid.strip()
-                            else None
-                        ),
-                    )
+                self._sync_entity_kind_concept_edges(
+                    label,
+                    match_prop,
+                    rid,
+                    supplied=ev["state"], inferred=ev.get("_skos_inferred"),
+                    kind_concept_id=(
+                        _mut_kcid
+                        if isinstance(_mut_kcid, str) and _mut_kcid.strip()
+                        else None
+                    ),
+                    genre_concept_id=(
+                        _mut_gcid
+                        if isinstance(_mut_gcid, str) and _mut_gcid.strip()
+                        else None
+                    ),
+                )
             return matched or 0
 
         if op != "delete":

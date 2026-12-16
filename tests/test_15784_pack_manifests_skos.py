@@ -893,3 +893,96 @@ ontology:
     assert "deptest:oldItem" not in brief
 
 
+def test_16414_pack_subject_and_source_kinds_wired_across_readers(tmp_path, monkeypatch):
+    """#16414: pack subjectKinds/sourceKinds wire through list_all_kinds, domain_loader,
+    admission.declared_kind_universe, hosted_api._layer_kind_vocabulary, and
+    normalize_concepts_ontology (preserving credibilityTier in kindDefs)."""
+    from tortoise import domain_loader
+    from tortoise.admission import DECLARED, NOT_DECLARED, classify_kind, declared_kind_universe
+    from tortoise.hosted_api import _layer_kind_vocabulary
+
+    # 1. Shipped catalog: product-strategy declares customer & competitor as subjectKinds
+    shipped = PackRegistry(PACKS_DIR)
+    shipped.load_all()
+    all_kinds = shipped.list_all_kinds()
+    assert {"subjectKinds", "sourceKinds"} <= set(all_kinds.keys())
+    assert "product-strategy:customer" in all_kinds["subjectKinds"]
+    assert "product-strategy:competitor" in all_kinds["subjectKinds"]
+    assert isinstance(all_kinds["sourceKinds"], list)
+
+    assert {"organization", "team", "customer", "competitor"} <= domain_loader.known_kinds("subjectKind")
+    assert {"document", "conversation"} <= domain_loader.known_kinds("sourceKind")
+    assert "product-strategy:customer" in _layer_kind_vocabulary("Subject")
+
+    shipped_universe = declared_kind_universe(registry=shipped)
+    assert classify_kind("product-strategy:customer", shipped_universe) == DECLARED
+    assert classify_kind("product-strategy:competitor", shipped_universe) == DECLARED
+    core_only_universe = declared_kind_universe(active=frozenset(), registry=shipped)
+    assert classify_kind("product-strategy:customer", core_only_universe) == NOT_DECLARED
+
+    # 2. Pack declaring both bare (no kindDefs) subject/source kinds AND credibilityTier
+    pdir = tmp_path / "packs" / "acme"
+    pdir.mkdir(parents=True)
+    (pdir / "manifest.yaml").write_text(
+        """\
+name: Acme
+namespace: acme
+version: "0.1.0"
+tier: free
+description: Test pack for #16414 subject/source kinds and credibilityTier
+ontology:
+  extends: core
+  concepts:
+    - slug: acme:vendor
+      scheme: core:subjectTypes
+      schemeRole: kind
+      prefLabel: Vendor
+    - slug: acme:analystFeed
+      scheme: core:sourceTypes
+      schemeRole: kind
+      prefLabel: Analyst Feed
+      definition: Curated analyst research feed
+      behavior:
+        credibilityTier: T1
+""",
+        encoding="utf-8",
+    )
+    reg = PackRegistry(tmp_path / "packs")
+    assert reg.load_all() == 1, reg.errors
+    assert reg.errors == {}
+
+    # credibilityTier preserved in normalized kindDefs & validated against TIER_PRIORS
+    assert reg.packs["acme"].kind_defs["analystFeed"]["credibilityTier"] == "T1"
+    bad_errors = reg._validate({
+        "namespace": "acme", "name": "Acme",
+        "ontology": {
+            "extends": "core",
+            "concepts": [{
+                "slug": "acme:badFeed",
+                "scheme": "core:sourceTypes",
+                "schemeRole": "kind",
+                "behavior": {"credibilityTier": "T9"},
+            }],
+        },
+    })
+    assert any("credibilityTier" in e for e in bad_errors), bad_errors
+
+    # list_all_kinds + admission (even for bare kindDefs-less subject kind `acme:vendor`)
+    kinds_map = reg.list_all_kinds()
+    assert "acme:vendor" in kinds_map["subjectKinds"]
+    assert "acme:analystFeed" in kinds_map["sourceKinds"]
+    acme_universe = declared_kind_universe(registry=reg)
+    assert classify_kind("acme:vendor", acme_universe) == DECLARED
+    assert classify_kind("acme:analystFeed", acme_universe) == DECLARED
+    assert classify_kind("acme:vendor", declared_kind_universe(active=frozenset(), registry=reg)) == NOT_DECLARED
+
+    # domain_loader + hosted_api._layer_kind_vocabulary pick up both Subject and Source pack kinds
+    monkeypatch.setattr(domain_loader, "_PACKS_DIR", tmp_path / "packs")
+    monkeypatch.setattr(domain_loader, "_registry", None)
+    assert {"organization", "vendor"} <= domain_loader.known_kinds("subjectKind")
+    assert {"document", "analystFeed"} <= domain_loader.known_kinds("sourceKind")
+    assert "acme:vendor" in _layer_kind_vocabulary("Subject")
+    assert {"document", "acme:analystFeed"} <= _layer_kind_vocabulary("Source")
+
+
+

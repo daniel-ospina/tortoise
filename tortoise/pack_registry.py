@@ -35,7 +35,7 @@ import yaml
 # divergence `live.py`'s one-normalizer invariant exists to prevent (#7852).
 from .live import ACCEPTED_DIRECTION_VALUES as _ACCEPTED_DIRECTION_VALUES
 from .live import canonical_direction, is_default_direction
-from .source_credibility import SOURCE_KIND_DEFAULTS
+from .source_credibility import SOURCE_KIND_DEFAULTS, TIER_PRIORS
 from .status_folds import (
     CORE_KIND_STATE_DECLS,
     StatusFoldIndex,
@@ -447,6 +447,9 @@ VALID_KINDDEF_KEYS = frozenset({
     # the kind in. It stays a CLOSED declaration — an unknown key inside an
     # entry, an unknown `valueKind`, or a namespaced name is a hard error.
     "values",
+    # #16414: source credibility tier default (T0–T4, validated against
+    # ``source_credibility.TIER_PRIORS``) declared on Source kind concepts.
+    "credibilityTier",
 })
 
 # storeAs values — what stream bucket a kind belongs to (R6 §3.1)
@@ -3401,6 +3404,14 @@ class PackRegistry:
                             f"{', '.join(sorted(VALID_ENFORCEMENT_LEVELS))}, "
                             f"got {spec['enforcement']!r}"
                         )
+                    if ("credibilityTier" in spec
+                            and (not isinstance(spec["credibilityTier"], str)
+                                 or spec["credibilityTier"] not in TIER_PRIORS)):
+                        errors.append(
+                            f"kindDefs '{kind}': 'credibilityTier' must be one of "
+                            f"{', '.join(sorted(TIER_PRIORS))}, "
+                            f"got {spec['credibilityTier']!r}"
+                        )
                     # #2792: a declared stage pipeline is validated by the
                     # pipeline module (canonical slots, terminal outcomes,
                     # unique ids, a default that exists). Shape only — the
@@ -3991,9 +4002,8 @@ class PackRegistry:
                 if not isinstance(bhv, dict):
                     errs.append(f"ontology.concepts '{cleaned_slug}': 'behavior' must be a mapping")
                 else:
-                    allowed_bhv = VALID_KINDDEF_KEYS | {"credibilityTier"}
                     for bk in bhv:
-                        if bk not in allowed_bhv:
+                        if bk not in VALID_KINDDEF_KEYS:
                             errs.append(
                                 f"ontology.concepts '{cleaned_slug}': unknown behavior key '{bk}'"
                             )
@@ -5093,6 +5103,7 @@ class PackRegistry:
         result: dict[str, list[str]] = {
             "objectKinds": [], "eventKinds": [], "pointKinds": [],
             "documentKinds": [], "actionKinds": [],
+            "subjectKinds": [], "sourceKinds": [],
         }
         for p in self.packs.values():
             ns = p.namespace
@@ -5101,6 +5112,8 @@ class PackRegistry:
             result["pointKinds"].extend(f"{ns}:{k}" for k in p.point_kinds)
             result["documentKinds"].extend(f"{ns}:{k}" for k in p.document_kinds)
             result["actionKinds"].extend(f"{ns}:{k}" for k in p.action_kinds)
+            result["subjectKinds"].extend(f"{ns}:{k}" for k in p.subject_kinds)
+            result["sourceKinds"].extend(f"{ns}:{k}" for k in p.source_kinds)
         return result
 
     def get_pack(self, namespace: str) -> PackManifest | None:

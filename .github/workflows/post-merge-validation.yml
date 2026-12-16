@@ -321,13 +321,21 @@ jobs:
           # different place: those legs DO install through that extra, and it simply did not
           # carry the entry.
           #
+          # `rdflib` is the same defect in the other direction (#16344):
+          # `tests/test_portable_export.py` imports it at module top level and is collected
+          # here (not in `slow_files`), so an ambient interpreter without it stops the
+          # manifest step at collection with `ModuleNotFoundError: No module named 'rdflib'`,
+          # exit 2, and no manifest. `tests/test_15784_pack_manifests_skos.py` imports it
+          # lazily inside its tests, so the full run needs it too. It is declared in the
+          # `test` extra and the `dev` group (#15704); this leg has never taken either.
+          #
           # Switching this leg to `'.[test,embeddings]'` would end the drift class, and is
           # NOT done here: that is a separate decision, because it also installs
           # `playwright` + `pytest-playwright` (a plugin surface this leg never arms — it
           # runs no `python -m playwright install`). The guard in
           # `tests/test_extractor_cost_measure.py` accepts EITHER shape, so whoever makes
           # that call is not blocked by it.
-          pip install -e '.[embeddings]' falkordblite pytest pytest-timeout pytest-asyncio 'tiktoken>=0.14.0' uv 2>&1 | tail -2
+          pip install -e '.[embeddings]' falkordblite pytest pytest-timeout pytest-asyncio 'tiktoken>=0.14.0' 'rdflib>=7.6' uv 2>&1 | tail -2
           # uv (#2216): test_battery_corpus.py::test_builder_determinism_cross_process
           # and tests/eval/retrieval/test_gate_1349.py::test_cli_python_dash_m_entrypoint
           # shell out to bare `uv run` (default groups = dev included) — the runner
