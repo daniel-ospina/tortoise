@@ -186,6 +186,34 @@ def test_realises_suppresses_inverse_produces_order_independently_unless_refused
         assert len(drops_o) == 1
         assert drops_o[0].predicate == "produces"
 
+    # The extractor pre-orients `produces` into the declared stored order
+    # (`venture:producedBy`: asset -> program), so the produces record meets
+    # the planner already oriented — the same ids as the planned realises edge.
+    # That is still the SAME one fact and must drop the produces twin in either
+    # input order.
+    entities = [
+        {"name": "Asset A", "kind": "venture:asset"},
+        {"name": "Program P", "kind": "venture:program"},
+    ]
+    idx_vp = {
+        "Asset A": [("id-a", "venture:asset")],
+        "Program P": [("id-p", "venture:program")],
+    }
+    raw_pairs = [
+        {"src": "Asset A", "dst": "Program P", "predicate": "realises"},
+        {"src": "Program P", "dst": "Asset A", "predicate": "produces"},
+    ]
+    for raw_rels in (raw_pairs, list(reversed(raw_pairs))):
+        kept_vp, _dropped_vp = _assemble_relations(
+            {"relations": raw_rels}, entities, [])
+        edges_vp, drops_vp = plan_relation_edges(kept_vp, idx_vp)
+        assert len(edges_vp) == 1
+        assert edges_vp[0].predicate == "realises"
+        assert edges_vp[0].src_id == "id-a"
+        assert edges_vp[0].dst_id == "id-p"
+        assert len(drops_vp) == 1
+        assert drops_vp[0].predicate == "produces"
+
 
 def test_outcome_vs_goal_met_rule_is_reachable_in_extractor_menu():
     """#15674 item 3: the `outcome` vs `goal{goalState: met}` rule is present

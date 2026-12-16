@@ -1485,22 +1485,31 @@ def plan_relation_edges(
                     f"that edge's own row — this leg cannot know it yet "
                     f"(#15737 review P2)"))
             continue
+        _prod_src_id = _entity_kind(entity_index, src)[0]
+        _prod_dst_id = _entity_kind(entity_index, dst)[0]
         if (predicate == "produces"
                 and (dst, src) in realised_pairs
-                and _predicate_in_plan_by_ids(
-                    edges, predicate="realises",
-                    src_id=_entity_kind(entity_index, dst)[0],
-                    dst_id=_entity_kind(entity_index, src)[0])):
+                and (_predicate_in_plan_by_ids(
+                        edges, predicate="realises",
+                        src_id=_prod_dst_id, dst_id=_prod_src_id)
+                     # The extractor pre-orients a `produces` row into the
+                     # declared stored order (e.g. venture:producedBy
+                     # asset -> program), so the twin can arrive with the SAME
+                     # oriented ids as the planned `realises` edge. Match the
+                     # unordered pair so that shape is one-fact-one-edge too.
+                     or _predicate_in_plan_by_ids(
+                         edges, predicate="realises",
+                         src_id=_prod_src_id, dst_id=_prod_dst_id))):
             _drop_once(
                 drops, seen_drops, src=src, dst=dst, predicate=predicate,
                 semantics=semantics,
                 reason=(
-                    f"`{src} produces {dst}` is the INVERSE SPELLING of "
-                    f"the stated `{dst} realises {src}` — one fact, one edge "
-                    f"(#15674): `realises` records concrete thing -> capability "
-                    f"and the opposite-end `produces` edge is not written "
-                    f"alongside it. `{dst} realises {src}` is the spelling "
-                    f"PLANNED for this fact"))
+                    f"`{src} produces {dst}` and a planned `realises` over the "
+                    f"same pair are ONE fact from opposite ends — one fact, one "
+                    f"edge (#15674): `realises` records concrete thing -> "
+                    f"capability and the competing `produces` edge is not "
+                    f"written alongside it. `realises` is the spelling PLANNED "
+                    f"for this fact"))
             continue
         # Where the twin wrote NOTHING (refused, or routed to a writer this leg
         # does not call) this statement is the only carrier of the fact, and it
