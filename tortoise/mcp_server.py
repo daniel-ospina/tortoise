@@ -843,12 +843,24 @@ def _wait_bound_state() -> dict | None:
     return None
 
 
-def _wait_bound_idempotency_key() -> str:
-    """Optional ``X-Idempotency-Key`` from this HTTP request, else ``""``."""
+def _wait_bound_idempotency_key(arguments=None) -> str:
+    """Optional ``X-Idempotency-Key`` header, else a tool-argument
+    ``idempotency_key`` (#13173 Step 2 MCP surface), else ``""``.
+
+    The returned raw value is only ever passed to
+    :func:`mcp_auth.wait_bound_idempotency_fingerprint` (hashed); it is never
+    logged or published.
+    """
     scope = _wait_bound_http_scope()
-    if scope is None:
-        return ""
-    return _mcp_auth.idempotency_key_from_scope(scope)
+    if scope is not None:
+        header_key = _mcp_auth.idempotency_key_from_scope(scope)
+        if header_key:
+            return header_key
+    if isinstance(arguments, dict):
+        arg_key = arguments.get("idempotency_key")
+        if isinstance(arg_key, str):
+            return arg_key.strip()
+    return ""
 
 
 def _wait_bound_arrival() -> float | None:
@@ -1914,8 +1926,8 @@ async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
     """
     with contextlib.ExitStack() as stack:
         await _resolve_graph_argument(graph_ref, stack)
-        return await _original_call_tool(
-            name, arguments, version=version, run_middleware=True)
+        return await _dispatch_with_ui_enrichment(
+            name, arguments, version=version)
 
 
 async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
@@ -2000,7 +2012,7 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     # the same /mcp request joins its breach/outcome rows consistently; the
     # tool name rides its own prop.
     idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
-        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key())
+        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key(arguments))
     if arrival is not None:
         wait_state = _wait_bound_state()
         if isinstance(wait_state, dict):
@@ -2033,8 +2045,8 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # #9762: a graph-bearing dispatch is created from `_scoped_dispatch`,
         # so the resolution rides the task that owns the scope. A call that
         # named no graph dispatches directly — the fast path pays nothing.
-        dispatch = (_original_call_tool(
-            name, arguments, version=version, run_middleware=True) if graph_ref is None else
+        dispatch = (_dispatch_with_ui_enrichment(
+            name, arguments, version=version) if graph_ref is None else
             _scoped_dispatch(name, arguments, graph_ref, version=version))
         # #10749: bind the DEADLINE THIS seam is about to enforce, so a handler that
         # owns its own bounded phases (tortoise_health) can clamp them under it
@@ -14395,6 +14407,295 @@ def _carry_capture_allowance_keys(
         }
     _carry_allowance_keys(org, limits)
     return None
+
+
+# ── Sense-Making UI (#15703): MCP Apps & deep-link enrichment (EOF, zero shift) ─
+_UI_ENRICHED_TOOLS = frozenset({
+    "tortoise_rank_options",
+    "tortoise_get_entity",
+    "tortoise_write_question",
+    "tortoise_create_entity",
+})
+
+
+def _workspace_origin(ws_url: str | None) -> str | None:
+    """Return the ``scheme://host[:port]`` origin of a server-built workspace URL."""
+    if not ws_url:
+        return None
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(ws_url)
+    if not parts.scheme or not parts.netloc:
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _ui_bundle_with_configured_origin(name: str) -> str:
+    """Serve a UI bundle with the deployment's dashboard origin in a trusted <meta>.
+
+    The card's URL allowlist must NOT be authorized by the message payload it
+    validates: a payload that names its own ``workspaceOrigin`` would make the
+    allowlist self-authorizing. The served HTML document is the trusted channel
+    (CSP-locked iframe, no payload-driven HTML sinks), so the ``TORTOISE_DASHBOARD_URL``
+    origin is injected here and the bundle reads it from ``meta[name=tortoise-workspace-origin]``.
+    """
+    from html import escape as _html_escape
+
+    from tortoise.ui_bundles import load_ui_bundle
+
+    html = load_ui_bundle(name)
+    origin = _workspace_origin((os.environ.get("TORTOISE_DASHBOARD_URL") or "").strip() or None)
+    meta = (
+        '<meta name="tortoise-workspace-origin" '
+        f'content="{_html_escape(origin or "", quote=True)}" />'
+    )
+    marker = '<meta name="viewport"'
+    if marker in html:
+        return html.replace(marker, f"{meta}\n{marker}", 1)
+    return html.replace("<head>", f"<head>\n{meta}", 1)
+
+
+def _register_mcp_app_resources() -> None:
+    """Register static tenant-free ui:// HTML bundles with deny-all ResourceCSP."""
+    from fastmcp.apps import UI_MIME_TYPE, AppConfig, ResourceCSP
+
+    deny_csp = ResourceCSP(
+        connect_domains=[],
+        resource_domains=[],
+        frame_domains=[],
+        base_uri_domains=[],
+    )
+
+    @mcp.resource(
+        "ui://tortoise/decision-card.html",
+        mime_type=UI_MIME_TYPE,
+        app=AppConfig(csp=deny_csp),
+    )
+    def _decision_card_resource() -> str:
+        return _ui_bundle_with_configured_origin("decision-card")
+
+    @mcp.resource(
+        "ui://tortoise/goal-cascade-card.html",
+        mime_type=UI_MIME_TYPE,
+        app=AppConfig(csp=deny_csp),
+    )
+    def _goal_cascade_card_resource() -> str:
+        return _ui_bundle_with_configured_origin("goal-cascade-card")
+
+
+_register_mcp_app_resources()
+
+
+def _resolve_ui_visibility(org_id: str | None, graph_id: str | None):
+    if not org_id or org_id == SELFHOST_ORG_ID:
+        return None
+    from tortoise.sense_making_routes import _resolve_read_visibility
+
+    return _resolve_read_visibility({"org_id": org_id, "graph_id": graph_id})
+
+
+def _build_ui_enrichment_sync(
+    name: str,
+    arguments: dict[str, Any] | None,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Build offloaded ``_meta['ui']`` payload and concise ``workspace_url``."""
+    from tortoise import sense_making
+
+    graph_id = _current_graph_id.get()
+    org_id = _current_org_id.get()
+    hosted = bool(org_id and org_id != SELFHOST_ORG_ID)
+    visibility = _resolve_ui_visibility(org_id, graph_id)
+
+    if name == "tortoise_rank_options":
+        dec_id = payload.get("decision_id") or (arguments or {}).get("decision")
+        if not isinstance(dec_id, str) or not dec_id:
+            return None, None
+        ws_url = sense_making.build_workspace_url(
+            "decision", dec_id, graph_id=graph_id, hosted=hosted
+        )
+        arg_graph = sense_making.decision_argument_graph(
+            _get_org_sdk(), dec_id, visibility=visibility
+        )
+        return {
+            **arg_graph,
+            "kind": "decision_ranking",
+            "workspaceUrl": ws_url,
+        }, ws_url
+
+    if name == "tortoise_get_entity":
+        ent = (
+            payload.get("node")
+            if isinstance(payload.get("node"), dict)
+            else payload.get("point")
+            if isinstance(payload.get("point"), dict)
+            else payload.get("event")
+            if isinstance(payload.get("event"), dict)
+            else payload.get("entity")
+            if isinstance(payload.get("entity"), dict)
+            else payload
+        )
+        eid = ent.get("id") or ent.get("eventId") or (arguments or {}).get("id")
+        if not isinstance(eid, str) or not eid:
+            return None, None
+        s = _get_org_sdk()
+        proj = s._get_proj()
+        resolved = sense_making._ro_resolve_entity(proj.g, eid)
+        if resolved is None:
+            return None, None
+        labels, raw_props = resolved
+        reg = sense_making._safe_registry()
+        projected = sense_making._project_node(raw_props, labels, registry=reg)
+        if visibility is not None and not sense_making._admit_node(visibility, projected["id"]):
+            return None, None
+        raw_kind = projected["kind"]
+        goal_kinds = {"goal", "core:goal", "initiative", "project", "core:Project", "WorkItem", "core:WorkItem"}
+        is_cascade = raw_kind in goal_kinds
+        if not is_cascade and reg is not None and raw_kind:
+            try:
+                expanded = set(reg.expand_kind(raw_kind))
+                is_cascade = bool(expanded & {"core:goal", "core:Project", "core:WorkItem"})
+            except Exception:
+                is_cascade = False
+        if is_cascade:
+            ws_url = sense_making.build_workspace_url(
+                "goal", eid, graph_id=graph_id, hosted=hosted
+            )
+            cascade = sense_making.goal_cascade_projection(
+                s, eid, depth=2, visibility=visibility
+            )
+            return {
+                **cascade,
+                "kind": "goal_cascade",
+                "workspaceUrl": ws_url,
+            }, ws_url
+        route_kind: Any = (
+            "decision"
+            if projected["layer"] == "Event" and raw_props.get("eventKind") == "decision"
+            else "entity"
+        )
+        ws_url = sense_making.build_workspace_url(
+            route_kind, eid, graph_id=graph_id, hosted=hosted
+        )
+        return {
+            "kind": "entity_summary",
+            "entity": projected,
+            "workspaceUrl": ws_url,
+        }, ws_url
+
+    if name == "tortoise_write_question":
+        dec_id = payload.get("decision_id")
+        if not isinstance(dec_id, str) or not dec_id:
+            return None, None
+        ws_url = sense_making.build_workspace_url(
+            "decision", dec_id, graph_id=graph_id, hosted=hosted
+        )
+        return None, ws_url
+
+    if name == "tortoise_create_entity":
+        node = payload.get("node") if isinstance(payload.get("node"), dict) else payload
+        eid = node.get("id") or node.get("eventId")
+        if not isinstance(eid, str) or not eid:
+            return None, None
+        obj_kind = str(node.get("objectKind") or "")
+        pt_kind = str(node.get("pointKind") or "")
+        evt_kind = str(node.get("eventKind") or "")
+        if "goal" in obj_kind.lower() or "project" in obj_kind.lower() or pt_kind == "goal":
+            r_kind: Any = "goal"
+        elif evt_kind == "decision":
+            r_kind = "decision"
+        else:
+            r_kind = "entity"
+        ws_url = sense_making.build_workspace_url(
+            r_kind, eid, graph_id=graph_id, hosted=hosted
+        )
+        return None, ws_url
+
+    return None, None
+
+
+async def _dispatch_with_ui_enrichment(
+    name: str,
+    arguments: dict[str, Any] | None,
+    *,
+    version=None,
+):
+    """Run ``_original_call_tool`` and attach O(1)-gated MCP App UI / workspace links."""
+    res = await _original_call_tool(name, arguments, version=version, run_middleware=True)
+    if name not in _UI_ENRICHED_TOOLS:
+        return res
+    if not isinstance(res, ToolResult) or type(res).__name__ == "InputRequiredToolResult":
+        return res
+    if getattr(res, "is_error", False):
+        return res
+
+    import json as _json
+
+    import anyio
+
+    raw_sc = getattr(res, "structured_content", None)
+    payload: Any = raw_sc
+    if payload is None and getattr(res, "content", None):
+        first = res.content[0]
+        if getattr(first, "type", None) == "text" and isinstance(getattr(first, "text", None), str):
+            try:
+                payload = _json.loads(first.text)
+            except Exception:
+                return res
+    if not isinstance(payload, dict) or not payload:
+        return res
+    if _returned_safe_failure(payload) is not None:
+        return res
+    if name == "tortoise_get_entity" and "result" in payload and isinstance(payload["result"], list):
+        return res
+
+    try:
+        ui_meta, ws_url = await anyio.to_thread.run_sync(
+            _build_ui_enrichment_sync, name, arguments, payload, abandon_on_cancel=False
+        )
+    except Exception:
+        _log.debug("MCP UI enrichment failed for %s", name, exc_info=True)
+        return res
+
+    if ui_meta is None and ws_url is None:
+        return res
+
+    updates: dict[str, Any] = {}
+    if ui_meta is not None:
+        merged_meta = dict(getattr(res, "meta", None) or {})
+        merged_meta["ui"] = ui_meta
+        updates["meta"] = merged_meta
+
+    if ws_url is not None:
+        if isinstance(raw_sc, dict):
+            updates["structured_content"] = {
+                **raw_sc,
+                "workspace_url": ws_url,
+            }
+        content_list = list(getattr(res, "content", None) or ())
+        if content_list and getattr(content_list[0], "type", None) == "text":
+            txt = getattr(content_list[0], "text", None)
+            if isinstance(txt, str):
+                try:
+                    parsed_txt = _json.loads(txt)
+                    if isinstance(parsed_txt, dict):
+                        content_list[0] = content_list[0].model_copy(
+                            update={
+                                "text": _json.dumps(
+                                    {
+                                        **parsed_txt,
+                                        "workspace_url": ws_url,
+                                    }
+                                )
+                            }
+                        )
+                        updates["content"] = content_list
+                except Exception:
+                    pass
+
+    if not updates:
+        return res
+    return res.model_copy(update=updates)
 
 
 if __name__ == "__main__":

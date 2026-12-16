@@ -8735,7 +8735,7 @@ def fetch_point_epistemic_state(graph, point_ids: list[str], *,
             # side.
             "  coalesce(n.isClosed, false), n.pipelineSlot"
         )
-        rows = graph.query(
+        rows = graph.ro_query(
             match + _decoration_return(columns, snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,

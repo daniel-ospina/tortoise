@@ -537,7 +537,14 @@ class TortoiseEP:
         """
         started = time.perf_counter()
         try:
-            return self.g.query(cypher, params=params).result_set
+            upper = cypher.upper()
+            is_write = any(
+                marker in upper
+                for marker in ("SET ", "CREATE ", "MERGE ", "DELETE ", "REMOVE ", "DETACH ")
+            )
+            if is_write:
+                return self.g.query(cypher, params=params).result_set
+            return self.g.ro_query(cypher, params=params).result_set
         except _ResponseError as exc:
             if not _is_query_timeout(exc):
                 raise
@@ -928,7 +935,7 @@ class TortoiseEP:
             "RETURN coalesce(n.posterior_alpha, n.ep_alpha, 1.0), "
             "       coalesce(n.posterior_beta, n.ep_beta, 1.0)"
         ):
-            rows = self.g.query(_q, params={"id": node_id}).result_set
+            rows = self.g.ro_query(_q, params={"id": node_id}).result_set
             if rows:
                 return (float(rows[0][0]), float(rows[0][1]))
         return (1.0, 1.0)
@@ -971,7 +978,7 @@ class TortoiseEP:
         _cache = getattr(self, '_msg_cache', None)
         if _cache is not None and key in _cache:
             return _cache[key]
-        rows = self.g.query(
+        rows = self.g.ro_query(
             f"MATCH (o:Point {{id:$oid}})-[r:{rel_type}]->(c) "
             f"WHERE {epistemic_disjunction('c')} AND c.id = $cid "
             "RETURN coalesce(r.msg_alpha, 0.0), coalesce(r.msg_beta, 0.0)",
@@ -1140,7 +1147,7 @@ class TortoiseEP:
             f"WHERE {epistemic_disjunction('c')} AND c.id = $cid "
             "RETURN coalesce(r.back_msg_alpha, 0.0), coalesce(r.back_msg_beta, 0.0)"
         ):
-            rows = self.g.query(
+            rows = self.g.ro_query(
                 _q, params={"oid": src_id, "cid": tgt_id}).result_set
             if rows:
                 break
@@ -1229,7 +1236,7 @@ class TortoiseEP:
             "RETURN coalesce(n.posterior_alpha, n.ep_alpha, 1.0), "
             "       coalesce(n.posterior_beta, n.ep_beta, 1.0)"
         ):
-            rows = self.g.query(_q, params={"id": claim_id}).result_set
+            rows = self.g.ro_query(_q, params={"id": claim_id}).result_set
             if rows:
                 break
         if not rows or rows[0][0] is None:
@@ -1591,7 +1598,7 @@ class TortoiseEP:
                         total_eta2 += mb
         else:
             for rel in ("IMPL", "NAND"):
-                rows = self.g.query(
+                rows = self.g.ro_query(
                     f"MATCH (o:Point)-[r:{rel}]->(c) "
                     f"WHERE {epistemic_disjunction('c')} AND c.id = $cid "
                     "RETURN coalesce(r.msg_alpha,0.0), coalesce(r.msg_beta,0.0)",
@@ -1600,7 +1607,7 @@ class TortoiseEP:
                 for ma, mb in rows:
                     total_eta1 += float(ma)
                     total_eta2 += float(mb)
-                rows = self.g.query(
+                rows = self.g.ro_query(
                     f"MATCH (a:Point)-[r:{rel}]->(b) "
                     "WHERE a.id = $cid "
                     f"AND {epistemic_disjunction('b')} "
@@ -3096,7 +3103,7 @@ class TortoiseEP:
                 # here, unmeasured there" disagreement — gets reintroduced by
                 # the next edit to either term.
                 conds.append(ep_measured_cypher("n"))
-            rows.extend(self.g.query(
+            rows.extend(self.g.ro_query(
                 f"MATCH (n:{_label}) "
                 "WHERE " + " AND ".join(conds) + " "
                 # ⛔ #11702 cycle 27: the 1.0 defaults are why a claim with NO

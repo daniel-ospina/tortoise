@@ -13561,7 +13561,7 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     _gate_limits = await _cp_offload(
         lambda: _org_node_sync_limits(org_id), op="org_node_limits")
     org = {
-        "org_id": org_id, "tier": row.get("tier") or "free",
+        "org_id": org_id, "tier": row.get("tier") or "free", "membership_role": _membership_role_for(memberships, org_id),
         "max_users": row.get("max_users") or lim["max_users_per_team"],
         "max_graphs": row.get("max_graphs") or lim["max_graphs_per_team"],
         "max_points": int(_mp) if _mp is not None else lim["max_graph_nodes"],
@@ -18974,14 +18974,14 @@ async def list_points(
         if kind not in allowed:
             raise HTTPException(status_code=400, detail=f"kind must be one of {sorted(allowed)}")
     _require_scope(org, "graphs:read", "list_points")
-    # #3718 (construction half of #4660): the per-request SDK is BUILT off the
-    # loop, not just used off it. In embedded mode `_make_sdk` probes the
-    # keepalive anchor (`_anchor_usable`) and may eagerly connect with the
-    # socket held, so an inline construction froze the loop on this handler's
-    # first statement even though the query below was already off-loaded. Same
-    # `_data_sdk_offloaded` twin the write lane uses (#3773) — it returns the
-    # identical SDK (`_data_sdk`), so only WHERE the call runs changes.
-    sdk = await _data_sdk_offloaded(org, attach_projection=True)
+
+    from tortoise import record_serve
+    from tortoise.cache_projection import CacheProjectionError
+    from tortoise.concept_cache import ConceptCache, expand_filter_kind_concept_ids
+    from tortoise.record_projection import RecordProjectionError, scope_connection
+
+    mode = record_serve.serve_mode()
+
     conditions = ["n.is_operator = false"]
     # #432 Task 2 / #689 / #13034: ended Points are EXCLUDED from the default
     # listing surface — tombstone contract: retrievable by id via
@@ -19009,59 +19009,212 @@ async def list_points(
     # governs what is delivered, so the route's ``le=1000`` stays the caller's
     # ceiling and no cap VALUE changes here (only its marking).
     params: dict = {"limit": limit + 1}
-    def _fetch_rows() -> list:
-        proj = sdk._get_proj()
-        q_conditions = list(conditions)
-        q_params = dict(params)
-        if kind:
-            _expanded = sdk._read_filter_kinds(kind)
-            _kcids = sdk._resolve_filter_kind_concept_ids(
-                proj, kind, entity_type="point",
-            )
-            if len(_expanded) == 1:
-                if _kcids:
-                    q_conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
-                    q_params["kcids"] = _kcids
-                else:
-                    q_conditions.append("n.pointKind = $kind")
-                q_params["kind"] = _expanded[0]
-            else:
-                if _kcids:
-                    q_conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
-                    q_params["kcids"] = _kcids
-                else:
-                    q_conditions.append("n.pointKind IN $kinds")
-                q_params["kinds"] = _expanded
-        if tag:
-            # Query via TAGGED edges to SKOS Topic :Concepts with downward
-            # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
-            _cids = sdk._resolve_filter_concept_ids(proj, tag)
-            _norm_tag = str(tag).strip().lower()
-            q_params["norm_tag"] = _norm_tag
-            if _cids:
-                tag_clause = "-[:TAGGED]->(tgt)"
-                q_conditions.append(
-                    "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
-                    "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
-                )
-                q_params["cids"] = _cids
-            else:
-                tag_clause = "-[:TAGGED]->(t:Tag)"
-                q_conditions.append("toLower(toString(t.name)) = $norm_tag")
-        else:
-            tag_clause = ""
-        query = (
-            f"MATCH (n:Point){tag_clause} WHERE "
-            + " AND ".join(q_conditions)
-            + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
-        )
-        return proj.g.query(query, params=q_params).result_set
 
-    # #3718 residual 2: the projection is SYNCHRONOUS FalkorDB (a blocking
-    # socket client) — `_get_proj()` opens/attaches it and `g.query` is the
-    # round trip — so BOTH ride one worker hand-off. #10602: on the dedicated,
-    # BOUNDED read lane rather than the shared default executor.
-    rows = await _read_offload(_fetch_rows, op="list_points")
+    raw_rows: list[dict] | None = None
+    fallback_reason: str | None = None
+
+    if mode != record_serve.MODE_OFF:
+        tenant = _resolve_record_tenant(org)
+        if tenant is None:
+            if mode == record_serve.MODE_RECORD:
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "this credential resolves no record tenant, so the "
+                        "read cannot be served from the record — absence "
+                        "is NOT established"
+                    ),
+                )
+            fallback_reason = record_serve.FALLBACK_RECORD_TENANT_UNRESOLVED
+        else:
+            def _record_refusal(exc=None):
+                if mode == record_serve.MODE_PREFER:
+                    never_ran = getattr(exc, "refused", False) is True
+                    return record_serve.CacheAnswerRequired(
+                        record_serve.FALLBACK_RECORD_LANE_REFUSED
+                        if never_ran
+                        else record_serve.FALLBACK_RECORD_BOUND_MISS
+                    )
+                return _record_read_unavailable()
+
+            def _fetch_record_rows() -> list[dict]:
+                from tortoise.sdk import _get_kind_expander
+
+                org_id, graph_id = tenant
+                expanded_kinds = None
+                reg_cache = None
+                if kind:
+                    expander = _get_kind_expander()
+                    expanded_kinds = expander.read_filter_kinds(kind)
+                    reg_cache = getattr(expander, "concept_cache", None)
+                conn = record_serve.open_record()
+                try:
+                    cur = scope_connection(conn, org_id)
+                    try:
+                        rec_cache = None
+                        kcids = None
+                        if kind or tag:
+                            rec_cache = record_serve.read_concept_cache(
+                                conn, org_id=org_id, graph_id=graph_id, cur=cur,
+                            )
+                        if kind:
+                            kcids = expand_filter_kind_concept_ids(
+                                kind,
+                                primary_cache=(
+                                    rec_cache
+                                    if getattr(rec_cache, "_concepts", None)
+                                    else None
+                                ),
+                                fallback_cache=reg_cache,
+                                entity_type="point",
+                            )
+                        return record_serve.read_points_filtered(
+                            conn,
+                            org_id=org_id,
+                            graph_id=graph_id,
+                            kind=kind,
+                            tag=tag,
+                            kind_concept_ids=kcids,
+                            expanded_kinds=expanded_kinds,
+                            limit=limit,
+                            cur=cur,
+                            concept_cache=rec_cache,
+                        )
+                    finally:
+                        with contextlib.suppress(Exception):
+                            cur.close()
+                except (
+                    record_serve.AnchorDidNotBind,
+                    CacheProjectionError,
+                    RecordProjectionError,
+                    record_serve.RecordServeError,
+                ):
+                    raise
+                except Exception as exc:
+                    raise record_serve.RecordUnavailable(
+                        f"list_points record read failed ({type(exc).__name__})"
+                    ) from exc
+                finally:
+                    with contextlib.suppress(Exception):
+                        conn.close()
+
+            try:
+                raw_rows = await _read_offload(
+                    _fetch_record_rows,
+                    op="list_points.record",
+                    unavailable=_record_refusal,
+                    timeout=record_read_timeout_s(),
+                )
+            except record_serve.CacheAnswerRequired as needed:
+                fallback_reason = needed.reason
+            except (record_serve.RecordUnavailable, record_serve.RecordReadBoundMiss) as e:
+                if mode == record_serve.MODE_RECORD:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=(
+                            f"the record could not answer this read "
+                            f"({e}) — absence is NOT established"
+                        ),
+                    ) from e
+                fallback_reason = (
+                    record_serve.FALLBACK_RECORD_BOUND_MISS
+                    if isinstance(e, record_serve.RecordReadBoundMiss)
+                    else record_serve.FALLBACK_RECORD_UNAVAILABLE
+                )
+            except (record_serve.RecordServeError, CacheProjectionError, RecordProjectionError) as e:
+                raise HTTPException(status_code=500, detail=str(e)) from e
+
+    if raw_rows is None:
+        # #3718 (construction half of #4660): the per-request SDK is BUILT off the
+        # loop, not just used off it. In embedded mode `_make_sdk` probes the
+        # keepalive anchor (`_anchor_usable`) and may eagerly connect with the
+        # socket held, so an inline construction froze the loop on this handler's
+        # first statement even though the query below was already off-loaded. Same
+        # `_data_sdk_offloaded` twin the write lane uses (#3773) — it returns the
+        # identical SDK (`_data_sdk`), so only WHERE the call runs changes.
+        sdk = await _data_sdk_offloaded(org, attach_projection=True)
+
+        def _fetch_rows() -> list:
+            from tortoise.sdk import _get_kind_expander
+
+            proj = sdk._get_proj()
+            q_conditions = list(conditions)
+            q_params = dict(params)
+            if kind:
+                _expanded = sdk._read_filter_kinds(kind)
+                if fallback_reason is not None:
+                    proj_cache = None
+                    if getattr(proj, "g", None) is not None:
+                        with contextlib.suppress(Exception):
+                            loaded = ConceptCache.snapshot_for_projection(proj)
+                            if getattr(loaded, "_concepts", None):
+                                proj_cache = loaded
+                    reg_cache = None
+                    with contextlib.suppress(Exception):
+                        reg_cache = _get_kind_expander().concept_cache
+                    _kcids = expand_filter_kind_concept_ids(
+                        kind,
+                        primary_cache=proj_cache,
+                        fallback_cache=reg_cache,
+                        entity_type="point",
+                    )
+                else:
+                    _kcids = sdk._resolve_filter_kind_concept_ids(
+                        proj, kind, entity_type="point",
+                    )
+                if len(_expanded) == 1:
+                    if _kcids:
+                        q_conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                        q_params["kcids"] = _kcids
+                    else:
+                        q_conditions.append("n.pointKind = $kind")
+                    q_params["kind"] = _expanded[0]
+                else:
+                    if _kcids:
+                        q_conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
+                        q_params["kcids"] = _kcids
+                    else:
+                        q_conditions.append("n.pointKind IN $kinds")
+                    q_params["kinds"] = _expanded
+            if tag:
+                # Query via TAGGED edges to SKOS Topic :Concepts with downward
+                # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
+                if fallback_reason is not None:
+                    _cids = sorted(
+                        ConceptCache.snapshot_for_projection(proj).resolve_filter_concepts_for_label(tag)
+                    )
+                else:
+                    _cids = sdk._resolve_filter_concept_ids(proj, tag)
+                _norm_tag = str(tag).strip().lower()
+                q_params["norm_tag"] = _norm_tag
+                if _cids:
+                    tag_clause = "-[:TAGGED]->(tgt)"
+                    q_conditions.append(
+                        "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
+                        "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
+                    )
+                    q_params["cids"] = _cids
+                else:
+                    tag_clause = "-[:TAGGED]->(t:Tag)"
+                    q_conditions.append("toLower(toString(t.name)) = $norm_tag")
+            else:
+                tag_clause = ""
+            query = (
+                f"MATCH (n:Point){tag_clause} WHERE "
+                + " AND ".join(q_conditions)
+                + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+            )
+            return proj.g.query(query, params=q_params).result_set
+
+        # #3718 residual 2: the projection is SYNCHRONOUS FalkorDB (a blocking
+        # socket client) — `_get_proj()` opens/attaches it and `g.query` is the
+        # round trip — so BOTH ride one worker hand-off. #10602: on the dedicated,
+        # BOUNDED read lane rather than the shared default executor.
+        rows = await _read_offload(_fetch_rows, op="list_points")
+        if fallback_reason is not None:
+            record_serve.note_fallback(fallback_reason)
+        raw_rows = [r[0] for r in rows]
+
     # The candidate set AS THE PROBE CAN SEE IT — capped at ``limit+1``, so the
     # population is BOUNDED, while the VERDICT (``candidates > returned``) is
     # decided rather than estimated: it is true iff the store held more rows
@@ -19069,14 +19222,14 @@ async def list_points(
     # That boundedness is why ``exact=False`` below and why ``total_available``
     # is withheld — publishing ``limit+1`` as a total is a lower bound wearing a
     # total's clothes (``truncation.py``). Do NOT pass ``exact=True`` here.
-    candidates = len(rows)
+    candidates = len(raw_rows)
     results = []
-    for r in rows[:limit]:
+    for raw in raw_rows[:limit]:
         # #15444: `properties(n)` is the STORAGE shape, not the wire shape —
         # a :Point row carries its stored vector whenever the embedder was
         # armed. Project through the same rule as the search door (#15429)
         # so an embedding (and its bookkeeping) never leaves this list route.
-        d = _drop_vector_props(r[0])
+        d = _drop_vector_props(raw)
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
         results.append(d)
@@ -42783,142 +42936,257 @@ def _org_graph_name(org_node: dict, org_id: str) -> str:
         ) from exc
 
 
-def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
+def _tortoise_export_from_record_snapshot(
+    snap: dict,
+) -> tuple[dict, list[dict], list[dict], list[dict]]:
+    """Convert a Postgres record snapshot into the ``format=tortoise`` lists.
+
+    ⛔ THE RECORD IS THE AUTHORITY ON A RECORD-READING RUNG (#16501). The
+    ``format=tortoise`` export used to scan FalkorDB for nodes/edges while taking
+    only ``events`` from ``public.graph_event``, so an evicted / ``record_only``
+    node and every SKOS ``ConceptScheme``/``Concept``/edge the cache did not hold
+    silently vanished from the artifact while ``format=jsonld``/``turtle``
+    (``export_snapshot_from_record``) carried them.
+
+    Emits the SAME shape the FalkorDB scan does: ``(summary, points, entities,
+    edges)``. Bookkeeping/pin nodes from the snapshot (``Meta`` type pins and
+    source-edit bindings the projection materializes for native restores) are
+    excluded, ``Point.pointKind`` is renamed to ``kind`` for the export contract,
+    ``skos_schemes`` rows become ``:ConceptScheme`` entities via the ONE
+    normalizer restore uses (``hosted_backup._extract_extra_skos_schemes``), and
+    record edges are mapped back to the same
+    ``(source, source_labels, type, target, target_labels, properties)`` shape the
+    Cypher edge query produced.
+    """
+    from tortoise.export_formats import _is_type_pin
+    from tortoise.hosted_backup import _extract_extra_skos_schemes
+
+    summary = {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": 0}
+    points: list[dict] = []
+    entities: list[dict] = []
+    edges: list[dict] = []
+    node_coords: dict[int, tuple[list[str], str | None]] = {}
+    existing_entries: list[tuple[list[str], dict]] = []
+    for node in snap.get("nodes") or ():
+        labels = list(node.get("labels") or [])
+        props = dict(node.get("props") or {})
+        identity = None
+        for key in ("id", "eventId", "url", "name"):
+            val = props.get(key)
+            if val:
+                identity = str(val)
+                break
+        if node.get("dump_id") is not None:
+            node_coords[node["dump_id"]] = (labels, identity)
+        if _is_export_skip_node(labels, props):
+            # #1625 bookkeeping — excluded from BOTH the entity list and the
+            # node count, exactly as on the graph rung.
+            continue
+        if _is_type_pin(labels, props) or (
+            "Meta" in labels and str(props.get("key") or "").startswith("skos:")
+        ):
+            # The snapshot's Meta pin nodes (`skos:Point:`/`skos:SourceEdit:`/…)
+            # are restore-time state for full native restores; scoped exports omit
+            # them (and they must not leak into `entities` as user content).
+            continue
+        summary["nodes"] += 1
+        if "Point" in labels:
+            d = props
+            if "pointKind" in d:
+                d["kind"] = d.pop("pointKind")
+            points.append(d)
+            summary["points"] += 1
+        else:
+            entities.append({"labels": labels, **props})
+            summary["entities"] += 1
+        existing_entries.append((labels, props))
+    for scheme in _extract_extra_skos_schemes(snap, existing_entries):
+        entities.append({"labels": ["ConceptScheme"], **scheme})
+        summary["nodes"] += 1
+        summary["entities"] += 1
+    for edge in snap.get("edges") or ():
+        src = node_coords.get(edge.get("src"))
+        dst = node_coords.get(edge.get("dst"))
+        if src is None or dst is None:
+            continue
+        edges.append({
+            "source": src[1],
+            "source_labels": src[0],
+            "type": edge.get("type"),
+            "target": dst[1],
+            "target_labels": dst[0],
+            "properties": dict(edge.get("props") or {}),
+        })
+        summary["edges"] += 1
+    return summary, points, entities, edges
+
+
+def _export_graph_snapshot(
+    graph_name: str,
+    org_id: str | None = None,
+    *,
+    record_graph_id: str | None = None,
+):
     """Sync full-graph dump for export (run via asyncio.to_thread — heavy
     read that must not block the event loop, #310 webhook precedent).
 
     Returns (summary, points, entities, events, edges). Events are kept in
     seq order; the caller truncates to the newest window.
 
+    ⛔ ON A RECORD-READING RUNG THE WHOLE SNAPSHOT COMES FROM POSTGRES (#16501).
+    ``format=tortoise`` used to take only ``events`` from ``public.graph_event``
+    and scan FalkorDB for every Point/entity/edge — silently dropping evicted /
+    ``record_only`` rows and every SKOS ConceptScheme/Concept/edge the cache did
+    not hold, while ``format=jsonld``/``turtle`` (the same record) carried them.
+    Now the record answers nodes, SKOS schemes, edges AND events, and ZERO
+    FalkorDB ``MATCH`` scans run on that rung.
+
     ``org_id`` exists for ONE reason (#13094 PR 1): on a record-reading rung the
-    events come from `public.graph_event`, whose table is tenant-scoped, and this
-    function builds its SDK from a graph NAME and therefore binds no record
-    tenant. Without it, `resolve_tenant_for_proj` answers ``None`` on a
-    multi-tenant box, the record arm never runs, and the export falls back to the
-    graph — which on ``record_only``/post-strip ships ``events: []`` with no
-    error. For a portability/DR endpoint that is the worst possible silent
-    answer, so it is bound here and REFUSED below rather than emptied.
+    rows come from tenant-scoped record tables, and this function builds its SDK
+    from a graph NAME and therefore binds no record tenant. Without it,
+    `resolve_tenant_for_proj` answers ``None`` on a multi-tenant box, the record
+    arm never runs, and the export falls back to the graph — which on
+    ``record_only``/post-strip ships ``events: []`` with no error. For a
+    portability/DR endpoint that is the worst possible silent answer, so it is
+    bound here and REFUSED below rather than emptied.
+
+    ``record_graph_id`` is the caller's RESOLVED record graph id (#16501): both
+    export routes know whether the request named a graph (``export_graph`` with a
+    custom graph) or resolved the org's current default (``export_org`` /
+    ``export_graph("default")``), and supplying it here is what keeps a named
+    graph's export from exporting the default graph's rows by accident.
     """
     sdk = _make_sdk(graph_name=graph_name)
-    proj = sdk._get_proj()
-    g = proj.g
-    summary = {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": 0}
-    points: list[dict] = []
-    entities: list[dict] = []
-    events: list[dict] = []
-    edges: list[dict] = []
-    # #13094 PR 1 — on a record-reading rung the feed lives in
-    # `public.graph_event`, so the export's events come from there. `record_events`
-    # stays None when the rung is GRAPH-reading (the graph scan below then answers
-    # exactly as before), and on a record rung with no resolvable tenant this
-    # RAISES rather than emptying the feed — see the refusal below.
-    record_events: list[dict] | None = None
-    record_total = 0
-    from tortoise import event_record as _event_record
+    try:
+        proj = sdk._get_proj()
+        summary = {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": 0}
+        points: list[dict] = []
+        entities: list[dict] = []
+        events: list[dict] = []
+        edges: list[dict] = []
+        from tortoise import event_record as _event_record
 
-    if _event_record.reads_from_record():
-        _tenant = _event_record.resolve_tenant_for_proj(proj)
-        if _tenant is None and org_id:
-            # The SDK was built from a graph NAME, so it carried no tenant. Bind
-            # the org's own pair the way every other default-graph lane does, then
-            # re-resolve — the binding is what puts it on the projection.
-            _bind_default_graph_record_tenant(sdk, org_id)
-            _tenant = _event_record.resolve_tenant_for_proj(proj)
-        if _tenant is None:
-            # ⛔ REFUSED, NOT EMPTIED. `record_only`/post-strip has no graph rows
-            # to fall back to, so the graph scan below would ship a confident
-            # `events: []` — the one serving reader in this change that would
-            # answer "unknown" as "none". `export_org` maps a raise to a 500.
-            raise RuntimeError(
-                "this deployment reads the change feed from the RECORD "
-                f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) "
-                "and no (org_id, graph_id) tenant is resolvable for the export — "
-                "an empty event list would be indistinguishable from an empty "
-                "feed (#13094)")
-        if org_id is not None and _tenant[0] != org_id:
-            # ⛔ CROSS-TENANT REFUSAL (#16189), the `format=tortoise` twin of the
-            # portable arm's guard (#15704). The resolved tenant can be the
-            # process-AMBIENT `TORTOISE_RECORD_ORG_ID` pair; on a box that set it
-            # and also serves a second org that is a WRONG tenant which fails
-            # silently, and the export would carry org X's change feed under org
-            # A's authenticated body and audit row.
-            raise RuntimeError(
-                "the resolved record tenant "
-                f"({_tenant[0]!r}, {_tenant[1]!r}) is NOT the authenticated "
-                f"org {org_id!r} — refusing to export another tenant's graph "
-                "(#16189)"
-            )
-        if _tenant is not None:
+        if _event_record.reads_from_record():
+            if record_graph_id is not None:
+                tenant = (org_id, record_graph_id) if org_id else None
+            else:
+                try:
+                    tenant = _event_record.resolve_tenant_for_proj(proj)
+                    if tenant is None and org_id:
+                        # The SDK was built from a graph NAME, so it carried no
+                        # tenant. Bind the org's own pair the way every other
+                        # default-graph lane does, then re-resolve — the binding is
+                        # what puts it on the projection.
+                        _bind_default_graph_record_tenant(sdk, org_id)
+                        tenant = _event_record.resolve_tenant_for_proj(proj)
+                except Exception as exc:
+                    _raise_503_if_cp_outage(exc)
+                    raise
+            if tenant is None:
+                # ⛔ REFUSED, NOT EMPTIED. `record_only`/post-strip has no graph
+                # rows to fall back to, so a graph scan would ship a confident
+                # empty artifact — the one serving reader in this change that
+                # would answer "unknown" as "none". The routes map a raise to a
+                # classified 500.
+                raise RuntimeError(
+                    "this deployment reads the record as its System of Record "
+                    f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) "
+                    "and no (org_id, graph_id) tenant is resolvable for the export — "
+                    "an empty artifact would be indistinguishable from an empty "
+                    "graph (#13094)")
+            if org_id is not None and tenant[0] != org_id:
+                # ⛔ CROSS-TENANT REFUSAL (#16189), the `format=tortoise` twin of
+                # the portable arm's guard (#15704). The resolved tenant can be
+                # the process-AMBIENT `TORTOISE_RECORD_ORG_ID` pair; on a box that
+                # set it and also serves a second org that is a WRONG tenant which
+                # fails silently, and the export would carry org X's rows under org
+                # A's authenticated body and audit row.
+                raise RuntimeError(
+                    "the resolved record tenant "
+                    f"({tenant[0]!r}, {tenant[1]!r}) is NOT the authenticated "
+                    f"org {org_id!r} — refusing to export another tenant's graph "
+                    "(#16189)"
+                )
+            tenant_org, tenant_graph = tenant
             # ⛔ THE COVERAGE GATE (`#15857`). An export is a DR/portability
-            # artefact: an `events` list read from an uncovered record is not a
+            # artefact: an artifact read from an uncovered record is not a
             # degraded export, it is a WRONG one that a restore would copy. The
             # gate runs on the export's own projection, so it measures the same
             # tenant the rows come from.
-            _event_record.require_record_coverage(proj, tenant=_tenant)
+            _event_record.require_record_coverage(
+                proj, tenant=(tenant_org, tenant_graph)
+            )
+            from tortoise.export import export_snapshot_from_record
+
             _conn = _event_record.open_record_for_read()
             try:
                 record_events, record_total = _event_record.record_recent_events(
-                    _conn, org_id=_tenant[0], graph_id=_tenant[1],
+                    _conn, org_id=tenant_org, graph_id=tenant_graph,
                     limit=_EXPORT_MAX_EVENTS)
+                snap = export_snapshot_from_record(
+                    _conn, tenant_org, tenant_graph,
+                    graph_name=graph_name, allow_empty=True)
             finally:
                 with suppress(Exception):
                     _conn.close()
-    for labels, props in g.query(
-        "MATCH (n) RETURN labels(n), properties(n)"
-    ).result_set:
-        labels = list(labels or [])
-        props_dict = dict(props or {})
-        if _is_export_skip_node(labels, props_dict):
-            # internal bookkeeping (GraphEventMeta/TeamMeta/EpMeta + the R2/R3
-            # FTS-migration Meta markers) — excluded from BOTH the entity list
-            # and the node count (#1625)
-            continue
-        if record_events is not None and "GraphEvent" in labels:
-            # #13094 PR 1: the RECORD answered the events, so a residual graph
-            # node is NOT a second copy to report — counting it would double-count
-            # the feed (`events`) and inflate `nodes` with a label the cutover
-            # retired. Filtered here rather than in `_is_export_skip_node` because
-            # that predicate is about bookkeeping nodes on BOTH rungs.
-            continue
-        summary["nodes"] += 1
-        if "Point" in labels:
-            d = props_dict
-            if "pointKind" in d:
-                d["kind"] = d.pop("pointKind")
-            points.append(d)
-            summary["points"] += 1
-        elif "GraphEvent" in labels:
-            d = dict(props or {})
-            payload = d.get("payload")
-            if isinstance(payload, str):
-                try:  # noqa: SIM105
-                    d["payload"] = _json.loads(payload)
-                except Exception:
-                    pass
-            events.append(d)
-            summary["events"] += 1
-        else:
-            entities.append({"labels": labels, **dict(props or {})})
-            summary["entities"] += 1
-    for src_labels, src_id, rel_type, tgt_labels, tgt_id, rel_props in g.query(
-        "MATCH (a)-[r]->(b) RETURN labels(a), coalesce(a.id, a.name), "
-        "type(r), labels(b), coalesce(b.id, b.name), properties(r)"
-    ).result_set:
-        edges.append({
-            "source": src_id, "source_labels": list(src_labels or []),
-            "type": rel_type, "target": tgt_id,
-            "target_labels": list(tgt_labels or []),
-            "properties": dict(rel_props or {}),
-        })
-        summary["edges"] += 1
-    if record_events is not None:
-        events = record_events
-        summary["events"] = len(events)
-        if record_total > len(events):
-            # Only when the window actually truncated: the untruncated summary
-            # then stays byte-identical to the graph path's.
-            summary["events_total"] = record_total
-    return summary, points, entities, events, edges
+            summary, points, entities, edges = _tortoise_export_from_record_snapshot(
+                snap
+            )
+            events = record_events
+            summary["events"] = len(events)
+            if record_total > len(events):
+                # Only when the window actually truncated: the untruncated summary
+                # then stays byte-identical to the graph path's.
+                summary["events_total"] = record_total
+            return summary, points, entities, events, edges
+
+        g = proj.g
+        for labels, props in g.query(
+            "MATCH (n) RETURN labels(n), properties(n)"
+        ).result_set:
+            labels = list(labels or [])
+            props_dict = dict(props or {})
+            if _is_export_skip_node(labels, props_dict):
+                # internal bookkeeping (GraphEventMeta/TeamMeta/EpMeta + the R2/R3
+                # FTS-migration Meta markers) — excluded from BOTH the entity list
+                # and the node count (#1625)
+                continue
+            summary["nodes"] += 1
+            if "Point" in labels:
+                d = props_dict
+                if "pointKind" in d:
+                    d["kind"] = d.pop("pointKind")
+                points.append(d)
+                summary["points"] += 1
+            elif "GraphEvent" in labels:
+                d = dict(props or {})
+                payload = d.get("payload")
+                if isinstance(payload, str):
+                    try:  # noqa: SIM105
+                        d["payload"] = _json.loads(payload)
+                    except Exception:
+                        pass
+                events.append(d)
+                summary["events"] += 1
+            else:
+                entities.append({"labels": labels, **dict(props or {})})
+                summary["entities"] += 1
+        for src_labels, src_id, rel_type, tgt_labels, tgt_id, rel_props in g.query(
+            "MATCH (a)-[r]->(b) RETURN labels(a), coalesce(a.id, a.name), "
+            "type(r), labels(b), coalesce(b.id, b.name), properties(r)"
+        ).result_set:
+            edges.append({
+                "source": src_id, "source_labels": list(src_labels or []),
+                "type": rel_type, "target": tgt_id,
+                "target_labels": list(tgt_labels or []),
+                "properties": dict(rel_props or {}),
+            })
+            summary["edges"] += 1
+        return summary, points, entities, events, edges
+    finally:
+        if sdk is not None:
+            with suppress(Exception):
+                sdk.close()
 
 
 def _safe_export_filename_part(value: str) -> str:
@@ -43421,8 +43689,22 @@ async def export_org(
         )
 
     try:
+        # #16501 — the `format=tortoise` arm resolves the record graph id the same
+        # way the portable arm above does, so the record-rung snapshot reads the
+        # org's CURRENT default graph rather than falling back to the tenant
+        # resolver (or the graph cache).
+        from tortoise import event_record as _event_record
+
+        record_graph_id: str | None = None
+        if _event_record.reads_from_record():
+            record_graph_id = await asyncio.to_thread(
+                _resolve_default_record_graph_id_sync, org_id
+            )
+        snapshot_kwargs = (
+            {"record_graph_id": record_graph_id} if record_graph_id else {}
+        )
         summary, points, entities, events, edges = await asyncio.to_thread(
-            _export_graph_snapshot, live, org_id
+            _export_graph_snapshot, live, org_id, **snapshot_kwargs
         )
     except HTTPException:
         raise
@@ -43594,8 +43876,25 @@ async def export_graph(
         )
 
     try:
+        # #16501 — on a record-reading rung pass the RESOLVED graph id: a named
+        # custom graph must export ITS OWN rows (never the default graph's), and
+        # the literal `default` resolves the org's current default graph id the
+        # same way the portable arm above does.
+        from tortoise import event_record as _event_record
+
+        record_graph_id: str | None = None
+        if _event_record.reads_from_record():
+            if graph_id == "default":
+                record_graph_id = await asyncio.to_thread(
+                    _resolve_default_record_graph_id_sync, org_id
+                )
+            else:
+                record_graph_id = graph_id
+        snapshot_kwargs = (
+            {"record_graph_id": record_graph_id} if record_graph_id else {}
+        )
         summary, points, entities, events, edges = await asyncio.to_thread(
-            _export_graph_snapshot, namespace, org_id
+            _export_graph_snapshot, namespace, org_id, **snapshot_kwargs
         )
     except HTTPException:
         raise
@@ -62584,3 +62883,14 @@ def _gotrue_path_segment(user_id: str) -> str:
     if "/" in user_id or "\\" in user_id or user_id in (".", ".."):
         raise RuntimeError("auth-service user id is not a single path segment")
     return quote(user_id, safe="")
+
+
+# ── Sense-Making UI (#15703): end-of-module mount (zero cite-census shift) ─────
+from tortoise.sense_making_routes import (  # noqa: E402
+    _membership_role_for,
+)
+from tortoise.sense_making_routes import (  # noqa: E402
+    router as _sense_making_router,
+)
+
+app.include_router(_sense_making_router)

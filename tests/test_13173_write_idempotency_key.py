@@ -906,6 +906,15 @@ def test_mcp_504_wait_bound_refusal_then_keyed_replay(
             mcp.tortoise_create_point, **arguments)
 
     monkeypatch.setattr(mcp, "_original_call_tool", _dispatch)
+    outcome_fps: list[str] = []
+
+    def _capture_outcome(*args, **kwargs):
+        outcome_fps.append(kwargs.get("idempotency_fingerprint", ""))
+
+    monkeypatch.setattr(
+        mcp, "_emit_mcp_wait_bound_outcome_off_loop", _capture_outcome)
+    monkeypatch.setattr(
+        mcp, "_emit_mcp_wait_bound_breach_off_loop", _capture_outcome)
     args = {"kind": "statement", "content": "mcp 504 keyed",
             "dedup": False, "idempotency_key": "mcp-key-504"}
 
@@ -926,6 +935,10 @@ def test_mcp_504_wait_bound_refusal_then_keyed_replay(
         assert "error" not in r2, r2
         assert r1["id"] == r2["id"]
         assert _point_count(sdk) == 1, "MCP 504 replay minted a duplicate Point"
+        assert any(outcome_fps), (
+            "MCP wait-bound telemetry fingerprint is empty for a tool-argument key")
+        assert "mcp-key-504" not in repr(outcome_fps), (
+            "raw idempotency_key leaked into telemetry")
     finally:
         mcp._pending_mcp_wait_bound.clear()
 
@@ -958,6 +971,18 @@ def test_quota_refused_keyed_write_releases_claim_and_is_retryable(
         assert _point_count(sdk) == 1
     finally:
         sdk.close()
+
+
+def test_retired_create_point_shim_schema_exposes_idempotency_key():
+    from tortoise import mcp_server as ms
+    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY
+
+    assert any(e.name == "tortoise_create_point"
+               for e in RETIRED_TOOL_REGISTRY)
+    shim = ms._RETIRED_SHIMS["tortoise_create_point"]
+    props = shim.parameters["properties"]
+    assert "idempotency_key" in props, (
+        "the served retired-shim schema for tortoise_create_point lost the key")
 
 
 # ── (f) wait-bound retry safety for keyed writes ─────────────────────────

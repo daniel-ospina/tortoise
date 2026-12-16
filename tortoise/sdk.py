@@ -17925,15 +17925,29 @@ class TortoiseSDK:
     # ── Core CRUD ─────────────────────────────────────────────────
 
     def _get_concept_resolver(self, proj: FalkorProjection | None = None):
-        """Build a ConceptResolver backed by this graph's ConceptCache (#15782)."""
+        """Build a ConceptResolver backed by this graph's ConceptCache (#15782, #16500)."""
         from .concept_cache import ConceptCache
         from .concept_resolver import ConceptResolver
         from .record_projection import scope_connection
-        from .record_serve import open_record
+        from .record_serve import note_fallback, open_record, read_concept_cache
         from .record_writer import record_dsn, record_tenant_effective
 
-        proj = proj or self._get_proj()
-        cache = ConceptCache.snapshot_for_projection(proj)
+        served, rec_cache, fallback_reason = self._record_serve_skos_read(
+            "_get_concept_resolver",
+            lambda conn, cur, org_id, graph_id: read_concept_cache(
+                conn, org_id=org_id, graph_id=graph_id, cur=cur,
+            ),
+        )
+        if served:
+            cache = rec_cache
+            shared_snapshot = False
+        else:
+            proj = proj or self._get_proj()
+            cache = ConceptCache.snapshot_for_projection(proj)
+            shared_snapshot = True
+            if fallback_reason is not None:
+                note_fallback(fallback_reason)
+
         vecs = getattr(self, "_concept_vectors", None)
         if vecs is None:
             vecs = {}
@@ -17971,7 +17985,7 @@ class TortoiseSDK:
 
         return ConceptResolver(
             cache,
-            shared_snapshot=True,
+            shared_snapshot=shared_snapshot,
             in_memory_vectors=vecs,
             org_id=org_id,
             graph_id=graph_id,
@@ -18779,6 +18793,72 @@ class TortoiseSDK:
             finally:
                 with contextlib.suppress(Exception):
                     cur.close()
+
+    def _record_serve_skos_read(self, op: str, fn) -> tuple[bool, Any, str | None]:
+        """Run a Postgres SKOS/tag record read under ``TORTOISE_RECORD_SERVE`` (#16500).
+
+        Returns ``(served_by_record, value, fallback_reason)``:
+        - ``MODE_OFF``: ``(False, None, None)`` without touching Postgres.
+        - ``MODE_PREFER``: tries Postgres first via :meth:`_scoped_pg_record`; on
+          unarmed scope / ``RecordUnavailable`` / timeout returns
+          ``(False, None, reason)`` so the caller falls back to FalkorDB and
+          records ``note_fallback(reason)`` after the cache answers.
+        - ``MODE_RECORD``: fails closed without consulting FalkorDB.
+        """
+        from .cache_projection import CacheProjectionError
+        from .record_projection import RecordProjectionError
+        from .record_serve import (
+            FALLBACK_RECORD_BOUND_MISS,
+            FALLBACK_RECORD_TENANT_UNRESOLVED,
+            FALLBACK_RECORD_UNAVAILABLE,
+            MODE_OFF,
+            MODE_RECORD,
+            AnchorDidNotBind,
+            RecordReadBoundMiss,
+            RecordServeError,
+            RecordUnavailable,
+            serve_mode,
+        )
+
+        mode = serve_mode()
+        if mode == MODE_OFF:
+            return False, None, None
+
+        scope = self._pg_record_scope()
+        if scope is None:
+            if mode == MODE_RECORD:
+                raise RecordServeError(
+                    f"{op}: TORTOISE_RECORD_SERVE=record requires an armed Postgres "
+                    "record scope (DSN + tenant) — cannot fall back to FalkorDB"
+                )
+            return False, None, FALLBACK_RECORD_TENANT_UNRESOLVED
+
+        org_id, graph_id = scope
+        try:
+            with self._scoped_pg_record(org_id) as (conn, cur):
+                return True, fn(conn, cur, org_id, graph_id), None
+        except (AnchorDidNotBind, CacheProjectionError, RecordProjectionError):
+            raise
+        except (RecordReadBoundMiss, TimeoutError) as exc:
+            if mode == MODE_RECORD:
+                raise RecordUnavailable(
+                    f"{op}: record read timed out ({type(exc).__name__}) — "
+                    "in 'record' mode there is no cache branch"
+                ) from exc
+            return False, None, FALLBACK_RECORD_BOUND_MISS
+        except RecordUnavailable:
+            if mode == MODE_RECORD:
+                raise
+            return False, None, FALLBACK_RECORD_UNAVAILABLE
+        except RecordServeError:
+            raise
+        except Exception as exc:
+            if mode == MODE_RECORD:
+                raise RecordUnavailable(
+                    f"{op}: record read failed ({type(exc).__name__}) — "
+                    "in 'record' mode there is no cache branch"
+                ) from exc
+            return False, None, FALLBACK_RECORD_UNAVAILABLE
 
     def _mark_cache_skipped_write(self) -> None:
         """Durably mark that this journal holds writes skipped from FalkorDB (#16385)."""
@@ -39826,9 +39906,19 @@ class TortoiseSDK:
         ]
 
     def _list_tags(self) -> list[dict]:
-        """All live Topic Concepts (plus any un-migrated legacy :Tag nodes) (#15782)."""
+        """All live Topic Concepts (plus any un-migrated legacy :Tag nodes) (#15782, #16500)."""
         from .concept_cache import DEFAULT_TOPIC_SCHEME_ID, _ro_query
         from .ids import normalize_tag_name
+        from .record_serve import note_fallback, read_topic_tags
+
+        served, pg_tags, fallback_reason = self._record_serve_skos_read(
+            "_list_tags",
+            lambda conn, cur, org_id, graph_id: read_topic_tags(
+                conn, org_id=org_id, graph_id=graph_id, cur=cur,
+            ),
+        )
+        if served:
+            return pg_tags
 
         proj = self._get_proj()
         _ro_q = _ro_query(proj.g)
@@ -39900,7 +39990,7 @@ class TortoiseSDK:
                     by_label[norm] = entry
 
         entries.sort(key=lambda item: str(item["name"] or ""))
-        return [
+        out = [
             {
                 "name": e["name"],
                 "count": len(e["eids"]),
@@ -39909,13 +39999,31 @@ class TortoiseSDK:
             }
             for e in entries
         ]
+        if fallback_reason is not None:
+            note_fallback(fallback_reason)
+        return out
 
     def _resolve_filter_concept_ids(self, proj: FalkorProjection, tag: str) -> list[str]:
-        """Resolve *tag* to downward ``BROADER*`` + ``EXACT_MATCH`` live Concept IDs (#15782)."""
+        """Resolve *tag* to downward ``BROADER*`` + ``EXACT_MATCH`` live Concept IDs (#15782, #16500)."""
         from .concept_cache import ConceptCache
+        from .record_serve import note_fallback, read_concept_cache
+
+        served, pg_cids, fallback_reason = self._record_serve_skos_read(
+            "_resolve_filter_concept_ids",
+            lambda conn, cur, org_id, graph_id: sorted(
+                read_concept_cache(
+                    conn, org_id=org_id, graph_id=graph_id, cur=cur,
+                ).resolve_filter_concepts_for_label(tag)
+            ),
+        )
+        if served:
+            return pg_cids
 
         cache = ConceptCache.snapshot_for_projection(proj)
-        return sorted(cache.resolve_filter_concepts_for_label(tag))
+        out = sorted(cache.resolve_filter_concepts_for_label(tag))
+        if fallback_reason is not None:
+            note_fallback(fallback_reason)
+        return out
 
     def _resolve_filter_kind_concept_ids(
         self,
@@ -39924,109 +40032,105 @@ class TortoiseSDK:
         *,
         entity_type: str | None = None,
     ) -> list[str]:
-        """Resolve *kind_or_kinds* to downward SKOS Concept IDs (#15784).
+        """Resolve *kind_or_kinds* to downward SKOS Concept IDs (#15784, #16500).
 
-        Consults the live projection's :class:`ConceptCache` first (so runtime
-        narrower sub-kinds are included) and falls back to the registry's static
-        ``concept_cache`` when the projection holds no type-scheme nodes yet.
-        Expands downward ONLY (``narrower*`` + ``EXACT_MATCH``, #11679).
+        Consults Postgres ``ConceptCache`` under ``TORTOISE_RECORD_SERVE=prefer|record``
+        (or the live projection's :class:`ConceptCache` in ``off`` / fallback)
+        and combines with the registry's static ``concept_cache``. Expands
+        downward ONLY (``narrower*`` + ``EXACT_MATCH``, #11679).
         """
-        from .concept_cache import ConceptCache
-        from .skos_kind_resolver import resolve_kind_concept_id
+        from .concept_cache import ConceptCache, expand_filter_kind_concept_ids
+        from .record_serve import note_fallback, read_concept_cache
 
         raw_list = [kind_or_kinds] if isinstance(kind_or_kinds, str) else list(kind_or_kinds)
         cleaned = [k.strip() for k in raw_list if isinstance(k, str) and k.strip()]
         if not cleaned:
             return []
 
-        proj_cache: ConceptCache | None = None
-        if isinstance(proj, FalkorProjection) and getattr(proj, "g", None) is not None:
-            try:
-                loaded = ConceptCache.snapshot_for_projection(proj)
-                if getattr(loaded, "_concepts", None):
-                    proj_cache = loaded
-            except Exception:
-                proj_cache = None
+        served, rec_cache, fallback_reason = self._record_serve_skos_read(
+            "_resolve_filter_kind_concept_ids",
+            lambda conn, cur, org_id, graph_id: read_concept_cache(
+                conn, org_id=org_id, graph_id=graph_id, cur=cur,
+            ),
+        )
+
+        primary_cache: ConceptCache | None = None
+        if served:
+            if getattr(rec_cache, "_concepts", None):
+                primary_cache = rec_cache
+        else:
+            if isinstance(proj, FalkorProjection) and getattr(proj, "g", None) is not None:
+                try:
+                    loaded = ConceptCache.snapshot_for_projection(proj)
+                    if getattr(loaded, "_concepts", None):
+                        primary_cache = loaded
+                except Exception:
+                    primary_cache = None
 
         try:
             reg_cache = _get_kind_expander().concept_cache
         except Exception:
             reg_cache = None
 
-        caches = [c for c in (proj_cache, reg_cache) if c is not None]
-        table = entity_type if entity_type in ("object", "subject", "point", "event", "source", "document") else None
-        seed_cids: set[str] = set()
-        for k in cleaned:
-            cid = None
-            if caches:
-                for cache in caches:
-                    cid = resolve_kind_concept_id(
-                        k,
-                        table=table,
-                        concept_cache=cache,
-                        fallback_to_other=False,
-                    )
-                    if cid:
-                        break
-            else:
-                cid = resolve_kind_concept_id(
-                    k,
-                    table=table,
-                    concept_cache=None,
-                    fallback_to_other=False,
-                )
-            if cid:
-                seed_cids.add(cid)
-        if not seed_cids:
-            return []
-        if not caches:
-            return sorted(seed_cids)
-        # #16498: walk combined downward (narrower) + symmetric EXACT_MATCH
-        # edges one hop at a time across both proj_cache and reg_cache, judging
-        # each node's readability by proj_cache when it holds the concept and
-        # by reg_cache otherwise. That way unseeded Type Schemes + 1 Topic
-        # Concept in FalkorDB still expand via reg_cache, runtime sub-kinds
-        # bridge cleanly, and a parent deprecated in proj_cache is never
-        # traversed through to resurrect its children from reg_cache.
-        def _concept_readable(cid: str) -> bool:
-            if proj_cache is not None and cid in proj_cache._concepts:
-                return proj_cache._is_readable(
-                    cid, include_superseded=True, include_deprecated=False,
-                )
-            if reg_cache is not None and cid in reg_cache._concepts:
-                return reg_cache._is_readable(
-                    cid, include_superseded=True, include_deprecated=False,
-                )
-            return True
-
-        out_cids: set[str] = set(seed_cids)
-        queue: list[str] = [cid for cid in seed_cids if _concept_readable(cid)]
-        while queue:
-            cur = queue.pop(0)
-            neighbors: set[str] = set()
-            for cache in caches:
-                neighbors |= set(cache._narrower.get(cur, ()))
-                neighbors |= set(cache._exact_match.get(cur, ()))
-            for nxt in neighbors:
-                if nxt not in out_cids and _concept_readable(nxt):
-                    out_cids.add(nxt)
-                    queue.append(nxt)
-        return sorted(out_cids)
+        out = expand_filter_kind_concept_ids(
+            cleaned,
+            primary_cache=primary_cache,
+            fallback_cache=reg_cache,
+            entity_type=entity_type,
+        )
+        if fallback_reason is not None:
+            note_fallback(fallback_reason)
+        return out
 
     def _query_points_by_tag(self, tag: str, *,
                             entity_type: str = "point",
                             _record_reads: bool = True) -> list[dict]:
         """Return entities connected via ``TAGGED`` to *tag* (downward BROADER* + EXACT_MATCH)."""
-        from .concept_cache import TOPIC_ENTITY_LABELS, _ro_query
+        from .concept_cache import TOPIC_ENTITY_LABELS, ConceptCache, _ro_query
+        from .record_serve import note_fallback, read_entities_by_tag
 
-        proj = self._get_proj()
         if entity_type is not None and not isinstance(entity_type, str):
             raise ValueError(
                 f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
                 "expected one of: point, operator, object, subject, event, source, document, all"
             )
         etype = (entity_type or "point").strip().lower()
-        cids = self._resolve_filter_concept_ids(proj, str(tag))
+        if etype not in (
+            "point", "operator", "object", "subject", "event", "source", "document", "all", "any"
+        ):
+            raise ValueError(
+                f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
+                "expected one of: point, operator, object, subject, event, source, document, all"
+            )
+
+        served, pg_rows, fallback_reason = self._record_serve_skos_read(
+            "_query_points_by_tag",
+            lambda conn, cur, org_id, graph_id: read_entities_by_tag(
+                conn,
+                org_id=org_id,
+                graph_id=graph_id,
+                tag=str(tag),
+                entity_type=etype,
+                include_retracted=True,
+                cur=cur,
+            ),
+        )
+        if served:
+            if _record_reads:
+                _record_tag_lookup_reads(
+                    pg_rows,
+                    etype,
+                    tenant_id=_sdk_read_tenant_id(self),  # #7983: a product read
+                )
+            return pg_rows
+
+        proj = self._get_proj()
+        if fallback_reason is not None:
+            cids = sorted(
+                ConceptCache.snapshot_for_projection(proj).resolve_filter_concepts_for_label(str(tag))
+            )
+        else:
+            cids = self._resolve_filter_concept_ids(proj, str(tag))
 
         rows_out: list[dict] = []
         seen_keys: set[tuple[str, str]] = set()
@@ -40085,18 +40189,6 @@ class TortoiseSDK:
                 for r in _g_query(cypher, params={"cids": cids, "labels": allowed}).result_set:
                     lbl = next((x for x in (r[1] or ()) if x in TOPIC_ENTITY_LABELS), "Point")
                     _append_row(lbl, r[0])
-            else:
-                raise ValueError(
-                    f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
-                    "expected one of: point, operator, object, subject, event, source, document, all"
-                )
-        elif etype not in (
-            "point", "operator", "object", "subject", "event", "source", "document", "all", "any"
-        ):
-            raise ValueError(
-                f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
-                "expected one of: point, operator, object, subject, event, source, document, all"
-            )
 
         # Compatibility read fallback for raw legacy (:Tag) nodes in un-migrated /
         # hybrid graphs even when Concepts exist for the same label (#15782).
@@ -40122,6 +40214,8 @@ class TortoiseSDK:
                         reverse=True,
                     )
 
+        if fallback_reason is not None:
+            note_fallback(fallback_reason)
         if _record_reads:
             _record_tag_lookup_reads(
                 rows_out,
@@ -46950,7 +47044,7 @@ class TortoiseSDK:
             "confidence_delta": deltas,
         }
 
-    def _rank_options(self, decision: str) -> dict:
+    def _rank_options(self, decision: str, *, visibility=None) -> dict:
         """Rank ONE decision's options — a read-only what-if (#15147 S9).
 
         ⛔ PRIVATE ON PURPOSE: the owner's approval (#15147, 2026-12-04) covers the
@@ -47058,10 +47152,20 @@ class TortoiseSDK:
                     f"(eventKind={event_kind!r}). Only a decision has options to rank; "
                     "for a claim's confidence use tortoise_check_confidence")
 
+            def _admitted(eid):
+                if visibility is None:
+                    return True
+                if not isinstance(eid, str) or not eid:
+                    return False
+                allowed_ids = getattr(visibility, "allowed_ids", None)
+                if allowed_ids is not None and eid not in allowed_ids:
+                    return False
+                return bool(visibility.allows_node(eid))
+
             # The menu and the derived roles, from the S4 reader — the ONE place the
             # role words exist (they are never stored on an edge).
             roles_result = participation_roles(self, decision_id)
-            menu = list(roles_result["roles"])
+            menu = [oid for oid in roles_result["roles"] if _admitted(oid)]
 
             # The INTERIOR: the menu, plus every claim wired to a menu member by an
             # IMPL/NAND operator (one hop). Nothing is expanded beyond that — the
@@ -47079,7 +47183,7 @@ class TortoiseSDK:
                     "RETURN DISTINCT c.id",
                     params={"ids": menu},
                 ).result_set:
-                    if row[0] and row[0] not in interior:
+                    if row[0] and _admitted(row[0]) and row[0] not in interior:
                         interior.append(row[0])
                 # #16472: on Postgres the 1-hop is a lightweight indexed walk
                 # (no overlay hydration), so the overlay is hydrated for the
@@ -47096,7 +47200,7 @@ class TortoiseSDK:
                         self._record_rank_one_hop_and_overlay(menu)
                     )
                 for _cid in _one_hop:
-                    if _cid and _cid not in interior:
+                    if _cid and _admitted(_cid) and _cid not in interior:
                         interior.append(_cid)
 
             if _menu_overlay is not None and interior == base_interior:
@@ -47143,22 +47247,35 @@ class TortoiseSDK:
             rank += 1
             row["rank"] = rank
 
+        def _filter_id_list(values):
+            if visibility is None or not isinstance(values, list):
+                return values
+            return [v for v in values if _admitted(v)]
+
+        boundary_filtered = scenario.get("boundary")
+        if visibility is not None and isinstance(boundary_filtered, dict):
+            boundary_filtered = dict(boundary_filtered)
+            filtered_boundary_ids = _filter_id_list(boundary_filtered.get("ids"))
+            boundary_filtered["ids"] = filtered_boundary_ids
+            if isinstance(filtered_boundary_ids, list):
+                boundary_filtered["count"] = len(filtered_boundary_ids)
+
         return {
             "decision_id": decision_id,
             # ⛔ ``selected`` IS A LIST (#15195): the selection is one ``selectedIn``
             # edge per chosen option, so a decision that ratified a pool reports
             # all of them. The old single ``outcome`` string could not.
-            "selected": list(roles_result["selected"]),
+            "selected": [oid for oid in roles_result["selected"] if _admitted(oid)],
             "options": options,
             "menu": {
                 "size": len(menu),
-                "selected_not_in_menu": roles_result["selected_not_in_menu"],
+                "selected_not_in_menu": _filter_id_list(roles_result["selected_not_in_menu"]),
             },
             "basis": scenario_basis,
-            "boundary": scenario.get("boundary"),
-            "scope": scenario.get("scope"),
-            "non_participating": scenario.get("non_participating"),
-            "unresolved": scenario.get("unresolved"),
+            "boundary": boundary_filtered,
+            "scope": _filter_id_list(scenario.get("scope")),
+            "non_participating": _filter_id_list(scenario.get("non_participating")),
+            "unresolved": _filter_id_list(scenario.get("unresolved")),
         }
 
     # ── Lifecycle ─────────────────────────────────────────────────

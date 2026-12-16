@@ -6962,6 +6962,7 @@ class _GuardedGraph:
         _guard_unsupported_cypher(cypher)
         _guard_numeric_params(params)
         _guard_numeric_literals(cypher)
+        record_graph_op(cypher)
         cypher = self._bar(cypher)
         return _dispatch_decided(self._g, "ro_query", 
             cypher, params=_journal_safe_params(params, cypher), timeout=timeout
@@ -23166,7 +23167,7 @@ class FalkorProjection(
             f"properties(n) AS props, labels(n) AS labels LIMIT 1"
             for label, prop in branches
         )
-        rows = self.g.query(union_q, params={"id": id_val}).result_set
+        rows = self.g.ro_query(union_q, params={"id": id_val}).result_set
         seen: set[str] = set()
         out: list[dict] = []
         for row in rows:

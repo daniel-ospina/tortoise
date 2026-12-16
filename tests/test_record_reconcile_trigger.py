@@ -1417,11 +1417,12 @@ def test_the_verb_passes_the_cache_timeout_knob(monkeypatch, cache_graph, capsys
 
     assert rc == rr.EXIT_CLEAN, printed.out + printed.err
     assert recorder.read_kwargs, "the verb never read the cache"
-    # One bounded read per record label — the residency declaration's own read
-    # keeps its own (sibling) bound, so the assertion is on the COUNT of reads
-    # that carried this knob, not on the set of every timeout seen.
+    # One bounded read per scanned node label (`NODE_TABLES` + `ConceptScheme` +
+    # `Concept`) plus one bounded read for SKOS taxonomy edges (#16503) — the
+    # residency declaration's own read keeps its own (sibling) bound, so the
+    # assertion is on the COUNT of reads that carried this knob.
     bounded = [kw for kw in recorder.read_kwargs if kw.get("timeout") == 12345]
-    assert len(bounded) == len(cp.NODE_TABLES), (
+    assert len(bounded) == len(rr.SCAN_NODE_LABELS) + 1, (
         f"{len(bounded)} of {len(recorder.read_kwargs)} cache reads carried "
         f"--timeout-ms: {recorder.read_kwargs}")
 
@@ -1659,19 +1660,61 @@ def _write_journal(tmp_path) -> Path:
     return events
 
 
-def _journal_record_view(graph_props: dict | None = None) -> cp.RecordView:
+def _journal_record_view(
+        graph_props: dict | None = None,
+        *,
+        include_shipped_skos: bool = False,
+) -> cp.RecordView:
     """The record's view of the journal point.
 
     ``graph_props`` supplies the ONE field the fold re-stamps rather than
     carries (see :func:`_replay_owned_updated_at`); every other record field is
     written out by hand, so the record side is not a filtered copy of the cache.
+    When ``include_shipped_skos`` is True (full-graph verb runs after
+    ``rebuild_all`` seeds shipped Type Schemes), the view also carries the
+    shipped SKOS schemes, concepts, and taxonomy edges that a real Postgres
+    record seeds alongside the Point (#16503).
     """
     props = dict(_JOURNAL_RECORD_PROPS)
     if graph_props is not None:
         props["updatedAt"] = _replay_owned_updated_at(graph_props)
-    return cp.RecordView(nodes=(
-        cp.RecordNode(label="Point", key=_JOURNAL_POINT, props=props),
-    ))
+    if not include_shipped_skos:
+        return cp.RecordView(nodes=(
+            cp.RecordNode(label="Point", key=_JOURNAL_POINT, props=props),
+        ))
+    from tortoise.skos_type_seeder import build_type_scheme_seed_events
+
+    seed_events = build_type_scheme_seed_events()
+    schemes = tuple(ev for ev in seed_events if ev.get("type") == "ConceptSchemeUpserted")
+    concepts = tuple(ev for ev in seed_events if ev.get("type") == "ConceptCreated")
+    relations = (
+        *(
+            {
+                "rel_type": ev["rel_type"],
+                "src_label": "Concept",
+                "src_key": ev["src_id"],
+                "tgt_label": "Concept",
+                "tgt_key": ev["tgt_id"],
+                "props": {},
+            }
+            for ev in seed_events
+            if ev.get("type") == "ConceptLinked"
+        ),
+        {
+            "rel_type": "HAS_KIND",
+            "src_label": "Point",
+            "src_key": _JOURNAL_POINT,
+            "tgt_label": "Concept",
+            "tgt_key": _JOURNAL_RECORD_PROPS["kindConceptId"],
+            "props": {},
+        },
+    )
+    return cp.RecordView(
+        nodes=(cp.RecordNode(label="Point", key=_JOURNAL_POINT, props=props),),
+        skos_schemes=schemes,
+        skos_concepts=concepts,
+        skos_relations=relations,
+    )
 
 
 def _replay_owned_updated_at(graph_props: dict) -> str:
@@ -1759,11 +1802,12 @@ def test_the_VERB_exits_0_on_a_JOURNAL_projected_cache(
         graph_props = rr.scan_cache_view(
             proj.g, labels=("Point",)).view[f"Point:{_JOURNAL_POINT}"]
         rc, conn, projection, _ = _drive_the_verb(
-            monkeypatch, proj.g, _journal_record_view(graph_props))
+            monkeypatch, proj.g,
+            _journal_record_view(graph_props, include_shipped_skos=True))
 
     printed = capsys.readouterr()
     assert rc == rr.EXIT_CLEAN, printed.out + printed.err
-    assert "0 divergent of 1 checked" in printed.out, printed.out
+    assert "0 divergent of " in printed.out, printed.out
     assert "field_mismatches=0" in printed.out, printed.out
     assert "graph_only=3" in printed.out, printed.out
     assert conn.closed and projection.closed
