@@ -346,6 +346,7 @@ def _payload_plain_body(name: str, body: str) -> str:
         f"description: fixture payload for {name}\n"
         "domain: capability\n"
         "updated: 2026-09-20\n"
+        f"allowed-tools: {ALLOWED_TOOLS[name]}\n"
         "---\n"
         "\n"
         f"# {name}\n"
@@ -568,6 +569,14 @@ def _install_journey(tmp_path: Path) -> dict:
         "    fi ;;\n"
         "  esac\n"
         "fi\n"
+        "if [ -n \"${STUB_FAIL_TAKEOVER_MV_ONCE:-}\" ]; then\n"
+        "  case \"$src:$dest\" in *.tortoise-skills.res.*:*.tortoise-skills.pending)\n"
+        "    if [ ! -e \"$STUB_FAIL_TAKEOVER_MV_ONCE\" ]; then\n"
+        "      : > \"$STUB_FAIL_TAKEOVER_MV_ONCE\"\n"
+        "      exit 1\n"
+        "    fi ;;\n"
+        "  esac\n"
+        "fi\n"
         f"'{real_mv}' \"$@\"; rc=$?\n"
         "if [ -n \"${STUB_PAUSE_READY:-}\" ] && [ ! -e \"$STUB_PAUSE_READY\" ]; then\n"
         "  _pause=0\n"
@@ -587,6 +596,26 @@ def _install_journey(tmp_path: Path) -> dict:
         "fi\n"
         "exit $rc\n", encoding="utf-8")
     mvshim.chmod(0o755)
+    real_ln = shutil.which("ln")
+    lnshim = bindir / "ln"
+    lnshim.write_text(
+        "#!/bin/sh\n"
+        f"'{real_ln}' \"$@\"; rc=$?\n"
+        "if [ \"$rc\" -eq 0 ] && [ -n \"${STUB_CLAIM_REPLACE_PENDING_ONCE:-}\" ]; then\n"
+        "  case \"${2:-}\" in *.tortoise-skills.claim-*)\n"
+        "    if [ ! -e \"$STUB_CLAIM_REPLACE_PENDING_ONCE\" ]; then\n"
+        "      : > \"$STUB_CLAIM_REPLACE_PENDING_ONCE\"\n"
+        "      _d=\"$(dirname \"$2\")\"; _pm=\"$_d/.tortoise-skills.pending\"\n"
+        "      awk -v p=\"${STUB_CLAIM_REPLACE_PID:-}\" -v r=\"live-race-rev\" "
+        "'{ if ($0 ~ /^pid=/) print \"pid=\" p; else if ($0 ~ /^rev=/) print \"rev=\" r; else print }' "
+        "\"$_pm\" > \"$_pm.rw\"\n"
+        "      chmod 600 \"$_pm.rw\"\n"
+        f"      '{real_mv}' -f \"$_pm.rw\" \"$_pm\"\n"
+        "    fi ;;\n"
+        "  esac\n"
+        "fi\n"
+        "exit $rc\n", encoding="utf-8")
+    lnshim.chmod(0o755)
     return {"home": home, "project": project, "served": served,
             "bindir": bindir, "tmp_path": tmp_path}
 
@@ -752,7 +781,7 @@ def _leftovers(skills: Path) -> list[str]:
             continue
         if (".stage-" in p.name or ".restore." in p.name or ".new." in p.name
                 or ".bak." in p.name or ".res." in p.name or ".stale." in p.name
-                or ".tortoise-stamp." in p.name):
+                or ".claim-" in p.name or ".tortoise-stamp." in p.name):
             out.append(p.name)
     return out
 
@@ -1760,16 +1789,15 @@ def test_hermes_home_resolves_absolute(tmp_path):
     assert (abs_root / "skills" / "how-to-use-tortoise" / "SKILL.md").exists()
 
 
-# 15) A closed stderr (2>&-) must not abort the rollback under set -e before the
-#     previous set is restored.
+# 15) A closed stderr (2>&-) must not abort delivery_fail under set -e while
+#     PENDING_ACTIVE=1 before the previous set is restored.
 def test_closed_stderr_does_not_abort_recovery(tmp_path):
     j = _install_journey(tmp_path)
     skills = _skills_dir(j, "pi")
     assert _run_piped(j, "pi").returncode == 0
     a_snapshot = _snap(skills)
     _serve_version(j["served"], "B")
-    paused = _spawn_paused(j, "pi", "skill")
-    _kill_group(paused["proc"])
+    once = tmp_path / "fail-new-once"
 
     def _close_stderr() -> None:
         with contextlib.suppress(OSError):
@@ -1779,11 +1807,14 @@ def test_closed_stderr_does_not_abort_recovery(tmp_path):
         ["bash", "-s", "--", "--harness", "pi"],
         input=SCRIPT_BYTES.decode("utf-8"),
         cwd=str(j["project"]),
-        env=_base_env(j, extra={"STUB_FAIL_ALL": "1"}),
+        env=_base_env(j, extra={
+            "STUB_FAIL_NEW_ONCE": str(once),
+            "STUB_FAIL_NEW_MATCH": "tortoise-decide/SKILL.md"}),
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         text=True, timeout=60, start_new_session=True,
         preexec_fn=_close_stderr)
     assert res.returncode == 1
+    assert once.exists()
     assert _snap(skills) == a_snapshot, "closed stderr aborted the rollback"
     assert not (skills / ".tortoise-skills.pending").exists()
 
@@ -1941,6 +1972,22 @@ def test_pty_sigint_exits_130_without_caching_consent(tmp_path):
     consent = list((j["home"] / ".tortoise" / "skill-recovery").glob("*/consent-*"))
     assert consent == [], f"SIGINT cached consent: {consent}"
 
+    # #16312: even when release_reservation hits EACCES inside cleanup_on_abort
+    # (0o500 destination during SIGINT), `set +e` keeps exit status at 130.
+    if os.geteuid() != 0:
+        try:
+            rc_ro, out_ro = _run_pty_piped(
+                j, "pi", "\x03", on_prompt=lambda: skills.chmod(0o500))
+        finally:
+            skills.chmod(0o700)
+        assert rc_ro == 130, (rc_ro, out_ro)
+        consent_ro = list((j["home"] / ".tortoise" / "skill-recovery").glob("*/consent-*"))
+        assert consent_ro == [], f"SIGINT cached consent under EACCES: {consent_ro}"
+        rc_ok, out_ok = _run_pty_piped(j, "pi", "y\n")
+        assert rc_ok == 0, out_ok
+        assert not (skills / ".tortoise-skills.pending").exists()
+        assert not _leftovers(skills)
+
 
 # 24) A pre-`mv` failure (the mv shim refuses before the real move) must leave
 #     zero temp leftovers: `_any=0` on a fresh install, and a clean prior
@@ -2011,3 +2058,163 @@ def test_completed_consent_cache_cleanup_and_reprompt(tmp_path):
     assert rc == 0, out
     assert "[y/N]" in out, "consent did not re-prompt after cache cleanup"
     assert "allowed-tools: read write edit bash grep find" in live.read_text(encoding="utf-8")
+
+
+# 26) #16386/#16312 follow-ups: zero-hole claim-chain reservation takeover,
+#     and an update cannot drop an installed skill's `allowed-tools:` declaration.
+def _marker_fields(marker: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in marker.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k] = v
+    return out
+
+
+def test_stale_takeover_failure_and_omitted_allowed_tools_refusal(tmp_path):
+    # (a) Failed takeover `mv -f` (e.g. concurrent error) keeps the existing
+    #     `.tortoise-skills.pending` intact (zero hole) and cleans all claim/res temps.
+    j1 = _install_journey(tmp_path / "stale")
+    skills1 = _skills_dir(j1, "pi")
+    assert _run_piped(j1, "pi").returncode == 0
+    _serve_version(j1["served"], "B")
+    paused = _spawn_paused(j1, "pi", "skill")
+    _kill_group(paused["proc"])
+    takeover_once = tmp_path / "stale" / "takeover-mv-once"
+    res_race = _run_piped(j1, "pi", extra={
+        "STUB_FAIL_TAKEOVER_MV_ONCE": str(takeover_once)})
+    assert res_race.returncode == 1
+    assert takeover_once.exists()
+    assert "holds the reservation" in res_race.stderr
+    assert (skills1 / ".tortoise-skills.pending").exists(), (
+        "failed takeover mv left a reservation hole")
+    assert not _leftovers(skills1)
+    res_ok = _run_piped(j1, "pi")
+    assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
+    assert "FIXTURE-B-BODY-" in (skills1 / "tortoise-decide" / "SKILL.md").read_text()
+
+    # (b) An update whose served payload omits `allowed-tools:` when the
+    #     installed skill declared it is refused without modifying disk state —
+    #     even when the installed skill carries an extra/unapproved tool so
+    #     omission runs before `tools_subset` on the merged copy.
+    j2 = _install_journey(tmp_path / "omit-tools")
+    skills2 = _skills_dir(j2, "pi")
+    assert _run_piped(j2, "pi").returncode == 0
+    a_snapshot = _snap(skills2)
+    target_served = j2["served"] / "tortoise-decide" / "SKILL.md"
+    stripped = re.sub(r"^allowed-tools: .*\n", "",
+                      target_served.read_text(encoding="utf-8"),
+                      count=1, flags=re.M)
+    assert "allowed-tools:" not in stripped
+    target_served.write_text(stripped, encoding="utf-8")
+    res_omit = _run_piped(j2, "pi")
+    assert res_omit.returncode == 1
+    assert "omits allowed-tools declaration" in res_omit.stderr
+    assert _snap(skills2) == a_snapshot
+    _assert_receipt_matches(skills2)
+
+    installed_decide = skills2 / "tortoise-decide" / "SKILL.md"
+    installed_decide.write_text(
+        re.sub(r"^allowed-tools: .*$",
+               "allowed-tools: read write bash custom-local-tool",
+               installed_decide.read_text(encoding="utf-8"),
+               count=1, flags=re.M),
+        encoding="utf-8")
+    a_edited_snap = _snap(skills2)
+    res_omit2 = _run_piped(j2, "pi")
+    assert res_omit2.returncode == 1
+    assert "omits allowed-tools declaration" in res_omit2.stderr
+    assert "outside the reviewed public release tools" not in res_omit2.stderr
+    assert _snap(skills2) == a_edited_snap
+
+    # (c) Dead claimer cleanup (slot advance + cleanup), live takeover race
+    #     protection, and live claimer protection.
+    j3 = _install_journey(tmp_path / "dead-claim")
+    skills3 = _skills_dir(j3, "pi")
+    assert _run_piped(j3, "pi").returncode == 0
+    snap3_a = _snap(skills3)
+    _serve_version(j3["served"], "B")
+    paused3 = _spawn_paused(j3, "pi", "skill")
+    _kill_group(paused3["proc"])
+    dead_proc = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+    dead_proc.wait()
+    dead_pid = str(dead_proc.pid)
+    mf3 = _marker_fields(skills3 / ".tortoise-skills.pending")
+    ckey3 = mf3.get("rev") or f"{mf3['id']}-{mf3['pid']}"
+    claim3 = skills3 / f".tortoise-skills.claim-{ckey3}.0"
+    claim3.write_text(
+        f"id={mf3['id']}\nhost={mf3['host']}\npid={dead_pid}\nstate=pending\nrev=deadclaim1\n",
+        encoding="utf-8")
+    claim3.chmod(0o600)
+    res_dead_fail = _run_piped(j3, "pi", extra={"STUB_FAIL_ALL": "1"})
+    assert res_dead_fail.returncode == 1
+    assert _snap(skills3) == snap3_a
+    assert not (skills3 / ".tortoise-skills.pending").exists()
+    assert not _leftovers(skills3)
+    paused3["ready"].unlink()
+    paused3b = _spawn_paused(j3, "pi", "skill")
+    _kill_group(paused3b["proc"])
+    mf3b = _marker_fields(skills3 / ".tortoise-skills.pending")
+    ckey3b = mf3b.get("rev") or f"{mf3b['id']}-{mf3b['pid']}"
+    claim3b = skills3 / f".tortoise-skills.claim-{ckey3b}.0"
+    claim3b.write_text(
+        f"id={mf3b['id']}\nhost={mf3b['host']}\npid={dead_pid}\nstate=pending\nrev=deadclaim2\n",
+        encoding="utf-8")
+    claim3b.chmod(0o600)
+    res_dead_ok = _run_piped(j3, "pi")
+    assert res_dead_ok.returncode == 0, (
+        res_dead_ok.stdout + res_dead_ok.stderr)
+    assert "FIXTURE-B-BODY-" in (skills3 / "tortoise-decide" / "SKILL.md").read_text()
+    assert not (skills3 / ".tortoise-skills.pending").exists()
+    assert not _leftovers(skills3)
+    _assert_receipt_matches(skills3)
+
+    j4 = _install_journey(tmp_path / "live-theft")
+    skills4 = _skills_dir(j4, "pi")
+    assert _run_piped(j4, "pi").returncode == 0
+    _serve_version(j4["served"], "B")
+    paused4 = _spawn_paused(j4, "pi", "skill")
+    _kill_group(paused4["proc"])
+    j4_skill_files = {k: v for k, v in _snap(skills4).items()
+                      if k != ".tortoise-skills.pending"}
+    rw_once = tmp_path / "live-theft" / "claim-replace-once"
+    live_pid = str(os.getpid())
+    res_theft = _run_piped(j4, "pi", extra={
+        "STUB_CLAIM_REPLACE_PENDING_ONCE": str(rw_once),
+        "STUB_CLAIM_REPLACE_PID": live_pid})
+    assert res_theft.returncode == 1
+    assert rw_once.exists()
+    assert "holds the reservation" in res_theft.stderr
+    assert f"pid={live_pid}" in res_theft.stderr
+    assert {k: v for k, v in _snap(skills4).items()
+            if k != ".tortoise-skills.pending"} == j4_skill_files
+    pending4 = skills4 / ".tortoise-skills.pending"
+    assert pending4.exists()
+    pending4_text = pending4.read_text(encoding="utf-8")
+    assert f"pid={live_pid}\n" in pending4_text
+    assert "state=pending\n" in pending4_text
+    assert "rev=live-race-rev\n" in pending4_text
+    assert not _leftovers(skills4)
+
+    j5 = _install_journey(tmp_path / "live-claim")
+    skills5 = _skills_dir(j5, "pi")
+    assert _run_piped(j5, "pi").returncode == 0
+    _serve_version(j5["served"], "B")
+    paused5 = _spawn_paused(j5, "pi", "skill")
+    _kill_group(paused5["proc"])
+    snap5_before = _snap(skills5)
+    mf5 = _marker_fields(skills5 / ".tortoise-skills.pending")
+    ckey5 = mf5.get("rev") or f"{mf5['id']}-{mf5['pid']}"
+    claim5 = skills5 / f".tortoise-skills.claim-{ckey5}.0"
+    claim5.write_text(
+        f"id={mf5['id']}\nhost={mf5['host']}\npid={live_pid}\nstate=pending\nrev=liveclaim0\n",
+        encoding="utf-8")
+    claim5.chmod(0o600)
+    res_live_claim = _run_piped(j5, "pi")
+    assert res_live_claim.returncode == 1
+    assert "holds the reservation" in res_live_claim.stderr
+    assert f"pid={live_pid}" in res_live_claim.stderr
+    assert claim5.exists()
+    assert _snap(skills5, ignore={claim5.name}) == snap5_before
+    assert f"pid={mf5['pid']}\n" in (skills5 / ".tortoise-skills.pending").read_text(
+        encoding="utf-8")
