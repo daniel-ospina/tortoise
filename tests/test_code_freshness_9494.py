@@ -1082,6 +1082,34 @@ async def test_stamp_never_blocks_event_loop_with_digest_or_slow_refresh(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_worker_start_releases_the_single_flight_gate(
+        tmp_path, monkeypatch):
+    """#16398: a thread that cannot start must not strand ``_refresh_in_flight``.
+
+    ``_bg_refresh``'s ``finally`` is the only other clearer, and it never runs
+    when ``thread.start()`` raises — the gate would stay True forever and every
+    later on-loop ``stamp()`` would serve the cached report with no worker to
+    refresh it (and the exception would drop the reply's stamp).
+    """
+    import threading
+
+    module, _path = _probe_module(tmp_path)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    def _no_start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", _no_start)
+
+    report = code_freshness.stamp()  # on the test's event loop -> cold path
+    assert report["stale"] is False
+    with code_freshness._lock:
+        assert code_freshness._refresh_in_flight is False, (
+            "the failed thread start left the single-flight gate locked — "
+            "every later stamp() would serve the cached report forever")
+
+
+@pytest.mark.asyncio
 async def test_a_stale_refusal_keeps_its_message_and_its_meta_exact(
         served_tool, tmp_path, monkeypatch):
     """The stamp rides SUCCESS only — the refusal already carries the drift.
