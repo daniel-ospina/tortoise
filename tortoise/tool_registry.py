@@ -89,6 +89,7 @@ class ToolDefinition:
     annotations_override: Optional[ToolAnnotations] = None  # noqa: UP045
     retired_use_instead: Optional[str] = None  # noqa: UP045  # #3883: non-None ONLY
                                  # on a retired entry — the call that replaces this name.
+    app_resource_uri: Optional[str] = None  # noqa: UP045  # #15703: FastMCP ui:// app URI
 
     def __post_init__(self) -> None:
         if self.risk not in RISK_TIERS:
@@ -1394,6 +1395,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         risk="read",
         http_policy=True,
         sdk_method="get_entity",
+        app_resource_uri="ui://tortoise/goal-cascade-card.html",
     ),
     ToolDefinition(
         name="tortoise_update_entity",
@@ -1975,6 +1977,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         # shape. Adding a public `rank_options` would grow `sdk_public_methods` past
         # its 39-name pin without an approval entry that names it.
         sdk_method="_rank_options",
+        app_resource_uri="ui://tortoise/decision-card.html",
     ),
     # ⛔ `tortoise_backfill_v25` is REMOVED from the MCP surface (#11609 batch 1, owner
     # ruling comment 6831894340): it targets ONTOLOGY v2.5 against a v3.13 schema, has no
@@ -2662,11 +2665,19 @@ class FastMCPAdapter:
                 )
                 if _dup:
                     continue
+            from fastmcp.apps import AppConfig, app_config_to_meta_dict
+
+            tool_meta = (
+                {"ui": app_config_to_meta_dict(AppConfig(resource_uri=entry.app_resource_uri))}
+                if entry.app_resource_uri
+                else None
+            )
             tool = FunctionTool.from_function(
                 handler,
                 name=entry.name,
                 description=entry.description,
                 annotations=entry.annotations,
+                meta=tool_meta,
             )
             tool = _with_graph_argument(tool, entry.name)
             tool = _with_search_scope_help(tool, entry.name)
