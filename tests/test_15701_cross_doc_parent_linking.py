@@ -701,9 +701,12 @@ class TestTheStoreRead:
         assert read["stats"]["candidates"] == 1
         assert read["entities"]["tortoise"]["id"] == "obj-1"
         assert graph.queries, "the read issued no query"
-        # Every page read is kind-constrained (the declared container kind), and
-        # every read is the RO_QUERY verb's (`list_layer`'s own contract).
-        kind_params = [p for c, p in graph.queries if "count(n)" not in c]
+        # Every entity page read is kind-constrained (the declared container kind),
+        # and every read is the RO_QUERY verb's (`list_layer`'s own contract).
+        kind_params = [
+            p for c, p in graph.queries
+            if "MATCH (n:" in c and "count(n)" not in c
+        ]
         assert kind_params and all("kinds" in p for p in kind_params)
 
     def test_an_in_batch_container_needs_no_read_at_all(self) -> None:

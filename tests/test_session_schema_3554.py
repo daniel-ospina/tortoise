@@ -1130,10 +1130,14 @@ PLAN = REPO_ROOT / "docs/plans/2026-08-25-1714-memory-capture-onboarding.md"
 
 
 def _session_section() -> str:
-    """The §4.8 body, with the §5 heading as its exclusive end."""
+    """The §4.8 body, ending at the next subsection (`### `) or `## §5.`."""
     ontology = ONTOLOGY.read_text(encoding="utf-8")
     start = ontology.index("### §4.8")
-    return ontology[start:ontology.index("## §5.", start)]
+    end = ontology.index("## §5.", start)
+    next_sub = ontology.find("\n### ", start + 1)
+    if next_sub != -1 and next_sub < end:
+        end = next_sub
+    return ontology[start:end]
 
 
 def test_retrofit_verdicts_cite_documentation_homes_that_exist() -> None:
