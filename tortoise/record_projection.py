@@ -442,6 +442,16 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     "20261214022307_record_skos_subject_index.sql",
     "20261214022309_record_skos_event_index.sql",
     "20261214022311_record_skos_source_indexes.sql",
+    # #16378 — Source/Session anonymous retry durability (Option C-2):
+    # `public.source_edit_binding` binds each delivery to its recorded owner
+    # and capture time so a retry after URL reuse cannot edit the replacement
+    # Source or revive a deleted Session. It contributes no COLUMN the
+    # projection reads (`source_edit_binding` is in `THE_RECORD_TABLES` for the
+    # dump/RLS/census surfaces, not for `table_columns()`), and it is listed
+    # for the registry reason this tuple's header states: `pyproject.toml`'s
+    # `*_record_*.sql` glob ships it, so an unlisted file is invisible to
+    # `tests/test_9231_record_migrations_trigger.py`'s reverse direction.
+    "20261216020000_record_source_edit_binding.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

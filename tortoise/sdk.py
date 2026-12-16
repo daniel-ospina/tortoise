@@ -72752,6 +72752,13 @@ class TortoiseSDK:
             ).result_set
             owners = rows[0][0] if rows else []
             if len(owners) != 1 or owners[0][0] != source.url:
+                # The cache node may be evicted while the Meta pin survives —
+                # `_resolve_source_stub` reports the recorded owner even when
+                # the node is gone (#16378). Re-hydrate from the pin; the
+                # MERGE below re-creates the full node from the event.
+                from tortoise.projection.entities import _restore_source_owner
+                if source.id and _restore_source_owner(proj.g, source.id):
+                    return source, None, None, None, None
                 raise ValueError(f"Source {source.url} does not exist or is ambiguous")
             _, kind, concept, ingested, version, content_hash, tier, aliases = owners[0]
             # A provenance stub has no tier. Once trust has been applied
@@ -72769,6 +72776,12 @@ class TortoiseSDK:
         # A Point can re-mint a stub before the registered Source is loaded.
         # A surviving type pin can recover its ID but leave the stub kind.
         prior = self._record_source_for_url(source.url)
+        if not prior and source.id:
+            # The canonical URL may have moved since registration
+            # (`update_knowledge`); the recorded owner id still addresses the
+            # row. `_resolve_source_stub` supplies that id from the Meta pin
+            # even when the cache node is evicted (#16378).
+            prior = self._record_source_for_url(source.id, allow_id=True)
         if not prior:
             return source, kind, concept, ingested, None
 

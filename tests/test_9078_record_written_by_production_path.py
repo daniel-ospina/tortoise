@@ -505,6 +505,14 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # #16191: replay every phase of the SKOS type upgrade in file order.
     *((path, None) for path in RECORD_MIGRATION_FILES
       if "_record_skos_" in path.name and path.name > "20261212000010_record_skos_concept_foundation.sql"),
+    # #16378 — `public.source_edit_binding` (Source/Session anonymous retry
+    # binding). Re-apply safe by construction: `CREATE TABLE/INDEX IF NOT
+    # EXISTS`, idempotent `ENABLE/FORCE ROW LEVEL SECURITY`, `REVOKE`/`GRANT`,
+    # and `DROP POLICY IF EXISTS` + `CREATE POLICY`. `creates`-conditional
+    # like `session_narrative`: a single transaction creates the table and its
+    # policy, so "present" means "this file ran".
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261216020000_record_source_edit_binding.sql", "public.source_edit_binding"),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

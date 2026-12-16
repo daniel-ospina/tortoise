@@ -589,8 +589,10 @@ def _mint_source_identity(
         # the one this identity resolves under — otherwise it would become
         # invisible to every by-url reader.
         "ON MATCH SET s.url = coalesce(s.url, $url), "
+        "    s.sourceKind = coalesce(s.sourceKind, 'document'), "
         "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
         "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
+        "    s.ingestedAt = coalesce(s.ingestedAt, $now), "
         "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
         "        THEN s.urlAliases "
         "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
@@ -3495,8 +3497,10 @@ class _EdgeHandlers:
             "    s.documentKind=$dk, s.genreConceptId=$gcid, s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
             "    s.contentHash='', s.ingestedAt=$now "
             "ON MATCH SET s.url = coalesce(s.url, $url), "
+            "    s.sourceKind = coalesce(s.sourceKind, 'document'), "
             "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
             "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
+            "    s.ingestedAt = coalesce(s.ingestedAt, $now), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
