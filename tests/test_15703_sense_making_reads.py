@@ -862,3 +862,24 @@ def test_entity_history_flags_unreadable_boundary(sdk_factory, monkeypatch):
         assert hist["readings_unavailable"] is True
     finally:
         sdk.close()
+
+
+def test_legacy_event_reading_without_id_projects(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import entity_history_and_sources, goal_cascade_projection
+
+        goal = sdk.create_entity("object", "Legacy reading goal", objectKind="core:goal")["node"]["id"]
+        ind = sdk.create_entity("object", "Legacy reading indicator", objectKind="dev:doraMetric")["node"]["id"]
+        sdk.link_entities("measuredBy", goal, ind, direction="->")
+        sdk._get_proj().g.query(
+            "CREATE (e:Event {eventId:'legacy_reading_1', eventKind:'measurement', value:1.5, unit:'%', startedAt:'2026-12-15T10:00:00Z'}) "
+            "WITH e MATCH (i {id:$iid}) CREATE (e)-[:aboutObject]->(i)",
+            params={"iid": ind},
+        )
+        proj = goal_cascade_projection(sdk, goal, include_related=False)
+        assert [r["reading_id"] for r in proj["indicators"][0]["readings"]] == ["legacy_reading_1"]
+        hist = entity_history_and_sources(sdk, ind)
+        assert [r["reading_id"] for r in hist["readings"]] == ["legacy_reading_1"]
+    finally:
+        sdk.close()

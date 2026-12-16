@@ -1289,7 +1289,7 @@ def latest_readings(
     # `e.id`.
     cypher = (
         f"{where} AND id(e) >= $cursor "
-        "RETURN id(e), e.id, e.value, e.unit, e.startedAt, e.createdAt, "
+        "RETURN id(e), coalesce(e.id, e.eventId), e.value, e.unit, e.startedAt, e.createdAt, "
         "       e.amountMinor, e.minorUnitExponent, e.currency, e.basisPoints, "
         "       e.quantityMinor, e.quantityExponent "
         "ORDER BY id(e) LIMIT $batch"

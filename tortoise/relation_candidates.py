@@ -213,6 +213,8 @@ def _existing_pair_state(
     g: Any,
     from_id: str | None,
     to_id: str | None,
+    *,
+    visibility: ReadVisibilityPolicy | None = None,
 ) -> tuple[str | None, bool, bool]:
     """Return ``(existing_mechanism, serves_b_to_a, serves_a_to_b)`` via ``ro_query`` only."""
     if not from_id or not to_id:
@@ -228,6 +230,8 @@ def _existing_pair_state(
         "RETURN DISTINCT op.id, coalesce(op.op_type, 'IMPL'), coalesce(op.direction, '->')",
         params={"aid": from_id, "bid": to_id},
     ).result_set
+    if visibility is not None:
+        op_rows = [r for r in op_rows if r and _admit_node(visibility, r[0])]
     if op_rows:
         op_ids = [r[0] for r in op_rows if r and r[0]]
         input_rows = g.ro_query(
@@ -312,6 +316,13 @@ def _edge_mitigation_candidates(
 ) -> dict[str, Any]:
     if not _admit_node(visibility, target_operator_id):
         raise SenseMakingNotFoundError(f"Operator or endpoint not accessible: {target_operator_id!r}")
+    for endpoint in (from_id, to_id):
+        if not endpoint:
+            continue
+        resolved_ep = _ro_resolve_entity(g, endpoint)
+        canonical_ep = (_entity_id_of(resolved_ep[1]) or endpoint) if resolved_ep else endpoint
+        if not resolved_ep or not _admit_node(visibility, canonical_ep):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {endpoint!r}")
 
     op_rows = g.ro_query(
         "MATCH (op:Point {id: $opid}) "
@@ -319,17 +330,18 @@ def _edge_mitigation_candidates(
         "OPTIONAL MATCH (src)-[:INPUT {idx:0}]->(op)-[r]->(dst) "
         "WHERE r.idx >= 1 AND src <> dst "
         "RETURN op.id, op.op_type, coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
-        "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst) LIMIT 1",
+        "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst)",
         params={"opid": target_operator_id},
     ).result_set
     if not op_rows:
         raise SenseMakingNotFoundError(f"Operator not found: {target_operator_id!r}")
 
+    for row in op_rows:
+        if row and len(row) > 2 and row[2] and not _admit_node(visibility, row[2]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[2]!r}")
+        if row and len(row) > 5 and row[5] and not _admit_node(visibility, row[5]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[5]!r}")
     _opid, op_type, sid, slbls, sprops, did, dlbls, dprops = op_rows[0]
-    if sid and not _admit_node(visibility, sid):
-        raise SenseMakingNotFoundError(f"Endpoint not accessible: {sid!r}")
-    if did and not _admit_node(visibility, did):
-        raise SenseMakingNotFoundError(f"Endpoint not accessible: {did!r}")
 
     x_title = (
         _project_node(dict(sprops or {}), list(slbls or []), registry=registry)["title"]
@@ -503,7 +515,9 @@ def legal_relation_candidates(
     from_title = from_proj["title"]
     to_title = to_proj["title"]
 
-    existing_mech, serves_b_to_a, serves_a_to_b = _existing_pair_state(g, canonical_from, canonical_to)
+    existing_mech, serves_b_to_a, serves_a_to_b = _existing_pair_state(
+        g, canonical_from, canonical_to, visibility=visibility
+    )
 
     by_id: dict[str, dict[str, Any]] = {}
 

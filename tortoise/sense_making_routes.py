@@ -1503,6 +1503,22 @@ def _labelled_edge_direction(g: Any, label: str, a_id: str, b_id: str) -> str | 
     return None
 
 
+def _delete_labelled_edge(sdk: Any, label: str, a_id: str, b_id: str) -> None:
+    """Remove a direct/IMPL edge created by this request during rollback."""
+    from .projection import _cache_write_authorized
+
+    g = sdk._get_proj().g
+    with _cache_write_authorized("sense-making.rollback"):
+        g.query(
+            "MATCH (a)-[r]->(b) "
+            "WHERE (type(r) = $label OR (type(r) = 'IMPL' AND r.label = $label)) "
+            "AND coalesce(a.id, a.eventId, a.url) = $a "
+            "AND coalesce(b.id, b.eventId, b.url) = $b "
+            "DELETE r",
+            params={"label": label, "a": a_id, "b": b_id},
+        )
+
+
 def _rollback_target_judgements(
     sdk: Any, goal_id: str, indicator_id: str | None, target_id: str | None
 ) -> None:
@@ -1659,7 +1675,7 @@ async def post_goal_target(
             if has_target_touched and ind_id and tgt_id:
                 try:
                     if has_target_prior_direction is None:
-                        _link_with_visibility(sdk, visibility, "hasTarget", ind_id, tgt_id, direction="-")
+                        _delete_labelled_edge(sdk, "hasTarget", ind_id, tgt_id)
                     else:
                         _link_with_visibility(
                             sdk, visibility, "hasTarget", ind_id, tgt_id,
@@ -1670,7 +1686,7 @@ async def post_goal_target(
             if measured_touched and ind_id:
                 try:
                     if measured_prior_direction is None:
-                        _link_with_visibility(sdk, visibility, "measuredBy", goal_cid, ind_id, direction="-")
+                        _delete_labelled_edge(sdk, "measuredBy", goal_cid, ind_id)
                     else:
                         _link_with_visibility(
                             sdk, visibility, "measuredBy", goal_cid, ind_id,
@@ -2395,7 +2411,8 @@ async def post_promote_decision_option(
         original_status: str | None = None
         original_name: str | None = opt_props.get("name")
         touched_option = False
-        created_goal_edge = False
+        goal_edge_touched = False
+        goal_edge_prior_direction: str | None = None
         try:
             if "Object" in opt_lbls:
                 initiative_id = option_id
@@ -2406,8 +2423,11 @@ async def post_promote_decision_option(
                     upd["name"] = req.title.strip()
                 sdk.update_knowledge(initiative_id, **upd)
                 if goal_id:
-                    goal_res = _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="->")
-                    created_goal_edge = bool(isinstance(goal_res, Mapping) and goal_res.get("created"))
+                    goal_edge_prior_direction = _labelled_edge_direction(
+                        g, "addresses", initiative_id, goal_id
+                    )
+                    _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="->")
+                    goal_edge_touched = True
                 link_res = _link_with_visibility(sdk, visibility, decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
             else:
                 init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
@@ -2422,15 +2442,24 @@ async def post_promote_decision_option(
                 created_nodes += 1
                 _link_with_visibility(sdk, visibility, "related", initiative_id, option_id)
                 if goal_id:
-                    goal_res = _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="->")
-                    created_goal_edge = bool(isinstance(goal_res, Mapping) and goal_res.get("created"))
+                    goal_edge_prior_direction = _labelled_edge_direction(
+                        g, "addresses", initiative_id, goal_id
+                    )
+                    _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="->")
+                    goal_edge_touched = True
                 link_res = _link_with_visibility(sdk, visibility, decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
         except Exception:
-            if created_goal_edge and goal_id:
+            if goal_edge_touched and goal_id:
                 try:
-                    _link_with_visibility(sdk, visibility, "addresses", initiative_id, goal_id, direction="-")
+                    if goal_edge_prior_direction is None:
+                        _delete_labelled_edge(sdk, "addresses", initiative_id, goal_id)
+                    else:
+                        _link_with_visibility(
+                            sdk, visibility, "addresses", initiative_id, goal_id,
+                            direction=goal_edge_prior_direction,
+                        )
                 except Exception:
-                    logger.warning("failed to neutralize addresses edge %s->%s", initiative_id, goal_id)
+                    logger.warning("failed to restore addresses edge %s->%s", initiative_id, goal_id)
             if created_initiative_id:
                 try:
                     sdk.delete_knowledge(created_initiative_id)

@@ -1096,6 +1096,13 @@ def test_goal_target_rolls_back_derived_state_when_projection_fails(sense_making
     try:
         assert gj.live_judgements(sdk2, goal_id=goal, indicator_id=ind) == []
         assert not (sdk2.get_entity(goal) or {}).get("goalState")
+        edge_rows = sdk2._get_proj().g.ro_query(
+            "MATCH (g)-[r]->(i) WHERE g.id = $gid AND i.id = $iid "
+            "AND (type(r) = 'measuredBy' OR (type(r) = 'IMPL' AND r.label = 'measuredBy')) "
+            "RETURN count(r)",
+            params={"gid": goal, "iid": ind},
+        ).result_set
+        assert edge_rows[0][0] == 0
     finally:
         sdk2.close()
 

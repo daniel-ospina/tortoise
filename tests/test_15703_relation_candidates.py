@@ -365,3 +365,34 @@ def test_ambiguous_declared_plan_is_not_offered_as_writable(sdk_factory, monkeyp
         assert "gatedBy" not in res["legal_ids"]
     finally:
         sdk.close()
+
+
+def test_hidden_operator_does_not_influence_candidates_or_admit_denied_endpoints(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.relation_candidates import legal_relation_candidates
+        from tortoise.sense_making import SenseMakingNotFoundError
+
+        c1 = sdk.create_entity("point", "Hidden op A", status="live")["node"]["id"]
+        c2 = sdk.create_entity("point", "Hidden op B", status="live")["node"]["id"]
+        op = sdk._create_operator("IMPL", c1, [c2], direction="->")["id"]
+
+        class _DenyOp:
+            def allows_node(self, eid: str) -> bool:
+                return eid != op
+
+        res = legal_relation_candidates(sdk, c1, c2, visibility=_DenyOp())
+        assert res["existing_mechanism"] is None
+        assert "refutes" in res["legal_ids"]
+
+        class _DenyEndpoint:
+            def allows_node(self, eid: str) -> bool:
+                return eid != c1
+
+        try:
+            legal_relation_candidates(sdk, c1, c2, target_operator_id=op, visibility=_DenyEndpoint())
+            raise AssertionError("denied endpoint was admitted")
+        except SenseMakingNotFoundError:
+            pass
+    finally:
+        sdk.close()

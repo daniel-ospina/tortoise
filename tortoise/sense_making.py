@@ -1150,14 +1150,14 @@ def _collect_indicator_surface(
         # Feed source metadata (props + wired :Source)
         src_rows = g.ro_query(
             "MATCH (i)-[:extractedFrom|references]->(s:Source) "
-            "WHERE (i.id = $iid OR i.eventId = $iid) "
+            "WHERE (i.id = $iid OR i.eventId = $iid OR i.url = $iid) "
             "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sprops "
             "UNION "
             "MATCH (s:Source)-[:references]->(i) "
-            "WHERE (i.id = $iid OR i.eventId = $iid) "
+            "WHERE (i.id = $iid OR i.eventId = $iid OR i.url = $iid) "
             "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sprops",
             params={"iid": iid},
-        ).result_set[:5]
+        ).result_set
         feed_sources = [
             {
                 "id": s_id,
@@ -1175,7 +1175,7 @@ def _collect_indicator_surface(
             }
             for s_id, s_props in src_rows
             if s_id and _admit_node(visibility, s_id)
-        ]
+        ][:5]
 
         indicators.append({
             **node,
@@ -1218,6 +1218,7 @@ def _collect_indicator_surface(
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
         "AND r.idx >= 1 AND g <> t "
+        "AND coalesce(t.is_operator, false) = false "
         "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
         "RETURN coalesce(t.id, t.eventId), labels(t), properties(t), op.id AS op_id",
         params={"gid": goal_id},
@@ -1225,6 +1226,8 @@ def _collect_indicator_surface(
     seen_attached = {t["id"] for ind in indicators for t in ind["targets"]}
     for tid, tlbls, tprops, op_id in standalone_rows:
         if not tid or tid in seen_attached or not _admit_edge(visibility, goal_id, tid, operator_id=op_id):
+            continue
+        if is_operator_node(dict(tprops or {})):
             continue
         t_proj = _extract_target_payload(dict(tprops or {}), list(tlbls or []), registry=registry)
         if not t_proj["is_terminal"] and (include_drafts or not t_proj["is_draft"]):
@@ -2096,14 +2099,14 @@ def decision_argument_graph(
     if all_claim_ids:
         s_rows = g.ro_query(
             "MATCH (n)-[:references|extractedFrom]->(s:Source) "
-            "WHERE coalesce(n.id, n.eventId) IN $ids "
+            "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
             "RETURN coalesce(s.id, s.url) AS sid, properties(s) AS sprops, "
-            "       coalesce(n.id, n.eventId) AS fid "
+            "       coalesce(n.id, n.eventId, n.url) AS fid "
             "UNION ALL "
             "MATCH (s:Source)-[:references]->(n) "
-            "WHERE coalesce(n.id, n.eventId) IN $ids "
+            "WHERE coalesce(n.id, n.eventId, n.url) IN $ids "
             "RETURN coalesce(s.id, s.url) AS sid, properties(s) AS sprops, "
-            "       coalesce(n.id, n.eventId) AS fid",
+            "       coalesce(n.id, n.eventId, n.url) AS fid",
             params={"ids": all_claim_ids},
         ).result_set
         src_by_id: dict[str, dict[str, Any]] = {}
@@ -2240,11 +2243,11 @@ def entity_history_and_sources(
     # 1. Provenance sources
     src_rows = g.ro_query(
         "MATCH (n)-[:references|extractedFrom]->(s:Source) "
-        "WHERE (n.id = $eid OR n.eventId = $eid) "
+        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sprops "
         "UNION "
         "MATCH (s:Source)-[:references]->(n) "
-        "WHERE (n.id = $eid OR n.eventId = $eid) "
+        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         "RETURN DISTINCT coalesce(s.id, s.url) AS sid, properties(s) AS sprops",
         params={"eid": eid},
     ).result_set
