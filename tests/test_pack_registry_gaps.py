@@ -2461,52 +2461,50 @@ class TestCoreHierarchy:
                 "stopped widening, so this pin's premise is stale")
 
     def test_the_object_read_asymmetry_the_docstring_states_still_holds(
-            self, tmp_path):
+            self, tmp_path, shipped):
         """The FORM-SCOPE the docstring above states, pinned where it is produced.
 
         `test_the_object_and_point_rows_overlap_exactly` can only read the TABLE;
         the read-path consequence it describes has no assertion in it, so the
         sentence could go stale in exactly the way this PR exists to remove. This
-        pin holds all THREE mechanisms the sentence names:
+        pin holds the THREE mechanisms the sentence names:
 
         * the structural leg matches the kind **exactly** — driven with a
           recording graph, so the assertion is on the Cypher it really issues.
           Mutation: give the leg the expansion (`n.{kind_field} IN [...]`) and the
           exact-match assertion goes red, which is the same edit that would make
           the docstring's "does NOT widen" false.
-        * the SDK hands that leg the **UNEXPANDED** kind, and applies the
-          expansion post-retrieval, gated on a text query — driven through the
-          REAL `tortoise_fts_query` with `degradation_chain` captured, so the
-          assertion is on the arguments the SDK actually passes; and the
-          EXPANSION is observed reaching that filter, so deleting the widening
-          reds here (the bare kind is not the expansion).
+        * the SDK hands that leg the **UNEXPANDED** kind (`struct_kind ==
+          "Object"`) and runs ONLY the structural leg on the kind-only form — so
+          the kind-only read has no post-retrieval widening to apply.
+        * the SDK applies the expansion post-retrieval on a text query: since
+          #16173 `read_named` returns resident rows and `eligible_entity`
+          (`_matches_kind_filter`) keeps `objectKind` members of
+          `read_filter_kinds(kind)` in Python, so the assertion is on the
+          **result IDs** the read serves — a widened subclass row is kept and an
+          unrelated kind is dropped. Collapsing the expansion to the head drops
+          the subclass row; disabling the kind filter admits the unrelated row.
 
-        ⛔ BOTH are behavioural on purpose. An earlier version of this pin grepped
-        `sdk.py` for `source.count(snippet) == 1`; that reds on a
-        semantics-preserving reflow (the statement wrapped over two lines) and on
-        a comment that merely QUOTES the statement — the habit this very docstring
-        uses — and its message then sends the next lane hunting a behaviour change
-        that does not exist. What it did NOT cover is the CALL SITE: the plain
-        hand-off edit (`struct_kind = … else expanded_kinds`) removed one of its
-        literal snippets and did red, but forwarding the expansion at the call
-        (`degradation_chain(graph, query, sorted(expanded_kinds) if expanded_kinds
-        else struct_kind, …)`) left it green — and that is the edit the behavioural
-        capture below catches. No text or AST anchor is used: every mechanism
-        including the post-retrieval expansion gate is DRIVEN (the gate by giving
-        the kind-only read a non-empty pool and asserting no call carries an
-        expansion member), so a reflow, a comment quoting a statement, a hoisted
-        condition and a renamed local are all green.
+        ⛔ The assertions are behavioural on purpose. An earlier version grepped
+        `sdk.py` for literal snippets and later shape-pinned the retired Cypher
+        `n.objectKind IN [...]` parameter form; #16173 moved the object/subject
+        kind filter out of Cypher into `read_named` + Python-side
+        `eligible_entity`, so that shape-pin reds on a semantics-preserving
+        improvement. No text or AST anchor is used: every mechanism is DRIVEN,
+        so a reflow, a hoisted condition, a renamed local and the Cypher→Python
+        move are all green.
         ⚠️ The `strategies` assertion is what carries the "kind-only is a full
         scan" half: `classify_query` runs no FTS or vector leg when there is no
-        text query, which is why the expansion has nothing to filter there.
+        text query, so the exact-match structural query is the only kind
+        predicate on that read.
         """
         from tortoise import sdk as sdk_module
         from tortoise import search_engine
         from tortoise.search_engine import run_structural_query
 
         class _Result:
-            def __init__(self):
-                self.result_set: list = []
+            def __init__(self, result_set=None):
+                self.result_set: list = [] if result_set is None else result_set
 
         class _RecordingGraph:
             def __init__(self):
@@ -2564,9 +2562,9 @@ class TestCoreHierarchy:
             assert form["struct_kind"] == "Object", (
                 "the structural leg must be handed the UNEXPANDED kind on both "
                 f"forms, never expand_kind(...): {form['struct_kind']!r}")
-        # …and the kind-only form carries NO text query, so the post-retrieval
-        # `if kind and query is not None and result_ids:` expansion filter cannot
-        # run — the structural `=` is the only kind predicate on that read.
+        # …and the kind-only form carries NO text query, so `classify_query`
+        # runs no FTS/vector leg; the structural `=` match is the only kind
+        # predicate on that read, and it has already excluded subclass rows.
         assert kind_only["query"] is None, kind_only
         assert kind_only["strategies"] == {
             "fts": False, "vector": False, "structural": True}, kind_only
@@ -2574,90 +2572,28 @@ class TestCoreHierarchy:
         # expansion filter — the widening the docstring attributes to it ALONE.
         assert text_query["query"] == "widget", text_query
 
-        # ── and the EXPANSION reaching the post-retrieval filter ───────────
-        # The capture above proves the gate is REACHABLE only on a text query; it
-        # cannot prove the filter is handed the EXPANSION rather than the bare
-        # kind — and the expansion is the widening DM4 MEASURES. Driven with one
-        # fake result so the filter block actually runs, and the sdk's projection
-        # replaced by a recorder, so the assertion is on the Cypher params the
-        # read really issues. `expanded = [kind]` (the widening deleted, DM4's
-        # measurement then false) takes the ONE-member branch and leaves a single
-        # bare `kind` param here — `kind_0…n` is created only by the multi-member
-        # branch (the `len(expanded) == 1` test INSIDE the post-retrieval filter
-        # selects between the two spellings; cited by shape, not by line — a line
-        # number in a 40k-line module is stale by the next unrelated edit), so
-        # naming `kind_0` would send a reader after a parameter the mutant never
-        # produces. `_kind_values` reads the params BY VALUE, so either spelling
-        # is seen.
-        class _FilterGraph:
-            def __init__(self):
-                self.calls: list[tuple[str, dict]] = []
-
-            def query(self, cypher, params=None, timeout=None, **kw):
-                self.calls.append((cypher, dict(params or {})))
-                return _Result()
-
-        filter_graph = _FilterGraph()
-
-        def _kind_values(params: dict, expected: set[str]) -> set[str]:
-            """The EXPANSION's members a filter call carries — BY VALUE, not by name.
-
-            Deliberately form-insensitive: the read may spell the set as
-            `kind_0..n` scalars, as one `kinds` list, or as `kind` alone, and the
-            result pool may be called anything. Reading the parameter NAMES
-            would make a semantics-preserving consolidation of that filter (or a
-            rename of the pool) a FALSE RED whose message claims the widening was
-            deleted — the exact false-diagnosis path this pin was rewritten to
-            avoid (see the docstring above). Intersecting with `expected` is what
-            drops the pool ids and any other incidental string. The equality below
-            is then what catches a deletion — `expected` CONTAINS the bare kind, so
-            a deleted expansion yields `{kind}`, not the empty set — while
-            `len(carriers)` catches a filter that disappeared altogether.
-            """
-            out: set[str] = set()
-            for value in params.values():
-                if isinstance(value, str):
-                    out.add(value)
-                elif isinstance(value, (list, tuple, set, frozenset)):
-                    out.update(v for v in value if isinstance(v, str))
-            return out & expected
-
-        def _one_hit(graph_, query, struct_kind, query_vec, strategies, **kw):
-            # a non-empty fused pool is what makes the filter block run at all
-            return {"fts": [("obj-1", 1.0)]}
-
-        sdk = None
-        search_engine.degradation_chain = _one_hit
-        try:
-            sdk = sdk_module.TortoiseSDK(
-                str(tmp_path / "form_scope_widen.db"),
-                namespace=f"form_scope_widen_{os.urandom(6).hex()}")
-            sdk._get_proj = lambda: types.SimpleNamespace(g=filter_graph)
-            sdk._tortoise_fts_query(
-                "widget", kind="Object", entity_type="object")
-            # The set the CODE UNDER TEST must use is the READ FILTER's, not the
-            # membership set: #11679 split them, and deriving `expected` from
-            # `_expand_kind` stated a claim about the other accessor. Scope, said
-            # plainly: at THIS kind the two sets coincide (measured — 52 members
-            # either way, and `test_a_root_read_filter_is_unchanged` ASSERTS that
-            # coincidence for every CORE root), so this arm cannot by itself tell
-            # a read filter from a membership set. The split's own pins are the
-            # `#11679` arms in this file (`test_a_filter_is_transitive_down`,
-            # `test_the_membership_set_still_answers_up`); what THIS arm catches
-            # is a filter narrowed back to the bare kind.
-            expected = set(sdk._read_filter_kinds("Object"))
-            # ONE call must carry the expansion. Asserting the union across every
-            # recorded call would let an auxiliary call that happens to carry
-            # `expand_kind(...)` MASK a filter narrowed back to the bare kind —
-            # the fail-open direction this pin exists to close.
-            carriers = [
-                (cypher, values) for cypher, params in filter_graph.calls
-                if (values := _kind_values(params, expected))]
-        finally:
-            search_engine.degradation_chain = original_chain
-            if sdk is not None:
-                sdk.close()
-
+        # ── the EXPANSION reaching the post-retrieval filter, DRIVEN ───────
+        # #16173 moved object/subject kind filtering out of Cypher into
+        # `read_named` + Python-side `eligible_entity` (`_matches_kind_filter`):
+        # the resident lookup returns candidate rows and Python keeps the ones
+        # whose `objectKind` is in `read_filter_kinds(kind)`. So the assertion
+        # is on the RESULT IDs the read serves, not on a retired Cypher param
+        # form. Driven with a stub resident graph answering `read_named`'s
+        # `RETURN collect([...])` with a head-kind row, a widened-subclass row
+        # and an unrelated-kind row; `degradation_chain` supplies all three as
+        # fused hits, so the pool reaches the post-retrieval kind filter.
+        # The set the CODE UNDER TEST must use is the READ FILTER's, not the
+        # membership set: #11679 split them, and deriving `expected` from
+        # `_expand_kind` stated a claim about the other accessor. Scope, said
+        # plainly: at THIS kind the two sets coincide (measured — 52 members
+        # either way, and `test_a_root_read_filter_is_unchanged` ASSERTS that
+        # coincidence for every CORE root), so this arm cannot by itself tell
+        # a read filter from a membership set. The split's own pins are the
+        # `#11679` arms in this file (`test_a_filter_is_transitive_down`,
+        # `test_the_membership_set_still_answers_up`); what THIS arm catches
+        # is a filter narrowed back to the bare kind.
+        head_spellings = {"Object", "core:Object"}
+        expected = set(shipped.read_filter_kinds("Object"))
         # The guard has to make ITS OWN claim true. `len(expected) > 1` did not
         # (review round 3, P3-2): the `spelling` direction (#11000's fourth) keeps
         # TWO members alive with the subclass widening deleted —
@@ -2669,59 +2605,72 @@ class TestCoreHierarchy:
         # not about the widening. (A literal pack kind would be the other way to
         # say it, but it would false-red when a pack drops or renames that kind —
         # the false diagnosis this pin was rewritten to avoid.)
-        head_spellings = {"Object", "core:Object"}
         assert expected - head_spellings, (
             "`read_filter_kinds('Object')` collapsed to the head and its `core:` "
             "spelling, so this pin cannot distinguish an expansion from its "
             f"head: {sorted(expected)}")
-        assert len(carriers) == 1, (
-            "exactly one call must hand the filter the EXPANSION; "
-            f"{len(carriers)} did: {[c for c, _ in carriers]}")
-        filter_cypher, observed_expansion = carriers[0]
-        assert observed_expansion == expected, (
-            "the post-retrieval kind filter was handed "
-            f"{sorted(observed_expansion)}, not the READ-FILTER set "
-            f"{sorted(expected)} — the text-query read no longer widens, and "
-            "the measurement DM4 records is false again")
-        assert "n.objectKind IN" in filter_cypher, filter_cypher
+        non_head = sorted(expected - head_spellings)
+        subclass_kind = "goal" if "goal" in non_head else non_head[0]
+        row_kinds = {
+            "obj-head": "Object",
+            "obj-sub": subclass_kind,
+            "obj-other": "unrelated_kind_not_in_object_hierarchy",
+        }
 
-        # ── and the GATE itself, DRIVEN rather than shape-anchored ─────────
-        # The captures above pin the arguments; they do not pin that the
-        # expansion filter is REACHABLE ONLY on a text query. Dropping the
-        # `query is not None` conjunct makes the KIND-ONLY read widen too — the
-        # exact claim this docstring makes false — and that IS drivable without a
-        # DB: give the kind-only read a non-empty pool and assert NO call carries
-        # any of the expansion. A gate that dropped the conjunct issues the
-        # filter, and this reds with the right message.
-        #
-        # ⛔ An earlier version anchored the AST instead, and its docstring
-        # claimed this "cannot be driven without a DB". That claim was FALSE (the
-        # assertion below drives it), and the anchor it justified was
-        # shape-coupled: hoisting the condition to a local, or renaming `kind` in
-        # a 40k-line module, was a false red whose message asserted a behaviour
-        # change that had not happened.
-        kind_only_graph = _FilterGraph()
+        class _ResidentGraph:
+            def __init__(self):
+                self.calls: list[tuple[str, dict]] = []
+
+            def query(self, cypher, params=None, timeout=None, **kw):
+                self.calls.append((cypher, dict(params or {})))
+                if ("WHERE n.id IN $ids" in cypher
+                        and "RETURN collect([n.id, n.name" in cypher):
+                    wanted = set((params or {}).get("ids") or ())
+                    has_kcid = ("kindConceptId" in cypher
+                                or "genreConceptId" in cypher)
+                    rows = []
+                    for pid, kind in row_kinds.items():
+                        if wanted and pid not in wanted:
+                            continue
+                        row = [pid, f"{pid} name", kind, "active",
+                               None, None, False, None, False]
+                        if has_kcid:
+                            row.append(None)
+                        rows.append(row)
+                    return _Result([[rows]])
+                return _Result()
+
+        def _three_hits(graph_, query, struct_kind, query_vec, strategies, **kw):
+            return {"fts": [("obj-head", 1.0), ("obj-sub", 0.9),
+                            ("obj-other", 0.8)]}
+
+        resident_graph = _ResidentGraph()
         sdk = None
-        search_engine.degradation_chain = _one_hit
+        search_engine.degradation_chain = _three_hits
         try:
             sdk = sdk_module.TortoiseSDK(
-                str(tmp_path / "form_scope_gate.db"),
-                namespace=f"form_scope_gate_{os.urandom(6).hex()}")
-            sdk._get_proj = lambda: types.SimpleNamespace(g=kind_only_graph)
-            sdk._tortoise_fts_query(kind="Object", entity_type="object")
+                str(tmp_path / "form_scope_asymmetry.db"),
+                namespace=f"form_scope_asymmetry_{os.urandom(6).hex()}")
+            sdk._get_proj = lambda: types.SimpleNamespace(g=resident_graph)
+            results = sdk._tortoise_fts_query(
+                "widget", kind="Object", entity_type="object")
         finally:
             search_engine.degradation_chain = original_chain
             if sdk is not None:
                 sdk.close()
 
-        leaked = [
-            (cypher, sorted(values))
-            for cypher, params in kind_only_graph.calls
-            if (values := _kind_values(params, expected))]
-        assert not leaked, (
-            "the KIND-ONLY object read issued the expansion filter "
-            f"({leaked}) — `query is None` must gate it out, or the read this "
-            "docstring says does NOT widen does widen")
+        returned_ids = {row["id"] for row in results}
+        assert "obj-head" in returned_ids, (
+            "the text-query object read dropped its own head kind: "
+            f"{sorted(returned_ids)}")
+        assert "obj-sub" in returned_ids, (
+            "the text-query object read dropped a kind that "
+            f"`read_filter_kinds('Object')` widens to ({subclass_kind!r}) — "
+            "the post-retrieval kind filter is no longer handed the expansion: "
+            f"{sorted(returned_ids)}")
+        assert "obj-other" not in returned_ids, (
+            "the text-query object read admitted a row whose kind is outside "
+            f"the Object hierarchy: {sorted(returned_ids)}")
 
 
 # ── #11679: the read-filter set is DOWN, the membership set is UP ───────────
