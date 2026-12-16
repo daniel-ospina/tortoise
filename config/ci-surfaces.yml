@@ -4322,6 +4322,7 @@ surfaces:
   - test_15664_kind_identity.py
   - test_15674_relation_rules.py
   - test_15674_legacy_uses.py
+  - test_15703_sense_making_reads.py
   - test_16154_empty_issue_lookup.py
   - test_15444_list_points_wire_shape.py
   - test_16155_issue_insight_repo_objects.py
