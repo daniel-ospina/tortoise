@@ -16,11 +16,18 @@ import threading
 import time
 import unittest.mock as mock
 from collections import OrderedDict
+from datetime import UTC, datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
+from tortoise.allowance_gate import (
+    MeterReading,
+    clear_cache_fold_denial,
+    enforce_allowances,
+    reset_signal_state_for_tests,
+)
 from tortoise.api import EventAPI
 from tortoise.goal_judgement import _decode_reading_row, latest_readings
 from tortoise.live import ReadingValueImmutableError, reading_event_lock_for
@@ -67,7 +74,8 @@ class _KLieEq(str):
 
     Base content is "meeting", so `_plain_content(_KLieEq("meeting"))` is
     "meeting" while `_KLieEq("meeting") == "measurement"` is True — the exact
-    reclassification bypass `_plain_content` (live.py:1011) exists to close.
+    reclassification bypass `refuse_reading_value_change`'s `_plain_content`
+    guard exists to close.
     """
 
     def __eq__(self, other):
@@ -117,17 +125,39 @@ def _reading(sdk, indicator_id, minor, *, at, name="reading"):
     )
 
 
-def _assert_no_lock_lookup_typeerror(fn):
-    """A non-`str` id must reach the method's own validation, never raise
-    ``TypeError: unhashable type`` from `reading_event_lock_for`'s dict lookup.
-    """
-    try:
-        fn()
-    except TypeError as exc:
-        assert "unhashable" not in str(exc).lower(), (
-            f"non-str id raised a lock-lookup TypeError: {exc}")
-    except (ValueError, QuantityValueError, ReadingValueImmutableError):
-        pass
+# ── #16403 CacheFoldDenial entry, mirroring test_13829_cache_cap_at_fold ────
+
+
+def _limits(**overrides) -> dict:
+    return {"org_id": "team-16297", "tier": "solo", "max_points": None,
+            "max_api_keys": None, "max_sessions": None, "max_users": None,
+            "max_graphs": None, **overrides}
+
+
+def _meter(used: float):
+    def _read(_org: str) -> MeterReading:
+        return MeterReading(
+            used=used, measured_at=datetime.now(UTC).isoformat(),
+            estimated=True, note="sampling estimate")
+
+    return _read
+
+
+_OVER_CAP = {"graph_storage": _meter(244.0)}
+
+
+@pytest.fixture(autouse=True)
+def _clean_cache_fold_verdict():
+    reset_signal_state_for_tests()
+    clear_cache_fold_denial()
+    yield
+    clear_cache_fold_denial()
+    reset_signal_state_for_tests()
+
+
+def _publish_cache_fold_denial():
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=_OVER_CAP, truth_carried=True)
 
 
 def test_quantity_shape_validation_and_ordinary_edit_replay(q_env):
@@ -174,7 +204,7 @@ def test_quantity_shape_validation_and_ordinary_edit_replay(q_env):
     assert len(_journal(journal)) == before, (
         "a refused malformed quantity must leave the journal unchanged")
 
-    with pytest.raises((PercentValueError, QuantityValueError)):
+    with pytest.raises(PercentValueError):
         sdk._create_event(
             "Clashing verbatim", "measurement",
             aboutObject=indicator["id"],
@@ -457,7 +487,7 @@ def test_event_api_reading_value_refusal_surface(q_env, tmp_path):
     # `corrects`/`actor` envelope keys now land in `payload` and are refused by
     # `_refuse_caller_named_funnel_keys` (`_ENVELOPE_KEYS_AT_PASSTHROUGH`)
     # instead of binding to the named params before the refusal ran.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="journal ENVELOPE fields"):
         api.emit_belief("SomeBelief", id="x", corrects="evt-forged",
                         actor="someone-else")
 
@@ -472,7 +502,7 @@ def test_event_api_reading_value_refusal_surface(q_env, tmp_path):
                         op=_KEq("revise"), state={"eventKind": "meeting"})
     # A `_KLieEq` VALUE whose `__eq__` claims "measurement" while its content is
     # "meeting" must still be refused as a reclassification (kills deleting
-    # `_plain_content` at `tortoise/live.py:1011`).
+    # `_plain_content` from `refuse_reading_value_change`).
     with pytest.raises(ReadingValueImmutableError):
         sdk.update_knowledge(ev_id, eventKind=_KLieEq("meeting"))
 
@@ -501,7 +531,7 @@ def test_event_api_reading_value_refusal_surface(q_env, tmp_path):
             event=OrderedDict(id=ev_id, eventKind="measurement",
                               **quantity_props(19, unit="orgs")))
     # A non-exact-`dict` positional `record[0]` (a mapping subclass) is refused.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="record payload must be an exact"):
         split_api._emit("EventRecorded", OrderedDict(id=ev_id))
     assert _journal(split_log) == []
     assert _components(sdk, "Event", "id", ev_id) == (15, 0, "orgs")
@@ -537,6 +567,15 @@ def test_event_api_reading_value_refusal_surface(q_env, tmp_path):
         pt_api._emit("PointRevised", {"id": ordinary_pt["id"], "unit": None})
     with pytest.raises(QuantityValueError):
         pt_api.emit_belief("PointRevised", id=ordinary_pt["id"], unit=None)
+    # `EntityMutated(label="Point", state={"unit": None})`: an ordinary Point
+    # is a one-sided quantity strip (`QuantityValueError`); a reading Point is
+    # refused as an in-place value edit (`ReadingValueImmutableError`).
+    with pytest.raises(QuantityValueError):
+        pt_api.emit_belief("EntityMutated", id=ordinary_pt["id"], label="Point",
+                           op="revise", state={"unit": None})
+    with pytest.raises(ReadingValueImmutableError):
+        pt_api.emit_belief("EntityMutated", id=point["id"], label="Point",
+                           op="revise", state={"unit": None})
     assert _components(sdk, "Point", "id", ordinary_pt["id"]) == (42, 0, "orgs")
 
     # A re-emit of the existing measurement Event omitting `eventKind` must not
@@ -628,6 +667,40 @@ def test_reopened_journal_without_projection_withholds_edits(q_env, tmp_path):
     assert _components(sdk, "Event", "id", "ev_api_journal_fresh") == (
         19, 0, "orgs")
 
+    # A `:Point` reading (eventKind="measurement" in its PointAdded) and an
+    # ordinary quantity Object/Point are reconstructed from the journal alone.
+    pt_reading = sdk._create_point(
+        "statement", "Reading point", eventKind="measurement",
+        **quantity_props(15, unit="orgs"))
+    pt_reading_id = pt_reading["id"]
+    ordinary_obj = sdk._create_object("OrdObj", "indicator",
+                                      **quantity_props(42, unit="orgs"))
+    ordinary_pt = sdk._create_point("statement", "OrdPt",
+                                    **quantity_props(42, unit="orgs"))
+    before_pt = len(_journal(journal))
+
+    # Reopen without a projection: `PointRevised` / `EntityMutated(label="Point")`
+    # on the reading Point refuse from the journal, and a bare `unit=None` strip
+    # on the ordinary Point/Object refuses too — zero journal append.
+    api = EventAPI(EventLog(str(journal)), initiated_by="extractor")
+    with pytest.raises(ReadingValueImmutableError):
+        api._emit("PointRevised",
+                  {"id": pt_reading_id, **quantity_props(19, unit="orgs")})
+    with pytest.raises(ReadingValueImmutableError):
+        api.emit_belief("EntityMutated", id=pt_reading_id, label="Point",
+                        op="revise", state=quantity_props(19, unit="orgs"))
+    with pytest.raises(QuantityValueError):
+        api.emit_belief("EntityMutated", id=ordinary_obj["id"], label="Object",
+                        op="revise", state={"unit": None})
+    with pytest.raises(QuantityValueError):
+        api.emit_belief("EntityMutated", id=ordinary_pt["id"], label="Point",
+                        op="revise", state={"unit": None})
+    assert len(_journal(journal)) == before_pt
+
+    sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+    assert _components(sdk, "Point", "id", ordinary_pt["id"]) == (42, 0, "orgs")
+    assert _components(sdk, "Object", "id", ordinary_obj["id"]) == (42, 0, "orgs")
+
     # A log whose prior state cannot be established withholds a value write.
     class _AppendOnlyLog:
         def __init__(self):
@@ -643,6 +716,13 @@ def test_reopened_journal_without_projection_withholds_edits(q_env, tmp_path):
     with pytest.raises(ReadingValueImmutableError):
         blind.emit_belief("EntityMutated", id="ev_blind", label="Event",
                           op="revise", state={"eventKind": "meeting"})
+    # Fail-closed on `:Point` / `:Object` too (no silent journal-less bypass).
+    with pytest.raises(ReadingValueImmutableError):
+        blind.emit_belief("EntityMutated", id="pt_blind", label="Point",
+                          op="revise", state={"unit": None})
+    with pytest.raises(ReadingValueImmutableError):
+        blind.emit_belief("EntityMutated", id="obj_blind", label="Object",
+                          op="revise", state={"unit": None})
     assert blind.log.records == []
     blind.add_event("ev_blind_ok", "measurement")
     assert len(blind.log.records) == 1
@@ -690,7 +770,7 @@ def test_reopened_journal_without_projection_withholds_edits(q_env, tmp_path):
     assert len(_journal(del2_log)) == 2
 
 
-def test_delayed_writer_race_and_lock_span(q_env):
+def test_delayed_writer_race_and_lock_span(q_env, tmp_path):
     sdk, events, journal = q_env
     proj = sdk._get_proj()
     # Two REAL threads race a fresh-Event create on the SAME deterministic id
@@ -743,9 +823,8 @@ def test_delayed_writer_race_and_lock_span(q_env):
             "Thread 1 never reached its guard read")
         t2 = threading.Thread(target=_create_19)
         t2.start()
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and guard_calls["n"] == 1:
-            time.sleep(0.01)
+        # bounded ~0.15s: thread 2 must still be blocked on the per-id lock.
+        time.sleep(0.15)
         assert guard_calls["n"] == 1, (
             "Thread 2 must block on reading_event_lock_for, not reach ro_query")
         release.set()
@@ -827,9 +906,8 @@ def test_delayed_writer_race_and_lock_span(q_env):
             "Thread 1 never reached _emit_event (after proj.apply)")
         s2 = threading.Thread(target=_span_19)
         s2.start()
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and span_guard_calls["n"] == 1:
-            time.sleep(0.01)
+        # bounded ~0.15s: thread 2 must still be blocked on the spanning lock.
+        time.sleep(0.15)
         assert span_guard_calls["n"] == 1, (
             "Thread 2 must block on the lock spanning _emit_event, not reach "
             "ro_query while Thread 1 holds the emit open")
@@ -851,6 +929,80 @@ def test_delayed_writer_race_and_lock_span(q_env):
     assert _components(sdk, "Event", "id", span_id) == (15, 0, "orgs")
     assert _node(sdk, "Event", "id", span_id)["eventKind"] == "measurement"
 
+    # Cross-door mutual exclusion: the SAME per-id lock serializes an SDK door
+    # and an EventAPI door. Pause an SDK Event create inside `_emit_event`, then
+    # EventAPI `emit_belief` (EntityMutated, PointRevised and a nested
+    # OrderedDict EventRecorded) on the SAME id blocks before its guard read.
+    xdoor_id = "race-xdoor-1"
+    xdoor_api = EventAPI(EventLog(str(tmp_path / "xdoor.jsonl")),
+                         initiated_by="extractor", projection=sdk._get_proj())
+    xdoor_entered = threading.Event()
+    xdoor_release = threading.Event()
+    xdoor_api_guards = {"n": 0}
+
+    def _count_xdoor_guards(self, *args, **kwargs):
+        cypher = args[0] if args else kwargs.get("cypher", "")
+        if cypher.startswith("MATCH (e:Event) WHERE e.id"):
+            xdoor_api_guards["n"] += 1
+        return real_ro_query(self, *args, **kwargs)
+
+    def _paused_xdoor_emit(self, *args, **kwargs):
+        xdoor_entered.set()
+        xdoor_release.wait(timeout=10)
+        return real_emit_event(self, *args, **kwargs)
+
+    xdoor_ro_patcher = mock.patch.object(type(proj.g), "ro_query",
+                                         _count_xdoor_guards)
+    xdoor_ro_patcher.start()
+    xdoor_emit_patcher = mock.patch.object(sdk, "_emit_event",
+                                           _paused_xdoor_emit)
+    xdoor_emit_patcher.start()
+    xdoor_results = {}
+    x1 = x2 = None
+    try:
+        def _xdoor_sdk():
+            sdk.create_entity("event", "xdoor", _server_id=xdoor_id,
+                              eventKind="measurement",
+                              **quantity_props(15, unit="orgs"))
+
+        def _xdoor_api():
+            try:
+                xdoor_api.emit_belief(
+                    "EntityMutated", id=xdoor_id, label="Event", op="revise",
+                    state=quantity_props(19, unit="orgs"))
+            except ReadingValueImmutableError:
+                xdoor_results["edit"] = "refused"
+            else:
+                xdoor_results["edit"] = "admitted"
+
+        x1 = threading.Thread(target=_xdoor_sdk)
+        x1.start()
+        assert xdoor_entered.wait(timeout=10), (
+            "SDK create never reached _emit_event")
+        x2 = threading.Thread(target=_xdoor_api)
+        x2.start()
+        time.sleep(0.15)
+        assert xdoor_api_guards["n"] == 0, (
+            "EventAPI must block on the shared per-id lock, not reach its "
+            "reading guard read")
+        xdoor_release.set()
+        x1.join(timeout=10)
+        x2.join(timeout=10)
+    finally:
+        xdoor_release.set()
+        xdoor_emit_patcher.stop()
+        xdoor_ro_patcher.stop()
+        if x1 is not None:
+            x1.join(timeout=10)
+        if x2 is not None:
+            x2.join(timeout=10)
+
+    assert not x1.is_alive() and not x2.is_alive()
+    assert xdoor_results["edit"] == "refused", (
+        "the EventAPI writer must refuse once the SDK write commits the reading")
+    assert _components(sdk, "Event", "id", xdoor_id) == (15, 0, "orgs")
+    assert _journal(tmp_path / "xdoor.jsonl") == []
+
 
 def test_value_evidence_clash_and_decode_edges(q_env):
     sdk, _events, _journal = q_env
@@ -868,11 +1020,11 @@ def test_value_evidence_clash_and_decode_edges(q_env):
     # `verbatim` is refused the same way (the stored shape decides the clash).
     q_point = sdk._create_point(
         "statement", "Quantity point", **quantity_props(15, unit="orgs"))
-    with pytest.raises((PercentValueError, QuantityValueError)):
+    with pytest.raises(PercentValueError):
         sdk._update_point(q_point["id"],
                           **money_props(1900, "USD", minor_unit_exponent=2,
                                         verbatim="$19"))
-    with pytest.raises((PercentValueError, QuantityValueError)):
+    with pytest.raises(PercentValueError):
         sdk._update_point(q_point["id"],
                           **percent_props(1200, verbatim="12%"))
     assert _components(sdk, "Point", "id", q_point["id"]) == (15, 0, "orgs")
@@ -881,7 +1033,7 @@ def test_value_evidence_clash_and_decode_edges(q_env):
     m_point = sdk._create_point(
         "statement", "Money point 2",
         **money_props(1900, "USD", minor_unit_exponent=2, verbatim="$19"))
-    with pytest.raises((PercentValueError, QuantityValueError)):
+    with pytest.raises(PercentValueError):
         sdk._update_point(m_point["id"],
                           **quantity_props(15, unit="orgs", verbatim="15 orgs"))
     node = _node(sdk, "Point", "id", m_point["id"])
@@ -889,10 +1041,10 @@ def test_value_evidence_clash_and_decode_edges(q_env):
 
     # The ambiguous duplicate-rendered-key evidence shape is refused FIRST —
     # before the `verbatim` early return — at the shared-evidence seam too.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="more than one key"):
         sdk._update_point(q_point["id"],
                           **{_KHash("verbatim"): None, "verbatim": "$19"})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="more than one key"):
         sdk.update_knowledge(q_point["id"],
                              **{_KHash("verbatim"): None, "verbatim": "$19"})
     assert _components(sdk, "Point", "id", q_point["id"]) == (15, 0, "orgs")
@@ -982,7 +1134,7 @@ def test_str_subclass_smuggling_dedup_and_bind_partial(q_env, tmp_path):
         sdk._create_object("Broken", "indicator",
                            **{_KHash("quantityMinor"): 10})
     # The MONEY shape is hardened the same way.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="money value refused"):
         sdk._create_object("BrokenMoney", "indicator",
                            **{_KHash("amountMinor"): 1900})
     # The PERCENT shape too, on the object door AND the `_skip_sanitize` Source
@@ -994,7 +1146,7 @@ def test_str_subclass_smuggling_dedup_and_bind_partial(q_env, tmp_path):
         sdk._create_source("https://x.example/pct", "document",
                            **{_KHash("basisPoints"): 20000})
     # A duplicate-rendered-key write has an unknowable landing value → refused.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="more than one key"):
         sdk._create_object("Broken2", "indicator", quantityMinor=10,
                            quantityExponent=0, unit="orgs",
                            **{_KHash("quantityMinor"): 12})
@@ -1013,7 +1165,7 @@ def test_str_subclass_smuggling_dedup_and_bind_partial(q_env, tmp_path):
     ev_id = ev["id"]
     api = EventAPI(EventLog(str(tmp_path / "smuggle.jsonl")),
                    initiated_by="extractor", projection=sdk._get_proj())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not an exact"):
         api._emit("EventRecorded", {_KHash("quantityMinor"): 10})
     with pytest.raises(ReadingValueImmutableError):
         api.emit_belief("EntityMutated", id=ev_id, label="Event",
@@ -1055,23 +1207,39 @@ def test_str_subclass_smuggling_dedup_and_bind_partial(q_env, tmp_path):
     sdk._create_point("statement", "Dedup point", dedup=True,
                       **{_KHash("unit"): None})
     assert _components(sdk, "Point", "id", dedup_pid) == (15, 0, "orgs")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="more than one key"):
         sdk._create_point("statement", "Dedup point", dedup=True,
                           **{_KHash("verbatim"): None, "verbatim": "15 orgs"})
     assert _node(sdk, "Point", "id", dedup_pid).get("verbatim") == "15 orgs"
 
     # bind_partial routing: a keyword `id=` (not positional) still resolves the
-    # reading lock; an unhashable non-`str` id reaches the method's own
-    # validation without a lock-lookup `TypeError`.
+    # reading lock; a non-`str` id reaches the door's own NAMED refusal — never
+    # an `unhashable` TypeError, never a silent no-op — with VALID quantity
+    # props so the quantity gate is not the thing that fires.
     reading_point = sdk._create_point("statement", "Reading point kw",
                                       **quantity_props(15, unit="orgs"))
     sdk.update_knowledge(reading_point["id"], eventKind="measurement")
     with pytest.raises(ReadingValueImmutableError):
         sdk._update_point(id=reading_point["id"], quantityMinor=19)
-    _assert_no_lock_lookup_typeerror(
-        lambda: sdk._update_point(["bad"], quantityMinor=19))
-    _assert_no_lock_lookup_typeerror(
-        lambda: sdk.update_knowledge(["bad"], quantityMinor=19))
+    _valid_qty = quantity_props(19, unit="orgs")
+    with pytest.raises(ValueError, match="id must be a str"):
+        sdk._update_point(["bad"], **_valid_qty)
+    with pytest.raises(ValueError, match="id must be a str"):
+        sdk.update_knowledge(["bad"], **_valid_qty)
+    with pytest.raises(ValueError, match="id must be a str"):
+        sdk.update_knowledge(id=["bad"], **_valid_qty)
+    with pytest.raises(ValueError, match="id must be a str"):
+        sdk._update_entity(id_val=["bad"], **_valid_qty)
+    with pytest.raises(ValueError, match="_server_id must be a str"):
+        sdk.create_entity("event", "bad id", _server_id=["bad"],
+                          eventKind="measurement", **_valid_qty)
+    with pytest.raises(ValueError, match="must be a str"):
+        api.emit_belief("EntityMutated", id=["bad"], label="Event",
+                        op="revise", state=dict(_valid_qty))
+    with pytest.raises(ValueError, match="must be a str"):
+        api._emit("EntityMutated",
+                  {"id": ["bad"], "label": "Event", "op": "revise",
+                   "state": dict(_valid_qty)})
 
 
 def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
@@ -1082,7 +1250,7 @@ def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
         sdk._create_source("https://x.example/a", "document",
                            quantityMinor=10)
     # One `verbatim` beside two value shapes is refused there too.
-    with pytest.raises((PercentValueError, QuantityValueError)):
+    with pytest.raises(PercentValueError):
         sdk._create_source(
             "https://x.example/b", "document",
             **money_props(1900, "USD", minor_unit_exponent=2, verbatim="$19"),
@@ -1181,3 +1349,123 @@ def test_source_non_event_quantity_and_rebuild_parity(q_env, tmp_path):
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
     assert _components(sdk, "Point", "id", pid) == (None, None, None)
     assert _node(sdk, "Point", "id", pid).get("verbatim") is None
+
+
+def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path):
+    sdk, events, journal = q_env
+    indicator = sdk._create_object("Paying orgs", "indicator")
+    observation_time = "2026-12-12T00:00:00Z"
+    qp = quantity_props(19, unit="orgs")
+
+    # A reading Event created under CacheFoldDenial lands in the truth store
+    # (the journal), NOT the derived graph — then every subsequent value edit,
+    # reclass and EventAPI write is refused from the truth-store fallback.
+    _publish_cache_fold_denial()
+    ev = _reading(sdk, indicator["id"], 15, at=observation_time)
+    ev_id = ev["id"]
+    assert sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {id:$id}) RETURN count(e)",
+        params={"id": ev_id}).result_set[0][0] == 0
+    assert [r for r in _journal(journal)
+            if r.get("type") == "EventRecorded" and r.get("id") == ev_id]
+
+    before = len(_journal(journal))
+    with pytest.raises(ReadingValueImmutableError):
+        sdk.update_knowledge(ev_id, **qp)
+    with pytest.raises(ReadingValueImmutableError):
+        sdk.update_knowledge(ev_id, eventKind="meeting")
+    with pytest.raises(ReadingValueImmutableError):
+        sdk.create_entity("event", "correction", _server_id=ev_id,
+                          eventKind="measurement", **qp)
+    assert len(_journal(journal)) == before
+
+    api = EventAPI(EventLog(str(journal)), initiated_by="extractor",
+                   projection=sdk._get_proj())
+    with pytest.raises(ReadingValueImmutableError):
+        api.emit_belief("EntityMutated", id=ev_id, label="Event", op="revise",
+                        state=dict(qp))
+    with pytest.raises(ReadingValueImmutableError):
+        api._emit("EventRecorded",
+                  {"id": ev_id, "eventKind": "measurement", **qp})
+    assert len(_journal(journal)) == before
+
+    # Concurrent: TWO writers race to create the SAME id that already holds a
+    # cache-skipped reading — both must refuse (the per-id lock serializes the
+    # lookup→commit so neither can rewrite the winner's value).
+    race_id = "cf-race-1"
+    _publish_cache_fold_denial()
+    sdk.create_entity("event", "race", _server_id=race_id,
+                      eventKind="measurement",
+                      **quantity_props(15, unit="orgs"))
+    refusals: list[int] = []
+    barrier = threading.Barrier(2)
+
+    def _race_create():
+        barrier.wait(timeout=10)
+        try:
+            sdk.create_entity("event", "race", _server_id=race_id,
+                              eventKind="measurement", **qp)
+        except ReadingValueImmutableError:
+            refusals.append(1)
+
+    racers = [threading.Thread(target=_race_create) for _ in range(2)]
+    for t in racers:
+        t.start()
+    for t in racers:
+        t.join(timeout=15)
+    assert not any(t.is_alive() for t in racers)
+    assert len(refusals) == 2, (
+        f"both concurrent writers must refuse (got {len(refusals)} refusals)")
+
+    # Truth-store-only quantity Object/Point: one-sided strips and a
+    # shared-evidence clash are refused from the truth store, and a complete
+    # 3-key delete removes the stored quantity keys in `_lookup_nodes_in_record`.
+    _publish_cache_fold_denial()
+    obj = sdk._create_object("Tranche", "indicator",
+                             **quantity_props(42, unit="orgs"))
+    _publish_cache_fold_denial()
+    pt = sdk._create_point("statement", "Quantity point",
+                           **quantity_props(42, unit="orgs"))
+    obj_id, pid = obj["id"], pt["id"]
+    before = len(_journal(journal))
+    with pytest.raises(QuantityValueError):
+        sdk.update_knowledge(obj_id, unit=None)
+    with pytest.raises(QuantityValueError):
+        sdk.update_knowledge(pid, unit=None)
+    with pytest.raises(QuantityValueError):
+        sdk._update_point(pid, unit=None)
+    with pytest.raises(PercentValueError):
+        sdk.update_knowledge(
+            obj_id, **money_props(1900, "USD", minor_unit_exponent=2,
+                                  verbatim="$19"))
+    assert len(_journal(journal)) == before
+
+    _publish_cache_fold_denial()
+    sdk.update_knowledge(obj_id, quantityMinor=None, quantityExponent=None,
+                         unit=None)
+    rec = sdk._lookup_nodes_in_record([obj_id], labels=("Object",)).get(obj_id)
+    assert rec is not None
+    assert rec[1].get("quantityMinor") is None
+    assert rec[1].get("quantityExponent") is None
+    assert rec[1].get("unit") is None
+
+    # An ordinary Point quantity edit under CacheFoldDenial emits PointRevised
+    # ONLY (zero EntityMutated), including through a `str`-subclass key, and
+    # replays identically after rebuild_all.
+    _publish_cache_fold_denial()
+    pt2 = sdk._create_point("statement", "Ordinary point",
+                            **quantity_props(15, unit="orgs"))
+    pt2_id = pt2["id"]
+    before = len(_journal(journal))
+    _publish_cache_fold_denial()
+    sdk.update_knowledge(pt2_id, **quantity_props(19, unit="orgs"))
+    _publish_cache_fold_denial()
+    sdk.update_knowledge(pt2_id, **{_KHash("quantityMinor"): 25})
+    tail = _journal(journal)[before:]
+    assert [r for r in tail
+            if r.get("type") == "PointRevised" and r.get("id") == pt2_id]
+    assert not [r for r in tail
+                if r.get("type") == "EntityMutated" and r.get("id") == pt2_id]
+
+    sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+    assert _components(sdk, "Point", "id", pt2_id) == (25, 0, "orgs")
