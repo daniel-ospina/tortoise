@@ -227,6 +227,49 @@ def test_shutdown_drains_accepted_items_before_exiting():
     assert len(done) == 2
 
 
+def test_empty_encoded_vector_is_failed_not_completed():
+    q = WriteEmbedQueue(max_queue=4, embed_fn=lambda texts: [[] for _ in texts])
+    declines: list[str] = []
+    try:
+        assert q.submit(["x"], on_vectors=lambda rows: None,
+                        on_decline=declines.append, label="empty-vec")
+        assert _wait_until(lambda: q.stats()["failed"] == 1)
+        stats = q.stats()
+        assert stats["completed"] == 0
+        assert stats["failed"] == 1
+        assert "EMPTY vector" in (stats["last_error"] or "")
+        assert declines, declines
+    finally:
+        q.stop(drain=False, timeout=2.0)
+
+
+def test_stale_deferred_generation_does_not_overwrite_newer_sync_write():
+    from tortoise.embed_write_queue import (
+        apply_deferred_embedding,
+        deferred_generation,
+    )
+
+    class _G:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def query(self, cypher, params=None, timeout=None):
+            self.calls.append((cypher, dict(params or {})))
+
+    g = _G()
+    stale = deferred_generation("Subject", "sub-gen-1")
+    # A newer synchronous write bumps the generation.
+    assert apply_deferred_embedding(
+        g, label="Subject", key_value="sub-gen-1", vector=[1.0],
+        bump_generation=True) is True
+    assert apply_deferred_embedding(
+        g, label="Subject", key_value="sub-gen-1", vector=[9.0],
+        generation=stale) is False
+    assert len(g.calls) == 1
+    assert g.calls[0][1]["emb"] == [1.0]
+    assert deferred_generation("Subject", "sub-gen-1") == stale + 1
+
+
 def test_stop_without_drain_declines_pending_and_is_prompt():
     gated = _GatedEmbed()
     q = WriteEmbedQueue(max_queue=4, embed_fn=gated)
@@ -245,6 +288,7 @@ def test_stop_without_drain_declines_pending_and_is_prompt():
     stats = q.stats()
     assert stats["queued"] == 0
     assert stats["failed"] >= 1
+    assert stats["dropped_full"] == 0
     assert any("queue_stopped_before_encode" in d for d in declines), declines
     gated.release.set()
     assert _wait_until(lambda: q.stop(drain=False, timeout=2.0))
@@ -302,8 +346,12 @@ def test_deferred_hook_on_derived_subject_and_object_folds(monkeypatch):
     class _Store:
         def __init__(self) -> None:
             self.queries: list[tuple[str, dict]] = []
+            self.authorized: list[bool] = []
 
         def query(self, cypher, params=None, timeout=None):
+            from tortoise.projection import _CACHE_WRITE_AUTHORIZED
+
+            self.authorized.append(_CACHE_WRITE_AUTHORIZED.get() is not None)
             self.queries.append((cypher, dict(params or {})))
 
             class _R:
@@ -371,8 +419,10 @@ def test_deferred_hook_on_derived_subject_and_object_folds(monkeypatch):
     assert "vecf32($emb)" in scypher
     assert sparams["key"] == "sub-16529-a"
     assert sparams["emb"] == [1.5, 2.5, 3.5, 4.5]
-    assert "WHERE coalesce(n.name, '') = $name" in scypher
     assert oparams["key"] == "obj-16529-a"
+    # The worker thread declared its §17.1 live-write scope before querying.
+    assert proj.g.authorized[sidx] is True, proj.g.authorized
+    assert proj.g.authorized[oidx] is True, proj.g.authorized
     embed_seam.shutdown_write_async(drain=True)
 
 

@@ -62,13 +62,27 @@ _FORK_LOCK = threading.Lock()
 
 def _reset_locks_after_fork() -> None:
     """Replace inherited module locks in a forked child (may be held elsewhere)."""
-    global _REPAIR_HINT_LOCK, _FORK_LOCK
+    global _REPAIR_HINT_LOCK, _FORK_LOCK, _WRITE_GEN_LOCK
     _REPAIR_HINT_LOCK = threading.Lock()
     _FORK_LOCK = threading.Lock()
+    _WRITE_GEN_LOCK = threading.Lock()
+    _WRITE_GEN.clear()
 
 
 if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
     os.register_at_fork(after_in_child=_reset_locks_after_fork)
+
+#: Per-(label, key) generation for the deferred-write freshness guard: a
+#: synchronous write bumps the generation, so an older deferred callback that
+#: started before it skips the overwrite.
+_WRITE_GEN_LOCK = threading.Lock()
+_WRITE_GEN: dict[tuple[str, str], int] = {}
+
+
+def deferred_generation(label: str, key_value: str) -> int:
+    """The current write generation for one node (captured before submitting)."""
+    with _WRITE_GEN_LOCK:
+        return _WRITE_GEN.get((label, key_value), 0)
 
 
 def reset_repair_hint() -> None:
@@ -77,9 +91,10 @@ def reset_repair_hint() -> None:
         _REPAIR_HINT_LATCH.clear()
 
 
-def _note_repair_hint(label: str, reason: str) -> None:
-    """Log ONE repair hint naming the shipped recovery tools."""
-    key = f"{label}:{reason}"
+def _note_repair_hint(label: str, reason: str, *,
+                      hint_key: str | None = None) -> None:
+    """Log ONE repair hint per (label, failure category) naming the tools."""
+    key = f"{label}:{hint_key or reason}"
     with _REPAIR_HINT_LOCK:
         if key in _REPAIR_HINT_LATCH:
             return
@@ -162,7 +177,7 @@ class WriteEmbedQueue:
             self._record_decline(
                 item,
                 f"queue_start_failed: {type(exc).__name__}: {exc}",
-                error=True)
+                error=True, hint_key="queue_start_failed")
             return False
         declined: str | None = None
         unstartable = False
@@ -176,7 +191,8 @@ class WriteEmbedQueue:
                 self._cond.notify()
         if declined is not None:
             self._record_decline(item, declined, error=unstartable,
-                                 count_dropped=not unstartable)
+                                 count_dropped=not unstartable,
+                                 hint_key=declined)
             return False
         return True
 
@@ -256,7 +272,8 @@ class WriteEmbedQueue:
         # every item we did not encode is declined with the repair hint.
         for item in abandoned:
             self._record_decline(
-                item, "queue_stopped_before_encode", error=True)
+                item, "queue_stopped_before_encode", error=True,
+                hint_key="queue_stopped_before_encode")
         # A live consumer must keep its reference: a replacement would be a
         # second consumer on the same deque.
         return gone
@@ -316,54 +333,68 @@ class WriteEmbedQueue:
             rows = self._embed(item.texts)
         except BaseException as exc:
             reason = f"encode raised {type(exc).__name__}: {exc}"
-            self._record_decline(item, reason, error=True)
+            self._record_decline(item, reason, error=True,
+                                 hint_key="encode_raised",
+                                 count_declines=True)
             return
         if rows is None:
             self._record_decline(
                 item, "encode declined (embedder unavailable or backing cold)",
-                error=True)
+                error=True, hint_key="encode_declined",
+                count_declines=True)
             return
         if len(rows) != len(item.texts):
             self._record_decline(
                 item,
                 f"encode returned {len(rows)} row(s) for "
-                f"{len(item.texts)} text(s)", error=True)
+                f"{len(item.texts)} text(s)", error=True,
+                hint_key="encode_row_count", count_declines=True)
+            return
+        normalised = [list(row) for row in rows]
+        if any(not row for row in normalised):
+            self._record_decline(
+                item, "encode returned an EMPTY vector row", error=True,
+                hint_key="encode_empty_vector", count_declines=True)
             return
         try:
-            item.on_vectors([list(row) for row in rows])
+            item.on_vectors(normalised)
         except BaseException as exc:
             self._record_decline(
                 item,
                 f"on_vectors raised {type(exc).__name__}: {exc}",
-                error=True)
+                error=True, hint_key="callback_failed", count_declines=True)
             return
         with self._cond:
             self._completed += 1
 
     def _record_decline(self, item: PendingWriteEmbed, reason: str, *,
                         error: bool = False,
-                        count_dropped: bool = False) -> None:
+                        count_dropped: bool = False,
+                        hint_key: str | None = None,
+                        count_declines: bool = False) -> None:
         with self._cond:
             if error:
                 self._failed += 1
             elif count_dropped:
                 self._dropped_full += 1
             self._last_error = reason[:400]
-        if error and item.label in ("subject", "object"):
+        if count_declines and item.label in ("subject", "object"):
             # #13417: the DERIVED-embed-decline channel stays truthful when the
-            # deferred worker is the one that fails.
+            # deferred worker is the one that fails. Submit-time declines that
+            # fall back to a synchronous encode are NOT vectorless rows.
             with contextlib.suppress(Exception):
                 from .embeddings import _note_embed_skip, _note_vectorless_write
 
                 _note_embed_skip(1)
                 _note_vectorless_write("graph_fold", "async_write_embed_queue")
         self._run_decline(
-            item, reason, hint=(error or item.on_decline is not None))
+            item, reason, hint=(count_declines or item.on_decline is not None),
+            hint_key=hint_key)
 
     def _run_decline(self, item: PendingWriteEmbed, reason: str, *,
-                     hint: bool = True) -> None:
+                     hint: bool = True, hint_key: str | None = None) -> None:
         if hint:
-            _note_repair_hint(item.label, reason)
+            _note_repair_hint(item.label, reason, hint_key=hint_key)
         if item.on_decline is not None:
             try:
                 item.on_decline(reason)
@@ -423,9 +454,9 @@ def _drain_at_exit(instance: WriteEmbedQueue) -> None:
 
 def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
                              vector: Sequence[float],
-                             expected_name: str | None = None,
-                             expected_title: str | None = None,
-                             scope_reason: str | None = None) -> None:
+                             generation: int | None = None,
+                             bump_generation: bool = False,
+                             scope_reason: str | None = None) -> bool:
     """Write a deferred derived vector onto a ``:Subject`` or ``:Object`` node.
 
     The only deferred write this module performs. It goes through the canonical
@@ -439,41 +470,40 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
     ContextVar the §17.1 handle guard reads is thread-local, so a deferred write
     declares its own lane rather than arriving unauthorized at ``proj.g``.
 
-    ``expected_name`` / ``expected_title`` are the FRESHNESS guard: the write
-    only lands while the node still carries the text the vector was encoded
-    from, so an in-flight deferred item can never overwrite a newer synchronous
-    vector written for different text (#16529 review).
+    FRESHNESS: ``generation`` is the value :func:`deferred_generation` returned
+    when the item was submitted. A synchronous write for the same node bumps the
+    generation (``bump_generation=True``), so an older deferred callback that
+    runs afterwards sees the mismatch and SKIPS the overwrite (returns False)
+    instead of clobbering a newer vector. Returns True when the write ran.
     """
-    if not vector:
-        return
+    if not vector or not list(vector):
+        raise ValueError(
+            f"apply_deferred_embedding refuses an empty vector for {label} "
+            f"({key_value})")
     from .projection import _live_write_scope
     from .vector_write import clear_then_set_prefix, set_embedding_clause
 
     emb = [float(x) for x in vector]
-    params: dict[str, Any] = {"key": key_value, "emb": emb}
+    key = (label, key_value)
     if label == "Subject":
-        where = ""
-        if expected_name is not None:
-            where = "WHERE coalesce(n.name, '') = $name "
-            params["name"] = expected_name
-        cypher = (
-            "MATCH (n:Subject {id: $key}) " + where
-            + clear_then_set_prefix("n", "$emb")
-            + "SET " + set_embedding_clause("n", "$emb"))
+        cypher = ("MATCH (n:Subject {id: $key}) "
+                  + clear_then_set_prefix("n", "$emb")
+                  + "SET " + set_embedding_clause("n", "$emb"))
     elif label == "Object":
-        where = ""
-        if expected_name is not None or expected_title is not None:
-            where = ("WHERE coalesce(n.name, '') = $name "
-                     "AND coalesce(n.title, '') = $title ")
-            params["name"] = expected_name or ""
-            params["title"] = expected_title or ""
-        cypher = (
-            "MATCH (n:Object {id: $key}) " + where
-            + clear_then_set_prefix("n", "$emb")
-            + "SET " + set_embedding_clause("n", "$emb"))
+        cypher = ("MATCH (n:Object {id: $key}) "
+                  + clear_then_set_prefix("n", "$emb")
+                  + "SET " + set_embedding_clause("n", "$emb"))
     else:
         raise ValueError(
             f"apply_deferred_embedding refuses label {label!r}: only "
             f"Subject/Object are declared (#16529)")
-    with _live_write_scope(scope_reason or "embed-write-queue"):
-        store.query(cypher, params=params)
+    params: dict[str, Any] = {"key": key_value, "emb": emb}
+    with _WRITE_GEN_LOCK:
+        current = _WRITE_GEN.get(key, 0)
+        if generation is not None and not bump_generation and generation != current:
+            return False
+        with _live_write_scope(scope_reason or "embed-write-queue"):
+            store.query(cypher, params=params)
+        if bump_generation:
+            _WRITE_GEN[key] = current + 1
+        return True

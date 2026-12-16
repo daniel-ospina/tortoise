@@ -122,44 +122,43 @@ def _defer_derived_embedding_allowed(text: object) -> bool:
 
 def _submit_deferred_entity_embedding(
         proj: object, *, label: str, key_value: str, text: str,
-        width: int | None, expected_name: str,
-        expected_title: str | None = None, label_kind: str) -> bool:
+        width: int | None, label_kind: str) -> bool:
     """#16529: queue a derived entity vector AFTER the node's MERGE.
 
     Submits only after the node exists, so the deferred ``MATCH (n:Label ...)``
-    the worker runs finds it. A queue decline falls back to a synchronous encode
-    plus a direct canonical write, so a row is never silently left unembedded.
-    The callback RAISES on an empty or width-dropped vector so the queue counts
-    it as ``failed`` (with the repair hint) instead of ``completed``.
+    the worker runs finds it. The callback lands the vector through the
+    canonical writer under the caller's write scope, captures the node's write
+    GENERATION so a newer synchronous write is never clobbered, and RAISES on an
+    empty or width-dropped vector so the queue counts it as ``failed`` (with the
+    repair hint) instead of ``completed``. Returns ``True`` only when the queue
+    accepted the item (a ``False`` lets the fold fall back to a sync encode).
     """
     from tortoise import embed_seam
-    from tortoise.embed_write_queue import apply_deferred_embedding
+    from tortoise.embed_write_queue import (
+        apply_deferred_embedding,
+        deferred_generation,
+    )
     from tortoise.embeddings import _degrade_to_width
     from tortoise.projection import _CACHE_WRITE_AUTHORIZED
 
     graph = getattr(proj, "g", None)
+    if graph is None:
+        return False
     scope_reason = _CACHE_WRITE_AUTHORIZED.get() or "derived-entity-fold"
-
-    def _land(vector: list[float]) -> None:
-        if graph is None:
-            raise ValueError(f"deferred {label} write has no graph handle")
-        apply_deferred_embedding(
-            graph, label=label, key_value=key_value, vector=vector,
-            expected_name=expected_name, expected_title=expected_title,
-            scope_reason=scope_reason)
+    generation = deferred_generation(label, key_value)
 
     def _on_vectors(rows) -> None:
-        if graph is None or not rows:
+        if not rows:
             raise ValueError(
                 f"deferred {label} embed produced no vector for {key_value}")
         vec = _degrade_to_width([list(rows[0])], width)[0]
-        if vec is None:
+        if not vec:
             raise ValueError(
                 f"deferred {label} vector dropped by store width guard (#4280)")
-        _land(list(vec))
+        apply_deferred_embedding(
+            graph, label=label, key_value=key_value, vector=list(vec),
+            generation=generation, scope_reason=scope_reason)
 
-    if graph is None:
-        return False
     return embed_seam.submit_write_async(
         [text], on_vectors=_on_vectors, label=label_kind)
 
@@ -6087,7 +6086,7 @@ class _EntityHandlers:
                 if not _submit_deferred_entity_embedding(
                         self, label="Subject", key_value=sid,
                         text=_deferred_text,
-                        width=self.required_embedding_dim, expected_name=name,
+                        width=self.required_embedding_dim,
                         label_kind="subject"):
                     # Queue declined (full/stopped): fall back to the synchronous
                     # encode now that the node exists — never leave it unembedded.
@@ -6097,10 +6096,10 @@ class _EntityHandlers:
                     if _vec is not None:
                         _vec = _degrade_to_width(
                             [list(_vec)], self.required_embedding_dim)[0]
-                    if _vec is not None:
+                    if _vec:
                         apply_deferred_embedding(
                             self.g, label="Subject", key_value=sid,
-                            vector=list(_vec), expected_name=name,
+                            vector=list(_vec), bump_generation=True,
                             scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
                                           or "derived-entity-fold"))
         _subj_rows = getattr(_subj_res, "result_set", None) or ()
@@ -6299,19 +6298,18 @@ class _EntityHandlers:
                 if not _submit_deferred_entity_embedding(
                         self, label="Object", key_value=oid,
                         text=_deferred_text_obj,
-                        width=self.required_embedding_dim, expected_name=name,
-                        expected_title=(title or ""), label_kind="object"):
+                        width=self.required_embedding_dim,
+                        label_kind="object"):
                     _vec = derived_embedding.encode(
                         _deferred_text_obj, self.required_embedding_dim,
                         bounded=True)
                     if _vec is not None:
                         _vec = _degrade_to_width(
                             [list(_vec)], self.required_embedding_dim)[0]
-                    if _vec is not None:
+                    if _vec:
                         apply_deferred_embedding(
                             self.g, label="Object", key_value=oid,
-                            vector=list(_vec), expected_name=name,
-                            expected_title=(title or ""),
+                            vector=list(_vec), bump_generation=True,
                             scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
                                           or "derived-entity-fold"))
         _obj_rows = getattr(_obj_res, "result_set", None) or ()
