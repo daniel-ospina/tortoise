@@ -103,6 +103,7 @@ from .graph_storage import (
     _failed_reading,
     _is_missing_graph_reading,
     _zero_reading,
+    _zero_substitution_logged,
     combine_graph_storage_readings,
     measure_projection_storage,
     record_graph_storage,
@@ -2024,12 +2025,18 @@ def _record_org_storage(db, org_id: str, graphs: list[dict[str, Any]]) -> None:
                 # Mirror `measure_org_live_storage`: a registered-but-never-written
                 # graph (e.g. a demoted `team_<org>` legacy row) holds 0 bytes;
                 # letting it veto `combine_graph_storage_readings` leaves the org
-                # ledger unrecorded (`0.0 MB` on read — fail-open).
-                logger.warning(
-                    "storage metering: %s/%s answered as a MISSING graph (%s) — "
-                    "counting it as 0 bytes; if this graph should hold data, "
-                    "the control plane and the engine disagree about its name",
-                    org_id, gname, getattr(reading, "error", ""))
+                # ledger unrecorded (`0.0 MB` on read — fail-open). One warning
+                # per (org, graph) pair, not per sweep, for the same reason the
+                # live meter dedupes it.
+                if (org_id, gname) not in _zero_substitution_logged:
+                    if len(_zero_substitution_logged) > 4096:
+                        _zero_substitution_logged.clear()
+                    _zero_substitution_logged.add((org_id, gname))
+                    logger.warning(
+                        "storage metering: %s/%s answered as a MISSING graph (%s) — "
+                        "counting it as 0 bytes; if this graph should hold data, "
+                        "the control plane and the engine disagree about its name",
+                        org_id, gname, getattr(reading, "error", ""))
                 reading = _zero_reading(gname)
             readings.append(reading)
         combined = combine_graph_storage_readings(readings, graph_name=org_id)
