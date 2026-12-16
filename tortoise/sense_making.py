@@ -963,6 +963,7 @@ def _collect_indicator_surface(
     *,
     registry: Any = None,
     visibility: ReadVisibilityPolicy | None = None,
+    include_drafts: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     indicator_kinds = (
         set(registry.read_filter_kinds("indicator"))
@@ -1004,34 +1005,35 @@ def _collect_indicator_surface(
         props = dict(raw_props or {})
         labels_list = list(lbls or [])
         node = _project_node(props, labels_list, registry=registry)
-        if node["is_terminal"]:
+        if node["is_terminal"] or (not include_drafts and node["is_draft"]):
             continue
         seen_ind.add(iid)
 
-        # Targets attached via hasTarget from indicator or goal
+        # Targets attached via hasTarget to this indicator only (goal-level
+        # targets are collected by the standalone query below).
         tgt_rows = g.ro_query(
             "MATCH (src)-[r:hasTarget]->(t) "
-            "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
+            "WHERE (src.id = $iid OR src.eventId = $iid) "
             "AND coalesce(r.direction, '->') <> '-' "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
             "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), null AS op_id "
             "UNION ALL "
             "MATCH (src)-[r:IMPL]->(t) "
-            "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
+            "WHERE (src.id = $iid OR src.eventId = $iid) "
             "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(t.is_operator, false) = false "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
             "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), null AS op_id "
             "UNION ALL "
             "MATCH (src)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-            "WHERE (src.id IN [$iid, $gid] OR src.eventId IN [$iid, $gid]) "
+            "WHERE (src.id = $iid OR src.eventId = $iid) "
             "AND coalesce(op.label, r.label, '') = 'hasTarget' "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(r.idx, 1) >= 1 AND src <> t "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
             "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), properties(t), op.id AS op_id",
-            params={"iid": iid, "gid": goal_id},
+            params={"iid": iid},
         ).result_set
         targets: list[dict[str, Any]] = []
         seen_tgt: set[str] = set()
@@ -1040,7 +1042,7 @@ def _collect_indicator_surface(
                 continue
             t_dict = dict(tprops or {})
             t_proj = _extract_target_payload(t_dict, list(tlbls or []), registry=registry)
-            if t_proj["is_terminal"]:
+            if t_proj["is_terminal"] or (not include_drafts and t_proj["is_draft"]):
                 continue
             seen_tgt.add(tid)
             targets.append(t_proj)
@@ -1146,7 +1148,7 @@ def _collect_indicator_surface(
         if not tid or tid in seen_attached or not _admit_edge(visibility, goal_id, tid, operator_id=op_id):
             continue
         t_proj = _extract_target_payload(dict(tprops or {}), list(tlbls or []), registry=registry)
-        if not t_proj["is_terminal"]:
+        if not t_proj["is_terminal"] and (include_drafts or not t_proj["is_draft"]):
             orphan_targets.append(t_proj)
 
     return indicators, orphan_targets
@@ -1324,6 +1326,7 @@ def _fetch_parent_contexts(
     registry: Any = None,
     visibility: ReadVisibilityPolicy | None = None,
     exclude_ids: set[str] | None = None,
+    include_drafts: bool = True,
 ) -> list[dict[str, Any]]:
     """Walk upward from ``root_id`` so zoom-in pins parent goals + indicators/targets."""
     parents: list[dict[str, Any]] = []
@@ -1397,12 +1400,17 @@ def _fetch_parent_contexts(
                 if is_operator_node(props):
                     continue
                 proj_node = _project_node(props, list(plbls or []), registry=registry)
-                if proj_node["is_terminal"]:
+                if proj_node["is_terminal"] or (not include_drafts and proj_node["is_draft"]):
                     continue
                 seen.add(pid)
                 next_frontier.append(pid)
                 inds, orphans = _collect_indicator_surface(
-                    sdk, g, pid, registry=registry, visibility=visibility
+                    sdk,
+                    g,
+                    pid,
+                    registry=registry,
+                    visibility=visibility,
+                    include_drafts=include_drafts,
                 )
                 why_map = assemble_why_blocks(sdk._get_proj(), [pid])
                 filtered_why = _filter_why_block(why_map.get(pid), pid, visibility)
@@ -1484,7 +1492,12 @@ def goal_cascade_projection(
     why_blocks = assemble_why_blocks(proj, [canonical_root_id])
     root_why = _filter_why_block(why_blocks.get(canonical_root_id), canonical_root_id, visibility)
     indicators, orphan_targets = _collect_indicator_surface(
-        sdk, g, canonical_root_id, registry=registry, visibility=visibility
+        sdk,
+        g,
+        canonical_root_id,
+        registry=registry,
+        visibility=visibility,
+        include_drafts=include_drafts,
     )
     measurement_status, assessments = _measurement_status_for_goal(
         root_why, indicators, orphan_targets
@@ -1613,7 +1626,13 @@ def goal_cascade_projection(
 
     tier_1_children = {nid for nid, item in nodes_by_id.items() if item.get("tier") == 1}
     parent_contexts = _fetch_parent_contexts(
-        sdk, g, canonical_root_id, registry=registry, visibility=visibility, exclude_ids=tier_1_children
+        sdk,
+        g,
+        canonical_root_id,
+        registry=registry,
+        visibility=visibility,
+        exclude_ids=tier_1_children,
+        include_drafts=include_drafts,
     )
     related_decisions = _collect_related_decisions(
         g, [canonical_root_id, *nodes_by_id.keys()], visibility=visibility
