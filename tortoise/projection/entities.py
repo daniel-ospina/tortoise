@@ -4396,7 +4396,7 @@ class _EntityHandlers:
         # rejection (a raise here would abort rebuild_all AFTER the wipe).
         from tortoise.session_link import coerce_confidence
         if op == "unlink":
-            r = self.g.query(
+            r = self.g._query(
                 f"MATCH (s:{src_label} {{id:$sid}})-[e:{rel}]->"
                 f"(t:{tgt_label} {{id:$tid}}) "
                 "DELETE e RETURN count(*)",

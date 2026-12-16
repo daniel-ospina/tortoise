@@ -1102,7 +1102,7 @@ class GitHubIndexer:
         non-array ``closingIssueIds`` prop reads as ``[]`` (never a body byte;
         the ids-only #3998/D30 contract).
         """
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (e:Event {eventId:$eid}) "
             "RETURN e.eventId, e.closingIssueIds",
             params={"eid": event_id}).result_set
@@ -2302,7 +2302,7 @@ class GitHubIndexer:
                 {oid.lower() for _, oids in pending_pr_links for oid in oids}
                 | {oid.lower() for _, oids in pending_pr_unlinks
                    for oid in oids})
-            rows = proj.g.query(
+            rows = proj.g.ro_query(
                 "MATCH (o:Object) WHERE o.objectKind = 'pm:issue' "
                 "AND toLower(o.id) IN $lids RETURN o.id",
                 params={"lids": lids}).result_set
@@ -2336,7 +2336,7 @@ class GitHubIndexer:
                 projected_by_lower.setdefault(oid.lower(), []).append(oid)
             for key in projected_by_lower:
                 projected_by_lower[key] = sorted(set(projected_by_lower[key]))
-            rows = proj.g.query(
+            rows = proj.g.ro_query(
                 "MATCH (e:Event) WHERE e.sourceKind = 'github_pr' "
                 "AND e.closingIssueIds IS NOT NULL "
                 "RETURN e.eventId, e.closingIssueIds").result_set

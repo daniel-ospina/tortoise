@@ -421,7 +421,7 @@ def unlink_entity(proj, source_label: str, source_id: str, target_id: str,
     """
     _validate_entity_link(
         edge_type, source_label, target_label, "unlink_entity")
-    rows = proj.g.query(
+    rows = proj.g._query(
         f"MATCH (s:{source_label} {{id:$sid}})-[r:{edge_type}]->"
         f"(t:{target_label} {{id:$tid}}) DELETE r RETURN count(*)",
         params={"sid": source_id, "tid": target_id},
