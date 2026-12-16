@@ -1983,7 +1983,7 @@ def test_cold_half_readiness_gate_holds_or_is_reported():
 
 @pytest.mark.asyncio
 async def test_breach_path_is_sanitized_before_the_log_and_the_sink(
-        fast_bound, monkeypatch):
+        fast_bound, monkeypatch, caplog):
     """The ASGI server percent-DECODES the path, so a request to
     `/v1/x/%0d%0aFORGED` arrives with embedded CR/LF — logged verbatim that
     forges log lines, and stored verbatim it reaches the analytics sink. The
@@ -1991,14 +1991,24 @@ async def test_breach_path_is_sanitized_before_the_log_and_the_sink(
     (code-review round 2): VT/FF/ESC/NUL, DEL, the C1 range (U+0085 NEL and
     U+009B CSI — line-break and escape introducers to Unicode-aware readers)
     and U+2028/U+2029 forge lines or inject terminal escapes too, so the full
-    C0/C1 + DEL range is escaped."""
+    C0/C1 + DEL range is escaped.
+
+    ⚠️ Stated correction (#13173 review): this test used to assert the SINK's
+    `path` prop was the sanitized RAW path. #13173 made the breach row carry
+    the same bounded route CLASS as its outcome row (`/v1/points`), so the
+    caller-controlled path does not reach the sink at all; the sanitized raw
+    path is now only on the LOG line. The behaviour defended — no raw control
+    character reaches the log or the sink verbatim — is unchanged, so the
+    escaping assertion moved to the log line it now guards."""
     seen = []
     monkeypatch.setattr(ha, "_track_analytics_event",
                         lambda org, ev, props: seen.append(props))
     mw = ha.WaitBoundMiddleware(_slow_app(5.0))
     raw = ("/v1/points/foo\r\nFORGED\x1b[31m\x0b\x0c\x00\u2028\u2029"
            "\u0085NEL\u009bCSI\x7f")
-    rec = await _drive(mw, _scope(raw))
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        rec = await _drive(mw, _scope(raw))
     assert rec.status == 504
     for _ in range(200):
         if seen:
@@ -2010,9 +2020,14 @@ async def test_breach_path_is_sanitized_before_the_log_and_the_sink(
                "\u2029", "\u0085", "\u009b", "\x7f"):
         assert ch not in stored, (
             f"raw control char {ch!r} reached the analytics sink: {stored!r}")
-    assert stored == (
-        "/v1/points/foo\\r\\nFORGED\\x1b[31m\\x0b\\x0c\\x00\\u2028\\u2029"
-        "\\x85NEL\\x9bCSI\\x7f"), (f"unexpected sanitized form: {stored!r}")
+    # The sink carries the bounded route CLASS, never the raw caller path.
+    assert stored == "/v1/points", f"unexpected sink path: {stored!r}"
+    warnings = [r.getMessage() for r in caplog.records
+                if "transport wait bound" in r.getMessage()]
+    assert len(warnings) == 1, warnings
+    assert ("/v1/points/foo\\r\\nFORGED\\x1b[31m\\x0b\\x0c\\x00"
+            "\\u2028\\u2029\\x85NEL\\x9bCSI\\x7f") in warnings[0], (
+        f"unexpected sanitized log form: {warnings[0]!r}")
 
 
 @pytest.mark.asyncio

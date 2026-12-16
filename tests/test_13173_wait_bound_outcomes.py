@@ -103,8 +103,13 @@ def test_the_health_surface_carries_the_outcome_channel_at_zero():
     assert channel["error"] is None
 
 
-def test_outcome_props_are_allowlisted_and_fingerprint_is_present():
-    assert "idempotency_fingerprint" in ha._ALLOWED_ANALYTICS_PROPS
+def test_the_outcome_lexicon_is_the_closed_landed_failed_cancelled_set():
+    # The `"idempotency_fingerprint" in ha._ALLOWED_ANALYTICS_PROPS` assertion was
+    # dropped here (#13173 review P3): that prop is pre-existing and untouched
+    # by this diff, so no mutation of the change could redden it (#3442 rule 3).
+    # The prop IS still guarded where this diff touches it: the behavioural
+    # tests below assert `set(props) <= ha._ALLOWED_ANALYTICS_PROPS` on the rows
+    # that now carry `idempotency_fingerprint`.
     assert {"landed", "failed", "cancelled"} == set(
         monitoring.WAIT_BOUND_OUTCOMES)
 
