@@ -841,3 +841,22 @@ def test_promote_option_rolls_back_option_fields_on_failure(sense_making_client,
         assert props.get("status") is None
     finally:
         sdk_chk.close()
+
+
+def test_relations_link_refuses_decision_edges_on_non_decisions(sense_making_client):
+    """The generic link door cannot bypass the decision-lifecycle guard."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        not_a_decision = sdk.create_entity("object", "Not a decision", objectKind="core:goal")["node"]["id"]
+        option = sdk.create_entity("object", "Some option", objectKind="core:Project")["node"]["id"]
+    finally:
+        sdk.close()
+
+    for predicate in ("selectedIn", "consideredIn"):
+        resp = client.post(
+            "/v1/relations/link",
+            json={"from_id": option, "to_id": not_a_decision, "predicate": predicate},
+        )
+        assert resp.status_code == 422, (predicate, resp.text)

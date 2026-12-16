@@ -242,11 +242,18 @@ def _create_draft_entity(
         kw = {**kw, "url": url}
     if dlayer in ("object", "subject"):
         label = "Object" if dlayer == "object" else "Subject"
-        pre_id, pre_created = sdk._entity_identity_decision_for(label, dtitle)
-        if not pre_created:
+        # READ-ONLY existence probe: `_entity_identity_decision_for` mints (and
+        # adopts an id-less holder with a `SET`) outside the create lock — a
+        # preflight that writes would stamp an id and then refuse with 409 after
+        # `create_entity` merged its props onto the same node.
+        from .entity_identity import live_name_holder_ids
+
+        holders = live_name_holder_ids(sdk._get_proj().g, label, dtitle)
+        if holders:
+            existing = next((str(h) for h in holders if h), None)
             detail = (
-                f"Draft entity {dtitle!r} already exists as {pre_id!r}."
-                if _admit_node(visibility, pre_id)
+                f"Draft entity {dtitle!r} already exists as {existing!r}."
+                if existing and _admit_node(visibility, existing)
                 else f"Draft entity {dtitle!r} could not be created; choose another name."
             )
             raise HTTPException(status_code=409, detail=detail)
@@ -487,6 +494,28 @@ def _judge_and_record_visible(
     return result
 
 
+def _assert_decision_event_target(g: Any, visibility: ReadVisibilityPolicy | None, decision_id: str) -> None:
+    """Refuse a selection/menu edge that points anywhere but a live decision.
+
+    `POST /decisions/{id}/select` enforces this on its own door; the generic
+    `/relations/link` door writes the same `selectedIn`/`consideredIn` edge, so
+    it carries the same guard or the lifecycle refusal is bypassable there.
+    """
+    _, dec_res = _resolve_admitted_entity(g, visibility, decision_id, label="Decision")
+    lbls, props = dec_res
+    if "Event" not in lbls or not decision_lifecycle.names_a_decision(props.get("eventKind")):
+        raise ValueError(f"Entity {decision_id!r} is not a decision event")
+    if props.get("eventKind") != "decision":
+        raise ValueError(
+            f"Decision {decision_id!r} has eventKind {props.get('eventKind')!r}; "
+            "selection requires the literal kind 'decision'"
+        )
+    if props.get("status") in ("deprecated", "superseded"):
+        raise ValueError(
+            f"Decision {decision_id!r} is {props.get('status')!r} — it was called off or replaced"
+        )
+
+
 def _create_object_or_conflict(
     sdk: Any,
     name: str,
@@ -495,11 +524,17 @@ def _create_object_or_conflict(
     visibility: ReadVisibilityPolicy | None = None,
     **kw: Any,
 ) -> str:
-    pre_id, pre_created = sdk._entity_identity_decision_for("Object", name)
-    if not pre_created:
-        if _admit_node(visibility, pre_id):
+    # READ-ONLY existence probe: `_entity_identity_decision_for` mints (and
+    # adopts an id-less holder with a `SET`) outside the create lock, so a
+    # preflight that writes can refuse 409 AFTER `create_entity` merged its props.
+    from .entity_identity import live_name_holder_ids
+
+    holders = live_name_holder_ids(sdk._get_proj().g, "Object", name)
+    if holders:
+        existing = next((str(h) for h in holders if h), None)
+        if existing and _admit_node(visibility, existing):
             detail = (
-                f"{conflict_label} {name!r} already exists as {pre_id!r}; "
+                f"{conflict_label} {name!r} already exists as {existing!r}; "
                 "pass its id instead of creating a new one."
             )
         else:
@@ -1213,6 +1248,9 @@ async def post_relations_link(
 
             if not from_id or not to_id:
                 raise ValueError("Both source and target entity ids are required")
+
+            if pred in ("selectedIn", "consideredIn"):
+                _assert_decision_event_target(g, visibility, to_id)
 
             if pred == "coherence":
                 res = sdk._create_operator(
@@ -1999,19 +2037,8 @@ async def post_decision_select(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        resolved_did, dec_res = _resolve_admitted_entity(g, visibility, decision_id, label="Decision")
-        lbls, props = dec_res
-        if "Event" not in lbls or not decision_lifecycle.names_a_decision(props.get("eventKind")):
-            raise ValueError(f"Entity {decision_id!r} is not a decision event")
-        if props.get("eventKind") != "decision":
-            raise ValueError(
-                f"Decision {decision_id!r} has eventKind {props.get('eventKind')!r}; "
-                "selection requires the literal kind 'decision'"
-            )
-        if props.get("status") in ("deprecated", "superseded"):
-            raise ValueError(
-                f"Decision {decision_id!r} is {props.get('status')!r} — it was called off or replaced"
-            )
+        resolved_did, _ = _resolve_admitted_entity(g, visibility, decision_id, label="Decision")
+        _assert_decision_event_target(g, visibility, resolved_did)
         resolved_option_id, _ = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
 
         res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, resolved_option_id, resolved_did)
