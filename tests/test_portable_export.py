@@ -1186,6 +1186,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                         f"agent-session://{session_id}",
                         citation,
                     ],
+                    "extractedFromAll": [f"session:{session_id}", citation],
                     "sourceVersionTransit": [
                         [f"session:{session_id}", "sha256-session"],
                         [citation, "sha256-spec"],
@@ -1273,6 +1274,31 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                     "sessionId": "sess-durable-1",
                 },
             },
+            {
+                # A surviving Source whose sessionId spells the EXCLUDED id in
+                # prefixed form must not shield it.
+                "dump_id": 10,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-prefixed-collision",
+                    "url": "https://example.org/prefixed-collision",
+                    "sourceKind": "document",
+                    "status": "live",
+                    "sessionId": f"session:{session_id}",
+                },
+            },
+            {
+                # The capture session-stub Source (`url = session:<id>`, legacy
+                # document sourceKind) belongs to the excluded Session.
+                "dump_id": 11,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-session-stub",
+                    "url": f"session:{session_id}",
+                    "sourceKind": "document",
+                    "status": "live",
+                },
+            },
         ],
         "edges": [
             {
@@ -1309,6 +1335,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
     assert "source_session" not in point
     assert "provenanceSource" not in point
     assert point["extractedFrom"] == [citation]
+    assert point["extractedFromAll"] == [citation]
     assert point["sourceVersionTransit"] == [[citation, "sha256-spec"]]
     assert dump["edges"][0]["props"]["extractedFrom"] == [citation]
     durable_ref = next(
@@ -1317,6 +1344,12 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
     assert durable_ref["provenanceSource"] == "docs/spec.md"
     assert durable_ref["sessionId"] == "sess-durable-1"
     assert durable_ref["extractedFrom"] == "session:sess-durable-1"
+
+    # `redact=False` still hands back fresh containers: the scrub must not
+    # mutate the caller's nested snapshot in place.
+    before = json.loads(json.dumps(snap))
+    serialize_export(snap, fmt="tortoise", exclude_episodic=True, redact=False)
+    assert snap == before
 
     # The hosted `format=tortoise` filter is the same flag on the same endpoint.
     h_pts, h_ents, h_evs, h_edges, _h_summary = ha_mod._filter_tortoise_export_snapshot(

@@ -371,7 +371,13 @@ def _is_episodic_node(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
     if "Source" in label_set:
         sk = props.get("sourceKind") or props.get("source_kind")
         url = str(props.get("url") or "")
-        if sk == "agentSession" or url.startswith("session://"):
+        # `session:` IS the canonical capture spelling (`sdk.py` 
+        # `url = f"session:{session_id}"`; `cache_projection` names
+        # `_EPISODIC_SOURCE_URL_PREFIX = "session:"`); `session://` is the older
+        # spelling that `session:` already covers. A session-stub Source left with
+        # a legacy `document` sourceKind must still be excluded, or its `url`
+        # leaks the excluded session id into every export arm.
+        if sk == "agentSession" or url.startswith("session:"):
             return True
     return False
 
@@ -637,10 +643,20 @@ def _collect_episodic_session_refs(
                 _add_episodic_session_ref(kept, props.get(key))
         _add_session_uri_fields(kept, props)
     # An excluded SESSION's own identity wins over a surviving Source that
-    # shares the id; a bare reference carried by an excluded non-Session node
-    # does NOT erase a kept Session/Source's identity.
-    kept -= excluded_session_owned
-    excluded -= kept
+    # shares the id (compare by IDENTITY, not exact string — a surviving
+    # `url: session:<id>` would otherwise keep the prefixed spelling and shield
+    # the refs). A bare reference carried by an excluded non-Session node does
+    # NOT erase a kept Session/Source's identity.
+    kept = {
+        k for k in kept
+        if not (_session_ref_identities(k) & excluded_session_owned)
+    }
+    kept_ids = {i for k in kept for i in _session_ref_identities(k)}
+    if kept_ids:
+        excluded = {
+            k for k in excluded
+            if not (_session_ref_identities(k) & kept_ids)
+        }
     excluded |= excluded_session_owned
 
     # Pass 3: session-scheme refs on surviving nodes identify episodic sessions

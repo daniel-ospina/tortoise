@@ -42559,18 +42559,13 @@ def _filter_tortoise_export_snapshot(
             + [{"labels": ["Event"], "props": ev} for ev in events]
         )
         excluded_refs, kept_refs = _collect_episodic_session_refs(raw_for_refs)
+        # `_strip_episodic_session_provenance` already descends into nested
+        # mappings (an event `payload`) and lists of dicts — one owner, no
+        # duplicated payload/`properties` pass here.
         for d in (*kept_points, *kept_entities, *kept_events):
             _strip_episodic_session_provenance(d, excluded_refs, kept_refs)
-            payload = d.get("payload")
-            if isinstance(payload, dict):
-                _strip_episodic_session_provenance(payload, excluded_refs, kept_refs)
         for edge in kept_edges:
             _strip_episodic_session_provenance(edge, excluded_refs, kept_refs)
-            edge_props = edge.get("properties")
-            if isinstance(edge_props, dict):
-                _strip_episodic_session_provenance(
-                    edge_props, excluded_refs, kept_refs
-                )
 
     summary = {
         "nodes": len(kept_points) + len(kept_entities) + len(kept_events),

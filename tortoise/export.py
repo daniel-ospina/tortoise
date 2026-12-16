@@ -938,9 +938,9 @@ def serialize_export(
     from tortoise.security import redact_secrets
 
     def _redact_obj(val: Any, counts_map: dict[str, int]) -> Any:
-        if not redact:
-            return val
         if isinstance(val, str):
+            if not redact:
+                return val
             redacted, c = redact_secrets(val)
             for k, n in c.items():
                 counts_map[k] = counts_map.get(k, 0) + n
@@ -948,6 +948,10 @@ def serialize_export(
         if isinstance(val, list):
             return [_redact_obj(x, counts_map) for x in val]
         if isinstance(val, Mapping):
+            # ⛔ ALWAYS a fresh dict/list, even with `redact=False`: the episodic
+            # scrub recurses into nested `payload` dicts, and handing back the
+            # caller's own nested objects would mutate the snapshot in place
+            # (a second export of the same snapshot would then see scrubbed data).
             return {k: _redact_obj(v, counts_map) for k, v in val.items()}
         return val
 
