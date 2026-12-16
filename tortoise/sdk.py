@@ -18068,19 +18068,43 @@ class TortoiseSDK:
             _logger.warning("event retention purge failed — continuing", exc_info=True)
 
     def _pg_record_scope(self) -> tuple[str, str] | None:
-        """Return ``(org_id, graph_id)`` when Postgres record access is armed (#16385)."""
-        tenant = getattr(self, "_record_tenant", None)
-        if not (isinstance(tenant, tuple) and len(tenant) == 2
-                and tenant[0] and tenant[1]):
-            return None
+        """Return ``(org_id, graph_id)`` when Postgres record access is armed (#16385).
+
+        Resolves via ``record_writer.record_tenant_effective`` (carried
+        ``self._record_tenant`` > ambient ``use_record_tenant`` scope installed
+        by the hosted MCP lane > single-tenant env pair) so hosted MCP and
+        hosted REST share one tenant resolution with ``write_live_record``.
+        """
         try:
             from . import record_writer
 
-            if record_writer.record_dsn() is not None:
+            if record_writer.record_dsn() is None:
+                return None
+            tenant = record_writer.record_tenant_effective(
+                getattr(self, "_record_tenant", None),
+            )
+            if record_writer.is_usable_tenant(tenant):
                 return str(tenant[0]), str(tenant[1])
         except Exception:  # noqa: BLE001, RUF100
             return None
         return None
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _open_pg_record():
+        """Borrow a pooled Postgres record connection and always close/return it (#16385).
+
+        ``record_serve.open_record()`` returns a ``_PooledConnection`` (not a context
+        manager — ``close()`` returns the handle to the pool).
+        """
+        from . import record_serve
+
+        conn = record_serve.open_record()
+        try:
+            yield conn
+        finally:
+            with contextlib.suppress(Exception):
+                conn.close()
 
     def _mark_cache_skipped_write(self) -> None:
         """Durably mark that this journal holds writes skipped from FalkorDB (#16385)."""
@@ -18138,7 +18162,7 @@ class TortoiseSDK:
             org_id, graph_id = pg_scope
             from . import record_serve
 
-            with record_serve.open_record() as conn:
+            with self._open_pg_record() as conn:
                 for nid in sorted(want):
                     for label in labels:
                         props = record_serve.read_node(
@@ -18338,9 +18362,7 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            from . import record_serve
-
-            with record_serve.open_record() as conn, conn.cursor() as cur:
+            with self._open_pg_record() as conn, conn.cursor() as cur:
                 cur.execute(
                     "SELECT 1 FROM public.relation "
                     "WHERE org_id = %s AND graph_id = %s "
@@ -18397,7 +18419,7 @@ class TortoiseSDK:
             org_id, graph_id = pg_scope
             from . import record_serve
 
-            with record_serve.open_record() as conn:
+            with self._open_pg_record() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         "SELECT tgt_key FROM public.relation "
@@ -18532,11 +18554,9 @@ class TortoiseSDK:
         org_id, graph_id = pg_scope
         import json as _json
 
-        from . import record_serve
-
         rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
         bare: list[tuple[str, str, str]] = []
-        with record_serve.open_record() as conn, conn.cursor() as cur:
+        with self._open_pg_record() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT DISTINCT r_all.src_key, p.op_type, p.direction, "
                 "p.status, p.outdated, p.props, r_all.tgt_key, r_all.idx "
@@ -18807,9 +18827,7 @@ class TortoiseSDK:
     ) -> bool:
         """Postgres truth-store bounded ``ownedBy`` reachability check (#16385)."""
         org_id, graph_id = pg_scope
-        from . import record_serve
-
-        with record_serve.open_record() as conn, conn.cursor() as cur:
+        with self._open_pg_record() as conn, conn.cursor() as cur:
             cur.execute(
                 "WITH RECURSIVE walk(node_key, depth, path) AS ("
                 "    SELECT r.tgt_key, 1, ARRAY[r.src_key, r.tgt_key] "
