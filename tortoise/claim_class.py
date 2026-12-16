@@ -152,7 +152,7 @@ PROP: str = "claimClass"
 #: id participates in the verdict, because ids are not unique.
 FANOUT_QUERY: str = (
     "MATCH (n:Point) WHERE n.id IN $ids "
-    "RETURN n.id, coalesce(n.claimClass, 'asserted')"
+    "RETURN collect([n.id, coalesce(n.claimClass, 'asserted')])"
 )
 
 #: Read-side junk (a hand-edited or foreign graph) is warned ONCE per distinct
@@ -225,8 +225,12 @@ def classes_for_ids(graph, ids: Sequence[str]) -> dict[str, frozenset[str]]:
         return {}
     rows = graph.query(
         FANOUT_QUERY, params={"ids": wanted}).result_set
+    # The server caps result rows. Keep the entire fanout in one row so
+    # a truncated set cannot turn a derived claim into an asserted one.
+    if len(rows) != 1 or len(rows[0]) != 1 or not isinstance(rows[0][0], list):
+        raise ValueError("Incomplete claim-class lookup")
     out: dict[str, set[str]] = {}
-    for pid, cls in rows:
+    for pid, cls in rows[0][0]:
         out.setdefault(pid, set()).add(normalize(cls))
     return {pid: frozenset(v) for pid, v in out.items()}
 

@@ -371,10 +371,6 @@ _NO_JOURNAL = {
     # `test_the_inventories_hold_no_stale_entry` reds on. A door that no longer
     # exists has no lane to name.
     "_ingest",   # #12901: the door moved to the private spelling
-    # ⛔ #12948 renamed the public `set_source_tier` to `_set_source_tier` (the container
-    # `manage_source_trust` is the door now), so the entry moves with the rename for the
-    # same measured reason as `_assess_source` above.
-    "_set_source_tier",
 }
 
 #: A statement the enumerator cannot PROVE read-only, in a function that appends
@@ -5433,13 +5429,13 @@ def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
     # unproven read.
     declared = sorted(key for key, fact in sdk.items() if fact["scopes"])
     assert declared, "the census found no declared SDK door — the probe is stale"
-    monkeypatch.setattr("test_9124_declared_live_doors._PROVEN_READS",
+    monkeypatch.setattr(f"{__name__}._PROVEN_READS",
                         {("tortoise/sdk.py", declared[0])})
     with pytest.raises(AssertionError, match="is not an UNPROVEN, undeclared"):
         test_every_proven_read_names_a_real_census_entry()
     # ...and the FORM clause still refuses a bare name.
     monkeypatch.setattr(
-        "test_9124_declared_live_doors._PROVEN_READS",
+        f"{__name__}._PROVEN_READS",
         {("tortoise/sdk.py", declared[0].split(".")[-1])})
     with pytest.raises(AssertionError, match="names no census entry"):
         test_every_proven_read_names_a_real_census_entry()
@@ -5448,18 +5444,18 @@ def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
     assert real_register, (
         "`_PROVEN_READS` is empty, so the extent probe below would pass "
         "vacuously — it is only meaningful while a verdict spans statements")
-    monkeypatch.setattr("test_9124_declared_live_doors._PROVEN_READS", real_register)
+    monkeypatch.setattr(f"{__name__}._PROVEN_READS", real_register)
     grown = dict(real_statements)
     first = sorted(grown)[0]
     # A SECOND statement appeared in a function blessed as read-only: the verdict
     # no longer covers it, and the pin must say so.
     grown[first] = grown[first] + ("query",)
-    monkeypatch.setattr("test_9124_declared_live_doors._PROVEN_READ_STATEMENTS", grown)
+    monkeypatch.setattr(f"{__name__}._PROVEN_READ_STATEMENTS", grown)
     with pytest.raises(AssertionError, match="read-only verdict no longer covers"):
         test_every_proven_read_names_a_real_census_entry()
     # A registered name with NO pinned extent is refused the other way round.
     monkeypatch.setattr(
-        "test_9124_declared_live_doors._PROVEN_READ_STATEMENTS",
+        f"{__name__}._PROVEN_READ_STATEMENTS",
         {key: value for key, value in real_statements.items() if key != first})
     with pytest.raises(AssertionError, match="every proven read must pin its statements"):
         test_every_proven_read_names_a_real_census_entry()
