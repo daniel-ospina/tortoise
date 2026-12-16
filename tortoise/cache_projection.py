@@ -3731,33 +3731,28 @@ def apply_event_stream_folds(
     # name and must stay untouched). Distinct from `by_id` (state ops + birth,
     # label-matched) — this coordinate is an EventRecorded's own target id.
     by_object_id: dict[str, list[LifecycleEvent]] = {}
-    # #16224: count LIVE Object carriers by display name in the node set this
-    # fold is given, mirroring the live resolver (`resolve_fold_name` uses
-    # `live._terminal_excluded`: status in TERMINAL_EXCLUDED_STATUSES, an
-    # `outdated` flag, `isClosed`, or a terminal pipeline slot). A legacy or
-    # stale-id connector event resolves only when the name has exactly one live
-    # holder; the ONE exception is a REOPENING fold (`builtin_fold_reopens`),
-    # whose live arm also targets a single registered closed incarnation
-    # (`reopen` + one any-status holder, status word not terminal).
-    from tortoise.live import (
-        TERMINAL_EXCLUDED_STATUSES,
-        TERMINAL_STAGE_SLOT,
-    )
+    # #16224: how many Objects hold each display name in the node set this
+    # fold is given. A LEGACY connector event (no `targetObjectId`) is keyed by
+    # name; a name held by more than one LIVE Object is ambiguous, and the
+    # replay refuses to fold it rather than folding every carrier (the live
+    # fold's `resolve_fold_name` refuses too). Count only LIVE Object carriers,
+    # matching the live resolver's `resolve_fold_name` — whose predicate is
+    # `live._terminal_excluded('n.status')`, i.e. terminal status words, the
+    # legacy `outdated` flag, AND the position axis (`isClosed` / a terminal
+    # `pipelineSlot`). Counting dead carriers too would make the replay refuse
+    # a name the live fold resolves — a live/replay split. `object_keys` still
+    # includes every Object (the stale-id existence test is ANY-status, like
+    # `_object_id_exists`).
+    from tortoise.live import is_terminal_status as _is_terminal_status
     from tortoise.status_folds import builtin_fold_reopens
 
     def _object_is_live(node: Any) -> bool:
         props = node.props
-        status = props.get("status")
-        if isinstance(status, str) and status in TERMINAL_EXCLUDED_STATUSES:
-            return False
-        outdated = props.get("outdated")
-        if outdated is not None and outdated is not False:
-            return False
-        is_closed = props.get("isClosed")
-        if is_closed is not None and is_closed is not False:
-            return False
-        slot = props.get("pipelineSlot")
-        return not (isinstance(slot, str) and slot == TERMINAL_STAGE_SLOT)
+        return not _is_terminal_status(
+            props.get("status"), bool(props.get("outdated")),
+            is_closed=props.get("isClosed"),
+            stage_slot=props.get("pipelineSlot"),
+        )
 
     object_name_counts: dict[str, int] = {}
     object_name_all_counts: dict[str, int] = {}
@@ -3789,6 +3784,10 @@ def apply_event_stream_folds(
             # name` (`entities.py::_fold_object_status`), so a repeated name
             # must not hand the event to a same-named manual carrier.
             for _about in event.about_names:
+                # Mirror `LifecycleEvent.targets()`: a mention equal to the
+                # event's own declared `object` is already the explicit target,
+                # so admitting it here too would fold that node twice (or fold
+                # a same-named node the live `_targets()` deliberately skips).
                 if isinstance(_about, str) and _about \
                         and _about != event.object_name \
                         and object_name_counts.get(_about, 0) == 1:
