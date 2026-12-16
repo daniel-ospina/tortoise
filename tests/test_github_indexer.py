@@ -3168,6 +3168,49 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
         assert _edge("github-pr-acme/repo1-11",
                      "github-issue-acme/repo1-42") == 1
 
+        # #16542: a >4300-digit reference is bounded by the regex (no
+        # ``int()`` digit-limit crash), and ``Closes #0`` is skipped — both
+        # index cleanly (cursor advances, the PR Event mints) with ZERO
+        # bogus links.
+        pr_huge = gh_pr(12)
+        pr_huge["body"] = "Closes #" + "9" * 4301 + "\nCloses #0\n"
+        stats_huge = _run(_indexer(MockGitHubTransport(issues=[pr_huge])), sdk)
+        assert stats_huge["events_minted"] == 1
+        assert stats_huge["cursor"]["number"] == 12
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid="github-pr-acme/repo1-12") == 0
+        # ``if n <= 0: continue`` and the case-insensitive ``oid.lower()``
+        # dedupe are observable only at the pure mapper: both case variants
+        # collapse to ONE Object in the graph, so no edge/state assertion can
+        # discriminate them. This ONE unit assertion reddens under reverting
+        # either behaviour — dropping the guard emits a ``#0`` id, and a
+        # case-sensitive key emits two ids.
+        assert github_map.pr_closing_issue_ids(
+            {"body": "Closes #" + "9" * 4301 + "\nCloses #0\n"
+                     "Fixes Other/Repo2#5\nFixes other/repo2#5\n"},
+            "acme/repo1",
+        ) == ["github-issue-Other/Repo2-5"]
+
+        # #16542: inline code spans strip to ``;``, so a keyword and a ref
+        # adjacent to the SAME span cannot collapse — ``Fixes `x` #777`` never
+        # links #777, while a keyword AFTER the span still links.
+        pr_inline = gh_pr(13)
+        pr_inline["body"] = "Fixes `x` #777\nSee `x` Closes #1\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_inline])), sdk)
+        assert _edge("github-pr-acme/repo1-13",
+                     "github-issue-acme/repo1-777") == 0
+        assert _edge("github-pr-acme/repo1-13",
+                     "github-issue-acme/repo1-1") == 1
+
+        # #16542: mixed-case owner/repo refs fall back to the lowercase
+        # Object id the graph holds.
+        pr_case = gh_pr(14)
+        pr_case["body"] = "Fixes Other/Repo2#5\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_case])), sdk)
+        assert _edge("github-pr-acme/repo1-14",
+                     "github-issue-other/repo2-5") == 1
+
         # Re-poll with an EDITED body: `Fixes #42` appears WITHOUT re-minting
         # the PR Event (minted stays 0 — the Event is frozen at first observe).
         pr2 = gh_pr(7)
@@ -3196,6 +3239,15 @@ def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
                      "github-issue-acme/repo1-1") == 1
         assert _edge("github-pr-acme/repo1-11",
                      "github-issue-acme/repo1-42") == 1
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid="github-pr-acme/repo1-12") == 0
+        assert _edge("github-pr-acme/repo1-13",
+                     "github-issue-acme/repo1-777") == 0
+        assert _edge("github-pr-acme/repo1-13",
+                     "github-issue-acme/repo1-1") == 1
+        assert _edge("github-pr-acme/repo1-14",
+                     "github-issue-other/repo2-5") == 1
         assert _jdoor_one(proj, "MATCH (p:Point) RETURN count(p)") == 0
     finally:
         sdk.close()

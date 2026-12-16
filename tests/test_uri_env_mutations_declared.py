@@ -1960,6 +1960,15 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_cypher_diff_harness_safety.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:pw@127\.0\.0\.1:6379"\)',
     ],
+
+    # #13173 Step 2: hosted + selfhost REST keyed-write tests run on isolated
+    # TEMP embedded graphs (each test its own ledger/DB); `TORTOISE_DB_URI=""`
+    # is the deliberate embedded-lane switch (DELIBERATE_EMBEDDED_LANE intent),
+    # `monkeypatch`-scoped so no lane state leaks. VALUE-pinned to the empty
+    # string so a later test in this file cannot silently set a live URI.
+    "test_13173_write_idempotency_key.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*""\)',
+    ],
 }
 
 # Carve-out TEST-MODULE stems (Task 5 wires these into TEST_NO_REDIRECT_STEMS;

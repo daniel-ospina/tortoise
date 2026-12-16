@@ -1871,8 +1871,7 @@ class GitHubIndexer:
                     "oid": f"github-issue-{repo}-{number}"},
         )
 
-    def _project_pr(self, sdk, proj, repo: str, pr: dict, *,
-                    defer_links: bool = False) -> dict:
+    def _project_pr(self, sdk, proj, repo: str, pr: dict) -> dict:
         ev = github_map.pr_to_event(pr, repo)
         if ev is None:
             return {"events_minted": 0, "event_id": None, "closing_ids": []}
@@ -1885,30 +1884,14 @@ class GitHubIndexer:
         closing_ids = github_map.pr_closing_issue_ids(pr, repo)
         minted = 0 if self._event_exists(proj, ev["eventId"]) else 1
         sdk._apply_and_journal(proj, ev, journal=bool(minted))
-        # #1843 (Slice 1b): link the PR's closing-keyword targets as
-        # ``(Event)-[:aboutObject]->(Object)`` edges. Runs on new AND re-polled
-        # (edited) PRs — `link_entity` is an idempotent MERGE that fails soft
-        # when a target issue Object is absent (unindexed) and journals an
-        # ``EntityLinked`` record per CREATED edge so ``rebuild_all`` reproduces
-        # the link. ZERO new Cypher query sites: the only queries are
-        # ``session_link.link_entity``'s own probe + MERGE.
-        #
-        # ``defer_links``: the per-item walk iterates the fetched stream in
-        # ``updated_at`` DESC order, so a PR projected before the issue Object
-        # it references (a fresh index, or a PR opened before the referenced
-        # issue is first indexed) would link against a target that does not
-        # exist yet — `link_entity` fails soft, journals nothing, and the PR is
-        # never re-projected (it sits at the cursor's boundary second).
-        # ``_project_items`` therefore projects every PR with
-        # ``defer_links=True`` and runs ONE post-walk pass over the collected
-        # (event_id, closing_ids) pairs AFTER every item of the walk —
-        # including a quota-cut prefix — has been projected, so the issue
-        # Objects (projected in the same walk) exist by then.
-        if not defer_links:
-            for oid in closing_ids:
-                session_link.link_entity(
-                    proj, "Event", ev["eventId"], oid, edge_type="aboutObject",
-                    target_label="Object", sdk=sdk)
+        # #1843 (Slice 1b): the PR's closing-keyword targets become
+        # ``(Event)-[:aboutObject]->(Object)`` edges in ``_project_items``'s
+        # deferred post-walk pass (the stream is walked ``updated_at`` DESC,
+        # so a PR projected before the issue Object it references has no
+        # target yet). This method only COLLECTS the closing ids; same-walk
+        # resolution runs in ``_project_items``, and cross-walk/cross-repo
+        # backfill is tracked in #16543. ZERO new Cypher query sites: the
+        # only queries are ``session_link.link_entity``'s own probe + MERGE.
         return {"events_minted": minted, "event_id": ev["eventId"],
                 "closing_ids": closing_ids}
 
@@ -2139,8 +2122,7 @@ class GitHubIndexer:
                     raise
             n = github_map._norm_issue(item)
             if "pull_request" in item:
-                pr_result = self._project_pr(
-                    sdk, proj, repo, item, defer_links=True)
+                pr_result = self._project_pr(sdk, proj, repo, item)
                 stats["events_minted"] += pr_result["events_minted"]
                 if pr_result["closing_ids"]:
                     pending_pr_links.append(
@@ -2205,11 +2187,23 @@ class GitHubIndexer:
         # Cypher query sites: the only queries are `session_link.link_entity`'s
         # own probe + MERGE (idempotent; a PR with no closing keywords, or an
         # ``ev is None`` projection, contributes no pair).
+        #
+        # #16542: ``owner/repo`` case is preserved verbatim from the body, so
+        # a mixed-case ``Fixes Other/Repo2#5`` resolves ``github-issue-Other/
+        # Repo2-5`` — which misses the lowercase Object id the graph holds
+        # (``github-issue-other/repo2-5``). When the exact-case link creates
+        # 0 edges and the oid is NOT already lowercase, retry the same
+        # ``link_entity`` with ``oid.lower()`` (the same probe + MERGE, no new
+        # query site).
         for pr_eid, oids in pending_pr_links:
             for oid in oids:
-                session_link.link_entity(
+                created = session_link.link_entity(
                     proj, "Event", pr_eid, oid, edge_type="aboutObject",
                     target_label="Object", sdk=sdk)
+                if not created and oid.lower() != oid:
+                    session_link.link_entity(
+                        proj, "Event", pr_eid, oid.lower(),
+                        edge_type="aboutObject", target_label="Object", sdk=sdk)
         # Honest truncation (P1-3): "N issues beyond window" from the
         # rel="last" upper-bound estimate — 0 when nothing is known to
         # remain beyond the cap window. #1990: a DIFF walk that stopped at

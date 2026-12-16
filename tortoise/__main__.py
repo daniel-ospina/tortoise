@@ -945,6 +945,8 @@ def _cmd_record_reconcile(args):
         log_result,
         reconcile_record_and_cache,
         record_key_map,
+        record_skos_edge_map,
+        scan_cache_skos_edges,
         scan_cache_view,
     )
 
@@ -1224,12 +1226,24 @@ def _cmd_record_reconcile(args):
                     f"({type(e).__name__}) — the journal leg is UNKNOWN, not "
                     f"clean") from e
         record_flat = record_key_map(view)
+        record_edges = record_skos_edge_map(view)
+        cache_edges = (
+            scan_cache_skos_edges(proj.g, timeout_ms=timeout_ms, read_only=recover)
+            if (hasattr(proj.g, "ro_query") if recover else hasattr(proj.g, "query"))
+            else None
+        )
+        compose_kwargs: dict = {
+            "declaration": declaration,
+            "placed": scan.placed,
+            "journal": journal_leg,
+        }
+        if cache_edges is not None or record_edges:
+            compose_kwargs["record_skos_edges"] = record_edges
+            compose_kwargs["cache_skos_edges"] = cache_edges
         result = reconcile_record_and_cache(
             record_flat,
             scan.view,
-            declaration=declaration,
-            placed=scan.placed,
-            journal=journal_leg,
+            **compose_kwargs,
         )
         by_kind_result = None
         # Existing programmatic callers build argparse.Namespace directly
@@ -1327,10 +1341,11 @@ def _cmd_record_reconcile(args):
             # established equality over the COMPARED keys only. Saying
             # `record == cache` unqualified would state an equality the run did
             # not establish — the §17.2 class this trigger exists to refuse.
-            if result.not_hot:
+            total_not_hot = result.not_hot + result.skos_edges_not_hot
+            if total_not_hot:
                 print(f"✓ record == cache FOR THE COMPARED KEYS for "
                       f"{args.org}/{args.graph} ({result.checked} keys checked; "
-                      f"{result.not_hot} not-hot key(s) were NOT compared)")
+                      f"{total_not_hot} not-hot key(s) were NOT compared)")
             else:
                 print(f"✓ record == cache for {args.org}/{args.graph} "
                       f"({result.checked} keys checked)")

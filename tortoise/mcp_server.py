@@ -843,12 +843,24 @@ def _wait_bound_state() -> dict | None:
     return None
 
 
-def _wait_bound_idempotency_key() -> str:
-    """Optional ``X-Idempotency-Key`` from this HTTP request, else ``""``."""
+def _wait_bound_idempotency_key(arguments=None) -> str:
+    """Optional ``X-Idempotency-Key`` header, else a tool-argument
+    ``idempotency_key`` (#13173 Step 2 MCP surface), else ``""``.
+
+    The returned raw value is only ever passed to
+    :func:`mcp_auth.wait_bound_idempotency_fingerprint` (hashed); it is never
+    logged or published.
+    """
     scope = _wait_bound_http_scope()
-    if scope is None:
-        return ""
-    return _mcp_auth.idempotency_key_from_scope(scope)
+    if scope is not None:
+        header_key = _mcp_auth.idempotency_key_from_scope(scope)
+        if header_key:
+            return header_key
+    if isinstance(arguments, dict):
+        arg_key = arguments.get("idempotency_key")
+        if isinstance(arg_key, str):
+            return arg_key.strip()
+    return ""
 
 
 def _wait_bound_arrival() -> float | None:
@@ -2000,7 +2012,7 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     # the same /mcp request joins its breach/outcome rows consistently; the
     # tool name rides its own prop.
     idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
-        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key())
+        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key(arguments))
     if arrival is not None:
         wait_state = _wait_bound_state()
         if isinstance(wait_state, dict):
