@@ -495,6 +495,16 @@ def encodes_in_process() -> bool:
     return resolve_backing() == BACKING_INPROCESS
 
 
+def write_encodes_in_process() -> bool:
+    """Does the WRITE lane run its forward pass in THIS process? (#16528)
+
+    Mirrors :func:`encodes_in_process` on the write-lane backing lever so an
+    independent ``external`` write backing does not get gated on a missing local
+    model, and an independent ``inprocess`` write backing is still bounded.
+    """
+    return resolve_write_backing() == BACKING_INPROCESS
+
+
 def resolve_max_wait_ms(backing: str | None = None) -> float:
     """The collection window in ms — the operator's lever, else the backing default."""
     name = backing if backing is not None else resolve_backing()
@@ -553,9 +563,9 @@ def _write_host_overloaded() -> bool:
         from . import monitoring
 
         reasons = monitoring.capacity_snapshot().get("reasons") or []
+        return any(reason in WRITE_HOST_OVERLOAD_REASONS for reason in reasons)
     except Exception:  # noqa: BLE001, RUF100 — fail-open, never block writes
         return False
-    return any(reason in WRITE_HOST_OVERLOAD_REASONS for reason in reasons)
 
 
 def resolve_timeout_s() -> float:
@@ -584,7 +594,8 @@ _TICKET_WAIT_SLACK_S = 1.0
 
 
 def resolve_ticket_wait_s(timeout_s: float,
-                          backing: EmbeddingBacking | None = None) -> float:
+                          backing: EmbeddingBacking | None = None, *,
+                          write_lane: bool = False) -> float:
     """How long ONE ticket may wait for its batch to FIRE — sized per PHASE.
 
     ⛔ SAME LESSON AS :data:`ENV_WORKER_STARTUP_S`, ONE LAYER OUT. ``submit``
@@ -612,9 +623,14 @@ def resolve_ticket_wait_s(timeout_s: float,
     ``submit`` retired the very collector holding the ticket, which then declined
     a perfectly healthy query. Sizing a bound is a READ, so it reads.
     """
-    window_s = max(resolve_max_wait_ms(), 0.0) / 1000.0
-    budget_s = (resolve_worker_startup_s() if backing_booting(backing)
-                else timeout_s)
+    if write_lane:
+        window_s = max(resolve_max_wait_ms(resolve_write_backing()), 0.0) / 1000.0
+        booting = (backing_booting(backing) if backing is not None
+                   else write_backing_booting())
+    else:
+        window_s = max(resolve_max_wait_ms(), 0.0) / 1000.0
+        booting = backing_booting(backing)
+    budget_s = resolve_worker_startup_s() if booting else timeout_s
     return window_s + budget_s + _TICKET_WAIT_SLACK_S
 
 
@@ -676,6 +692,33 @@ def backing_booting(backing: EmbeddingBacking | None = None) -> bool:
     # sizing asked the OLD backing).
     return (configured == BACKING_WORKER
             and getattr(candidate, "name", None) != BACKING_WORKER)
+
+
+def write_backing_booting() -> bool:
+    """Whether the NEXT WRITE encode would pay a backing BOOT (#16528).
+
+    The write-axis twin of :func:`backing_booting`, used by the write ticket
+    valve and :meth:`EmbeddingModel.await_write_ready_reason`. An independent
+    worker write backing must get the START-UP budget, not the 30 s request
+    budget, or its first write declines on a healthy cold boot.
+    """
+    name = resolve_write_backing()
+    if _injected is not None or name == resolve_backing():
+        # Same backing as the query lane (or an injected test backing): reuse
+        # the one existing readiness answer so both lanes agree and existing
+        # monkeypatches of `backing_booting` cover the write gate too.
+        return backing_booting()
+    if name == BACKING_EXTERNAL or name != BACKING_WORKER:
+        # External is a round trip (no boot); a distinct inprocess backing is
+        # already local. Only an independent worker can pay a boot.
+        return False
+    with _lock:
+        write_candidate = _write_backing
+        write_candidate_name = _write_backing_name
+    if write_candidate is not None and write_candidate_name == name:
+        pending = getattr(write_candidate, "startup_pending", None)
+        return bool(pending is not None and pending())
+    return True
 
 
 # ── vector normalisation ─────────────────────────────────────────────────────
@@ -1897,7 +1940,7 @@ class _Collector:
             self._wakeup.notify()
         if not started:
             raise RuntimeError(_COLLECTOR_CLOSED)
-        fired_by = resolve_ticket_wait_s(timeout_s)
+        fired_by = resolve_ticket_wait_s(timeout_s, write_lane=True)
         if not ticket.done.wait(fired_by):
             with self._lock, _swallow_value_error():
                 self._write_queue.remove(ticket)

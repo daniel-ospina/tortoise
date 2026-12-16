@@ -289,6 +289,22 @@ def test_host_overload_yield_toggle_and_monitoring_error_fail_open(
         rows = embed_seam.encode_texts(["b"], timeout_s=5.0)
         assert rows == [[1.0, float(ord("b"))]]
         assert embed_seam.seam_status()["write_lane"]["overload_yields"] == 0
+        embed_seam.reset_seam()
+
+        # Malformed snapshot shapes (non-iterable / unhashable reasons) must
+        # also fail open without killing the collector thread.
+        backing = _RecordingBacking()
+        embed_seam.install_backing(backing)
+        monkeypatch.setattr(
+            "tortoise.monitoring.capacity_snapshot",
+            lambda: {"reasons": 5})
+        assert embed_seam.encode_texts(["c"], timeout_s=5.0) == [
+            [1.0, float(ord("c"))]]
+        monkeypatch.setattr(
+            "tortoise.monitoring.capacity_snapshot",
+            lambda: {"reasons": [{"unhashable": True}]})
+        assert embed_seam.encode_texts(["d"], timeout_s=5.0) == [
+            [1.0, float(ord("d"))]]
     finally:
         embed_seam.install_backing(None)
         embed_seam.reset_seam()
@@ -430,3 +446,24 @@ def test_compute_embeddings_uses_write_backing_for_local_availability(
         rows = embeddings.compute_embeddings(["a", "b"])
     assert rows == [[9.0, 8.0], [9.0, 8.0]]
     embed_seam.reset_seam()
+
+def test_independent_worker_write_ticket_uses_startup_budget(monkeypatch):
+    """A cold independent worker write gets the boot budget, not 30 s."""
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_WORKER)
+    bound = embed_seam.resolve_ticket_wait_s(30.0, write_lane=True)
+    assert bound >= embed_seam.DEFAULT_WORKER_STARTUP_S
+    assert embed_seam.resolve_ticket_wait_s(30.0) < (
+        embed_seam.DEFAULT_WORKER_STARTUP_S)
+
+
+def test_write_ready_gate_follows_write_backing(monkeypatch):
+    """An independent external write backing is ready without a local model."""
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    monkeypatch.setenv(
+        embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.setattr(
+        embeddings.EmbeddingModel, "get",
+        classmethod(lambda cls, load_timeout=None: None))
+    assert embeddings.EmbeddingModel.await_write_ready_reason(0.01) is None

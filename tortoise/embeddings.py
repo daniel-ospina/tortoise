@@ -1471,8 +1471,8 @@ class EmbeddingModel:
         # (documented retargeting without a restart), and
         # `entity_resolver`/`cross_lens` reach `EmbeddingModel.get()` directly,
         # which loads the local model even under `worker`.
-        if not embed_seam.encodes_in_process():
-            if embed_seam.backing_booting():
+        if not embed_seam.write_encodes_in_process():
+            if embed_seam.write_backing_booting():
                 return _WRITE_DECLINE_BACKING_COLD
             return None
         inst = cls._instance
@@ -2689,7 +2689,7 @@ def _note_cold_write(budget: float, *, reason: str) -> None:
             "`graph-scripts/backfill_embeddings.py` once the backing answers. "
             "Further occurrences are counted on embed metering's `skipped` "
             "term, not logged.",
-            _seam.resolve_backing(),
+            _seam.resolve_write_backing(),
         )
         return
     logger.warning(
