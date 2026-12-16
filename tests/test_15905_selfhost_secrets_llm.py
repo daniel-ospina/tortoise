@@ -57,12 +57,12 @@ class TestHostedProviderKeyDetection:
 
 
 class TestOllamaDetection:
-    def test_base_urls_honour_ollama_host_first(self):
+    def test_base_urls_honour_ollama_host(self):
         urls = llm.ollama_base_urls({"OLLAMA_HOST": "localhost:9999"})
-        assert urls[0] == "http://localhost:9999"
-        # the two in-container reachability defaults still follow.
-        assert "http://host.docker.internal:11434" in urls
-        assert "http://127.0.0.1:11434" in urls
+        assert urls == ["http://localhost:9999"]
+
+    def test_default_base_is_the_one_the_consumer_dials(self):
+        assert llm.ollama_base_urls({}) == ["http://localhost:11434"]
 
     def test_base_urls_preserve_an_explicit_scheme(self):
         urls = llm.ollama_base_urls({"OLLAMA_HOST": "http://ollama:11434"})
@@ -228,6 +228,9 @@ class TestInitSecretsProgram:
         def _boom():
             raise ImportError("registry unavailable")
         monkeypatch.setattr(llm, "hosted_providers", _boom)
+        # no real network probe: a developer machine with local Ollama
+        # listening would otherwise make this test return `ollama`
+        monkeypatch.setattr(llm, "detect_ollama", lambda *a, **k: None)
         result = llm.emit_byo_llm_signal({"OLLAMA_HOST": "http://127.0.0.1:1"})
         assert result == {"provider": None, "model": None, "source": None}
         assert "BYO-LLM" in capsys.readouterr().err

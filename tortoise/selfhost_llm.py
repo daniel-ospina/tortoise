@@ -12,11 +12,12 @@ registries, never a second hand-written list:
      ``model_adapters._PROVIDER_KEY_ENV`` / ``analyze._LLM_PROVIDERS`` read,
      so a reported provider is one the daemon can really route. First key
      present wins.
-  2. local Ollama — ``OLLAMA_HOST``, else ``host.docker.internal:11434``,
-     else ``127.0.0.1:11434``; verified by ``GET /api/tags`` returning a JSON
-     ``models`` list. Consumed through the ``ollama:<model>`` model spec
-     (``tortoise-ingest --point-model ollama:<model>``, session_indexer), whose
-     ``OllamaModel`` reads the same ``OLLAMA_HOST`` env var.
+  2. local Ollama — ``OLLAMA_HOST`` when set, else ``http://localhost:11434``
+     (the SAME single base ``OllamaModel`` dials for an ``ollama:<model>`` spec:
+     ``tortoise-ingest --point-model ollama:<model>``, session_indexer), verified
+     by ``GET /api/tags`` returning a JSON ``models`` list. No silent fallback
+     to a different URL when the configured host is unreachable — detection
+     reports only the base the consumer will actually dial.
 
 Every network probe is bounded (1.5 s each), catches every transport/parse
 error, and never raises: detection DEGRADES to "none" rather than failing
@@ -51,20 +52,14 @@ _logger = logging.getLogger(__name__)
 
 PROVIDER_OLLAMA = "ollama"
 
-#: Bound on each local-server probe. With no ``OLLAMA_HOST`` set a self-hoster
-#: with no local server pays at most 2 × this at startup (two Ollama
-#: candidates); WITH ``OLLAMA_HOST`` set it is 3 × this (the explicit URL + the
-#: two defaults) — max 4.5 s, and only when no hosted provider key is set. The
-#: common cases (a key, or a listening localhost server) resolve in
-#: milliseconds.
+#: Bound on the single local-server probe (one ``OLLAMA_HOST`` / localhost
+#: ``GET /api/tags`` call), paid only when no hosted provider key is set. The
+#: common cases (a key, or a listening server) resolve in milliseconds.
 _DETECT_TIMEOUT_S = 1.5
 
 _OLLAMA_HOST_ENV = "OLLAMA_HOST"
 
-_OLLAMA_DEFAULT_BASES = (
-    "http://host.docker.internal:11434",
-    "http://127.0.0.1:11434",
-)
+_OLLAMA_DEFAULT_BASE = "http://localhost:11434"
 
 
 def _http_get_json(url: str, timeout: float):
@@ -117,26 +112,20 @@ def detect_hosted_provider(env: dict | None = None) -> dict | None:
 
 
 def ollama_base_urls(env: dict | None = None) -> list[str]:
-    """The Ollama base URLs to probe, in order.
+    """The Ollama base to probe — the ONE base ``OllamaModel`` dials.
 
-    ``OLLAMA_HOST`` (normalized to carry a scheme) is probed FIRST — it is the
-    operator's explicit pointer (e.g. ``http://ollama:11434`` for the optional
-    compose profile service) — then the two in-container reachability defaults.
-    Deduplicated, order preserved.
+    ``OLLAMA_HOST`` (normalized to carry a scheme) when set (e.g.
+    ``http://ollama:11434`` for the optional compose profile service), else
+    ``http://localhost:11434``. A single-element list kept for the callers
+    that iterate candidates: detection reports ONLY a URL the consumer
+    resolves identically, so it never names a server ``ollama:<model>``
+    cannot reach.
     """
     e = os.environ if env is None else env
-    urls: list[str] = []
     host = (e.get(_OLLAMA_HOST_ENV) or "").strip()
     if host:
-        urls.append(host if "://" in host else f"http://{host}")
-    urls.extend(_OLLAMA_DEFAULT_BASES)
-    seen: set[str] = set()
-    out: list[str] = []
-    for url in urls:
-        if url not in seen:
-            seen.add(url)
-            out.append(url)
-    return out
+        return [host if "://" in host else f"http://{host}"]
+    return [_OLLAMA_DEFAULT_BASE]
 
 
 def detect_ollama(env: dict | None = None, *,

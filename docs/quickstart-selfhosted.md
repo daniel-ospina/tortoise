@@ -62,9 +62,9 @@ docker compose up -d          # daemon on http://localhost:8000 (MCP at /mcp)
 ```
 
 - **No hardcoded passwords.** On first boot the one-shot `init-secrets` service generates a random 32-byte FalkorDB password (and an API key) into the `tortoise-secrets` volume at `/secrets/` — nothing secret is ever written to the repo checkout, and the same secrets survive container restarts (the init is idempotent on re-run).
-- The sidecar is bound to `127.0.0.1:6379` (loopback only) so host-side tools can reach it with `TORTOISE_DB_URI=docker://:<pw>@localhost:6379/tortoise`, where `<pw>` is the generated password — retrieve it with `docker compose exec falkordb cat /secrets/falkordb_password`.
+- The sidecar is bound to `127.0.0.1:6379` (loopback only) so host-side tools can reach it with `TORTOISE_DB_URI=docker://:<pw>@localhost:6379/tortoise`, where `<pw>` is the generated password — retrieve it with `docker compose exec falkordb cat /secrets/falkordb_password`. For a password that was **adopted** and contains special characters, substitute the percent-encoded form (`docker compose exec falkordb cat /secrets/falkordb_password_uri`) — the daemon decodes URI userinfo, so the raw value can break the URI.
 - Set a strong `TORTOISE_API_KEY` in `.env` (or in `docker-compose.yml`) before exposing beyond localhost — the compose `tortoise` service forwards it into the container. A generated key is also written to `/secrets/tortoise_api_key` (read it with `docker compose exec tortoise cat /secrets/tortoise_api_key`); the daemon does **not** auto-arm it — set `TORTOISE_API_KEY` to that value (or your own) to enable static auth.
-- **Upgrading from a previous install:** `requirepass` is server config, NOT stored in the RDB/AOF data files — an existing `falkordb-data` volume loads fine under a newly generated password. An existing `.env` copied from the old `.env.example` carries `FALKORDB_PASSWORD=falkordb` (and a `TORTOISE_DB_URI` with the `falkordb` password): `init-secrets` **adopts** that value, so the password does not change and existing host-side clients keep working — no action needed. To **rotate** to a generated password instead, remove the stored secret (blanking `.env` alone does not rotate it — the secrets volume takes precedence): `docker compose down && docker volume rm <project>_tortoise-secrets`, blank `FALKORDB_PASSWORD` / `TORTOISE_DB_URI` in `.env`, then `docker compose up -d`. Existing clients configured with the old `docker://:falkordb@localhost:6379/tortoise` URI must then switch to the generated password (retrieved above). The compose daemon always targets the `falkordb` service: a host-side `TORTOISE_DB_URI` in `.env` is NOT forwarded into the container (it is written for `localhost` clients) — its password is adopted only when it is a local `docker://` URI to the sidecar. Only a URL-safe password (`A-Za-z0-9._~-`, no leading `-`) can be adopted — the `falkordb` image expands `REDIS_ARGS` unquoted.
+- **Upgrading from a previous install:** `requirepass` is server config, NOT stored in the RDB/AOF data files — an existing `falkordb-data` volume loads fine under a newly generated password. An existing `.env` copied from the old `.env.example` carries `FALKORDB_PASSWORD=falkordb` (and a `TORTOISE_DB_URI` with the `falkordb` password): `init-secrets` **adopts** that value, so the password does not change and existing host-side clients keep working — no action needed. To **rotate** to a generated password instead, remove the stored secret (blanking `.env` alone does not rotate it — the secrets volume takes precedence): `docker compose down && docker volume rm <project>_tortoise-secrets`, blank `FALKORDB_PASSWORD` / `TORTOISE_DB_URI` in `.env`, then `docker compose up -d`. Existing clients configured with the old `docker://:falkordb@localhost:6379/tortoise` URI must then switch to the generated password (retrieved above). The compose daemon always targets the `falkordb` service: a host-side `TORTOISE_DB_URI` in `.env` is NOT forwarded into the container (it is written for `localhost` clients) — its password is adopted only when it is a local `docker://` URI to the sidecar (and `FALKORDB_PASSWORD` only when `FALKORDB_HOST` is local/unset). The adopted password must carry no whitespace, quotes, glob or shell metacharacters and must not start with `-` — the `falkordb` image expands `REDIS_ARGS` unquoted.
 
 > **What this path survives, scoped to AOF:** the sidecar's AOF `everysec` survives
 a process or container crash — **≤1 s** of lost writes. It does **not** survive
@@ -117,13 +117,14 @@ is derived from the daemon's own provider registries (first match wins):
    registration order: `OPENROUTER_API_KEY` → `DEEPSEEK_API_KEY` →
    `OPENAI_API_KEY` → `GEMINI_API_KEY` → `VENICE_API_KEY` (presence only; no
    call is made).
-2. **Local Ollama** — `OLLAMA_HOST` (else `host.docker.internal:11434`, else
-   `127.0.0.1:11434`), verified by `GET /api/tags` returning a JSON `models`
-   list (the structured-JSON capability check). Used through the
-   `ollama:<model>` model spec (e.g. `tortoise-ingest --point-model
-   ollama:llama3.2`), which reads the same `OLLAMA_HOST`. A local Ollama sidecar
-   is available as an optional compose profile: `docker compose --profile ollama
-   up -d` — then point the daemon at it with `OLLAMA_HOST=http://ollama:11434`.
+2. **Local Ollama** — `OLLAMA_HOST` when set, else `http://localhost:11434`,
+   verified by `GET /api/tags` returning a JSON `models` list (the
+   structured-JSON capability check). Used through the `ollama:<model>` model
+   spec (e.g. `tortoise-ingest --point-model ollama:llama3.2`), whose
+   `OllamaModel` resolves the SAME base (there is no silent fallback to another
+   URL). A local Ollama sidecar is available as an optional compose profile:
+   `docker compose --profile ollama up -d` — then point the daemon at it with
+   `OLLAMA_HOST=http://ollama:11434`.
 
 ⚠️ `ANTHROPIC_API_KEY` and LM Studio are **not** detected: no daemon code path
 routes Anthropic (the hosted lane records the #722 decision that its presence

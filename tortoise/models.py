@@ -203,10 +203,18 @@ class OllamaModel:
         # BYO-LLM detection probes) when no explicit base_url is given, so an
         # `ollama:<model>` spec actually reaches the server detection reported
         # (e.g. the compose `--profile ollama` sidecar at http://ollama:11434).
-        host_env = (os.environ.get("OLLAMA_HOST") or "").strip()
-        resolved = (base_url or host_env or "http://localhost:11434").strip()
-        if "://" not in resolved:
-            resolved = "http://" + resolved
+        # #15905: the ONE resolution rule for the Ollama base — the daemon's
+        # BYO-LLM detection probes the same ``OLLAMA_HOST``-else-localhost base
+        # (``selfhost_llm.ollama_base_urls``), so an ``ollama:<model>`` spec
+        # dials exactly the server detection reported. Explicit base_url wins.
+        if base_url is None:
+            from tortoise.selfhost_llm import ollama_base_urls
+
+            resolved = ollama_base_urls()[0]
+        else:
+            resolved = base_url.strip()
+            if "://" not in resolved:
+                resolved = "http://" + resolved
         self.id = id
         self.base_url = resolved.rstrip("/")
         self.timeout = timeout
