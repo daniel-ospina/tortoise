@@ -165,7 +165,9 @@ export function MapView({
       return res
     } catch (err) {
       setActionError(err?.message || 'Action was rejected by the server.')
-      return null
+      // Rethrow so callers do not treat a rejected write as success (e.g. a failed
+      // Retract must not show a green "retracted" notice or close the editor).
+      throw err
     }
   }, [reloadWorkspace])
 
@@ -178,12 +180,18 @@ export function MapView({
   async function handleCreateFirstGoal(e) {
     e.preventDefault()
     if (!firstGoalTitle.trim()) return
-    const res = await runWrite(() =>
-      api.createGoal({
-        title: firstGoalTitle.trim(),
-        kind: 'core:goal',
-      }),
-    )
+    let res = null
+    try {
+      res = await runWrite(() =>
+        api.createGoal({
+          title: firstGoalTitle.trim(),
+          kind: 'core:goal',
+        }),
+      )
+    } catch {
+      // The action banner is set by runWrite; keep the form open for a retry.
+      return
+    }
     const newId = res?.goal_id || res?.id
     if (newId) {
       setFirstGoalTitle('')
@@ -392,11 +400,18 @@ export function MapView({
         <DecisionArgumentGraph
           decisionGraph={decisionGraph}
           canWrite={canWrite}
-          onChooseOption={(oid) => runWrite(() => api.selectDecisionOption(decisionGraph.decision.decision_id || decisionGraph.decision.id, oid))}
+          onChooseOption={(oid) =>
+            runWrite(() => api.selectDecisionOption(decisionGraph.decision.decision_id || decisionGraph.decision.id, oid)).catch(() => {})
+          }
           onPromoteOption={async (oid, gid) => {
-            const res = await runWrite(() =>
-              api.promoteDecisionOption(decisionGraph.decision.decision_id || decisionGraph.decision.id, oid, gid),
-            )
+            let res = null
+            try {
+              res = await runWrite(() =>
+                api.promoteDecisionOption(decisionGraph.decision.decision_id || decisionGraph.decision.id, oid, gid),
+              )
+            } catch {
+              return
+            }
             if (res && gid) {
               setMode('goal')
               setSelectedGoalId(gid)
@@ -404,7 +419,7 @@ export function MapView({
             }
           }}
           onMitigateEdge={(edge) => setConnectState({ targetEdge: edge })}
-          onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId))}
+          onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
           onOpenConnect={(fromEntity, opts = {}) =>
             setConnectState({ fromEntity, contextView: opts.contextView || 'claims_only', defaultPredicate: opts.defaultPredicate || null })
           }

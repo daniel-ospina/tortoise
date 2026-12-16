@@ -157,6 +157,16 @@ export function ConnectComposer({
     }
   }
 
+  // A composer mounted with a pre-selected target (the Related-links Promote action)
+  // must fetch its relationship candidates immediately instead of waiting for a search pick.
+  useEffect(() => {
+    if (isEdgeMode) return
+    if (!initialToEntity?.id || !fromEntity?.id) return
+    if (typeof onFetchCandidates !== 'function') return
+    loadPairCandidates(initialToEntity, null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEdgeMode, initialToEntity, fromEntity?.id, onFetchCandidates])
+
   function handlePickExisting(item) {
     setSelectedTarget(item)
     setCreateDraftOpen(false)

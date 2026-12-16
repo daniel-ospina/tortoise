@@ -209,12 +209,14 @@ window.addEventListener('message', (ev) => {
             options: [
               { id: 'opt-csp', option_id: 'opt-csp', rank: 1, title: 'Canary Cutover', ep_state: 'measured', belief_label: '88% scenario confidence', signal_label: 'Strong weighted support' }
             ],
-            workspaceUrl: 'https://app.premiselabs.co/#/map/decision/dec-csp'
+            workspaceUrl: 'https://dash.example.com/#/map/decision/dec-csp',
+            workspaceOrigin: 'https://dash.example.com'
           }
         },
         structuredContent: {
           decision_id: 'dec-csp',
-          workspace_url: 'https://app.premiselabs.co/#/map/decision/dec-csp'
+          workspace_url: 'https://dash.example.com/#/map/decision/dec-csp',
+          workspace_origin: 'https://dash.example.com'
         }
       }
     }, '*');
@@ -282,6 +284,11 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         page.goto(f"{base_url}/#/map/goal/{root_goal}", wait_until="domcontentloaded", timeout=20_000)
         expect(page.get_by_role("heading", name="Zero-downtime releases")).to_be_visible(timeout=15_000)
         expect(page.get_by_text("Automated canary gates")).to_be_visible()
+        # Draft children are requested (include_drafts=true) and publishable from the map
+        expect(page.get_by_text("Shadow traffic replay")).to_be_visible(timeout=10_000)
+        page.get_by_role("button", name="Publish").click()
+        expect(page.get_by_text("Shadow traffic replay")).to_be_visible(timeout=10_000)
+        expect(page.get_by_role("button", name="Publish")).to_have_count(0, timeout=10_000)
         expect(page.get_by_text("Status:").first).to_be_visible()
         expect(page.get_by_text("Measurement:").first).to_be_visible()
         expect(page.get_by_text("Confidence:").first).to_be_visible()
@@ -307,6 +314,10 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         # Open Related & Sources & History
         page.get_by_role("button", name="Related (1)").click()
         expect(page.get_by_text("Legacy runbook")).to_be_visible()
+        # Related-link Promote opens a composer pre-targeted at that item and loads candidates
+        page.get_by_role("button", name="Promote").click()
+        expect(page.get_by_role("radiogroup", name="Allowed relationships")).to_be_visible(timeout=10_000)
+        page.get_by_role("button", name="Close").first.click()
         page.get_by_role("button", name="Sources & History").first.click()
         expect(page.get_by_label("Sources and History")).to_be_visible(timeout=10_000)
 

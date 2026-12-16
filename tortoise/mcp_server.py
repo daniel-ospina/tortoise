@@ -14087,6 +14087,18 @@ def _resolve_ui_visibility(org_id: str | None, graph_id: str | None):
     return _resolve_read_visibility({"org_id": org_id, "graph_id": graph_id})
 
 
+def _workspace_origin(ws_url: str | None) -> str | None:
+    """Return the ``scheme://host[:port]`` origin of a server-built workspace URL."""
+    if not ws_url:
+        return None
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(ws_url)
+    if not parts.scheme or not parts.netloc:
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def _build_ui_enrichment_sync(
     name: str,
     arguments: dict[str, Any] | None,
@@ -14110,7 +14122,12 @@ def _build_ui_enrichment_sync(
         arg_graph = sense_making.decision_argument_graph(
             _get_org_sdk(), dec_id, visibility=visibility
         )
-        return {**arg_graph, "kind": "decision_ranking", "workspaceUrl": ws_url}, ws_url
+        return {
+            **arg_graph,
+            "kind": "decision_ranking",
+            "workspaceUrl": ws_url,
+            "workspaceOrigin": _workspace_origin(ws_url),
+        }, ws_url
 
     if name == "tortoise_get_entity":
         ent = (
@@ -14153,7 +14170,12 @@ def _build_ui_enrichment_sync(
             cascade = sense_making.goal_cascade_projection(
                 s, eid, depth=2, visibility=visibility
             )
-            return {**cascade, "kind": "goal_cascade", "workspaceUrl": ws_url}, ws_url
+            return {
+                **cascade,
+                "kind": "goal_cascade",
+                "workspaceUrl": ws_url,
+                "workspaceOrigin": _workspace_origin(ws_url),
+            }, ws_url
         route_kind: Any = (
             "decision"
             if projected["layer"] == "Event" and raw_props.get("eventKind") == "decision"
@@ -14162,7 +14184,12 @@ def _build_ui_enrichment_sync(
         ws_url = sense_making.build_workspace_url(
             route_kind, eid, graph_id=graph_id, hosted=hosted
         )
-        return {"kind": "entity_summary", "entity": projected, "workspaceUrl": ws_url}, ws_url
+        return {
+            "kind": "entity_summary",
+            "entity": projected,
+            "workspaceUrl": ws_url,
+            "workspaceOrigin": _workspace_origin(ws_url),
+        }, ws_url
 
     if name == "tortoise_write_question":
         dec_id = payload.get("decision_id")
@@ -14248,8 +14275,13 @@ async def _dispatch_with_ui_enrichment(
         updates["meta"] = merged_meta
 
     if ws_url is not None:
+        ws_origin = _workspace_origin(ws_url)
         if isinstance(raw_sc, dict):
-            updates["structured_content"] = {**raw_sc, "workspace_url": ws_url}
+            updates["structured_content"] = {
+                **raw_sc,
+                "workspace_url": ws_url,
+                "workspace_origin": ws_origin,
+            }
         content_list = list(getattr(res, "content", None) or ())
         if content_list and getattr(content_list[0], "type", None) == "text":
             txt = getattr(content_list[0], "text", None)
@@ -14258,7 +14290,15 @@ async def _dispatch_with_ui_enrichment(
                     parsed_txt = _json.loads(txt)
                     if isinstance(parsed_txt, dict):
                         content_list[0] = content_list[0].model_copy(
-                            update={"text": _json.dumps({**parsed_txt, "workspace_url": ws_url})}
+                            update={
+                                "text": _json.dumps(
+                                    {
+                                        **parsed_txt,
+                                        "workspace_url": ws_url,
+                                        "workspace_origin": ws_origin,
+                                    }
+                                )
+                            }
                         )
                         updates["content"] = content_list
                 except Exception:

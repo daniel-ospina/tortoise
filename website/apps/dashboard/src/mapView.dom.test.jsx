@@ -194,7 +194,141 @@ describe('MapView', () => {
     fireEvent.change(screen.getByLabelText(/Edit entity title/i), { target: { value: 'Attempted rename' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    await waitFor(() => expect(screen.getByText(/graphs:write/i)).toBeTruthy())
-    expect(screen.getByRole('heading', { name: 'Visible Goal' })).toBeTruthy()
+    await waitFor(() => expect(screen.getAllByText(/graphs:write/i).length).toBeGreaterThan(0))
+    // The rejected rename must not close the editor and discard the in-progress title.
+    expect(screen.getByLabelText(/Edit entity title/i).value).toBe('Attempted rename')
+    expect(screen.queryByRole('heading', { name: 'Visible Goal' })).toBeNull()
+  })
+
+  test('requests include_drafts so draft children render and can be published', async () => {
+    let promoted = false
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      if (init.method === 'POST' && s.includes('/sense-making/entities/init-draft/promote')) {
+        promoted = true
+        return jsonResponse({ ok: true }, 200)
+      }
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Visible Goal', kind_label: 'Goal' }], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        const includeDrafts = s.includes('include_drafts=true')
+        const nodes = []
+        if (includeDrafts && !promoted) {
+          nodes.push({
+            id: 'init-draft',
+            title: 'Shadow traffic replay',
+            kind: 'core:Project',
+            kind_label: 'Initiative',
+            layer: 'Object',
+            status: 'draft',
+            is_draft: true,
+            ep_state: 'baseline',
+            belief_label: 'Starting estimate',
+            depth: 1,
+            has_more_children: false,
+            child_count: 0,
+          })
+        }
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Visible Goal', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          measurement_status: 'unmeasured',
+          indicators: [],
+          targets: [],
+          nodes,
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-1"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'goal', id: 'g-1', graphId: 'default' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Visible Goal' })).toBeTruthy())
+    const goalCalls = fetchMock.mock.calls
+      .map(([u]) => String(u))
+      .filter((u) => u.includes('/sense-making/goals'))
+    expect(goalCalls.length).toBeGreaterThan(0)
+    expect(goalCalls.every((u) => u.includes('include_drafts=true'))).toBe(true)
+
+    await waitFor(() => expect(screen.getByText('Shadow traffic replay')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /^Publish$/ }))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([u, init]) => String(u).includes('/sense-making/entities/init-draft/promote') && init?.method === 'POST',
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Publish$/ })).toBeNull())
+  })
+
+  test('a rejected retract never reports success and keeps the confirmation state', async () => {
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      if (init.method === 'POST' && s.includes('/sense-making/entities/g-1/retract')) {
+        return jsonResponse({ detail: 'Forbidden: key lacks graphs:write' }, 403)
+      }
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Visible Goal', kind_label: 'Goal' }], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Visible Goal', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          measurement_status: 'unmeasured',
+          indicators: [],
+          targets: [],
+          nodes: [],
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-1"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'goal', id: 'g-1', graphId: 'default' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Visible Goal' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Retract' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
+
+    await waitFor(() => expect(screen.getAllByText(/graphs:write/i).length).toBeGreaterThan(0))
+    expect(screen.queryByText(/retracted and archived/i)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirm retract' })).toBeTruthy()
   })
 })

@@ -17,10 +17,15 @@ function DecisionCardApp() {
     )
   }
 
+  // The server emits the origin it built the deep link for (`TORTOISE_DASHBOARD_URL`
+  // custom / self-host domains included); thread it as an explicit allowlist entry so
+  // the URL guard keeps rejecting anything that is not an allowlisted or configured origin.
+  const extraOrigins = [payload.workspaceOrigin ?? payload.workspace_origin].filter(Boolean)
+
   return (
     <DecisionRankingCard
       payload={payload}
-      workspaceUrl={safeWorkspaceUrl(payload.workspaceUrl ?? payload.workspace_url)}
+      workspaceUrl={safeWorkspaceUrl(payload.workspaceUrl ?? payload.workspace_url, extraOrigins)}
     />
   )
 }

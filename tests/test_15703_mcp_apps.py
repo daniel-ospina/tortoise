@@ -197,16 +197,31 @@ async def test_mcp_dispatch_enrichment_deep_links_polymorphism_and_errors(tmp_pa
             assert "ns_secret_internal_123" not in rank_payload["workspace_url"]
             assert json.loads(hosted_rank.content[0].text)["workspace_url"] == rank_payload["workspace_url"]
             assert hosted_rank.meta["ui"]["workspaceUrl"] == rank_payload["workspace_url"]
+            # The server threads the origin it built the deep link for, so the bundle's
+            # URL guard can accept a custom / self-host TORTOISE_DASHBOARD_URL origin.
+            assert rank_payload["workspace_origin"] == "https://tortoise.premiselabs.co"
+            assert hosted_rank.meta["ui"]["workspaceOrigin"] == "https://tortoise.premiselabs.co"
+            assert json.loads(hosted_rank.content[0].text)["workspace_origin"] == "https://tortoise.premiselabs.co"
+
+            # Custom / self-host dashboard origin is emitted verbatim for the card guard
+            monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com/team")
+            custom_rank = await mcp_server._wrapped_call_tool("tortoise_rank_options", {"decision": dec_id})
+            assert custom_rank.structured_content["workspace_url"].startswith("https://dash.example.com/team/#/map/decision/")
+            assert custom_rank.structured_content["workspace_origin"] == "https://dash.example.com"
+            assert custom_rank.meta["ui"]["workspaceOrigin"] == "https://dash.example.com"
+            monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://tortoise.premiselabs.co/team")
 
             # Polymorphic tortoise_get_entity: Goal -> goal_cascade
             goal_res = await mcp_server._wrapped_call_tool("tortoise_get_entity", {"id": goal_id, "type": "entity"})
             assert goal_res.meta["ui"]["kind"] == "goal_cascade"
             assert "#/map/goal/" in goal_res.structured_content["workspace_url"]
+            assert goal_res.meta["ui"]["workspaceOrigin"] == "https://tortoise.premiselabs.co"
 
             # Polymorphic tortoise_get_entity: Plain Claim -> entity_summary
             claim_res = await mcp_server._wrapped_call_tool("tortoise_get_entity", {"id": claim_id, "type": "point"})
             assert claim_res.meta["ui"]["kind"] == "entity_summary"
             assert "#/map/entity/" in claim_res.structured_content["workspace_url"]
+            assert claim_res.meta["ui"]["workspaceOrigin"] == "https://tortoise.premiselabs.co"
 
             # List-returning arm (type='events') -> skipped cleanly, no crash
             events_res = await mcp_server._wrapped_call_tool("tortoise_get_entity", {"id": "events", "type": "events"})

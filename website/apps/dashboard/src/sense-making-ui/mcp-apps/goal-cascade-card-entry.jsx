@@ -17,7 +17,11 @@ function GoalCascadeCardApp() {
     )
   }
 
-  const workspaceUrl = safeWorkspaceUrl(payload.workspaceUrl ?? payload.workspace_url)
+  const extraOrigins = [payload.workspaceOrigin ?? payload.workspace_origin].filter(Boolean)
+  const workspaceUrl = safeWorkspaceUrl(
+    payload.workspaceUrl ?? payload.workspace_url,
+    extraOrigins,
+  )
   if (payload.kind === 'goal_cascade' || payload.root) {
     return <GoalCascadeCard payload={payload} workspaceUrl={workspaceUrl} />
   }

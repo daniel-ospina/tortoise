@@ -328,6 +328,24 @@ describe('GoalCascadeMap', () => {
     expect(screen.queryByRole('button', { name: /\+ Add target/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /Publish/i })).toBeNull()
   })
+
+  test('a rejected retract reports an error and never claims the item was retracted', async () => {
+    const onRetractEntity = vi.fn().mockRejectedValue(new Error('Forbidden: key lacks graphs:write'))
+    render(
+      <GoalCascadeMap
+        cascade={makeCascadeFixture()}
+        canWrite={true}
+        onRetractEntity={onRetractEntity}
+      />,
+    )
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Retract' })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
+
+    await waitFor(() => expect(screen.getByText(/graphs:write/i)).toBeTruthy())
+    expect(screen.queryByText(/retracted and archived/i)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirm retract' })).toBeTruthy()
+  })
 })
 
 describe('DecisionArgumentGraph', () => {
@@ -471,6 +489,64 @@ describe('ConnectComposer', () => {
     await waitFor(() =>
       expect(screen.getByText(/Add claim to mitigate \/ boost relevance of Automated rollback on Argo Rollouts/)).toBeTruthy(),
     )
+  })
+
+  test('promote/pre-selected target fetches relationship candidates on mount and renders the radiogroup', async () => {
+    const onFetchCandidates = vi.fn().mockResolvedValue({
+      mode: 'node_pair',
+      from: { id: 'goal-1', title: 'Zero-downtime releases' },
+      to: { id: 'rel-1', title: 'Legacy release playbook' },
+      auto_selected: true,
+      suggested_id: 'related',
+      candidates: [
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Legacy release playbook',
+          flippable: false,
+          auto_selected: true,
+        },
+      ],
+      primary: [
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Legacy release playbook',
+          flippable: false,
+          auto_selected: true,
+        },
+      ],
+      more: [],
+    })
+    const onConnect = vi.fn().mockResolvedValue({ ok: true })
+
+    render(
+      <ConnectComposer
+        fromEntity={{ id: 'goal-1', title: 'Zero-downtime releases', kind: 'core:goal' }}
+        toEntity={{ id: 'rel-1', title: 'Legacy release playbook', kind: 'core:Project' }}
+        onSearch={vi.fn().mockResolvedValue({ items: [] })}
+        onFetchCandidates={onFetchCandidates}
+        onConnect={onConnect}
+      />,
+    )
+
+    await waitFor(() => expect(onFetchCandidates).toHaveBeenCalledTimes(1))
+    expect(onFetchCandidates.mock.calls[0][0]).toMatchObject({
+      from_id: 'goal-1',
+      to_id: 'rel-1',
+      suggest: false,
+    })
+    const radiogroup = await screen.findByRole('radiogroup', { name: 'Allowed relationships' })
+    expect(radiogroup).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/ }))
+    await waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1))
+    expect(onConnect.mock.calls[0][0]).toMatchObject({
+      from_id: 'goal-1',
+      to_id: 'rel-1',
+      predicate: 'related',
+    })
   })
 
   test('draft Claim includes layer=Point and swapped_ends draft sends draft_source+to_id without self-loop', async () => {

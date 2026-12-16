@@ -100,4 +100,16 @@ test('safeWorkspaceUrl accepts allowlisted https origins or localhost test origi
     safeWorkspaceUrl('http://127.0.0.1:4173/team#/map/decision/d1'),
     'http://127.0.0.1:4173/team#/map/decision/d1',
   )
+  // Custom / self-host dashboard domains are accepted only when threaded as an
+  // explicit configured origin (as the card entry does from workspaceOrigin).
+  assert.equal(safeWorkspaceUrl('https://dash.example.com/#/map/decision/d1'), null)
+  assert.equal(
+    safeWorkspaceUrl('https://dash.example.com/#/map/decision/d1', ['https://dash.example.com']),
+    'https://dash.example.com/#/map/decision/d1',
+  )
+  // A different origin is still rejected even when another origin is allowlisted.
+  assert.equal(
+    safeWorkspaceUrl('https://evil.example.com/#/map/decision/d1', ['https://dash.example.com']),
+    null,
+  )
 })

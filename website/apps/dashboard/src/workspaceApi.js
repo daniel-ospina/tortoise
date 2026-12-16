@@ -59,10 +59,13 @@ export function createWorkspaceApi({ orgId, graphId = null, fetchImpl = null } =
   }
 
   return {
-    listGoals: () => requestJson('/sense-making/goals'),
+    listGoals: () =>
+      requestJson('/sense-making/goals', { params: { include_drafts: 'true' } }),
     createGoal: (body) => requestJson('/sense-making/goals', { method: 'POST', body }),
     getGoalCascade: (goalId, depth = 2) =>
-      requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}`, { params: { depth } }),
+      requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}`, {
+        params: { depth, include_drafts: 'true' },
+      }),
     listDecisions: () => requestJson('/sense-making/decisions'),
     getDecisionGraph: (decisionId) =>
       requestJson(`/sense-making/decisions/${encodeURIComponent(decisionId)}`),
