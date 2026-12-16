@@ -1299,6 +1299,31 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                     "status": "live",
                 },
             },
+            {
+                # An excluded turn that names its session ONLY in a ref prop
+                # (with a per-turn fragment, and no Session/Source node) must
+                # still seed the scrub set for surviving bare session ids.
+                "dump_id": 12,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-orphan-turn",
+                    "pointKind": "turn",
+                    "is_episodic": True,
+                    "extractedFrom": "session:sess-orphan-1#turn-1",
+                },
+            },
+            {
+                "dump_id": 13,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-orphan-ref",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "content": "Durable claim naming an orphaned episodic session",
+                    "sessionId": "sess-orphan-1",
+                    "source_session": "sess-orphan-1",
+                },
+            },
         ],
         "edges": [
             {
@@ -1324,6 +1349,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
         assert "session:sess-durable-1" in text, fmt
         assert "session:sess-durable-1#turn-2" in text, fmt
         assert "docs/spec.md" in text, fmt
+        assert "sess-orphan-1" not in text, fmt
 
     # The `format=tortoise` dump arm carries raw props — same scrub, same answer.
     dump_bytes, _stats = serialize_export(snap, fmt="tortoise", exclude_episodic=True)
@@ -1337,6 +1363,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
     assert point["extractedFrom"] == [citation]
     assert point["extractedFromAll"] == [citation]
     assert point["sourceVersionTransit"] == [[citation, "sha256-spec"]]
+    assert b"sess-orphan-1" not in dump_bytes
     assert dump["edges"][0]["props"]["extractedFrom"] == [citation]
     durable_ref = next(
         n for n in dump["nodes"] if n["props"].get("id") == "pt-durable-ref"

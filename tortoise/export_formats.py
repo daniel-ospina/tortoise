@@ -571,20 +571,26 @@ def _add_session_uri_fields(
                     _add_episodic_session_ref(refs, item)
 
 
-def _nested_identity_refs(value: Any) -> Iterable[str]:
-    """Session identity strings carried NESTED under an event ``payload`` etc.
+def _nested_session_refs(value: Any) -> Iterable[str]:
+    """Session refs carried NESTED under an event ``payload`` etc.
 
     Hosted feed events store `source_session`/`sessionId` inside their nested
     `payload` (`sdk.py` `PointRevised`), so a top-level-only read misses them.
+    Identity props yield their values directly; ref props yield only
+    session-scheme strings (ordinary citations are not sessions).
     """
     if isinstance(value, Mapping):
         for k, v in value.items():
             if k in _EPISODIC_SESSION_IDENTITY_PROPS:
                 yield from _iter_strings(v)
-            yield from _nested_identity_refs(v)
+            elif k in _EPISODIC_SESSION_REF_PROPS:
+                for s in _iter_strings(v):
+                    if _is_session_uri_like(s):
+                        yield s
+            yield from _nested_session_refs(v)
     elif isinstance(value, (list, tuple, set)):
         for item in value:
-            yield from _nested_identity_refs(item)
+            yield from _nested_session_refs(item)
 
 
 def _collect_episodic_session_refs(
@@ -624,7 +630,11 @@ def _collect_episodic_session_refs(
         target = excluded_session_owned if is_session else excluded
         for key in _EPISODIC_SESSION_IDENTITY_PROPS:
             _add_episodic_session_ref(target, props.get(key))
-        for nested in _nested_identity_refs(props):
+        for key in _EPISODIC_SESSION_REF_PROPS:
+            for s in _iter_strings(props.get(key)):
+                if _is_session_uri_like(s):
+                    _add_episodic_session_ref(target, s)
+        for nested in _nested_session_refs(props):
             _add_episodic_session_ref(target, nested)
         if is_session:
             _add_episodic_session_ref(target, props.get("id"))
