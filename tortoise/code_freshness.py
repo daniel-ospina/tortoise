@@ -154,8 +154,10 @@ _stamp: tuple[float, dict] | None = None
 #: seam is one event loop, and ``check()`` hashes the package synchronously — so
 #: a sweep on the loop blocks every other tool call (measured: 5.5 s -> a 504).
 #: A stale-while-revalidate refresh hands the expensive sweep to ONE daemon
-#: thread, so event-loop callers pay zero disk reads and zero loop hops while the
-#: published stamp is never more than a TTL older than the worker's measurement.
+#: thread, so event-loop callers pay zero disk reads and zero loop hops. The
+#: published stamp is at most ``STAMP_TTL_S`` old in the common fast-sweep case
+#: and up to one sweep duration older in the transient where a sweep re-reads a
+#: drifted module — the loop is never blocked either way.
 _refresh_thread: threading.Thread | None = None
 _refresh_in_flight = False
 _last_refresh_finished: float | None = None
@@ -564,7 +566,10 @@ def _trigger_background_refresh(*, force: bool = False) -> None:
     ``force=True`` bypasses the TTL gate (the cold path, which just paid a
     stat-only measurement and still owes the digests a worker can compute). The
     in-flight gate always applies: one worker is enough no matter how many
-    callers ask.
+    callers ask. The TTL gate rate-limits spawns to one per ``STAMP_TTL_S``
+    measured from the last worker's FINISH, so the served stamp's freshness
+    bound is ``STAMP_TTL_S`` plus at most one sweep duration (see the state
+    block above) — never a blocked loop.
     """
     global _refresh_in_flight, _refresh_thread, _generation
     with _lock:
@@ -612,11 +617,13 @@ def stamp(*, fresh: bool = False) -> dict:
     Same dict shape as :func:`check` — one stamp, one vocabulary — but at most
     one measurement per ``STAMP_TTL_S``. The trade this accepts, stated rather
     than left implicit: within the TTL a hot path may report the state as it was
-    up to ``STAMP_TTL_S`` ago. That is invisible for the property being reported
-    (a module file changes on disk when a human or git touches the tree, not
-    between two adjacent tool calls) and it is what keeps the sweep off the
-    per-call path (see ``STAMP_TTL_S`` for the two budgets that made this
-    necessary).
+    up to ``STAMP_TTL_S`` ago, and in the transient where the background sweep
+    re-reads a drifted module it may serve that report for one extra sweep
+    duration (stale-while-revalidate) — never by blocking the loop. That is
+    invisible for the property being reported (a module file changes on disk when
+    a human or git touches the tree, not between two adjacent tool calls) and it
+    is what keeps the sweep off the per-call path (see ``STAMP_TTL_S`` for the
+    two budgets that made this necessary).
 
     ⛔ THE CACHE IS TIMESTAMPED WHEN THE MEASUREMENT STARTS, not when it
     finishes, so that bound is TTL and NOT ``TTL + one sweep``. Stamping the
