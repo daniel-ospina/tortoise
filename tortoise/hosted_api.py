@@ -9855,14 +9855,24 @@ class WaitBoundMiddleware:
         # (which can carry ids and would flood the public by_tool map).
         route_label, _route_derived = _egress_route_class(scope, route_path)
         safe_route_label = _mcp_auth._sanitize_for_log(route_label)
-        idem_key = _mcp_auth.idempotency_key_from_scope(scope)
-        idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
-            org_id or "", safe_route_label, idem_key)
-        _emit_wait_bound_breach(org_id or "", safe_route_label,
-                                scope.get("method", ""),
-                                int((time.monotonic() - t0) * 1000),
-                                stages=stages_view,
-                                idempotency_fingerprint=idem_fp)
+        identity = (state.get(_mcp_auth.WAIT_BOUND_IDENTITY_STATE_KEY)
+                    if isinstance(state, dict) else None)
+        outcome_tool_name = ""
+        if isinstance(identity, dict):
+            org_id = identity.get("org_id") or org_id
+            outcome_tool_name = identity.get("tool_name") or ""
+            idem_fp = identity.get("idempotency_fingerprint") or ""
+        else:
+            idem_fp = ""
+        if not idem_fp:
+            idem_key = _mcp_auth.idempotency_key_from_scope(scope)
+            idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
+                org_id or "", safe_route_label, idem_key)
+        _emit_wait_bound_breach(
+            org_id or "", safe_route_label, scope.get("method", ""),
+            int((time.monotonic() - t0) * 1000), stages=stages_view,
+            tool_name=outcome_tool_name or None,
+            idempotency_fingerprint=idem_fp)
         # A refused request is demand that reached the plane — it belongs in the
         # denominator of the share it is also the numerator of, or the ratio
         # divides by a population that excludes its own failures.
@@ -9892,8 +9902,8 @@ class WaitBoundMiddleware:
         with contextlib.suppress(Exception):
             task._tortoise_wait_bound_status_probe = outcome_status_probe
         _mcp_auth.attach_wait_bound_outcome_meta(
-            task, surface=surface, org_id=org_id or "", tool_name="",
-            route_path=safe_route_label,
+            task, surface=surface, org_id=org_id or "",
+            tool_name=outcome_tool_name, route_path=safe_route_label,
             method=str(scope.get("method", "")),
             idempotency_fingerprint=idem_fp)
         _track_wait_bound_request(task)

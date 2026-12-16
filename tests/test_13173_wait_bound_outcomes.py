@@ -374,6 +374,86 @@ async def test_mcp_handled_failure_result_is_recorded_as_failed(
     assert len(done_rows) == 1 and done_rows[0][2]["status"] == "failed"
 
 
+@pytest.mark.asyncio
+async def test_middleware_adopts_seam_identity_for_reverse_order_join(
+        monkeypatch, inline_telemetry, analytics_rows):
+    """In the reverse-order/json_response race a middleware refusal must emit
+    a breach row carrying the SAME org/tool/fingerprint the seam's outcome row
+    will carry — otherwise the two cannot be joined."""
+    from test_transport_wait_bound import _drive, _scope, _slow_app
+
+    monkeypatch.setattr(ma, "_TRANSPORT_WAIT_BOUND_S", 0.05)
+    key = "idem-13173-join"
+    org = "org-13173-join"
+    fp = ma.wait_bound_idempotency_fingerprint(org, "/mcp", key)
+    state = {
+        "org_id": "",
+        ma.WAIT_BOUND_IDENTITY_STATE_KEY: {
+            "org_id": org,
+            "tool_name": "tortoise_create_point",
+            "idempotency_fingerprint": fp,
+        },
+    }
+    scope = _scope("/mcp/", method="POST",
+                   headers=[("X-Idempotency-Key", key)])
+    scope["state"] = state
+    before_tasks = set(ha._pending_wait_bound_requests)
+    rec = await _drive(ha.WaitBoundMiddleware(_slow_app(0.25)), scope)
+    assert rec.status == 504
+    task = await _wait_new_task(ha._pending_wait_bound_requests, before_tasks)
+    await asyncio.wait_for(task, 2.0)
+    await _wait_settled(ha._pending_wait_bound_requests, task)
+
+    breach = [r for r in analytics_rows
+              if r[1] == ha._TRANSPORT_WAIT_BOUND_EVENT]
+    assert len(breach) == 1
+    assert breach[0][0] == org
+    assert breach[0][2]["path"] == "/mcp"
+    assert breach[0][2]["tool_name"] == "tortoise_create_point"
+    assert breach[0][2]["idempotency_fingerprint"] == fp
+    assert not [r for r in analytics_rows
+                if r[1] == ha._TRANSPORT_WAIT_BOUND_OUTCOME_EVENT]
+
+
+@pytest.mark.asyncio
+async def test_mcp_seam_publishes_identity_on_shared_scope_state(monkeypatch):
+    monkeypatch.setattr(ma, "_TRANSPORT_WAIT_BOUND_S", 0.05)
+    started_at = time.monotonic() - 0.05
+    shared = {"_wait_bound_t0": started_at}
+    monkeypatch.setattr(ms, "_wait_bound_state", lambda: shared)
+    monkeypatch.setattr(ms, "_wait_bound_arrival", lambda: started_at)
+    monkeypatch.setattr(ms, "_wait_bound_idempotency_key",
+                        lambda: "idem-13173-seam")
+
+    async def _dispatch(name, arguments, *, version=None, run_middleware=True):
+        await asyncio.sleep(0.25)
+        return {"ok": True}
+
+    monkeypatch.setattr(ms, "_original_call_tool", _dispatch)
+    org = "org-13173-seam"
+    org_token = ma._current_org_id.set(org)
+    before_tasks = set(ms._pending_mcp_wait_bound)
+    try:
+        result = await ms._await_under_mcp_wait_bound(
+            "tortoise_create_point", {}, version=None)
+        assert getattr(result, "is_error", False) is True
+        identity = shared.get(ma.WAIT_BOUND_IDENTITY_STATE_KEY)
+        assert identity == {
+            "org_id": org,
+            "tool_name": "tortoise_create_point",
+            "idempotency_fingerprint": ma.wait_bound_idempotency_fingerprint(
+                org, "/mcp", "idem-13173-seam"),
+        }
+        task = await _wait_new_task(ms._pending_mcp_wait_bound, before_tasks)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(asyncio.shield(task), 2.0)
+        await _wait_settled(ms._pending_mcp_wait_bound, task)
+    finally:
+        ma._current_org_id.reset(org_token)
+        ms._pending_mcp_wait_bound_telemetry.clear()
+        ha._pending_wait_bound_telemetry.clear()
+
+
 def _wait_for_row(rows, predicate, timeout: float = 5.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

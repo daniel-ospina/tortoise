@@ -1979,6 +1979,24 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
             "refusal is redundant and no dispatch is started",
             _mcp_auth._sanitize_for_log(name))
         return _wait_bound_refusal_result(name, arguments, dispatched=False)
+    safe_name = _mcp_auth._sanitize_for_log(name)
+    org_id_for_outcome = _current_org_id.get() or ""
+    # Target is the ROUTE path, matching WaitBoundMiddleware's computation so
+    # the same /mcp request joins its breach/outcome rows consistently; the
+    # tool name rides its own prop.
+    idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
+        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key())
+    if arrival is not None:
+        wait_state = _wait_bound_state()
+        if isinstance(wait_state, dict):
+            # Publish the identity BEFORE waiting so an outer middleware refusal
+            # that fires while this seam is still waiting can emit a breach row
+            # matching this dispatch's outcome row (org/tool/fingerprint).
+            wait_state[_mcp_auth.WAIT_BOUND_IDENTITY_STATE_KEY] = {
+                "org_id": org_id_for_outcome,
+                "tool_name": safe_name,
+                "idempotency_fingerprint": idem_fp,
+            }
     # #4055 (P2): bind an opaque owner token for this dispatch, then create the
     # dispatch task INSIDE the binding so it copies the token. A one-time
     # embedder load this dispatch triggers stamps that token as the load's
@@ -2073,13 +2091,6 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # abandons it on purpose.
         pass
 
-    safe_name = _mcp_auth._sanitize_for_log(name)
-    org_id_for_outcome = _current_org_id.get() or ""
-    # Target is the ROUTE path, matching WaitBoundMiddleware's computation so
-    # the same /mcp request joins its breach/outcome rows consistently; the
-    # tool name rides its own prop.
-    idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
-        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key())
     with contextlib.suppress(Exception):
         task._tortoise_wait_bound_safe_failures = _dispatch_safe_failures.get()
     _mcp_auth.attach_wait_bound_outcome_meta(

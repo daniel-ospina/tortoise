@@ -2029,6 +2029,36 @@ async def test_breach_path_is_sanitized_before_the_log_and_the_sink(
             "\\u2028\\u2029\\x85NEL\\x9bCSI\\x7f") in warnings[0], (
         f"unexpected sanitized log form: {warnings[0]!r}")
 
+    # Controls in the first two segments survive into the bounded route class
+    # (the fallback label is built from them), so escaping must hold there too.
+    raw = ("/v1/foo\r\n\x1b[m\x0b\x0c\x00\u2028\u2029"
+           "\u0085NEL\u009bCSI\x7f")
+    seen.clear()
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        rec = await _drive(mw, _scope(raw))
+    assert rec.status == 504
+    for _ in range(200):
+        if seen:
+            break
+        await asyncio.sleep(0.02)
+    assert seen, "breach telemetry never fired"
+    stored = seen[0]["path"]
+    for ch in ("\r", "\n", "\x1b", "\x0b", "\x0c", "\x00", "\u2028",
+               "\u2029", "\u0085", "\u009b", "\x7f"):
+        assert ch not in stored, (
+            f"raw control char {ch!r} reached the analytics sink: {stored!r}")
+    assert stored == (
+        "/v1/foo\\r\\n\\x1b[m\\x0b\\x0c\\x00\\u2028\\u2029"
+        "\\x85NEL\\x9bCSI\\x7f"), f"unexpected route class: {stored!r}"
+    warnings = [r.getMessage() for r in caplog.records
+                if "transport wait bound" in r.getMessage()]
+    assert len(warnings) == 1, warnings
+    for ch in ("\r", "\n", "\x1b", "\x0b", "\x0c", "\x00", "\u2028",
+               "\u2029", "\u0085", "\u009b", "\x7f"):
+        assert ch not in warnings[0], (
+            f"raw control char {ch!r} reached the log: {warnings[0]!r}")
+
 
 @pytest.mark.asyncio
 async def test_mcp_tool_name_is_sanitized_at_the_log_and_the_analytics_sink(

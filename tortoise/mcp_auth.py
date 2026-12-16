@@ -1087,12 +1087,18 @@ def idempotency_key_from_scope(scope) -> str:
 
 def wait_bound_idempotency_fingerprint(org_id: str, target: str,
                                        idem_key: str | None) -> str:
-    """Server-computed idempotency fingerprint for wait-bound telemetry (#13173).
+    """Server-computed observation fingerprint for wait-bound telemetry (#13173).
 
     ``""`` when unkeyed. When a client supplied ``X-Idempotency-Key``, the
-    claim identity is built server-side from org + target + header and hashed,
-    matching the demand route's contract: the raw client string never reaches
-    analytics, a log line, or an in-process label.
+    identity is built server-side from org + target + header and hashed: the
+    raw client string never reaches analytics, a log line, or an in-process
+    label.
+
+    ⛔ This is the WAIT-BOUND OBSERVATION fingerprint (joins a breach row to
+    its abandoned-dispatch outcome row for one request). It is NOT the demand
+    store's record fingerprint (``demand.idempotency_fingerprint`` hashes
+    ``org_key:integration_key:header``): cross-reconciling to a stored demand
+    record still requires that route's own computed fingerprint.
     """
     key = (idem_key or "").strip()
     if not key:
@@ -1100,6 +1106,12 @@ def wait_bound_idempotency_fingerprint(org_id: str, target: str,
     raw = f"{org_id or ''}:{target or ''}:{key}".encode()
     return hashlib.sha256(b"tortoise:wait_bound:idem:v1:" + raw).hexdigest()[:32]
 
+
+#: Shared ASGI ``scope["state"]`` key carrying the identity the MCP seam
+#: stamps at dispatch entry (org, tool, fingerprint). WaitBoundMiddleware
+#: adopts it on a later refusal so a reverse-order breach row and the seam's
+#: outcome row share org/tool/fingerprint for joinability (#13173 review).
+WAIT_BOUND_IDENTITY_STATE_KEY = "_wait_bound_outcome_identity"
 
 #: Task attribute used to carry the wait-bound outcome context from the
 #: detector (which knows org/tool/route/fingerprint) to the abandonment
