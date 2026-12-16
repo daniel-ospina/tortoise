@@ -69,6 +69,7 @@ from tortoise.source_identity import (
     deterministic_source_id,
     normalize_source_url,
     resolve_source,
+    session_edit_identity,
 )
 
 # #8933: the identifier ALIAS derivation shares ONE implementation with the
@@ -4489,6 +4490,102 @@ class _EntityHandlers:
             matched, _reason = self._fold_entity_linked_reason(ev)
             applied += matched
         return applied
+
+    def _session_delivery_decide(self, ev: dict, kind: str) -> tuple[bool, int | None]:
+        """Decide whether one Session lifecycle delivery may fold here.
+
+        A deleted Session is a tombstone that outlives its node: a retried old
+        SessionRecorded may not revive it, and a retried old SessionDeleted may
+        not remove a replacement.  Numbered journal positions order deliveries;
+        unpositioned/allocated deliveries fall back to the deterministic
+        delivery digest.
+        """
+        from tortoise.source_identity import _session_delivery
+
+        if not isinstance(ev, dict):
+            return True, None
+        sid = ev.get("id")
+        if not isinstance(sid, str) or not sid:
+            return True, None
+        identity = session_edit_identity(ev)
+        digest = identity.digest
+        receipt = _session_delivery.get()
+        receipt_position = None
+        if (receipt is not None and receipt.projection is self
+                and receipt.digest == digest
+                and receipt.session_id in (None, sid)
+                and receipt.kind in (None, "", kind)):
+            if receipt.applied is False:
+                return False, receipt.position
+            if receipt.applied is True:
+                receipt_position = receipt.position
+        seq = getattr(self, "_replay_seq", -1)
+        if receipt_position is not None:
+            seq = receipt_position
+        has_seq = isinstance(seq, int) and seq >= 0
+        rows = self._exec_skos_cypher(
+            self.g,
+            "OPTIONAL MATCH (s:Meta {key:$key}) RETURN s.state, s.seq, s.digest",
+            {"key": "skos:SessionState:" + sid},
+        ).result_set
+        state_seq = None
+        if rows and rows[0] and rows[0][1] is not None:
+            try:
+                state_seq = int(rows[0][1])
+            except (TypeError, ValueError):
+                state_seq = None
+        if has_seq:
+            if state_seq is not None and seq < state_seq:
+                return False, seq
+            return True, seq
+        if receipt is not None and receipt.applied is True:
+            return True, None
+        tokens = [digest]
+        if identity.journal_alias:
+            tokens.append(identity.journal_alias)
+        tokens.append(identity.undated_alias)
+        markers = self._exec_skos_cypher(
+            self.g,
+            "MATCH (d:Meta) WHERE d.key IN $keys RETURN d.key LIMIT 1",
+            {"keys": ["skos:SessionDelivery:" + t for t in tokens]},
+        ).result_set
+        if markers:
+            return False, None
+        return True, None
+
+    def _session_delivery_mark(self, ev: dict, kind: str, seq: int | None) -> None:
+        """Persist the delivery evidence and the session's latest tombstone."""
+        if not isinstance(ev, dict):
+            return
+        sid = ev.get("id")
+        if not isinstance(sid, str) or not sid:
+            return
+        identity = session_edit_identity(ev)
+        tokens = [identity.digest]
+        if identity.journal_alias:
+            tokens.append(identity.journal_alias)
+        tokens.append(identity.undated_alias)
+        self._exec_skos_cypher(
+            self.g,
+            "UNWIND $keys AS k MERGE (d:Meta {key:k}) "
+            "SET d.applied=true, d.session=$sid, d.kind=$kind, d.seq=$seq",
+            {"keys": ["skos:SessionDelivery:" + t for t in tokens],
+             "sid": sid, "kind": kind, "seq": seq},
+        )
+        if seq is None:
+            self._exec_skos_cypher(
+                self.g,
+                "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.digest=$digest",
+                {"key": "skos:SessionState:" + sid, "kind": kind,
+                 "digest": identity.digest},
+            )
+        else:
+            self._exec_skos_cypher(
+                self.g,
+                "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.seq=$seq, s.digest=$digest",
+                {"key": "skos:SessionState:" + sid, "kind": kind,
+                 "seq": seq, "digest": identity.digest},
+            )
 
     def _fold_session_recorded(self, ev: dict) -> int:
         """#3664: fold a ``SessionRecorded`` record into the :Session node.

@@ -4138,6 +4138,173 @@ def test_source_rename_survives_record_and_native_restore(tenant, tmp_path):
             ], mode
 
 
+def test_session_retries_never_revive_or_mutate_replacement(tenant, tmp_path):
+    """A retried Session delivery cannot revive a delete or mutate its replacement.
+
+    Covers numbered, unpositioned, upgrade (binding rows absent), cache
+    eviction + record-sourced rebuild, and native export restore.
+    """
+    from tortoise.cache_projection import read_record_view
+    from tortoise.export import export_snapshot_from_record, serialize_export
+    from tortoise.hosted_backup import restore_graph
+    from tortoise.projection import FalkorProjection
+    org, graph = tenant
+    sid = "sess-16378-retry"
+    rec1 = {"type": "SessionRecorded", "id": sid, "turn_count": 1,
+            "created_at": "2026-12-14T00:00:00Z", "ts": "2026-12-14T00:00:00Z"}
+    rec2 = {"type": "SessionRecorded", "id": sid, "turn_count": 2,
+            "capture_ok": True, "ts": "2026-12-14T00:00:01Z"}
+    delete = {"type": "SessionDeleted", "id": sid, "ts": "2026-12-14T00:00:02Z"}
+    recapture = {"type": "SessionRecorded", "id": sid, "turn_count": 5,
+                 "created_at": "2026-12-14T00:00:03Z", "ts": "2026-12-14T00:00:03Z"}
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "session-retry.db"))) as proj:
+        def apply(events, *, start=1, position=True, allocate=False):
+            receipt = record_projection.replay(
+                [dict(e) for e in events], app, org_id=org, graph_id=graph,
+                position=position, start_seq=start if position and not allocate else 1,
+                allocate=allocate)
+            app.commit()
+            first = receipt.first_seq if allocate else (start if position else None)
+            for i, event in enumerate(events):
+                proj.apply(dict(event),
+                           journal_seq=(first - 1 + i) if first is not None else None)
+            return receipt
+
+        def record_sessions():
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute(
+                    "SELECT id, turn_count FROM public.session "
+                    "WHERE org_id=%s AND graph_id=%s ORDER BY id", tenant)
+                return [list(r) for r in cur.fetchall()]
+
+        def graph_sessions(projection=proj):
+            return projection.g.ro_query(
+                "MATCH (s:Session) RETURN s.id, s.turn_count ORDER BY s.id"
+            ).result_set
+
+        apply([rec1, rec2, delete], start=1)
+        assert record_sessions() == graph_sessions() == []
+        # Old pre-delete records cannot revive a deleted session.
+        apply([rec1], start=1)
+        apply([rec1], position=False)
+        assert record_sessions() == graph_sessions() == []
+        # A fresh re-capture is a new incarnation and survives old retries.
+        apply([recapture], start=4)
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
+        apply([delete], start=3)
+        apply([delete], position=False)
+        apply([rec1], start=1)
+        apply([rec1], position=False)
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
+
+        # Eviction + record-sourced rebuild restores the retry evidence too.
+        proj._delete_typed_entity("Session", "id", sid, delete_missing=True)
+        assert graph_sessions() == []
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        assert graph_sessions() == [[sid, 5]]
+        for event, seq in ((rec1, 0), (delete, 2)):
+            proj.apply(dict(event), journal_seq=seq)
+        proj.apply(dict(rec1))
+        proj.apply(dict(delete))
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
+
+        # Native export/restore keeps the same disconnected retry evidence.
+        snapshot = export_snapshot_from_record(app, org, graph)
+        dump, _ = serialize_export(snapshot, redact=False)
+        with contextlib.closing(FalkorProjection(str(tmp_path / "session-native.db"))) as native:
+            restore_graph(native.g, json.loads(dump))
+            assert graph_sessions(native) == [[sid, 5]]
+            for event, seq in ((rec1, 0), (delete, 2)):
+                native.apply(dict(event), journal_seq=seq)
+            native.apply(dict(rec1))
+            native.apply(dict(delete))
+            assert graph_sessions(native) == [[sid, 5]]
+
+        # Upgrade: binding rows absent, only journal_event + record state remain.
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.session_delivery_binding "
+                "WHERE org_id=%s AND graph_id=%s", tenant)
+            assert cur.rowcount > 0
+        record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
+                                 position=False)
+        app.commit()
+        assert record_sessions() == [[sid, 5]]
+        proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph),
+                                 confirm_destructive=True)
+        proj.apply(dict(rec1))
+        proj.apply(dict(delete))
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
+
+
+def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
+    """Cutover allocated retries and a transient read_cursor OSError fallback."""
+    from tortoise import live_write
+    from tortoise import record_allocator as ra
+    from tortoise.log import EventLog
+    from tortoise.projection import FalkorProjection
+
+    org, graph = tenant
+    log = EventLog(tmp_path / "session-cutover.jsonl")
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "session-cutover.db"))) as proj:
+        from tests.test_12894_record_cursor_live import _seed_and_arm
+
+        _seed_and_arm(app, org, graph, 5)
+        monkeypatch.setenv("TORTOISE_RECORD_ALLOCATE", "1")
+        monkeypatch.setenv("TORTOISE_RECORD_DSN",
+                           _app_role_dsn(os.environ[RECORD_DB_ENV]))
+        rec = {"type": "SessionRecorded", "id": "sess-cutover", "turn_count": 2,
+               "ts": "2026-12-14T00:00:00Z"}
+        delete = {"type": "SessionDeleted", "id": "sess-cutover",
+                  "ts": "2026-12-14T00:00:01Z"}
+
+        original = ra.read_cursor
+        monkeypatch.setattr(ra, "read_cursor",
+                            lambda *a, **k: (_ for _ in ()).throw(OSError("transient")))
+        failed = live_write.write(rec, log=log, projection=proj, durable=True,
+                                  tenant=tenant)
+        monkeypatch.setattr(ra, "read_cursor", original)
+        assert (failed.appended, failed.unprojected, failed.refusal) == (
+            True, 1, "write_failed")
+        assert not getattr(failed.record, "applied", False)
+        assert proj.g.ro_query("MATCH (s:Session) RETURN count(s)").result_set == [[0]]
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT count(*) FROM public.session WHERE org_id=%s", (org,))
+            assert cur.fetchone() == (0,)
+
+        healthy = live_write.write(rec, log=log, projection=proj, durable=True,
+                                   tenant=tenant)
+        assert not healthy.appended and getattr(healthy.record, "applied", False)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.turn_count",
+            params={"id": "sess-cutover"}).result_set == [[2]]
+        # Repeated delivery at a new allocated ordinal is the same anonymous retry.
+        live_write.write(rec, log=log, projection=proj, durable=True,
+                         tenant=tenant)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.turn_count",
+            params={"id": "sess-cutover"}).result_set == [[2]]
+        deleted = live_write.write(delete, log=log, projection=proj, durable=True,
+                                   tenant=tenant)
+        assert deleted.record is not None and deleted.record.applied
+        assert proj.g.ro_query("MATCH (s:Session) RETURN count(s)").result_set == [[0]]
+        live_write.write(rec, log=log, projection=proj, durable=True,
+                         tenant=tenant)
+        assert proj.g.ro_query("MATCH (s:Session) RETURN count(s)").result_set == [[0]]
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT count(*) FROM public.session WHERE org_id=%s", (org,))
+            assert cur.fetchone() == (0,)
+
+
 def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live_rows(tenant):
     """#16191 — probe real file transaction boundaries on an isolated pre-SKOS record."""
     from concurrent.futures import ThreadPoolExecutor

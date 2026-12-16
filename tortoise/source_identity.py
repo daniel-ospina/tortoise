@@ -253,6 +253,37 @@ class _SourceDelivery:
 _source_delivery: ContextVar[_SourceDelivery | None] = ContextVar("source_delivery", default=None)
 
 
+def _is_session_delivery(event: Mapping[str, object]) -> bool:
+    return event.get("type") in ("SessionRecorded", "SessionDeleted")
+
+
+@dataclass
+class _SessionDelivery:
+    """A private receipt for one live Session lifecycle fold."""
+
+    tenant: tuple[str, str] | None
+    digest: str
+    session_id: str | None = None
+    kind: str = ""
+    position: int | None = None
+    applied: bool | None = None
+    projection: object | None = None
+
+
+_session_delivery: ContextVar[_SessionDelivery | None] = ContextVar(
+    "session_delivery", default=None)
+
+
+def session_edit_identity(event: Mapping[str, object]) -> SourceEditIdentity:
+    """The deterministic anonymous retry key for a Session lifecycle event.
+
+    Uses the same envelope-independent payload hash as Source edits; the
+    record type is part of the payload so SessionRecorded and SessionDeleted
+    can never collide on one digest.
+    """
+    return source_edit_identity(event)
+
+
 @dataclass(frozen=True)
 class SourceEditIdentity:
     """The caller's retry key and the less specific spelling a journal can return."""

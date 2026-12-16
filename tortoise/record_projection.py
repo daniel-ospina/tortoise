@@ -4819,7 +4819,8 @@ def _key_list(record: Mapping[str, Any], keys_from: str) -> list[str]:
 
 
 def _identity_statement(org_id: str, graph_id: str, node: Node,
-                        key: str | _SqlExpr, *, skip_unbound: bool = False) -> Statement:
+                        key: str | _SqlExpr, *, skip_unbound: bool = False,
+                        gate: _SqlExpr | None = None) -> Statement:
     """The `(label, key)` FK parent. Written first, always.
 
     `public.node_identity` is why a relation's endpoints are real composite
@@ -4835,14 +4836,21 @@ def _identity_statement(org_id: str, graph_id: str, node: Node,
     key_sql, key_params = _render_value(key)
     values = f"%s, %s, %s, {key_sql}"
     source = f"VALUES ({values})"
+    where: list[str] = []
+    params: list[Any] = [org_id, graph_id, node.label, *key_params]
     if skip_unbound:
-        source = f"SELECT {values} WHERE {key_sql} IS NOT NULL"
-        key_params += key_params
+        where.append(f"{key_sql} IS NOT NULL")
+        params.extend(key_params)
+    if gate is not None:
+        where.append(gate.sql)
+        params.extend(gate.params)
+    if where:
+        source = f"SELECT {values} WHERE " + " AND ".join(where)
     return Statement(
         "INSERT INTO public.node_identity "
         f"(org_id, graph_id, node_label, node_key) {source} "
         "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
-        (org_id, graph_id, node.label, *key_params),
+        tuple(params),
     )
 
 
@@ -4862,6 +4870,7 @@ def _upsert_statement(
     insert_only: bool = False,
     skip_unbound: bool = False,
     document: bool = False,
+    gate: _SqlExpr | None = None,
 ) -> Statement:
     columns = ["org_id", "graph_id", "node_label", "node_key", *col_values, "props"]
     # `key` and any column value may be a database-computed `_SqlExpr` (#9956);
@@ -4945,10 +4954,19 @@ def _upsert_statement(
     merged = _merged_props(node.table, f"{node.table}.props || EXCLUDED.props", col_values, tail)
     updates += f"props = {merged}"
     source = f"VALUES ({placeholders})"
+    where: list[str] = []
     if skip_unbound:
-        source = f"SELECT {placeholders} WHERE {key_sql} IS NOT NULL"
-        params.extend(key_params)
-        param_columns.extend(["node_key"] * len(key_params))
+        where.append(f"{key_sql} IS NOT NULL")
+    if gate is not None:
+        where.append(gate.sql)
+    if where:
+        source = f"SELECT {placeholders} WHERE " + " AND ".join(where)
+        if skip_unbound:
+            params.extend(key_params)
+            param_columns.extend(["node_key"] * len(key_params))
+        if gate is not None:
+            params.extend(gate.params)
+            param_columns.extend(["gate"] * len(gate.params))
     sql = (
         f"INSERT INTO public.{node.table} ({', '.join(map(_node_column_sql, columns))}) "
         f"{source} "
@@ -5005,6 +5023,10 @@ class _SourceAllocation:
 
 class _SourceDecision(Statement):
     """Return the exact owner used by the following allocated Source mutation."""
+
+
+class _SessionDecision(Statement):
+    """Record one Session delivery decision and publish it transaction-locally."""
 
 
 def _source_edit_statements(
@@ -5195,6 +5217,223 @@ def _source_bound_id(org_id: str, graph_id: str, edit_key: str) -> _SqlExpr:
     )
 
 
+def _session_allow_new_sql(
+    org_id: str, graph_id: str, record: Mapping[str, Any], session_id: str,
+    digest: str, kind: str, position: int | _SourceAllocation | None,
+) -> _SqlExpr:
+    """SQL predicate: may this delivery apply the first time it is recorded?
+
+    Numbered positions are ordered against later bindings and later journal
+    lifecycle rows (so an upgrade retry of an old record cannot revive/delete a
+    newer incarnation).  Allocated/unpositioned deliveries use their
+    deterministic digest as identity, so a repeated delivery is refused once
+    any binding for that digest exists.
+    """
+    numbered = isinstance(position, int)
+    identified = bool(record.get("event_id"))
+    if not numbered:
+        from tortoise.source_identity import session_edit_identity
+
+        identity = session_edit_identity(record)
+        return _SqlExpr(
+            "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+            "WHERE b.org_id = %s AND b.graph_id = %s AND b.digest = %s) "
+            "AND NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.event_type = %s "
+            "AND j.payload = %s::jsonb "
+            "AND (%s::timestamp IS NULL "
+            "OR j.recorded_at = %s::timestamp AT TIME ZONE 'UTC'))",
+            (org_id, graph_id, digest,
+             org_id, graph_id, record.get("type"), journal_payload(record),
+             identity.instant, identity.instant),
+        )
+    clauses: list[str] = [
+        "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+        "WHERE b.org_id = %s AND b.graph_id = %s AND b.session_id = %s "
+        "AND b.seq IS NOT NULL AND b.seq > %s)",
+    ]
+    params: list[Any] = [org_id, graph_id, session_id, position]
+    if kind == "recorded":
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+            "AND j.event_type = 'SessionDeleted' "
+            "AND (j.payload->>'id') = %s)")
+        params.extend((org_id, graph_id, position, session_id))
+    else:
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+            "AND (j.payload->>'id') = %s)")
+        params.extend((org_id, graph_id, position, session_id))
+    if identified:
+        edit_key = f"seq:{position}"
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+            "WHERE b.org_id = %s AND b.graph_id = %s AND b.digest = %s "
+            "AND b.edit_key <> %s)")
+        params.extend((org_id, graph_id, digest, edit_key))
+    return _SqlExpr(" AND ".join(clauses), tuple(params))
+
+
+def _session_replay_ok_sql(
+    org_id: str, graph_id: str, session_id: str, kind: str, position: int,
+) -> _SqlExpr:
+    """SQL predicate: re-applying the latest numbered delivery is idempotent."""
+    clauses: list[str] = [
+        "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+        "WHERE b.org_id = %s AND b.graph_id = %s AND b.session_id = %s "
+        "AND b.seq IS NOT NULL AND b.seq > %s)",
+    ]
+    params: list[Any] = [org_id, graph_id, session_id, position]
+    if kind == "recorded":
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+            "AND j.event_type = 'SessionDeleted' "
+            "AND (j.payload->>'id') = %s)")
+        params.extend((org_id, graph_id, position, session_id))
+    else:
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+            "AND (j.payload->>'id') = %s)")
+        params.extend((org_id, graph_id, position, session_id))
+    return _SqlExpr(" AND ".join(clauses), tuple(params))
+
+
+def _bind_session_journal_time(
+    statements: list[Statement], org_id: str, graph_id: str,
+    record: Mapping[str, Any], position: int | _SourceAllocation | None,
+    edit_key: str, identity: Any,
+) -> None:
+    """Retain the anonymous journal spelling for live read-back."""
+    if identity.journal_alias:
+        alias = "%s::text"
+        params: tuple[Any, ...] = (identity.journal_alias,)
+    elif position is not None and not record.get("ts"):
+        instant = "now()"
+        params = (identity.prefix,)
+        if isinstance(position, int):
+            instant = ("COALESCE((SELECT recorded_at FROM public.journal_event "
+                       "WHERE org_id = %s AND graph_id = %s AND seq = %s), now())")
+            params += (org_id, graph_id, position)
+        alias = f"%s || to_char({instant} AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US')"
+    else:
+        return
+    statements.append(Statement(
+        "INSERT INTO public.session_delivery_binding "
+        "(org_id, graph_id, edit_key, digest, session_id, kind, seq, applied) "
+        "SELECT org_id, graph_id, edit_key || ':' || alias || "
+        "CASE WHEN applied THEN '' ELSE ':refused' END, alias, session_id, kind, seq, applied "
+        "FROM (SELECT *, " + alias + " AS alias "
+        "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s "
+        "AND edit_key = %s) AS original ON CONFLICT DO NOTHING",
+        (*params, org_id, graph_id, edit_key),
+    ))
+
+
+def _session_binding_plan(
+    org_id: str, graph_id: str, record: Mapping[str, Any],
+    position: int | _SourceAllocation | None,
+) -> tuple[list[Statement], _SqlExpr | None]:
+    """Bind one SessionRecorded / SessionDeleted delivery before its mutation."""
+    from tortoise.source_identity import session_edit_identity
+
+    record_type = record.get("type")
+    if record_type not in ("SessionRecorded", "SessionDeleted"):
+        return [], None
+    node = Node("session", "Session", "id")
+    session_id = _key_value(node, record, "id")
+    kind = "recorded" if record_type == "SessionRecorded" else "deleted"
+    identity = session_edit_identity(record)
+    digest = identity.digest
+    numbered = isinstance(position, int)
+    edit_key = f"seq:{position}" if numbered else digest
+    offset = position.offset if isinstance(position, _SourceAllocation) else None
+    seq_value = position if numbered else None
+    allow = _session_allow_new_sql(
+        org_id, graph_id, record, session_id, digest, kind, position,
+    )
+    statements: list[Statement] = []
+    if numbered:
+        statements.append(Statement(
+            "INSERT INTO public.session_delivery_binding "
+            "(org_id, graph_id, edit_key, digest, session_id, kind, seq, applied) "
+            "SELECT %s, %s, %s, %s, %s, %s, %s, (" + allow.sql + ") "
+            "ON CONFLICT DO NOTHING",
+            (org_id, graph_id, edit_key, digest, session_id, kind, seq_value,
+             *allow.params),
+        ))
+        replay_ok = _session_replay_ok_sql(
+            org_id, graph_id, session_id, kind, position,
+        )
+        gate = _SqlExpr(
+            "(SELECT b.applied AND (" + replay_ok.sql + ") "
+            "FROM public.session_delivery_binding b "
+            "WHERE b.org_id = %s AND b.graph_id = %s AND b.edit_key = %s)",
+            (*replay_ok.params, org_id, graph_id, edit_key),
+        )
+    else:
+        replay_ok = _SqlExpr("false", ())
+        sql = (
+            "WITH allow AS (SELECT (" + allow.sql + ") AS ok), "
+            "ins AS ("
+            "INSERT INTO public.session_delivery_binding "
+            "SELECT %s, %s, %s, %s, %s, %s, %s, ok FROM allow "
+            "ON CONFLICT DO NOTHING RETURNING applied), "
+            "stored AS ("
+            "SELECT applied FROM public.session_delivery_binding "
+            "WHERE org_id = %s AND graph_id = %s AND edit_key = %s), "
+            "final AS ("
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM ins) THEN (SELECT applied FROM ins) "
+            "ELSE false END AS apply) "
+            "SELECT %s, %s, %s, %s, CASE WHEN apply THEN '1' ELSE '' END, "
+            "NULLIF(set_config('app.session_apply', "
+            "CASE WHEN apply THEN '1' ELSE '' END, true), '') "
+            "FROM final"
+        )
+        params = (
+            *allow.params,
+            org_id, graph_id, edit_key, digest, session_id, kind, seq_value,
+            org_id, graph_id, edit_key,
+            offset, digest, session_id, kind,
+        )
+        statements.append(_SessionDecision(sql, params))
+        gate = _SqlExpr("current_setting('app.session_apply', true) = '1'")
+    _bind_session_journal_time(
+        statements, org_id, graph_id, record, position, edit_key, identity,
+    )
+    return statements, gate
+
+def _bind_allocated_sessions(
+    cursor: Any, decisions: list[tuple[Any, ...]], org_id: str, graph_id: str, first: int,
+) -> None:
+    """Copy each pre-allocation Session decision to its fresh journal position."""
+    rows = [row for row in decisions if row and row[0] is not None]
+    if not rows:
+        return
+    keys = [f"seq:{first + int(row[0])}" for row in rows]
+    digests = [row[1] for row in rows]
+    sessions = [row[2] for row in rows]
+    kinds = [row[3] for row in rows]
+    applied = [str(row[4]) == "1" for row in rows]
+    cursor.execute(
+        "INSERT INTO public.session_delivery_binding "
+        "(org_id, graph_id, edit_key, digest, session_id, kind, seq, applied) "
+        "SELECT %s, %s, issued.key, issued.digest, issued.session_id, issued.kind, "
+        "issued.seq, issued.applied "
+        "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::bigint[], %s::boolean[]) "
+        "AS issued(key, digest, session_id, kind, seq, applied) "
+        "ON CONFLICT DO NOTHING",
+        (org_id, graph_id, keys, digests, sessions, kinds,
+         [first + int(row[0]) for row in rows], applied),
+    )
+
+
+
 def _patch_statement(
     org_id: str,
     graph_id: str,
@@ -5267,14 +5506,17 @@ def _delete_statement(
     node: Node,
     key: str,
     match: tuple[str, ...] = ("node_key",),
+    *,
+    gate: _SqlExpr | None = None,
 ) -> Statement:
     predicate = " OR ".join(f"{c} = %s" for c in match)
     if len(match) > 1:
         predicate = f"({predicate})"
+    gate_sql = f" AND ({gate.sql})" if gate is not None else ""
     return Statement(
         f"DELETE FROM public.{node.table} "
-        f"WHERE org_id = %s AND graph_id = %s AND {predicate}",
-        (org_id, graph_id, *([key] * len(match))),
+        f"WHERE org_id = %s AND graph_id = %s AND {predicate}{gate_sql}",
+        (org_id, graph_id, *([key] * len(match)), *(() if gate is None else gate.params)),
     )
 
 
@@ -5284,6 +5526,8 @@ def _identity_delete_statement(
     node: Node,
     key: str,
     match: tuple[str, ...] = ("node_key",),
+    *,
+    gate: _SqlExpr | None = None,
 ) -> Statement:
     """The FK parent's removal — the record's half of the graph's `DETACH DELETE`.
 
@@ -5307,12 +5551,14 @@ def _identity_delete_statement(
     predicate = " OR ".join(f"{c} = %s" for c in match)
     if len(match) > 1:
         predicate = f"({predicate})"
+    gate_sql = f" AND ({gate.sql})" if gate is not None else ""
     return Statement(
         "DELETE FROM public.node_identity "
         "WHERE org_id = %s AND graph_id = %s AND node_label = %s "
         f"AND node_key IN (SELECT node_key FROM public.{node.table} "
-        f"WHERE org_id = %s AND graph_id = %s AND {predicate})",
-        (org_id, graph_id, node.label, org_id, graph_id, *([key] * len(match))),
+        f"WHERE org_id = %s AND graph_id = %s AND {predicate}{gate_sql})",
+        (org_id, graph_id, node.label, org_id, graph_id, *([key] * len(match)),
+         *(() if gate is None else gate.params)),
     )
 
 
@@ -5323,6 +5569,8 @@ def _delete_statements(
     key: str,
     match: tuple[str, ...] = ("node_key",),
     cache_tier: Any = None,
+    *,
+    gate: _SqlExpr | None = None,
 ) -> list[Statement]:
     """A hard delete: the identity parent FIRST (so the subquery sees the node
     row), then the node row. The identity delete cascades the incident edges,
@@ -5376,8 +5624,8 @@ def _delete_statements(
                 "not left in, and any other label has no column to demote.")
         return [_tier_demote_statement(org_id, graph_id, key, match)]
     return [
-        _identity_delete_statement(org_id, graph_id, node, key, match),
-        _delete_statement(org_id, graph_id, node, key, match),
+        _identity_delete_statement(org_id, graph_id, node, key, match, gate=gate),
+        _delete_statement(org_id, graph_id, node, key, match, gate=gate),
     ]
 
 
@@ -7874,12 +8122,17 @@ def mutations_for(
       :func:`replay_plan` threads it per record, so the journal insert stays
       verbatim.
     """
+    session_plan, session_gate = _session_binding_plan(
+        org_id, graph_id, record, source_position,
+    )
     return [
+        *session_plan,
         *_declared_mutations(
             record, org_id=org_id, graph_id=graph_id,
-            columns=columns, refused=refused, derived=derived, source_position=source_position,
+            columns=columns, refused=refused, derived=derived,
+            source_position=source_position, session_gate=session_gate,
         ),
-        *_narrative_statements(record, org_id, graph_id),
+        *_narrative_statements(record, org_id, graph_id, gate=session_gate),
         # #10017 step 7: the raw-turn carrier's HOME home — one `public.point`
         # row per turn at `cache_tier = 'record_only'`, and no node anywhere.
         *_turn_row_statements(record, org_id, graph_id, columns, refused),
@@ -8631,6 +8884,7 @@ def _declared_mutations(
     refused: Mapping[str, frozenset[str]] | None = None,
     derived: Mapping[str, Any] | None = None,
     source_position: int | _SourceAllocation | None = None,
+    session_gate: _SqlExpr | None = None,
 ) -> list[Statement]:
     """The mutation :data:`RECORD_MUTATIONS` declares for ONE record."""
     columns = columns if columns is not None else table_columns()
@@ -8980,9 +9234,13 @@ def _declared_mutations(
             _node_src_params = (org_id, graph_id, resolved_key)
         return [
             *registration,
-            _identity_statement(org_id, graph_id, node, resolved_key, skip_unbound=node.table == "source"),
+            _identity_statement(org_id, graph_id, node, resolved_key,
+                                skip_unbound=node.table == "source",
+                                gate=session_gate if node.table == "session" else None),
             _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
-                              tail, skip_unbound=node.table == "source", document=record_type == "DocumentCreated"),
+                              tail, skip_unbound=node.table == "source",
+                              document=record_type == "DocumentCreated",
+                              gate=session_gate if node.table == "session" else None),
             # AFTER the identity + node upsert: an edge endpoint must already
             # be in `node_identity` or the composite FK refuses the insert.
             *_kind_concept_relation_statements(
@@ -9057,11 +9315,13 @@ def _declared_mutations(
     if isinstance(effect, NodeDelete):
         node = effect.node
         key = _key_value(node, record, effect.key_from)
-        statements = _delete_statements(org_id, graph_id, node, key)
+        statements = _delete_statements(org_id, graph_id, node, key,
+                                        gate=session_gate if node.table == "session" else None)
         for companion, template, companion_match in effect.companion_deletes:
             statements += _delete_statements(
                 org_id, graph_id, companion, template.format(key=key),
                 match=companion_match,
+                gate=session_gate if record_type == "SessionDeleted" else None,
             )
         return statements
     if isinstance(effect, NodesDelete):
@@ -9140,6 +9400,7 @@ def _narrative_upsert_statement(
     session_id: str,
     values: Mapping[str, Any],
     resets: Sequence[str] = (),
+    gate: _SqlExpr | None = None,
 ) -> Statement:
     """Upsert the narrative row, touching ONLY the columns this record owns.
 
@@ -9182,6 +9443,18 @@ def _narrative_upsert_statement(
     updates = ", ".join(
         [f"{c} = EXCLUDED.{c}" for c in values] + [f"{c} = NULL" for c in resets]
     )
+    if gate is not None:
+        values_sql = (
+            f"SELECT {placeholders} WHERE {gate.sql}"
+        )
+        sql = (
+            f"INSERT INTO public.{NARRATIVE_TABLE} ({', '.join(columns)}) "
+            f"{values_sql} "
+            f"ON CONFLICT (org_id, graph_id, session_id) DO UPDATE SET "
+            f"{updates}, "
+            f"props = public.{NARRATIVE_TABLE}.props || EXCLUDED.props"
+        )
+        return Statement(sql, tuple(params) + tuple(gate.params))
     sql = (
         f"INSERT INTO public.{NARRATIVE_TABLE} ({', '.join(columns)}) "
         f"VALUES ({placeholders}) "
@@ -9196,6 +9469,7 @@ def _narrative_statements(
     record: Mapping[str, Any],
     org_id: str,
     graph_id: str,
+    gate: _SqlExpr | None = None,
 ) -> list[Statement]:
     """The §9.1 narrative-home upsert a record contributes, if it carries one.
 
@@ -9256,10 +9530,11 @@ def _narrative_statements(
     # above is true again, for the right reason. Nothing changes HERE: the
     # narrative row's removal was never the broken half.
     if record.get("type") == "SessionDeleted":
+        gate_sql = f" AND ({gate.sql})" if gate is not None else ""
         return [Statement(
             f"DELETE FROM public.{NARRATIVE_TABLE} "
-            "WHERE org_id = %s AND graph_id = %s AND session_id = %s",
-            (org_id, graph_id, session_id),
+            "WHERE org_id = %s AND graph_id = %s AND session_id = %s" + gate_sql,
+            (org_id, graph_id, session_id, *(() if gate is None else gate.params)),
         )]
 
     values: dict[str, Any] = {}
@@ -9326,7 +9601,7 @@ def _narrative_statements(
     if not values:
         return []
     return [_narrative_upsert_statement(org_id, graph_id, session_id, values,
-                                        resets)]
+                                        resets, gate)]
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -11210,6 +11485,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     total = len(plan)
     allocated: list[int] = []
     decisions: list[tuple[int, str, str | None]] = []
+    session_decisions: list[tuple[Any, ...]] = []
     for index, statement in enumerate(plan, start=1):
         is_allocation = statement.sql.startswith(ALLOCATION_STATEMENT_PREFIX)
         try:
@@ -11218,6 +11494,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                 allocated.extend(int(row[0]) for row in cursor.fetchall())
             elif isinstance(statement, _SourceDecision):
                 decisions.append(cursor.fetchone())
+            elif isinstance(statement, _SessionDecision):
+                session_decisions.append(cursor.fetchone())
             elif isinstance(statement, _SourceAdoption):
                 statement.finish(cursor, org_id, graph_id)
         except Exception as exc:
@@ -11280,10 +11558,12 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
         # The allocator runs last. Associate only the block it actually
         # issued with the decisions made earlier in this transaction.
         _bind_allocated_sources(cursor, decisions, org_id, graph_id, block.first_seq)
+        _bind_allocated_sessions(cursor, session_decisions, org_id, graph_id,
+                                 block.first_seq)
         report.first_seq = block.first_seq
         report.last_seq = block.last_seq
     if position and len(records) == 1:
-        from tortoise.source_identity import _source_delivery
+        from tortoise.source_identity import _session_delivery, _source_delivery
 
         delivery = _source_delivery.get()
         if (delivery is not None and delivery.projection is None
@@ -11303,6 +11583,20 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
             if row:
                 delivery.position = seq - 1
                 delivery.owner, delivery.capture = row[0], row[1].isoformat()
+        session = _session_delivery.get()
+        if (session is not None and session.projection is None
+                and session.tenant in (None, (org_id, graph_id))):
+            seq = report.first_seq if allocate else start_seq
+            cursor.execute(
+                "SELECT b.applied FROM public.session_delivery_binding b "
+                "WHERE b.org_id=%s AND b.graph_id=%s "
+                "AND b.edit_key='seq:' || %s AND b.digest=%s",
+                (org_id, graph_id, seq, session.digest),
+            )
+            row = cursor.fetchone()
+            if row:
+                session.position = seq - 1
+                session.applied = bool(row[0])
     return report
 
 

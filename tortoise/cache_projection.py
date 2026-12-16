@@ -2213,6 +2213,8 @@ class RecordView:
     # Explicit type assignments survive a cold reload, outside the public node map.
     skos_pins: Mapping[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     source_edits: Mapping[str, str | None] = field(default_factory=dict)
+    session_delivery_pins: tuple[Mapping[str, Any], ...] = ()
+    session_state_pins: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def record_keys(self) -> tuple[tuple[str, str], ...]:
@@ -4232,6 +4234,90 @@ def _explicit_type_pins(row: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+def _session_binding_pins(
+    cur: Any, org_id: str, graph_id: str, present_sessions: set[str],
+) -> tuple[tuple[Mapping[str, Any], ...], tuple[Mapping[str, Any], ...]]:
+    """Build graph retry markers from Session bindings and journal history.
+
+    A restored graph must still know which Session deliveries were already
+    applied, which Sessions were deleted, and how far their delivery order got,
+    so a later retry cannot revive a deleted Session or mutate a replacement.
+    """
+    from tortoise.source_identity import session_edit_identity
+
+    delivery_pins: dict[str, Mapping[str, Any]] = {}
+    latest: dict[str, dict[str, Any]] = {}
+    rows = _rows(
+        cur,
+        "SELECT digest, session_id, kind, seq, applied "
+        "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s",
+        (org_id, graph_id),
+    )
+    for row in rows:
+        if not isinstance(row, Mapping) or not row.get("digest") or not row.get("session_id"):
+            continue
+        sid = row["session_id"]
+        token = "skos:SessionDelivery:" + row["digest"]
+        delivery_pins[token] = {
+            "key": token,
+            "session": sid,
+            "kind": row.get("kind"),
+            "seq": None if row.get("seq") is None else int(row["seq"]) - 1,
+            "applied": row.get("applied"),
+        }
+        if row.get("applied") and row.get("seq") is not None:
+            seq = int(row["seq"])
+            if sid not in latest or seq >= latest[sid]["seq"]:
+                latest[sid] = {"seq": seq, "digest": row["digest"],
+                               "kind": row.get("kind")}
+    history = _rows(
+        cur,
+        "SELECT seq, event_type, recorded_at, payload FROM public.journal_event "
+        "WHERE org_id = %s AND graph_id = %s "
+        "AND event_type IN ('SessionRecorded', 'SessionDeleted') ORDER BY seq",
+        (org_id, graph_id),
+    )
+    for row in history:
+        if not isinstance(row, Mapping) or not row.get("payload"):
+            continue
+        sid = (row["payload"] or {}).get("id")
+        if not isinstance(sid, str) or not sid:
+            continue
+        event = dict(row["payload"], type=row.get("event_type"))
+        recorded_at = row.get("recorded_at")
+        if recorded_at is not None:
+            event.setdefault("ts", recorded_at.isoformat())
+        identity = session_edit_identity(event)
+        tokens = [identity.digest]
+        if identity.journal_alias:
+            tokens.append(identity.journal_alias)
+        tokens.append(identity.undated_alias)
+        seq = row.get("seq")
+        kind = "recorded" if row.get("event_type") == "SessionRecorded" else "deleted"
+        for token_digest in tokens:
+            token = "skos:SessionDelivery:" + token_digest
+            delivery_pins.setdefault(token, {
+                "key": token, "session": sid, "kind": kind,
+                "seq": None if seq is None else int(seq) - 1, "applied": True,
+            })
+        if seq is not None and (sid not in latest or int(seq) >= latest[sid]["seq"]):
+            latest[sid] = {"seq": int(seq), "digest": identity.digest, "kind": kind}
+    states: dict[str, Mapping[str, Any]] = {}
+    for sid in set(latest) | set(present_sessions):
+        info = latest.get(sid, {})
+        token = "skos:SessionState:" + sid
+        props: dict[str, Any] = {
+            "key": token,
+            "state": "recorded" if sid in present_sessions else "deleted",
+        }
+        if info.get("seq") is not None:
+            props["seq"] = int(info["seq"]) - 1
+        if info.get("digest"):
+            props["digest"] = info["digest"]
+        states[token] = props
+    return tuple(delivery_pins.values()), tuple(states.values())
+
+
 def _source_edit_bindings(rows: Iterable[Mapping[str, Any]]) -> dict[str, str | None]:
     """Project numbered edits into the graph's unnumbered retry namespace.
 
@@ -4412,8 +4498,17 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
             (org_id, graph_id),
         ))
         _restore_source_history(cur, org_id, graph_id, source_edits)
+    session_delivery_pins: tuple[Mapping[str, Any], ...] = ()
+    session_state_pins: tuple[Mapping[str, Any], ...] = ()
+    if "Session" in labels_t:
+        present_sessions = {node.key for node in nodes if node.label == "Session"}
+        session_delivery_pins, session_state_pins = _session_binding_pins(
+            cur, org_id, graph_id, present_sessions,
+        )
     return RecordView(
         source_edits=source_edits,
+        session_delivery_pins=session_delivery_pins,
+        session_state_pins=session_state_pins,
         nodes=apply_event_stream_folds(nodes, events),
         relations=tuple(relations),
         lifecycle_events=events,

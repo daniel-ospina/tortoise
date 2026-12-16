@@ -694,6 +694,7 @@ def export_snapshot_from_record(
         _explicit_type_pins,
         _lifecycle_events,
         _restore_source_history,
+        _session_binding_pins,
         _source_edit_bindings,
         _source_recovery_props,
         apply_event_stream_folds,
@@ -750,6 +751,14 @@ def export_snapshot_from_record(
             if bound_id is not None:
                 props["owner"] = bound_id
             pin_nodes.append(("Meta", token, props))
+
+    if _optional_table_exists(cur, "session_delivery_binding"):
+        present = {node.key for node in record_nodes if node.label == "Session"}
+        deliveries, states = _session_binding_pins(
+            cur, org_id, graph_id, present,
+        )
+        for props in (*deliveries, *states):
+            pin_nodes.append(("Meta", props["key"], dict(props)))
 
     # Apply event-stream lifecycle folds (Object/Subject status) when journal_event exists
     if any(n.label in EVENT_STREAM_FOLDS for n in record_nodes) and _optional_table_exists(
