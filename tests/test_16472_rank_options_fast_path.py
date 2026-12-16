@@ -358,15 +358,62 @@ def test_overlay_resident_objects_skip_lifecycle_scan(pg_sdk, monkeypatch):
 
     overlay = pg_sdk._record_scenario_overlay(["p0"])
     assert overlay is not None
+    # The record is SILENT for both keys (no lifecycle event, no carrier), so
+    # the cached FalkorDB status is what answers.
     assert overlay["nodes"]["obj-0"]["status"] == "live", (
         "the resident Object's cached FalkorDB status was not preserved")
     assert overlay["nodes"]["subj-0"]["status"] == "archived", (
         "the resident Subject's cached FalkorDB status was not preserved")
     assert conn.lifecycle_scans == 0, (
-        "resident Object/Subject still triggered a journal_event scan")
+        "resident Object/Subject still triggered a tenant-wide journal scan")
+    # ...but their record lifecycle events are probed by ONE keyed query per
+    # fold label (both NAME and ID coordinates), never the whole stream.
+    assert conn.keyed_lifecycle_queries >= 1, (
+        "resident Object/Subject did not consult the record's own lifecycle "
+        "events (#16473 P1: the cache must not override record truth)")
+    keyed = [sql for sql, _ in conn.executed
+             if "journal_event" in sql and "unnest(%s::text[])" in sql]
+    assert keyed, "no keyed lifecycle query was issued for the resident keys"
+    assert all("ANY(%s)" in sql for sql in keyed)
     # One static ro_query per fold label, never a journal scan.
     assert any("n:Object" in q for q in graph.ro_calls)
     assert any("n:Subject" in q for q in graph.ro_calls)
+
+
+def test_overlay_resident_object_uses_record_newer_status(
+        pg_sdk, monkeypatch):
+    """#16473 P1: when the record carries a lifecycle event newer than the
+    resident FalkorDB cache (CacheFoldDenial / deferred fold), the record's
+    folded status WINS over the stale cached one."""
+    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
+
+    conn = _FakeRecordConn("org-16472")
+    conn.nodes.setdefault("point", {})["p0"] = {
+        "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
+    conn.nodes.setdefault("object", {})["obj-0"] = {
+        "node_key": "obj-0", "id": "obj-0", "name": "One",
+        "object_kind": "service"}
+    conn.incident_rows = [
+        ("IMPL", "Object", "obj-0", "Point", "p0", 1, None, None, None, None),
+    ]
+    conn.lifecycle_rows = [{
+        "seq": 7, "event_type": "EntityMutated", "event_kind": None,
+        "object_name": None, "about_entities": None,
+        "about_entities_camel": None, "label": "Object",
+        "node_id": "obj-0", "restatus_status": "archived",
+        "birth_status": None, "node_id_raw": "obj-0",
+    }]
+    _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
+    # The resident cache still says `live` — the record is ahead of it.
+    proj, _graph = _fake_proj({"Object": {"obj-0": "live"}, "Subject": {}})
+    pg_sdk._proj = proj
+
+    overlay = pg_sdk._record_scenario_overlay(["p0"])
+    assert overlay is not None
+    assert overlay["nodes"]["obj-0"]["status"] == "archived", (
+        "the stale resident cache overrode the record's newer EntityMutated "
+        f"status: {overlay['nodes']['obj-0']}")
+    assert conn.lifecycle_scans == 0
 
 
 def test_overlay_resident_object_with_no_status_keeps_status_absent(
@@ -390,8 +437,35 @@ def test_overlay_resident_object_with_no_status_keeps_status_absent(
     overlay = pg_sdk._record_scenario_overlay(["p0"])
     assert overlay is not None
     assert "status" not in overlay["nodes"]["obj-0"], (
-        "a resident Object with NULL cached status must stay status-absent, "
-        f"not inherit a record status: {overlay['nodes']['obj-0']}")
+        "a resident Object with NULL cached status and a silent record must "
+        f"stay status-absent: {overlay['nodes']['obj-0']}")
+    assert conn.lifecycle_scans == 0
+
+
+def test_overlay_resident_object_carrier_survives_null_cache_status(
+        pg_sdk, monkeypatch):
+    """#16473 P1: a record supersession carrier derives `superseded`; a NULL
+    cached FalkorDB status must NOT erase it (the pre-fix `props.pop`)."""
+    from tests.test_16461_batched_scenario_overlay import _FakeRecordConn
+
+    conn = _FakeRecordConn("org-16472")
+    conn.nodes.setdefault("point", {})["p0"] = {
+        "node_key": "p0", "id": "p0", "content": "c", "point_kind": "claim"}
+    conn.nodes.setdefault("object", {})["obj-0"] = {
+        "node_key": "obj-0", "id": "obj-0", "name": "One",
+        "object_kind": "service", "superseded_by": "obj-1"}
+    conn.incident_rows = [
+        ("IMPL", "Object", "obj-0", "Point", "p0", 1, None, None, None, None),
+    ]
+    _arm_pg_16472(pg_sdk, monkeypatch, conn.org_id, "graph-16472", conn)
+    proj, _graph = _fake_proj({"Object": {"obj-0": None}, "Subject": {}})
+    pg_sdk._proj = proj
+
+    overlay = pg_sdk._record_scenario_overlay(["p0"])
+    assert overlay is not None
+    assert overlay["nodes"]["obj-0"]["status"] == "superseded", (
+        "the record's supersession carrier was erased by a NULL cached "
+        f"status: {overlay['nodes']['obj-0']}")
     assert conn.lifecycle_scans == 0
 
 
@@ -428,6 +502,9 @@ def test_overlay_resident_object_preserves_stage_position_props(
     assert node["isClosed"] is True, (
         "the stage-closed position prop was not read from FalkorDB")
     assert node["pipelineSlot"] == "terminal"
+    assert node["pipelineOutcome"] == "done"
+    assert node["pipelineStageSince"] == "2026-01-01"
+    assert node["pipelineStageKey"] == "pipeline-key"
     assert node["pipelineStageId"] == "stage-id"
     assert conn.lifecycle_scans == 0, (
         "a resident Object with stage props still triggered a journal scan")
@@ -469,8 +546,9 @@ def test_overlay_mixed_residency_folds_only_the_absent_key(
     assert overlay["nodes"]["obj-1"]["status"] == "archived", (
         "the cache-absent Object did not fold its journal_event status")
     assert conn.lifecycle_scans == 1, (
-        f"expected exactly one lifecycle scan for the absent key, "
+        f"expected exactly one tenant-wide lifecycle scan for the absent key, "
         f"got {conn.lifecycle_scans}")
+    assert conn.keyed_lifecycle_queries >= 1
 
 
 # ── 4. `_rank_options` with `interior != menu` hydrates the overlay ONCE ────

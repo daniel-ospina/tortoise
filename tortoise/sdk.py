@@ -19837,6 +19837,34 @@ class TortoiseSDK:
                     lifecycle_cache["graph_id"] = graph_id
                 return lifecycle_cache["events"]
 
+            def _keyed_lifecycle_events(names, ids):
+                # #16473 P1: the record is the system of record and the cache
+                # may lag it (#13829 CacheFoldDenial, #14185 deferred fold), so
+                # resident keys still fold the record's own lifecycle events —
+                # one keyed query (both the NAME and ID coordinates, batched),
+                # cached per tenant across the scope so repeated hydrations
+                # never re-scan. Unlike `_lifecycle_events_once` this never
+                # materialises the tenant's whole 100k+ event stream.
+                from .cache_projection import _lifecycle_events as _lc
+
+                keyed = lifecycle_cache.setdefault("keyed", {})
+                bucket = keyed.setdefault(
+                    (org_id, graph_id),
+                    {"events": (), "names": set(), "ids": set()})
+                new_names = [n for n in names if n not in bucket["names"]]
+                new_ids = [i for i in ids if i not in bucket["ids"]]
+                if new_names or new_ids:
+                    got = _lc(
+                        cur, org_id=org_id, graph_id=graph_id,
+                        targets=new_names, target_ids=new_ids,
+                    )
+                    seen = set(bucket["events"]) | set(got)
+                    bucket["events"] = tuple(
+                        sorted(seen, key=lambda e: e.seq))
+                    bucket["names"] |= set(new_names)
+                    bucket["ids"] |= set(new_ids)
+                return bucket["events"]
+
             def _bind_node(key, label, props):
                 if key in nodes:
                     return nodes.get(key)
@@ -19863,9 +19891,11 @@ class TortoiseSDK:
                 if label in EVENT_STREAM_FOLDS:
                     # #16472: read the FalkorDB-resident subset FIRST (one
                     # static ``WHERE n.id IN $ids`` ro_query per fold label),
-                    # so a full ``_lifecycle_events`` scan over ``journal_event``
-                    # runs ONLY for keys absent from FalkorDB — 0 scans when the
-                    # Objects/Subjects are all resident (the live hosted case).
+                    # so the tenant-wide ``_lifecycle_events`` fold runs ONLY
+                    # for keys absent from FalkorDB — the live hosted case
+                    # folds the record's own events for the resident keys
+                    # through one keyed query instead (#16473 P1: the cache is
+                    # a derived store and must not override record truth).
                     proj = getattr(self, "_proj", None)
                     if proj is not None and keys_in:
                         uniq = sorted(
@@ -19912,17 +19942,74 @@ class TortoiseSDK:
                             if resident or absent:
                                 out: dict[str, dict] = {}
                                 if resident:
-                                    for k, props in record_serve.read_nodes_batch(
-                                        conn, org_id=org_id, graph_id=graph_id,
-                                        label=label, keys=resident, cur=cur,
-                                        lifecycle_events=(),
-                                    ).items():
+                                    # #16473 P1: the record is the system of
+                                    # record (`#9974`/`#10198` parity), so fold
+                                    # the record's own lifecycle events for the
+                                    # resident keys before touching the cache:
+                                    # record-derived `status`/carriers win, and
+                                    # the cached columns only fill names the
+                                    # record is silent about (never a `pop`,
+                                    # which erased a carrier-derived
+                                    # `superseded` behind a NULL cache status).
+                                    resident_props = (
+                                        record_serve.read_nodes_batch(
+                                            conn, org_id=org_id,
+                                            graph_id=graph_id, label=label,
+                                            keys=resident, cur=cur,
+                                            lifecycle_events=(),
+                                        )
+                                    )
+                                    from .cache_projection import (
+                                        RecordNode,
+                                        apply_event_stream_folds,
+                                    )
+                                    names = sorted({
+                                        nm
+                                        for props in resident_props.values()
+                                        if isinstance(props.get("name"), str)
+                                        and props.get("name")
+                                        for nm in (props["name"],)
+                                    })
+                                    ids = sorted({
+                                        i
+                                        for props in resident_props.values()
+                                        if isinstance(props.get("id"), str)
+                                        and props.get("id")
+                                        for i in (props["id"],)
+                                    } | set(resident_props))
+                                    events = _keyed_lifecycle_events(
+                                        names, ids)
+                                    if events:
+                                        rkeys = list(resident_props)
+                                        rnodes = [
+                                            RecordNode(
+                                                label=label,
+                                                key=(
+                                                    str(resident_props[rk]["id"])
+                                                    if isinstance(
+                                                        resident_props[rk].get(
+                                                            "id"), str)
+                                                    and resident_props[rk].get(
+                                                        "id")
+                                                    else rk),
+                                                props=dict(resident_props[rk]),
+                                            )
+                                            for rk in rkeys
+                                        ]
+                                        folded = apply_event_stream_folds(
+                                            rnodes, events)
+                                        resident_props = {
+                                            rk: dict(node.props)
+                                            for rk, node in zip(
+                                                rkeys, folded, strict=True)
+                                        }
+                                    for k, props in resident_props.items():
                                         for name, val in zip(
                                                 cols, cached[k], strict=False):
-                                            if val is not None:
+                                            if val is None:
+                                                continue
+                                            if props.get(name) is None:
                                                 props[name] = val
-                                            else:
-                                                props.pop(name, None)
                                         out[k] = props
                                 if absent:
                                     # `|=` rather than `out.update(...)`: the
