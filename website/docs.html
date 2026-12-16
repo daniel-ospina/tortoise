@@ -366,12 +366,12 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
       "command": "python3",
       "args": ["-m", "tortoise.mcp_server"],
       "env": {
-        "TORTOISE_DB_URI": "docker://:falkordb@localhost:6379/tortoise"
+        "TORTOISE_DB_URI": "docker://:<generated-password>@localhost:6379/tortoise"
       }
     }
   }
 }</code></pre>
-      <p>Cursor requires <code>"type": "stdio"</code> on stdio entries; Claude Code and Pi infer stdio from <code>command</code>. The block above is the durable sidecar path; stdio against an embedded database (with <code>TORTOISE_DB_URI</code> unset) is a single-writer, eval-only fallback — never a durable team setup.</p>
+      <p>Cursor requires <code>"type": "stdio"</code> on stdio entries; Claude Code and Pi infer stdio from <code>command</code>. The block above is the durable sidecar path — replace <code>&lt;generated-password&gt;</code> with the password the compose stack generates on first boot (<code>docker compose exec falkordb cat /secrets/falkordb_password</code>; see the self-hosted guide); stdio against an embedded database (with <code>TORTOISE_DB_URI</code> unset) is a single-writer, eval-only fallback — never a durable team setup.</p>
       <p class="callout">Need <code>python3</code> and <code>tortoise</code> installed where the client runs? <code>pip install tortoise-graph</code> — the MCP server ships with the package.</p>
     </div>
     <div class="card">

@@ -89,14 +89,18 @@ services:
             pw = os.environ.get("FALKORDB_PASSWORD", "").strip()
         if not pw:
             uri = os.environ.get("ADOPT_DB_URI", "")
-            # Decode through urlsplit + unquote — the SAME percent-decoding
-            # rule tortoise/config.py::parse_uri_userinfo applies (redis.from_url
-            # percent-decodes userinfo). A raw split on '@'/':' adopts a literal
-            # %XX password or truncates one containing '@' — the daemon would
-            # then decode a DIFFERENT password than the sidecar requires.
+            # Adopt ONLY a LOCAL compose-sidecar URI (docker:// to localhost /
+            # 127.0.0.1 / the `falkordb` service). A host `.env` may point at an
+            # unrelated external/cloud database — its password must never
+            # become the LOCAL sidecar's password, nor abort this stack with a
+            # charset refusal. Percent-decoding uses the SAME rule as
+            # tortoise/config.py::parse_uri_userinfo (redis.from_url decodes
+            # userinfo).
             try:
                 parsed = urlsplit(uri)
-                if parsed.password:
+                host = (parsed.hostname or "").lower()
+                if (parsed.scheme == "docker" and parsed.password
+                        and host in ("localhost", "127.0.0.1", "falkordb")):
                     pw = unquote(parsed.password)
             except ValueError:
                 pw = ""

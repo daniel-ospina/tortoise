@@ -15,7 +15,8 @@ registries, never a second hand-written list:
   2. local Ollama — ``OLLAMA_HOST``, else ``host.docker.internal:11434``,
      else ``127.0.0.1:11434``; verified by ``GET /api/tags`` returning a JSON
      ``models`` list. Consumed through the ``ollama:<model>`` model spec
-     (``tortoise ingest --point-model ollama:<model>``, session_indexer).
+     (``tortoise-ingest --point-model ollama:<model>``, session_indexer), whose
+     ``OllamaModel`` reads the same ``OLLAMA_HOST`` env var.
 
 Every network probe is bounded (1.5 s each), catches every transport/parse
 error, and never raises: detection DEGRADES to "none" rather than failing
@@ -215,10 +216,15 @@ def emit_byo_llm_signal(env: dict | None = None) -> dict:
     """
     try:
         result = detect_byo_llm(env)
-    except Exception as exc:  # noqa: BLE001 — a boot signal must never fail boot
+        message = byo_llm_signal(result)
+    except Exception as exc:  # a boot signal must never fail boot
+        # Includes a registry-import failure raised while BUILDING the "none"
+        # message (e.g. hosted_providers()): build the fallback message without
+        # touching the registry, so the fail-open path cannot raise.
         result = {"provider": None, "model": None, "source": None}
+        message = ("BYO-LLM: detection unavailable (see logs) — the daemon "
+                   "still boots and serves.")
         _logger.warning("selfhost BYO-LLM detection failed: %s", exc)
-    message = byo_llm_signal(result)
     print(f"tortoise selfhost: {message}", file=sys.stderr)
     _logger.info("selfhost %s", message)
     return result

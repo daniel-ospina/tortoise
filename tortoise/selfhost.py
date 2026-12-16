@@ -1051,7 +1051,7 @@ async def _lifespan(app: FastAPI):
         # pending task is never destroyed at loop close (a running probe thread
         # is bounded and daemon-side, so the cancel settles promptly).
         byo_llm_task.cancel()
-        with suppress(asyncio.CancelledError):
+        with suppress(asyncio.CancelledError, Exception):
             await byo_llm_task
         # Order matters only in that this runs at all: the backup thread is a
         # daemon, so a missed stop leaves it holding a graph handle past

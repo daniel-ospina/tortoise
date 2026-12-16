@@ -174,6 +174,35 @@ class TestInitSecretsProgram:
         assert "init-secrets" in r.stderr
         assert not (tmp_path / "falkordb_password").exists()
 
+    def test_a_remote_uri_password_is_not_adopted_for_the_local_sidecar(self, tmp_path):
+        # a host `.env` may point at an unrelated external DB — its password
+        # must neither become this sidecar's password nor abort the stack
+        r = self._run(tmp_path, {"ADOPT_DB_URI":
+                                 "redis://:p@ss w0rd@db.example.com:6379/tortoise"})
+        assert r.returncode == 0, r.stderr
+        pw = (tmp_path / "falkordb_password").read_text().strip()
+        assert "p@ss w0rd" not in pw
+        assert len(pw) >= 32
+
+    def test_ollama_model_honours_ollama_host(self, monkeypatch):
+        # detection reports the OLLAMA_HOST source — the consumer OllamaModel
+        # must dial that same server
+        from tortoise.models import OllamaModel
+
+        monkeypatch.setenv("OLLAMA_HOST", "http://ollama:11434/")
+        assert OllamaModel(id="m").base_url == "http://ollama:11434"
+        # explicit base_url still wins
+        assert OllamaModel(id="m", base_url="http://127.0.0.1:9999").base_url == (
+            "http://127.0.0.1:9999")
+
+    def test_emit_fails_open_even_if_the_registry_breaks(self, monkeypatch, capsys):
+        def _boom():
+            raise ImportError("registry unavailable")
+        monkeypatch.setattr(llm, "hosted_providers", _boom)
+        result = llm.emit_byo_llm_signal({"OLLAMA_HOST": "http://127.0.0.1:1"})
+        assert result == {"provider": None, "model": None, "source": None}
+        assert "BYO-LLM" in capsys.readouterr().err
+
     def test_no_hardcoded_default_password_in_shipped_config(self):
         assert "--requirepass falkordb" not in (ROOT / "docker-compose.yml").read_text()
         assert "FALKORDB_PASSWORD=falkordb" not in (ROOT / ".env.example").read_text()
