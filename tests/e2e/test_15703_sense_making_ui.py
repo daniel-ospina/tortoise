@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import socket
 import threading
@@ -14,6 +15,10 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import Browser, expect
 
+if not os.environ.get("RUN_DASHBOARD_E2E"):
+    pytest.skip("dashboard e2e: opt-in via RUN_DASHBOARD_E2E=1", allow_module_level=True)
+
+from tests.e2e.auth.bff_test_helpers import ensure_dashboard_dist
 from tortoise import hosted_api as ha
 from tortoise import mcp_server
 from tortoise.sdk import TortoiseSDK
@@ -36,6 +41,9 @@ def _seed_calibrated(sdk: TortoiseSDK, text: str, *, kind: str = "statement", al
 
 @pytest.fixture()
 def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dict, None, None]:
+    # Same contract as the sibling dashboard e2e suites: build (mtime-cached)
+    # rather than rely on a tracked dist, and fail loudly if the toolchain is absent.
+    ensure_dashboard_dist()
     if not (DIST_DIR / "index.html").is_file():
         pytest.fail(f"Dashboard dist missing at {DIST_DIR} — run `npm run build` in website/apps/dashboard")
 
