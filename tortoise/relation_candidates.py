@@ -695,12 +695,12 @@ def legal_relation_candidates(
     #    - closed 3-mechanism (`IMPL` / `NAND` / `coherence`) suppresses conflicting mechanisms
     filtered: list[dict[str, Any]] = []
     for cand in by_id.values():
-        if cand["predicate"] == "dependsOn":
-            if (not cand["swapped_ends"] and serves_b_to_a) or (cand["swapped_ends"] and serves_a_to_b):
-                continue
-        if existing_mech is not None and cand.get("epistemic"):
-            if cand.get("mechanism") != existing_mech:
-                continue
+        if cand["predicate"] == "dependsOn" and (
+            (not cand["swapped_ends"] and serves_b_to_a) or (cand["swapped_ends"] and serves_a_to_b)
+        ):
+            continue
+        if existing_mech is not None and cand.get("epistemic") and cand.get("mechanism") != existing_mech:
+            continue
         filtered.append(cand)
 
     rank_map = {p: idx for idx, p in enumerate(_PRIORITY_ORDER)}

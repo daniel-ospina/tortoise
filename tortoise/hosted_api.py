@@ -61993,6 +61993,8 @@ def _gotrue_path_segment(user_id: str) -> str:
 # ── Sense-Making UI (#15703): end-of-module mount (zero cite-census shift) ─────
 from tortoise.sense_making_routes import (  # noqa: E402
     _membership_role_for,
+)
+from tortoise.sense_making_routes import (  # noqa: E402
     router as _sense_making_router,
 )
 
