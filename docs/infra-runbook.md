@@ -1019,7 +1019,8 @@ saturated box that is accepting turns into the intake reads `refusing: false`, w
 counters since process start. `failed` carries `last_failure_reason` and `last_failure_at` because a
 count alone never said WHY a turn was parked, and `rearmed` beside it is what proves parking is not
 terminal — a row parked on an org condition (quota, recording off) is put back in the queue after
-`CAPTURE_INTAKE_REARM_AFTER_S` (30 min, doubling to 6 h after three re-arms). `deferred` counts
+`CAPTURE_INTAKE_REARM_AFTER_S` (30 min for the first three re-arms, then the single slow tier
+`CAPTURE_INTAKE_REARM_SLOW_AFTER_S`, 6 h — two tiers, measured from `failed_at`, not a doubling curve). `deferred` counts
 conditions requeued WITHOUT spending an attempt (a busy box, not a broken item) and `enrolled` counts
 accepted turns recovered from the staging volume by the recovery pass — a non-zero `enrolled` means a
 queue index was lost (a rebuild, a restart) and the bodies rebuilt it. A parked turn is also answerable
@@ -4971,7 +4972,7 @@ operator who read the line above as "CI defends this" would never run it.
 > 3. the SDK **read-path** bound — `tortoise/embeddings.py::await_read_ready_reason`,
 >    `:1636` (#13528);
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
->    `:5662-5666` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
+>    `:5677-5681` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
 >    the thread it starts; the import and the comment above it are not the reader). ⚠️ Re-pinned
 >    here by hand: before this, entry 4 cited lines 3818 to 3822 — `_logger.info("… deferred …")`,
 >    `except`, `_logger.warning(…)` — until `#14948` retired the arm that flagged it, which is why

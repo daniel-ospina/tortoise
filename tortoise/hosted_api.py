@@ -2530,9 +2530,6 @@ def _reserve_capture_slot(session_key: str | None = None) -> _CaptureSlot:
 # staged bodies (which is what makes a graph REBUILD non-lossy, and closes
 # `#14712`). State this rather than imply a global worker that does not exist.
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
-    CAPTURE_INTAKE_REARM_AFTER_S as _CAPTURE_INTAKE_REARM_AFTER_S,
-)
-from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     CaptureIntake as _CaptureIntakeQueue,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
@@ -2552,6 +2549,9 @@ from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     enrol_staged_bodies as _enrol_staged_bodies,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    rearm_delay_s as _capture_intake_rearm_delay_s,
 )
 
 #: Process-wide counters (observability only). The QUEUE is per tenant, so one
@@ -2947,6 +2947,21 @@ def _capture_intake_forget_tenant(key: str, generation: int) -> None:
     _CAPTURE_INTAKE_TENANTS.pop(key, None)
     _CAPTURE_INTAKE_LAST_DRAIN.pop(key, None)
     _CAPTURE_INTAKE_GENERATION.pop(key, None)
+
+
+def _capture_intake_rearm_remaining_s(queued: dict) -> float:
+    """Seconds until a PARKED row is re-armed, from the row's own tier + age.
+
+    `rearm_delay_s(rearms)` is the tier the stores' `rearm_failed` will apply;
+    `failed_at` is when the wait started, so what is LEFT is the difference. A
+    row whose `failed_at` is absent (a row written before that field existed)
+    answers the tier delay itself rather than inventing a smaller number.
+    """
+    delay = _capture_intake_rearm_delay_s(int(queued.get("rearms") or 0))
+    failed_at = queued.get("failed_at")
+    if failed_at is None:
+        return delay
+    return max(0.0, round(float(failed_at) + delay - time.time(), 3))
 
 
 def _capture_intake_status_sync(org: dict, session_id: str) -> dict | None:
@@ -33269,8 +33284,16 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
                     "queued": not parked,
                     "retrying": parked,
                     "reason": (queued.get("last_error") if parked else None),
+                    # ⛔ THE WAIT IS THE ROW'S OWN TIER AND THE TIME ALREADY
+                    # SERVED (#14707 review): a constant 30 min told a row on
+                    # the SLOW tier (6 h, `rearms >= CAPTURE_INTAKE_REARM_FAST_TIERS`)
+                    # — i.e. the rows parked longest — a figure 12x too short.
+                    # `rearm_delay_s` is the one spelling of the two-tier rule
+                    # the stores' `rearm_failed` applies, and the wait is
+                    # measured from the row's `failed_at`.
                     "next_attempt_after_s": (
-                        None if not parked else _CAPTURE_INTAKE_REARM_AFTER_S),
+                        _capture_intake_rearm_remaining_s(queued)
+                        if parked else None),
                 },
                 "intake": queued,
             }

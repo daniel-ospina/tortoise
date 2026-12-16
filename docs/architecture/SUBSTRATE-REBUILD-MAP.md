@@ -354,7 +354,7 @@ branch's: this branch changes `tortoise/sdk.py` not at all (`git diff --numstat 
 tortoise/sdk.py` is empty), so it inserts nothing there) and ABOVE
 all seven `sdk.py` addresses in this
 paragraph plus `write_knowledge_batch`'s in `11609-STRUCTURAL-BLOCKERS.md` (`:36039` at that commit,
-`:36264` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
+`:42660` here), so those eight are what that insert moved — each re-anchored BY CONTENT at the head
 being merged, the fragment grepped and the pin re-anchored on the line carrying it, never by adding a
 constant: the `:31964` hunk is `+54` on top of the earlier `+26`, so no single offset describes it —
 the `+34` an earlier pass carried is not it — and none is typed as this tree's answer.

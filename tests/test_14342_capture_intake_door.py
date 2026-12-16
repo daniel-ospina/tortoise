@@ -797,6 +797,47 @@ def test_a_restart_with_a_surviving_index_re_admits_the_tenant(
         "graded nothing about the already-indexed path")
 
 
+def test_a_parked_rows_remaining_wait_follows_its_own_tier_and_age() -> None:
+    """⛔ THE WAIT THE STATUS ADDRESS PUBLISHES IS THE ROW'S, NOT A CONSTANT.
+
+    The stores re-arm a parked row on two tiers — `CAPTURE_INTAKE_REARM_AFTER_S`
+    (30 min) for the first `CAPTURE_INTAKE_REARM_FAST_TIERS` re-arms, then
+    `CAPTURE_INTAKE_REARM_SLOW_AFTER_S` (6 h) — measured from the row's
+    `failed_at`. A fixed 30 min told the rows parked LONGEST (the slow tier) a
+    figure 12x too short, and told a row that had already waited 29 min the
+    full 30.
+
+    MUTATION THAT REDS THIS: return `_CAPTURE_INTAKE_REARM_AFTER_S` for every
+    parked row (the previous shape) — the slow-tier and age assertions fail.
+    """
+    import time as _time
+
+    now = _time.time()
+    fresh_fast = ha._capture_intake_rearm_remaining_s(
+        {"rearms": 0, "failed_at": now})
+    assert 1790.0 <= fresh_fast <= ci.CAPTURE_INTAKE_REARM_AFTER_S, (
+        f"a freshly parked fast-tier row should wait ~30 min, got {fresh_fast}")
+
+    almost_due = ha._capture_intake_rearm_remaining_s(
+        {"rearms": 1, "failed_at": now - ci.CAPTURE_INTAKE_REARM_AFTER_S + 60})
+    assert almost_due <= 61.0, (
+        f"a row that already waited 29 of its 30 min must not be told 30 more, "
+        f"got {almost_due}")
+
+    slow = ha._capture_intake_rearm_remaining_s(
+        {"rearms": ci.CAPTURE_INTAKE_REARM_FAST_TIERS, "failed_at": now})
+    assert slow > ci.CAPTURE_INTAKE_REARM_AFTER_S * 10, (
+        f"a row past the fast tiers waits the 6 h slow tier, got {slow}s — a "
+        "constant 30 min is 12x too short for exactly the longest-parked rows")
+
+    # no `failed_at` (a row written before the field): the tier itself
+    assert ha._capture_intake_rearm_remaining_s({"rearms": 0}) == \
+        ci.CAPTURE_INTAKE_REARM_AFTER_S
+    assert ha._capture_intake_rearm_remaining_s({
+        "rearms": ci.CAPTURE_INTAKE_REARM_FAST_TIERS}) == \
+        ci.CAPTURE_INTAKE_REARM_SLOW_AFTER_S
+
+
 def test_the_status_address_reports_a_parked_row_with_its_reason(
     monkeypatch: pytest.MonkeyPatch, intake,
 ) -> None:

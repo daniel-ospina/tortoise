@@ -195,6 +195,23 @@ CAPTURE_INTAKE_REARM_SLOW_AFTER_S = 21600.0
 #: How many re-arms run on the FAST tier before an item drops to the slow one.
 CAPTURE_INTAKE_REARM_FAST_TIERS = 3
 
+
+def rearm_delay_s(rearms: int) -> float:
+    """How long a parked row with this many re-arms waits before `rearm_failed`.
+
+    ⛔ TWO TIERS, NOT A DOUBLING CURVE (#14707 review): the first
+    `CAPTURE_INTAKE_REARM_FAST_TIERS` re-arms wait `CAPTURE_INTAKE_REARM_AFTER_S`
+    (30 min) and every later one waits `CAPTURE_INTAKE_REARM_SLOW_AFTER_S` (6 h)
+    — a single 12x step straight to the slow tier. The wait is measured from the
+    row's `failed_at`. Both stores' `rearm_failed` apply exactly this rule (the
+    graph store in `_REARM_CYPHER`); this is the one spelling for a reader that
+    holds the row — the status surface — so it cannot invent a third shape.
+    """
+    return (CAPTURE_INTAKE_REARM_SLOW_AFTER_S
+            if int(rearms) >= CAPTURE_INTAKE_REARM_FAST_TIERS
+            else CAPTURE_INTAKE_REARM_AFTER_S)
+
+
 #: A staged body is only ENROLLED (turned into a queue row by
 #: `enrol_staged_bodies`) once it is older than this. Two reasons, one order:
 #: a fresh accept writes the body and then the row, so enrolling inside that
