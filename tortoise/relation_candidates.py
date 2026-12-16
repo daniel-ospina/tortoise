@@ -139,7 +139,20 @@ def _normalize_kind(kind: str | None) -> str | None:
 
 
 def _upward_ancestors(kind: str | None, layer: str, registry: Any) -> list[str]:
-    """Return ordered kind + upward ancestors (excluding downward subclasses & bare layers)."""
+    """Return ordered kind + UPWARD ancestors only (no descendants, no bare layers).
+
+    ``expand_kind`` is the registry's MEMBERSHIP closure: ancestors AND
+    descendants AND equivalents. The downward half is removed with
+    ``read_filter_kinds``, the registry's own DOWN-ONLY closure (the kind, its
+    transitive descendants, its equivalents and spellings). ``get_subclasses``
+    is NOT a substitute for it: it returns only DIRECT children, so a
+    depth-≥2 descendant (e.g. ``venture:condition``, whose broader chain runs
+    through ``product-strategy:requirement`` to ``core:Object``) survived the
+    exclusion and entered the candidate kinds as a fake "ancestor" — a kind is
+    not a kind it is merely a broader-relative of, so the oracle offered
+    relations declared only for that descendant (``gatedBy`` on
+    ``venture:tranche -> core:Object``).
+    """
     norm = _normalize_kind(kind)
     candidates: list[str] = []
     for raw in (norm, kind):
@@ -147,10 +160,10 @@ def _upward_ancestors(kind: str | None, layer: str, registry: Any) -> list[str]:
             candidates.append(raw)
     if norm and registry is not None:
         try:
-            subclasses = set(registry.get_subclasses(norm) or ())
+            downward = set(registry.read_filter_kinds(norm) or ())
             expanded = registry.expand_kind(norm) or ()
             for k in expanded:
-                if k in subclasses or k in _BARE_LAYER_LABELS:
+                if k in downward or k in _BARE_LAYER_LABELS:
                     continue
                 if k not in candidates:
                     candidates.append(k)
