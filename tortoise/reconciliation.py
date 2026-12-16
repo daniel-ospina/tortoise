@@ -430,21 +430,36 @@ class CompareResult:
     """The kind-by-kind rebuild diff: one :class:`KindDiff` per label (#15905).
 
     ``total_divergent`` is the exact divergent-key count across every label (the
-    sum of each label's :func:`reconcile_views` ``divergent``), and
-    ``is_parity`` is ``total_divergent == 0`` — a clean rebuild. There is no
-    digest-based parity: a digest mismatch on a stored-form difference (vector
-    width) is a byte difference, not a divergence, and only the comparison
-    counts decide parity.
+    sum of each label's :func:`reconcile_views` ``divergent``), and ``checked``
+    is the number of keys actually compared. ``is_parity`` is true only when
+    something was compared AND nothing diverged: an empty record and an empty
+    cache agree vacuously and MUST NOT read as parity (the #1382 / #8447 class
+    :meth:`RecordReconcileResult.verdict` refuses with ``unanswerable`` for the
+    same payload). There is no digest-based parity: a digest mismatch on a
+    stored-form difference (vector width) is a byte difference, not a
+    divergence, and only the comparison counts decide parity.
+
+    ``not_hot`` carries the partial-declaration residency misses excluded from
+    the comparison (the same figure :class:`RecordReconcileResult` reports), so
+    the by-kind view cannot hide keys the declaration did not cover.
     """
 
     kinds: tuple[KindDiff, ...]
     total_divergent: int
-    is_parity: bool
+    checked: int = 0
+    not_hot: int = 0
+
+    @property
+    def is_parity(self) -> bool:
+        """Clean rebuild parity — fail-closed on zero compared keys."""
+        return self.checked > 0 and self.total_divergent == 0
 
     def as_dict(self) -> dict:
         """The machine-readable shape (JSON-safe — tuples become lists)."""
         return {
             "total_divergent": self.total_divergent,
+            "checked": self.checked,
+            "not_hot": self.not_hot,
             "is_parity": self.is_parity,
             "kinds": [
                 {
@@ -466,11 +481,18 @@ class CompareResult:
         """A per-label operator summary — the diff, one line per kind."""
         if not self.kinds:
             return "by-kind: nothing compared"
+        if self.checked == 0:
+            state = "UNANSWERABLE (nothing compared)"
+        else:
+            state = "PARITY" if self.is_parity else "DIVERGENT"
         lines = [
-            f"by-kind: {'PARITY' if self.is_parity else 'DIVERGENT'} "
+            f"by-kind: {state} "
             f"({self.total_divergent} divergent key(s) across "
-            f"{len(self.kinds)} label(s))"
+            f"{self.checked} checked key(s), {len(self.kinds)} label(s))"
         ]
+        if self.not_hot:
+            lines.append(
+                f"  not_hot={self.not_hot} — residency, not divergence")
         for k in self.kinds:
             state = "match" if k.truth_digest == k.cache_digest else "DIFFER"
             lines.append(

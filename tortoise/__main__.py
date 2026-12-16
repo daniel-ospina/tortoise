@@ -938,6 +938,7 @@ def _cmd_record_reconcile(args):
         EXIT_UNAVAILABLE,
         SAMPLE_LIMIT,
         VERDICT_CLEAN,
+        _exclude_not_hot,
         _partition_cache_owned,
         compare_by_kind,
         exit_code_for,
@@ -1232,23 +1233,28 @@ def _cmd_record_reconcile(args):
         )
         by_kind_result = None
         if args.by_kind:
-            # The SAME cache-held partition the flat comparison applied, so a
-            # cache-owned scalar (§17.5) is never counted as a field mismatch
-            # here either (#9196 review, P1). Then group each side by label
-            # (the declared key is ``label:key``, split on the FIRST colon so a
+            # The SAME partial-declaration exclusion AND cache-held partition
+            # the flat comparison applied, so a not-hot residency miss is
+            # never reported as `missing_in_cache` here either (#15905 review,
+            # P1) and a cache-owned scalar (§17.5) is never counted as a field
+            # mismatch (#9196 review, P1). Then group each side by label (the
+            # declared key is ``label:key``, split on the FIRST colon so a
             # URL-shaped key keeps its colons).
-            compared, _ = _partition_cache_owned(scan.view, record_flat,
+            by_kind_truth = dict(record_flat)
+            not_hot = _exclude_not_hot(by_kind_truth, scan.view, declaration)
+            compared, _ = _partition_cache_owned(scan.view, by_kind_truth,
                                                  scan.placed)
             record_by_label: dict[str, dict] = {}
-            for node in view.nodes:
-                record_by_label.setdefault(node.label, {})[node.key] = \
-                    dict(node.props)
+            for coordinate, props in by_kind_truth.items():
+                label, _, key = coordinate.partition(":")
+                record_by_label.setdefault(label, {})[key] = props
             cache_by_label: dict[str, dict] = {}
-            for declared, props in compared.items():
-                label, _, key = declared.partition(":")
+            for coordinate, props in compared.items():
+                label, _, key = coordinate.partition(":")
                 cache_by_label.setdefault(label, {})[key] = props
             by_kind_result = compare_by_kind(
-                record_by_label, cache_by_label, sample_limit=SAMPLE_LIMIT)
+                record_by_label, cache_by_label, sample_limit=SAMPLE_LIMIT,
+                not_hot=not_hot)
         if recover and result.verdict() == VERDICT_CLEAN:
             if namespace_from_control_plane(args.org, args.graph, confirmed=cache_graph) != cache_graph:
                 raise ReconciliationUnavailable("namespace changed during verification")

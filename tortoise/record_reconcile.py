@@ -979,15 +979,7 @@ def reconcile_record_and_cache(
     _refuse_vacuous(truth, "record")
     _refuse_vacuous(cached, "cache")
 
-    not_hot = 0
-    if declaration is not None and declaration.partial:
-        for key in [k for k in truth if k not in cached]:
-            if not declaration.covers(key):
-                # §17.3: the store never claimed this key. A residency miss,
-                # not a projection lag — excluded from the comparison and
-                # counted apart, never folded into `missing_in_cache`.
-                del truth[key]
-                not_hot += 1
+    not_hot = _exclude_not_hot(truth, cached, declaration)
 
     compared, graph_only = _partition_cache_owned(cached, truth, placed)
     report = reconcile_views(truth, compared, sample_limit=sample_limit)
@@ -1001,9 +993,32 @@ def reconcile_record_and_cache(
     )
 
 
+def _exclude_not_hot(
+        truth: dict[str, Any], cached: Mapping[str, Any],
+        declaration: ResidencyDeclaration | None) -> int:
+    """Apply the §17.3 partial-declaration exclusion IN PLACE; return not_hot.
+
+    One home for the rule, shared by :func:`reconcile_record_and_cache` and the
+    kind-by-kind caller in ``python -m tortoise record-reconcile --by-kind``, so
+    the two views of one run cannot disagree about which keys the declaration
+    excluded (#15905 review, P1).
+    """
+    not_hot = 0
+    if declaration is not None and declaration.partial:
+        for key in [k for k in truth if k not in cached]:
+            if not declaration.covers(key):
+                # §17.3: the store never claimed this key. A residency miss,
+                # not a projection lag — excluded from the comparison and
+                # counted apart, never folded into `missing_in_cache`.
+                del truth[key]
+                not_hot += 1
+    return not_hot
+
+
 def compare_by_kind(record_views_by_label: Mapping[str, Mapping],
                     cache_views_by_label: Mapping[str, Mapping], *,
-                    sample_limit: int = SAMPLE_LIMIT) -> CompareResult:
+                    sample_limit: int = SAMPLE_LIMIT,
+                    not_hot: int = 0) -> CompareResult:
     """Kind-by-kind rebuild diff: one :class:`KindDiff` per label (#15905).
 
     Each side is ``{label: {declared key: {property: value}}}``. A label present
@@ -1020,6 +1035,7 @@ def compare_by_kind(record_views_by_label: Mapping[str, Mapping],
     """
     kinds: list[KindDiff] = []
     total = 0
+    checked = 0
     labels = sorted(set(record_views_by_label) | set(cache_views_by_label),
                     key=str)
     for label in labels:
@@ -1027,6 +1043,7 @@ def compare_by_kind(record_views_by_label: Mapping[str, Mapping],
         cache = dict(cache_views_by_label.get(label, {}))
         report = reconcile_views(truth, cache, sample_limit=sample_limit)
         total += report.divergent
+        checked += report.checked
         kinds.append(KindDiff(
             label=str(label),
             truth_count=len(truth),
@@ -1039,7 +1056,7 @@ def compare_by_kind(record_views_by_label: Mapping[str, Mapping],
             diff_keys=report.divergent_keys,
         ))
     return CompareResult(kinds=tuple(kinds), total_divergent=total,
-                         is_parity=(total == 0))
+                         checked=checked, not_hot=not_hot)
 
 
 def _partition_cache_owned(

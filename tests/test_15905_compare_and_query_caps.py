@@ -108,8 +108,14 @@ class TestCompareByKind:
         assert kind.missing_in_cache == 1
 
     def test_the_digest_is_order_independent(self):
-        a = {"p1": {"m": {"x": 1, "y": 2}, "s": {"a", "b"}}}
-        b = {"p1": {"m": {"y": 2, "x": 1}, "s": {"b", "a"}}}
+        # Two TOP-LEVEL keys inserted in opposite scan orders, so this exercises
+        # `label_digest`'s own `sorted(view, key=str)` (one key exercised
+        # nothing) as well as `_canonical`'s nested dict/set order.
+        a = {"p1": {"m": {"x": 1, "y": 2}, "s": {"a", "b"}},
+             "p2": {"content": "b"}}
+        b = {"p2": {"content": "b"},
+             "p1": {"m": {"y": 2, "x": 1}, "s": {"b", "a"}}}
+        assert list(a) != list(b)
         assert label_digest(a) == label_digest(b)
         assert label_digest(a) != label_digest({"p1": {"m": {"x": 1, "y": 3}}})
 
@@ -126,6 +132,31 @@ class TestCompareByKind:
         assert isinstance(payload["kinds"][0]["diff_keys"], list)
         assert json.loads(json.dumps(payload)) == payload
         assert "PARITY" in result.render()
+
+    def test_nothing_compared_is_not_parity(self):
+        """An empty record and empty cache agree vacuously — fail closed."""
+        result = compare_by_kind({}, {})
+        assert result.checked == 0
+        assert result.is_parity is False
+        payload = result.as_dict()
+        assert payload["checked"] == 0
+        assert payload["is_parity"] is False
+        assert "nothing compared" in result.render()
+
+        labelled = compare_by_kind({"Point": {}}, {"Point": {}})
+        assert labelled.checked == 0
+        assert labelled.is_parity is False
+        assert "UNANSWERABLE" in labelled.render()
+
+    def test_not_hot_is_carried_and_does_not_hide_declaration_exclusions(self):
+        result = compare_by_kind(
+            {"Point": {"Point:p1": {"content": "a"}}},
+            {"Point": {"Point:p1": {"content": "a"}}},
+            not_hot=1)
+        assert result.is_parity is True
+        assert result.not_hot == 1
+        assert result.as_dict()["not_hot"] == 1
+        assert "not_hot=1" in result.render()
 
     def test_compare_by_kind_respects_the_sample_limit(self):
         record = {f"Point:p{i}": {"id": f"p{i}", "x": i} for i in range(50)}
@@ -151,12 +182,14 @@ class TestCapErrorMessages:
         assert "limit=20" in msg
         assert "paginate" in msg
 
-    def test_a_scan_cap_refusal_names_cap_observed_and_hint(self):
+    def test_a_scan_cap_refusal_names_cap_and_hint(self):
+        # The corpus probe only knows ``> cap``, not the label's population, so
+        # the message must not report the probe row as an observed population.
         msg = format_cap_error(
-            "corpus_cap", 20000, observed=20001,
+            "corpus_cap", 20000,
             hint="narrow the kind/query scope or raise DEFAULT_BM25_CORPUS_CAP")
         assert "corpus_cap=20000" in msg
-        assert "20001" in msg
+        assert "observed" not in msg
         assert "narrow" in msg
 
     def test_no_observed_value_is_omitted(self):
@@ -173,11 +206,31 @@ class TestCapErrorMessages:
         assert err.observed is None
         assert err.hint == hint
 
-    def test_query_cap_exceeded_error_is_a_runtime_error(self):
-        err = QueryCapExceededError("timeout_ms", 500, observed="900ms",
-                                    hint="narrow the query")
-        assert isinstance(err, RuntimeError)
-        with pytest.raises(QueryCapExceededError) as excinfo:
+    def test_query_cap_exceeded_error_is_a_value_error(self):
+        err = QueryCapExceededError("limit", 10000, observed=10001,
+                                    hint="limit must be 1-10000")
+        assert isinstance(err, ValueError)
+        with pytest.raises(ValueError) as excinfo:
             raise QueryCapExceededError("timeout_ms", 500, observed="900ms",
                                         hint="narrow the query")
         assert "timeout_ms=500" in str(excinfo.value)
+
+    def test_the_sdk_limit_refusal_raises_the_cap_error(self):
+        """The public error is actually raised by a production refusal path."""
+        from tortoise.sdk import TortoiseSDK
+
+        sdk = TortoiseSDK()
+        with pytest.raises(QueryCapExceededError) as excinfo:
+            sdk._tortoise_fts_query("test", limit=10001)
+        err = excinfo.value
+        assert err.cap_name == "limit"
+        assert err.limit_value == 10000
+        assert err.observed == 10001
+        assert "limit=10000" in str(err)
+        assert "limit must be 1-10000" in str(err)
+        with pytest.raises(QueryCapExceededError):
+            sdk._tortoise_fts_query("test", limit=0)
+        with pytest.raises(QueryCapExceededError):
+            sdk._recall_state(kind="statement", limit=10001)
+        with pytest.raises(QueryCapExceededError):
+            sdk._recall_gaps(kind="statement", limit=10001)

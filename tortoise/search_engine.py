@@ -313,12 +313,17 @@ def format_cap_error(cap_name: str, limit_value, *,
     return msg
 
 
-class QueryCapExceededError(RuntimeError):
+class QueryCapExceededError(ValueError):
     """A bounded search/query path hit its cap and refused to answer (#15905).
 
-    Raised instead of returning a silently-truncated result. The message is
-    :func:`format_cap_error`, so a caller (or a log line) always names the cap,
-    the limit and the narrowing action.
+    Raised by the bounded query entry points when a caller's ``limit`` is
+    outside the enforced 1-10000 cap (see :meth:`TortoiseSDK._tortoise_fts_query`,
+    ``_recall_state`` and ``_recall_gaps``), instead of silently reinterpreting
+    the ask. The post-hoc timeout and corpus-cap warnings keep their recorded
+    log-and-continue/decline contracts (#561, #8486) and format through
+    :func:`format_cap_error` too. The message always names the cap, the limit,
+    the observed value and the narrowing action. Subclasses ``ValueError`` for
+    parity with the existing limit-validation contract.
     """
 
     def __init__(self, cap_name: str, limit_value, *,
@@ -4075,7 +4080,7 @@ def run_bm25_query(
             # an impairment of the memory layer (see ``DEFAULT_BM25_CORPUS_CAP``).
             logger.warning(
                 "%s", format_cap_error(
-                    "corpus_cap", corpus_cap, observed=len(rows),
+                    "corpus_cap", corpus_cap,
                     hint="declined (a window is not the whole-label ranking); "
                          "narrow the kind/query scope or raise "
                          "DEFAULT_BM25_CORPUS_CAP"))
