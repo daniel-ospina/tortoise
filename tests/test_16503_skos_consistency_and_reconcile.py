@@ -19,6 +19,7 @@ from tortoise.log import EventLog
 from tortoise.projection import FalkorProjection
 from tortoise.residency import COVERAGE_PARTIAL, ResidencyDeclaration, read_declaration
 from tortoise.skos_kind_resolver import resolve_kind_concept_id
+from tortoise.source_identity import deterministic_source_id
 
 
 def _make_proj(tmp_path: Path, tag: str) -> FalkorProjection:
@@ -159,8 +160,9 @@ def _full_skos_record_view() -> tuple[cp.RecordView, dict[str, str]]:
                 "alt_labels": [],
                 "status": "live",
                 "origin": "runtime",
+                "pack_id": "",
                 "behavior": {},
-                "props": {},
+                "props": {"scope_note": ""},
             },
             {
                 "id": c_exact,
@@ -337,6 +339,18 @@ def test_record_reconcile_skos_parity_divergence_and_partial_residency(tmp_path)
             "kindDefDeclared": True,
         }
         assert "behaviorJson" not in rec_nodes[f"Concept:{ids['c_child']}"]
+        # P2-2: empty-string pack_id / scope_note normalize to absent matching _upsert_concept.
+        c_rel_props = rec_nodes[f"Concept:{ids['c_rel']}"]
+        assert "packId" not in c_rel_props
+        assert "scopeNote" not in c_rel_props
+
+        # P2-3: _parse_skos_edge_source checks all unscoped prefixes before scoped markers.
+        assert rr._parse_skos_edge_source(
+            "HAS_KIND:Source:doc://foo:TAGGED:bar->Concept:cpt_1"
+        ) == ("HAS_KIND", "Source", "Source:doc://foo:TAGGED:bar")
+        assert rr._parse_skos_edge_source(
+            "tenant1:HAS_KIND:Source:doc://foo:TAGGED:bar->Concept:cpt_1"
+        ) == ("HAS_KIND", "Source", "tenant1:Source:doc://foo:TAGGED:bar")
 
         # 1a. Clean full parity (normal scan + read_only paginated recovery scan).
         for read_only in (False, True):
@@ -656,10 +670,10 @@ def test_consistency_skos_lifecycle_recovery_tamper_and_sidecar_migration(tmp_pa
 
         # 2c. Predecessor _PROJECTION_STATE_FORMAT (v6) sidecar auto-migrates cleanly to v7.
         sidecar = Path(consistency.projection_state_path(log_path))
-        prev_fmt = consistency._PROJECTION_STATE_FORMAT - 1
+        assert consistency._PROJECTION_STATE_FORMAT >= 7
         sidecar.write_text(
             json.dumps({
-                "format_version": prev_fmt,
+                "format_version": 6,
                 "last_applied_seq": len(journal_events),
                 "projection_hash_sha256": "0" * 64,
             }),
@@ -668,7 +682,7 @@ def test_consistency_skos_lifecycle_recovery_tamper_and_sidecar_migration(tmp_pa
         migrated = consistency.check_consistency(log_path, proj)
         assert migrated["ok"] is True, migrated
         assert migrated["state_error"] is None
-        assert migrated["state_superseded_format"] == prev_fmt
+        assert migrated["state_superseded_format"] == 6
         assert migrated["state_recorded"] is True
         stored, err = consistency.read_projection_state(log_path)
         assert err is None and stored is not None
@@ -867,5 +881,382 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
             for d in keyless["divergent_skos"]
         ), keyless["divergent_skos"]
         proj.g.query("MATCH (c:Concept {prefLabel:'Keyless'}) DETACH DELETE c")
+    finally:
+        proj.close()
+
+
+def test_consistency_skos_chronological_retype_reupsert_url_source_and_supersede_order(tmp_path):
+    """Regression coverage for P1-1..P1-4 and P2-1 in ``_fold_journal_skos``:
+    - EntityMutated(op='revise') retyping Object, Subject, Event, and Source (kind + genre);
+    - Entity re-upsert last-non-null-wins and EntityKindSet -> PointRevised ordering;
+    - URL-only SourceCreated + EntityTagged + HAS_KIND/HAS_GENRE parity & tamper detection;
+    - ConceptSuperseded <-> ConceptUpdated(alt_labels=...) chronological ordering;
+    - PointRevised(tags='') clearing TAGGED edges.
+    Verified on both live ``apply()`` and post-``recover_from_log()``.
+    """
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "chronological")
+
+    scheme_id = deterministic_scheme_id("domain:review")
+    c_old_a = deterministic_concept_id("domain:review", "old-a")
+    c_tgt_a = deterministic_concept_id("domain:review", "tgt-a")
+    c_old_b = deterministic_concept_id("domain:review", "old-b")
+    c_tgt_b = deterministic_concept_id("domain:review", "tgt-b")
+
+    c_pt_decision = resolve_kind_concept_id("decision", table="point", fallback_to_other=False)
+    c_pt_hypothesis = resolve_kind_concept_id("hypothesis", table="point", fallback_to_other=False)
+    c_obj_epic = resolve_kind_concept_id("dev:epic", table="object", fallback_to_other=False)
+    c_sub_team = resolve_kind_concept_id("team", table="subject", fallback_to_other=False)
+    c_ev_meeting = resolve_kind_concept_id("meeting", table="event", fallback_to_other=False)
+    c_src_gh_pr = resolve_kind_concept_id("github_pr", table="source", fallback_to_other=False)
+    c_doc_brief = resolve_kind_concept_id("brief", table="document", fallback_to_other=False)
+    c_doc_spec = resolve_kind_concept_id("spec", table="document", fallback_to_other=False)
+    assert all((
+        c_pt_decision, c_pt_hypothesis, c_obj_epic, c_sub_team,
+        c_ev_meeting, c_src_gh_pr, c_doc_brief, c_doc_spec,
+    ))
+
+    url_only = "https://example.test/url-only-source"
+    url_only_sid = deterministic_source_id(url_only)
+
+    journal_events = [
+        # Schemes & concepts for P1-4 (both orders of ConceptSuperseded vs ConceptUpdated).
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "domain:review",
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Review Topics",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": c_old_a,
+            "scheme_id": scheme_id,
+            "slug": "old-a",
+            "pref_label": "Old A",
+            "origin": "runtime",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": c_tgt_a,
+            "scheme_id": scheme_id,
+            "slug": "tgt-a",
+            "pref_label": "Target A",
+            "alt_labels": ["InitA"],
+            "origin": "runtime",
+        },
+        {
+            "type": "ConceptSuperseded",
+            "id": c_old_a,
+            "merged_into": c_tgt_a,
+            "absorbed_alt_labels": ["AbsorbedA"],
+        },
+        {
+            "type": "ConceptUpdated",
+            "id": c_tgt_a,
+            "alt_labels": ["SecOnly"],
+        },
+        {
+            "type": "ConceptCreated",
+            "id": c_old_b,
+            "scheme_id": scheme_id,
+            "slug": "old-b",
+            "pref_label": "Old B",
+            "origin": "runtime",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": c_tgt_b,
+            "scheme_id": scheme_id,
+            "slug": "tgt-b",
+            "pref_label": "Target B",
+            "alt_labels": ["InitB"],
+            "origin": "runtime",
+        },
+        {
+            "type": "ConceptUpdated",
+            "id": c_tgt_b,
+            "alt_labels": ["PreB"],
+        },
+        {
+            "type": "ConceptSuperseded",
+            "id": c_old_b,
+            "merged_into": c_tgt_b,
+            "absorbed_alt_labels": ["AbsorbedB"],
+        },
+        # P1-1: EntityMutated(op="revise") retype across Object, Subject, Event, Source.
+        {
+            "type": "ObjectRegistered",
+            "id": "obj-mut",
+            "name": "Mutated Object",
+            "objectKind": "dev:bug",
+            "createdAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "EntityMutated",
+            "op": "revise",
+            "label": "Object",
+            "id": "obj-mut",
+            "state": {"objectKind": "dev:epic"},
+        },
+        {
+            "type": "SubjectAdded",
+            "id": "sub-mut",
+            "name": "Mutated Subject",
+            "subject_kind": "person",
+            "createdAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "EntityMutated",
+            "op": "revise",
+            "label": "Subject",
+            "id": "sub-mut",
+            "state": {"subjectKind": "team"},
+        },
+        {
+            "type": "EventRecorded",
+            "event": {
+                "eventId": "ev-mut",
+                "eventKind": "decision",
+                "subject": "",
+                "object": "",
+                "startedAt": "2026-12-01T00:00:00Z",
+            },
+        },
+        {
+            "type": "EntityMutated",
+            "op": "revise",
+            "label": "Event",
+            "id": "ev-mut",
+            "state": {"eventKind": "meeting"},
+        },
+        {
+            "type": "SourceCreated",
+            "id": "src-mut",
+            "url": "https://example.test/mut-src",
+            "sourceKind": "document",
+            "documentKind": "spec",
+            "ingestedAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "EntityMutated",
+            "op": "revise",
+            "label": "Source",
+            "id": "src-mut",
+            "state": {"sourceKind": "github_pr", "documentKind": "brief"},
+        },
+        # P1-2: Entity re-upserts (last non-null wins, omitted kind preserves) +
+        # EntityKindSet followed by PointRevised.
+        {
+            "type": "ObjectRegistered",
+            "id": "obj-reup",
+            "name": "Reup Object",
+            "object_kind": "dev:bug",
+            "createdAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "ObjectRegistered",
+            "id": "obj-reup",
+            "name": "Reup Object",
+            "object_kind": "dev:epic",
+            "createdAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "ObjectRegistered",
+            "id": "obj-reup",
+            "name": "Reup Object",
+            "createdAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "SubjectAdded",
+            "id": "sub-reup",
+            "name": "Reup Subject",
+            "subject_kind": "person",
+            "createdAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "SubjectAdded",
+            "id": "sub-reup",
+            "name": "Reup Subject",
+            "subject_kind": "team",
+            "createdAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "SubjectAdded",
+            "id": "sub-reup",
+            "name": "Reup Subject",
+            "createdAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "EventRecorded",
+            "event": {
+                "eventId": "ev-reup",
+                "eventKind": "decision",
+                "subject": "",
+                "object": "",
+                "startedAt": "2026-12-01T00:00:00Z",
+            },
+        },
+        {
+            "type": "EventRecorded",
+            "event": {
+                "eventId": "ev-reup",
+                "eventKind": "meeting",
+                "subject": "",
+                "object": "",
+                "startedAt": "2026-12-01T00:00:00Z",
+            },
+        },
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt-explicit-rev",
+                "content": "Initial statement",
+                "pointKind": "statement",
+                "status": "live",
+                "createdAt": "2026-12-01T00:00:00Z",
+            },
+        },
+        {
+            "type": "EntityKindSet",
+            "entity_label": "Point",
+            "entity_id": "pt-explicit-rev",
+            "kind_concept_id": c_pt_decision,
+        },
+        {
+            "type": "PointRevised",
+            "id": "pt-explicit-rev",
+            "pointKind": "hypothesis",
+            "kindConceptId": c_pt_hypothesis,
+        },
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt-raw-rev",
+                "content": "Raw kind statement",
+                "pointKind": "statement",
+                "status": "live",
+                "createdAt": "2026-12-01T00:00:00Z",
+            },
+        },
+        {
+            "type": "EntityKindSet",
+            "entity_label": "Point",
+            "entity_id": "pt-raw-rev",
+            "pointKind": "decision",
+        },
+        {
+            "type": "PointRevised",
+            "id": "pt-raw-rev",
+            "pointKind": "hypothesis",
+        },
+        # P1-3: URL-only SourceCreated (no "id") + EntityTagged + HAS_KIND/HAS_GENRE.
+        {
+            "type": "SourceCreated",
+            "url": url_only,
+            "sourceKind": "document",
+            "documentKind": "spec",
+            "ingestedAt": "2026-12-01T00:00:00Z",
+        },
+        {
+            "type": "EntityTagged",
+            "entity_label": "Source",
+            "entity_id": url_only_sid,
+            "concept_id": c_tgt_a,
+        },
+        # P2-1: PointRevised with falsy empty-string tags="" clears TAGGED edges.
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt-tags-empty-str",
+                "content": "Tagged point cleared with empty string",
+                "pointKind": "statement",
+                "tags": ["alpha", "beta"],
+                "status": "live",
+                "createdAt": "2026-12-01T00:00:00Z",
+            },
+        },
+        {
+            "type": "PointRevised",
+            "id": "pt-tags-empty-str",
+            "tags": "",
+        },
+    ]
+
+    try:
+        for ev in journal_events:
+            log.append(ev)
+            proj.apply(ev)
+
+        # Verify expected live graph SKOS state before checking consistency.
+        tgt_a_alts = proj.g.query(
+            "MATCH (c:Concept {id:$cid}) RETURN c.altLabels",
+            params={"cid": c_tgt_a},
+        ).result_set[0][0]
+        assert tgt_a_alts == ["SecOnly"]
+        tgt_b_alts = proj.g.query(
+            "MATCH (c:Concept {id:$cid}) RETURN c.altLabels",
+            params={"cid": c_tgt_b},
+        ).result_set[0][0]
+        assert tgt_b_alts == ["PreB", "AbsorbedB"]
+        pt_tag_count = proj.g.query(
+            "MATCH (p:Point {id:'pt-tags-empty-str'})-[r:TAGGED]->(:Concept) RETURN count(r)"
+        ).result_set[0][0]
+        assert pt_tag_count == 0
+        # Verify final HAS_KIND / HAS_GENRE edges landed on the retyped/re-upserted Concepts.
+        for label, eid, expected_kcid in (
+            ("Object", "obj-mut", c_obj_epic),
+            ("Subject", "sub-mut", c_sub_team),
+            ("Event", "ev-mut", c_ev_meeting),
+            ("Source", "src-mut", c_src_gh_pr),
+            ("Object", "obj-reup", c_obj_epic),
+            ("Subject", "sub-reup", c_sub_team),
+            ("Event", "ev-reup", c_ev_meeting),
+            ("Point", "pt-explicit-rev", c_pt_hypothesis),
+            ("Point", "pt-raw-rev", c_pt_hypothesis),
+        ):
+            rows = proj.g.query(
+                f"MATCH (e:{label} {{id:$eid}})-[:HAS_KIND]->(c:Concept) RETURN c.id",
+                params={"eid": eid},
+            ).result_set
+            assert [r[0] for r in rows] == [expected_kcid], (label, eid, rows)
+        src_mut_genres = proj.g.query(
+            "MATCH (s:Source {id:'src-mut'})-[:HAS_GENRE]->(c:Concept) RETURN c.id"
+        ).result_set
+        assert [r[0] for r in src_mut_genres] == [c_doc_brief]
+
+        # 1. Clean parity after live apply().
+        live_res = consistency.check_consistency(log_path, proj)
+        assert live_res["ok"] is True, live_res
+        assert live_res["skos_ok"] is True, live_res
+        assert live_res["hash_match"] is True, live_res
+        assert live_res["divergent_skos"] == []
+        baseline_hash = live_res["db_hash"]
+
+        # 2. Clean parity after wipe + recover_from_log().
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        after_rec = consistency.check_consistency(log_path, proj)
+        assert after_rec["ok"] is True, after_rec
+        assert after_rec["skos_ok"] is True, after_rec
+        assert after_rec["divergent_skos"] == []
+        assert after_rec["db_hash"] == baseline_hash
+
+        # 3. Verify URL-only Source HAS_GENRE & TAGGED edges are actively enforced.
+        proj.g.query(
+            "MATCH (s:Source {id:$sid})-[r:TAGGED|HAS_GENRE]->(:Concept) DELETE r",
+            params={"sid": url_only_sid},
+        )
+        tampered = consistency.check_consistency(log_path, proj)
+        assert tampered["ok"] is False
+        assert tampered["skos_ok"] is False
+        missing_keys = {d.get("key") for d in tampered["divergent_skos"]}
+        assert f"TAGGED:Source:{url_only_sid}->Concept:{c_tgt_a}" in missing_keys
+        assert f"HAS_GENRE:Source:{url_only_sid}->Concept:{c_doc_spec}" in missing_keys
     finally:
         proj.close()

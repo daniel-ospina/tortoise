@@ -1274,13 +1274,18 @@ def _parse_skos_edge_source(edge_key: str) -> tuple[str, str, str] | None:
             rest = lhs[len(prefix):]
             src_label, _, _ = rest.partition(":")
             return rel_type, src_label, rest
+    earliest: tuple[int, str, str] | None = None
+    for rel_type in SKOS_TAXONOMY_REL_TYPES:
         marker = f":{rel_type}:"
         idx = lhs.find(marker)
-        if idx > 0:
-            scope = lhs[:idx]
-            rest = lhs[idx + len(marker):]
-            src_label, _, _ = rest.partition(":")
-            return rel_type, src_label, f"{scope}:{rest}"
+        if idx > 0 and (earliest is None or idx < earliest[0]):
+            earliest = (idx, rel_type, marker)
+    if earliest is not None:
+        idx, rel_type, marker = earliest
+        scope = lhs[:idx]
+        rest = lhs[idx + len(marker):]
+        src_label, _, _ = rest.partition(":")
+        return rel_type, src_label, f"{scope}:{rest}"
     return None
 
 

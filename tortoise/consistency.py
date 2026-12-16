@@ -3250,7 +3250,7 @@ def _apply_skos_concept_node_event(
         definition = ev.get("definition")
         if definition is not None:
             c["definition"] = definition
-        scope_note = ev.get("scope_note") or ev.get("scopeNote")
+        scope_note = ev.get("scope_note") or ev.get("scopeNote") or None
         if scope_note is not None:
             c["scopeNote"] = scope_note
         behavior = ev.get("behavior")
@@ -3459,12 +3459,18 @@ def _fold_journal_skos(
         ConceptCache,
     )
     from tortoise.ids import deterministic_concept_id, normalize_tag_name
-    from tortoise.skos_kind_resolver import explicit_type_ids, resolve_kind_concept_id
+    from tortoise.skos_kind_resolver import (
+        _normalize_type_ids,
+        explicit_type_ids,
+        normalize_kind_aliases,
+        resolve_kind_concept_id,
+    )
     from tortoise.skos_type_seeder import (
         _shipped_vocabulary_ids,
         build_type_scheme_seed_events,
         journal_needs_shipped_type_schemes,
     )
+    from tortoise.source_identity import deterministic_source_id
 
     schemes: dict[str, dict] = {}
     concepts: dict[str, dict] = {}
@@ -3513,33 +3519,70 @@ def _fold_journal_skos(
             cc_events.append(ev)
     concept_cache = ConceptCache.from_events(cc_events) if cc_events else ConceptCache()
 
-    # Pass 1: Track surviving modeled entities, HAS_KIND / HAS_GENRE, and Point.tags timeline.
+    # Pass 1: Track surviving modeled entities and chronological HAS_KIND / HAS_GENRE
+    # assignments (including EntityMutated state ops, re-upserts, EntityKindSet,
+    # PointAdded/PointPromoted/PointRevised, and URL-only SourceCreated).
     modeled_entities: set[tuple[str, str]] = set()
     entity_kind_ids: dict[tuple[str, str], str] = {}
+    pinned_kinds: dict[tuple[str, str], str] = {}
     source_genre_ids: dict[str, str] = {}
+    pinned_genres: dict[str, str] = {}
+    source_raw_kinds: dict[str, str] = {}
+    source_raw_genres: dict[str, str] = {}
     event_id_aliases: dict[str, str] = {}
     source_url_to_id: dict[str, str] = {}
-    edge_timeline: list[tuple[int, str, dict, dict]] = []
-    # Points in `journal_points` already carry their FINAL folded kind
-    # (`_fold_journal` applies `PointRevised` and `EntityKindSet` in order), so
-    # an earlier `EntityKindSet` in the raw event list must not overwrite it.
-    final_point_ids: set[str] = set()
-
-    if journal_points:
-        for pid, pprops in journal_points.items():
-            if not isinstance(pid, str) or not pid:
-                continue
-            final_point_ids.add(pid)
-            modeled_entities.add(("Point", pid))
-            if isinstance(pprops, Mapping):
-                kcid = pprops.get("kindConceptId")
-                if isinstance(kcid, str) and kcid.strip():
-                    entity_kind_ids[("Point", pid)] = kcid
 
     if journal_entities:
         for key in journal_entities:
             if isinstance(key, tuple) and len(key) == 2:
                 modeled_entities.add(key)
+
+    def _apply_kind_assignment(
+        label: str,
+        eid: str,
+        resolved_kcid: str | None,
+        *,
+        explicit_kcid: str | None = None,
+    ) -> None:
+        key = (label, eid)
+        if isinstance(explicit_kcid, str) and explicit_kcid.strip():
+            k = explicit_kcid.strip()
+            pinned_kinds[key] = k
+            entity_kind_ids[key] = k
+            return
+        if key in pinned_kinds:
+            entity_kind_ids[key] = pinned_kinds[key]
+            return
+        if isinstance(resolved_kcid, str) and resolved_kcid.strip():
+            entity_kind_ids[key] = resolved_kcid.strip()
+
+    def _apply_genre_assignment(
+        sid: str,
+        resolved_gcid: str | None,
+        *,
+        explicit_gcid: str | None = None,
+    ) -> None:
+        if isinstance(explicit_gcid, str) and explicit_gcid.strip():
+            g = explicit_gcid.strip()
+            pinned_genres[sid] = g
+            source_genre_ids[sid] = g
+            return
+        if sid in pinned_genres:
+            source_genre_ids[sid] = pinned_genres[sid]
+            return
+        if isinstance(resolved_gcid, str) and resolved_gcid.strip():
+            source_genre_ids[sid] = resolved_gcid.strip()
+
+    def _resolve_stated_or_raw_kind(
+        stated: Any, raw_kind: Any, table: str,
+    ) -> str | None:
+        if isinstance(stated, str) and stated.strip():
+            return stated.strip()
+        if isinstance(raw_kind, str) and raw_kind.strip():
+            return resolve_kind_concept_id(
+                raw_kind, table=table, concept_cache=concept_cache, fallback_to_other=False,
+            )
+        return None
 
     for seq, raw in enumerate(events):
         if not isinstance(raw, dict):
@@ -3552,34 +3595,24 @@ def _fold_journal_skos(
             if not isinstance(oid, str) or not _writable_id(oid) or _is_suppressed("Object", oid, seq):
                 continue
             modeled_entities.add(("Object", oid))
-            if ("Object", oid) not in entity_kind_ids:
-                raw_kind = ev.get("object_kind") or ev.get("objectKind")
-                kcid = explicit_type_ids(ev).get("kind") or (
-                    resolve_kind_concept_id(
-                        raw_kind, table="object", concept_cache=concept_cache, fallback_to_other=False,
-                    )
-                    if isinstance(raw_kind, str) and raw_kind.strip()
-                    else None
-                )
-                if isinstance(kcid, str) and kcid.strip():
-                    entity_kind_ids[("Object", oid)] = kcid
+            raw_kind = ev.get("object_kind")
+            if raw_kind is None:
+                raw_kind = ev.get("objectKind")
+            explicit_kcid = explicit_type_ids(ev, ev.get("_skos_inferred")).get("kind")
+            stated_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            kcid = _resolve_stated_or_raw_kind(stated_kcid, raw_kind, "object")
+            _apply_kind_assignment("Object", oid, kcid, explicit_kcid=explicit_kcid)
 
         elif t == "SubjectAdded":
             sid = ev.get("id")
             if not isinstance(sid, str) or not _writable_id(sid) or _is_suppressed("Subject", sid, seq):
                 continue
             modeled_entities.add(("Subject", sid))
-            if ("Subject", sid) not in entity_kind_ids:
-                raw_kind = ev.get("subject_kind") or ev.get("subjectKind")
-                kcid = explicit_type_ids(ev).get("kind") or (
-                    resolve_kind_concept_id(
-                        raw_kind, table="subject", concept_cache=concept_cache, fallback_to_other=False,
-                    )
-                    if isinstance(raw_kind, str) and raw_kind.strip()
-                    else None
-                )
-                if isinstance(kcid, str) and kcid.strip():
-                    entity_kind_ids[("Subject", sid)] = kcid
+            raw_kind = ev.get("subject_kind") or ev.get("subjectKind")
+            explicit_kcid = explicit_type_ids(ev, ev.get("_skos_inferred")).get("kind")
+            stated_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            kcid = _resolve_stated_or_raw_kind(stated_kcid, raw_kind, "subject")
+            _apply_kind_assignment("Subject", sid, kcid, explicit_kcid=explicit_kcid)
 
         elif t == "EventRecorded":
             inner = ev.get("event") if isinstance(ev.get("event"), Mapping) else ev
@@ -3590,56 +3623,137 @@ def _fold_journal_skos(
             modeled_entities.add(("Event", eid))
             if isinstance(ev_alias, str) and ev_alias:
                 event_id_aliases[ev_alias] = eid
-            if ("Event", eid) not in entity_kind_ids:
-                raw_kind = inner.get("eventKind") or inner.get("event_kind") or ev.get("eventKind")
-                kcid = (
-                    explicit_type_ids(inner).get("kind")
-                    or explicit_type_ids(ev).get("kind")
-                    or (
-                        resolve_kind_concept_id(
-                            raw_kind, table="event", concept_cache=concept_cache, fallback_to_other=False,
-                        )
-                        if isinstance(raw_kind, str) and raw_kind.strip()
-                        else None
-                    )
-                )
-                if isinstance(kcid, str) and kcid.strip():
-                    entity_kind_ids[("Event", eid)] = kcid
+            raw_kind = (
+                inner.get("eventKind")
+                or inner.get("event_kind")
+                or ev.get("eventKind")
+                or ev.get("event_kind")
+            )
+            explicit_kcid = (
+                explicit_type_ids(inner, ev.get("_skos_inferred")).get("kind")
+                or explicit_type_ids(ev, ev.get("_skos_inferred")).get("kind")
+            )
+            stated_kcid = (
+                inner.get("kindConceptId")
+                or inner.get("kind_concept_id")
+                or ev.get("kindConceptId")
+                or ev.get("kind_concept_id")
+            )
+            kcid = _resolve_stated_or_raw_kind(stated_kcid, raw_kind, "event")
+            _apply_kind_assignment("Event", eid, kcid, explicit_kcid=explicit_kcid)
 
-        elif t in ("SourceCreated", "DocumentCreated"):
-            sid = ev.get("id")
-            if not isinstance(sid, str) or not _writable_id(sid) or _is_suppressed("Source", sid, seq):
-                continue
-            modeled_entities.add(("Source", sid))
+        elif t == "SourceCreated":
+            raw_id = ev.get("id")
             url = ev.get("url")
+            url_s = url if isinstance(url, str) and _writable_id(url) else None
+            if isinstance(raw_id, str) and _writable_id(raw_id):
+                sid = raw_id
+            elif url_s:
+                sid = source_url_to_id.get(url_s) or deterministic_source_id(url_s)
+            else:
+                continue
+            if _is_suppressed("Source", sid, seq) or (url_s and _is_suppressed("Source", url_s, seq)):
+                continue
+            is_new = ("Source", sid) not in modeled_entities
+            modeled_entities.add(("Source", sid))
+            if url_s:
+                source_url_to_id[url_s] = sid
+            explicit_tids = explicit_type_ids(ev, ev.get("_skos_inferred"))
+            if "sourceKind" in ev:
+                raw_kind = ev.get("sourceKind")
+            elif "source_kind" in ev:
+                raw_kind = ev.get("source_kind")
+            else:
+                raw_kind = "document" if is_new else None
+            stated_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            kcid = _resolve_stated_or_raw_kind(stated_kcid, raw_kind, "source")
+            if is_new or explicit_tids.get("kind"):
+                _apply_kind_assignment("Source", sid, kcid, explicit_kcid=explicit_tids.get("kind"))
+            elif ("Source", sid) not in entity_kind_ids and source_raw_kinds.get(sid, "") in ("", raw_kind or ""):
+                _apply_kind_assignment("Source", sid, kcid)
+            if isinstance(raw_kind, str) and raw_kind and not source_raw_kinds.get(sid):
+                source_raw_kinds[sid] = raw_kind
+
+            raw_genre = ev.get("documentKind") or ev.get("document_kind")
+            stated_gcid = ev.get("genreConceptId") or ev.get("genre_concept_id")
+            gcid = _resolve_stated_or_raw_kind(stated_gcid, raw_genre, "document")
+            _apply_genre_assignment(sid, gcid, explicit_gcid=explicit_tids.get("genre"))
+            if isinstance(raw_genre, str) and raw_genre:
+                source_raw_genres[sid] = raw_genre
+
+        elif t == "DocumentCreated":
+            raw_id = ev.get("id")
+            url = ev.get("url")
+            did = raw_id if isinstance(raw_id, str) and _writable_id(raw_id) else (
+                url if isinstance(url, str) and _writable_id(url) else None
+            )
+            if not did:
+                continue
+            sid = source_url_to_id.get(did) or did
+            if _is_suppressed("Source", sid, seq) or _is_suppressed("Source", did, seq):
+                continue
+            is_new = ("Source", sid) not in modeled_entities
+            modeled_entities.add(("Source", sid))
+            source_url_to_id[did] = sid
             if isinstance(url, str) and url:
                 source_url_to_id[url] = sid
-            if ("Source", sid) not in entity_kind_ids:
-                raw_kind = (
-                    "document"
-                    if t == "DocumentCreated"
-                    else (ev.get("sourceKind") or ev.get("source_kind"))
-                )
-                kcid = explicit_type_ids(ev).get("kind") or (
-                    resolve_kind_concept_id(
-                        raw_kind, table="source", concept_cache=concept_cache, fallback_to_other=False,
-                    )
-                    if isinstance(raw_kind, str) and raw_kind.strip()
-                    else None
-                )
-                if isinstance(kcid, str) and kcid.strip():
-                    entity_kind_ids[("Source", sid)] = kcid
-            if sid not in source_genre_ids:
-                raw_genre = ev.get("documentKind") or ev.get("document_kind")
-                gcid = explicit_type_ids(ev).get("genre") or (
-                    resolve_kind_concept_id(
-                        raw_genre, table="document", concept_cache=concept_cache, fallback_to_other=False,
-                    )
-                    if isinstance(raw_genre, str) and raw_genre.strip()
-                    else None
-                )
-                if isinstance(gcid, str) and gcid.strip():
-                    source_genre_ids[sid] = gcid
+            explicit_tids = explicit_type_ids(ev, ev.get("_skos_inferred"))
+            stated_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            kcid = _resolve_stated_or_raw_kind(stated_kcid, "document", "source")
+            if is_new or explicit_tids.get("kind"):
+                _apply_kind_assignment("Source", sid, kcid, explicit_kcid=explicit_tids.get("kind"))
+            elif ("Source", sid) not in entity_kind_ids and source_raw_kinds.get(sid, "") in ("", "document"):
+                _apply_kind_assignment("Source", sid, kcid)
+            if not source_raw_kinds.get(sid):
+                source_raw_kinds[sid] = "document"
+
+            raw_genre = ev.get("documentKind") or ev.get("document_kind")
+            stated_gcid = ev.get("genreConceptId") or ev.get("genre_concept_id")
+            gcid = _resolve_stated_or_raw_kind(stated_gcid, raw_genre, "document")
+            prev_genre = source_raw_genres.get(sid)
+            demoting_metered = (
+                prev_genre is not None
+                and prev_genre != "transcript"
+                and raw_genre == "transcript"
+            )
+            if explicit_tids.get("genre") or not demoting_metered:
+                _apply_genre_assignment(sid, gcid, explicit_gcid=explicit_tids.get("genre"))
+            if not demoting_metered and isinstance(raw_genre, str):
+                source_raw_genres[sid] = raw_genre
+            elif is_new and sid not in source_raw_genres:
+                source_raw_genres[sid] = ""
+
+        elif t in ("PointAdded", "PointPromoted"):
+            p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
+            pid = p.get("id") or ev.get("id")
+            if not isinstance(pid, str) or not pid or _is_suppressed("Point", pid, seq):
+                continue
+            modeled_entities.add(("Point", pid))
+            explicit_kcid = explicit_type_ids(p, ev.get("_skos_inferred")).get("kind")
+            raw_kind = p.get("pointKind") or p.get("point_kind")
+            stated_kcid = p.get("kindConceptId") or p.get("kind_concept_id")
+            kcid = _resolve_stated_or_raw_kind(stated_kcid, raw_kind, "point")
+            _apply_kind_assignment("Point", pid, kcid, explicit_kcid=explicit_kcid)
+
+        elif t == "PointRevised":
+            p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
+            pid = p.get("id") or ev.get("id")
+            if not isinstance(pid, str) or not pid or _is_suppressed("Point", pid, seq):
+                continue
+            if ("Point", pid) not in modeled_entities:
+                continue
+            explicit_kcid = explicit_type_ids(ev, ev.get("_skos_inferred")).get("kind")
+            raw_kind = ev.get("pointKind") or ev.get("point_kind")
+            stated_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            kcid = _resolve_stated_or_raw_kind(stated_kcid, raw_kind, "point")
+            _apply_kind_assignment("Point", pid, kcid, explicit_kcid=explicit_kcid)
+
+        elif t == "PointsMerged":
+            for mid in ev.get("merge_ids") or []:
+                if isinstance(mid, str):
+                    modeled_entities.discard(("Point", mid))
+                    entity_kind_ids.pop(("Point", mid), None)
+                    pinned_kinds.pop(("Point", mid), None)
 
         elif t == "EntityKindSet":
             elbl = ev.get("entity_label") or ev.get("entityLabel") or ev.get("label")
@@ -3653,81 +3767,133 @@ def _fold_journal_skos(
             if _is_suppressed(elbl, eid, seq) or (elbl, eid) not in modeled_entities:
                 continue
             tids = explicit_type_ids(ev)
-            kcid = tids.get("kind")
-            if not (isinstance(kcid, str) and kcid.strip()):
-                raw_kind = (
-                    ev.get("kind") or ev.get("objectKind") or ev.get("subjectKind")
-                    or ev.get("pointKind") or ev.get("eventKind") or ev.get("sourceKind")
-                )
-                kcid = (
-                    resolve_kind_concept_id(
-                        raw_kind, table=elbl.lower(), concept_cache=concept_cache, fallback_to_other=False,
-                    )
-                    if isinstance(raw_kind, str) and raw_kind.strip()
-                    else None
-                )
-            if (
-                isinstance(kcid, str) and kcid.strip()
-                and not (elbl == "Point" and eid in final_point_ids)
-            ):
-                entity_kind_ids[(elbl, eid)] = kcid
+            explicit_kcid = tids.get("kind")
+            raw_kind = (
+                ev.get("kind") or ev.get("objectKind") or ev.get("subjectKind")
+                or ev.get("pointKind") or ev.get("eventKind") or ev.get("sourceKind")
+            )
+            kcid = _resolve_stated_or_raw_kind(explicit_kcid, raw_kind, elbl.lower())
+            _apply_kind_assignment(elbl, eid, kcid, explicit_kcid=explicit_kcid)
             if elbl == "Source":
-                gcid = tids.get("genre")
-                if not (isinstance(gcid, str) and gcid.strip()):
-                    raw_genre = ev.get("genre") or ev.get("documentKind") or ev.get("document_kind")
-                    gcid = (
-                        resolve_kind_concept_id(
-                            raw_genre, table="document", concept_cache=concept_cache, fallback_to_other=False,
-                        )
-                        if isinstance(raw_genre, str) and raw_genre.strip()
-                        else None
-                    )
-                if isinstance(gcid, str) and gcid.strip():
-                    source_genre_ids[eid] = gcid
+                explicit_gcid = tids.get("genre")
+                raw_genre = ev.get("genre") or ev.get("documentKind") or ev.get("document_kind")
+                gcid = _resolve_stated_or_raw_kind(explicit_gcid, raw_genre, "document")
+                _apply_genre_assignment(eid, gcid, explicit_gcid=explicit_gcid)
 
         elif t == "EntityMutated":
-            elbl = ev.get("label")
             op = ev.get("op")
-            eid = ev.get("id")
+            rid = ev.get("id")
+            elbl = ev.get("label")
+            if not isinstance(rid, str):
+                continue
             if op == "delete":
+                if isinstance(elbl, str) and elbl in SKOS_ENTITY_LABELS:
+                    eid = (
+                        source_url_to_id.get(rid, rid)
+                        if elbl == "Source"
+                        else (event_id_aliases.get(rid, rid) if elbl == "Event" else rid)
+                    )
+                    modeled_entities.discard((elbl, eid))
+                    entity_kind_ids.pop((elbl, eid), None)
+                    pinned_kinds.pop((elbl, eid), None)
+                    if elbl == "Source":
+                        source_genre_ids.pop(eid, None)
+                        pinned_genres.pop(eid, None)
+                        source_raw_kinds.pop(eid, None)
+                        source_raw_genres.pop(eid, None)
+                else:
+                    for key in [k for k in modeled_entities if k[1] == rid]:
+                        modeled_entities.discard(key)
+                        entity_kind_ids.pop(key, None)
+                        pinned_kinds.pop(key, None)
+                        if key[0] == "Source":
+                            source_genre_ids.pop(key[1], None)
+                            pinned_genres.pop(key[1], None)
+                            source_raw_kinds.pop(key[1], None)
+                            source_raw_genres.pop(key[1], None)
                 continue
             if (
-                not isinstance(elbl, str) or elbl not in SKOS_ENTITY_LABELS
-                or not isinstance(eid, str) or not eid.strip()
+                op not in _ENTITY_MUTATION_STATE_OPS
+                or not isinstance(elbl, str)
+                or elbl not in SKOS_ENTITY_LABELS
+                or not isinstance(ev.get("state"), dict)
             ):
                 continue
-            if elbl == "Source" and eid in source_url_to_id:
-                eid = source_url_to_id[eid]
-            elif elbl == "Event" and eid in event_id_aliases:
-                eid = event_id_aliases[eid]
+            eid = (
+                source_url_to_id.get(rid, rid)
+                if elbl == "Source"
+                else (event_id_aliases.get(rid, rid) if elbl == "Event" else rid)
+            )
             if _is_suppressed(elbl, eid, seq) or (elbl, eid) not in modeled_entities:
                 continue
-            state = ev.get("state")
-            if not isinstance(state, Mapping):
-                continue
-            kcid = state.get("kindConceptId") or state.get("kind_concept_id")
-            if (
-                isinstance(kcid, str) and kcid.strip()
-                and not (elbl == "Point" and eid in final_point_ids)
-            ):
-                entity_kind_ids[(elbl, eid)] = kcid
+            state = dict(ev["state"])
+            _normalize_type_ids(state)
+            normalize_kind_aliases(state, clear_alias=True)
             if elbl == "Source":
-                gcid = state.get("genreConceptId") or state.get("genre_concept_id")
-                if isinstance(gcid, str) and gcid.strip():
-                    source_genre_ids[eid] = gcid
+                new_url = state.get("url")
+                if isinstance(new_url, str) and new_url:
+                    source_url_to_id[new_url] = eid
+            _lk_prop, _lk_snake = {
+                "Object": ("objectKind", "object_kind"),
+                "Subject": ("subjectKind", "subject_kind"),
+                "Point": ("pointKind", "point_kind"),
+                "Event": ("eventKind", "event_kind"),
+                "Source": ("sourceKind", "source_kind"),
+            }.get(elbl, (None, None))
+            _rk = (
+                state.get(_lk_prop)
+                if (_lk_prop and _lk_prop in state)
+                else (state.get(_lk_snake) if (_lk_snake and _lk_snake in state) else None)
+            )
+            _existing_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
+            seed = ev.get("source_trust") if elbl == "Source" and op == "revise" else None
+            if (
+                seed is None
+                and isinstance(_rk, str)
+                and not (isinstance(_existing_kcid, str) and _existing_kcid.strip())
+            ):
+                _rk_cid = resolve_kind_concept_id(
+                    _rk, entity_label=elbl, concept_cache=concept_cache, fallback_to_other=False,
+                )
+                if _rk_cid:
+                    state["kindConceptId"] = _rk_cid
+            if elbl == "Source":
+                _existing_gcid = state.get("genreConceptId") or state.get("genre_concept_id")
+                if ("documentKind" in state or "document_kind" in state) and not (
+                    isinstance(_existing_gcid, str) and _existing_gcid.strip()
+                ):
+                    _dg = state.get("documentKind") or state.get("document_kind")
+                    _dg_cid = (
+                        resolve_kind_concept_id(
+                            _dg, entity_label="Document", concept_cache=concept_cache, fallback_to_other=False,
+                        )
+                        if isinstance(_dg, str)
+                        else None
+                    )
+                    if _dg_cid:
+                        state["genreConceptId"] = _dg_cid
+            explicit_pins = explicit_type_ids(ev["state"], ev.get("_skos_inferred"))
+            _mut_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
+            _apply_kind_assignment(elbl, eid, _mut_kcid, explicit_kcid=explicit_pins.get("kind"))
+            if elbl == "Source":
+                if isinstance(_rk, str) and _rk.strip():
+                    source_raw_kinds[eid] = _rk.strip()
+                _mut_gcid = state.get("genreConceptId") or state.get("genre_concept_id")
+                _apply_genre_assignment(eid, _mut_gcid, explicit_gcid=explicit_pins.get("genre"))
+                _dg_val = state.get("documentKind") or state.get("document_kind")
+                if isinstance(_dg_val, str):
+                    source_raw_genres[eid] = _dg_val
 
-        elif t in ("PointAdded", "PointRevised", "PointPromoted"):
-            p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
-            pid = p.get("id") or ev.get("id")
-            if not isinstance(pid, str) or not pid or _is_suppressed("Point", pid, seq):
+    if journal_points:
+        for pid, pprops in journal_points.items():
+            if not isinstance(pid, str) or not pid:
                 continue
-            tag_payload = p if "tags" in p else ev
-            wrote_tags, stated_tags = entities._stated_tags(tag_payload)
-            if wrote_tags and isinstance(stated_tags, (list, tuple)):
-                if stated_tags or t == "PointRevised":
-                    edge_timeline.append((seq, "point_tags", raw, {"id": pid, "tags": list(stated_tags)}))
-            elif t == "PointRevised" and "tags" in tag_payload and tag_payload["tags"] is None:
-                edge_timeline.append((seq, "point_tags", raw, {"id": pid, "tags": []}))
+            if ("Point", pid) not in modeled_entities:
+                modeled_entities.add(("Point", pid))
+                if isinstance(pprops, Mapping):
+                    kcid = pprops.get("kindConceptId")
+                    if isinstance(kcid, str) and kcid.strip():
+                        entity_kind_ids[("Point", pid)] = kcid
 
     # Seed shipped Type Schemes when explicit Concept events reference shipped
     # IDs OR any surviving entity carries a resolved kind/genre Concept ID
@@ -3755,31 +3921,9 @@ def _fold_journal_skos(
         }
         edges = {k: dict(v) for k, v in base_e.items()}
 
-    # Pass 2: Fold SKOS node definitions (ConceptSchemeUpserted, ConceptCreated,
-    # ConceptUpdated, and status/supersededBy of ConceptSuperseded) and queue
-    # ConceptLinked / EntityTagged / EntityUntagged / ConceptSuperseded repoints.
-    for seq, raw in enumerate(events):
-        if not isinstance(raw, dict):
-            continue
-        ev = _norm(raw)
-        t = ev.get("type")
-        if t in ("ConceptSchemeUpserted", "ConceptCreated", "ConceptUpdated"):
-            # Chronological replay (Pass 3) matches the live writer: a tag or
-            # link at seq N resolves against the concepts that exist AT seq N,
-            # not against the journal's final snapshot.
-            edge_timeline.append((seq, "node", raw, ev))
-        elif t == "ConceptSuperseded":
-            edge_timeline.append((seq, "supersede", raw, ev))
-        elif t == "ConceptLinked":
-            edge_timeline.append((seq, "link", raw, ev))
-        elif t == "EntityTagged":
-            edge_timeline.append((seq, "tag", raw, ev))
-        elif t == "EntityUntagged":
-            edge_timeline.append((seq, "untag", raw, ev))
-
-    # Pass 3: Replay SKOS node definitions, ConceptLinked, EntityTagged,
-    # EntityUntagged, Point.tags, and ConceptSuperseded repointing in
-    # chronological order.
+    # Pass 2: Fold SKOS node mutations, ConceptSuperseded alt-label absorption +
+    # edge repointing, ConceptLinked, Point.tags, EntityTagged, and EntityUntagged
+    # in exact chronological journal order (matching live `apply()` / `recover_from_log()`).
     def _find_topic_concept_for_tag(norm_slug: str, raw_lower: str) -> str | None:
         candidates: list[tuple[int, int, str]] = []
         for cid_cand, c in concepts.items():
@@ -3800,20 +3944,41 @@ def _fold_journal_skos(
         candidates.sort()
         return _resolve_superseded_concept_id(concepts, candidates[0][2])
 
-    for seq, kind, raw_ev, ev in sorted(edge_timeline, key=lambda item: item[0]):
-        if kind == "node":
+    for seq, raw in enumerate(events):
+        if not isinstance(raw, dict):
+            continue
+        ev = _norm(raw)
+        t = ev.get("type")
+
+        if t in ("ConceptSchemeUpserted", "ConceptCreated", "ConceptUpdated"):
             _apply_skos_concept_node_event(ev, schemes, concepts)
-        elif kind == "link":
-            _apply_skos_concept_linked(raw_ev, ev, concepts, edges)
-        elif kind == "supersede":
+        elif t == "ConceptSuperseded":
             _apply_skos_concept_node_event(ev, schemes, concepts)
             _apply_skos_superseded_repoint(ev, concepts, edges)
-        elif kind == "point_tags":
-            pid = ev["id"]
-            if ("Point", pid) not in modeled_entities:
+        elif t == "ConceptLinked":
+            _apply_skos_concept_linked(raw, ev, concepts, edges)
+        elif t in ("PointAdded", "PointRevised", "PointPromoted"):
+            p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
+            pid = p.get("id") or ev.get("id")
+            if (
+                not isinstance(pid, str)
+                or not pid
+                or _is_suppressed("Point", pid, seq)
+                or ("Point", pid) not in modeled_entities
+            ):
+                continue
+            tag_payload = p if "tags" in p else ev
+            wrote_tags, stated_tags = entities._stated_tags(tag_payload)
+            tags_to_sync: list | None = None
+            if wrote_tags and isinstance(stated_tags, (list, tuple)):
+                if stated_tags or t == "PointRevised":
+                    tags_to_sync = list(stated_tags)
+            elif t == "PointRevised" and "tags" in tag_payload and not tag_payload["tags"]:
+                tags_to_sync = []
+            if tags_to_sync is None:
                 continue
             wanted_cids: set[str] = set()
-            for tag in ev["tags"]:
+            for tag in tags_to_sync:
                 if not isinstance(tag, (str, int, float, bool)):
                     continue
                 pref_label = str(tag).strip()
@@ -3851,7 +4016,7 @@ def _fold_journal_skos(
                     tgt_cid = ek[len(prefix):]
                     if tgt_cid not in wanted_cids:
                         edges.pop(ek, None)
-        elif kind == "tag":
+        elif t == "EntityTagged":
             elbl = ev.get("entity_label") or ev.get("entityLabel")
             eid = ev.get("entity_id") or ev.get("entityId")
             cid = ev.get("concept_id") or ev.get("conceptId")
@@ -3906,7 +4071,7 @@ def _fold_journal_skos(
                     )
                     if not still_tagged:
                         concepts.pop(det_cid, None)
-        elif kind == "untag":
+        elif t == "EntityUntagged":
             elbl = ev.get("entity_label") or ev.get("entityLabel")
             eid = ev.get("entity_id") or ev.get("entityId")
             cid = ev.get("concept_id") or ev.get("conceptId")
@@ -3932,7 +4097,6 @@ def _fold_journal_skos(
     for sid, gcid in source_genre_ids.items():
         if ("Source", sid) in modeled_entities and gcid in concepts:
             edges[skos_edge_key("HAS_GENRE", "Source", sid, "Concept", gcid)] = {}
-
     return {
         "schemes": schemes,
         "concepts": concepts,

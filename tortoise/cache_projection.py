@@ -5075,9 +5075,9 @@ def canonical_concept_props(
     raw_alts = raw.get("altLabels") if "altLabels" in raw else raw.get("alt_labels")
     alt_labels = normalize_skos_alt_labels(raw_alts)
     status = raw.get("status") or "live"
-    pack_id = raw.get("packId") if "packId" in raw else raw.get("pack_id")
+    pack_id = raw.get("packId") or raw.get("pack_id") or None
     definition = raw.get("definition")
-    scope_note = raw.get("scopeNote") if "scopeNote" in raw else raw.get("scope_note")
+    scope_note = raw.get("scopeNote") or raw.get("scope_note") or None
     if scope_note is None:
         tail = raw.get("props")
         if isinstance(tail, str):
@@ -5086,7 +5086,7 @@ def canonical_concept_props(
             except Exception:
                 tail = None
         if isinstance(tail, Mapping):
-            scope_note = tail.get("scope_note") if "scope_note" in tail else tail.get("scopeNote")
+            scope_note = tail.get("scope_note") or tail.get("scopeNote") or None
     behavior_json = _canonical_behavior_json(raw)
     superseded_by = raw.get("supersededBy") if "supersededBy" in raw else raw.get("superseded_by")
 
