@@ -315,7 +315,6 @@ async def create_point(
         raise HTTPException(status_code=422, detail=str(exc)) from None
     _idem_fp = ""
     _idem_store = None
-    _idem_acquired = False
     if _idem_key:
         _idem_fp = fingerprint_for_write(
             org_id="selfhost",
@@ -325,42 +324,54 @@ async def create_point(
             operation="rest.selfhost.create_point",
             idempotency_key=_idem_key)
         _idem_store = _open_write_idem_store()
-        try:
-            _idem_state, _stored = await asyncio.to_thread(
-                _idem_store.acquire, _idem_fp)
-        except IdempotencyInFlight:
-            raise HTTPException(
-                status_code=409,
-                detail="another request with this idempotency_key is still in flight",
-            ) from None
-        if _idem_state == "resolved":
+        _replayed, _stored = _idem_store.lookup_resolved(_idem_fp)
+        if _replayed:
             return _point_out(_stored)
-        _idem_acquired = True
+
+    def _write_with_idem() -> dict:
+        # Acquire + write + confirm/release run in ONE worker thread so a
+        # cancelled request cannot strand the claim while the write commits.
+        def _create() -> dict:
+            # #4032/#1088: forward caller confidence/authoredBy/credibility as
+            # props — only when supplied (a None would stamp a null property).
+            _author_props: dict = {}
+            if body.confidence is not None:
+                _author_props["confidence"] = body.confidence
+            if body.authoredBy is not None:
+                _author_props["authoredBy"] = body.authoredBy
+            if body.credibility is not None:
+                _author_props["credibility"] = body.credibility
+            return sdk._create_point(
+                content=body.content,
+                kind=body.kind,
+                tags=body.tags,
+                dedup=body.dedup,
+                **_author_props,
+            )
+
+        if not _idem_key:
+            return _create()
+        state, stored = _idem_store.acquire(_idem_fp)
+        if state == "resolved":
+            return stored
+        try:
+            out = _create()
+        except BaseException:
+            _idem_store.release(_idem_fp)
+            raise
+        _idem_store.confirm(_idem_fp, out)
+        return out
+
     try:
-        # #4032/#1088: forward caller confidence/authoredBy/credibility as
-        # props — only when supplied (a None would stamp a null property).
-        _author_props: dict = {}
-        if body.confidence is not None:
-            _author_props["confidence"] = body.confidence
-        if body.authoredBy is not None:
-            _author_props["authoredBy"] = body.authoredBy
-        if body.credibility is not None:
-            _author_props["credibility"] = body.credibility
-        result = sdk._create_point(
-            content=body.content,
-            kind=body.kind,
-            tags=body.tags,
-            dedup=body.dedup,
-            **_author_props,
-        )
-    except Exception as e:  # noqa: BLE001, F841, RUF100
-        if _idem_acquired:
-            await asyncio.to_thread(_idem_store.release, _idem_fp)
+        result = await asyncio.to_thread(_write_with_idem)
+    except IdempotencyInFlight:
+        raise HTTPException(
+            status_code=409,
+            detail="another request with this idempotency_key is still in flight",
+        ) from None
+    except Exception:  # noqa: BLE001, RUF100
         _logger.exception("selfhost create_point failed")
         raise HTTPException(status_code=500, detail="Internal error")  # noqa: B904
-    if _idem_acquired:
-        await asyncio.to_thread(_idem_store.confirm, _idem_fp, result)
-        _idem_acquired = False
     return _point_out(result)
 
 

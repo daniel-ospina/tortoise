@@ -52,7 +52,9 @@ from tortoise.demand import idempotency_fingerprint as _demand_fingerprint
 __all__ = [
     "IDEMPOTENCY_KEY_MAX_LEN",
     "WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S",
+    "WRITE_IDEMPOTENCY_MAX_RECORDS",
     "WRITE_IDEMPOTENCY_STALE_CLAIM_S",
+    "WRITE_IDEMPOTENCY_TTL_S",
     "IdempotencyInFlight",
     "WriteIdempotencyStore",
     "execute_idempotent",
@@ -72,6 +74,14 @@ WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S = 30.0
 
 #: A CLAIMED record older than this is treated as abandoned (process died).
 WRITE_IDEMPOTENCY_STALE_CLAIM_S = 300.0
+
+#: A RESOLVED record is retained for replay for this window (Stripe's documented
+#: v1 idempotency retention is 24 h); expired records are pruned on load/access.
+WRITE_IDEMPOTENCY_TTL_S = 86400.0
+
+#: Hard cap on retained records in one process/ledger; the oldest RESOLVED
+#: records are evicted past this bound (CLAIMED records are never evicted).
+WRITE_IDEMPOTENCY_MAX_RECORDS = 10_000
 
 _STATE_CLAIMED = "claimed"
 _STATE_RESOLVED = "resolved"
@@ -140,18 +150,23 @@ class WriteIdempotencyStore:
                 return existing
             inst = super().__new__(cls)
             inst._initialised = False  # type: ignore[attr-defined]
+            # Initialize UNDER the registry lock so a second caller can never
+            # observe (or return) a half-built instance and race two locks/maps.
+            inst._setup(Path(path))
+            inst._initialised = True  # type: ignore[attr-defined]
             _STORES[resolved] = inst
             return inst
 
     def __init__(self, path: str | Path) -> None:
-        if getattr(self, "_initialised", False):
-            return
-        self.path = Path(path)
+        # All construction is completed atomically in __new__ under _STORES_LOCK.
+        return
+
+    def _setup(self, path: Path) -> None:
+        self.path = path
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._records: dict[str, dict[str, Any]] = {}
         self._load()
-        self._initialised = True
 
     # ── persistence ────────────────────────────────────────────────────────
     def _load(self) -> None:
@@ -159,6 +174,7 @@ class WriteIdempotencyStore:
             raw = self.path.read_text(encoding="utf-8")
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
             return
+        dropped = False
         for line in raw.splitlines():
             line = line.strip()
             if not line:
@@ -166,30 +182,83 @@ class WriteIdempotencyStore:
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
+                dropped = True
                 continue
             if not isinstance(rec, dict):
+                dropped = True
                 continue
             fp = rec.get("fingerprint")
             if not isinstance(fp, str) or not fp:
+                dropped = True
                 continue
             if rec.get("state") == _STATE_RELEASED:
                 self._records.pop(fp, None)
+                dropped = True
             else:
                 self._records[fp] = rec
+        if self._prune_locked(time.time()):
+            dropped = True
+        if dropped:
+            self._rewrite_locked()
+
+    def _rewrite_locked(self) -> None:
+        """Compact the append-only file to the live record set (best effort)."""
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = self.path.with_name(
+                f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                for rec in self._records.values():
+                    fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
+                fh.flush()
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            _logger.warning("write-idempotency ledger compaction failed: %s", exc)
 
     def _append(self, rec: dict[str, Any]) -> None:
         # Persistence is best-effort after the durable graph write has already
         # committed: an unwritable state dir must not turn a successful write
         # into a 500. The in-memory record still serves same-process replay.
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as fh:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(str(self.path),
+                         os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
                 fh.flush()
         except OSError as exc:
             _logger.warning(
                 "write-idempotency ledger append failed (in-memory replay still works): %s",
                 exc)
+
+    @staticmethod
+    def _is_expired(rec: dict[str, Any], now: float) -> bool:
+        if rec.get("state") != _STATE_RESOLVED:
+            return False
+        try:
+            resolved_at = float(rec.get("resolved_at"))
+        except (TypeError, ValueError):
+            return True
+        return (now - resolved_at) >= WRITE_IDEMPOTENCY_TTL_S
+
+    def _prune_locked(self, now: float) -> bool:
+        """Drop expired/over-cap RESOLVED records; never evict a CLAIMED one."""
+        changed = False
+        for fp, rec in list(self._records.items()):
+            if self._is_expired(rec, now):
+                self._records.pop(fp, None)
+                changed = True
+        if len(self._records) > WRITE_IDEMPOTENCY_MAX_RECORDS:
+            resolved = sorted(
+                ((float(r.get("resolved_at") or 0.0), fp)
+                 for fp, r in self._records.items()
+                 if r.get("state") == _STATE_RESOLVED))
+            excess = len(self._records) - WRITE_IDEMPOTENCY_MAX_RECORDS
+            for _ts, fp in resolved[:excess]:
+                self._records.pop(fp, None)
+                changed = True
+        return changed
 
     def _set(self, fp: str, rec: dict[str, Any]) -> None:
         self._records[fp] = rec
@@ -210,6 +279,7 @@ class WriteIdempotencyStore:
                 if wait_s is None else float(wait_s))
         deadline = time.monotonic() + max(0.0, wait)
         with self._condition:
+            self._prune_locked(time.time())
             while True:
                 rec = self._records.get(fingerprint)
                 if rec is None or rec.get("state") == _STATE_RELEASED:
@@ -274,8 +344,18 @@ class WriteIdempotencyStore:
 
     def get(self, fingerprint: str) -> dict[str, Any] | None:
         with self._condition:
+            self._prune_locked(time.time())
             rec = self._records.get(fingerprint)
             return dict(rec) if rec else None
+
+    def lookup_resolved(self, fingerprint: str) -> tuple[bool, Any]:
+        """Fast non-blocking replay lookup: ``(True, result)`` when resolved."""
+        with self._condition:
+            self._prune_locked(time.time())
+            rec = self._records.get(fingerprint)
+            if rec is not None and rec.get("state") == _STATE_RESOLVED:
+                return True, copy.deepcopy(rec.get("result"))
+            return False, None
 
 
 def open_store(root: str | Path | None = None) -> WriteIdempotencyStore:

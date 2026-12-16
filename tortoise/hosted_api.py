@@ -18511,7 +18511,6 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         raise HTTPException(status_code=422, detail=str(exc)) from None
     _idem_fp = ""
     _idem_store = None
-    _idem_acquired = False
     if _idem_key:
         _idem_fp = fingerprint_for_write(
             org_id=org["org_id"],
@@ -18519,19 +18518,11 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             operation="rest.create_point",
             idempotency_key=_idem_key)
         _idem_store = _open_write_idem_store()
-        try:
-            _idem_state, _stored = await asyncio.to_thread(
-                _idem_store.acquire, _idem_fp)
-        except IdempotencyInFlight:
-            raise HTTPException(
-                status_code=409,
-                detail={"error": "idempotency_key_in_flight",
-                        "message": ("another request with this idempotency_key "
-                                    "is still in flight — retry shortly")},
-            ) from None
-        if _idem_state == "resolved":
+        # Fast replay path: an already-resolved key returns the original
+        # response before sdk-open / quota / metering / audit side effects.
+        _replayed, _stored = _idem_store.lookup_resolved(_idem_fp)
+        if _replayed:
             return _point_response_payload(_stored)
-        _idem_acquired = True
 
     # #3773: the SDK open and the quota count are SYNC FalkorDB work too — they
     # go through the #3498 offload seam (graph pool) instead of running on the
@@ -18543,18 +18534,13 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # write graph held 200 Points in 48 minutes while the gate reported a frozen
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
-    try:
-        sdk = await _data_sdk_offloaded(org)
-        # #16385: plain POST /v1/points is record-first (`PointAdded`); when
-        # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
-        # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
-        _point_truth_carried = not bool(body.about_object)
-        cache_fold = await _check_org_limit_off_loop(
-            org, "points", sdk=sdk, truth_carried=_point_truth_carried)
-    except BaseException:
-        if _idem_acquired:
-            await asyncio.to_thread(_idem_store.release, _idem_fp)
-        raise
+    sdk = await _data_sdk_offloaded(org)
+    # #16385: plain POST /v1/points is record-first (`PointAdded`); when
+    # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
+    # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
+    _point_truth_carried = not bool(body.about_object)
+    cache_fold = await _check_org_limit_off_loop(
+        org, "points", sdk=sdk, truth_carried=_point_truth_carried)
 
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
@@ -18563,7 +18549,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         # pinned call cannot freeze the event loop while it runs.
         # `_get_proj()` is inside the worker because its FIRST call opens the
         # projection.
-        def _write_point() -> dict:
+        def _create_point_only() -> dict:
             # #4032: forward the caller's confidence/authoredBy as props —
             # only when SUPPLIED (passing None would stamp a null property
             # onto a point that never asked for one). `sdk.create_point`
@@ -18585,47 +18571,72 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             if body.goalState is not None:
                 _author_props["goalState"] = body.goalState
             with cache_fold_denial_scope(cache_fold):
-                out = sdk._create_point(
+                return sdk._create_point(
                     content=body.content,
                     kind=body.kind,
                     tags=body.tags,
                     dedup=body.dedup,
                     **_author_props,
                 )
-            if body.about_object:
-                # #1643: ID-based edge (never the name-resolution path, which
-                # mints Subject stubs on miss — #334 class).
-                # #3586: `about_object` is an Object handle, so scope the
-                # resolution to the Object label — the label-agnostic union
-                # (id OR eventId across EVERY label) let a client-supplied
-                # value that is a Subject/Event id silently produce
-                # ``(Point)-[:aboutObject]->(Subject)`` (a wrong-label steal).
-                sdk._get_proj().create_about_edge(
-                    out["id"], body.about_object, "aboutObject",
-                    target_label="Object")
-            return out
 
-        result = await asyncio.to_thread(_write_point)
+        def _create_about_edge(out: dict) -> None:
+            if not body.about_object:
+                return
+            # #1643: ID-based edge (never the name-resolution path, which
+            # mints Subject stubs on miss — #334 class).
+            # #3586: `about_object` is an Object handle, so scope the
+            # resolution to the Object label — the label-agnostic union
+            # (id OR eventId across EVERY label) let a client-supplied
+            # value that is a Subject/Event id silently produce
+            # ``(Point)-[:aboutObject]->(Subject)`` (a wrong-label steal).
+            sdk._get_proj().create_about_edge(
+                out["id"], body.about_object, "aboutObject",
+                target_label="Object")
+
+        def _write_with_idem() -> tuple[dict, bool]:
+            # The whole acquire -> write -> confirm/release sequence runs in
+            # ONE worker thread, so cancelling the HTTP coroutine cannot strand
+            # a claim while the thread may still commit the write.
+            if not _idem_key:
+                out = _create_point_only()
+                _create_about_edge(out)
+                return out, False
+            state, stored = _idem_store.acquire(_idem_fp)
+            if state == "resolved":
+                return stored, True
+            try:
+                out = _create_point_only()
+            except BaseException:
+                _idem_store.release(_idem_fp)
+                raise
+            # Point is committed: confirm BEFORE the optional about edge so an
+            # edge failure cannot release the claim and let a retry mint a
+            # duplicate Point under the same key.
+            _idem_store.confirm(_idem_fp, out)
+            _create_about_edge(out)
+            return out, False
+
+        result, _idem_replayed = await asyncio.to_thread(_write_with_idem)
+    except IdempotencyInFlight:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "idempotency_key_in_flight",
+                    "message": ("another request with this idempotency_key "
+                                "is still in flight — retry shortly")},
+        ) from None
     except HTTPException:
-        if _idem_acquired:
-            await asyncio.to_thread(_idem_store.release, _idem_fp)
         raise
     except QuotaExceededError as e:
-        if _idem_acquired:
-            await asyncio.to_thread(_idem_store.release, _idem_fp)
         raise HTTPException(
             status_code=402,
             detail=quota_refusal_payload(e),
         ) from None
     except Exception:
-        if _idem_acquired:
-            await asyncio.to_thread(_idem_store.release, _idem_fp)
         import logging
         logging.getLogger("tortoise.api").exception("create_point failed")
         raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
-    if _idem_acquired:
-        await asyncio.to_thread(_idem_store.confirm, _idem_fp, result)
-        _idem_acquired = False
+    if _idem_replayed:
+        return _point_response_payload(result)
     # Dreaming (#85): enqueue the new point's dirty roots for background EP
     # stabilization (non-blocking — fast path is never gated on the dream).
     # C5 (#2114, sweep parity): the enqueue rides the WRITTEN graph — a

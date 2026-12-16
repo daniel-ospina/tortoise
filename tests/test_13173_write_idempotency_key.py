@@ -17,6 +17,8 @@ Contract pinned here:
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import threading
 import time
 from unittest import mock
@@ -26,6 +28,12 @@ import pytest
 from tortoise import mcp_server as mcp
 from tortoise.embeddings import EMBEDDING_DIM
 from tortoise.sdk import TortoiseSDK
+from tortoise.write_idempotency import (
+    IdempotencyInFlight,
+    execute_idempotent,
+    fingerprint_for_write,
+    open_store,
+)
 
 _EMBED_PATCH = "tortoise.embeddings.compute_embedding"
 _DIM = EMBEDDING_DIM if isinstance(EMBEDDING_DIM, int) else 384
@@ -206,8 +214,8 @@ def test_unkeyed_calls_preserve_existing_semantics(mcp_sdk):
 # ── (e) REST POST /v1/points honors body field + header ──────────────────
 
 @pytest.fixture
-def hosted_client(tmp_path, monkeypatch):
-    """Hosted API TestClient over an isolated embedded graph + ledger."""
+def hosted_env(tmp_path, monkeypatch):
+    """Hosted API app over an isolated embedded graph + ledger."""
     import tortoise.hosted_api as ha
 
     monkeypatch.setenv("TORTOISE_DB_URI", "")
@@ -234,12 +242,19 @@ def hosted_client(tmp_path, monkeypatch):
     }
     ha.app.dependency_overrides[ha.get_current_org] = lambda: dict(team)
     try:
-        from tests._verdict import verdict_client
-        with verdict_client(ha.app) as tc:
-            yield tc, db_path
+        yield ha, db_path, team
     finally:
         ha.app.dependency_overrides.clear()
         ha._FALLBACK_KEEPALIVE.clear()
+
+
+@pytest.fixture
+def hosted_client(hosted_env):
+    """Hosted API TestClient over an isolated embedded graph + ledger."""
+    ha, db_path, _team = hosted_env
+    from tests._verdict import verdict_client
+    with verdict_client(ha.app) as tc:
+        yield tc, db_path
 
 
 def test_rest_create_point_honors_idempotency_key_and_header(hosted_client):
@@ -276,6 +291,185 @@ def test_rest_create_point_honors_idempotency_key_and_header(hosted_client):
         assert _point_count(sdk) == 2, "REST keyed replays minted extra Points"
     finally:
         sdk.close()
+
+
+def test_hosted_rest_cancelled_keyed_write_settles_claim_and_replays(hosted_env, monkeypatch):
+    """A cancelled HTTP coroutine must not strand the claim while the worker
+    thread still commits the write; replay returns the original id."""
+    import httpx
+
+    ha, _db_path, _team = hosted_env
+    original = ha.TortoiseSDK._create_point
+    calls: list[int] = []
+
+    def _slow(self, *args, **kwargs):
+        calls.append(1)
+        time.sleep(0.35)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "_create_point", _slow)
+
+    async def _run():
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport,
+                                     base_url="http://test") as ac:
+            task = asyncio.create_task(ac.post(
+                "/v1/points",
+                json={"content": "cancelled keyed point", "dedup": False,
+                      "idempotency_key": "cancel-key"}))
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, httpx.HTTPError):
+                await task
+            # Let the worker thread finish the committed write + confirm.
+            await asyncio.sleep(0.8)
+            r1 = await ac.post(
+                "/v1/points",
+                json={"content": "cancelled keyed point", "dedup": False,
+                      "idempotency_key": "cancel-key"})
+            r2 = await ac.post(
+                "/v1/points",
+                json={"content": "cancelled keyed point", "dedup": False,
+                      "idempotency_key": "cancel-key"})
+            return r1, r2
+
+    r1, r2 = asyncio.run(_run())
+    assert r1.status_code == 200, r1.text
+    assert r2.status_code == 200, r2.text
+    assert r1.json()["id"] == r2.json()["id"]
+    assert len(calls) == 1, "replay after cancellation re-ran the write"
+    sdk = ha._make_sdk(namespace="team-001")
+    try:
+        assert _point_count(sdk) == 1
+    finally:
+        sdk.close()
+
+
+def test_hosted_rest_about_edge_failure_keeps_key_bound_to_point(
+        hosted_client, monkeypatch):
+    """The Point is committed before the optional about edge; an edge failure
+    must not release the claim and let a retry mint a second Point."""
+    from tortoise.projection import FalkorProjection
+
+    client, _db_path = hosted_client
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("synthetic about-edge failure")
+
+    monkeypatch.setattr(FalkorProjection, "create_about_edge", _boom)
+    r1 = client.post("/v1/points", json={
+        "content": "edge failure point", "dedup": False,
+        "about_object": "obj-missing", "idempotency_key": "edge-key"})
+    assert r1.status_code == 500, r1.text
+    r2 = client.post("/v1/points", json={
+        "content": "edge failure point", "dedup": False,
+        "about_object": "obj-missing", "idempotency_key": "edge-key"})
+    assert r2.status_code == 200, r2.text
+    r3 = client.post("/v1/points", json={
+        "content": "edge failure point", "dedup": False,
+        "about_object": "obj-missing", "idempotency_key": "edge-key"})
+    assert r3.status_code == 200, r3.text
+    assert r2.json()["id"] == r3.json()["id"]
+
+    import tortoise.hosted_api as ha
+    sdk = ha._make_sdk(namespace="team-001")
+    try:
+        assert _point_count(sdk) == 1, "about-edge failure allowed a duplicate Point"
+    finally:
+        sdk.close()
+
+
+def test_selfhost_rest_create_point_honors_idempotency_key(monkeypatch, tmp_path):
+    import importlib
+
+    from starlette.testclient import TestClient
+
+    monkeypatch.setenv("TORTOISE_DB_URI", "")
+    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "rest.db"))
+    monkeypatch.setenv("TORTOISE_WRITE_IDEMPOTENCY_DIR", str(tmp_path / "idem"))
+    monkeypatch.setenv("TORTOISE_API_KEY", "")
+    monkeypatch.setenv("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+    from tortoise import selfhost
+    from tortoise import selfhost_api as _selfhost_api
+    _selfhost_api._SELFHOST_KEEPALIVE.clear()
+    importlib.reload(selfhost)
+    with TestClient(selfhost.app) as tc:
+        r1 = tc.post("/v1/points", json={
+            "content": "selfhost keyed", "dedup": False,
+            "idempotency_key": "sh-key"})
+        r2 = tc.post("/v1/points", json={
+            "content": "selfhost keyed", "dedup": False,
+            "idempotency_key": "sh-key"})
+        assert r1.status_code == 200, r1.text
+        assert r2.status_code == 200, r2.text
+        assert r1.json()["id"] == r2.json()["id"]
+        r3 = tc.post(
+            "/v1/points",
+            json={"content": "selfhost header", "dedup": False},
+            headers={"X-Idempotency-Key": "sh-header"})
+        r4 = tc.post(
+            "/v1/points",
+            json={"content": "selfhost header", "dedup": False},
+            headers={"X-Idempotency-Key": "sh-header"})
+        assert r3.status_code == 200, r3.text
+        assert r4.status_code == 200, r4.text
+        assert r3.json()["id"] == r4.json()["id"]
+        assert r1.json()["id"] != r3.json()["id"]
+
+
+def test_ledger_stores_fingerprint_not_raw_key_and_scopes_are_isolated(tmp_path):
+    ledger = open_store(tmp_path / "idem")
+    calls: list[str] = []
+
+    def _write(label):
+        calls.append(label)
+        return {"id": label}
+
+    key = "super-secret-client-key"
+    r1 = execute_idempotent(
+        org_id="org-1", graph_id="graph-1", operation="op-a",
+        idempotency_key=key, write_fn=lambda: _write("a"), store=ledger)
+    r2 = execute_idempotent(
+        org_id="org-1", graph_id="graph-1", operation="op-a",
+        idempotency_key=key, write_fn=lambda: _write("a2"), store=ledger)
+    assert r1 == r2 == {"id": "a"}
+    assert calls == ["a"]
+
+    # Different graph / org / operation are distinct scopes.
+    r3 = execute_idempotent(
+        org_id="org-1", graph_id="graph-2", operation="op-a",
+        idempotency_key=key, write_fn=lambda: _write("b"), store=ledger)
+    r4 = execute_idempotent(
+        org_id="org-2", graph_id="graph-1", operation="op-a",
+        idempotency_key=key, write_fn=lambda: _write("c"), store=ledger)
+    r5 = execute_idempotent(
+        org_id="org-1", graph_id="graph-1", operation="op-b",
+        idempotency_key=key, write_fn=lambda: _write("d"), store=ledger)
+    assert [r3["id"], r4["id"], r5["id"]] == ["b", "c", "d"]
+    assert calls == ["a", "b", "c", "d"]
+
+    text = ledger.path.read_text(encoding="utf-8")
+    assert key not in text, "raw idempotency_key leaked into the ledger"
+    fp = fingerprint_for_write(
+        org_id="org-1", graph_id="graph-1", operation="op-a",
+        idempotency_key=key)
+    assert fp in text
+    assert (ledger.path.stat().st_mode & 0o777) == 0o600
+
+
+def test_inflight_wait_bound_refuses_without_minting(tmp_path):
+    ledger = open_store(tmp_path / "idem")
+    fp = fingerprint_for_write(
+        org_id="org-1", graph_id="graph-1", operation="op",
+        idempotency_key="in-flight-key")
+    state, _ = ledger.acquire(fp)
+    assert state == "acquired"
+    with pytest.raises(IdempotencyInFlight):
+        ledger.acquire(fp, wait_s=0.05)
+    assert ledger.release(fp) is True
+    state, _ = ledger.acquire(fp, wait_s=0.05)
+    assert state == "acquired"
+    ledger.release(fp)
 
 
 # ── (f) wait-bound retry safety for keyed writes ─────────────────────────
