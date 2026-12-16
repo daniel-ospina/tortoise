@@ -870,16 +870,21 @@ async def post_relations_link(
     plan_meaning = plan_meanings[0] if plan_meanings else None
     is_structural = pred in _STRUCTURAL_PREDICATES or ("structural" in plan_paths and not req.operator)
     declared_direction = _declared_direction_for(pred)
+    # The DECLARED direction, independent of what the caller asked for: the
+    # structural arm below refuses an explicit direction that disagrees with it,
+    # so that check cannot be satisfied by echoing the caller's own value back.
+    resolved_direction = _direction_for(
+        req.label or pred,
+        pred,
+        semantics=plan_meaning,
+        declared=plan_meaning,
+        declared_direction=declared_direction,
+    )
     if req.direction is not None:
+        declared_resolved_direction = resolved_direction
         resolved_direction = req.direction
     else:
-        resolved_direction = _direction_for(
-            req.label or pred,
-            pred,
-            semantics=plan_meaning,
-            declared=plan_meaning,
-            declared_direction=declared_direction,
-        )
+        declared_resolved_direction = resolved_direction
 
     # Never accept parameters the selected writer cannot record. These predicates
     # are always operator-mediated, so an explicit operator=False is refused
@@ -900,11 +905,11 @@ async def post_relations_link(
                 status_code=422,
                 detail="Structural relations do not accept label, confidence, or weight.",
             )
-        if req.direction is not None and req.direction != resolved_direction:
+        if req.direction is not None and req.direction != declared_resolved_direction:
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    f"Structural relation {pred!r} has direction {resolved_direction!r}; "
+                    f"Structural relation {pred!r} has direction {declared_resolved_direction!r}; "
                     f"{req.direction!r} is not supported."
                 ),
             )
