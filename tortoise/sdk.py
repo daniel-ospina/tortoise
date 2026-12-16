@@ -6427,17 +6427,18 @@ def _deleted_point_payload(id: str) -> dict:
 # caller prop of that name binds the timestamp parameter and forges the
 # record's envelope `ts` (#2296 review). The caller-prop live/replay residue
 # for these names generally is #8553.
-_JOURNAL_ENVELOPE_KEYS = (
-    "type", "id", "point", "payload",
-    "event_id", "ts", "recorded_ts", "initiated_by", "projection_version",
-    # ``seq`` is a journal POSITION, not a tenant property (#12894). It is the
-    # name `record_projection._carried_position` reads to decide a record's
-    # ordinal, and `record_projection.ENVELOPE_KEYS` already declares it an
-    # `_emit_event`-owned envelope name — it is reserved here too so no caller
-    # prop can put one on a line. See `_RESERVED_ENVELOPE_PROPS` for the
-    # collision this closes.
-    "seq", "_skos_inferred",
+from tortoise.record_projection import (  # noqa: E402
+    JOURNAL_ENVELOPE_KEYS as _JOURNAL_ENVELOPE_KEYS,
 )
+
+# The canonical declaration lives in `record_projection.JOURNAL_ENVELOPE_KEYS`
+# (imported above): one tuple shared by the journal, the record projection, and
+# the graph fold. ``seq`` is a journal POSITION, not a tenant property (#12894).
+# It is the name `record_projection._carried_position` reads to decide a
+# record's ordinal, and `record_projection.ENVELOPE_KEYS` already declares it an
+# `_emit_event`-owned envelope name — it is reserved here too so no caller prop
+# can put one on a line. See `_RESERVED_ENVELOPE_PROPS` for the collision this
+# closes.
 
 #: Every `_emit_event` ENVELOPE name a caller prop must not be able to set —
 # that is `_JOURNAL_ENVELOPE_KEYS` minus ``id``, which is deliberately absent:
