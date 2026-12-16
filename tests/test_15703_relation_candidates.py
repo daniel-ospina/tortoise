@@ -270,6 +270,43 @@ def test_s2_decision_seam_relation_choose_and_suggest_relation_fallbacks(sdk_fac
         sdk.close()
 
 
+def test_upward_ancestors_excludes_transitive_descendants(sdk_factory):
+    """The oracle's candidate kinds walk UP only — never into a descendant.
+
+    ``expand_kind`` is the registry's MEMBERSHIP closure (ancestors AND
+    descendants AND equivalents). The downward half must be removed with the
+    registry's own DOWN-ONLY closure (``read_filter_kinds``), not
+    ``get_subclasses`` (direct children only): a depth-≥2 descendant leaked in
+    as a fake ancestor and made the oracle offer a relation declared only for
+    that descendant.
+    """
+    sdk = sdk_factory()
+    try:
+        from tortoise.domain_loader import _get_registry
+        from tortoise.relation_candidates import (
+            _upward_ancestors,
+            legal_relation_candidates,
+        )
+
+        registry = _get_registry()
+        anc = _upward_ancestors("core:Object", "Object", registry)
+        # `venture:condition` reaches `core:Object` through
+        # `product-strategy:requirement` (depth ≥ 2): it is a DESCENDANT.
+        assert "venture:condition" not in anc
+        assert "product-strategy:requirement" not in anc
+        # Upward inheritance (the contract the oracle exists to honour) is kept.
+        assert "core:indicator" in _upward_ancestors("dev:doraMetric", "Object", registry)
+
+        # End-to-end: `gatedBy` (`venture:tranche -> venture:condition`) must not
+        # be offered for a target that is a plain `core:Object`.
+        tranche = sdk.create_entity("object", "Seed tranche", objectKind="venture:tranche")["node"]["id"]
+        obj = sdk.create_entity("object", "Plain thing", objectKind="core:Object")["node"]["id"]
+        res = legal_relation_candidates(sdk, tranche, obj)
+        assert "gatedBy" not in res["legal_ids"]
+    finally:
+        sdk.close()
+
+
 def test_draft_target_lowercase_layers_normalize_to_canonical_layers(sdk_factory):
     sdk = sdk_factory()
     try:
