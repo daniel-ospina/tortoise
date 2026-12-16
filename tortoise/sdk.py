@@ -349,7 +349,7 @@ from .session_source_display import (
     SESSION_SOURCE_SUMMARY_PREFIX as _SESSION_SOURCE_SUMMARY_PREFIX,
 )
 from .security import redact_secrets
-from .skos_kind_resolver import _normalize_type_ids
+from .skos_kind_resolver import _normalize_type_ids, normalize_kind_aliases
 import threading
 from datetime import UTC
 
@@ -68920,6 +68920,12 @@ class TortoiseSDK:
             # is not the vector is ever dropped — the status fold, the `EntityMutated`
             # journal (its `state` is built from the same per-label dict, so replay cannot
             # re-add the vector) and the return read all run as before.
+            # #16207: collapse snake_case kind aliases onto the canonical
+            # camelCase node property AFTER the label-owned guards above have
+            # seen the caller's original spelling (e.g. the #5140
+            # `document_kind` second-home refusal), so the live write, the
+            # journaled state, and every replay path agree on one property.
+            normalize_kind_aliases(props)
             _props_base = props
             if _ue_cache_denial is not None:
                 # #16385 Slice 2: commit EntityMutated / PointRevised to the
@@ -74823,7 +74829,18 @@ class TortoiseSDK:
                 # spelling another Source now claims. Two unregistered owners
                 # of one URL stay ambiguous rather than minting a third.
                 from tortoise.projection.entities import _resolve_source_stub
-                source, _, _, _ = _resolve_source_stub(graph, url, registration=True)
+                resolved_url = url
+                # An ID spelling resolves through the recorded owner's URL, and
+                # must never claim a different resident owner (#16455).
+                if url.startswith(SOURCE_ID_PREFIX):
+                    row = self._record_source_for_url(url, allow_id=True)
+                    if row:
+                        stored = normalize_source_url(row["url"])
+                        live = resolve_source(graph, url)
+                        if live.exists and normalize_source_url(live.url) != stored:
+                            raise ValueError("Source ID conflicts with a registered URL")
+                        resolved_url = stored
+                source, _, _, _ = _resolve_source_stub(graph, resolved_url, registration=True)
                 if not source.id:
                     raise ValueError("Ambiguous Source URL")
                 return source, None
@@ -74859,12 +74876,14 @@ class TortoiseSDK:
                 raise ValueError("Source identity changed during resolution")
             yield current
 
-    def _record_source_for_url(self, url: str, *, allow_id=False):
+    def _record_source_for_url(self, url: str, *, allow_id=False, id_only=False):
         """Resolve an evicted registration in the same scope as the writer.
 
         A newly minted local ID need not be the record's key. A canonical
         URL may also be ambiguous on a legacy store. The anchored reader
-        rejects a second row rather than changing either Source.
+        rejects a second row rather than changing either Source. ``id_only``
+        looks up the identity key alone, so an opaque ID spelling that also
+        equals another row's URL cannot address the wrong owner (#16455).
         """
         from contextlib import closing
 
@@ -74878,9 +74897,11 @@ class TortoiseSDK:
         if not tenant:
             return None
         with closing(open_record()) as conn:
-            row = _read_row(conn, org_id=tenant[0], graph_id=tenant[1], table="source",
-                            key_column="canonical_url", key=normalize_source_url(url))
-            if not row and allow_id:
+            row = None
+            if not id_only:
+                row = _read_row(conn, org_id=tenant[0], graph_id=tenant[1], table="source",
+                                key_column="canonical_url", key=normalize_source_url(url))
+            if not row and (allow_id or id_only):
                 row = _read_row(conn, org_id=tenant[0], graph_id=tenant[1], table="source",
                                 key_column="node_key", key=url)
             return row
@@ -74933,7 +74954,7 @@ class TortoiseSDK:
             # (`update_knowledge`); the recorded owner id still addresses the
             # row. `_resolve_source_stub` supplies that id from the Meta pin
             # even when the cache node is evicted (#16378).
-            prior = self._record_source_for_url(source.id, allow_id=True)
+            prior = self._record_source_for_url(source.id, id_only=True)
         if not prior:
             return source, kind, concept, ingested, None
 
@@ -75550,8 +75571,10 @@ class TortoiseSDK:
 
         Writes ``credibilityTier`` only; never touches ``sourceKind`` (legacy
         type strings are preserved). Mirrors to ``sourceKind`` when it is
-        already a tier-form (keeps the dual-write invariant). Dirty-marks the
-        inheritance gate + clears the reliability cache.
+        already a tier-form (keeps the dual-write invariant) and moves that
+        tier's inferred Concept with it (#16455), preserving any explicit
+        non-tier ``kindConceptId``. Dirty-marks the inheritance gate + clears
+        the reliability cache.
         """
         from tortoise.source_credibility import TIER_PRIORS, canonical_tier
 
@@ -75563,6 +75586,21 @@ class TortoiseSDK:
                 f"(gold/high/medium/low/unverified)"
             )
         proj = self._get_proj()
+
+        def _tier_concept_state(skind, concept):
+            """Mirror a tier-form sourceKind's tier-default Concept (#16455)."""
+            if skind not in TIER_PRIORS:
+                return {}
+            old_cid = proj._resolve_live_kind_concept_id(
+                skind, entity_label="Source", fallback_to_other=False)
+            if isinstance(concept, str) and concept.strip() and concept != old_cid:
+                return {}
+            new_cid = proj._resolve_live_kind_concept_id(
+                tier, entity_label="Source", fallback_to_other=False)
+            if isinstance(new_cid, str) and new_cid.strip():
+                return {"kindConceptId": new_cid.strip()}
+            return {}
+
         with self._locked_source(url) as source:
             _tier_denial = _published_cache_fold_denial()
             if _tier_denial is not None:
@@ -75592,6 +75630,7 @@ class TortoiseSDK:
                 state: dict = {"credibilityTier": tier}
                 if skind in TIER_PRIORS:
                     state["sourceKind"] = tier
+                    state.update(_tier_concept_state(skind, concept))
                 seed = {"url": url, "sourceKind": skind, "kindConceptId": concept, "ingestedAt": ingested}
                 committed = self._journal_entity_mutation(
                     "Source", source_id, "revise", state=state, provenance={"source_trust": seed})
@@ -75615,9 +75654,7 @@ class TortoiseSDK:
             state = {"credibilityTier": tier}
             if skind in TIER_PRIORS:
                 state["sourceKind"] = tier
-            # As in the legacy setter, trust changes the tier fields
-            # only. An assigned Concept may equal an intermediate tier's
-            # default. Equality cannot establish that it was inferred.
+                state.update(_tier_concept_state(skind, concept))
             # A Point's extractedFrom may be the only creator. Include the
             # identity needed to materialize that stub before replaying the
             # patch, without overwriting a registered Source's metadata.

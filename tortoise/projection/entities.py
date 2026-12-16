@@ -9853,15 +9853,14 @@ class _EntityHandlers:
         pref_label = ev.get("pref_label") or ev.get("prefLabel") or slug
         if not _writable_id(pref_label):
             return 0
-        scheme_role = ev.get("scheme_role") or ev.get("schemeRole") or "topic"
-        # ⛔ ON MATCH must not re-type the node with a DEFAULT (#16015 review P2).
-        # `scheme_role` is the CREATE value, so it falls back to "topic" — but a
-        # `ConceptCreated` replayed over an existing concept that omits the field
-        # (`scheme_role` is derivable from `scheme_id`, so omitting it is reasonable)
-        # would then rewrite a `kind` as a `topic`. `ConceptCache.apply_event` falls
-        # back to the SCHEME's own role instead, so the two hydration routes disagreed
-        # about the same concept. Only a STATED value may overwrite on match.
-        scheme_role_stated = ev.get("scheme_role") or ev.get("schemeRole")
+        # ⛔ Both ON CREATE and ON MATCH respect the scheme's role (#16015, #16039).
+        # When `scheme_role` / `schemeRole` is omitted, derive it on ON CREATE
+        # from the existing `:ConceptScheme {id: $scheme_id}` node's `role`
+        # (falling back to "topic" only when the scheme has no role / does not
+        # exist), matching `ConceptCache.apply_event` so `load_from_graph` and
+        # `from_events` agree on first create. On MATCH, only a STATED value may
+        # overwrite an existing concept's `schemeRole`.
+        scheme_role_stated = ev.get("scheme_role") or ev.get("schemeRole") or None
         alt_labels = self._skos_alt_labels(ev.get("alt_labels", ev.get("altLabels")))
         status = ev.get("status") or "live"
         pack_id = ev.get("pack_id") or ev.get("packId")
@@ -9876,8 +9875,10 @@ class _EntityHandlers:
         # Note: deliberately NEVER set `embedding` on FalkorDB :Concept nodes (#15781).
         r = self._write_taxonomy(
             self.g,
+            "OPTIONAL MATCH (s:ConceptScheme {id:$scheme_id}) "
+            "WITH coalesce($scheme_role_stated, s.role, 'topic') AS resolved_role "
             "MERGE (c:Concept {id:$id}) "
-            "ON CREATE SET c.id=$id, c.schemeId=$scheme_id, c.schemeRole=$scheme_role, "
+            "ON CREATE SET c.id=$id, c.schemeId=$scheme_id, c.schemeRole=resolved_role, "
             "              c.slug=$slug, c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
             "              c.status=$status, c.origin=$origin, c.packId=$pack_id, "
             "              c.definition=$definition, c.scopeNote=$scope_note, "
@@ -9895,7 +9896,6 @@ class _EntityHandlers:
             {
                 "id": cid,
                 "scheme_id": scheme_id,
-                "scheme_role": scheme_role,
                 "scheme_role_stated": scheme_role_stated,
                 "slug": slug,
                 "pref_label": pref_label,

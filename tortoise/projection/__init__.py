@@ -22090,10 +22090,21 @@ class FalkorProjection(
             # this method's module-facing notes). ``relations_selected`` reports the
             # plan's own size beside it, so the two are told apart rather than
             # conflated.
+            planned_concept_ids = sorted(
+                {key for label, key in plan.node_keys() if label == "Concept"}
+            )
             nodes_written = self._count_projected(
                 "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) "
                 "RETURN count(n)",
                 {"labels": sorted(NODE_TABLES)})
+            if planned_concept_ids:
+                # #16039 (#16198): a directly constructed RecordView can place
+                # Concept nodes in view.nodes alongside NODE_TABLES rows. Count
+                # only the planned Concept ids so direct views reconcile against
+                # plan.node_keys() without double-counting dedicated skos_concepts.
+                nodes_written += self._count_projected(
+                    "MATCH (c:Concept) WHERE c.id IN $ids RETURN count(c)",
+                    {"ids": planned_concept_ids})
             relations_written = self._count_projected(
                 "MATCH ()-[r]->() RETURN count(r)", None)
         except BaseException:
