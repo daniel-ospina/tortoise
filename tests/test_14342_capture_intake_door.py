@@ -254,6 +254,65 @@ def test_the_entry_gates_run_before_the_acceptance(
         "a turn refused by an ENTRY gate must not be queued either")
 
 
+def test_a_gate_refusal_from_the_saturated_door_still_records_last_error(
+    monkeypatch: pytest.MonkeyPatch, intake,
+) -> None:
+    """⛔ THE OUTER FAILURE ACCOUNTING MUST STILL RUN (#14707 review).
+
+    Python does not route an exception raised inside an `except` clause to
+    sibling handlers of the same `try`. While the capacity conversion lived
+    inside `except HTTPException`, the `gate_only` preflight and the 202's
+    accept ran OUTSIDE the outer `except` pair — so a 409/402 from the gates
+    never reached `_record_capture_last_error` (the dashboard's failure sub-line
+    stayed blank) and an unexpected gate fault never reached
+    `record_hosted_fault`. The conversion is hoisted into the `try` body; this
+    pins that the two facts are recorded again — and that the server-condition
+    503 is STILL exempt, which is the arm that was dead code before.
+
+    MUTATION THAT REDS THIS: move the gate preflight back inside an `except`
+    clause and `recorded` is empty.
+    """
+    _saturated(monkeypatch)
+    recorded: list[tuple] = []
+    monkeypatch.setattr(
+        ha, "_record_capture_last_error",
+        lambda org_id, harness, detail: recorded.append((org_id, harness, detail)))
+
+    async def _no_harness(_org, _sid):
+        return None
+
+    monkeypatch.setattr(ha, "_stored_session_harness", _no_harness)
+
+    async def _recording_off(_org):
+        return (False, "team", {})
+
+    monkeypatch.setattr(ha, "_session_recording_allowed_off_loop",
+                        _recording_off)
+    monkeypatch.setattr(ha, "_capture_session_impl", _REAL_IMPL)
+    with pytest.raises(ha.HTTPException) as excinfo:
+        asyncio.run(ha.capture_session(_body(12), None, _org()))
+    assert excinfo.value.status_code == 409
+    assert recorded, (
+        "the entry-gate refusal on a saturated door reached the caller but was "
+        "never recorded on the org's last-error slot — the outer handler did "
+        "not run because the refusal was raised from inside an except clause")
+
+    # …and the intake's OWN 503 stays exempt (a SERVER condition, not the org's)
+    recorded.clear()
+    monkeypatch.setattr(ha, "_capture_session_impl", _gates_pass_impl)
+
+    def _broken(_org, _payload):
+        raise ci.IntakeStoreUnavailable("graph down")
+
+    monkeypatch.setattr(ha, "_capture_intake_accept_sync", _broken)
+    with pytest.raises(ha.HTTPException) as excinfo2:
+        asyncio.run(ha.capture_session(_body(13), None, _org()))
+    assert excinfo2.value.status_code == 503
+    assert recorded == [], (
+        "the intake's 503 was painted on the org's dashboard as a capture "
+        "failure — the handler's own exemption is dead again")
+
+
 def test_the_rollback_switch_restores_the_refusal(
     monkeypatch: pytest.MonkeyPatch, intake,
 ) -> None:

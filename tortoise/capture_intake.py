@@ -118,6 +118,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -1411,7 +1412,14 @@ class CaptureIntake:
         try:
             n = int(self.store.rearm_failed(float(self.now())))
         except Exception:  # noqa: BLE001, RUF100 - a re-arm failure must not stop a drain
+            # ⛔ COUNTED **AND** LOGGED (#14707 review): the counter is what an
+            # operator reads on `/health`, the log line is what says WHY. A
+            # silent return here left the two facts indistinguishable from
+            # "nothing was due".
             self.counters.rearm_failures += 1
+            logging.getLogger(__name__).warning(
+                "capture intake re-arm failed — parked rows stay parked until "
+                "the store answers", exc_info=True)
             return 0
         self.counters.rearmed += n
         return n

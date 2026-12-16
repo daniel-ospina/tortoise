@@ -26377,10 +26377,24 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
         # #3060: reserve ADMISSION before ANY state is written. Reserving (not
         # merely checking) bounds the queue under a concurrent burst, and a
         # 429 here cannot leave a half-created Session behind.
+        _capacity_exc: HTTPException | None = None
         try:
             slot = _reserve_capture_slot(
                 _capture_session_key(org, _resolved_session_id))
-        except HTTPException as _capacity_exc:
+        except HTTPException as exc:
+            _capacity_exc = exc
+        # ⛔ NOT AN `except` CLAUSE BODY, AND THAT IS LOAD-BEARING (#14707
+        # review): Python does not route an exception raised INSIDE an `except`
+        # clause to sibling handlers of the same `try`. Converting the capacity
+        # refusal inside `except HTTPException` therefore put BOTH the
+        # `gate_only` preflight and `_capture_accept_into_intake` outside the
+        # outer handlers — so a 402/409 from the gates skipped
+        # `_record_capture_last_error` (the dashboard never saw it), an
+        # unexpected gate fault skipped `record_hosted_fault`, and the 503 this
+        # door raises for an unwritable intake skipped the very exemption
+        # written for it below (a dead condition). Hoisting the decision into the
+        # `try` BODY puts them back under the one handler pair.
+        if _capacity_exc is not None:
             # ── #14342: OVER THE CEILING IS NOT A REFUSAL ANY MORE ────────────
             # The old shape pushed the turn back onto the client, whose second
             # producer parked a recovery copy nothing ever drained. Accept it
@@ -26408,7 +26422,7 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                 # disagree — `mcp_server.py` counts only `_is_capture_capacity_refusal`.
                 if _is_capture_capacity_refusal(_capacity_exc):
                     _count_capacity_refusal()
-                raise
+                raise _capacity_exc
             # ⛔ THE ENTRY GATES RUN BEFORE THE ACCEPTANCE (#14707 review P1).
             # `_reserve_capture_slot` is the FIRST thing this handler does, so
             # converting its refusal here would answer `202 accepted` to an org
