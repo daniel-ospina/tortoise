@@ -753,6 +753,10 @@ def test_ep_never_traverses_skos_edges() -> None:
     # The third mechanism is STORED as IMPL (`MECHANISM_REL_TYPES`), so it passes too.
     assert mechanism_rel_type("coherence") in EP_TRAVERSAL_RELS
     assert _validate_ep_rel(mechanism_rel_type("coherence")) == "IMPL"
+    # An admitted `is_operator=true` operator with missing `op_type` (None) defaults
+    # to IMPL rather than interpolating `None` or aborting the EP run.
+    assert mechanism_rel_type(None) == "IMPL"
+    assert _validate_ep_rel(mechanism_rel_type(None)) == "IMPL"
     for rel in SKOS_INERT_RELS:
         with pytest.raises(ValueError, match="SKOS-inert"):
             _validate_ep_rel(rel)
@@ -805,3 +809,20 @@ def test_ep_never_traverses_skos_edges() -> None:
     engine.run(["p1"])
     p3_row = proj.g.ro_query("MATCH (p:Point {id:'p3'}) RETURN p.ep_alpha, p.ep_beta").result_set
     assert p3_row == [[1.0, 1.0]]
+
+    # An admitted `is_operator: true` operator with missing `op_type` (None) must
+    # still propagate to completion without aborting on `_validate_ep_rel(None)`.
+    _raw_write(
+        proj,
+        "CREATE (:Point {id:'op_notype', content:'op', status:'live', is_operator:true, weight:0.8}), "
+        "       (:Point {id:'p4', content:'p4', status:'live', ep_alpha:1.0, ep_beta:1.0})",
+    )
+    _raw_write(
+        proj,
+        "MATCH (op:Point {id:'op_notype'}), (p1:Point {id:'p1'}), (p4:Point {id:'p4'}) "
+        "CREATE (op)-[:IMPL {role:'src', msg_alpha:0.0, msg_beta:0.0}]->(p1) "
+        "CREATE (op)-[:IMPL {role:'tgt', msg_alpha:0.0, msg_beta:0.0}]->(p4)",
+    )
+    engine.run(["p1"])
+    p4_row = proj.g.ro_query("MATCH (p:Point {id:'p4'}) RETURN p.ep_alpha, p.ep_beta").result_set
+    assert p4_row and p4_row[0][0] > 1.0

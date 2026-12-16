@@ -79,10 +79,13 @@ MECHANISM_REL_TYPES: dict[str, str] = {
 }
 
 
-def mechanism_rel_type(op_type: str) -> str:
+def mechanism_rel_type(op_type: str | None) -> str:
     """The REL TYPE a mechanism is stored as (an unknown mechanism keeps its own
     spelling: the historical fallback is IMPL's potential, and a legacy op_type
-    that reached a factor was stored under its own name)."""
+    that reached a factor was stored under its own name; a missing ``op_type``
+    on an admitted ``is_operator=true`` node defaults to ``IMPL``)."""
+    if op_type is None:
+        return "IMPL"
     return MECHANISM_REL_TYPES.get(op_type, op_type)
 
 
