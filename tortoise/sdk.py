@@ -19114,7 +19114,14 @@ class TortoiseSDK:
         if pg_stack is None:
             pg_stack = []
             self._pg_scope_stack = pg_stack
-        pg_holder = {"conn": None, "cur": None, "org_id": None}
+        pg_holder = {"conn": None, "cur": None, "org_id": None,
+                      # #16472: one lazy ``_lifecycle_events`` fold shared by
+                      # every PG reader in the scope (not re-scanned per
+                      # reader), keyed by tenant so a mismatched tenant never
+                      # reuses another tenant's folded events.
+                      "lifecycle_cache": {
+                          "loaded": False, "events": (),
+                          "org_id": None, "graph_id": None}}
         pg_stack.append(pg_holder)
         stack.append({})
         try:
@@ -19799,18 +19806,64 @@ class TortoiseSDK:
         probe_order = ("Point", "Subject", "Object", "Event", "Source")
         probed: dict[str, set[str]] = {}
         source_fallback_probed: set[str] = set()
-        lifecycle_cache = {"loaded": False, "events": ()}
+        # #16472: reuse the scope's shared lifecycle cache when one is active
+        # (spans every PG reader in the same ``_truth_snapshot_scope``) instead
+        # of a throwaway local dict that is discarded per overlay call.
+        _pg_stack = getattr(self, "_pg_scope_stack", None)
+        _pg_holder = _pg_stack[-1] if _pg_stack else None
+        lifecycle_cache = (
+            _pg_holder["lifecycle_cache"]
+            if isinstance(_pg_holder, dict)
+            and "lifecycle_cache" in _pg_holder
+            else {"loaded": False, "events": (), "org_id": None,
+                  "graph_id": None}
+        )
 
         with self._scoped_pg_record(org_id) as (conn, cur):
 
             def _lifecycle_events_once():
-                if not lifecycle_cache["loaded"]:
+                # Keyed by tenant: the holder spans one scope, and a different
+                # tenant read inside the same scope must re-fold rather than
+                # reuse events folded for the previous tenant.
+                if (not lifecycle_cache["loaded"]
+                        or lifecycle_cache.get("org_id") != org_id
+                        or lifecycle_cache.get("graph_id") != graph_id):
                     from .cache_projection import _lifecycle_events
 
                     lifecycle_cache["events"] = _lifecycle_events(
                         cur, org_id=org_id, graph_id=graph_id)
                     lifecycle_cache["loaded"] = True
+                    lifecycle_cache["org_id"] = org_id
+                    lifecycle_cache["graph_id"] = graph_id
                 return lifecycle_cache["events"]
+
+            def _keyed_lifecycle_events(names, ids):
+                # #16473 P1: the record is the system of record and the cache
+                # may lag it (#13829 CacheFoldDenial, #14185 deferred fold), so
+                # resident keys still fold the record's own lifecycle events —
+                # one keyed query (both the NAME and ID coordinates, batched),
+                # cached per tenant across the scope so repeated hydrations
+                # never re-scan. Unlike `_lifecycle_events_once` this never
+                # materialises the tenant's whole 100k+ event stream.
+                from .cache_projection import _lifecycle_events as _lc
+
+                keyed = lifecycle_cache.setdefault("keyed", {})
+                bucket = keyed.setdefault(
+                    (org_id, graph_id),
+                    {"events": (), "names": set(), "ids": set()})
+                new_names = [n for n in names if n not in bucket["names"]]
+                new_ids = [i for i in ids if i not in bucket["ids"]]
+                if new_names or new_ids:
+                    got = _lc(
+                        cur, org_id=org_id, graph_id=graph_id,
+                        targets=new_names, target_ids=new_ids,
+                    )
+                    seen = set(bucket["events"]) | set(got)
+                    bucket["events"] = tuple(
+                        sorted(seen, key=lambda e: e.seq))
+                    bucket["names"] |= set(new_names)
+                    bucket["ids"] |= set(new_ids)
+                return bucket["events"]
 
             def _bind_node(key, label, props):
                 if key in nodes:
@@ -19835,6 +19888,139 @@ class TortoiseSDK:
             def _batch_read(label, keys_in):
                 from .cache_projection import EVENT_STREAM_FOLDS
 
+                if label in EVENT_STREAM_FOLDS:
+                    # #16472: read the FalkorDB-resident subset FIRST (one
+                    # static ``WHERE n.id IN $ids`` ro_query per fold label),
+                    # so the tenant-wide ``_lifecycle_events`` fold runs ONLY
+                    # for keys absent from FalkorDB — the live hosted case
+                    # folds the record's own events for the resident keys
+                    # through one keyed query instead (#16473 P1: the cache is
+                    # a derived store and must not override record truth).
+                    proj = getattr(self, "_proj", None)
+                    if proj is not None and keys_in:
+                        uniq = sorted(
+                            {k for k in keys_in if isinstance(k, str) and k})
+                        if uniq:
+                            # The live cache holds BOTH the lifecycle `status`
+                            # AND — for :Object — the connector/pack STAGE
+                            # position props (#11824: isClosed/pipelineSlot/…) the
+                            # event-stream replay would otherwise derive. Reading
+                            # them from FalkorDB keeps parity without a journal
+                            # scan (the record row carries none of them — they
+                            # are projection-owned).
+                            cached: dict[str, list[Any]] = {}
+                            try:
+                                if label == "Object":
+                                    rows = proj.g.ro_query(
+                                        "MATCH (n:Object) WHERE n.id IN $ids "
+                                        "RETURN n.id, n.status, n.isClosed, "
+                                        "n.pipelineSlot, n.pipelineOutcome, "
+                                        "n.pipelineStageSince, "
+                                        "n.pipelineStageKey, n.pipelineStageId",
+                                        params={"ids": uniq},
+                                    ).result_set
+                                    cols = ("status", "isClosed",
+                                            "pipelineSlot", "pipelineOutcome",
+                                            "pipelineStageSince",
+                                            "pipelineStageKey",
+                                            "pipelineStageId")
+                                else:
+                                    rows = proj.g.ro_query(
+                                        "MATCH (n:Subject) WHERE n.id IN $ids "
+                                        "RETURN n.id, n.status",
+                                        params={"ids": uniq},
+                                    ).result_set
+                                    cols = ("status",)
+                                for row in rows:
+                                    if row and isinstance(row[0], str):
+                                        cached[row[0]] = list(
+                                            row[1:1 + len(cols)])
+                            except Exception:
+                                cached = {}
+                            resident = [k for k in uniq if k in cached]
+                            absent = [k for k in uniq if k not in cached]
+                            if resident or absent:
+                                out: dict[str, dict] = {}
+                                if resident:
+                                    # #16473 P1: the record is the system of
+                                    # record (`#9974`/`#10198` parity), so fold
+                                    # the record's own lifecycle events for the
+                                    # resident keys before touching the cache:
+                                    # record-derived `status`/carriers win, and
+                                    # the cached columns only fill names the
+                                    # record is silent about (never a `pop`,
+                                    # which erased a carrier-derived
+                                    # `superseded` behind a NULL cache status).
+                                    resident_props = (
+                                        record_serve.read_nodes_batch(
+                                            conn, org_id=org_id,
+                                            graph_id=graph_id, label=label,
+                                            keys=resident, cur=cur,
+                                            lifecycle_events=(),
+                                        )
+                                    )
+                                    from .cache_projection import (
+                                        RecordNode,
+                                        apply_event_stream_folds,
+                                    )
+                                    names = sorted({
+                                        nm
+                                        for props in resident_props.values()
+                                        if isinstance(props.get("name"), str)
+                                        and props.get("name")
+                                        for nm in (props["name"],)
+                                    })
+                                    ids = sorted({
+                                        i
+                                        for props in resident_props.values()
+                                        if isinstance(props.get("id"), str)
+                                        and props.get("id")
+                                        for i in (props["id"],)
+                                    } | set(resident_props))
+                                    events = _keyed_lifecycle_events(
+                                        names, ids)
+                                    if events:
+                                        rkeys = list(resident_props)
+                                        rnodes = [
+                                            RecordNode(
+                                                label=label,
+                                                key=(
+                                                    str(resident_props[rk]["id"])
+                                                    if isinstance(
+                                                        resident_props[rk].get(
+                                                            "id"), str)
+                                                    and resident_props[rk].get(
+                                                        "id")
+                                                    else rk),
+                                                props=dict(resident_props[rk]),
+                                            )
+                                            for rk in rkeys
+                                        ]
+                                        folded = apply_event_stream_folds(
+                                            rnodes, events)
+                                        resident_props = {
+                                            rk: dict(node.props)
+                                            for rk, node in zip(
+                                                rkeys, folded, strict=True)
+                                        }
+                                    for k, props in resident_props.items():
+                                        for name, val in zip(
+                                                cols, cached[k], strict=False):
+                                            if val is None:
+                                                continue
+                                            if props.get(name) is None:
+                                                props[name] = val
+                                        out[k] = props
+                                if absent:
+                                    # `|=` rather than `out.update(...)`: the
+                                    # privatisation ratchet counts untyped
+                                    # `.update(` receivers (#16473 F1).
+                                    out |= record_serve.read_nodes_batch(
+                                        conn, org_id=org_id, graph_id=graph_id,
+                                        label=label, keys=absent, cur=cur,
+                                        lifecycle_events=_lifecycle_events_once(),
+                                    )
+                                return out
                 lifecycle = (_lifecycle_events_once()
                              if label in EVENT_STREAM_FOLDS else None)
                 return record_serve.read_nodes_batch(
@@ -19973,7 +20159,10 @@ class TortoiseSDK:
                 "FROM public.relation "
                 "WHERE org_id = %s AND graph_id = %s "
                 "AND rel_type IN ('IMPL', 'NAND') "
-                "AND (src_key = ANY(%s) OR tgt_key = ANY(%s)) "
+                "AND ((src_label IN ('Point', 'Subject', 'Object', 'Event', "
+                "'Source') AND src_key = ANY(%s)) "
+                "OR (tgt_label IN ('Point', 'Subject', 'Object', 'Event', "
+                "'Source') AND tgt_key = ANY(%s))) "
                 "ORDER BY src_key, idx, tgt_key",
                 (org_id, graph_id, seeds, seeds),
             )
@@ -20057,8 +20246,120 @@ class TortoiseSDK:
         return out, overlay
 
     def _record_rank_one_hop(self, menu_ids) -> list[str]:
-        """One-hop non-operator claim ids connected to *menu_ids* in truth store."""
-        return self._record_rank_one_hop_and_overlay(menu_ids)[0]
+        """One-hop non-operator claim ids connected to *menu_ids* in truth store (#16461/#16472).
+
+        On Postgres this is a LIGHTWEIGHT indexed walk — no overlay hydration,
+        no ``_lifecycle_events`` scan: the menu's incoming IMPL/NAND operators
+        are resolved by ``idx_relation_tgt``, filtered to ``is_operator = true``
+        Points via ``public.point``, and their outgoing non-operator claim ids
+        are resolved by ``idx_relation_src`` (with a nested-operator filter) —
+        four tiny indexed queries instead of a full
+        :meth:`_record_scenario_overlay`. The JSONL/fallback arm keeps the
+        overlay shape (its journal has no relation index to walk).
+        """
+        source = self._truth_store_source()
+        if source is None or source[0] != "pg":
+            return self._record_rank_one_hop_and_overlay(menu_ids)[0]
+        org_id, graph_id = source[1]
+        menu_uniq = sorted(
+            {str(m) for m in menu_ids if isinstance(m, str) and m})
+        if not menu_uniq:
+            return []
+
+        def _first_col(row):
+            if not row:
+                return None
+            if isinstance(row, Mapping):
+                return next(iter(row.values()), None)
+            return row[0]
+
+        def _row_values(row):
+            if not row:
+                return ()
+            if isinstance(row, Mapping):
+                return tuple(row.values())
+            return tuple(row)
+
+        with self._scoped_pg_record(org_id) as (_conn, cur):
+            # Operators whose output side reaches a menu member.
+            cur.execute(
+                "SELECT DISTINCT src_key FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('IMPL', 'NAND') "
+                "AND src_label = 'Point' "
+                "AND tgt_label IN ('Point', 'Subject', 'Object', 'Event', "
+                "'Source') "
+                "AND tgt_key = ANY(%s)",
+                (org_id, graph_id, menu_uniq),
+            )
+            cand_ops = sorted({
+                c for c in (_first_col(r) for r in cur.fetchall())
+                if isinstance(c, str) and c
+            })
+            if not cand_ops:
+                return []
+            # Keep only genuine operators (not plain Point sources).
+            cur.execute(
+                "SELECT node_key FROM public.point "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND node_key = ANY(%s) AND is_operator = true",
+                (org_id, graph_id, cand_ops),
+            )
+            op_ids = sorted({
+                c for c in (_first_col(r) for r in cur.fetchall())
+                if isinstance(c, str) and c
+            })
+            if not op_ids:
+                return []
+            # Their outgoing non-operator claim ids, LABEL-AWARE: an operator
+            # is a :Point, so only a target whose relation label is 'Point' can
+            # be a nested operator — a Subject/Object/Event/Source target that
+            # happens to share a key with an operator Point is a genuine claim
+            # and must be kept (keys are per-label, not global).
+            cur.execute(
+                "SELECT DISTINCT tgt_label, tgt_key FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('IMPL', 'NAND') "
+                "AND src_label = 'Point' AND src_key = ANY(%s)",
+                (org_id, graph_id, op_ids),
+            )
+            cand_claims: list[tuple[str, str]] = []
+            _seen: set[tuple[str, str]] = set()
+            for row in cur.fetchall():
+                vals = _row_values(row)
+                if len(vals) < 2:
+                    continue
+                tgt_label, tgt_key = vals[0], vals[1]
+                if not isinstance(tgt_key, str) or not tgt_key:
+                    continue
+                pair = (str(tgt_label), tgt_key) if tgt_label else ("", tgt_key)
+                if pair in _seen:
+                    continue
+                _seen.add(pair)
+                cand_claims.append(pair)
+            if not cand_claims:
+                return []
+            # Strip nested operators (an operator-shaped Point claim is not a
+            # claim) — but only among the :Point targets.
+            point_targets = sorted({
+                key for (lbl, key) in cand_claims if lbl == "Point"
+            })
+            nested_ops: set[str] = set()
+            if point_targets:
+                cur.execute(
+                    "SELECT node_key FROM public.point "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND node_key = ANY(%s) AND is_operator = true",
+                    (org_id, graph_id, point_targets),
+                )
+                nested_ops = {
+                    c for c in (_first_col(r) for r in cur.fetchall())
+                    if isinstance(c, str) and c
+                }
+            return [
+                key for (lbl, key) in cand_claims
+                if not (lbl == "Point" and key in nested_ops)
+            ]
 
     def _lookup_active_mitigation_in_record(self, op_id: str) -> list[list[str]]:
         """Return ``[[mid]]`` for a live (non-terminal) mitigation on *op_id* in the truth store (#16385)."""
@@ -46516,9 +46817,20 @@ class TortoiseSDK:
                 ).result_set:
                     if row[0] and row[0] not in interior:
                         interior.append(row[0])
-                _one_hop, _menu_overlay = (
-                    self._record_rank_one_hop_and_overlay(menu)
-                )
+                # #16472: on Postgres the 1-hop is a lightweight indexed walk
+                # (no overlay hydration), so the overlay is hydrated for the
+                # FULL interior exactly once below — never once per menu +
+                # once per interior. #16473 F3: the JSONL/fallback arm has no
+                # relation index to walk, so its 1-hop helper hydrates the
+                # menu overlay; reuse that overlay when the interior did not
+                # grow instead of shaping the same interior a second time.
+                _source = self._truth_store_source()
+                if _source is not None and _source[0] == "pg":
+                    _one_hop = self._record_rank_one_hop(menu)
+                else:
+                    _one_hop, _menu_overlay = (
+                        self._record_rank_one_hop_and_overlay(menu)
+                    )
                 for _cid in _one_hop:
                     if _cid and _cid not in interior:
                         interior.append(_cid)
