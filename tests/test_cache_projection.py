@@ -3114,6 +3114,18 @@ def test_replay_liveness_matches_strict_boolean_position_and_outdated_status():
                          outcome="completed")
     assert "pipelineStageId" not in by_key["o-not-live"], (
         "a non-boolean isClosed=1 carrier was treated as live")
+    # Falsy non-booleans (`0`, `0.0`, `""`) are ALSO not strict boolean false
+    # under the live Cypher predicate (`coalesce(n.isClosed, false) = false`).
+    for falsy in (0, 0.0, ""):
+        zero = cp.node_from_row(
+            "Object", {"id": "o-zero", "name": "solo#7",
+                       "object_kind": "pm:issue",
+                       "props": {"isClosed": falsy}})
+        solo = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                                 object_name="solo#7")
+        folded_zero = cp.apply_event_stream_folds((zero,), (solo,))
+        assert "pipelineStageId" not in folded_zero[0].props, (
+            f"isClosed={falsy!r} was treated as live")
     # A status in TERMINAL_EXCLUDED_STATUSES but not the Object word list
     # (`outdated`) is non-live to the resolver too.
     outdated = cp.RecordNode(

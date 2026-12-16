@@ -3743,16 +3743,34 @@ def apply_event_stream_folds(
     # a name the live fold resolves — a live/replay split. `object_keys` still
     # includes every Object (the stale-id existence test is ANY-status, like
     # `_object_id_exists`).
-    from tortoise.live import is_terminal_status as _is_terminal_status
+    from tortoise.live import (
+        TERMINAL_EXCLUDED_STATUSES,
+        TERMINAL_STAGE_SLOT,
+    )
     from tortoise.status_folds import builtin_fold_reopens
 
     def _object_is_live(node: Any) -> bool:
+        """Mirror `live._terminal_excluded('n.status')` exactly.
+
+        The Cypher predicate compares `coalesce(n.isClosed, false) = false`
+        under FalkorDB's strict types, where a stored `0`, `0.0` or `""` is
+        NOT boolean false (it drops the row — see `live.py`'s measured table).
+        So a flag is live ONLY when absent (`None`) or exactly boolean `False`;
+        `live.is_terminal_status`'s Python `bool()` would wrongly read `0`/`""`
+        as live and split the two doors (`#14671`).
+        """
         props = node.props
-        return not _is_terminal_status(
-            props.get("status"), bool(props.get("outdated")),
-            is_closed=props.get("isClosed"),
-            stage_slot=props.get("pipelineSlot"),
-        )
+        status = props.get("status")
+        if isinstance(status, str) and status in TERMINAL_EXCLUDED_STATUSES:
+            return False
+        outdated = props.get("outdated")
+        if outdated is not None and outdated is not False:
+            return False
+        is_closed = props.get("isClosed")
+        if is_closed is not None and is_closed is not False:
+            return False
+        slot = props.get("pipelineSlot")
+        return not (isinstance(slot, str) and slot == TERMINAL_STAGE_SLOT)
 
     object_name_counts: dict[str, int] = {}
     object_name_all_counts: dict[str, int] = {}
