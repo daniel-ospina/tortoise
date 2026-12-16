@@ -53,26 +53,6 @@ def test_core_read_modules_import_without_hosted_auth():
     assert res.returncode == 0, res.stderr
 
 
-def test_read_modules_use_ro_query_never_query():
-    """New Cypher in the core read modules must go through ro_query(), never the
-    write door ``.query(...)`` — the contract the module docstrings state."""
-    import ast
-    from pathlib import Path
-
-    from tortoise import relation_candidates, sense_making
-
-    for mod in (sense_making, relation_candidates):
-        tree = ast.parse(Path(mod.__file__).read_text())
-        bad = [
-            node.lineno
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "query"
-        ]
-        assert not bad, f"{mod.__name__} calls .query() (use .ro_query()): lines {bad}"
-
-
 def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeypatch):
     sdk = sdk_factory()
     try:

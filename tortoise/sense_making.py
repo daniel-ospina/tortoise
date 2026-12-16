@@ -1605,9 +1605,12 @@ def goal_cascade_projection(
                 continue
             if not include_drafts and cnode["is_draft"]:
                 continue
-            step_source_belief = (
-                parent_belief if step["from_id"] == cur_id else cnode["belief"]
-            )
+            if step["from_id"] == cur_id:
+                from_belief, to_belief = parent_belief, cnode["belief"]
+            else:
+                from_belief, to_belief = cnode["belief"], parent_belief
+            fwd, bwd = direction_flows(step.get("direction"))
+            step_source_belief = to_belief if (bwd and not fwd) else from_belief
             sig_label, w_score = _edge_signal_label(
                 mechanism=step["mechanism"],
                 src_belief=step_source_belief,
@@ -2029,7 +2032,7 @@ def decision_argument_graph(
                 sp = dict(sprops or {})
                 entry = {
                     "id": sid,
-                    "title": sp.get("name") or sp.get("url") or sid,
+                    "title": sp.get("title") or sp.get("name") or sp.get("url") or sid,
                     "url": sp.get("url"),
                     "credibility_tier": sp.get("credibilityTier"),
                     "for_entity_ids": [],

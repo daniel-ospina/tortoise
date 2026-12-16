@@ -240,6 +240,16 @@ def _create_draft_entity(
                 raise SenseMakingNotFoundError("Source not accessible")
             return existing_id, False
         kw = {**kw, "url": url}
+    if dlayer in ("object", "subject"):
+        label = "Object" if dlayer == "object" else "Subject"
+        pre_id, pre_created = sdk._entity_identity_decision_for(label, dtitle)
+        if not pre_created:
+            detail = (
+                f"Draft entity {dtitle!r} already exists as {pre_id!r}."
+                if _admit_node(visibility, pre_id)
+                else f"Draft entity {dtitle!r} could not be created; choose another name."
+            )
+            raise HTTPException(status_code=409, detail=detail)
     if dlayer in ("point", "diary"):
         kw = {**kw, "dedup": False}
     result = sdk.create_entity(dlayer, dtitle, **kw)
@@ -305,24 +315,51 @@ def _existing_mitigation_terms(
 def _filter_nudges_result(result: Any, visibility: ReadVisibilityPolicy | None) -> Any:
     if visibility is None or not isinstance(result, Mapping):
         return result
-    nudges = result.get("nudges")
-    if not isinstance(nudges, list):
-        return result
-    filtered = []
-    for nudge in nudges:
-        if not isinstance(nudge, Mapping):
-            filtered.append(nudge)
-            continue
-        cand = nudge.get("candidate") if isinstance(nudge.get("candidate"), Mapping) else nudge
-        denied = False
-        for key in ("id", "point_id", "operator_id"):
-            val = cand.get(key) or nudge.get(key)
-            if isinstance(val, str) and val and not _admit_node(visibility, val):
+    out = dict(result)
+    nudges = out.get("nudges")
+    if isinstance(nudges, list):
+        filtered = []
+        for nudge in nudges:
+            if not isinstance(nudge, Mapping):
+                filtered.append(nudge)
+                continue
+            cand = nudge.get("candidate")
+            denied = False
+            if isinstance(cand, str) and cand and not _admit_node(visibility, cand):
                 denied = True
-                break
-        if not denied:
-            filtered.append(nudge)
-    return {**result, "nudges": filtered}
+            cand_map = cand if isinstance(cand, Mapping) else nudge
+            if not denied:
+                for key in ("id", "point_id", "operator_id"):
+                    val = cand_map.get(key) or nudge.get(key)
+                    if isinstance(val, str) and val and not _admit_node(visibility, val):
+                        denied = True
+                        break
+            if not denied:
+                filtered.append(nudge)
+        out["nudges"] = filtered
+    cr = out.get("close_readings")
+    if isinstance(cr, Mapping):
+        cr_out = dict(cr)
+        for key in ("written", "skipped", "unlinked", "provenance_unlinked"):
+            vals = cr_out.get(key)
+            if isinstance(vals, list):
+                cr_out[key] = [
+                    v for v in vals if not isinstance(v, str) or _admit_node(visibility, v)
+                ]
+        out["close_readings"] = cr_out
+    return out
+
+
+def _close_written_count(cr: Any) -> int:
+    if not isinstance(cr, Mapping):
+        return 0
+    written = cr.get("written")
+    if isinstance(written, (list, tuple, dict, set)):
+        return len(written)
+    try:
+        return int(written or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _strip_denied_ids(value: Any, visibility: ReadVisibilityPolicy | None) -> Any:
@@ -340,11 +377,43 @@ def _strip_denied_ids(value: Any, visibility: ReadVisibilityPolicy | None) -> An
         "judgementId",
         "superseded_id",
         "mitigation_id",
+        "goal_id",
+        "indicator_id",
+        "target_id",
+    }
+    list_id_keys = {
+        "extraOperators",
+        "operator_nodes_promoted",
+        "skipped",
+        "unlinked",
+        "provenance_unlinked",
     }
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
         for k, v in value.items():
             if isinstance(v, str) and k in id_keys and v and not _admit_node(visibility, v):
+                continue
+            if k in list_id_keys and isinstance(v, list):
+                out[k] = [
+                    item
+                    for item in v
+                    if not isinstance(item, str) or not item or _admit_node(visibility, item)
+                ]
+                continue
+            if k in ("supersede_skipped", "temporal_nand_refused") and isinstance(v, list):
+                kept = []
+                for item in v:
+                    if isinstance(item, Mapping):
+                        denied = any(
+                            isinstance(item.get(ik), str)
+                            and item.get(ik)
+                            and not _admit_node(visibility, item.get(ik))
+                            for ik in ("target", "candidate")
+                        )
+                        if denied:
+                            continue
+                    kept.append(_strip_denied_ids(item, visibility))
+                out[k] = kept
                 continue
             out[k] = _strip_denied_ids(v, visibility)
         return out
@@ -360,7 +429,7 @@ def _visible_judgement_exists(sdk: Any, indicator_id: str, target: Any, visibili
     raw = goal_judgement.latest_readings(
         sdk, indicator_id, limit=max(100, target.dwell), since=boundary
     )
-    return any(not r.reading_id or _admit_node(visibility, r.reading_id) for r in raw)
+    return any(r.reading_id and _admit_node(visibility, r.reading_id) for r in raw)
 
 
 def _judge_and_record_visible(
@@ -379,6 +448,9 @@ def _judge_and_record_visible(
     previous = goal_judgement.latest_judgement(
         sdk, goal_id=goal_id, indicator_id=indicator_id, target_id=target.target_id
     )
+    prev_id = (previous or {}).get("id")
+    if prev_id and not _admit_node(visibility, prev_id):
+        previous = None
     prev_state = (previous or {}).get("judgementState") or "unknown"
     if prev_state not in goal_judgement.JUDGEMENT_STATES:
         prev_state = "unknown"
@@ -393,7 +465,7 @@ def _judge_and_record_visible(
         raw = goal_judgement.latest_readings(
             sdk, indicator_id, limit=max(100, target.dwell), since=boundary
         )
-        visible = [r for r in raw if not r.reading_id or _admit_node(visibility, r.reading_id)]
+        visible = [r for r in raw if r.reading_id and _admit_node(visibility, r.reading_id)]
         if not visible:
             return None
         judgement = goal_judgement.compare(visible, target, previous_state=prev_state)
@@ -1217,14 +1289,7 @@ async def post_relations_link(
             "operator_id": op_id,
             "result": _filter_nudges_result(res, visibility),
         }
-        close_written = 0
-        if isinstance(res, Mapping):
-            cr = res.get("close_readings")
-            if isinstance(cr, Mapping):
-                try:
-                    close_written = int(cr.get("written") or 0)
-                except (TypeError, ValueError):
-                    close_written = 0
+        close_written = _close_written_count(res.get("close_readings") if isinstance(res, Mapping) else None)
         nodes_written = created_nodes + (1 if op_id else 0) + close_written
         return payload, nodes_written, "relation", op_id or f"{from_id}->{to_id}", {"predicate": pred}
 
@@ -1558,18 +1623,20 @@ async def post_promote_entity(
         g = sdk._get_proj().g
         canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
         labels_list, _props = resolved
+        nodes_written = 0
         if "Point" in labels_list:
             res = sdk._promote_point(canonical_id)
             if res.get("blocked"):
                 status_code = 409 if res.get("reason") == "batch_quarantined" else 422
                 raise HTTPException(status_code=status_code, detail={"error_code": "PROMOTE_BLOCKED", **res})
             status_val = res.get("status", "live")
+            nodes_written = len(res.get("operator_nodes_promoted") or []) if isinstance(res, Mapping) else 0
         else:
             res = sdk.update_knowledge(canonical_id, status="live")
             status_val = "live"
         return (
-            {"entity_id": canonical_id, "status": status_val, "result": res},
-            0,
+            {"entity_id": canonical_id, "status": status_val, "result": _strip_denied_ids(res, visibility)},
+            nodes_written,
             "entity",
             canonical_id,
             None,
@@ -1948,14 +2015,7 @@ async def post_decision_select(
         resolved_option_id, _ = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
 
         res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, resolved_option_id, resolved_did)
-        close_written = 0
-        if isinstance(res, Mapping):
-            cr = res.get("close_readings")
-            if isinstance(cr, Mapping):
-                try:
-                    close_written = int(cr.get("written") or 0)
-                except (TypeError, ValueError):
-                    close_written = 0
+        close_written = _close_written_count(res.get("close_readings") if isinstance(res, Mapping) else None)
         return (
             {
                 "decision_id": resolved_did,
@@ -2066,14 +2126,7 @@ async def post_promote_decision_option(
                     logger.warning("failed to restore option fields for %s", option_id)
             raise
 
-        close_written = 0
-        if isinstance(link_res, Mapping):
-            cr = link_res.get("close_readings")
-            if isinstance(cr, Mapping):
-                try:
-                    close_written = int(cr.get("written") or 0)
-                except (TypeError, ValueError):
-                    close_written = 0
+        close_written = _close_written_count(link_res.get("close_readings") if isinstance(link_res, Mapping) else None)
         target_route_kind: Literal["goal", "entity"] = "goal" if goal_id else "entity"
         target_route_id = goal_id or initiative_id
         return (

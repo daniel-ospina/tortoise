@@ -221,8 +221,8 @@ def _existing_pair_state(
     existing_mech: str | None = None
     op_rows = g.ro_query(
         "MATCH (a)-[:INPUT]->(op:Point {is_operator:true})<-[:INPUT]-(b) "
-        "WHERE ((coalesce(a.id, a.eventId) = $aid AND coalesce(b.id, b.eventId) = $bid) "
-        "    OR (coalesce(a.id, a.eventId) = $bid AND coalesce(b.id, b.eventId) = $aid)) "
+        "WHERE ((coalesce(a.id, a.eventId, a.url) = $aid AND coalesce(b.id, b.eventId, b.url) = $bid) "
+        "    OR (coalesce(a.id, a.eventId, a.url) = $bid AND coalesce(b.id, b.eventId, b.url) = $aid)) "
         f"AND {_terminal_excluded('op.status')} "
         "AND coalesce(op.direction, '->') <> '-' "
         "RETURN DISTINCT op.id, coalesce(op.op_type, 'IMPL'), coalesce(op.direction, '->')",
@@ -266,7 +266,7 @@ def _existing_pair_state(
     if existing_mech is None:
         dir_rows = g.ro_query(
             "MATCH (a)-[r:IMPL|NAND|coherence]-(b) "
-            "WHERE (coalesce(a.id, a.eventId) = $aid AND coalesce(b.id, b.eventId) = $bid) "
+            "WHERE (coalesce(a.id, a.eventId, a.url) = $aid AND coalesce(b.id, b.eventId, b.url) = $bid) "
             "AND coalesce(a.is_operator, false) = false "
             "AND coalesce(b.is_operator, false) = false "
             "AND coalesce(r.direction, '->') <> '-' "
@@ -281,8 +281,8 @@ def _existing_pair_state(
             "MATCH (src)-[r]->(dst) "
             "WHERE (type(r) = 'serves' OR r.label = 'serves') "
             "AND coalesce(r.direction, '->') <> '-' "
-            "AND coalesce(dst.id, dst.eventId) = $aid "
-            "AND coalesce(src.id, src.eventId) = $bid "
+            "AND coalesce(dst.id, dst.eventId, dst.url) = $aid "
+            "AND coalesce(src.id, src.eventId, src.url) = $bid "
             "RETURN 1 LIMIT 1",
             params={"aid": from_id, "bid": to_id},
         ).result_set
@@ -292,8 +292,8 @@ def _existing_pair_state(
             "MATCH (src)-[r]->(dst) "
             "WHERE (type(r) = 'serves' OR r.label = 'serves') "
             "AND coalesce(r.direction, '->') <> '-' "
-            "AND coalesce(src.id, src.eventId) = $aid "
-            "AND coalesce(dst.id, dst.eventId) = $bid "
+            "AND coalesce(src.id, src.eventId, src.url) = $aid "
+            "AND coalesce(dst.id, dst.eventId, dst.url) = $bid "
             "RETURN 1 LIMIT 1",
             params={"aid": from_id, "bid": to_id},
         ).result_set
@@ -320,8 +320,8 @@ def _edge_mitigation_candidates(
         "WHERE coalesce(op.is_operator, false) = true "
         "OPTIONAL MATCH (src)-[:INPUT {idx:0}]->(op)-[r]->(dst) "
         "WHERE coalesce(r.idx, 1) >= 1 AND src <> dst "
-        "RETURN op.id, op.op_type, coalesce(src.id, src.eventId) AS sid, labels(src), properties(src), "
-        "       coalesce(dst.id, dst.eventId) AS did, labels(dst), properties(dst) LIMIT 1",
+        "RETURN op.id, op.op_type, coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
+        "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst) LIMIT 1",
         params={"opid": target_operator_id},
     ).result_set
     if not op_rows:
@@ -803,7 +803,6 @@ def _map_nli_to_legal(nli_choice: str | None, legal_ids: Sequence[str]) -> str |
     mapping = {
         "entailment": ("supports", "mutuallySupportive"),
         "contradiction": ("refutes", "mutuallyExclusive"),
-        "replacement": ("refutes", "mutuallyExclusive"),
         "neutral": ("related",),
     }
     for cand in mapping.get(nli_choice or "", ()):
