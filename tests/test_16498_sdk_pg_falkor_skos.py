@@ -228,13 +228,23 @@ def test_evicted_entities_update_tags_in_postgres_and_refuse_missing_ids(
         }
 
         class _FakeCur:
-            def __init__(self) -> None:
+            def __init__(self, conn_ref) -> None:
+                self._conn = conn_ref
                 self._rows: list = []
 
             def execute(self, sql: str, params=()):
+                if sql == rp.TENANT_GUC_SQL:
+                    self._conn.tenant_org_id = params[0] if params else None
+                    self._rows = []
+                    return
+                if sql == rp.TENANT_SCOPE_SQL:
+                    self._rows = [(self._conn.tenant_org_id, False)]
+                    return
                 if "FROM public.relation" in sql:
-                    # SELECT tgt_key FROM public.relation WHERE org_id=%s AND graph_id=%s
-                    # AND rel_type=%s AND src_key=%s [AND src_label=%s] [AND tgt_label=%s]
+                    # Enforce relation_app_tenant RLS: unscoped reads return ZERO rows.
+                    if self._conn.tenant_org_id != "org-1":
+                        self._rows = []
+                        return
                     rel_type = params[2]
                     src_key = params[3]
                     src_label = params[4] if len(params) > 4 else None
@@ -247,6 +257,10 @@ def test_evicted_entities_update_tags_in_postgres_and_refuse_missing_ids(
                     else:
                         self._rows = []
                 elif "FROM public.source" in sql:
+                    # Enforce source_app_tenant RLS: unscoped reads return ZERO rows.
+                    if self._conn.tenant_org_id != "org-1":
+                        self._rows = []
+                        return
                     cands = set(params[2]) if len(params) > 2 else set()
                     hit = next(
                         (
@@ -266,6 +280,9 @@ def test_evicted_entities_update_tags_in_postgres_and_refuse_missing_ids(
             def fetchone(self):
                 return self._rows[0] if self._rows else None
 
+            def close(self):
+                return None
+
             def __enter__(self):
                 return self
 
@@ -273,8 +290,14 @@ def test_evicted_entities_update_tags_in_postgres_and_refuse_missing_ids(
                 return False
 
         class _FakeConn:
+            def __init__(self) -> None:
+                self.tenant_org_id: str | None = None
+
             def cursor(self):
-                return _FakeCur()
+                return _FakeCur(self)
+
+            def close(self):
+                return None
 
             def __enter__(self):
                 return self
@@ -345,6 +368,17 @@ def test_evicted_entities_update_tags_in_postgres_and_refuse_missing_ids(
         # Zero orphan entity / Concept nodes stranded in FalkorDB.
         for lbl in ("Point", "Object", "Subject", "Event", "Source", "Concept", "ConceptScheme"):
             assert proj.g.ro_query(f"MATCH (n:{lbl}) RETURN count(n)").result_set[0][0] == 0
+
+        # 3b. Evicted _update_entity refuses loudly when the record write fails
+        #     instead of reporting success for a write in neither store (P1-3).
+        monkeypatch.setattr(sdk, "_journal_entity_mutation", lambda *a, **kw: False)
+        with pytest.raises(Exception, match=r"did not land|write_not_landed|update_entity"):
+            sdk._update_entity(obj["id"], name="Must Not Silently Succeed", tags=["Should Fail"])
+        monkeypatch.undo()
+        monkeypatch.setattr(sdk, "_pg_record_scope", lambda: ("org-1", "graph-1"))
+        monkeypatch.setattr(sdk, "_open_pg_record", _fake_open_pg)
+        monkeypatch.setattr("tortoise.record_serve.read_node", _fake_read_node)
+        monkeypatch.setattr(sdk, "_emit_event", _tracking_emit)
 
         # 4. Negative control: genuinely non-existent IDs emit ZERO SKOS or tag events.
         before_count = len(_read_jsonl(log_path))
@@ -472,6 +506,30 @@ def test_resolve_filter_kind_concept_ids_unions_proj_and_reg_caches(
         )
         assert c_sub_issue in obj_with_dep
         assert c_dev_risk not in obj_with_dep, "deprecated Concept in live proj_cache must not be resurrected by reg_cache"
+        # Deprecating an intermediate parent in proj_cache must NOT resurrect
+        # its children via reg_cache (P2-2).
+        c_interface = resolve_kind_concept_id("product-strategy:interface", table="object")
+        c_dev_api = resolve_kind_concept_id("dev:api", table="object")
+        if c_interface and c_dev_api:
+            with _live_write_scope("test_dep_parent"):
+                proj.apply({
+                    "type": "ConceptCreated",
+                    "id": c_interface,
+                    "scheme_id": obj_scheme_id,
+                    "scheme_role": "kind",
+                    "scheme_slug": CORE_OBJECT_TYPES_SCHEME,
+                    "slug": "product-strategy:interface",
+                    "pref_label": "Interface",
+                    "status": "deprecated",
+                    "origin": "pack",
+                })
+            obj_after_dep_parent = set(
+                sdk._resolve_filter_kind_concept_ids(proj, "core:Object", entity_type="object")
+            )
+            assert c_interface not in obj_after_dep_parent
+            assert c_dev_api not in obj_after_dep_parent, (
+                "children of a parent deprecated in live proj_cache must not leak via reg_cache"
+            )
     finally:
         sdk.close()
 
@@ -480,9 +538,9 @@ def test_resolve_filter_kind_concept_ids_unions_proj_and_reg_caches(
 
 
 def test_manage_source_trust_succeeds_for_evicted_source_without_cache_denial(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
-    """Normal-mode manage_source_trust updates evicted Sources via record fallback and still rejects missing ones."""
+    """Normal-mode manage_source_trust updates evicted Sources via RLS-scoped Postgres and JSONL fallback."""
     sdk, log_path = _make_sdk(tmp_path, "evicted_source_trust")
     try:
         proj = sdk._get_proj()
@@ -492,7 +550,7 @@ def test_manage_source_trust_succeeds_for_evicted_source_without_cache_denial(
 
         url_tier = "https://example.test/evicted-tier"
         url_custom = "https://example.test/evicted-custom"
-        sdk.register_source(url_tier, "T2", title="Evicted tier source")
+        src_tier = sdk.register_source(url_tier, "T2", title="Evicted tier source")
         sdk.register_source(
             url_custom, "T2", title="Evicted custom source", kindConceptId=custom_cid,
         )
@@ -502,7 +560,75 @@ def test_manage_source_trust_succeeds_for_evicted_source_without_cache_denial(
             proj.g.query("MATCH (s:Source) DETACH DELETE s")
         assert proj.g.ro_query("MATCH (s:Source) RETURN count(s)").result_set[0][0] == 0
 
-        res_tier = sdk.manage_source_trust(url_tier, tier="T1")
+        # Verify hosted Postgres RLS-scoped lookup succeeds for evicted Source (P1-2).
+        class _RlsSourceCur:
+            def __init__(self, conn_ref) -> None:
+                self._conn = conn_ref
+                self._rows: list = []
+
+            def execute(self, sql: str, params=()):
+                if sql == rp.TENANT_GUC_SQL:
+                    self._conn.tenant_org_id = params[0] if params else None
+                    self._rows = []
+                elif sql == rp.TENANT_SCOPE_SQL:
+                    self._rows = [(self._conn.tenant_org_id, False)]
+                elif "FROM public.source" in sql:
+                    if self._conn.tenant_org_id != "org-1":
+                        self._rows = []
+                    elif url_tier in set(params[2]):
+                        self._rows = [(src_tier["id"],)]
+                    else:
+                        self._rows = []
+                else:
+                    self._rows = []
+
+            def fetchone(self):
+                return self._rows[0] if self._rows else None
+
+            def close(self):
+                return None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        class _RlsSourceConn:
+            def __init__(self) -> None:
+                self.tenant_org_id: str | None = None
+
+            def cursor(self):
+                return _RlsSourceCur(self)
+
+            def close(self):
+                return None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        @contextlib.contextmanager
+        def _fake_pg_source():
+            yield _RlsSourceConn()
+
+        def _fake_read_src(_conn, *, org_id, graph_id, label, key):
+            if label == "Source" and key == src_tier["id"]:
+                return {
+                    "id": src_tier["id"],
+                    "url": url_tier,
+                    "sourceKind": "T2",
+                    "kindConceptId": resolve_kind_concept_id("T2", table="source"),
+                }
+            return None
+
+        with monkeypatch.context() as mp:
+            mp.setattr(sdk, "_pg_record_scope", lambda: ("org-1", "graph-1"))
+            mp.setattr(sdk, "_open_pg_record", _fake_pg_source)
+            mp.setattr("tortoise.record_serve.read_node", _fake_read_src)
+            res_tier = sdk.manage_source_trust(url_tier, tier="T1")
         assert res_tier["credibilityTier"] == "T1"
         assert res_tier["url"] == url_tier
 

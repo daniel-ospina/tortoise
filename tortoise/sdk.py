@@ -18234,7 +18234,7 @@ class TortoiseSDK:
 
     @staticmethod
     def _pg_relation_targets(
-        conn,
+        cur,
         *,
         org_id: str,
         graph_id: str,
@@ -18243,7 +18243,7 @@ class TortoiseSDK:
         src_label: str | None = None,
         tgt_label: str | None = None,
     ) -> list[str]:
-        """Read ``tgt_key`` values from ``public.relation`` for *(rel_type, src_key)*."""
+        """Read ``tgt_key`` values from ``public.relation`` on a tenant-scoped cursor."""
         sql = (
             "SELECT tgt_key FROM public.relation "
             "WHERE org_id = %s AND graph_id = %s "
@@ -18256,9 +18256,8 @@ class TortoiseSDK:
         if tgt_label is not None:
             sql += " AND tgt_label = %s"
             params.append(tgt_label)
-        with conn.cursor() as cur:
-            cur.execute(sql, tuple(params))
-            rows = cur.fetchall()
+        cur.execute(sql, tuple(params))
+        rows = cur.fetchall()
         return [
             row[0]
             for row in (rows or ())
@@ -18275,11 +18274,12 @@ class TortoiseSDK:
     ) -> set[str]:
         """Read current ``TAGGED`` Concept IDs for *(entity_label, entity_id)* from the truth store (#16498).
 
-        Consults Postgres ``public.relation`` when armed, else replays
-        ``EntityTagged`` / ``EntityUntagged`` (and ``ConceptSuperseded``
-        repoints) from the JSONL event log, and falls back to resolving
-        *fallback_tags* only when no edge-event history exists in the truth
-        store. Zero Cypher statements are issued.
+        Consults Postgres ``public.relation`` via :meth:`_scoped_pg_record`
+        when armed (so ``relation_app_tenant`` RLS sees ``app.current_org_id``),
+        else replays ``EntityTagged`` / ``EntityUntagged`` (and
+        ``ConceptSuperseded`` repoints) from the JSONL event log, and falls
+        back to resolving *fallback_tags* only when no edge-event history
+        exists in the truth store. Zero Cypher statements are issued.
         """
         from .concept_cache import DEFAULT_TOPIC_SCHEME_SLUG, ConceptCache
         from .ids import deterministic_concept_id, normalize_tag_name
@@ -18290,9 +18290,9 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            with self._open_pg_record() as conn:
+            with self._scoped_pg_record(org_id) as (_conn, cur):
                 return set(self._pg_relation_targets(
-                    conn,
+                    cur,
                     org_id=org_id,
                     graph_id=graph_id,
                     rel_type="TAGGED",
@@ -20515,9 +20515,9 @@ class TortoiseSDK:
             org_id, graph_id = pg_scope
             from . import record_serve
 
-            with self._open_pg_record() as conn:
+            with self._scoped_pg_record(org_id) as (conn, cur):
                 tgt_keys = self._pg_relation_targets(
-                    conn,
+                    cur,
                     org_id=org_id,
                     graph_id=graph_id,
                     rel_type="mitigated_by",
@@ -21135,18 +21135,17 @@ class TortoiseSDK:
             org_id, graph_id = pg_scope
             from . import record_serve
 
-            with self._open_pg_record() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT node_key FROM public.source "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND (node_key = ANY(%s) OR url = ANY(%s) "
-                        "OR canonical_url = ANY(%s)) "
-                        "LIMIT 1",
-                        (org_id, graph_id, candidates, candidates,
-                         candidates),
-                    )
-                    row = cur.fetchone()
+            with self._scoped_pg_record(org_id) as (conn, cur):
+                cur.execute(
+                    "SELECT node_key FROM public.source "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND (node_key = ANY(%s) OR url = ANY(%s) "
+                    "OR canonical_url = ANY(%s)) "
+                    "LIMIT 1",
+                    (org_id, graph_id, candidates, candidates,
+                     candidates),
+                )
+                row = cur.fetchone()
                 if not row or not row[0]:
                     return None
                 props = record_serve.read_node(
@@ -31034,15 +31033,23 @@ class TortoiseSDK:
                     # #16498: ConceptSchemeUpserted/ConceptCreated + PointRevised
                     # already committed above; reconcile EntityTagged/Untagged in
                     # the truth store before returning on cache-fold denial.
-                    _denied_pre_cids = self._read_prior_tag_cids(
-                        proj, "Point", id, fallback_tags=_base_pt.get("tags"),
-                    )
-                    _denied_sync = self._plan_entity_tag_sync(
-                        _sync_state["tags"],
-                        concept_map=_sync_state["concept_map"],
-                        prior_cids=_denied_pre_cids,
-                    )
-                    self._emit_entity_tag_edge_events("Point", id, _denied_sync)
+                    # Never raise after PointRevised already landed (#5612/#13835).
+                    try:
+                        _denied_pre_cids = self._read_prior_tag_cids(
+                            proj, "Point", id, fallback_tags=_base_pt.get("tags"),
+                        )
+                        _denied_sync = self._plan_entity_tag_sync(
+                            _sync_state["tags"],
+                            concept_map=_sync_state["concept_map"],
+                            prior_cids=_denied_pre_cids,
+                        )
+                        self._emit_entity_tag_edge_events("Point", id, _denied_sync)
+                    except Exception as _tag_exc:  # noqa: BLE001, RUF100
+                        _logger.warning(
+                            "update_point(%s): denied-path tag edge reconciliation failed "
+                            "after PointRevised landed (%s: %s)",
+                            id, type(_tag_exc).__name__, _tag_exc,
+                        )
                 _receipt_pt = {**_base_pt, **emit_props}
                 # #16207: the null alias entries dropped from emit_props still
                 # cleared the stale snake property in the live `SET` map —
@@ -31425,19 +31432,26 @@ class TortoiseSDK:
                 # landed in the truth store while FalkorDB matched 0 rows.
                 # Verify record presence and emit EntityTagged/EntityUntagged
                 # without issuing any FalkorDB Cypher statements (#10473).
-                _evicted_pt_hit = self._lookup_nodes_in_record(
-                    [id], labels=("Point",),
-                ).get(id)
-                if _evicted_pt_hit is not None:
-                    _evicted_pre_cids = self._read_prior_tag_cids(
-                        proj, "Point", id, fallback_tags=_evicted_pt_hit[1].get("tags"),
+                try:
+                    _evicted_pt_hit = self._lookup_nodes_in_record(
+                        [id], labels=("Point",),
+                    ).get(id)
+                    if _evicted_pt_hit is not None:
+                        _evicted_pre_cids = self._read_prior_tag_cids(
+                            proj, "Point", id, fallback_tags=_evicted_pt_hit[1].get("tags"),
+                        )
+                        _evicted_sync = self._plan_entity_tag_sync(
+                            _sync_state["tags"],
+                            concept_map=_sync_state["concept_map"],
+                            prior_cids=_evicted_pre_cids,
+                        )
+                        self._emit_entity_tag_edge_events("Point", id, _evicted_sync)
+                except Exception as _tag_exc:  # noqa: BLE001, RUF100
+                    _logger.warning(
+                        "update_point(%s): evicted-path tag edge reconciliation failed "
+                        "after PointRevised landed (%s: %s)",
+                        id, type(_tag_exc).__name__, _tag_exc,
                     )
-                    _evicted_sync = self._plan_entity_tag_sync(
-                        _sync_state["tags"],
-                        concept_map=_sync_state["concept_map"],
-                        prior_cids=_evicted_pre_cids,
-                    )
-                    self._emit_entity_tag_edge_events("Point", id, _evicted_sync)
             return self._get_point(id)
 
         # Tag sync (#485): keep TAGGED edges consistent with the n.tags
@@ -31507,17 +31521,24 @@ class TortoiseSDK:
                     and isinstance(_sync_state.get("tags"), (list, tuple))
                     and (self._pg_record_scope() is not None
                          or self._has_unprojected_jsonl_writes())):
-                _evicted_pt_hit = self._lookup_nodes_in_record(
-                    [id], labels=("Point",),
-                ).get(id)
-                if _evicted_pt_hit is not None:
-                    _evicted_pre_cids = self._read_prior_tag_cids(
-                        proj, "Point", id, fallback_tags=_evicted_pt_hit[1].get("tags"),
-                    )
-                    _sync_res = self._plan_entity_tag_sync(
-                        _sync_state["tags"],
-                        concept_map=_sync_state["concept_map"],
-                        prior_cids=_evicted_pre_cids,
+                try:
+                    _evicted_pt_hit = self._lookup_nodes_in_record(
+                        [id], labels=("Point",),
+                    ).get(id)
+                    if _evicted_pt_hit is not None:
+                        _evicted_pre_cids = self._read_prior_tag_cids(
+                            proj, "Point", id, fallback_tags=_evicted_pt_hit[1].get("tags"),
+                        )
+                        _sync_res = self._plan_entity_tag_sync(
+                            _sync_state["tags"],
+                            concept_map=_sync_state["concept_map"],
+                            prior_cids=_evicted_pre_cids,
+                        )
+                except Exception as _tag_exc:  # noqa: BLE001, RUF100
+                    _logger.warning(
+                        "update_point(%s): evicted-path tag edge reconciliation failed "
+                        "after PointRevised landed (%s: %s)",
+                        id, type(_tag_exc).__name__, _tag_exc,
                     )
             self._emit_entity_tag_edge_events(
                 "Point",
@@ -39958,34 +39979,36 @@ class TortoiseSDK:
             return []
         if not caches:
             return sorted(seed_cids)
-        # #16498: consult BOTH proj_cache and reg_cache and union downward
-        # expansions across them so runtime/custom Concepts in proj_cache AND
-        # core/pack Type Scheme hierarchies in reg_cache are both honored (even
-        # when FalkorDB holds only a single runtime Topic Concept and unseeded
-        # Type Schemes). A Concept explicitly marked draft/deprecated in the
-        # live proj_cache is not resurrected by reg_cache during expansion.
+        # #16498: walk combined downward (narrower) + symmetric EXACT_MATCH
+        # edges one hop at a time across both proj_cache and reg_cache, judging
+        # each node's readability by proj_cache when it holds the concept and
+        # by reg_cache otherwise. That way unseeded Type Schemes + 1 Topic
+        # Concept in FalkorDB still expand via reg_cache, runtime sub-kinds
+        # bridge cleanly, and a parent deprecated in proj_cache is never
+        # traversed through to resurrect its children from reg_cache.
+        def _concept_readable(cid: str) -> bool:
+            if proj_cache is not None and cid in proj_cache._concepts:
+                return proj_cache._is_readable(
+                    cid, include_superseded=True, include_deprecated=False,
+                )
+            if reg_cache is not None and cid in reg_cache._concepts:
+                return reg_cache._is_readable(
+                    cid, include_superseded=True, include_deprecated=False,
+                )
+            return True
+
         out_cids: set[str] = set(seed_cids)
-        frontier: set[str] = set(seed_cids)
-        while frontier:
-            next_frontier: set[str] = set()
-            for cid in frontier:
-                for cache in caches:
-                    downward = cache.read_filter_concepts(cid)
-                    if not downward:
-                        continue
-                    for child_cid in downward:
-                        if child_cid in out_cids:
-                            continue
-                        if (
-                            cache is not proj_cache
-                            and proj_cache is not None
-                            and proj_cache._concepts.get(child_cid) is not None
-                            and not proj_cache.read_filter_concepts(child_cid)
-                        ):
-                            continue
-                        out_cids.add(child_cid)
-                        next_frontier.add(child_cid)
-            frontier = next_frontier
+        queue: list[str] = [cid for cid in seed_cids if _concept_readable(cid)]
+        while queue:
+            cur = queue.pop(0)
+            neighbors: set[str] = set()
+            for cache in caches:
+                neighbors |= set(cache._narrower.get(cur, ()))
+                neighbors |= set(cache._exact_match.get(cur, ()))
+            for nxt in neighbors:
+                if nxt not in out_cids and _concept_readable(nxt):
+                    out_cids.add(nxt)
+                    queue.append(nxt)
         return sorted(out_cids)
 
     def _query_points_by_tag(self, tag: str, *,
@@ -66273,16 +66296,23 @@ class TortoiseSDK:
                         and "tags" in props
                         and isinstance(_ce_tags_for_sync, (list, tuple))):
                     tag_entity_label = "Source" if label == "Document" else label
-                    _ce_prior_cids = self._read_prior_tag_cids(
-                        proj, tag_entity_label, id_val,
-                    )
+                    tag_entity_id = id_val
+                    _ce_prior_cids: set[str] = set()
+                    if label == "Document":
+                        _doc_url_cand = props.get("url") or id_val
+                        _existing_src = self._lookup_source_by_url_in_record(_doc_url_cand)
+                        if isinstance(_existing_src, dict) and _existing_src.get("id"):
+                            tag_entity_id = _existing_src["id"]
+                            _ce_prior_cids = self._read_prior_tag_cids(
+                                proj, "Source", tag_entity_id,
+                            )
                     _ce_denied_sync = self._plan_entity_tag_sync(
                         _ce_tags_for_sync,
                         concept_map=_ce_concept_map,
                         prior_cids=_ce_prior_cids,
                     )
                     self._emit_entity_tag_edge_events(
-                        tag_entity_label, id_val, _ce_denied_sync,
+                        tag_entity_label, tag_entity_id, _ce_denied_sync,
                     )
                 self._mark_cache_skipped_write()
                 _logger.warning(
@@ -70663,20 +70693,27 @@ class TortoiseSDK:
                         )
             _evicted_updated = False
             _evicted_result: dict | None = None
-            if (_has_tags_prop
+            if (not _matched_labels
+                    and _has_tags_prop
                     and (self._pg_record_scope() is not None
                          or self._has_unprojected_jsonl_writes())):
                 # #16498: an entity evicted from FalkorDB can still exist in the
                 # truth store (Postgres / unprojected journal). Resolve & commit
                 # SKOS Concepts + EntityTagged/EntityUntagged (and the entity's
-                # property revision) against the truth store without stranding
-                # FalkorDB nodes, while keeping genuinely non-existent IDs clean.
+                # property revision using full kind/belief parity) against the
+                # truth store without stranding FalkorDB nodes, refusing loudly
+                # if the record write does not land, while keeping genuinely
+                # non-existent IDs clean.
                 for _tlbl, _tjid, _tbase in self._lookup_entity_for_update_in_record(id_val):
-                    if _tlbl in _matched_labels:
-                        continue
                     _ev_tags = _raw_tags_prop or []
                     _ev_cmap: dict | None = None
+                    # Read prior TAGGED rows BEFORE committing entity mutations
+                    # so a transient record read error aborts cleanly pre-commit.
+                    _ev_prior: set[str] = set()
                     if isinstance(_ev_tags, (list, tuple)):
+                        _ev_prior = self._read_prior_tag_cids(
+                            proj, _tlbl, _tjid, fallback_tags=_tbase.get("tags"),
+                        )
                         _ev_cmap, _ev_skos = self._resolve_tags_for_sync(
                             proj, _ev_tags,
                         )
@@ -70688,37 +70725,144 @@ class TortoiseSDK:
                                 _ev_tags, _ev_cmap, _ev_failed,
                             )
                     if _tlbl == "Point":
-                        _ev_pt_props = drop_null_kind_aliases(dict(_props_base))
+                        _ev_pt_props = dict(_props_base)
+                        _ev_belief_r = lifecycle_props_by_rendering(
+                            _ev_pt_props, _BELIEF_PROPS,
+                        )
+                        if (("posterior_alpha" in _ev_belief_r
+                             or "posterior_beta" in _ev_belief_r)
+                                and "confidence" not in _ev_belief_r):
+                            _ev_pt_props["confidence"] = None
+                        _ev_pt_kcid = None
+                        _ev_kind_r = lifecycle_props_by_rendering(
+                            _ev_pt_props,
+                            ("pointKind", "point_kind", "kindConceptId", "kind_concept_id"),
+                        )
+                        if (("pointKind" in _ev_kind_r or "point_kind" in _ev_kind_r)
+                                and not (
+                                    isinstance(
+                                        _ev_kind_r.get("kindConceptId")
+                                        or _ev_kind_r.get("kind_concept_id"),
+                                        str,
+                                    )
+                                    and (
+                                        _ev_kind_r.get("kindConceptId")
+                                        or _ev_kind_r.get("kind_concept_id")
+                                    ).strip()
+                                )):
+                            _rk_ev_pt = (
+                                _ev_kind_r.get("pointKind") or _ev_kind_r.get("point_kind")
+                            )
+                            if isinstance(_rk_ev_pt, str) and _rk_ev_pt.strip():
+                                _ev_pt_kcid = self._resolve_sdk_kind_concept_id(
+                                    _rk_ev_pt, entity_label="Point",
+                                )
+                                if _ev_pt_kcid:
+                                    _ev_pt_props["kindConceptId"] = _ev_pt_kcid
                         if _ev_pt_props:
-                            _ev_pr_updates = {
+                            _ev_pr_updates = lifecycle_props_by_rendering(
+                                _ev_pt_props, _PR_POINT_FIELDS,
+                            )
+                            _ev_content_r = lifecycle_props_by_rendering(
+                                _ev_pt_props, ("content",),
+                            )
+                            _ev_has_content = "content" in _ev_content_r
+                            if ("point_kind" in _ev_pr_updates
+                                    and "pointKind" not in _ev_pr_updates
+                                    and _ev_pr_updates["point_kind"] is not None):
+                                _ev_pr_updates["pointKind"] = _ev_pr_updates.pop("point_kind")
+                            if ("kind_concept_id" in _ev_pr_updates
+                                    and "kindConceptId" not in _ev_pr_updates):
+                                _ev_pr_updates["kindConceptId"] = _ev_pr_updates.pop(
+                                    "kind_concept_id",
+                                )
+                            _ev_other_keys = keys_rendering_as(
+                                _ev_pt_props, (*_PR_POINT_FIELDS, "content"),
+                            )
+                            _ev_pr_updates.pop("point_kind", None)
+                            _ev_pr_updates.pop("kind_concept_id", None)
+                            _ev_other_pt = drop_null_kind_aliases({
                                 k: v for k, v in _ev_pt_props.items()
-                                if k in _PR_POINT_FIELDS
-                            }
-                            _ev_has_content = "content" in _ev_pt_props
-                            _ev_other_pt = {
-                                k: v for k, v in _ev_pt_props.items()
-                                if k not in _PR_POINT_FIELDS and k != "content"
-                            }
+                                if k not in _ev_other_keys
+                            })
                             if _ev_pr_updates or _ev_has_content:
-                                self._emit_event(
+                                _ev_pr_ok = self._emit_event(
                                     "PointRevised",
                                     id=_tjid,
-                                    **({"new_content": _ev_pt_props["content"]} if _ev_has_content else {}),
+                                    write_sink=(_ev_pr_ws := []),
+                                    _skos_inferred=["kind"] if _ev_pt_kcid else None,
+                                    **(
+                                        {"new_content": _ev_content_r["content"]}
+                                        if _ev_has_content else {}
+                                    ),
                                     **_ev_pr_updates,
                                 )
+                                if _ev_pr_ok is not True:
+                                    from .live_write import raise_write_not_landed
+                                    raise_write_not_landed(
+                                        _tjid, getattr(proj, "graph_name", None),
+                                        _ev_pr_ws, operation="update_entity_point",
+                                    )
                             if _ev_other_pt:
-                                self._journal_entity_mutation(
+                                _ev_em_pt_ok = self._journal_entity_mutation(
                                     "Point", _tjid, "revise",
                                     state=dict(_ev_other_pt),
                                 )
+                                if _ev_em_pt_ok is not True:
+                                    from .live_write import raise_write_not_landed
+                                    raise_write_not_landed(
+                                        _tjid, getattr(proj, "graph_name", None),
+                                        [], operation="update_entity_point",
+                                    )
+                        _ev_applied_props = _ev_pt_props
                     else:
                         _ev_lp = (
                             _source_revision_props(_props_base)
                             if _tlbl == "Source" else dict(_props_base)
                         )
                         _ev_lp = drop_null_kind_aliases(_ev_lp)
+                        _ev_mk_tuple = {
+                            "Object": ("objectKind", "object_kind"),
+                            "Subject": ("subjectKind", "subject_kind"),
+                            "Event": ("eventKind", "event_kind"),
+                            "Source": ("sourceKind", "source_kind"),
+                        }.get(_tlbl, ())
+                        _ev_kind_r = lifecycle_props_by_rendering(_ev_lp, _ev_mk_tuple)
+                        _ev_kcid_r = lifecycle_props_by_rendering(
+                            _ev_lp, ("kindConceptId", "kind_concept_id"),
+                        )
+                        _rk_ev = None
+                        for _mk_ev in _ev_mk_tuple:
+                            if _mk_ev in _ev_kind_r:
+                                _rk_ev = _ev_kind_r[_mk_ev]
+                                break
+                        if (_rk_ev is not None and not _ev_kcid_r
+                                and isinstance(_rk_ev, str) and _rk_ev.strip()):
+                            _rk_ev_cid = self._resolve_sdk_kind_concept_id(
+                                _rk_ev, entity_label=_tlbl,
+                            )
+                            if _rk_ev_cid:
+                                _ev_lp["kindConceptId"] = _rk_ev_cid
+                        if _tlbl == "Source":
+                            _ev_doc_r = lifecycle_props_by_rendering(
+                                _ev_lp, ("documentKind", "document_kind"),
+                            )
+                            _ev_genre_r = lifecycle_props_by_rendering(
+                                _ev_lp, ("genreConceptId", "genre_concept_id"),
+                            )
+                            _dg_ev = (
+                                _ev_doc_r.get("documentKind")
+                                or _ev_doc_r.get("document_kind")
+                            )
+                            if (_dg_ev is not None and not _ev_genre_r
+                                    and isinstance(_dg_ev, str) and _dg_ev.strip()):
+                                _dg_ev_cid = self._resolve_sdk_kind_concept_id(
+                                    _dg_ev, entity_label="Document",
+                                )
+                                if _dg_ev_cid:
+                                    _ev_lp["genreConceptId"] = _dg_ev_cid
                         if _ev_lp:
-                            self._journal_entity_mutation(
+                            _ev_em_ok = self._journal_entity_mutation(
                                 _tlbl, _tjid, classify_entity_mutation_op(_props_base),
                                 state=dict(_ev_lp),
                                 provenance={
@@ -70726,10 +70870,14 @@ class TortoiseSDK:
                                     **({"_source_id_bound": True} if _tlbl == "Source" else {}),
                                 },
                             )
+                            if _ev_em_ok is not True:
+                                from .live_write import raise_write_not_landed
+                                raise_write_not_landed(
+                                    _tjid, getattr(proj, "graph_name", None),
+                                    [], operation="update_entity",
+                                )
+                        _ev_applied_props = _ev_lp
                     if isinstance(_ev_tags, (list, tuple)):
-                        _ev_prior = self._read_prior_tag_cids(
-                            proj, _tlbl, _tjid, fallback_tags=_tbase.get("tags"),
-                        )
                         _ev_sync = self._plan_entity_tag_sync(
                             _ev_tags, concept_map=_ev_cmap, prior_cids=_ev_prior,
                         )
@@ -70739,11 +70887,15 @@ class TortoiseSDK:
                     if _evicted_result is None:
                         _ev_out = dict(_tbase)
                         _ev_out.setdefault("id", _tjid)
-                        for _ek, _ev_val in _props_base.items():
+                        for _ek, _ev_val in _ev_applied_props.items():
+                            _norm_ek = str.__str__(_ek) if isinstance(_ek, str) else _ek
                             if _ev_val is None:
-                                _ev_out.pop(_ek, None)
+                                _ev_out.pop(_norm_ek, None)
                             else:
-                                _ev_out[_ek] = _ev_val
+                                _ev_out[_norm_ek] = _ev_val
+                        for _ak, _av in _props_base.items():
+                            if _av is None and _ak in kind_alias_spellings():
+                                _ev_out.pop(_ak, None)
                         _evicted_result = _ev_out
         # ── #15691: mark the belief network, through the ONE mechanism ──
         # `_mark_dirty` (ep_dirty + the graph-wide epoch) is what every sibling
@@ -75837,8 +75989,12 @@ class TortoiseSDK:
                         emit=True, concept_map=_src_concept_map,
                     )
                 else:
-                    _src_prior_cids = self._read_prior_tag_cids(
-                        self._get_proj(), "Source", result["id"],
+                    _src_prior_cids = (
+                        set()
+                        if result.get("created") is True
+                        else self._read_prior_tag_cids(
+                            self._get_proj(), "Source", result["id"],
+                        )
                     )
                     _src_denied_sync = self._plan_entity_tag_sync(
                         _src_tags_for_sync,

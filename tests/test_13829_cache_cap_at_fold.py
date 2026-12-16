@@ -2526,6 +2526,8 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
     class _PgCur:
         def __init__(self):
             self._rows: list[tuple[str]] = []
+            self._one = None
+            self._org = None
 
         def __enter__(self):
             return self
@@ -2533,7 +2535,20 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         def __exit__(self, *args):
             return False
 
+        def close(self):
+            return None
+
         def execute(self, sql, params=None):
+            if "set_config" in sql:
+                self._org = params[0] if params else None
+                self._one = None
+                self._rows = []
+                return
+            if "pg_roles" in sql:
+                self._one = (self._org, False)
+                self._rows = []
+                return
+            self._one = None
             op_key = params[-1] if params else None
             if op_key == pg_op_id:
                 self._rows = [(pg_mit_id,)]
@@ -2546,7 +2561,7 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
             return self._rows
 
         def fetchone(self):
-            return None
+            return self._one
 
     class _PgConn:
         def __init__(self):
@@ -3409,6 +3424,7 @@ def test_slice2_over_cap_writes_plan_for_postgres_and_rebuild_cleanly(
         def __init__(self):
             self._sql = ""
             self._params = None
+            self._org = None
 
         def __enter__(self):
             return self
@@ -3416,11 +3432,18 @@ def test_slice2_over_cap_writes_plan_for_postgres_and_rebuild_cleanly(
         def __exit__(self, *args):
             return False
 
+        def close(self):
+            return None
+
         def execute(self, sql, params=None):
             self._sql = sql
             self._params = params
+            if "set_config" in sql and params:
+                self._org = params[0]
 
         def fetchone(self):
+            if "pg_roles" in self._sql:
+                return (self._org, False)
             return ("pg-src-s2",) if "public.source" in self._sql else None
 
         def fetchall(self):
