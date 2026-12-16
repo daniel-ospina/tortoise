@@ -3563,3 +3563,565 @@ def test_slice2_over_cap_writes_plan_for_postgres_and_rebuild_cleanly(
         assert cp_count == 2
     finally:
         rebuilt.close()
+
+
+# ── 9. #16404 — read-only truth-store hydration for rank_options / scenario ──
+
+
+def _arm_over_cap_16404(meters=None):
+    clear_cache_fold_denial()
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP if meters is None else meters,
+                       truth_carried=True)
+
+
+def _rebuild_and_rank_16404(tmp_path, events_path, decision_id,
+                            setup_twin=None):
+    from tortoise.projection import FalkorProjection
+    from tortoise.sdk import TortoiseSDK
+
+    rebuilt_path = tmp_path / "rebuilt-16404.db"
+    rebuilt = FalkorProjection(str(rebuilt_path))
+    try:
+        rebuilt.rebuild_all(str(events_path.parent), confirm_destructive=True)
+    finally:
+        rebuilt.close()
+    twin = TortoiseSDK(str(rebuilt_path))
+    try:
+        if setup_twin is not None:
+            setup_twin(twin)
+        return twin._rank_options(decision_id)
+    finally:
+        twin.close()
+
+
+def _comparable_rank_16404(ranked):
+    return [{
+        "option_id": row["option_id"],
+        "rank": row["rank"],
+        "confidence": (None if row["confidence"] is None
+                       else round(float(row["confidence"]), 10)),
+        "role": row["role"],
+        "basis": {
+            "kind": row["basis"]["kind"],
+            "node": row["basis"]["node"],
+        },
+    } for row in ranked["options"]]
+
+
+def _graph_write_snapshot_16404(sdk):
+    g = sdk._get_proj().g
+    nodes = g.ro_query(
+        "MATCH (n) WHERE n:Point OR n:Subject OR n:Object OR n:Event "
+        "RETURN count(n)").result_set[0][0]
+    edges = g.ro_query("MATCH ()-[r]->() RETURN count(r)").result_set[0][0]
+    dirty = g.ro_query(
+        "MATCH (n) WHERE n.ep_dirty = true RETURN count(n)").result_set[0][0]
+    epoch = g.ro_query(
+        "MATCH (m:EpMeta) RETURN m.ep_version").result_set
+    return (nodes, edges, dirty, epoch)
+
+
+def test_16404_over_cap_rank_options_hydrates_record_first_decision(
+        journal_sdk, tmp_path):
+    """An over-cap decision (CacheFoldDenial, zero FalkorDB nodes) ranks the same
+    as its FalkorDB-resident twin, and the read writes nothing.
+
+    Covers: decision Event, draft + promoted option Objects, evidence claims,
+    ``consideredIn`` / ``selectedIn`` edges, IMPL/NAND operators, one live
+    mitigation and one retracted mitigation — all written record-first.
+    """
+    sdk, events_path = journal_sdk
+    _arm_over_cap_16404()
+    wq = sdk.write_question(["Option A", "Option B"], ["Evidence A"], 0)
+    decision_id = wq["decision_id"]
+    opt_a, opt_b = wq["option_ids"]
+
+    # Discover the write_question IMPL operator from the durable record and add
+    # a live mitigation on it, plus a NAND operator between the options with a
+    # mitigation that is then RETRACTED (so only the live one modulates).
+    records = _journal(events_path)
+    impl_op = next(
+        r["point"]["id"] for r in records
+        if r.get("type") == "OperatorAdded"
+        and (r.get("point") or {}).get("is_operator")
+        and r["point"].get("op_type") == "IMPL"
+    )
+    _arm_over_cap_16404()
+    live_mit = sdk._mitigate_operator(
+        impl_op, "small sample", charge="decrease", magnitude="moderate")
+    assert live_mit["id"]
+    _arm_over_cap_16404()
+    nand_op = sdk._create_operator("NAND", opt_a, [opt_b])
+    _arm_over_cap_16404()
+    dead_mit = sdk._mitigate_operator(
+        nand_op["id"], "withdrawn concern", charge="decrease",
+        magnitude="strong")
+    _arm_over_cap_16404()
+    sdk._retract_point(dead_mit["id"])
+
+    # The cache really is empty of every decision node.
+    g = sdk._get_proj().g
+    assert g.ro_query(
+        "MATCH (e:Event) WHERE e.id IN $ids OR e.eventId IN $ids RETURN count(e)",
+        params={"ids": [decision_id]}).result_set[0][0] == 0
+    assert g.ro_query(
+        "MATCH (n) WHERE n.id IN $ids RETURN count(n)",
+        params={"ids": [opt_a, opt_b, impl_op, nand_op["id"],
+                        live_mit["id"], dead_mit["id"]]}).result_set[0][0] == 0
+
+    # Zero-write / non-persisting invariant (#15147 S8/S9).
+    before_graph = _graph_write_snapshot_16404(sdk)
+    before_records = len(_journal(events_path))
+    ranked = sdk._rank_options(decision_id)
+    again = sdk._rank_options(decision_id)
+    assert _graph_write_snapshot_16404(sdk) == before_graph, (
+        "tortoise_rank_options wrote to FalkorDB or advanced the EP epoch")
+    assert len(_journal(events_path)) == before_records, (
+        "tortoise_rank_options appended a journal record")
+    assert _comparable_rank_16404(ranked) == _comparable_rank_16404(again)
+
+    # The ranking answered for the decision, with derived roles and mandatory basis.
+    assert ranked["decision_id"] == decision_id
+    assert ranked["selected"] == [opt_a]
+    assert {row["option_id"]: row["role"] for row in ranked["options"]} == {
+        opt_a: "selected",
+        opt_b: "rejected",
+    }
+    assert {row["option_id"] for row in ranked["options"]} == {opt_a, opt_b}
+    for row in ranked["options"]:
+        assert row["confidence"] is not None
+        assert row["basis"]["kind"] == "scenario"
+        assert row["basis"]["node"] in {"scenario", "scenario-committed"}
+    assert ranked["basis"]["kind"] == "scenario"
+    assert ranked["basis"]["factors"] >= 2
+
+    # Parity against the FalkorDB-resident twin (same journal replayed).
+    twin = _rebuild_and_rank_16404(tmp_path, events_path, decision_id)
+    assert _comparable_rank_16404(ranked) == _comparable_rank_16404(twin), (
+        "record-hydrated ranking diverged from the FalkorDB-resident twin:\n"
+        f"over-cap={_comparable_rank_16404(ranked)!r}\n"
+        f"resident={_comparable_rank_16404(twin)!r}")
+    assert ranked["selected"] == twin["selected"]
+    assert ranked["menu"] == twin["menu"]
+    assert set(ranked["scope"]) == set(twin["scope"])
+
+
+def test_16404_over_cap_rank_mixed_resident_boundary_and_interior(
+        journal_sdk, tmp_path):
+    """A resident boundary claim keeps its committed posterior/messages while
+    the decision, operators and options live only in the truth store."""
+    sdk, events_path = journal_sdk
+    # Resident boundary: created under cap with an author baseline (non-uniform).
+    boundary = sdk._create_point(
+        "statement", "Resident boundary claim", credibility="gold")
+
+    _arm_over_cap_16404()
+    mid = sdk._create_point("statement", "Interior middle claim")
+    _arm_over_cap_16404()
+    opt_a = sdk._create_object("Option A", objectKind="WorkItem",
+                               status="draft")
+    _arm_over_cap_16404()
+    opt_b = sdk._create_object("Option B", objectKind="WorkItem",
+                               status="draft")
+    _arm_over_cap_16404()
+    decision = sdk._create_event("Boundary decision", eventKind="decision",
+                                 startedAt="2026-12-15T00:00:00Z",
+                                 status="live")
+    decision_id = decision.get("eventId") or decision["id"]
+    _arm_over_cap_16404()
+    sdk._create_edge("consideredIn", opt_a["id"], decision_id)
+    _arm_over_cap_16404()
+    sdk._create_edge("consideredIn", opt_b["id"], decision_id)
+    _arm_over_cap_16404()
+    sdk._create_operator("IMPL", boundary["id"], [mid["id"]])
+    _arm_over_cap_16404()
+    sdk._create_operator("IMPL", mid["id"], [opt_a["id"]])
+    _arm_over_cap_16404()
+    sdk._create_operator("IMPL", opt_a["id"], [opt_b["id"]])
+    _arm_over_cap_16404()
+    sdk.link_entities("selectedIn", opt_a["id"], decision_id)
+
+    # Boundary resident in FalkorDB; interior only in the record.
+    g = sdk._get_proj().g
+    assert g.ro_query(
+        "MATCH (n:Point {id:$id}) RETURN count(n)",
+        params={"id": boundary["id"]}).result_set[0][0] == 1
+    assert g.ro_query("MATCH (n) WHERE n.id IN $ids RETURN count(n)",
+                      params={"ids": [mid["id"], opt_a["id"]]}
+                      ).result_set[0][0] == 0
+
+    _live_boundary = sdk._get_point(boundary["id"])
+    assert _live_boundary.get("baseline_set") is True
+    _b_alpha = float(_live_boundary["ep_alpha"])
+    _b_beta = float(_live_boundary["ep_beta"])
+
+    ranked = sdk._rank_options(decision_id)
+    assert boundary["id"] in (ranked["boundary"] or {}).get("ids", []), ranked["boundary"]
+    assert {row["option_id"] for row in ranked["options"]} == {
+        opt_a["id"], opt_b["id"]}
+    for row in ranked["options"]:
+        assert row["confidence"] is not None
+
+    # The raw journal replay drops the deny-listed ep_* pair (the rebuild
+    # hydration runs in the record path), so restore the SAME committed boundary
+    # baseline the resident live boundary holds before comparing.
+    def _restore_boundary_baseline(twin):
+        twin._set_point_baseline(boundary["id"], _b_alpha, _b_beta,
+                                 source="set-by-author")
+
+    twin = _rebuild_and_rank_16404(
+        tmp_path, events_path, decision_id,
+        setup_twin=_restore_boundary_baseline)
+    assert _comparable_rank_16404(ranked) == _comparable_rank_16404(twin), (
+        f"mixed boundary ranking diverged:\n{_comparable_rank_16404(ranked)!r}\n"
+        f"{_comparable_rank_16404(twin)!r}")
+    assert any(row["confidence"] != 0.5 for row in ranked["options"])
+
+
+def test_16404_over_cap_rank_roles_and_edge_cases(journal_sdk):
+    """Concluded/multi-selection/selected_not_in_menu and the three refusals."""
+    import json
+
+    sdk, events_path = journal_sdk
+
+    # 1. Concluded decision with multi-selection.
+    _arm_over_cap_16404()
+    wq = sdk.write_question(["A", "B"], ["Evidence"], 0)
+    did = wq["decision_id"]
+    opt_a, opt_b = wq["option_ids"]
+    _arm_over_cap_16404()
+    sdk.link_entities("selectedIn", opt_b, did)
+    ranked = sdk._rank_options(did)
+    assert sorted(ranked["selected"]) == sorted([opt_a, opt_b])
+    assert {r["option_id"]: r["role"] for r in ranked["options"]} == {
+        opt_a: "selected", opt_b: "selected"}
+
+    # 2. Open decision: all considered (never rejected).
+    _arm_over_cap_16404()
+    open_ev = sdk._create_event("Open decision", eventKind="decision",
+                                startedAt="2026-12-15T00:00:00Z",
+                                status="live")
+    open_id = open_ev.get("eventId") or open_ev["id"]
+    _arm_over_cap_16404()
+    o1 = sdk._create_object("O1", objectKind="WorkItem", status="draft")
+    _arm_over_cap_16404()
+    o2 = sdk._create_object("O2", objectKind="WorkItem", status="draft")
+    _arm_over_cap_16404()
+    sdk._create_edge("consideredIn", o1["id"], open_id)
+    _arm_over_cap_16404()
+    sdk._create_edge("consideredIn", o2["id"], open_id)
+    ranked_open = sdk._rank_options(open_id)
+    assert {r["option_id"]: r["role"] for r in ranked_open["options"]} == {
+        o1["id"]: "considered", o2["id"]: "considered"}
+    assert ranked_open["selected"] == []
+
+    # 3. Concluded with NO selection: every weighed option rejected.
+    _arm_over_cap_16404()
+    closed_ev = sdk._create_event("Closed decision", eventKind="decision",
+                                  startedAt="2026-12-15T00:00:00Z",
+                                  status="live")
+    closed_id = closed_ev.get("eventId") or closed_ev["id"]
+    _arm_over_cap_16404()
+    sdk._create_edge("consideredIn", o1["id"], closed_id)
+    _arm_over_cap_16404()
+    sdk._create_edge("consideredIn", o2["id"], closed_id)
+    _arm_over_cap_16404()
+    sdk.update_knowledge(closed_id, status="live",
+                         endedAt="2026-12-15T01:00:00Z")
+    ranked_closed = sdk._rank_options(closed_id)
+    assert {r["role"] for r in ranked_closed["options"]} == {"rejected"}
+    assert ranked_closed["selected"] == []
+
+    # 4. selected_not_in_menu: append a raw selectedIn record with no menu edge.
+    outsider = sdk._create_object("Outsider", objectKind="WorkItem",
+                                  status="draft")
+    with events_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "type": "DirectEdgeCreated",
+            "id": f"{outsider['id']}->{open_id}:selectedIn",
+            "src": outsider["id"], "tgt": open_id,
+            "edge_type": "selectedIn",
+            "source_label": "Object", "target_label": "Event",
+        }) + "\n")
+    ranked_sel = sdk._rank_options(open_id)
+    assert ranked_sel["menu"]["selected_not_in_menu"] == [outsider["id"]]
+    assert outsider["id"] in ranked_sel["selected"]
+    assert outsider["id"] not in {r["option_id"] for r in ranked_sel["options"]}
+
+    # 5. Retired decision Point, non-decision Event and missing id refusals.
+    _arm_over_cap_16404()
+    legacy = sdk._create_point("decision", "legacy decision point")
+    with pytest.raises(ValueError, match="retired shape"):
+        sdk._rank_options(legacy["id"])
+
+    _arm_over_cap_16404()
+    meeting = sdk.create_entity("event", "a meeting", eventKind="meeting")["node"]
+    with pytest.raises(ValueError, match="not a decision"):
+        sdk._rank_options(meeting.get("eventId") or meeting.get("id"))
+
+    with pytest.raises(ValueError, match="names no Event"):
+        sdk._rank_options("no-such-decision-anywhere")
+
+
+def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
+        journal_sdk, monkeypatch):
+    """Armed Postgres path: static org/graph-scoped SQL, read_node hydration,
+    every pooled connection closed, and fail-closed on a transient DB error."""
+    from tortoise import record_serve, record_writer
+
+    sdk, _events_path = journal_sdk
+    org_id, graph_id = "org-16404", "graph-16404"
+    decision_id = "pg-decision-16404"
+    opt_a, opt_b = "pg-opt-a-16404", "pg-opt-b-16404"
+
+    executed: list[tuple[str, tuple | None]] = []
+
+    class _PgCur:
+        def __init__(self):
+            self._rows = []
+            self._one = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+            if "set_config" in sql or "pg_roles" in sql:
+                self._one = (org_id, False)
+            elif "FROM public.event" in sql:
+                self._one = (decision_id, "decision",
+                             "2026-12-15T01:00:00Z")
+            elif "FROM public.point" in sql and "point_kind = 'decision'" in sql:
+                self._one = None
+            elif "consideredIn" in sql and "FROM public.relation" in sql:
+                self._rows = [
+                    (opt_a, "consideredIn"),
+                    (opt_b, "consideredIn"),
+                    (opt_a, "selectedIn"),
+                ]
+                self._one = None
+            elif "FROM public.relation" in sql:
+                self._rows = []
+                self._one = None
+            else:
+                self._rows = []
+                self._one = None
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def fetchone(self):
+            return self._one
+
+    class _PgConn:
+        def __init__(self):
+            self.closed = False
+
+        def cursor(self):
+            return _PgCur()
+
+        def close(self):
+            self.closed = True
+
+    opened: list[_PgConn] = []
+
+    def _open_pg():
+        c = _PgConn()
+        opened.append(c)
+        return c
+
+    def _read_node(conn, *, org_id, graph_id, label, key):
+        if label == "Object" and key in (opt_a, opt_b):
+            return {
+                "id": key,
+                "name": "Option A" if key == opt_a else "Option B",
+                "status": "live" if key == opt_a else "draft",
+                "objectKind": "WorkItem",
+            }
+        return None
+
+    monkeypatch.setattr(sdk, "_record_tenant", (org_id, graph_id))
+    monkeypatch.setattr(record_writer, "record_dsn",
+                        lambda: "postgresql://fake")
+    monkeypatch.setattr(record_serve, "open_record", _open_pg)
+    monkeypatch.setattr(record_serve, "read_node", _read_node)
+
+    ranked = sdk._rank_options(decision_id)
+    assert ranked["decision_id"] == decision_id
+    assert ranked["selected"] == [opt_a]
+    assert {r["option_id"]: r["role"] for r in ranked["options"]} == {
+        opt_a: "selected", opt_b: "rejected"}
+    assert opened and all(c.closed for c in opened), (
+        "a pooled Postgres record connection was left open")
+    sqls = "\n".join(sql for sql, _p in executed)
+    assert "public.event" in sqls and "public.relation" in sqls
+    for _sql, params in executed:
+        if params and len(params) >= 2 and params[0] == org_id:
+            assert params[1] == graph_id, (
+                "a record query was not graph-scoped with the tenant pair")
+
+    # Transient DB error: fail closed (raise), never fall through to JSONL.
+    fallback_calls = []
+    orig_iter = sdk._iter_journal_lines
+
+    def _counted_iter():
+        fallback_calls.append(1)
+        return orig_iter()
+
+    def _broken_pg():
+        raise RuntimeError("transient pg outage 16404")
+
+    monkeypatch.setattr(sdk, "_iter_journal_lines", _counted_iter)
+    monkeypatch.setattr(record_serve, "open_record", _broken_pg)
+    with pytest.raises(RuntimeError, match="transient pg outage 16404"):
+        sdk._rank_options(decision_id)
+    assert fallback_calls == [], (
+        "an armed Postgres failure silently fell through to the local JSONL")
+
+    # A failure INSIDE an opened connection still closes it (finally in
+    # _open_pg_record).
+    class _ExplodingConn(_PgConn):
+        def cursor(self):
+            raise RuntimeError("cursor failed 16404")
+
+    exploding = _ExplodingConn()
+    monkeypatch.setattr(record_serve, "open_record", lambda: exploding)
+    with pytest.raises(RuntimeError, match="cursor failed 16404"):
+        sdk._truth_store_participation(decision_id)
+    assert exploding.closed is True, (
+        "an exception inside an armed Postgres read leaked its pooled connection")
+
+
+def test_16404_over_cap_rank_drops_terminal_direct_edge_like_resident(
+        journal_sdk, tmp_path):
+    """#16404 review F1: a direct edge touching a TERMINAL endpoint is dropped
+    by the record-hydrated scenario exactly as the resident Batch-3 query's
+    live_a/live_b gate drops it (#2422)."""
+    from tortoise.ep import TortoiseEP
+
+    sdk, events_path = journal_sdk
+    _arm_over_cap_16404()
+    wq = sdk.write_question(["Option A", "Option B"], ["Evidence A"], 0)
+    decision_id = wq["decision_id"]
+    opt_a, opt_b = wq["option_ids"]
+
+    _arm_over_cap_16404()
+    dead = sdk._create_point("statement", "terminal endpoint claim")
+    _arm_over_cap_16404()
+    sdk._create_direct_edge("IMPL", opt_a, dead["id"])
+    _arm_over_cap_16404()
+    sdk._retract_point(dead["id"])
+
+    overlay = sdk._record_scenario_overlay([opt_a, opt_b])
+    assert overlay is not None
+    ep = TortoiseEP(sdk._get_proj())
+    ep._scenario_overlay = overlay
+    factors = ep._affected_factors({opt_a, opt_b}, include_draft=True)
+    assert not any(dead["id"] in (f[2] or ()) for f in factors), (
+        "overlay admitted a direct edge to a terminal endpoint the resident "
+        "query drops (#2422)")
+
+    ranked = sdk._rank_options(decision_id)
+    twin = _rebuild_and_rank_16404(tmp_path, events_path, decision_id)
+    assert ranked["basis"]["factors"] == twin["basis"]["factors"], (
+        f"over-cap factors={ranked['basis']['factors']} vs "
+        f"resident={twin['basis']['factors']}")
+    assert _comparable_rank_16404(ranked) == _comparable_rank_16404(twin), (
+        "terminal direct-edge endpoint diverged from the resident twin:\n"
+        f"over-cap={_comparable_rank_16404(ranked)!r}\n"
+        f"resident={_comparable_rank_16404(twin)!r}")
+
+
+@pytest.mark.parametrize("endpoint_props,admitted", [
+    ({"status": "live"}, True),
+    ({"status": "draft"}, True),
+    ({"status": "retracted"}, False),
+    ({"status": "live", "outdated": True}, False),
+    ({"status": "live", "isClosed": True}, False),
+    ({"status": "live", "pipelineSlot": "terminal"}, False),
+])
+def test_16404_overlay_direct_edge_mirrors_resident_liveness_gate(
+        journal_sdk, endpoint_props, admitted):
+    """#16404 review F1: the overlay arm applies the same ending-axes +
+    include_draft gate the resident Batch-3 `live_a`/`live_b` predicate does."""
+    from tortoise.ep import TortoiseEP
+
+    sdk, _events_path = journal_sdk
+    a, b = "ov-a-16404", "ov-b-16404"
+    overlay = {
+        "nodes": {a: {"id": a, "status": "live"},
+                  b: {"id": b, **endpoint_props}},
+        "labels": {a: "Point", b: "Point"},
+        "operators": {},
+        "direct_edges": [{
+            "src": a, "tgt": b, "rel": "IMPL", "idx": 0,
+            "direction": "bidirectional", "weight": None,
+        }],
+    }
+    ep = TortoiseEP(sdk._get_proj())
+    ep._scenario_overlay = overlay
+    with_draft = ep._affected_factors({a}, include_draft=True)
+    assert bool(with_draft) is admitted
+    without_draft = ep._affected_factors({a}, include_draft=False)
+    assert bool(without_draft) is (
+        admitted and endpoint_props.get("status") != "draft")
+
+
+def test_16404_overlay_preserves_parallel_direct_edges_by_idx(journal_sdk):
+    """#16404 review F1: parallel direct edges are distinct factors, keyed by
+    idx (the resident arm's own id(r) key), not collapsed by (src, tgt, rel)."""
+    from tortoise.ep import TortoiseEP
+
+    sdk, _events_path = journal_sdk
+    a, b = "ov-par-a-16404", "ov-par-b-16404"
+    nodes = {a: {"id": a, "status": "live"},
+             b: {"id": b, "status": "live"}}
+    labels = {a: "Point", b: "Point"}
+    rels = [
+        {"rel": "IMPL", "src": a, "tgt": b, "idx": 0,
+         "direction": "bidirectional", "weight": None, "label": None,
+         "confidence": None},
+        {"rel": "IMPL", "src": a, "tgt": b, "idx": 1,
+         "direction": "bidirectional", "weight": None, "label": None,
+         "confidence": None},
+    ]
+    overlay = sdk._shape_scenario_overlay([a], nodes, labels, rels)
+    assert len(overlay["direct_edges"]) == 2
+    ep = TortoiseEP(sdk._get_proj())
+    ep._scenario_overlay = overlay
+    factors = ep._affected_factors({a}, include_draft=True)
+    assert len([f for f in factors
+                if f[0] == a and f[1] == "IMPL" and f[2] == [a, b]]) == 2
+
+
+def test_16404_rank_options_folds_journal_once_per_call(
+        journal_sdk, monkeypatch):
+    """#16404 review F2: one shared journal fold per `_rank_options` call; the
+    scope does not leak across calls (a later read still sees a new fold)."""
+    sdk, _events_path = journal_sdk
+    _arm_over_cap_16404()
+    wq = sdk.write_question(["Option A", "Option B"], ["Evidence A"], 0)
+    decision_id = wq["decision_id"]
+
+    folds: list[int] = []
+    orig_iter = sdk._iter_journal_lines
+
+    def _counted_iter():
+        folds.append(1)
+        yield from orig_iter()
+
+    monkeypatch.setattr(sdk, "_iter_journal_lines", _counted_iter)
+
+    ranked = sdk._rank_options(decision_id)
+    assert ranked["decision_id"] == decision_id
+    assert len(folds) == 1, (
+        f"_rank_options folded the journal {len(folds)} times; one shared "
+        "snapshot per call is the contract (#16404 F2)")
+    sdk._rank_options(decision_id)
+    assert len(folds) == 2, "the snapshot scope leaked across _rank_options calls"
+    sdk._truth_store_participation(decision_id)
+    assert len(folds) == 3
