@@ -1,0 +1,23 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 172522,
+  "ended_at": 1797382222,
+  "exit_code": null,
+  "heartbeat_at": 1797382222,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-16154-shared-cpu-prototype-1797209700-p4081916-7c0fe414",
+  "lease_until": 1797418822,
+  "pid": 4081916,
+  "reason": "reaped 48h zombie: pi defunct (Z) and nonblocking-dispatch stopped (T)",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797209700,
+  "state": "FAILED",
+  "tag": "16154-shared-cpu-prototype",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/16154-shared-cpu-prototype"
+}
