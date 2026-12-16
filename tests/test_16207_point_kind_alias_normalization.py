@@ -21,7 +21,7 @@ from tortoise.projection import FalkorProjection
 from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
 
-def _graph(tmp_path, tag: str, kind: str) -> FalkorProjection:
+def _graph(tmp_path, tag: str) -> FalkorProjection:
     return FalkorProjection(
         os.path.join(str(tmp_path), f"16207_{tag}.db"),
         graph_name=f"test_16207_{tag}_{uuid4().hex[:8]}",
@@ -74,7 +74,7 @@ def test_point_kind_alias_normalization_across_live_replay_rebuild_and_consisten
         assert verdict["ok"], verdict
         assert verdict["divergent_points"] == []
 
-    live = _graph(tmp_path, f"live_{case}", case)
+    live = _graph(tmp_path, f"live_{case}")
     try:
         for event in events:
             live.apply(deepcopy(event))
@@ -85,7 +85,50 @@ def test_point_kind_alias_normalization_across_live_replay_rebuild_and_consisten
     finally:
         live.close()
 
-    rebuilt = _graph(tmp_path, f"rebuilt_{case}", case)
+    rebuilt = _graph(tmp_path, f"rebuilt_{case}")
+    try:
+        rebuilt.rebuild_all(str(case_dir), confirm_destructive=True)
+        assert_canonical(rebuilt)
+    finally:
+        rebuilt.close()
+
+
+def test_entity_mutated_alias_normalizes_in_consistency_fold_without_replacement(tmp_path) -> None:
+    """The reference fold normalizes the revision even with no replacement snapshot."""
+    case_dir = tmp_path / "revision_only"
+    case_dir.mkdir()
+    log = EventLog(str(case_dir / "events.jsonl"))
+    events = [
+        {"type": "PointAdded",
+         "point": {"id": "pt_16207_only", "content": "claim", "pointKind": "statement"}},
+        {"type": "EntityMutated", "op": "revise", "label": "Point",
+         "id": "pt_16207_only", "state": {"point_kind": "goal"}},
+    ]
+    for event in events:
+        log.append(deepcopy(event))
+
+    def assert_canonical(proj: FalkorProjection) -> None:
+        rows = proj.g.ro_query(
+            "MATCH (n:Point {id:'pt_16207_only'}) RETURN properties(n)"
+        ).result_set
+        props = rows[0][0] if rows else {}
+        assert props.get("pointKind") == "goal"
+        assert "point_kind" not in props
+        verdict = check_consistency(log.path, proj, record_state=False)
+        assert verdict["ok"], verdict
+        assert verdict["divergent_points"] == []
+
+    live = _graph(tmp_path, "revision_only_live")
+    try:
+        for event in events:
+            live.apply(deepcopy(event))
+        assert_canonical(live)
+        live.rebuild(log, confirm_destructive=True)
+        assert_canonical(live)
+    finally:
+        live.close()
+
+    rebuilt = _graph(tmp_path, "revision_only_rebuilt")
     try:
         rebuilt.rebuild_all(str(case_dir), confirm_destructive=True)
         assert_canonical(rebuilt)
@@ -120,7 +163,7 @@ def test_sibling_entity_and_document_kind_aliases_normalize_on_entity_mutation(t
         assert "document_kind" not in props
         assert "genre_concept_id" not in props
 
-    live = _graph(tmp_path, "siblings_live", "siblings")
+    live = _graph(tmp_path, "siblings_live")
     try:
         for event in events:
             live.apply(deepcopy(event))
@@ -130,7 +173,7 @@ def test_sibling_entity_and_document_kind_aliases_normalize_on_entity_mutation(t
     finally:
         live.close()
 
-    rebuilt = _graph(tmp_path, "siblings_rebuilt", "siblings")
+    rebuilt = _graph(tmp_path, "siblings_rebuilt")
     try:
         rebuilt.rebuild_all(str(case_dir), confirm_destructive=True)
         assert_canonical(rebuilt)
@@ -141,7 +184,7 @@ def test_sibling_entity_and_document_kind_aliases_normalize_on_entity_mutation(t
 def test_record_projection_prefers_canonical_kind_spelling() -> None:
     stmts = rp.mutations_for(
         {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "pt_16207",
-         "state": {"point_kind": "goal", "pointKind": "custom:unregistered"}},
+         "state": {"pointKind": "custom:unregistered", "point_kind": "goal"}},
         org_id="o1", graph_id="g1",
     )
     point_stmt = next(s for s in stmts if "public.point" in s.sql)
