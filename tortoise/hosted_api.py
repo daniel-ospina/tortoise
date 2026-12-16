@@ -489,6 +489,9 @@ from tortoise.write_verb import (  # noqa: E402 — the ACK's envelope
     STATUS_ACCEPTED as _STATUS_ACCEPTED,
 )
 from tortoise.write_verb import (  # noqa: E402 — the ACK's envelope
+    STATUS_OK as _STATUS_OK,
+)
+from tortoise.write_verb import (  # noqa: E402 — the ACK's envelope
     build_write_verb as _build_write_verb,
 )
 
@@ -3251,7 +3254,7 @@ def _capture_intake_enrol_sync() -> int:
         # it never made a request to this process — WITHOUT replacing a real
         # request org dict that is already registered for it (that dict carries
         # the credential-derived tenancy; see `_capture_intake_note_tenant`).
-        _CAPTURE_INTAKE_COUNTERS.enrolled += len(rows)
+        _CAPTURE_INTAKE_COUNTERS.bump("enrolled", len(rows))
     # ⛔ ADMIT EVERY TENANT THAT STILL HAS A STAGED BODY, not only the ones whose
     # rows this pass REBUILT (#14707 review P1). On a deploy the index SURVIVES:
     # `_known_ids` skips every body, `enrolled` is EMPTY, and this pass used to
@@ -3458,9 +3461,22 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             # ⛔ `ingest_charged=True`: the door charged this org's ingest window
             # BEFORE it accepted the turn, so the drain must not charge it again
             # (#14707 review P1).
-            await _capture_session_impl(queued_body, None, org, slot=slot,
-                                        state={}, deferred_resume=True,
-                                        ingest_charged=True)
+            _verb = await _capture_session_impl(
+                queued_body, None, org, slot=slot,
+                state={}, deferred_resume=True, ingest_charged=True)
+            # ⛔ A RETURNED RECEIPT IS NOT AUTOMATICALLY SUCCESS (#14707
+            # review P1): a partial extraction comes back as a normal return,
+            # and `finish()` deletes the row AND the staged body. Route it
+            # through the attempt bound exactly like a raised fault — the
+            # client already dropped its spool copy on our 202, so deleting it
+            # here is the permanent loss this queue exists to remove.
+            _incomplete = _capture_incomplete_receipt(_verb)
+            if _incomplete is not None:
+                await _capture_intake_fail_sync(org, item, _incomplete)
+                _logger.warning(
+                    "capture intake item %s did not complete (attempt %s): %s",
+                    item.item_id, item.attempts, _incomplete)
+                continue
             await _graph_offload(
                 functools.partial(_capture_intake_finish_sync, org, item),
                 op="capture_intake.finish")
@@ -3474,6 +3490,35 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
         finally:
             if slot is not None:
                 slot.release()
+
+
+class _CaptureIncomplete(RuntimeError):
+    """The capture path RETURNED — did not raise — with a non-clean receipt."""
+
+
+def _capture_incomplete_receipt(verb: object) -> _CaptureIncomplete | None:
+    """The reason a returned capture receipt is NOT a terminal success, or None.
+
+    ⛔ THE DRAIN MUST NOT TREAT `return` AS SUCCESS (#14707 review P1). The
+    hosted capture path reports an extraction that FAILED — provider/LLM errors,
+    the S1/S2/S4/gap-fill/S5 failures, every `errors.append(...)` site in
+    `extractor_v2` — as a NORMAL return whose `status` is `partial` and whose
+    `errors` list is non-empty. It also writes the per-harness last-error for it
+    (`_capture_ok=False`). The drain used to go straight from that return to
+    `finish()`, which DELETES the row and UNLINKS the staged body: the accepted
+    turn's extraction was gone with no retry, no `failed` count and no reason —
+    while a RAISED 5xx from the same extraction is retried by the attempt
+    bound. And the client already pruned its spool copy on the 202. Same class
+    of turn, so same treatment: charge an attempt, retry, park visibly.
+    """
+    if not isinstance(verb, dict):
+        return None
+    status = verb.get("status")
+    errors = verb.get("errors") or []
+    if status in (None, _STATUS_OK) and not errors:
+        return None
+    return _CaptureIncomplete(
+        f"extraction did not complete (status={status!r}, errors={len(errors)})")
 
 
 async def _capture_intake_settle_sync(org: dict, item, exc: BaseException) -> str:

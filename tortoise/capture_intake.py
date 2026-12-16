@@ -1291,11 +1291,27 @@ class IntakeCounters:
     #: on `/health` so the state has a reader").
     last_failure_at: float | None = None
     last_failure_reason: str | None = None
+    #: ⛔ THE INCREMENTS ARE NOT ATOMIC WITHOUT THIS (#14707 review): the SAME
+    #: object is bumped from the graph-pool threads (`accept` runs inside
+    #: `_graph_offload`), from every per-tenant drain thread (`rearm`,
+    #: `rearm_failures`) and from the sweep (`enrolled`). `x += 1` is a
+    #: read-modify-write, so two concurrent over-capacity captures can both read
+    #: N and both store N+1 — on `/health`, the operator's reading of a burst.
+    #: `_CAPTURE_CAPACITY_REFUSED_TOTAL` was pinned under a lock for exactly this
+    #: reason; the counters are the same class of shared datum.
+    _lock: threading.Lock = field(default_factory=threading.Lock,
+                                  repr=False, compare=False)
+
+    def bump(self, name: str, n: int = 1) -> None:
+        """Add `n` to one counter under the lock. The ONLY writer path."""
+        with self._lock:
+            setattr(self, name, int(getattr(self, name) or 0) + int(n))
 
     def note_failure(self, reason: str, at: float) -> None:
-        self.failed += 1
-        self.last_failure_at = float(at)
-        self.last_failure_reason = str(reason)[:200]
+        with self._lock:
+            self.failed += 1
+            self.last_failure_at = float(at)
+            self.last_failure_reason = str(reason)[:200]
 
 
 @dataclass
@@ -1377,7 +1393,7 @@ class CaptureIntake:
             with contextlib.suppress(OSError):
                 os.unlink(staged_path)
             raise
-        self.counters.accepted += 1
+        self.counters.bump("accepted")
         depth_after = None if depth_before is None else depth_before + 1
         return IntakeAcceptance(
             item_id=item.item_id,
@@ -1416,12 +1432,12 @@ class CaptureIntake:
             # operator reads on `/health`, the log line is what says WHY. A
             # silent return here left the two facts indistinguishable from
             # "nothing was due".
-            self.counters.rearm_failures += 1
+            self.counters.bump("rearm_failures")
             logging.getLogger(__name__).warning(
                 "capture intake re-arm failed — parked rows stay parked until "
                 "the store answers", exc_info=True)
             return 0
-        self.counters.rearmed += n
+        self.counters.bump("rearmed", n)
         return n
 
     def next_item(self) -> CaptureIntakeItem | None:
@@ -1450,7 +1466,7 @@ class CaptureIntake:
         nothing, which the drain could only park.
         """
         self.store.complete(item.item_id)
-        self.counters.completed += 1
+        self.counters.bump("completed")
         with contextlib.suppress(OSError):
             os.unlink(item.staged_path)
 
@@ -1499,7 +1515,7 @@ class CaptureIntake:
         self.store.release(item.item_id, error=error, now=now,
                            next_attempt_at=now + max(0.0, float(delay_s)),
                            terminal=False, refund_attempt=True)
-        self.counters.deferred += 1
+        self.counters.bump("deferred")
         return IntakeState.QUEUED.value
 
     # ── observability ──────────────────────────────────────────────────────

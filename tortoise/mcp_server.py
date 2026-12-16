@@ -11835,9 +11835,10 @@ def tortoise_session_capture(conversation: list[dict],
         detail = e.detail
         # ⛔ THE ANSWER IS WHAT COUNTS (#14707 review P2). `_reserve_capture_slot`
         # raises this 429 and this surface ANSWERS it as an error, so the refusal
-        # is real here and is recorded here. The REST door does the same in its
-        # own except arm; the converted arm (the #14342 intake's `202`) does not,
-        # which is the whole point of moving the count out of the gate.
+        # is real here and is recorded here. The REST door does the same when it
+        # ANSWERS a capacity refusal (its `capture_session` counts before
+        # re-raising the 429); the converted arm (the #14342 intake's `202`)
+        # does not, which is the whole point of moving the count out of the gate.
         if _is_capture_capacity_refusal(e):
             _count_capacity_refusal()
         # #3060: the capacity 429 is a SERVER condition, not an org capture

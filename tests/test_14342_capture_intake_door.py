@@ -718,6 +718,100 @@ def test_a_parked_capture_is_re_armed_and_then_processed(
     assert ha._capture_health()["intake"]["rearmed"] == 1
 
 
+def test_a_partial_extraction_is_not_deleted_as_a_completed_turn(
+    monkeypatch: pytest.MonkeyPatch, intake, intake_clock,
+) -> None:
+    """⛔ A RETURNED RECEIPT IS NOT SUCCESS (#14707 review P1).
+
+    The hosted capture path reports an extraction that FAILED as a NORMAL
+    return — `status: partial` with a non-empty `errors` list (every
+    `errors.append` site in `extractor_v2`), plus `capture_ok=False` on the
+    Session. The drain used to go straight from that return to `finish()`,
+    which deletes the `:CaptureIntake` row and unlinks the staged body — the
+    accepted turn's extraction gone with no retry, no `failed` count and no
+    reason, while the client had already pruned its spool copy on the 202.
+    It must charge an attempt and come back through the attempt bound exactly
+    like a raised fault.
+
+    MUTATION THAT REDS THIS: drop the `_capture_incomplete_receipt` check and
+    the row is deleted (and its staged body unlinked) on a partial receipt.
+    """
+    import os
+
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+    row = intake.rows()[0]
+    staged_path = row.staged_path
+    assert os.path.exists(staged_path)
+
+    async def _partial(_body, _request, _org, slot=None, state=None,
+                       deferred_resume=False, gate_only=False,
+                       ingest_charged=False):
+        return {"status": "partial", "errors": ["llm provider refused"]}
+
+    async def _fail(org, item, exc):
+        q = ci.CaptureIntake(store=intake,
+                             counters=ha._CAPTURE_INTAKE_COUNTERS,
+                             now=(lambda: intake_clock["t"]),
+                             stage_root=(lambda: None))
+        return q.fail(item, f"{type(exc).__name__}: {exc}")
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _partial)
+    monkeypatch.setattr(ha, "_capture_intake_fail_sync", _fail)
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+
+    asyncio.run(ha._capture_intake_drain(_org(), "org_1", "org_1:org_1"))
+
+    rows = intake.rows()
+    assert len(rows) == 1, (
+        "a partial extraction deleted the queue row — the accepted turn's "
+        "extraction is gone with no retry and no visible `failed` row")
+    assert rows[0].state == "queued" and rows[0].attempts == 1, (
+        f"the attempt was not charged/requeued (state={rows[0].state}, "
+        f"attempts={rows[0].attempts})")
+    assert "did not complete" in (rows[0].last_error or ""), (
+        f"the row carries no reason for the requeue: {rows[0].last_error!r}")
+    assert os.path.exists(staged_path), (
+        "the staged body was unlinked — the durable copy of the turn is gone")
+
+
+def test_the_published_intake_counters_do_not_lose_increments(
+    monkeypatch: pytest.MonkeyPatch, intake,
+) -> None:
+    """⛔ THE COUNTERS ARE SHARED ACROSS THREADS (#14707 review).
+
+    The SAME `IntakeCounters` is bumped from graph-pool threads (`accept` runs
+    inside `_graph_offload`), from each tenant's drain thread (`rearm`,
+    `rearm_failures`) and from the sweep (`enrolled`). A bare `x += 1` is a
+    read-modify-write, so two concurrent accepts can both read N and both store
+    N+1 — on `/health`, the operator's reading of a burst. `IntakeCounters.bump`
+    is the locked writer.
+
+    MUTATION THAT REDS THIS: drop the lock (or write `accepted += 1` outside
+    `bump`) — concurrent threads lose increments.
+    """
+    import threading
+
+    counters = ci.IntakeCounters()
+    workers = 8
+    per_worker = 500
+    barrier = threading.Barrier(workers)
+
+    def _worker() -> None:
+        barrier.wait()
+        for _ in range(per_worker):
+            counters.bump("accepted")
+
+    threads = [threading.Thread(target=_worker) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert counters.accepted == workers * per_worker, (
+        f"{workers * per_worker - counters.accepted} increments were lost — the "
+        "counter is not atomic across the threads that share it")
+
+
 def test_a_parked_row_keeps_its_tenant_registered_for_a_later_sweep(
     monkeypatch: pytest.MonkeyPatch, intake, intake_clock,
 ) -> None:
