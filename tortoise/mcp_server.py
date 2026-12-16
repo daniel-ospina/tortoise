@@ -427,10 +427,11 @@ def _emit_mcp_tool_call_telemetry(org_id: str, tool_name: str, status: str,
     is deliberately not edited here and this docstring is the live vocabulary.
 
     The Supabase write (sync httpx POST, up to 5s timeout in
-    _track_analytics_event) runs OFF the tool-call hot path: on the default
-    executor when an event loop is running (all server transports), else on a
-    daemon thread. Any failure is logged and swallowed — telemetry must never
-    break a tool call.
+    _track_analytics_event) runs OFF the tool-call hot path: on the bounded
+    daemon telemetry control-plane pool when an event loop is running (all
+    server transports; #16416 — never the loop's shared default executor,
+    whose threads a slow read may hold), else on a daemon thread. Any failure
+    is logged and swallowed — telemetry must never break a tool call.
     """
     # ``result_count`` stays INSIDE this literal dict (rather than being added
     # conditionally) on purpose: ``tests/test_telemetry_registration.py``'s
@@ -455,9 +456,18 @@ def _emit_mcp_tool_call_telemetry(org_id: str, tool_name: str, status: str,
         loop = None
     if loop is not None and not loop.is_closed():
         try:
-            fut = loop.run_in_executor(None, _write)
-            _pending_telemetry.add(fut)
-            fut.add_done_callback(_pending_telemetry.discard)
+            # #16416: the loop's shared default executor (`run_in_executor(None,
+            # ...)`) is the same 8-thread pool a slow read can saturate; the
+            # dedicated telemetry pool is daemon, bounded, and isolated from it.
+            # Track the CONCURRENT future (not an `asyncio.wrap_future` result):
+            # a process-lifetime worker may outlive the loop that submitted it,
+            # so a loop-bound asyncio future would both strand the entry in
+            # `_pending_telemetry` (its callback never runs after loop close)
+            # and break a later `_flush_mcp_telemetry` on a different loop.
+            # The flush wraps each entry on ITS OWN running loop.
+            cfut = monitoring.control_plane_worker("telemetry").submit(_write)
+            _pending_telemetry.add(cfut)
+            cfut.add_done_callback(_telemetry_done)
             return
         except Exception:
             _log.debug("mcp_tool_call telemetry schedule failed", exc_info=True)
@@ -468,11 +478,24 @@ def _emit_mcp_tool_call_telemetry(org_id: str, tool_name: str, status: str,
         _log.debug("mcp_tool_call telemetry thread start failed", exc_info=True)
 
 
+def _telemetry_done(fut) -> None:
+    """Settle one in-flight telemetry future (retrieves any backlog refusal)."""
+    _pending_telemetry.discard(fut)
+    if not fut.cancelled():
+        exc = fut.exception()
+        if exc is not None:
+            _log.debug("mcp_tool_call telemetry dropped: %r", exc)
+
+
 async def _flush_mcp_telemetry() -> None:
     """Await all in-flight telemetry writes (verification / tests)."""
     pending = list(_pending_telemetry)
     if pending:
-        await asyncio.gather(*pending, return_exceptions=True)
+        loop = asyncio.get_running_loop()
+        await asyncio.gather(
+            *(asyncio.wrap_future(fut, loop=loop) for fut in pending),
+            return_exceptions=True,
+        )
 
 
 # ── #3834: the MCP-level wait bound ────────────────────────────────
@@ -3210,9 +3233,10 @@ async def _resolve_graph_argument(ref: str | None,
 
     `plan_graph_target` reads the reachable graph set (a control-plane query —
     up to three synchronous PostgREST round trips), so it rides
-    `asyncio.to_thread`; a ContextVar set inside that thread would die with the
-    thread's context copy, so the plan is applied back here with
-    `use_graph_target`.
+    the bounded auth control-plane pool (`monitoring.control_plane_worker`,
+    #16416 — never the loop's shared default executor, which slow reads can
+    saturate); `confine_context` copies the caller's ContextVars onto the pool
+    thread, so the plan is applied back here with `use_graph_target`.
 
     A selected CUSTOM graph also installs the RECORD tenant for the rest of the
     DISPATCH (`record_tenant_for_graph`), entered on the caller's `stack` so it
@@ -3265,16 +3289,30 @@ async def _resolve_graph_argument(ref: str | None,
     # same conflation `_await_under_mcp_wait_bound` guards for handler bodies).
     budget = None
     try:
-        # `to_thread` is this layer's existing idiom for a short blocking read,
-        # bounded above, so a slow control plane cannot hold a worker
-        # indefinitely. (This used to cite `mcp_auth`'s geo check as the same
-        # pattern; #10720 moved that hook to `monitoring.run_abuse_hook_off_loop`
-        # because a per-request hook must not ride the loop's SHARED default
-        # executor at all — `plan_graph_target` is a HANDLER read, already under
-        # the MCP wait bound, and is the remaining `to_thread` site here.)
+        # #16416: submit to the bounded AUTH control-plane pool, NOT
+        # `asyncio.to_thread` — the default executor is shared with the whole
+        # request population, so slow reads (e.g. in-process embed encodes in
+        # `volunteer_context`) park all 8 threads and starve this lookup past
+        # its margin, turning setup into a spurious refusal. The pool thread
+        # runs under a copy of the caller's ContextVars (`confine_context`),
+        # and the bound above still abandons only the await on expiry.
         async with asyncio.timeout(lookup_budget) as budget:
-            plan = await asyncio.to_thread(
-                _mcp_auth.plan_graph_target, ref)
+            _plan_fut = monitoring.control_plane_worker("auth").submit(
+                monitoring.confine_context(
+                    lambda: _mcp_auth.plan_graph_target(ref)))
+            plan = await asyncio.wrap_future(_plan_fut)
+    except monitoring._WorkerBacklogFull:
+        # The bounded auth pool refused the submission (saturated backlog):
+        # nothing ran, so the call was not executed. Reuse a REGISTERED
+        # graph-lookup refusal (listed in `mcp_auth.REFUSAL_PROSE_MESSAGES`)
+        # so `mcp_client.refusal_message` keeps this a designed retryable
+        # refusal rather than classifying brand-new prose as a server crash;
+        # the message says POOL SATURATION, not a budget breach (the lookup
+        # was never submitted, so no time budget was exceeded).
+        raise ToolError(
+            f"{_mcp_auth._REFUSAL_GRAPH_LOOKUP_POOL_SATURATED_MESSAGE}"
+            f"Retry after {_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S}s."
+        ) from None
     except TimeoutError:
         if budget is None or not budget.expired():
             # Raised INSIDE the lookup, not by this deadline: re-raise so the
@@ -11720,6 +11758,8 @@ def tortoise_session_capture(conversation: list[dict],
         _capture_lane,
         _capture_session_impl,
         _capture_session_key,
+        _count_capacity_refusal,
+        _is_capture_capacity_refusal,
         _is_capture_in_flight_refusal,
         _observed_capture_harness,
         _record_capture_last_error,
@@ -11832,6 +11872,14 @@ def tortoise_session_capture(conversation: list[dict],
         # action behind it. Foreign exceptions are no longer classifiable.
         status = e.status_code
         detail = e.detail
+        # ⛔ THE ANSWER IS WHAT COUNTS (#14707 review P2). `_reserve_capture_slot`
+        # raises this 429 and this surface ANSWERS it as an error, so the refusal
+        # is real here and is recorded here. The REST door does the same when it
+        # ANSWERS a capacity refusal (its `capture_session` counts before
+        # re-raising the 429); the converted arm (the #14342 intake's `202`)
+        # does not, which is the whole point of moving the count out of the gate.
+        if _is_capture_capacity_refusal(e):
+            _count_capacity_refusal()
         # #3060: the capacity 429 is a SERVER condition, not an org capture
         # failure — never paint it on the dashboard (REST does the same).
         # #3129: likewise the in-flight 409.

@@ -280,6 +280,34 @@ SCHEME_IDS: dict[str, str] = {
 }
 
 
+_KIND_PROPERTY_ALIASES: tuple[tuple[str, str], ...] = (
+    ("object_kind", "objectKind"),
+    ("subject_kind", "subjectKind"),
+    ("point_kind", "pointKind"),
+    ("event_kind", "eventKind"),
+    ("source_kind", "sourceKind"),
+    ("document_kind", "documentKind"),
+)
+
+
+def normalize_kind_aliases(props: dict) -> None:
+    """Map snake_case kind spellings onto their canonical camelCase names.
+
+    The graph stores camelCase kind properties (`pointKind`, `documentKind`,
+    ...). Journal records and imported revisions may carry either spelling; a
+    payload can even carry both (a revision's `point_kind` followed by a
+    replacement snapshot's `pointKind`). The canonical key wins when present
+    and the alias is always dropped, so a map-merge (`SET n += $s`) can never
+    leave a stale snake_case property beside the canonical one (#16207).
+    """
+    for alias, canonical in _KIND_PROPERTY_ALIASES:
+        if alias not in props:
+            continue
+        if canonical not in props:
+            props[canonical] = props[alias]
+        props.pop(alias)
+
+
 def _normalize_type_ids(props: dict, *, axes: tuple[str, ...] = ("kind", "genre")) -> None:
     # The record and graph accept both spellings. Normalize before inference
     # adds a camelCase ID that could shadow an explicit snake_case one.

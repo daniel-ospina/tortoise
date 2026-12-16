@@ -3186,6 +3186,41 @@ def test_the_committed_manifest_header_is_exactly_what_cut_re_emits():
     )
 
 
+def _flat_header(text):
+    """Collapse the emitted `# ` comment lines to one wrapped-insensitive string."""
+    return " ".join(
+        " ".join(line.lstrip().lstrip("#").split())
+        for line in text.splitlines()
+    )
+
+
+def test_the_manifest_header_does_not_claim_a_removal_detector_the_population_test_lacks():
+    """The header must not claim the population test detects a removed row (#15154 review).
+
+    The fresh-context review at `b6f536300a` measured that
+    `test_the_two_tables_cover_the_enumerated_population_and_do_not_overlap` asserts the two
+    tables EMPTY first, so its liveness / no-pointer / one-table arms cannot fire and no
+    expected population is enumerated — removing a held-door row leaves that test green.
+    The header had claimed the opposite ("a live door dropped from either table reds there"),
+    which is the unearned checked-population assurance #15154 exists to remove.
+
+    This pins that retracted claim's absence, wrap-insensitively, in both carriers the
+    header lives in. It deliberately does NOT pin the replacement sentence's exact wording:
+    the issue's own plan rejected a second brittle prose grader, and the tables' graded
+    assertions are the authority on the population.
+    """
+    sm = _load_manifest_tool()
+    committed = MANIFEST.read_text(encoding="utf-8").split("manifest_version:")[0]
+    retracted = "a live door dropped from either table reds there"
+    for label, text in (
+        ("MANIFEST_HEADER", sm.MANIFEST_HEADER),
+        ("config/surface-manifest.yml header", committed),
+    ):
+        assert retracted not in _flat_header(text), (
+            f"{label} still claims the population test detects a row REMOVED from a table; "
+            "its emptiness asserts run first, so a removal from an empty table stays green")
+
+
 #: The per-row PROVENANCE record, by the three facts a later lane cannot cheaply re-derive: that the
 #: block IS a record rather than a value, the measured `recorded/derived` pair behind the `#13075`
 #: staleness, and the `OVERRIDES:` departure from the generated-artifact practice. Pinned as

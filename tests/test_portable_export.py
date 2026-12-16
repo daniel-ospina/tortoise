@@ -1878,6 +1878,88 @@ def test_hosted_portable_export_refuses_a_tenant_that_is_not_the_authenticated_o
     assert "another org row" not in r.text
 
 
+def test_hosted_tortoise_export_refuses_a_tenant_that_is_not_the_authenticated_org(
+    hosted_export_client, monkeypatch
+):
+    """The `format=tortoise` arm must refuse another org's resolved record tenant.
+
+    `_export_graph_snapshot` resolved the tenant via `resolve_tenant_for_proj`
+    (whose clause 3 falls back to the process-AMBIENT `TORTOISE_RECORD_ORG_ID`
+    pair) and read `record_recent_events` for it without ever comparing the
+    resolved org to the authenticated `org_id`. On a box that sets the ambient
+    pair and serves a second org, the export carried org X's change feed under
+    org A's body and audit row (#16189). Mirrors the portable arm's #15704 guard:
+    refuse with 500 rather than leak the other tenant's events.
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    conn = _init_record_sqlite()
+
+    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
+    monkeypatch.setattr(
+        "tortoise.event_record.require_record_coverage", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        "tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn)
+    )
+    monkeypatch.setattr(
+        "tortoise.event_record.record_recent_events",
+        lambda _conn, *, org_id, graph_id, limit: (
+            (
+                [
+                    {
+                        "seq": 1,
+                        "ts": "2026-12-16T00:00:00+00:00",
+                        "type": "PointAdded",
+                        "event_id": "ev-other-org",
+                        "payload": {"content": "another org event"},
+                    }
+                ],
+                1,
+            )
+            if org_id == "other-org"
+            else ([], 0)
+        ),
+    )
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    # The resolved (ambient) tenant belongs to ANOTHER org — must refuse.
+    monkeypatch.setattr(
+        "tortoise.event_record.resolve_tenant_for_proj",
+        lambda _proj: ("other-org", "g-custom-2"),
+    )
+    for url in (
+        f"/v1/organizations/{ORG_ID}/export?format=tortoise",
+        f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}",
+    ):
+        r = tc.get(url)
+        assert r.status_code == 500, r.text
+        assert "another org event" not in r.text
+
+    # Control: a tenant that IS the authenticated org still exports identically.
+    monkeypatch.setattr(
+        "tortoise.event_record.resolve_tenant_for_proj",
+        lambda _proj: (ORG_ID, "g-custom-2"),
+    )
+    monkeypatch.setattr(
+        "tortoise.event_record.record_recent_events",
+        lambda _conn, *, org_id, graph_id, limit: (
+            [
+                {
+                    "seq": 1,
+                    "ts": "2026-12-16T00:00:00+00:00",
+                    "type": "PointAdded",
+                    "event_id": "ev-own-org",
+                    "payload": {"content": "own org event"},
+                }
+            ],
+            1,
+        ),
+    )
+    r_ok = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise")
+    assert r_ok.status_code == 200, r_ok.text
+    assert "own org event" in r_ok.text
+
+
 def test_cli_export_refuses_a_half_specified_record_target(tmp_path, capsys, monkeypatch):
     """`--org-id` alone must not silently export the LOCAL graph instead."""
     monkeypatch.delenv("TORTOISE_DB_URI", raising=False)

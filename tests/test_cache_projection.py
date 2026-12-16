@@ -2149,7 +2149,11 @@ class _FakeCursor:
         m = re.search(r"FROM public\.(\w+)", sql)
         table = m.group(1) if m else None
         self._current = self._rows.get(table, []) if table else []
-        if table == "journal_event":
+        if table == "journal_event" and "public.source_edit_binding" in sql:
+            # This join returns Source deliveries and their original owners.
+            # Lifecycle fixtures may already be projected Object/Subject rows.
+            self._current = self._rows.get("source_history", [])
+        elif table == "journal_event":
             self._current = _project_journal_rows(sql, self._current, params)
 
     def fetchall(self):
@@ -2934,7 +2938,15 @@ def test_read_record_view_folds_the_event_stream_onto_the_object():
     view, and a view whose `status` disagreed with the cache it is compared to
     would keep the permanent `field_mismatches` this issue exists to remove.
     """
+    from datetime import UTC, datetime
+
     conn = _FakeConn({
+        "source_history": [
+            {"seq": 3, "event_type": "SourceCreated",
+             "recorded_at": datetime(2026, 10, 28, tzinfo=UTC),
+             "payload": {"id": "s-1", "url": "https://example.test/article"},
+             "edit_key": "seq:3", "owner_id": "s-1"},
+        ],
         "object": [{"id": "o-1", "name": "issue-1", "object_kind": "issue",
                     "props": {}}],
         "journal_event": [
@@ -2952,6 +2964,7 @@ def test_read_record_view_folds_the_event_stream_onto_the_object():
     # The events ride the VIEW, so a caller that re-projects this view folds by
     # the same stream instead of by nothing (that is what `rebuild_from_record`
     # does — the application is idempotent).
+    assert set(view.source_edits.values()) == {"s-1"}
     assert [e.seq for e in view.lifecycle_events] == [1, 2]
     assert cp.apply_event_stream_folds(
         view.nodes, view.lifecycle_events) == view.nodes

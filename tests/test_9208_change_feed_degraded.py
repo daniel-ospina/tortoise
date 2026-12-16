@@ -397,17 +397,24 @@ def test_an_unverifiable_append_is_reported_as_unverified_not_as_a_loss(
 
     sdk = armed_sdk
     real = _GuardedGraph.query
-    pre_checks = {"n": 0}
+    # Arm the unreadable read-back ONLY once the GraphEvent CREATE has been
+    # refused. A counter over every `RETURN count(e)` is not scoped to this
+    # event store: the #15734 `:Event` identity heal also matches it, consuming
+    # the "pre-check" slot and refusing the GraphEvent pre-check before the
+    # write was even attempted. The invariant is POSITIONAL: the pre-check
+    # BEFORE the write succeeds, the write fails, and only the GraphEvent
+    # read-back AFTER it is unreadable.
+    create_refused = {"armed": False}
 
     def query(self, cypher, params=None, timeout=None):
         if cypher.lstrip().startswith("CREATE (e:GraphEvent"):
+            create_refused["armed"] = True
             raise RuntimeError("Connection closed by server")
-        if "RETURN count(e)" in cypher:
-            # The PRE-check must succeed (there is no row yet) so the write is
-            # attempted; only the post-failure READ-BACK is unreadable.
-            pre_checks["n"] += 1
-            if pre_checks["n"] > 1:
-                raise RuntimeError("Connection closed by server")
+        if (create_refused["armed"] and "GraphEvent" in cypher
+                and "RETURN count(e)" in cypher):
+            # The post-failure READ-BACK is unreadable, so the loss is not
+            # provable either way.
+            raise RuntimeError("Connection closed by server")
         return real(self, cypher, params=params, timeout=timeout)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)

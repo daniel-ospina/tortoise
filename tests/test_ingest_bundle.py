@@ -1069,6 +1069,61 @@ class TestReificationRule:
 # ── validation ──────────────────────────────────────────────────────
 
 class TestValidation:
+    def test_provenance_targets_validate_before_writing(self, sdk):
+        from tortoise.exceptions import BundleValidationError
+
+        url = "https://example.org/source"
+        source = {"ref": "local", "url": url, "sourceKind": "document"}
+        point = {"ref": "claim", "kind": "statement", "content": "A claim"}
+        link = {"from": "claim", "relation": "extractedFrom"}
+        bundle = {"points": [point, {"ref": "other", "content": "A different claim"}],
+                  "sources": [source], "entities": [{"ref": "\t", "type": "subject", "name": "Reader"}]}
+        before = _count(sdk, "MATCH (n) RETURN count(n)")
+        for target in ("   ", ["local", "\t\u2003"], "", "other", "\t"):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk.write_knowledge_batch({
+                    **bundle, "connections": [{**link, "to": target}],
+                })
+            assert [(v["section"], v["index"]) for v in exc.value.violations] == [
+                ("connections", 0),
+            ]
+            assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+            assert _edge_count(sdk, "extractedFrom") == 0
+
+        # Source items and document entities both resolve to Source nodes.
+        result = sdk.write_knowledge_batch({
+            "points": [point], "sources": [{**source, "ref": "   "}],
+            "entities": [{"ref": "\t", "type": "document", "name": "Brief", "documentKind": "brief"}],
+            "connections": [{**link, "to": ["   ", "\t"]}],
+        })
+        ids = result["ids"]
+        assert sorted(_query(sdk, "MATCH (p:Point)-[:extractedFrom]->(s:Source) RETURN p.id, s.id")) == sorted([
+            [ids["points"][0], ids["sources"][0]], [ids["points"][0], ids["entities"][0]],
+        ])
+
+    def test_blank_provenance_rejected_before_creating_sources(self, sdk):
+        from tortoise.exceptions import BundleValidationError
+
+        source = {"ref": "   ", "url": "https://example.org/source", "sourceKind": "document"}
+        point = {"content": "A claim", "extractedFrom": ["   ", "\t\u2003"]}
+        before = _count(sdk, "MATCH (n) RETURN count(n)")
+        for section, index, bundle in [
+            ("sources", 1, {"sources": [source, {"url": " \u2003", "sourceKind": "document"}]}),
+            ("points", 0, {"sources": [source], "points": [point]}),
+        ]:
+            with pytest.raises(BundleValidationError) as exc:
+                sdk.write_knowledge_batch(bundle)
+            assert [(v["section"], v["index"]) for v in exc.value.violations] == [(section, index)]
+            assert _count(sdk, "MATCH (n) RETURN count(n)") == before
+
+        # The point writer resolves source labels before linking.
+        result = sdk.write_knowledge_batch({
+            "sources": [source], "points": [{**point, "extractedFrom": ["   "]}],
+        })
+        assert _query(sdk, "MATCH (p:Point)-[:extractedFrom]->(s:Source) RETURN p.id, s.id") == [
+            [result["ids"]["points"][0], result["ids"]["sources"][0]],
+        ]
+
     def test_missing_sections_are_fine(self, sdk):
         res = sdk._ingest({})
         assert res["created"] == {
