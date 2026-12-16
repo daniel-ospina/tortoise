@@ -214,6 +214,17 @@ def test_realises_suppresses_inverse_produces_order_independently_unless_refused
         assert len(drops_vp) == 1
         assert drops_vp[0].predicate == "produces"
 
+    # But a NON-INVERSE same-direction pair (`A realises B` + `A produces B`) is
+    # two distinct statements and must keep BOTH edges — the guard is
+    # directional, not an unordered-pair collapse.
+    both = [
+        {"src": "Feature", "dst": "Capability", "predicate": "realises"},
+        {"src": "Feature", "dst": "Capability", "predicate": "produces"},
+    ]
+    edges_both, drops_both = plan_relation_edges(both, idx_oriented)
+    assert not drops_both, [d.reason for d in drops_both]
+    assert {e.predicate for e in edges_both} == {"realises", "produces"}
+
 
 def test_outcome_vs_goal_met_rule_is_reachable_in_extractor_menu():
     """#15674 item 3: the `outcome` vs `goal{goalState: met}` rule is present

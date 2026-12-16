@@ -1485,21 +1485,20 @@ def plan_relation_edges(
                     f"that edge's own row — this leg cannot know it yet "
                     f"(#15737 review P2)"))
             continue
-        _prod_src_id = _entity_kind(entity_index, src)[0]
-        _prod_dst_id = _entity_kind(entity_index, dst)[0]
+        _stated_src = rel.get("stated_src")
+        _stated_dst = rel.get("stated_dst")
+        _guard_src = (_stated_src.strip()
+                      if isinstance(_stated_src, str) and _stated_src.strip()
+                      else src)
+        _guard_dst = (_stated_dst.strip()
+                      if isinstance(_stated_dst, str) and _stated_dst.strip()
+                      else dst)
         if (predicate == "produces"
                 and (dst, src) in realised_pairs
-                and (_predicate_in_plan_by_ids(
-                        edges, predicate="realises",
-                        src_id=_prod_dst_id, dst_id=_prod_src_id)
-                     # The extractor pre-orients a `produces` row into the
-                     # declared stored order (e.g. venture:producedBy
-                     # asset -> program), so the twin can arrive with the SAME
-                     # oriented ids as the planned `realises` edge. Match the
-                     # unordered pair so that shape is one-fact-one-edge too.
-                     or _predicate_in_plan_by_ids(
-                         edges, predicate="realises",
-                         src_id=_prod_src_id, dst_id=_prod_dst_id))):
+                and _predicate_in_plan_by_ids(
+                    edges, predicate="realises",
+                    src_id=_entity_kind(entity_index, _guard_dst)[0],
+                    dst_id=_entity_kind(entity_index, _guard_src)[0])):
             _drop_once(
                 drops, seen_drops, src=src, dst=dst, predicate=predicate,
                 semantics=semantics,

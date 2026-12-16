@@ -13785,6 +13785,10 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                      if _src_store is not None else kind_by_name.get(r_src, ""))
         _dst_kind = (str(_dst_store.get("kind") or "").strip()
                      if _dst_store is not None else kind_by_name.get(r_dst, ""))
+        # #15674: remember the STORY's endpoint order before orientation — the
+        # inverse-spelling guard at the write leg needs the stated order, not
+        # the re-oriented names this door emits.
+        _pre_orient_src, _pre_orient_dst = r_src, r_dst
         if _src_kind and _dst_kind:
             _orient_done = False
             _abstain_ownership = (
@@ -13863,6 +13867,9 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                     "endpoint is ambiguous until the write leg carries kind"
                 )
         rel = {"src": r_src, "dst": r_dst, "predicate": predicate}
+        if (r_src, r_dst) != (_pre_orient_src, _pre_orient_dst):
+            rel["stated_src"] = _pre_orient_src
+            rel["stated_dst"] = _pre_orient_dst
         if _uses_alias:
             # Carry the story's own verb to the planner, so the receipt's
             # `stated_predicate` is `uses` rather than the normalised `access`
