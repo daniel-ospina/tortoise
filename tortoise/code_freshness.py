@@ -73,12 +73,16 @@ and it stays that way. The push door rides every successful MCP reply, where the
 same sweep would be a per-call tax on the whole surface — measured at ~0.55 ms for
 80 tracked modules, against fast-path budgets of 0.5 ms (the telemetry wrapper)
 and 1.5 ms (the wait-bound seam). So a hot path calls :func:`stamp`, which reuses
-a report for :data:`STAMP_TTL_S`; the published value is then at most one second
-old, and — for a single caller — the sweep runs at most once a second instead
-of once a call. Concurrent callers may each run their own sweep (there is no
-single-flight); stated rather than hidden, because today's only caller is the
-tool-dispatch path on one event loop, and a second lock to serialise a 0.5 ms
-sweep would be machinery bought for a caller that does not exist.
+a report for :data:`STAMP_TTL_S`; the published value is then at most
+``STAMP_TTL_S`` old in the common fast-sweep case and up to one sweep duration
+older in the transient where the background worker re-reads a drifted module
+(stale-while-revalidate — the loop is never blocked), while a cold call serves a
+stat-only report until the worker republishes. The exact sweep is handed to ONE
+daemon thread behind a single-flight gate (``_refresh_in_flight``), so a burst of
+concurrent tool replies buys one sweep, not one each, and the sweep runs at most
+once per ``STAMP_TTL_S`` measured from the last worker's finish instead of once
+a call. ``fresh=True`` is the explicit opt-in that runs a synchronous
+:func:`check` (test and measurement only).
 
 Scope, stated so it is not assumed: the HOSTED app builds its own ``/health``
 dict (``hosted_api``) and does not route through ``monitoring.metrics()``, so that
@@ -87,6 +91,7 @@ endpoint does not carry ``server_code`` — the surfaces this reaches are
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -148,6 +153,20 @@ STAMP_TTL_S = 1.0
 #: the read and the write only: ``check()`` takes it itself, so it is never held
 #: ACROSS a measurement.
 _stamp: tuple[float, dict] | None = None
+
+#: Single-flight background-refresh state, all guarded by ``_lock``. The MCP
+#: seam is one event loop, and ``check()`` hashes the package synchronously — so
+#: a sweep on the loop blocks every other tool call (measured: 5.5 s -> a 504).
+#: A stale-while-revalidate refresh hands the expensive sweep to ONE daemon
+#: thread, so event-loop callers pay zero source-file content reads and zero loop
+#: hops (they still ``stat`` each tracked file). The
+#: published stamp is at most ``STAMP_TTL_S`` old in the common fast-sweep case
+#: and up to one sweep duration older in the transient where a sweep re-reads a
+#: drifted module — the loop is never blocked either way.
+_refresh_thread: threading.Thread | None = None
+_refresh_in_flight = False
+_last_refresh_finished: float | None = None
+_generation = 0
 
 #: How many drifted modules the report LISTS. ``changed`` is sliced to this and
 #: ``hint`` names at most this many, so neither the structured field nor the
@@ -276,18 +295,31 @@ def observe(deep: bool = False) -> int:
                 if (current is not None and current[1] == mtime_ns
                         and current[2] == size and current[3] is None):
                     _baseline[name] = (path, mtime_ns, size, digest)
+    # Collect the modules to add WITHOUT holding the lock: `_package_files()`
+    # walks ``sys.modules`` and ``_stat``/``_stable_digest`` do disk I/O —
+    # ``observe()`` runs at boot and on the event loop (via ``check()``), so
+    # the lock must never be held ACROSS a stat or a read.
     with _lock:
-        for name, path in _package_files():
-            if name in _baseline:
-                continue
-            st = _stat(path)
-            if st is None:
-                continue
-            _baseline[name] = (path, st[0], st[1],
-                               _stable_digest(path, st) if deep else None)
-            added += 1
-        if added and _baseline_at is None:
-            _baseline_at = time.time()
+        known = set(_baseline)
+    new_entries: list[tuple[str, str, int, int, str | None]] = []
+    for name, path in _package_files():
+        if name in known:
+            continue
+        st = _stat(path)
+        if st is None:
+            continue
+        new_entries.append(
+            (name, path, st[0], st[1],
+             _stable_digest(path, st) if deep else None))
+    if new_entries:
+        with _lock:
+            for name, path, mtime_ns, size, digest in new_entries:
+                if name in _baseline:
+                    continue  # lost a race — never re-arm an existing entry
+                _baseline[name] = (path, mtime_ns, size, digest)
+                added += 1
+            if added and _baseline_at is None:
+                _baseline_at = time.time()
     return added
 
 
@@ -369,11 +401,19 @@ def _disk_digest(name: str, path: str, st: tuple[int, int] | None) -> str | None
     return fresh
 
 
-def _drifted() -> tuple[list[dict], int]:
+def _drifted(*, hash_content: bool = True) -> tuple[list[dict], int]:
     """The FULL drift list (never capped) plus the content-identical count.
 
     ``check()`` caps what it publishes; ``staleness_hint()`` needs the whole set
     to decide whether a failure's named module is one that actually drifted.
+
+    ``hash_content`` selects whether this pass may read source-file CONTENT. The
+    cold ``stamp()`` path passes ``False`` so the event loop performs no content
+    hash (it still ``stat``s every tracked file) — an unchanged module whose
+    loaded bytes were never hashed stays unverified, and a CHANGED module is
+    reported stale from its stat alone (a content-identical rewrite is not
+    re-armed on that pass; the worker's exact sweep settles it off-loop). The
+    exact ``check()`` passes ``True``.
     """
     observe()
     with _lock:
@@ -383,23 +423,27 @@ def _drifted() -> tuple[list[dict], int]:
     for name, (path, mtime_ns, size, blake) in items:
         st = _stat(path)
         if st == (mtime_ns, size):
-            if blake is None:
+            if blake is None and hash_content:
                 # Deferred: establish the baseline digest now. The stat still
                 # matches, so these bytes ARE the bytes that were loaded.
                 fresh = _stable_digest(path, (mtime_ns, size))
                 if fresh is not None:
                     with _lock:
-                        _baseline[name] = (path, mtime_ns, size, fresh)
+                        current = _baseline.get(name)
+                        if (current is not None and current[1] == mtime_ns
+                                and current[2] == size and current[3] is None):
+                            _baseline[name] = (path, mtime_ns, size, fresh)
             continue
-        disk_digest = _disk_digest(name, path, st)
-        if st is not None and blake is not None and disk_digest == blake:
-            # A content-identical rewrite (git checkout / stash round-trip /
-            # rebase): the bytes did not move, so this is NOT drift. Re-arm the
-            # stat baseline so the next real edit is measured from here.
-            mtime_only += 1
-            with _lock:
-                _baseline[name] = (path, st[0], st[1], blake)
-            continue
+        if st is not None and blake is not None and hash_content:
+            disk_digest = _disk_digest(name, path, st)
+            if disk_digest == blake:
+                # A content-identical rewrite (git checkout / stash round-trip /
+                # rebase): the bytes did not move, so this is NOT drift. Re-arm the
+                # stat baseline so the next real edit is measured from here.
+                mtime_only += 1
+                with _lock:
+                    _baseline[name] = (path, st[0], st[1], blake)
+                continue
         # `content_verified` is False when this process never confirmed which
         # bytes it loaded (no digest yet — the server has not checked before).
         # Such a row is reported STALE anyway, deliberately: the two failure
@@ -417,30 +461,16 @@ def _drifted() -> tuple[list[dict], int]:
     return changed, mtime_only
 
 
-def check() -> dict:
-    """Measure the drift between the loaded module graph and the repo's files.
+def _check(*, hash_content: bool = True) -> dict:
+    """The drift measurement, shared by :func:`check` and the cold :func:`stamp`.
 
-    Returns::
-
-        {"stale": bool,                     # ANY tracked file changed since load
-         "process_started_at": iso,         # how long this process has served
-         "baseline_at": iso,                # first observation of the graph
-         "tracked": int,                    # module files compared
-         "changed": [{module, file, loaded_mtime, disk_mtime, removed}],
-                                            # `file` is repo-relative, never absolute;
-                                            # at most ``_MAX_LISTED`` rows
-         "changed_count": int,              # TOTAL drifted modules, NOT capped
-         "mtime_only": int,                 # content-identical rewrites, NOT drift
-         "unverified": int,                 # drifted rows whose loaded bytes were
-                                            # never hashed (see `content_verified`)
-         "hint": str | None}                # which modules drifted + the restart;
-                                            # names at most ``_MAX_LISTED`` modules
-
-    ``mtime_only`` exists so the mtime-vs-content distinction is VISIBLE: a
-    rewrite that left the bytes identical is reported as such instead of being
-    either a false alarm or a silent pass.
+    ``check()`` passes ``hash_content=True`` — its exact contract. The cold
+    ``stamp()`` path passes ``False`` so the event loop performs no source-file
+    CONTENT read (neither a deferred digest nor a drifted module's disk digest);
+    it still ``stat``s every tracked file. Everything else — the drift list, the
+    warning channel, the capped payload — is identical.
     """
-    changed, mtime_only = _drifted()
+    changed, mtime_only = _drifted(hash_content=hash_content)
     with _lock:
         tracked_count = len(_baseline)
     for row in changed:
@@ -482,6 +512,32 @@ def check() -> dict:
     }
 
 
+def check() -> dict:
+    """Measure the drift between the loaded module graph and the repo's files.
+
+    Returns::
+
+        {"stale": bool,                     # ANY tracked file changed since load
+         "process_started_at": iso,         # how long this process has served
+         "baseline_at": iso,                # first observation of the graph
+         "tracked": int,                    # module files compared
+         "changed": [{module, file, loaded_mtime, disk_mtime, removed}],
+                                            # `file` is repo-relative, never absolute;
+                                            # at most ``_MAX_LISTED`` rows
+         "changed_count": int,              # TOTAL drifted modules, NOT capped
+         "mtime_only": int,                 # content-identical rewrites, NOT drift
+         "unverified": int,                 # drifted rows whose loaded bytes were
+                                            # never hashed (see `content_verified`)
+         "hint": str | None}                # which modules drifted + the restart;
+                                            # names at most ``_MAX_LISTED`` modules
+
+    ``mtime_only`` exists so the mtime-vs-content distinction is VISIBLE: a
+    rewrite that left the bytes identical is reported as such instead of being
+    either a false alarm or a silent pass.
+    """
+    return _check(hash_content=True)
+
+
 def _copy_report(report: dict) -> dict:
     """A caller-private copy of a report.
 
@@ -494,50 +550,170 @@ def _copy_report(report: dict) -> dict:
     return {**report, "changed": [dict(row) for row in report["changed"]]}
 
 
+def _on_running_event_loop() -> bool:
+    """True when this thread is currently running an asyncio loop.
+
+    ``stamp()`` rides the MCP dispatch path, which is one event loop; hashing the
+    package there blocks every other tool call (measured: 5.5 s -> a 504). A
+    ``get_running_loop()`` that does not raise is exactly that condition. Called
+    from a worker thread (or any thread without a loop) it raises
+    ``RuntimeError`` — the "off loop" case, where a synchronous sweep is safe.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _trigger_background_refresh(*, force: bool = False) -> None:
+    """Kick the single-flight background sweep, unless one is already running.
+
+    ``force=True`` bypasses the TTL gate (the cold path, which just paid a
+    stat-only measurement and still owes the digests a worker can compute). The
+    in-flight gate always applies: one worker is enough no matter how many
+    callers ask. The TTL gate rate-limits spawns to one per ``STAMP_TTL_S``
+    measured from the last worker's FINISH, so the served stamp's freshness
+    bound is ``STAMP_TTL_S`` plus at most one sweep duration (see the state
+    block above) — never a blocked loop.
+    """
+    global _refresh_in_flight, _refresh_thread, _generation
+    with _lock:
+        if _refresh_in_flight:
+            return
+        if (not force and _last_refresh_finished is not None
+                and time.monotonic() - _last_refresh_finished < STAMP_TTL_S):
+            return
+        _refresh_in_flight = True
+        gen = _generation
+        thread = threading.Thread(
+            target=_bg_refresh, args=(gen,), name="tortoise-code-freshness",
+            daemon=True,
+        )
+        _refresh_thread = thread
+    try:
+        thread.start()
+    except Exception:
+        # A thread that cannot start must not strand the single-flight gate:
+        # `_bg_refresh`'s finally would never run, so `_refresh_in_flight`
+        # would stay True and every later on-loop `stamp()` would serve the
+        # cached report forever with no worker to refresh it.
+        with _lock:
+            if _refresh_thread is thread:
+                _refresh_thread = None
+            _refresh_in_flight = False
+        _log.warning(
+            "code_freshness: background refresh thread failed to start; "
+            "the single-flight gate was released so the next caller retries",
+            exc_info=True,
+        )
+
+
+def _bg_refresh(gen: int) -> None:
+    """One worker sweep: measure exactly, publish, and release single-flight.
+
+    Runs off the event loop, so its hashing costs the loop nothing. If a test
+    (or a later ``_reset_for_tests``) has bumped the generation, the stale
+    worker's result is discarded rather than overwriting the newer state.
+    """
+    global _refresh_in_flight, _refresh_thread, _last_refresh_finished, _stamp
+    started = time.monotonic()
+    report: dict | None = None
+    try:
+        report = check()
+    finally:
+        finished = time.monotonic()
+        with _lock:
+            if _generation == gen and report is not None:
+                _stamp = (started, report)
+                _last_refresh_finished = finished
+            _refresh_in_flight = False
+            if _refresh_thread is threading.current_thread():
+                _refresh_thread = None
+
+
 def stamp(*, fresh: bool = False) -> dict:
     """The measurement a HOT PATH publishes: :func:`check`, reused for ``STAMP_TTL_S``.
 
     Same dict shape as :func:`check` — one stamp, one vocabulary — but at most
     one measurement per ``STAMP_TTL_S``. The trade this accepts, stated rather
     than left implicit: within the TTL a hot path may report the state as it was
-    up to ``STAMP_TTL_S`` ago. That is invisible for the property being reported
-    (a module file changes on disk when a human or git touches the tree, not
-    between two adjacent tool calls) and it is what keeps the sweep off the
-    per-call path (see ``STAMP_TTL_S`` for the two budgets that made this
-    necessary).
+    up to ``STAMP_TTL_S`` ago, and in the transient where the background sweep
+    re-reads a drifted module it may serve that report for one extra sweep
+    duration (stale-while-revalidate) — never by blocking the loop. That is
+    invisible for the property being reported (a module file changes on disk when
+    a human or git touches the tree, not between two adjacent tool calls) and it
+    is what keeps the sweep off the per-call path (see ``STAMP_TTL_S`` for the
+    two budgets that made this necessary).
 
     ⛔ THE CACHE IS TIMESTAMPED WHEN THE MEASUREMENT STARTS, not when it
-    finishes, so that bound is TTL and NOT ``TTL + one sweep``. Stamping the
-    completion time would let a reader just inside the TTL receive content that
-    was already ``TTL + duration(check())`` old, which is a wider promise than
-    the docstring makes. It also keeps a late-finishing slow sweep harmless: it
-    publishes an OLDER start time, so the next reader sees an expired window and
-    re-measures instead of serving that report for another TTL.
+    finishes, so each stored entry's own cache window is TTL and NOT
+    ``TTL + one sweep`` (the separate stale-while-revalidate statement above is
+    the bound on the SERVED report, not on the stored entry). Stamping the
+    completion time would extend the entry's life by its own sweep duration and
+    let a reader just inside the TTL receive content that was already
+    ``TTL + duration(check())`` old. It also keeps a late-finishing slow sweep
+    harmless: it publishes an OLDER start time, so the next reader sees an
+    expired window and re-measures instead of serving that report for another
+    TTL.
 
     ``fresh=True`` measures now and refreshes the cache — for a caller that must
     not serve a reused verdict, and for tests that need the cadence itself to be
-    the only variable.
+    the only variable. ⛔ It is an EXPLICIT opt-in that runs a synchronous
+    ``check()`` (a full package hash) even on the event loop; it has no
+    serving-path caller.
 
-    The FIRST call after boot/import pays the measurement; every call inside the
-    next ``STAMP_TTL_S`` is a copy of a dict.
-
-    NOT single-flight: two threads that both see an expired cache both measure,
-    and the later writer wins. Bounded by one sweep each, and no caller today is
-    threaded (the MCP seam is one event loop, and ``check`` contains no
-    ``await``) — so this is a stated residual rather than a lock held across a
-    filesystem sweep.
+    ⛔ THE DEFAULT HOT PATH NEVER READS SOURCE-FILE CONTENT ON THE EVENT LOOP.
+    ``check()`` reads source-file content (a stale process re-reads drifted
+    modules, up to 2 MB each; measured 5.5 s -> a 504). The MCP seam is one event
+    loop, so an on-loop ``stamp()`` serves a reused or stat-only report and hands
+    the exact sweep to ONE daemon thread (stale-while-revalidate): the cold path
+    answers from ``_check(hash_content=False)`` (zero content hashes — no
+    deferred digest and no drifted module's disk digest) and forces a background
+    digest; an expired-cache hit returns the old report and schedules a refresh
+    behind the single-flight gate. Off the loop the sweep is synchronous — there
+    is no loop to block.
     """
     global _stamp
-    if not fresh:
-        now = time.monotonic()
+    if fresh:
+        started = time.monotonic()
+        report = check()
         with _lock:
-            cached = _stamp
-        if cached is not None and now - cached[0] < STAMP_TTL_S:
-            return _copy_report(cached[1])
-    started = time.monotonic()
-    report = check()
+            _stamp = (started, report)
+        return _copy_report(report)
+
+    now = time.monotonic()
     with _lock:
-        _stamp = (started, report)
+        cached = _stamp
+    if cached is not None and now - cached[0] < STAMP_TTL_S:
+        return _copy_report(cached[1])
+
+    if not _on_running_event_loop():
+        # No event loop to block: measure exactly, now (threaded health server,
+        # a test, or any synchronous caller).
+        started = time.monotonic()
+        report = check()
+        with _lock:
+            _stamp = (started, report)
+        return _copy_report(report)
+
+    # On the event loop: never read source-file CONTENT here.
+    if cached is not None:
+        # Expired cache: serve the last-known report and hand the exact sweep to
+        # the worker. The loop returns at once; the worker's finish republishes
+        # the fresh report for the next reader.
+        _trigger_background_refresh()
+        return _copy_report(cached[1])
+
+    # Cold: no report exists to serve. Answer from a STAT-ONLY sweep (zero
+    # content hashes), then force the worker to establish the digests off the
+    # loop.
+    started = time.monotonic()
+    report = _check(hash_content=False)
+    with _lock:
+        if _stamp is None:
+            _stamp = (started, report)
+    _trigger_background_refresh(force=True)
     return _copy_report(report)
 
 
@@ -592,15 +768,27 @@ def staleness_hint(exc: BaseException) -> str | None:
 
 
 def _reset_for_tests() -> None:
-    """Forget the baseline, the disk-digest cache, the warned set and the
-    published stamp (tests only — never a serving path)."""
-    global _baseline_at, _stamp
+    """Forget the baseline, the disk-digest cache, the warned set, the published
+    stamp and any in-flight background refresh (tests only — never a serving
+    path)."""
+    global _baseline_at, _stamp, _generation, _refresh_thread, _refresh_in_flight, _last_refresh_finished
     with _lock:
+        _generation += 1  # invalidate any worker still running its sweep
+        thread = _refresh_thread
+        _refresh_thread = None
+    if thread is not None and thread is not threading.current_thread():
+        # Bounded: a worker that outlives the timeout is a test-only edge (tiny
+        # probe files make it ~impossible), and the next test's reset self-heals
+        # any repopulation by clearing again.
+        thread.join(timeout=5.0)
+    with _lock:
+        _refresh_in_flight = False
         _baseline.clear()
         _disk.clear()
         _warned.clear()
         _stamp = None
         _baseline_at = None
+        _last_refresh_finished = None
 
 
 # The earliest observation this module can make, taken the moment a serving
