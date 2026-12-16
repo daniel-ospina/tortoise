@@ -1283,7 +1283,7 @@ remain outside the static count, as tracked in #16039.
 
 <!-- cypher-inventory:sites = 1453 -->
 <!-- cypher-inventory:files = 111 -->
-<!-- cypher-inventory:files_scanned = 358 -->
+<!-- cypher-inventory:files_scanned = 359 -->
 <!-- cypher-inventory:unresolved = 107 -->
 <!-- cypher-inventory:candidates = 659 -->
 <!-- cypher-inventory:shape_adjacency = 330 -->

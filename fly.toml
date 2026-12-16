@@ -450,6 +450,10 @@ kill_timeout = 30
   # and disclosed on the capture receipt, never fatal (#5612).
   # NOT a durability claim — see docs/durability-posture.md.
   TORTOISE_EVENT_LOG_BASE_DIR = "/data/events"
+  # #13173 Step 2: write-surface idempotency ledger must survive a machine
+  # restart/deploy (a retry after restart must replay, not mint a duplicate);
+  # /data is the persistent Fly volume.
+  TORTOISE_WRITE_IDEMPOTENCY_DIR = "/data/idempotency"
   # ── #12926: the two embedding switches, STATED in the channel that deploys ──
   # The hosted lane's environment is this `[env]` table (`check-fly-machine-env.py`
   # reads the RUNNING machine's `config.env` against it), so an omitted switch is
