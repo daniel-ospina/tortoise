@@ -46,13 +46,24 @@ export function ConnectComposer({
     setErrorMsg('')
     if (!targetEdge?.operator_id || typeof onFetchCandidates !== 'function') {
       const promptText = `Add claim to mitigate / boost relevance of ${targetEdge.from_title || targetEdge.from_id} on ${targetEdge.to_title || targetEdge.to_id}`
-      const localCands = [
-        { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
-        { id: 'decrease:mild', charge: 'decrease', magnitude: 'mild', display_label: 'Mitigates relevance · mild (0.8×)', write_path: 'mitigation' },
-        { id: 'decrease:strong', charge: 'decrease', magnitude: 'strong', display_label: 'Mitigates relevance · strong (0.4×)', write_path: 'mitigation' },
-        { id: 'increase:mild', charge: 'increase', magnitude: 'mild', display_label: 'Boosts relevance · mild (1.2×)', write_path: 'mitigation' },
+      const primaryCands = [
+        { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.625×)', write_path: 'mitigation' },
+        { id: 'decrease:slight', charge: 'decrease', magnitude: 'slight', display_label: 'Mitigates relevance · slight (0.8×)', write_path: 'mitigation' },
+        { id: 'decrease:strong', charge: 'decrease', magnitude: 'strong', display_label: 'Mitigates relevance · strong (0.5×)', write_path: 'mitigation' },
+        { id: 'increase:slight', charge: 'increase', magnitude: 'slight', display_label: 'Boosts relevance · slight (1.25×)', write_path: 'mitigation' },
       ]
-      setCandidatesPayload({ mode: 'edge_mitigation', prompt: promptText, primary: localCands, more: [], candidates: localCands })
+      const extraCands = [
+        { id: 'decrease:decisive', charge: 'decrease', magnitude: 'decisive', display_label: 'Mitigates relevance · decisive (0.1×)', write_path: 'mitigation' },
+        { id: 'increase:moderate', charge: 'increase', magnitude: 'moderate', display_label: 'Boosts relevance · moderate (1.6×)', write_path: 'mitigation' },
+        { id: 'increase:strong', charge: 'increase', magnitude: 'strong', display_label: 'Boosts relevance · strong (2×)', write_path: 'mitigation' },
+      ]
+      setCandidatesPayload({
+        mode: 'edge_mitigation',
+        prompt: promptText,
+        primary: primaryCands,
+        more: extraCands,
+        candidates: [...primaryCands, ...extraCands],
+      })
       setSelectedCandidateId('decrease:moderate')
       return undefined
     }
@@ -379,9 +390,13 @@ export function ConnectComposer({
             <div className="sm-card">
               <div className="sm-card-header">
                 <span>
-                  {flipped
-                    ? `${selectedTarget?.title || 'Target'} → ${fromEntity?.title || 'Source'} (${displayPredicateLabel(selectedCand)})`
-                    : (selectedCand.preview || displayPredicateLabel(selectedCand))}
+                  {(() => {
+                    if (!flipped) return selectedCand.preview || displayPredicateLabel(selectedCand)
+                    const targetIsSource = Boolean(selectedCand.swapped_ends) !== Boolean(flipped)
+                    const targetTitle = selectedTarget?.title || 'Target'
+                    const fromTitle = fromEntity?.title || 'Source'
+                    return `${targetIsSource ? targetTitle : fromTitle} → ${targetIsSource ? fromTitle : targetTitle} (${displayPredicateLabel(selectedCand)})`
+                  })()}
                 </span>
                 {selectedCand.flippable && !isEdgeMode && (
                   <button type="button" className="sm-chip-btn" onClick={() => setFlipped((f) => !f)}>

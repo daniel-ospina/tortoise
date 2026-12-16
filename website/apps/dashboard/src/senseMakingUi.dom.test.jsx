@@ -526,6 +526,11 @@ describe('ConnectComposer', () => {
       layer: 'Point',
     })
 
+    // Flip swapped_ends preview text updates accurately and restores when unflipped
+    fireEvent.click(screen.getByRole('button', { name: /⇄ Flip/i }))
+    expect(screen.getByText(/Zero-downtime releases → Canary cutover hypothesis/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /⇄ Flip/i }))
+
     fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }))
     await waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1))
     const submitPayload = onConnect.mock.calls[0][0]
@@ -537,6 +542,27 @@ describe('ConnectComposer', () => {
       layer: 'Point',
     })
     expect(submitPayload.draft_target).toBeUndefined()
+
+    // Direct edge without operator_id uses canonical ladder (never 'mild')
+    const onDirectMitigate = vi.fn().mockResolvedValue({ ok: true })
+    render(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: null,
+          from_id: 'claim-direct',
+          from_title: 'Direct claim',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+        }}
+        onMitigate={onDirectMitigate}
+      />,
+    )
+    fireEvent.click(screen.getByRole('radio', { name: /Mitigates relevance · slight \(0.8×\)/i }))
+    expect(screen.queryByText(/mild/i)).toBeNull()
+    fireEvent.change(screen.getByPlaceholderText(/Regional DNS TTL/i), { target: { value: 'Cluster quota delay' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+    await waitFor(() => expect(onDirectMitigate).toHaveBeenCalledTimes(1))
+    expect(onDirectMitigate.mock.calls[0][0].magnitude).toBe('slight')
   })
 })
 
