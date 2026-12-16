@@ -3821,19 +3821,26 @@ class _EdgeHandlers:
             return 0, "malformed"
         validate_rel_type(rel_type)
 
-        known_keys = frozenset({
+        # Strip event-envelope, recording-audit, and placement keys so live,
+        # journal-replayed, and record-rebuilt edges carry identical properties
+        # (2026-12-09 owner ruling: recorded_by / actor_user_id never land on
+        # graph nodes or edges).
+        envelope_and_audit_keys = frozenset({
             "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
             "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
             "rel_type", "edge_type", "relType", "props",
+            "actor_user_id", "agent_id", "recorded_by", "recording_context",
+            "_skos_inferred", "cache_tier", "embedding_width", "contains_session",
+            "embedding",
         })
         edge_props: dict[str, Any] = {}
         raw_props = ev.get("props")
         if isinstance(raw_props, Mapping):
             for k, v in raw_props.items():
-                if isinstance(k, str) and k != "embedding" and v is not None:
+                if isinstance(k, str) and k not in envelope_and_audit_keys and v is not None:
                     edge_props[k] = v
         for k, v in ev.items():
-            if k not in known_keys and isinstance(k, str) and k != "embedding" and v is not None:
+            if isinstance(k, str) and k not in envelope_and_audit_keys and v is not None:
                 edge_props[k] = v
 
         if rel_type == "BROADER":
@@ -3867,10 +3874,16 @@ class _EdgeHandlers:
         if edge_props:
             import json as _json
 
-            clean_props = {
-                k: (_json.dumps(v, sort_keys=True) if isinstance(v, Mapping) else v)
-                for k, v in edge_props.items()
-            }
+            def _falkor_edge_val(val: Any) -> Any:
+                if isinstance(val, Mapping):
+                    return _json.dumps(val, sort_keys=True)
+                if isinstance(val, (list, tuple)):
+                    if any(isinstance(item, (Mapping, list, tuple, set)) for item in val):
+                        return _json.dumps(list(val), sort_keys=True)
+                    return list(val)
+                return val
+
+            clean_props = {k: _falkor_edge_val(v) for k, v in edge_props.items()}
             cypher = (
                 "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
                 f"MERGE (s)-[r:{rel_type}]->(t) SET r += $props RETURN count(s)"

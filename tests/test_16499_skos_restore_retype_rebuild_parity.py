@@ -144,7 +144,7 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
                 "status": "live",
                 "origin": "runtime",
                 "pack_id": None,
-                "behavior": {},
+                "behavior": {"kindDefDeclared": True, "extractable": True},
                 "superseded_by": None,
                 "props": {},
             },
@@ -194,7 +194,9 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
         assert restored_scheme.governance_mode == "governed"
         assert restored_scheme.title == "Custom Topics"
         assert restored_scheme.description == "Domain topics"
-        assert hydrated.get_concept(concept_id) is not None
+        restored_concept = hydrated.get_concept(concept_id)
+        assert restored_concept is not None
+        assert restored_concept.behavior == {"kindDefDeclared": True, "extractable": True}
 
         # _restore_into_temp_verify_swap reconciles expected_nodes with restored skos_schemes.
         swap_res = _restore_into_temp_verify_swap(
@@ -460,7 +462,7 @@ def test_rebuild_from_record_skos_edge_parity_and_relation_counts():
                 "status": "live",
                 "origin": "runtime",
                 "pack_id": None,
-                "behavior": {},
+                "behavior": {"kindDefDeclared": True, "extractable": True},
                 "superseded_by": None,
                 "props": {},
             }
@@ -576,20 +578,65 @@ def test_rebuild_from_record_skos_edge_parity_and_relation_counts():
         assert res_limited["relations_written"] <= res_limited["relations_selected"]
         assert res_limited["relations_selected"] == res_limited["relations_written"]
 
-        # Live ConceptLinked fold also preserves extra properties in parity with rebuild_from_record.
+        # Live ConceptLinked fold also preserves extra properties in parity with
+        # rebuild_from_record, strips envelope/audit metadata (recorded_by /
+        # actor_user_id / agent_id / recording_context / _skos_inferred), and
+        # JSON-encodes nested list-of-dict values safely for FalkorDB.
+        from tortoise import record_projection as rp
+
+        logged_link = {
+            "type": "ConceptLinked",
+            "src_id": c_peer,
+            "tgt_id": c_parent,
+            "rel_type": "RELATED",
+            "rationale": "live-parity",
+            "evidence": [{"source": "curation"}],
+            "actor_user_id": "user-1",
+            "agent_id": "agent-1",
+            "recorded_by": {"harness": "claude-code", "model": "x"},
+            "recording_context": {"surface": "mcp"},
+            "_skos_inferred": ["kind"],
+        }
+        rp_stmts = [
+            st for st in rp.replay_plan([logged_link], org_id="org-1", graph_id="graph-1")
+            if "INSERT INTO public.relation" in st.sql
+        ]
+        assert len(rp_stmts) == 1
+        stored_props = json.loads(rp_stmts[0].params[3])
+        assert stored_props == {
+            "rationale": "live-parity",
+            "evidence": [{"source": "curation"}],
+        }
+
         with _live_write_scope("test_live_concept_linked_props"):
-            proj.apply({
-                "type": "ConceptLinked",
-                "src_id": c_peer,
-                "tgt_id": c_parent,
-                "rel_type": "RELATED",
-                "rationale": "live-parity",
-            })
+            proj.apply(logged_link)
         live_props = proj.g.ro_query(
             "MATCH (:Concept {id:$s})-[r:RELATED]->(:Concept {id:$t}) RETURN properties(r)",
             params={"s": c_peer, "t": c_parent},
         ).result_set
-        assert live_props == [[{"rationale": "live-parity"}]]
+        assert live_props == [[{
+            "rationale": "live-parity",
+            "evidence": '[{"source": "curation"}]',
+        }]]
+
+        # Legacy record rows that already stored recorded_by/actor_user_id in
+        # public.relation.props must still be stripped when rebuilt to FalkorDB.
+        with _live_write_scope("test_strip_legacy_audit_props"):
+            proj._fold_concept_linked({
+                "src_id": c_exact,
+                "tgt_id": c_parent,
+                "rel_type": "RELATED",
+                "props": {
+                    "rationale": "clean",
+                    "actor_user_id": "user-1",
+                    "recorded_by": {"harness": "legacy"},
+                },
+            })
+        rebuilt_props = proj.g.ro_query(
+            "MATCH (:Concept {id:$s})-[r:RELATED]->(:Concept {id:$t}) RETURN properties(r)",
+            params={"s": c_exact, "t": c_parent},
+        ).result_set
+        assert rebuilt_props == [[{"rationale": "clean"}]]
     finally:
         proj.close()
 
@@ -622,6 +669,8 @@ def test_recover_from_log_custom_only_skos_concepts_before_concept_linked(tmp_pa
             "tgt_id": parent_id,
             "rel_type": "BROADER",
             "rationale": "out-of-order-custom-journal",
+            "actor_user_id": "user-1",
+            "recorded_by": {"harness": "claude-code", "model": "x"},
         },
         {
             "seq": 3,

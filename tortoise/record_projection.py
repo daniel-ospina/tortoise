@@ -8171,12 +8171,20 @@ def _skos_mutation_statements(
             raise RecordProjectionError("ConceptLinked requires non-empty 'tgt_id'")
         if not isinstance(rel_type, str) or rel_type not in SKOS_REL_TYPES:
             raise RecordProjectionError(f"ConceptLinked invalid rel_type {rel_type!r}")
-        known = {
-            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+        known = _RECORD_ONLY_KEYS | {
             "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
-            "rel_type", "edge_type", "relType",
+            "rel_type", "edge_type", "relType", "props",
+            "actor_user_id", "_skos_inferred", "embedding",
         }
-        tail = {k: v for k, v in record.items() if k not in known}
+        tail: dict[str, Any] = {}
+        raw_props = record.get("props")
+        if isinstance(raw_props, Mapping):
+            for k, v in raw_props.items():
+                if isinstance(k, str) and k not in known and v is not None:
+                    tail[k] = v
+        for k, v in record.items():
+            if isinstance(k, str) and k not in known and v is not None:
+                tail[k] = v
         return [Statement(
             "INSERT INTO public.relation "
             "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
