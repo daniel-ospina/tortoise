@@ -22,7 +22,8 @@ from .demand import demand_tile_inventory
 from .exceptions import CalibrationError, UnaddressableClaimError
 from .pack_registry import bare_edge_refusal
 from .relation_candidates import _STRUCTURAL_PREDICATES, legal_relation_candidates, suggest_relation
-from .relation_guards import declared_write_plan
+from .relation_guards import canonical_predicate, declared_write_plan
+from .relation_write import _declared_direction_for, _direction_for
 from .sense_making import (
     ReadVisibilityPolicy,
     SenseMakingNotFoundError,
@@ -205,6 +206,8 @@ def _prepare_draft_entity(spec: Mapping[str, Any], role_name: str) -> tuple[str,
     elif dlayer in ("document", "source"):
         # A document IS a :Source (ONTOLOGY D10); create_entity's arm is `document`.
         kw["documentKind"] = dkind or "document"
+        if spec.get("url"):
+            kw["url"] = str(spec["url"])
         dlayer = "document"
     elif dlayer == "diary":
         authored_by = spec.get("authoredBy") or spec.get("authored_by")
@@ -218,9 +221,31 @@ def _prepare_draft_entity(spec: Mapping[str, Any], role_name: str) -> tuple[str,
     return dlayer, dtitle, kw
 
 
-def _create_draft_entity(sdk: Any, prepared: tuple[str, str, dict[str, Any]]) -> str:
+def _create_draft_entity(sdk: Any, prepared: tuple[str, str, dict[str, Any]]) -> tuple[str, bool]:
     dlayer, dtitle, kw = prepared
-    return sdk.create_entity(dlayer, dtitle, **kw)["node"]["id"]
+    if dlayer == "document":
+        url = str(kw.get("url") or dtitle)
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.url = $u RETURN s.id LIMIT 1", params={"u": url}
+        ).result_set
+        if rows and rows[0] and rows[0][0]:
+            return str(rows[0][0]), False
+    if dlayer in ("point", "diary"):
+        kw = {**kw, "dedup": False}
+    result = sdk.create_entity(dlayer, dtitle, **kw)
+    node = result.get("node") or {}
+    node_id = str(node.get("id") or "")
+    if not node_id:
+        raise ValueError("Draft entity creation returned no id")
+    identity = result.get("identity") or {}
+    outcome = identity.get("outcome")
+    return node_id, (True if outcome is None else outcome == "minted")
+
+
+def _judgement_nodes_written(result: Any) -> int:
+    if not isinstance(result, Mapping) or not result.get("written"):
+        return 0
+    return 2 if result.get("operator_id") else 1
 
 
 async def _data_sdk_for_route(scoped_org: dict, *, op: str):
@@ -714,12 +739,29 @@ async def post_relations_link(
     scoped_org, _, visibility = await _authorize_workspace_access(
         org, "write", "relations.link", graph_id=req.graph_id or graph_id
     )
-    pred = (req.predicate or "").strip()
-    if not pred:
+    raw_pred = (req.predicate or "").strip()
+    if not raw_pred:
         raise HTTPException(status_code=422, detail="predicate is required")
+    pred = canonical_predicate(raw_pred) or raw_pred
+    if pred not in ("IMPL", "NAND", "coherence", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
+        pred = {
+            "SUPPORTS": "supports",
+            "REFUTES": "refutes",
+            "MUTUALLYSUPPORTIVE": "mutuallySupportive",
+            "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
+            "COHERENCE": "coherence",
+        }.get(raw_pred.upper(), pred)
     refusal = bare_edge_refusal(pred)
     if refusal is not None:
         raise HTTPException(status_code=422, detail=refusal)
+    if req.label is not None:
+        label_refusal = bare_edge_refusal(req.label)
+        if label_refusal is not None:
+            raise HTTPException(status_code=422, detail=label_refusal)
+    if req.from_id and isinstance(req.draft_source, Mapping):
+        raise HTTPException(status_code=422, detail="Specify either from_id or draft_source, not both.")
+    if req.to_id and isinstance(req.draft_target, Mapping):
+        raise HTTPException(status_code=422, detail="Specify either to_id or draft_target, not both.")
 
     if not req.from_id and not isinstance(req.draft_source, Mapping):
         raise HTTPException(status_code=422, detail="Source entity id or draft_source is required")
@@ -736,7 +778,20 @@ async def post_relations_link(
     plan = declared_write_plan(pred)
     plan_paths = tuple(plan.get("paths") or ()) if plan else ()
     plan_mechs = tuple(plan.get("mechanisms") or ()) if plan else ()
+    plan_meanings = tuple(plan.get("meanings") or ()) if plan else ()
+    plan_meaning = plan_meanings[0] if plan_meanings else None
     is_structural = pred in _STRUCTURAL_PREDICATES or ("structural" in plan_paths and not req.operator)
+    declared_direction = _declared_direction_for(pred)
+    if req.direction is not None:
+        resolved_direction = req.direction
+    else:
+        resolved_direction = _direction_for(
+            req.label or pred,
+            pred,
+            semantics=plan_meaning,
+            declared=plan_meaning,
+            declared_direction=declared_direction,
+        )
 
     # Never accept parameters the selected writer cannot record.
     if pred == "coherence":
@@ -748,7 +803,7 @@ async def post_relations_link(
                 status_code=422,
                 detail="Structural relations do not accept label, confidence, or weight.",
             )
-        if req.direction not in (None, "->"):
+        if req.direction not in (None, "->", resolved_direction):
             raise HTTPException(
                 status_code=422,
                 detail=f"Structural relation {pred!r} has a fixed direction; {req.direction!r} is not supported.",
@@ -795,11 +850,21 @@ async def post_relations_link(
         created_nodes = 0
         try:
             if prepared_src is not None:
-                from_id = _create_draft_entity(sdk, prepared_src)
+                from_id, created_src = _create_draft_entity(sdk, prepared_src)
+                if not created_src:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="draft_source matches an existing entity; pass its id as from_id instead.",
+                    )
                 created_ids.append(from_id)
                 created_nodes += 1
             if prepared_dst is not None:
-                to_id = _create_draft_entity(sdk, prepared_dst)
+                to_id, created_dst = _create_draft_entity(sdk, prepared_dst)
+                if not created_dst:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="draft_target matches an existing entity; pass its id as to_id instead.",
+                    )
                 created_ids.append(to_id)
                 created_nodes += 1
 
@@ -808,7 +873,7 @@ async def post_relations_link(
 
             if pred == "coherence":
                 res = sdk._create_operator(
-                    "coherence", from_id, [to_id], label=req.label, direction=req.direction or "->"
+                    "coherence", from_id, [to_id], label=req.label, direction=resolved_direction
                 )
                 op_id = res.get("id")
             elif is_structural and not req.operator:
@@ -826,7 +891,7 @@ async def post_relations_link(
                     to_id,
                     operator=True,
                     label=req.label or pred,
-                    direction=req.direction or "->",
+                    direction=resolved_direction,
                 )
                 op_id = res.get("id")
             elif req.operator:
@@ -837,7 +902,7 @@ async def post_relations_link(
                     op_mech = "IMPL"
                 if op_mech == "coherence":
                     res = sdk._create_operator(
-                        "coherence", from_id, [to_id], label=req.label, direction=req.direction or "->"
+                        "coherence", from_id, [to_id], label=req.label, direction=resolved_direction
                     )
                 else:
                     res = sdk.link_entities(
@@ -846,7 +911,7 @@ async def post_relations_link(
                         to_id,
                         operator=True,
                         label=None if pred in ("IMPL", "NAND") and not req.label else (req.label or pred),
-                        direction=req.direction or "->",
+                        direction=resolved_direction,
                     )
                 op_id = res.get("id")
             else:
@@ -861,7 +926,7 @@ async def post_relations_link(
                     pred,
                     from_id,
                     to_id,
-                    direction=req.direction,
+                    direction=resolved_direction,
                     **extra,
                 )
                 op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
@@ -881,7 +946,15 @@ async def post_relations_link(
             "operator_id": op_id,
             "result": res,
         }
-        nodes_written = created_nodes + (1 if op_id else 0)
+        close_written = 0
+        if isinstance(res, Mapping):
+            cr = res.get("close_readings")
+            if isinstance(cr, Mapping):
+                try:
+                    close_written = int(cr.get("written") or 0)
+                except (TypeError, ValueError):
+                    close_written = 0
+        nodes_written = created_nodes + (1 if op_id else 0) + close_written
         return payload, nodes_written, "relation", op_id or f"{from_id}->{to_id}", {"predicate": pred}
 
     return await _run_write(
@@ -967,7 +1040,7 @@ async def post_goal_target(
                 ),
             )
         goal_view = goal_cascade_projection(sdk, goal_cid, visibility=visibility)
-        nodes_written = created_nodes + (1 if judgement and judgement.get("written") else 0)
+        nodes_written = created_nodes + _judgement_nodes_written(judgement)
         return (
             {
                 "goal_id": goal_cid,
@@ -1023,19 +1096,22 @@ async def patch_sense_making_entity(
         else:
             updates_for_sdk = dict(updates)
 
-        sdk.update_knowledge(canonical_id, **updates_for_sdk)
-
-        # Target edits trigger stale invalidation and re-judgement when goal/indicator pair is known
+        # Resolve explicit parent ids BEFORE mutating, so a 404 cannot happen
+        # after the target edit has already landed.
         target_touched = any(k in updates_for_sdk for k in ("comparator", "threshold", "dwell"))
-        judgement = None
-        nodes_written = 0
+        explicit_goal: str | None = None
+        explicit_ind: str | None = None
         if target_touched:
-            explicit_goal: str | None = None
-            explicit_ind: str | None = None
             if req.goal_id:
                 explicit_goal, _ = _resolve_admitted_entity(g, visibility, req.goal_id, label="Goal")
             if req.indicator_id:
                 explicit_ind, _ = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
+        sdk.update_knowledge(canonical_id, **updates_for_sdk)
+
+        # Target edits trigger stale invalidation and re-judgement when goal/indicator pair is known
+        judgement = None
+        nodes_written = 0
+        if target_touched:
             pairs: list[tuple[str | None, str | None]] = []
             if explicit_goal and explicit_ind:
                 pairs.append((explicit_goal, explicit_ind))
@@ -1090,7 +1166,7 @@ async def patch_sense_making_entity(
                                 dwell=dwell_val,
                             ),
                         )
-                        nodes_written += 1 if result.get("written") else 0
+                        nodes_written += _judgement_nodes_written(result)
                         if judgement is None:
                             judgement = result
 
@@ -1468,9 +1544,26 @@ async def post_decision_select(
         lbls, props = dec_res
         if "Event" not in lbls or not decision_lifecycle.names_a_decision(props.get("eventKind")):
             raise ValueError(f"Entity {decision_id!r} is not a decision event")
+        if props.get("eventKind") != "decision":
+            raise ValueError(
+                f"Decision {decision_id!r} has eventKind {props.get('eventKind')!r}; "
+                "selection requires the literal kind 'decision'"
+            )
+        if props.get("status") in ("deprecated", "superseded"):
+            raise ValueError(
+                f"Decision {decision_id!r} is {props.get('status')!r} — it was called off or replaced"
+            )
         resolved_option_id, _ = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
 
         res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, resolved_option_id, resolved_did)
+        close_written = 0
+        if isinstance(res, Mapping):
+            cr = res.get("close_readings")
+            if isinstance(cr, Mapping):
+                try:
+                    close_written = int(cr.get("written") or 0)
+                except (TypeError, ValueError):
+                    close_written = 0
         return (
             {
                 "decision_id": resolved_did,
@@ -1478,13 +1571,13 @@ async def post_decision_select(
                 "predicate": decide_wiring.SELECTION_PREDICATE,
                 "result": res,
             },
-            0,
+            close_written,
             "decision",
             resolved_did,
             {"option_id": resolved_option_id},
         )
 
-    return await _run_write(request, scoped_org, _do, op="sense_making.decision_select")
+    return await _run_write(request, scoped_org, _do, op="sense_making.decision_select", check_limit=True)
 
 
 @router.post("/decisions/{decision_id}/promote-option")
@@ -1505,6 +1598,15 @@ async def post_promote_decision_option(
         d_lbls, d_props = dec_res
         if "Event" not in d_lbls or not decision_lifecycle.names_a_decision(d_props.get("eventKind")):
             raise ValueError(f"Entity {decision_id!r} is not a decision event")
+        if d_props.get("eventKind") != "decision":
+            raise ValueError(
+                f"Decision {decision_id!r} has eventKind {d_props.get('eventKind')!r}; "
+                "promotion requires the literal kind 'decision'"
+            )
+        if d_props.get("status") in ("deprecated", "superseded"):
+            raise ValueError(
+                f"Decision {decision_id!r} is {d_props.get('status')!r} — it was called off or replaced"
+            )
 
         option_id, opt_res = _resolve_admitted_entity(g, visibility, req.option_id, label="Option")
         opt_lbls, opt_props = opt_res
@@ -1514,23 +1616,47 @@ async def post_promote_decision_option(
             goal_id, _ = _resolve_admitted_entity(g, visibility, req.goal_id, label="Goal")
 
         created_nodes = 0
-        if "Object" in opt_lbls:
-            initiative_id = option_id
-            upd: dict[str, Any] = {"status": "live"}
-            if req.title:
-                upd["name"] = req.title.strip()
-            sdk.update_knowledge(initiative_id, **upd)
-            sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
-        else:
-            init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
-            initiative_id = sdk.create_entity("object", init_title, objectKind=req.kind)["node"]["id"]
-            created_nodes += 1
-            sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
-            sdk.link_entities("related", initiative_id, option_id)
+        created_initiative_id: str | None = None
+        original_status: str | None = None
+        try:
+            if "Object" in opt_lbls:
+                initiative_id = option_id
+                original_status = opt_props.get("status")
+                upd: dict[str, Any] = {"status": "live"}
+                if req.title:
+                    upd["name"] = req.title.strip()
+                sdk.update_knowledge(initiative_id, **upd)
+                link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
+            else:
+                init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
+                initiative_id = sdk.create_entity("object", init_title, objectKind=req.kind)["node"]["id"]
+                created_initiative_id = initiative_id
+                created_nodes += 1
+                link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
+                sdk.link_entities("related", initiative_id, option_id)
+            if goal_id:
+                sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
+        except Exception:
+            if created_initiative_id:
+                try:
+                    sdk.delete_knowledge(created_initiative_id)
+                except Exception:
+                    logger.warning("failed to roll back initiative %s", created_initiative_id)
+            elif original_status is not None:
+                try:
+                    sdk.update_knowledge(option_id, status=original_status)
+                except Exception:
+                    logger.warning("failed to restore option status for %s", option_id)
+            raise
 
-        if goal_id:
-            sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
-
+        close_written = 0
+        if isinstance(link_res, Mapping):
+            cr = link_res.get("close_readings")
+            if isinstance(cr, Mapping):
+                try:
+                    close_written = int(cr.get("written") or 0)
+                except (TypeError, ValueError):
+                    close_written = 0
         target_route_kind: Literal["goal", "entity"] = "goal" if goal_id else "entity"
         target_route_id = goal_id or initiative_id
         return (
@@ -1542,7 +1668,7 @@ async def post_promote_decision_option(
                     target_route_kind, target_route_id, graph_id=scoped_org.get("graph_id"), hosted=True
                 ),
             },
-            created_nodes,
+            created_nodes + close_written,
             "initiative",
             initiative_id,
             {"decision_id": resolved_did, "goal_id": goal_id},
