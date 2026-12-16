@@ -322,7 +322,18 @@ _SDK_OPENERS = frozenset({
 #: and the classification leg below went RED on the MERGE tree while staying
 #: green on the branch — the leg doing precisely its job (#10723 review F1).
 _INSTALLING_OPENERS = frozenset({"_data_sdk", "_data_sdk_offloaded",
-                                 "_data_sdk_with_projection"})
+                                 "_data_sdk_with_projection",
+                                 # #14342: the intake drain's ONE opener, and it
+                                 # installs on BOTH its branches — a REQUEST org
+                                 # goes through `_data_sdk`, and a RECOVERED
+                                 # tenant (no credential in a background sweep)
+                                 # gets `_make_sdk(graph_name=…)` followed by
+                                 # `_bind_record_tenant(sdk, org)` on the ids the
+                                 # accepted request resolved into the envelope.
+                                 # So it is an INSTALLING opener like its three
+                                 # neighbours, and its call sites are construction
+                                 # sites (the site set is `_SDK_OPENERS` + this).
+                                 "_capture_intake_open_sdk"})
 #: The openers that return an SDK with NO record tenant installed on it. Every
 #: one of these is a real SDK handle, so a write through it without a later
 #: `_TENANT_INSTALLERS` call is exactly the unbound write this file exists to
@@ -353,16 +364,6 @@ _UNBOUND_OPENERS = frozenset({
     # `_INSTALLING_OPENERS`, so a member here alone would be judged as a HANDLE
     # while its own call site was never counted as a construction site.
     "_gate_sdk_for",
-    # #14342: the intake drain's ONE opener. It is branch-shaped — a REQUEST org
-    # goes through `_data_sdk` (which installs a record tenant), while a
-    # RECOVERED tenant is opened by the graph name its envelope carries
-    # (`_make_sdk(graph_name=…)`, no credential to resolve against, and NO
-    # tenant installed). Classified UNBOUND on purpose: the class that must not
-    # be looked past is the recovered one, and `_handle_state`'s order makes an
-    # unbound operand win, so a write that rides the recovered branch is judged
-    # rather than skipped. NOT `_NOT_A_LANE_OPENER` — it does construct an
-    # org-scoped SDK and a write can ride it.
-    "_capture_intake_open_sdk",
 })
 #: The carriers that install a record tenant on an SDK that already exists.
 _TENANT_INSTALLERS = frozenset({
@@ -410,6 +411,11 @@ _NOT_A_LANE_OPENER = frozenset({
     "mine_corpus_with_sdk", "_retire_probe_sdk_locked", "_sdk_matches_env",
     "_sdk_usable", "_sdk_backend_is_embedded", "sdk_reflex",
     "_probe_sdk_key", "_probe_sdk_reset",
+    # #15964 (`182904bd48b4`): reads a tenant id OFF a handle the caller
+    # already holds (`getattr(sdk, "_record_tenant", None)`); it opens nothing
+    # and returns no SDK, so it is the by-name-match class rather than an
+    # opener — the scan's name shape (leading `_sdk_`) is what pulled it in.
+    "_sdk_read_tenant_id",
     # #4051: a PASS-THROUGH, not an opener — it returns the `sdk` it was GIVEN,
     # or `sdk_factory()`'s return, and constructs nothing itself. Same class as
     # `mine_corpus_with_sdk`: the handle it hands back was classified at its own
@@ -426,6 +432,10 @@ _NOT_A_LANE_OPENER = frozenset({
 _NOT_A_LANE_OPENER_METHODS = frozenset({
     # `_ha._make_sdk(namespace="registry")` — the registry lane, not an org graph.
     "OrgResolutionMiddleware._get_registry_sdk",
+    # #16388 (main): resolves a raw kind string against the kind cache and
+    # returns a CONCEPT ID (`str | None`), not an SDK — the `_sdk_` in its name
+    # is the subject it resolves, not a handle it hands back.
+    "TortoiseSDK._resolve_sdk_kind_concept_id",
 })
 #: An SDK-SHAPED name — `…_sdk`, `_sdk…`, `sdk_…`. Broader than
 #: `endswith("_sdk")`, which silently excluded `_sdk_matches_env`-style helpers

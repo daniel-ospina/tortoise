@@ -538,6 +538,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                         limit: int = 256,
                         existing_ids: Callable[
                             [str, str | None], set[str] | None] | None = None,
+                        seen: Callable[[dict], None] | None = None,
                         ) -> list[dict]:
     """Turn staged bodies that have no row back into queue rows.
 
@@ -568,6 +569,15 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     enrols NOTHING for that tenant and retries on the next one, rather than
     re-writing rows it cannot see and calling them recoveries.
 
+    ⛔ **`seen` IS NOT `put` — IT FIRES FOR EVERY READABLE BODY, INCLUDING THE
+    ONES THIS PASS SKIPS AS ALREADY INDEXED (#14707 review P1).** The two
+    questions are different: `put` is about rebuilding a LOST index, while a
+    caller that keeps a per-process tenant registry needs to know which tenants
+    still have outstanding work — and a body whose row SURVIVED a restart is
+    skipped by `existing_ids` and would otherwise be invisible to it. That is the
+    difference between "the rebuild is non-lossy" and "a stranded queue resumes
+    without new traffic".
+
     Returns the envelopes it enrolled, so a caller can log (or drain) exactly
     what it recovered.
     """
@@ -590,6 +600,8 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                  else None)
         if not item_id or not org_id:
             continue
+        if seen is not None:
+            seen(meta)
         # ⛔ THE EXISTENCE CHECK COMES BEFORE THE BUDGET, THE HASH AND THE PUT:
         # an already-indexed body costs one header read and nothing else.
         if existing_ids is not None:
@@ -1482,6 +1494,17 @@ class CaptureIntake:
                            next_attempt_at=None, terminal=True)
         self.counters.note_failure(error, now)
         return IntakeState.FAILED.value
+
+    def has_rows(self) -> bool:
+        """True when this tenant's index holds ANY row — in ANY state.
+
+        ⛔ NOT `depth()` (which counts only `queued`): a parked `failed` row, a
+        `queued` row still inside its backoff and an `extracting` row whose
+        worker died are all invisible to `claim_next(now)` — and all three are
+        work this tenant still has. A caller asking "may I forget this tenant"
+        is asking THIS question (#14707 review P1).
+        """
+        return bool(self.store.item_ids())
 
     def _safe_depth(self) -> int | None:
         try:

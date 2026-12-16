@@ -3135,6 +3135,13 @@ def _capture_intake_enrol_sync() -> int:
     ORPHAN past `limit` was never reached. An unreadable index enrols NOTHING
     for that tenant this pass and retries on the next one.
 
+    ⛔ **AND A TENANT WITH A STAGED BODY IS ADMITTED EVEN WHEN NOTHING WAS
+    REBUILT (#14707 review P1).** On an ordinary restart the index survives, so
+    `existing_ids` skips every body and this pass enrols NOTHING — while the sweep
+    only drains tenants the in-process registry knows, which is empty after a
+    restart. Every tenant a staged body names is therefore admitted (the `seen`
+    callback), so a stranded queue resumes with no new traffic at all.
+
     ⛔ The tenant is resolved from the BODY, not from a request: there is no
     credential in scope in a background sweep, and the envelope carries the
     `org_id`, the graph NAME and the resolved graph ids that the accepting
@@ -3149,11 +3156,23 @@ def _capture_intake_enrol_sync() -> int:
     if not root:
         return 0
     grouped: dict[tuple[str, str | None], list[dict]] = {}
+    #: EVERY tenant a staged body names this pass — not only the ones whose rows
+    #: this pass rebuilds. See the admission loop at the end.
     tenancy: dict[tuple[str, str | None], dict[str, str]] = {}
 
     def _bucket(row: dict) -> None:
         key = (str(row["org_id"]), row.get("graph"))
         grouped.setdefault(key, []).append(row)
+
+    def _seen(meta: dict) -> None:
+        key = (str(meta.get("org_id") or ""),
+               (str(meta["graph"]) if meta.get("graph") is not None
+                else None))
+        box = tenancy.setdefault(key, {})
+        for field in ("graph_id", "default_graph_id"):
+            value = meta.get(field)
+            if value and field not in box:
+                box[field] = str(value)
 
     known_cache: dict[tuple[str, str | None], set[str] | None] = {}
 
@@ -3189,22 +3208,11 @@ def _capture_intake_enrol_sync() -> int:
     # not have; the limit is global and the ordering is oldest-first, so a
     # backlog drains oldest-mtime-first over successive passes — and only NEW
     # bodies count against it.
-    enrolled = _enrol_staged_bodies(
+    _enrol_staged_bodies(
         root, _bucket, now=time.time(),
         grace_s=_CAPTURE_INTAKE_ENROL_GRACE_S,
         limit=_CAPTURE_INTAKE_ENROL_LIMIT,
-        existing_ids=_known_ids)
-    if not enrolled:
-        return 0
-    for meta in enrolled:
-        key = (str(meta.get("org_id") or ""),
-               (str(meta["graph"]) if meta.get("graph") is not None
-                else None))
-        box = tenancy.setdefault(key, {})
-        for field in ("graph_id", "default_graph_id"):
-            value = meta.get(field)
-            if value and field not in box:
-                box[field] = str(value)
+        existing_ids=_known_ids, seen=_seen)
     total = 0
     for (org_id, graph), rows in grouped.items():
         sdk = None
@@ -3229,14 +3237,22 @@ def _capture_intake_enrol_sync() -> int:
         # request org dict that is already registered for it (that dict carries
         # the credential-derived tenancy; see `_capture_intake_note_tenant`).
         _CAPTURE_INTAKE_COUNTERS.enrolled += len(rows)
+    # ⛔ ADMIT EVERY TENANT THAT STILL HAS A STAGED BODY, not only the ones whose
+    # rows this pass REBUILT (#14707 review P1). On a deploy the index SURVIVES:
+    # `_known_ids` skips every body, `enrolled` is EMPTY, and this pass used to
+    # return before admitting anyone — while the in-process drain registry is
+    # empty after a restart. The stranded queue then resumed only when a new
+    # capture happened to arrive for that tenant, which is exactly the hole the
+    # sweep exists to close. A body on disk is outstanding work (a terminal row
+    # unlinks it in `finish()`), so its tenant belongs in the registry.
+    for (org_id, graph), box in tenancy.items():
         _capture_intake_note_tenant(
-            _capture_intake_recovered_org(org_id, graph,
-                                          tenancy.get((org_id, graph), {})),
+            _capture_intake_recovered_org(org_id, graph, box),
             graph, keep_existing=True)
     if total:
         _logger.info(
             "capture intake enrolment: %s staged bodies re-enrolled into the "
-            "queue index (recovered after a rebuild, a restart or a lost cache)",
+            "queue index (recovered after a rebuild or a lost cache)",
             total)
     return total
 
@@ -3282,13 +3298,14 @@ def _capture_intake_kick(org: dict, graph: str | None) -> None:
 async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
     """Drain THIS tenant's intake: claim, run the capture path, settle.
 
-    The loop ends when the queue is empty (nothing left to claim), when the store
-    is unavailable, or when the drain is cancelled at shutdown. An item whose
-    worker dies is reclaimed by the queue's own lease (`reclaim_stale`,
-    `CAPTURE_INTAKE_RECLAIM_AFTER_S` = 900 s) on a LATER drain of that tenant —
-    not the next one (the next drain still sees the row `extracting` and forgets
-    the tenant; the staged body outlives the row, so the enrol pass re-admits
-    it) — and it is never silently dropped.
+    The loop ends when the queue is EMPTY (no row in any state — see
+    `_capture_intake_has_rows_sync`), when the store is unavailable, or when the
+    drain is cancelled at shutdown. A tenant that still holds a row which is not
+    claimable yet (parked `failed` inside its backoff, `queued` behind its
+    `next_attempt_at`, or `extracting` from a dead worker) is KEPT in the sweep
+    registry, so a later drain of that tenant runs `reclaim_stale`
+    (`CAPTURE_INTAKE_RECLAIM_AFTER_S` = 900 s) and `rearm` — and it is never
+    silently dropped.
 
     ⛔ FAULT CLASSES ARE NOT ONE CLASS (#14707 review P1/P2). A CONDITION
     (capacity, a same-session capture already in flight, a store that answered
@@ -3344,11 +3361,29 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             continue
         claim_faults = 0
         if item is None:
-            # ⛔ THE QUEUE IS EMPTY, SO THIS TENANT HAS NO WORK: evict it from the
-            # sweep registry (unless a request arrived during this drain, which is
-            # what `generation` guards). The tenant's next request re-admits it,
-            # and the staged-body enrol pass re-admits any tenant that still has
-            # bodies on disk — so nothing is lost by forgetting it here.
+            # ⛔ "NOTHING CLAIMABLE" IS NOT "NOTHING TO DO" (#14707 review P1).
+            # `next_item()` answers only a `queued` row whose backoff has elapsed:
+            # a row parked `failed` (waiting to be re-armed) and a row still
+            # inside its `next_attempt_at` are both invisible to it, and so is an
+            # `extracting` row whose worker died. Forgetting the tenant here would
+            # strand every one of those — the sweep iterates the registry, so no
+            # later drain (and therefore no `rearm()` or `reclaim()`) would ever
+            # run for it, and the client already pruned its copy on the 202.
+            # So ask the index, not the claim: keep the tenant while it still
+            # holds ANY row, and forget it only when it is genuinely empty.
+            try:
+                has_rows = await _graph_offload(
+                    functools.partial(_capture_intake_has_rows_sync, org),
+                    op="capture_intake.has_rows")
+            except Exception:  # noqa: BLE001, RUF100 - unreadable index: keep, do not strand
+                has_rows = True
+            if has_rows:
+                return
+            # ⛔ THE QUEUE IS EMPTY: evict it from the sweep registry (unless a
+            # request arrived during this drain, which is what `generation`
+            # guards). The tenant's next request re-admits it, and the
+            # staged-body enrol pass re-admits any tenant that still has a body
+            # on disk — so nothing is lost by forgetting it here.
             _capture_intake_forget_tenant(key, generation)
             return
         slot = None
@@ -3477,6 +3512,31 @@ def _capture_intake_rearm_sync(org: dict) -> int:
     try:
         sdk = _capture_intake_open_sdk(org)
         return _capture_intake_for_proj(sdk._get_proj()).rearm()
+    finally:
+        if sdk is not None:
+            with contextlib.suppress(Exception):
+                sdk.close()
+
+
+def _capture_intake_has_rows_sync(org: dict) -> bool:
+    """Whether this tenant's index holds ANY row, in ANY state (#14707 review P1).
+
+    The question the drain asks before it forgets a tenant: `next_item()` answers
+    only a claimable `queued` row, so a parked `failed`, a backoff-delayed
+    `queued` or an abandoned `extracting` row all read as "nothing to do" to it —
+    and all three are outstanding work that only a LATER drain (the sweep's) can
+    re-arm or reclaim.
+    """
+    sdk = None
+    try:
+        sdk = _capture_intake_open_sdk(org)
+        return _capture_intake_for_proj(sdk._get_proj()).has_rows()
+    except _IntakeStoreUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001, RUF100 - normalised for the caller
+        raise _IntakeStoreUnavailable(
+            f"capture intake row check unavailable: {type(exc).__name__}: {exc}"
+        ) from exc
     finally:
         if sdk is not None:
             with contextlib.suppress(Exception):

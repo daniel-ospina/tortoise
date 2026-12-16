@@ -91,6 +91,8 @@ def intake(monkeypatch: pytest.MonkeyPatch, tmp_path, intake_clock):
                             session_id=payload["session_id"], payload=payload))
     monkeypatch.setattr(ha, "_capture_intake_claim_sync",
                         lambda org: _queue_for().next_item())
+    monkeypatch.setattr(ha, "_capture_intake_has_rows_sync",
+                        lambda org: _queue_for().has_rows())
     monkeypatch.setattr(ha, "_capture_intake_reclaim_sync",
                         lambda org: _queue_for().reclaim())
     monkeypatch.setattr(ha, "_capture_intake_rearm_sync",
@@ -655,6 +657,130 @@ def test_a_parked_capture_is_re_armed_and_then_processed(
         "lost conversation (#10479)")
     assert intake.rows() == []
     assert ha._capture_health()["intake"]["rearmed"] == 1
+
+
+def test_a_parked_row_keeps_its_tenant_registered_for_a_later_sweep(
+    monkeypatch: pytest.MonkeyPatch, intake, intake_clock,
+) -> None:
+    """⛔ A DRAIN THAT CLAIMS NOTHING MUST NOT FORGET A TENANT THAT STILL HAS ROWS.
+
+    `next_item()` answers only a claimable `queued` row, so after a park (a
+    `failed` row inside its backoff) the next claim returns `None`. Treating
+    that as "the queue is empty" evicted the tenant from the sweep registry —
+    and the sweep only drains tenants IN it, so nothing ever ran the `rearm()`
+    that would have brought the row back. The client already pruned its spool
+    copy on the 202, so that turn was gone.
+
+    MUTATION THAT REDS THIS: drop the `has_rows` check in `_capture_intake_drain`
+    and the registry is empty here while a `failed` row still sits in it.
+    """
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+
+    async def _quota(_body, _request, _org, slot=None, state=None,
+                     deferred_resume=False, gate_only=False,
+                     ingest_charged=False):
+        raise ha.HTTPException(status_code=402,
+                               detail={"code": "quota_exceeded"})
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _quota)
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+    key = "org_1:org_1"  # `_data_graph_name(org)` for an org-wide request dict
+    assert key in ha._CAPTURE_INTAKE_TENANTS, (
+        "the accepted capture did not register its tenant — this test would "
+        "grade nothing")
+    asyncio.run(ha._capture_intake_drain(_org(), "org_1", key))
+
+    assert len(intake.rows(state="failed")) == 1, (
+        "the refusal must PARK the row, not vanish it")
+    assert key in ha._CAPTURE_INTAKE_TENANTS, (
+        "the drain evicted a tenant whose row is still parked — the sweep only "
+        "drains registered tenants, so nothing will ever re-arm this turn")
+
+    # …and that registration is what makes the sweep's next drain bring it back.
+    processed: list[str] = []
+
+    async def _fine(_body, _request, _org, slot=None, state=None,
+                    deferred_resume=False, gate_only=False,
+                    ingest_charged=False):
+        processed.append(_body.session_id)
+        return {}
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _fine)
+    intake_clock["t"] += ci.CAPTURE_INTAKE_REARM_AFTER_S + 1
+    asyncio.run(ha._capture_intake_drain(_org(), "org_1", key))
+    assert processed == ["s1"], (
+        "a parked turn was never re-armed — the parked row is a lost conversation")
+    assert intake.rows() == []
+    # the queue is now GENUINELY empty, so the tenant IS evicted
+    assert key not in ha._CAPTURE_INTAKE_TENANTS, (
+        "a tenant with an empty queue stays in the registry forever")
+
+
+def test_a_restart_with_a_surviving_index_re_admits_the_tenant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
+) -> None:
+    """⛔ THE ORDINARY RESTART: the index SURVIVES, so nothing is re-enrolled —
+    and the tenant must still be admitted, or its queue never drains.
+
+    `enrol_staged_bodies` skips every body whose row still exists (the #14707
+    review P2 fix that stopped a 60 s pass re-hashing already-indexed bodies), so
+    `enrolled` is EMPTY on a deploy. The drain registry is in-process memory and
+    is therefore empty too, and the sweep iterates only that registry — so
+    before this, a queue stranded by a restart resumed only when some new
+    capture happened to arrive for the tenant.
+
+    MUTATION THAT REDS THIS: return early when nothing was enrolled, and the
+    tenant is unregistered even though its body and its row are both there.
+    """
+    import os
+
+    root = tmp_path / "staging"
+    item_id = "ci_0000000000099_ffffffffffff"
+    path, _sha = ci.stage_body(
+        str(root), item_id=item_id, org_id="org_9", graph="org_9",
+        session_id="s1", enqueued_at=1000.0,
+        payload={"conversation": [{"role": "user", "content": "hi"}]})
+    os.utime(path, (1000.0, 1000.0))
+
+    #: the tenant's index, already holding this row (a deploy, not a rebuild)
+    indexed = {item_id: {"item_id": item_id, "org_id": "org_9",
+                         "graph": "org_9", "session_id": "s1",
+                         "state": "queued"}}
+    wrote: list[dict] = []
+
+    class _Proj:
+        name = "org_9"
+
+    class _Store:
+        def item_ids(self) -> set[str]:
+            return set(indexed)
+
+        def put_row(self, row):
+            wrote.append(row)
+
+    class _FakeSDK:
+        def _get_proj(self):
+            return _Proj()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: _FakeSDK())
+    monkeypatch.setattr(ha, "_graph_query_seam", lambda proj: proj)
+    monkeypatch.setattr(ha, "_GraphIntakeStore", _Store)
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(root))
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", ci.IntakeCounters())
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_GENERATION", {})
+
+    assert ha._capture_intake_enrol_sync() == 0, (
+        "an already-indexed body must not be re-enrolled — that is the #14707 "
+        "review P2 fix this test must not break")
+    assert wrote == [], "no row should have been re-written"
+    assert "org_9:org_9" in ha._CAPTURE_INTAKE_TENANTS, (
+        "a restart with a surviving index admitted no tenant — the sweep has "
+        "nothing to drain, so the stranded queue waits for new traffic")
 
 
 def test_the_status_address_reports_a_parked_row_with_its_reason(
