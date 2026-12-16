@@ -113,7 +113,7 @@ Add `mcpServers.tortoise` to `~/.pi/agent/mcp.json` (user scope; a `.pi/mcp.json
 }
 ```
 
-Then ask the user to run `pi mcp login tortoise` (or `/mcp login tortoise`) to complete the browser OAuth flow, or `pi mcp list` to verify. If the user prefers a static key, they can inject `TORTOISE_API_KEY` from their password manager / secret store and register the stdio bridge (`python3 -m tortoise.mcp_bridge`) manually in the same config — or use the opt-in local installer covered in section 3.
+Then ask the user to run `pi mcp login tortoise` (or `/mcp login tortoise`) to complete the browser OAuth flow, or `pi mcp list` to verify. If the user prefers a static key instead of OAuth, use the opt-in local installer covered in section 3 (it resolves `TORTOISE_API_KEY` from the launching environment and writes no key into config).
 
 ### Claude Desktop, Claude Web & ChatGPT (Teach-Human OAuth)
 
@@ -137,17 +137,21 @@ After restarting the harness and completing OAuth (or injecting `TORTOISE_API_KE
 Only run these if the user explicitly asks for local skills, CLI tooling, or session capture:
 
 - **Claude Code plugin** (OAuth MCP + skills + opt-in capture hooks):
+
   ```bash
   claude plugin marketplace add daniel-ospina/tortoise
   claude plugin install tortoise@premise-labs
   ```
+
   (Or inside Claude Code: `/plugin marketplace add daniel-ospina/tortoise` then `/plugin install tortoise@premise-labs`. Session capture stays OFF unless the user also installs the CLI and sets `TORTOISE_CAPTURE=1`.)
 - **Hermes capture plugin:** `tortoise install hermes` installs the local `tortoise-volunteer` plugin and merges the `mcp_servers.tortoise` entry.
 - **Pi local installer:** `tortoise onboard --harness pi` writes the MCP bridge entry (reads `TORTOISE_API_KEY` from the launching environment — no key in config), installs capture/recall hooks, and adds a `tortoise:mcp-first` block to `AGENTS.md`. It is an opt-in local install, not part of MCP-only setup.
 - **Reusable skills** (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`):
+
   ```bash
   curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <claude|codex|cursor|pi|hermes|antigravity>
   ```
+
 - **Local CLI & opt-in capture hooks:** Install `uv tool install tortoise-graph`. Capture stays OFF until the user explicitly sets `TORTOISE_CAPTURE=1` in the harness launch environment.
 
 ## 4. Self-Hosted Option (Docker Compose)

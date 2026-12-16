@@ -41,9 +41,9 @@ Tortoise stores **STATE** (entities and lifecycle status), **Points** (claims an
 - **Setup Instructions:** `https://premiselabs.co/setup.md`
 - **Credential-Safety Invariant:** Secrets, API keys, and third-party connector tokens must **never** pass through the LLM or be pasted into chat. Use OAuth 2.1 browser sign-in where supported, or instruct the human to store `TORTOISE_API_KEY` in a password manager / secret store and inject it into the harness environment. Third-party connectors (such as GitHub) are authorized by the human in the dashboard at `https://app.premiselabs.co`.
 
-## Registered MCP Tools (29)
+## Registered MCP Tools (29 registered — 26 served over hosted HTTP)
 
-Every tool below is part of the canonical registered MCP surface (`config/surface-manifest.yml`).
+Every tool below is part of the canonical registered MCP surface (`config/surface-manifest.yml`). Three tools are **stdio-only** (available via the self-hosted server / local stdio bridge, not the hosted HTTP endpoint) and are marked below; the hosted endpoint at `https://api.premiselabs.co/mcp` serves the other 26.
 
 ### Orientation & Connectivity
 
@@ -63,7 +63,7 @@ Every tool below is part of the canonical registered MCP surface (`config/surfac
 ### Beliefs & Decisions
 
 - `tortoise_check_confidence` — Inspect EP posterior (`claim_id`), dated belief chain (`topic`), session confidence deltas (`session`), calibration audit, EP recompute (`recompute=True`), or confidence-gated recall (`recall=True`, `mode`: `state`, `gaps`, `subgraph`, `custom`).
-- `tortoise_refresh_confidence` — Recompute dirty subgraph (`scope="dirty"`), stabilize whole graph (`scope="full"`), promote draft claims (`scope="promote"`), or seed a Beta prior (`scope="baseline"`).
+- `tortoise_refresh_confidence` — **stdio-only** (not served over hosted HTTP): Recompute dirty subgraph (`scope="dirty"`), stabilize whole graph (`scope="full"`), promote draft claims (`scope="promote"`), or seed a Beta prior (`scope="baseline"`).
 - `tortoise_rank_options` — Read-only decision-scoped ranking of candidate options with scores and supporting basis.
 - `tortoise_choices` — Record or edit sets (`mutuallyExclusive` rivals/options, `hasPart`, `hasMember`) via `operation`: `add`, `retire`, `merge`.
 - `tortoise_write_question` — File a structured question with candidate options, evidence, and outcome.
@@ -84,8 +84,8 @@ Every tool below is part of the canonical registered MCP surface (`config/surfac
 - `tortoise_register_source` — Declare a URL-identified Source with optional credibility tier (`T0`–`T4`) and `sourceDate`.
 - `tortoise_manage_source_trust` — Configure source credibility tier (`T0`–`T4`) or trust scope.
 - `tortoise_ingest_knowledge` — Ingest and extract structured knowledge from `text` or base64-encoded documents (`content_base64` + `filename`).
-- `tortoise_index_sources_from_directory` — Register files in a directory as Sources without extracting claims.
-- `tortoise_mine_knowledge_from_directory` — Batch-ingest and extract knowledge across a directory of files.
+- `tortoise_index_sources_from_directory` — **stdio-only** (not served over hosted HTTP): Register files in a directory as Sources without extracting claims.
+- `tortoise_mine_knowledge_from_directory` — **stdio-only** (not served over hosted HTTP): Batch-ingest and extract knowledge across a directory of files.
 
 ### Organization & Recording Controls
 

@@ -56,7 +56,7 @@ Set up Tortoise with me: https://premiselabs.co/setup.md
 Public discovery endpoints served from `website/` on `https://premiselabs.co`:
 
 - `https://premiselabs.co/llms.txt` — concise overview, when to use / when not to use Tortoise, and credential-safe MCP links.
-- `https://premiselabs.co/llms-full.txt` — expanded epistemic graph overview and the 29 registered MCP tools (`config/surface-manifest.yml`).
+- `https://premiselabs.co/llms-full.txt` — expanded epistemic graph overview and the registered MCP tools (`config/surface-manifest.yml`): 26 served over hosted HTTP, with the 3 stdio-only tools marked.
 - `https://premiselabs.co/setup.md` — harness-by-harness setup guide (OAuth-first for Antigravity and OAuth-capable harnesses, password-manager-friendly key handling, `#3540` no-secrets-through-LLM invariant).
 - `https://premiselabs.co/.well-known/mcp.json` — machine-readable MCP endpoint (`https://api.premiselabs.co/mcp`) and OAuth 2.1 discovery metadata.
 

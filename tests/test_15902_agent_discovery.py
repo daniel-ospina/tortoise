@@ -19,6 +19,8 @@ from pathlib import Path
 
 import yaml
 
+from tortoise.tool_registry import get_http_allowed
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = REPO_ROOT / "website"
 SURFACE_MANIFEST = REPO_ROOT / "config" / "surface-manifest.yml"
@@ -137,13 +139,25 @@ def test_agent_discovery_routes_headers_manifest_and_safety_contract() -> None:
             f"{route} references unregistered or retired MCP tool(s): {unknown}"
         )
 
-    llms_full_tools = set(
-        tool_re.findall(DISCOVERY_FILES["/llms-full.txt"].read_text(encoding="utf-8"))
-    )
+    llms_full_text = DISCOVERY_FILES["/llms-full.txt"].read_text(encoding="utf-8")
+    llms_full_tools = set(tool_re.findall(llms_full_text))
     missing_from_full = sorted(registered_tools - llms_full_tools)
     assert not missing_from_full, (
         f"/llms-full.txt is missing registered MCP tool(s): {missing_from_full}"
     )
+    # Tools the hosted HTTP endpoint does not serve must be labelled stdio-only,
+    # and the hosted-served subset must not be labelled that way.
+    http_tools = get_http_allowed()
+    assert http_tools < registered_tools, (
+        "expected a non-empty stdio-only subset of the registered MCP tools"
+    )
+    for line in llms_full_text.splitlines():
+        for tool in tool_re.findall(line):
+            is_stdio_only = "stdio-only" in line
+            assert is_stdio_only == (tool not in http_tools), (
+                f"/llms-full.txt mislabels {tool}: hosted_http={tool in http_tools}, "
+                f"stdio-only marker present={is_stdio_only}"
+            )
 
     # 6. Content, #3540 credential-safety, and #16016 harness-setup invariants.
     llms_txt = DISCOVERY_FILES["/llms.txt"].read_text(encoding="utf-8")
@@ -169,7 +183,14 @@ def test_agent_discovery_routes_headers_manifest_and_safety_contract() -> None:
     # capture hooks / edit instruction files / copy plugins — opt-in only).
     mcp_only, _, _ = setup_md.partition("## 3. Optional Local Add-Ons")
     assert "## 3. Optional Local Add-Ons" in setup_md
-    for local_cmd in ("tortoise install ", "tortoise onboard "):
+    for local_cmd in (
+        "tortoise install ",
+        "tortoise onboard ",
+        "claude plugin",
+        "uv tool install",
+        "install-tortoise-skills.sh",
+        "tortoise.mcp_bridge",
+    ):
         assert local_cmd not in mcp_only, (
             f"MCP-only setup section must not invoke local installer {local_cmd!r}"
         )
