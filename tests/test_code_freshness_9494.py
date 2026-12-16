@@ -231,11 +231,12 @@ def test_the_hot_path_stamp_buys_one_measurement_per_ttl(tmp_path, monkeypatch):
 
 def test_the_stamp_ages_from_the_measurement_start_not_its_finish(tmp_path,
                                                                  monkeypatch):
-    """The bound is ``STAMP_TTL_S``, NOT ``TTL + one sweep``.
+    """The stored entry's window is ``STAMP_TTL_S`` from the measurement start,
+    NOT ``TTL + one sweep``.
 
     Keying the cache on when the sweep FINISHED would let a reader just inside
     the TTL receive content that was already ``TTL + duration(check())`` old — a
-    wider promise than ``stamp``'s docstring makes, and the whole justification
+    wider window than the stored entry promises, and the whole justification
     for keying it on the start. Completion-keying is a one-line mutant, so this
     pins it with a fake clock rather than sleeping: the sweep is made to take 5 s
     of clock time, and the next call arrives just past the TTL measured from the

@@ -73,12 +73,16 @@ and it stays that way. The push door rides every successful MCP reply, where the
 same sweep would be a per-call tax on the whole surface — measured at ~0.55 ms for
 80 tracked modules, against fast-path budgets of 0.5 ms (the telemetry wrapper)
 and 1.5 ms (the wait-bound seam). So a hot path calls :func:`stamp`, which reuses
-a report for :data:`STAMP_TTL_S`; the published value is then at most one second
-old, and — for a single caller — the sweep runs at most once a second instead
-of once a call. The on-loop sweep is single-flight: :func:`stamp` hands the
-expensive exact sweep to ONE background daemon thread (stale-while-revalidate)
-rather than running it per caller, so a burst of concurrent tool replies buys one
-sweep, not one each.
+a report for :data:`STAMP_TTL_S`; the published value is then at most
+``STAMP_TTL_S`` old in the common fast-sweep case and up to one sweep duration
+older in the transient where the background worker re-reads a drifted module
+(stale-while-revalidate — the loop is never blocked), while a cold call serves a
+stat-only report until the worker republishes. The exact sweep is handed to ONE
+daemon thread behind a single-flight gate (``_refresh_in_flight``), so a burst of
+concurrent tool replies buys one sweep, not one each, and the sweep runs at most
+once per ``STAMP_TTL_S`` measured from the last worker's finish instead of once
+a call. ``fresh=True`` is the explicit opt-in that runs a synchronous
+:func:`check` (test and measurement only).
 
 Scope, stated so it is not assumed: the HOSTED app builds its own ``/health``
 dict (``hosted_api``) and does not route through ``monitoring.metrics()``, so that
@@ -587,7 +591,22 @@ def _trigger_background_refresh(*, force: bool = False) -> None:
             daemon=True,
         )
         _refresh_thread = thread
-    thread.start()
+    try:
+        thread.start()
+    except Exception:
+        # A thread that cannot start must not strand the single-flight gate:
+        # `_bg_refresh`'s finally would never run, so `_refresh_in_flight`
+        # would stay True and every later on-loop `stamp()` would serve the
+        # cached report forever with no worker to refresh it.
+        with _lock:
+            if _refresh_thread is thread:
+                _refresh_thread = None
+            _refresh_in_flight = False
+        _log.warning(
+            "code_freshness: background refresh thread failed to start; "
+            "the single-flight gate was released so the next caller retries",
+            exc_info=True,
+        )
 
 
 def _bg_refresh(gen: int) -> None:
