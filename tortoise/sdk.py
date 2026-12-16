@@ -330,7 +330,7 @@ from .session_source_display import (
     SESSION_SOURCE_SUMMARY_PREFIX as _SESSION_SOURCE_SUMMARY_PREFIX,
 )
 from .security import redact_secrets
-from .skos_kind_resolver import _normalize_type_ids
+from .skos_kind_resolver import _normalize_type_ids, normalize_kind_aliases
 import threading
 from datetime import UTC
 
@@ -67923,6 +67923,12 @@ class TortoiseSDK:
             # is not the vector is ever dropped — the status fold, the `EntityMutated`
             # journal (its `state` is built from the same per-label dict, so replay cannot
             # re-add the vector) and the return read all run as before.
+            # #16207: collapse snake_case kind aliases onto the canonical
+            # camelCase node property AFTER the label-owned guards above have
+            # seen the caller's original spelling (e.g. the #5140
+            # `document_kind` second-home refusal), so the live write, the
+            # journaled state, and every replay path agree on one property.
+            normalize_kind_aliases(props)
             _props_base = props
             if _ue_cache_denial is not None:
                 # #16385 Slice 2: commit EntityMutated / PointRevised to the
