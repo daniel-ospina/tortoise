@@ -1613,6 +1613,11 @@ def test_liveness_start_and_stop_share_one_task_attribute_tuple():
         # all — an orphaned copy means no customer is ever told, and nothing
         # else in the system notices.
         "_capacity_notice_task",
+        # #14707: the capture-intake sweep — the ONLY thing that resumes a queue
+        # stranded by a restart, so an orphaned copy stops the recovery and a
+        # duplicated one (same-process re-entry) doubles every tenant's drain
+        # kicks. Registered rather than tracked separately.
+        "_capture_intake_sweep_task",
     }
     attr_tuple: tuple[str, ...] | None = None
     for node in ast.walk(tree):

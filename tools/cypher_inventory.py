@@ -226,6 +226,11 @@ OTHER_SURFACES = (
 #: whose text is not Cypher is excluded from shape totals (see module docstring).
 DOORS = frozenset({"query", "ro_query", "execute"})
 
+#: Graph-first SKOS wrapper doors where argument 0 is the graph handle and
+#: argument 1 is the Cypher statement (``_exec_skos_cypher(graph, cypher, ...)``
+#: and ``_write_taxonomy(graph, cypher, ...)`` — #16039).
+GRAPH_FIRST_DOORS = frozenset({"_exec_skos_cypher", "_write_taxonomy"})
+
 #: Anything that makes a string "look like" a Cypher statement. `WITH` is a
 #: Cypher clause AND a Python keyword — it is matched only at line start, which
 #: is why the alternation is anchored.
@@ -595,11 +600,21 @@ def _resolve_text(node: ast.AST | None, consts: dict[str, str], depth: int = 0,
                 parts.append("{}")
         return "".join(parts)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = _resolve_text(node.left, consts, depth + 1, partial)
-        right = _resolve_text(node.right, consts, depth + 1, partial)
-        if left is None and right is None:
+        # Flatten chained `+` string concatenations iteratively so a long
+        # multi-line Cypher literal does not exhaust recursion depth (#16039).
+        terms: list[ast.AST] = []
+        stack: list[ast.AST] = [node]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.Add):
+                stack.append(cur.right)
+                stack.append(cur.left)
+            else:
+                terms.append(cur)
+        parts = [_resolve_text(t, consts, depth + 1, partial) for t in terms]
+        if all(p is None for p in parts):
             return None
-        return (left if left is not None else "???") + (right if right is not None else "???")
+        return "".join(p if p is not None else "???" for p in parts)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
         # `"...%s..." % (x,)` — keep the literal, drop the substitution.
         left = _resolve_text(node.left, consts, depth + 1, partial)
@@ -676,15 +691,17 @@ def _local_consts(func: ast.AST, consts: dict[str, str]) -> dict[str, str]:
 
 def _is_door(call: ast.Call) -> str | None:
     func = call.func
-    if isinstance(func, ast.Attribute) and func.attr in DOORS:
+    if isinstance(func, ast.Attribute) and (func.attr in DOORS or func.attr in GRAPH_FIRST_DOORS):
         return func.attr
     return None
 
 
-def _statement_node(call: ast.Call) -> ast.AST | None:
+def _statement_node(call: ast.Call, door: str | None = None) -> ast.AST | None:
     for kw in call.keywords:
         if kw.arg in {"q", "query", "statement", "cypher"}:
             return kw.value
+    if door in GRAPH_FIRST_DOORS:
+        return call.args[1] if len(call.args) > 1 else None
     return call.args[0] if call.args else None
 
 
@@ -742,7 +759,7 @@ def enumerate_file(relpath: str) -> tuple[list[Site], int, int]:
             if door is None:
                 continue
             partial = [False]
-            text = _resolve_text(_statement_node(node), scope_consts, partial=partial)
+            text = _resolve_text(_statement_node(node, door), scope_consts, partial=partial)
             if text is None:
                 # A door call we cannot resolve: counted as unresolved, never
                 # dropped — the over-report polarity (#9124).
@@ -818,7 +835,7 @@ def rg_totals(prefixes: tuple[str, ...], *, drop_test_modules: bool = True) -> d
     if drop_test_modules:
         files = [f for f in files if not TEST_MODULE.search(f)]
     verb_line = re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
-    door_line = re.compile(r"\.(?:ro_)?(?:query|execute)\s*\(")
+    door_line = re.compile(r"\.(?:(?:ro_)?(?:query|execute)|_exec_skos_cypher|_write_taxonomy)\s*\(")
     totals = {
         "py_files": len(files),
         "lines_match_or_merge": 0,

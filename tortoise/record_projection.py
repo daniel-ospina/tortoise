@@ -7929,7 +7929,7 @@ def _skos_mutation_statements(
                 "behavior = CASE WHEN EXCLUDED.behavior = '{}'::jsonb "
                 "THEN public.concept.behavior ELSE EXCLUDED.behavior END, "
                 f"{_coalesce_assigns}, "
-                "props = EXCLUDED.props, updated_at = now()",
+                "props = public.concept.props || EXCLUDED.props, updated_at = now()",
                 (
                     org_id, graph_id, cid, cid, scheme_id, slug, pref_label,
                     json.dumps(alts), definition, status, origin, pack_id,
