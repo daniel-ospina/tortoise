@@ -258,8 +258,18 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     tgt_body = tgt_r.json()
     assert tgt_body["goal"]["measurement_status"] == "met"
 
+    # Invalid comparator -> 422 (never 500)
+    bad_tgt = client.post(
+        f"/v1/sense-making/goals/{goal}/targets",
+        json={"indicator_id": ind_id, "comparator": "not_a_cmp", "threshold": 1.0, "dwell": 1},
+    )
+    assert bad_tgt.status_code == 422
+
     # Updating target threshold to impossible bar (<=-1 or < 0) recalculates judgement
     tgt_id = tgt_body["target_id"]
+    assert (
+        client.patch(f"/v1/sense-making/entities/{tgt_id}", json={"comparator": "not_a_cmp"}).status_code == 422
+    )
     upd_tgt = client.patch(
         f"/v1/sense-making/entities/{tgt_id}",
         json={"comparator": "<", "threshold": 0.0, "goal_id": goal, "indicator_id": ind_id},
@@ -279,10 +289,67 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         },
     )
     assert mit_r.status_code == 200, mit_r.text
+    assert mit_r.json()["operator_created"] is True
     op_id = mit_r.json()["operator_id"]
     assert op_id
 
-    # Verify direct IMPL edge was neutralized in FalkorDB (`direction == '-'`)
+    # Re-mitigating existing operator reports operator_created=False and preserves direction
+    mit_r2 = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": claim,
+            "target_id": opt_a,
+            "mechanism": "IMPL",
+            "reason": "Updated drill limitation",
+            "charge": "decrease",
+            "magnitude": "strong",
+        },
+    )
+    assert mit_r2.status_code == 200
+    assert mit_r2.json()["operator_created"] is False
+
+    # Mitigate on pair WITHOUT direct edge mints NO phantom direction='-' edge and rejects bad input before writes
+    no_direct_claim = client.post(
+        "/v1/relations/link",
+        json={
+            "draft_source": {"layer": "point", "kind": "statement", "title": "Clean refutation"},
+            "to_id": opt_b,
+            "predicate": "refutes",
+            "direction": "->",
+        },
+    )
+    assert no_direct_claim.status_code == 200, no_direct_claim.text
+    nd_claim_id = no_direct_claim.json()["from_id"]
+    client.post(f"/v1/sense-making/entities/{nd_claim_id}/promote", json={})
+
+    assert (
+        client.post(
+            "/v1/relations/mitigate",
+            json={
+                "source_id": nd_claim_id,
+                "target_id": opt_b,
+                "mechanism": "NAND",
+                "reason": "  ",
+                "charge": "decrease",
+                "magnitude": "slight",
+            },
+        ).status_code
+        == 422
+    )
+    mit_clean = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": nd_claim_id,
+            "target_id": opt_b,
+            "mechanism": "NAND",
+            "reason": "Partial caveat",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert mit_clean.status_code == 200, mit_clean.text
+
+    # Verify direct IMPL edge was neutralized in FalkorDB (`direction == '-'`), and NO phantom direct NAND edge was conjured
     sdk_chk = seed_sdk()
     try:
         dir_rows = sdk_chk._get_proj().g.ro_query(
@@ -290,6 +357,11 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
             params={"cid": claim, "oid": opt_a},
         ).result_set
         assert dir_rows and dir_rows[0][0] == "-"
+        phantom_rows = sdk_chk._get_proj().g.ro_query(
+            "MATCH (c {id:$cid})-[r:NAND]->(o {id:$oid}) WHERE coalesce(c.is_operator, false) = false RETURN count(r)",
+            params={"cid": nd_claim_id, "oid": opt_b},
+        ).result_set
+        assert phantom_rows[0][0] == 0
     finally:
         sdk_chk.close()
 
@@ -318,7 +390,23 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     assert prom_opt.json()["initiative_id"] == opt_a
     assert f"#/map/goal/{goal}" in (prom_opt.json().get("workspace_url") or "")
 
-    # 6. DELETE operator + atomic #13035 retract on Goal Object
+    # 6. DELETE operator + atomic #13035 retract on Goal Object + structural pack verb `realises`
+    feat_r = seed_sdk()
+    try:
+        feat_id = feat_r.create_entity("object", "Audit log", objectKind="product-strategy:feature")["node"]["id"]
+        cap_id = feat_r.create_entity("object", "SOC2 Readiness", objectKind="product-strategy:capability")["node"]["id"]
+        sub_goal_id = feat_r.create_entity("object", "Reduce audit prep", objectKind="core:WorkItem", goalState="active")["node"]["id"]
+    finally:
+        feat_r.close()
+    assert (
+        client.post("/v1/relations/link", json={"from_id": feat_id, "to_id": cap_id, "predicate": "realises"}).status_code
+        == 200
+    )
+    ret_subgoal = client.post(f"/v1/sense-making/entities/{sub_goal_id}/retract", json={})
+    assert ret_subgoal.status_code == 200, ret_subgoal.text
+    assert ret_subgoal.json()["status"] == "archived"
+    assert ret_subgoal.json()["goal_state"] == "abandoned"
+
     del_op = client.request("DELETE", f"/v1/operators/{op_id}")
     assert del_op.status_code == 200, del_op.text
 
@@ -384,3 +472,22 @@ async def test_session_user_org_stamps_membership_role_in_place(monkeypatch):
         "tortoise.sense_making_routes", fromlist=["_authorize_workspace_access"]
     )._authorize_workspace_access(resolved, "read", "sense_making.goals")
     assert caps["can_write"] is False
+
+    # P0: Session-JWT owner (key_id absent, legacy_full_access absent, scopes absent) CAN write
+    req_owner = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/sense-making/entities/e1/promote",
+            "query_string": b"org_id=org-a",
+            "headers": [],
+        }
+    )
+    owner_org = await ha._session_user_org(req_owner, {"user_id": "9f2c1a40-0000-4a00-8000-000000000001"})
+    assert "key_id" not in owner_org and "legacy_full_access" not in owner_org and "scopes" not in owner_org
+    assert owner_org["membership_role"] == "owner"
+    authz = __import__("tortoise.sense_making_routes", fromlist=["_authorize_workspace_access"])._authorize_workspace_access
+    _so, owner_read_caps, _v = await authz(owner_org, "read", "sense_making.goals")
+    assert owner_read_caps["can_write"] is True
+    _sw, owner_write_caps, _vw = await authz(owner_org, "write", "sense_making.entity_promote")
+    assert owner_write_caps["can_write"] is True

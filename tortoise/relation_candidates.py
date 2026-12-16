@@ -194,16 +194,18 @@ def _existing_pair_state(
     g: Any,
     from_id: str | None,
     to_id: str | None,
-) -> tuple[str | None, bool]:
-    """Return ``(existing_mechanism, reverse_serves)`` via ``ro_query`` only."""
+) -> tuple[str | None, bool, bool]:
+    """Return ``(existing_mechanism, serves_b_to_a, serves_a_to_b)`` via ``ro_query`` only."""
     if not from_id or not to_id:
-        return None, False
+        return None, False, False
 
     existing_mech: str | None = None
     op_rows = g.ro_query(
         "MATCH (a)-[:INPUT]->(op:Point {is_operator:true})<-[:INPUT]-(b) "
-        "WHERE (coalesce(a.id, a.eventId) = $aid AND coalesce(b.id, b.eventId) = $bid) "
-        "   OR (coalesce(a.id, a.eventId) = $bid AND coalesce(b.id, b.eventId) = $aid) "
+        "WHERE ((coalesce(a.id, a.eventId) = $aid AND coalesce(b.id, b.eventId) = $bid) "
+        "    OR (coalesce(a.id, a.eventId) = $bid AND coalesce(b.id, b.eventId) = $aid)) "
+        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.direction, '->') <> '-' "
         "RETURN coalesce(op.op_type, 'IMPL') AS mech LIMIT 1",
         params={"aid": from_id, "bid": to_id},
     ).result_set
@@ -216,23 +218,35 @@ def _existing_pair_state(
             "AND coalesce(a.is_operator, false) = false "
             "AND coalesce(b.is_operator, false) = false "
             "AND coalesce(r.direction, '->') <> '-' "
-            "AND NOT coalesce(r.label, '') IN ['measuredBy', 'hasTarget', 'addresses'] "
             "RETURN type(r) AS mech LIMIT 1",
             params={"aid": from_id, "bid": to_id},
         ).result_set
         if dir_rows and dir_rows[0] and dir_rows[0][0]:
             existing_mech = str(dir_rows[0][0])
 
-    serves_rows = g.ro_query(
-        "MATCH (src)-[r]->(dst) "
-        "WHERE (type(r) = 'serves' OR r.label = 'serves') "
-        "AND coalesce(dst.id, dst.eventId) = $aid "
-        "AND coalesce(src.id, src.eventId) = $bid "
-        "RETURN 1 LIMIT 1",
-        params={"aid": from_id, "bid": to_id},
-    ).result_set
-    reverse_serves = bool(serves_rows)
-    return existing_mech, reverse_serves
+    serves_b_to_a = bool(
+        g.ro_query(
+            "MATCH (src)-[r]->(dst) "
+            "WHERE (type(r) = 'serves' OR r.label = 'serves') "
+            "AND coalesce(r.direction, '->') <> '-' "
+            "AND coalesce(dst.id, dst.eventId) = $aid "
+            "AND coalesce(src.id, src.eventId) = $bid "
+            "RETURN 1 LIMIT 1",
+            params={"aid": from_id, "bid": to_id},
+        ).result_set
+    )
+    serves_a_to_b = bool(
+        g.ro_query(
+            "MATCH (src)-[r]->(dst) "
+            "WHERE (type(r) = 'serves' OR r.label = 'serves') "
+            "AND coalesce(r.direction, '->') <> '-' "
+            "AND coalesce(src.id, src.eventId) = $aid "
+            "AND coalesce(dst.id, dst.eventId) = $bid "
+            "RETURN 1 LIMIT 1",
+            params={"aid": from_id, "bid": to_id},
+        ).result_set
+    )
+    return existing_mech, serves_b_to_a, serves_a_to_b
 
 
 def _edge_mitigation_candidates(
@@ -434,7 +448,7 @@ def legal_relation_candidates(
     from_title = from_proj["title"]
     to_title = to_proj["title"]
 
-    existing_mech, reverse_serves = _existing_pair_state(g, canonical_from, canonical_to)
+    existing_mech, serves_b_to_a, serves_a_to_b = _existing_pair_state(g, canonical_from, canonical_to)
 
     by_id: dict[str, dict[str, Any]] = {}
 
@@ -483,7 +497,7 @@ def legal_relation_candidates(
         sem = (plan.get("meanings") or [meta.get("semantics") or pred])[0]
         mech = (plan.get("mechanisms") or [meta.get("mechanism") or "IMPL"])[0]
         paths = plan.get("paths") or meta.get("write_paths") or []
-        if pred in _STRUCTURAL_PREDICATES:
+        if pred in _STRUCTURAL_PREDICATES or "structural" in paths:
             wpath = RELATION_STRUCTURAL
             dir_val = None
         else:
@@ -677,12 +691,13 @@ def legal_relation_candidates(
     )
 
     # 6. Enforce graph-state suppressions:
-    #    - inverse `Y serves X` suppresses `X dependsOn Y`
+    #    - inverse `Y serves X` suppresses `X dependsOn Y` (in either orientation)
     #    - closed 3-mechanism (`IMPL` / `NAND` / `coherence`) suppresses conflicting mechanisms
     filtered: list[dict[str, Any]] = []
     for cand in by_id.values():
-        if reverse_serves and cand["predicate"] == "dependsOn" and not cand["swapped_ends"]:
-            continue
+        if cand["predicate"] == "dependsOn":
+            if (not cand["swapped_ends"] and serves_b_to_a) or (cand["swapped_ends"] and serves_a_to_b):
+                continue
         if existing_mech is not None and cand.get("epistemic"):
             if cand.get("mechanism") != existing_mech:
                 continue

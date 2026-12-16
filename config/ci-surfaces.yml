@@ -2820,6 +2820,7 @@ surfaces:
   - test_fork_slot_wedge_3845.py
   - test_graphcopy_boolean_index_3154.py
   - test_hosted_api.py
+  - test_15703_hosted_api_sense_making.py
   # #14919: the REST door for the structured bundle — `POST /v1/graphs/{graph_id}/ingest`.
   # A `hosted_api.py`-only PR can break this route and no test above exercises it, so
   # the row a hosted_api.py-only PR would run no test that exercises the route.
