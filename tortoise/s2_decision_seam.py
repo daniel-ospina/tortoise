@@ -4,7 +4,7 @@
 ``EXTRACTOR-V4-ARCHITECTURE.md`` §4.2 names as missing work — *"swapping Jev in
 requires an adapter, a prompt, and a parser … it is work, not a config flag."*
 It is the seam **between** a decision-only model and the steps that need one —
-``vet-v2`` and ``classify-v2`` for the S2.2/S2.3 kinds, plus ``nli-v1``
+``vet-v2`` and ``classify-v2`` for the S2.2/S2.3 kinds, plus ``nli-v2``
 (``#15834``) for the four-way contradiction/replacement/entailment/neutral relation
 question the ingest seam asks. It is not a step: it holds no pipeline vocabulary
 beyond the verdict words its callers declare (``KEEP`` / ``NOOP`` / ``DISCARD``
@@ -236,7 +236,7 @@ CLASSIFY_PROMPT = "classify-v2"
 #: :data:`CLASSIFY_PROMPT` because entity-kind classification asks "which kind is
 #: element id=…" with bare `{k: k}` criteria, which scored 0/11 replacements and
 #: 32/55 false alarms on `evals/claim-relations`.
-NLI_PROMPT = "nli-v1"
+NLI_PROMPT = "nli-v2"
 
 #: Rule id on a real verdict — the seam's answers are recognisable in
 #: ``vet_gate``'s decisions, so a reader can tell what decided an item.
@@ -1117,10 +1117,22 @@ _NLI_QUESTION = (
 _NLI_CRITERIA: dict[str, str] = {
     "contradiction": (
         "A and B assert incompatible values for the same subject/slot that "
-        "cannot both hold at the same time (including two impersonal standing "
-        "records disagreeing, or an outdated belief ruled out by current "
-        "reality). NOT a person's report/rumor against a fact, NOT a hedged "
-        "guess, NOT two compatible multi-valued attributes."
+        "cannot both hold at the same time — direct negation, opposite comparison, "
+        "mutually exclusive single-value slots, combined shares/allocations on the "
+        "same pool exceeding 100% (not distinct currencies or partial allocations), "
+        "planned additions exceeding a stated headcount/seat/license limit, an "
+        "action/holding violating a stated prohibition, mutually exclusive "
+        "full-time roles for one person, conflicting sole/primary holders for an "
+        "exclusive ownership slot, a current status/departure that structurally "
+        "rules out holding active internal ownership/responsibility, two "
+        "impersonal standing records disagreeing, or an outdated belief ruled out "
+        "by current reality. NOT a person's report/rumor against a fact, NOT a "
+        "hedged guess, NOT two compatible multi-valued attributes, NOT claims "
+        "scoped to different time periods (separate fiscal years, quarters, or "
+        "dates), NOT a draft/proposed plan vs an approved target/policy, NOT a "
+        "partial share/allocation against a total budget (even across currencies), "
+        "and NOT a vendor/party failing to meet a requirement (the requirement "
+        "itself remains true)."
     ),
     "replacement": (
         "Same source updating its own prior claim over time: B explicitly "
@@ -1133,8 +1145,12 @@ _NLI_CRITERIA: dict[str, str] = {
     "neutral": (
         "Neither incompatible nor a superseding update: compatible facts, "
         "hedges/uncertainty, a person's reported speech vs a world fact, "
-        "reversed-order updates where A is already newer, or an additive note "
-        "that keeps the prior claim true."
+        "reversed-order updates where A is already newer, different scopes or "
+        "time periods (separate fiscal years, quarters, or dates), a draft/"
+        "proposed plan versus an approved target/policy, partial allocations/"
+        "funding shares within a total budget (including across currencies), "
+        "non-compliance that leaves a stated requirement intact, or an additive "
+        "note that keeps the prior claim true."
     ),
     "none": "None of the offered relation labels applies to A and B.",
 }

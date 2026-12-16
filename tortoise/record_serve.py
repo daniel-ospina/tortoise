@@ -236,6 +236,7 @@ __all__ = [
     "point_residency",
     "read_entity",
     "read_node",
+    "read_nodes_batch",
     "read_point",
     "reset_fallback_counts",
     "residency_armed",
@@ -1318,6 +1319,80 @@ def read_node(conn: Any, *, org_id: str, graph_id: str, label: str,
                                   target_id=key),
         )[0]
     return dict(node.props)
+
+
+def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
+                     keys: Any, cur: Any = None,
+                     lifecycle_events: Any = None,
+                     ) -> dict[str, dict[str, Any]]:
+    """BATCHED form of :func:`read_node` — one query for a whole key set (#16461).
+
+    The anchored predicate is preserved: ``org_id`` + ``graph_id`` (the record's
+    own scope, R6) + the label's identity-contract column with ``= ANY(%s)``.
+    Every row is built through :func:`cache_projection.node_from_row` and, for
+    an :data:`EVENT_STREAM_FOLDS` label, folded through the same
+    :func:`cache_projection.apply_event_stream_folds` the single-row read uses,
+    so the batched answer is the same map the per-key read produced. A duplicate
+    ``node_key`` in the result set is the same unbound-anchor signal: the
+    coordinate did not restrict, so the read refuses with
+    :class:`AnchorDidNotBind`.
+
+    ``cur`` lets a caller reuse ONE tenant-scoped cursor across a sequence of
+    reads (avoiding a redundant ``scope_connection`` round-trip per read);
+    ``lifecycle_events`` lets a caller reuse one event-stream fold across the
+    Object/Subject reads of a larger hydration. Empty ``keys`` issues ZERO SQL
+    (after label validation) and returns ``{}``.
+    """
+    from .cache_projection import (
+        EVENT_STREAM_FOLDS,
+        NODE_TABLES,
+        _lifecycle_events,
+        apply_event_stream_folds,
+        node_from_row,
+    )
+
+    table = NODE_TABLES.get(label)
+    if table is None:
+        raise RecordServeError(
+            f"{label!r} has no record table — a record read cannot answer it "
+            f"(record labels: {sorted(NODE_TABLES)})")
+    uniq = sorted({k for k in keys if isinstance(k, str) and k})
+    if not uniq:
+        return {}
+    if cur is None:
+        from .record_projection import scope_connection
+
+        cur = scope_connection(conn, org_id)
+    rows = _rows(
+        cur,
+        f"SELECT * FROM public.{table} "
+        f"WHERE org_id = %s AND graph_id = %s AND {NODE_KEY_COLUMN} = ANY(%s)",
+        (org_id, graph_id, uniq),
+    )
+    if not rows:
+        return {}
+    keyed: list[tuple[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        node = node_from_row(label, row)
+        raw_key = row.get(NODE_KEY_COLUMN)
+        key = (raw_key if isinstance(raw_key, str) and raw_key
+               else str(node.key))
+        if key in seen or node.key in seen:
+            raise AnchorDidNotBind(
+                f"{table}: the coordinate {key!r} matched more than one row — "
+                f"the anchor did not restrict, so answering from the first row "
+                f"would be answering from a row nobody asked for")
+        seen.add(key)
+        seen.add(str(node.key))
+        keyed.append((key, node))
+    nodes = [node for _key, node in keyed]
+    if label in EVENT_STREAM_FOLDS:
+        events = lifecycle_events
+        if events is None:
+            events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id)
+        nodes = list(apply_event_stream_folds(tuple(nodes), events))
+    return {key: dict(node.props) for (key, _orig), node in zip(keyed, nodes, strict=True)}
 
 
 def read_point(conn: Any, *, org_id: str, graph_id: str,

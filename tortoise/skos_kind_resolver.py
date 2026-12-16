@@ -280,6 +280,70 @@ SCHEME_IDS: dict[str, str] = {
 }
 
 
+#: The snake_case kind spellings and their canonical camelCase names.
+#: ``tortoise.pack_state._KIND_PROP_SPELLINGS`` is the canonical declaration
+#: this mirrors; kept a local copy because this module is loaded standalone
+#: under ``python3 -S`` (stdlib only) and ``pack_state`` imports the SDK.
+_KIND_PROPERTY_ALIASES: tuple[tuple[str, str], ...] = (
+    ("object_kind", "objectKind"),
+    ("subject_kind", "subjectKind"),
+    ("point_kind", "pointKind"),
+    ("event_kind", "eventKind"),
+    ("source_kind", "sourceKind"),
+    ("document_kind", "documentKind"),
+    ("action_kind", "actionKind"),
+)
+
+
+def kind_alias_spellings() -> tuple[str, ...]:
+    """The snake_case kind spellings ``normalize_kind_aliases`` collapses."""
+    return tuple(alias for alias, _ in _KIND_PROPERTY_ALIASES)
+
+
+def drop_null_kind_aliases(props: dict) -> dict:
+    """Drop explicit-null kind alias entries (a live ``SET`` map only).
+
+    ``normalize_kind_aliases(..., clear_alias=True)`` leaves the alias key as
+    ``None`` so a graph map-merge removes a stale snake_case property. That
+    entry is not a journaled field (nor part of a returned property dict):
+    strip it before a journal payload or a return value is built.
+    """
+    aliases = frozenset(kind_alias_spellings())
+    return {k: v for k, v in props.items() if not (k in aliases and v is None)}
+
+
+def normalize_kind_aliases(props: dict, *, clear_alias: bool = False) -> None:
+    """Map snake_case kind spellings onto their canonical camelCase names.
+
+    The graph stores camelCase kind properties (`pointKind`, `documentKind`,
+    ...). Journal records and imported revisions may carry either spelling; a
+    payload can even carry both (a revision's `point_kind` followed by a
+    replacement snapshot's `pointKind`). The canonical key wins when present
+    and the alias is always dropped, so a map-merge (`SET n += $s`) can never
+    leave a stale snake_case property beside the canonical one (#16207).
+
+    An explicit ``None`` names the alias property itself: it clears that
+    alias and does NOT reassign the clear to the canonical key.
+
+    With ``clear_alias=True`` the alias is kept as ``None`` instead of being
+    removed from the map, so a graph map-merge (`SET n += $props`) also
+    REMOVES a stale snake_case property already on the node (a null in a
+    SET map deletes the property). Callers that collapse keys through
+    ``snake()`` afterwards (record projection) keep the default, so both
+    spellings never land on the same column.
+    """
+    for alias, canonical in _KIND_PROPERTY_ALIASES:
+        if alias not in props:
+            continue
+        value = props[alias]
+        if value is not None and canonical not in props:
+            props[canonical] = value
+        if clear_alias:
+            props[alias] = None
+        else:
+            props.pop(alias)
+
+
 def _normalize_type_ids(props: dict, *, axes: tuple[str, ...] = ("kind", "genre")) -> None:
     # The record and graph accept both spellings. Normalize before inference
     # adds a camelCase ID that could shadow an explicit snake_case one.

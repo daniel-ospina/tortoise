@@ -1873,6 +1873,8 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_13337_cache_graph_declaration.py": [
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://localhost:6379"\)$',
         r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$'],
+    "test_15525_decision_reachability.py": [
+        r'^monkeypatch\.setenv\("TORTOISE_DB_URI", _base_uri\(\)\)$'],
     "test_measure_4211_session_hierarchy.py": [
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:hunter2@db\.example:6379/tortoise"\)$',
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:@db\.example:6379/tortoise"\)$',

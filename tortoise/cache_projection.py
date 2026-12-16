@@ -2194,6 +2194,7 @@ class RecordView:
     skos_relations: tuple[Mapping[str, Any], ...] = ()
     # Explicit type assignments survive a cold reload, outside the public node map.
     skos_pins: Mapping[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    source_edits: Mapping[str, str | None] = field(default_factory=dict)
 
     @property
     def record_keys(self) -> tuple[tuple[str, str], ...]:
@@ -3028,6 +3029,8 @@ def node_from_row(label: str, row: Mapping[str, Any]) -> RecordNode:
             f"own CHECK would refuse the row, and a NULL key cannot be merged"
         )
     props = _props_from_row(table, row)
+    # Preserve an absent Source canonicalUrl. Only the resolver can adopt a
+    # legacy raw URL after checking for an existing canonical owner.
     # The key column is a graph property too (`id`, `url`, `eventId` — the
     # contract's key columns; `name` stopped being one for `Object`/`Subject`
     # in #9881), so it is projected under its own name as well as being the
@@ -3103,6 +3106,10 @@ def relation_from_row(row: Mapping[str, Any]) -> RecordRelation:
     rel_type = row.get("rel_type")
     if not isinstance(rel_type, str) or not rel_type:
         raise UnprojectableRecord("relation: no rel_type (the edge predicate)")
+    if rel_type == "uses":
+        # #15674: legacy record rows written before the alias still replay as
+        # the canonical `access` edge (same rule as DirectEdgeCreated replay).
+        rel_type = "access"
     src_label = row.get("src_label")
     tgt_label = row.get("tgt_label")
     if src_label not in NODE_TABLES or tgt_label not in NODE_TABLES:
@@ -3332,6 +3339,28 @@ _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
       f" AND ({_PAYLOAD_EVENT} ->> 'id') = %s))"
 )
 
+#: The batched-key narrowing (#16473 review P1): the SAME lifecycle statement,
+#: narrowed to a SET of Object/Subject coordinates so a resident-key batch can
+#: fold the record's own truth without shipping the whole tenant stream into
+#: Python. It preserves the single-row statement's two coordinates — NAME (the
+#: connector/pack `object` / `about_entities` join key) and ID (the state-op and
+#: CREATION record's stable key) — as `= ANY(%s)` / `unnest` predicates rather
+#: than one `= %s` per coordinate. ⚠️ Like `_LIFECYCLE_EVENTS_FOR_ONE_SQL` this
+#: narrows the PYTHON fold, not the table read: the only index is on the event's
+#: own subject (`idx_journal_event_node`), so Postgres still scans the tenant's
+#: journal_event range; what it stops doing is returning the 125k-row stream to
+#: the client. A read path that treated the cache as authority over this stream
+#: would serve stale statuses (#13829/#9974) — the bug this narrowing fixes.
+_LIFECYCLE_EVENTS_FOR_KEYS_SQL = (
+    _LIFECYCLE_EVENTS_SQL
+    + f" AND (({_PAYLOAD_EVENT} ->> 'object') = ANY(%s)"
+      f" OR (event_type IN ('EntityMutated', 'ObjectRegistered', 'SubjectAdded')"
+      f" AND ({_PAYLOAD_EVENT} ->> 'id') = ANY(%s))"
+      f" OR EXISTS (SELECT 1 FROM unnest(%s::text[]) AS _want(nm)"
+      f" WHERE ({_PAYLOAD_EVENT} -> 'about_entities') @> to_jsonb(_want.nm)"
+      f" OR ({_PAYLOAD_EVENT} -> 'aboutEntities') @> to_jsonb(_want.nm)))"
+)
+
 
 def _as_names(value: Any) -> tuple[str, ...]:
     """`about_entities`/`aboutEntities` as a tuple of names, whatever shape.
@@ -3351,6 +3380,8 @@ def _as_names(value: Any) -> tuple[str, ...]:
 def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
                       target: str | None = None,
                       target_id: str | None = None,
+                      targets: Sequence[str] | None = None,
+                      target_ids: Sequence[str] | None = None,
                       limit: int | None = None) -> tuple[LifecycleEvent, ...]:
     """The record's lifecycle rows as fold inputs, ordered by `seq`.
 
@@ -3379,7 +3410,16 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     # parameters are byte-identical to what every pre-existing caller already
     # sends, so this bound cannot change an unbounded read's plan or pin.
     tail = "" if limit is None else " LIMIT %s"
-    if target is None and target_id is None:
+    if targets is not None or target_ids is not None:
+        # Batched-key narrowing (#16473 review P1): one query for a resident
+        # key set, with both coordinates carried as `= ANY`/`unnest` lists.
+        names = [n for n in (targets or ()) if isinstance(n, str) and n]
+        ids = [i for i in (target_ids or ()) if isinstance(i, str) and i]
+        if not names and not ids:
+            return ()
+        params = (org_id, graph_id, names, ids, names)
+        sql = _LIFECYCLE_EVENTS_FOR_KEYS_SQL + " ORDER BY seq" + tail
+    elif target is None and target_id is None:
         params: tuple[Any, ...] = (org_id, graph_id)
         sql = _LIFECYCLE_EVENTS_SQL + " ORDER BY seq" + tail
     else:
@@ -3488,6 +3528,8 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
 def read_lifecycle_events(conn: Any, *, org_id: str, graph_id: str,
                           target: str | None = None,
                           target_id: str | None = None,
+                          targets: Sequence[str] | None = None,
+                          target_ids: Sequence[str] | None = None,
                           limit: int | None = None) -> tuple[LifecycleEvent, ...]:
     """The record's event stream as fold inputs, for one tenant scope.
 
@@ -3514,7 +3556,9 @@ def read_lifecycle_events(conn: Any, *, org_id: str, graph_id: str,
     """
     cur = _rp.scope_connection(conn, org_id)
     return _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,
-                             target=target, target_id=target_id, limit=limit)
+                             target=target, target_id=target_id,
+                             targets=targets, target_ids=target_ids,
+                             limit=limit)
 
 
 def _lifecycle_index():
@@ -3979,6 +4023,66 @@ def _explicit_type_pins(row: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+def _source_edit_bindings(rows: Iterable[Mapping[str, Any]]) -> dict[str, str | None]:
+    """Project numbered edits into the graph's unnumbered retry namespace.
+
+    If identical input at distinct positions named different owners, a
+    subsequent delivery without an ordinal cannot safely select either.
+    """
+    bindings: dict[str, str | None] = {}
+    owners: set[str] = set()
+    for row in rows:
+        key = "skos:SourceEdit:" + row["digest"]
+        owner = row["owner_id"]
+        if owner:
+            owners.add(owner)
+        if bindings.setdefault(key, owner) != owner:
+            bindings[key] = None
+    # A conflicted digest cannot select an owner, but both IDs must stay
+    # reserved even if neither has another binding or a surviving Source.
+    for retired in sorted(owners.difference(bindings.values())):
+        bindings["skos:SourceEdit:reserved:" + retired] = retired
+    return bindings
+
+
+def _restore_source_history(
+    cur: Any, org_id: str, graph_id: str, source_edits: dict[str, str | None],
+) -> None:
+    """Restore issued decisions and refuse unidentifiable pre-binding edits."""
+    from tortoise.source_identity import _is_source_delivery, source_edit_identity
+
+    for row in _rows(
+        cur, "SELECT j.seq, j.event_type, j.recorded_at, j.payload, b.edit_key, b.owner_id "
+        "FROM public.journal_event j LEFT JOIN public.source_edit_binding b "
+        "ON b.org_id = j.org_id AND b.graph_id = j.graph_id AND b.edit_key = 'seq:' || j.seq "
+        "WHERE j.org_id = %s AND j.graph_id = %s AND (j.event_type IN ('SourceCreated', 'SourceVersioned') "
+        "OR (j.event_type IN ('EntityMutated', 'EntityKindSet') "
+        "AND (j.payload->'_source_id_bound') IS DISTINCT FROM 'true'::jsonb "
+        "AND 'Source' IN (j.payload->>'entity_label', j.payload->>'entityLabel', j.payload->>'label')))",
+        (org_id, graph_id),
+    ):
+        registration = row["event_type"] in ("SourceCreated", "SourceVersioned")
+        event = dict(row["payload"], type=row["event_type"])
+        # SQL narrows the scan. The writer decides precedence and truthiness.
+        if not _is_source_delivery(event):
+            continue
+        dated = dict(event, ts=row["recorded_at"].isoformat())
+        identity = source_edit_identity(dated, registration=registration)
+        alias = identity.digest
+        key = "skos:SourceEdit:" + alias
+        # A trusted ordinal belongs to the payload, even when the
+        # journal added a timestamp or stripped the original event ID.
+        # A pre-binding gap cannot provide evidence for a recovered ID.
+        token = "missing" if row["edit_key"] is None else "position"
+        source_edits[f"skos:SourceEdit:{identity.prefix}{token}:{row['seq'] - 1}"] = row["owner_id"]
+        if row["edit_key"] is None:
+            # The journal drops event IDs and generates missing timestamps.
+            # Without an original decision neither form identifies an owner.
+            source_edits[key] = None
+            source_edits["skos:SourceEdit:legacy:" + alias] = None
+            source_edits["skos:SourceEdit:legacy:" + identity.undated_alias] = None
+
+
 def read_record_view(conn: Any, *, org_id: str, graph_id: str,
                      labels: Iterable[str] = tuple(NODE_TABLES)) -> RecordView:
     """Read the record's node and relation state for ONE scope.
@@ -4092,7 +4196,15 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
         r for r in skos["relations"]
         if r.get("src_label") == "Concept" or r.get("src_label") in labels_t
     )
+    source_edits = {}
+    if "Source" in labels_t:
+        source_edits = _source_edit_bindings(_rows(
+            cur, "SELECT digest, owner_id FROM public.source_edit_binding WHERE org_id = %s AND graph_id = %s",
+            (org_id, graph_id),
+        ))
+        _restore_source_history(cur, org_id, graph_id, source_edits)
     return RecordView(
+        source_edits=source_edits,
         nodes=apply_event_stream_folds(nodes, events),
         relations=tuple(relations),
         lifecycle_events=events,
@@ -4172,6 +4284,17 @@ def stored_vector_props() -> frozenset[str]:
     return STORED_VECTOR_PROPS
 
 
+def _source_recovery_props(props: Mapping[str, Any]) -> dict[str, str]:
+    """Current Source identity and types, independent of explicit assignments."""
+    return {
+        field: props[prop] for field, prop in (
+            ("sourceUrl", "url"), ("sourceCanonicalUrl", "canonicalUrl"),
+            ("sourceKind", "sourceKind"), ("sourceDocumentKind", "documentKind"),
+            ("sourceKindId", "kindConceptId"), ("sourceGenreId", "genreConceptId"),
+        ) if props.get(prop) is not None
+    }
+
+
 def node_statement(node: RecordNode) -> Statement:
     """Materialize ONE node — `MERGE` by the contract key, `SET` the record.
 
@@ -4231,6 +4354,12 @@ def node_statement(node: RecordNode) -> Statement:
         # a value the same statement withheld. A node that never had a vector
         # (`dropped` empty) keeps the marker exactly as before.
         props[VERBATIM_MARKER] = True
+    if node.label == "Source":
+        # Restore ownership in the node write, without a second round trip
+        # per Source. Explicit assignments are applied separately.
+        params["recovery"] = _source_recovery_props(props)
+        params["pinKey"] = f"skos:Source:{node.key}"
+        cypher += " WITH n MERGE (p:Meta {key:$pinKey}) SET p += $recovery"
     return Statement(cypher=cypher, params=params, dropped_vectors=dropped)
 
 

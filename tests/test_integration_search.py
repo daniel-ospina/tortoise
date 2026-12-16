@@ -854,11 +854,14 @@ class TestKindExpansionAllCategories:
         assert isinstance(all_kinds["actionKinds"], list)
 
     def test_all_five_categories_present(self):
-        """list_all_kinds returns all 5 categories."""
+        """list_all_kinds returns all 7 kind categories (including subjectKinds/sourceKinds, #16414)."""
         registry = self._registry()
         all_kinds = registry.list_all_kinds()
-        expected_keys = {"objectKinds", "eventKinds", "pointKinds",
-                         "documentKinds", "actionKinds"}
+        expected_keys = {
+            "objectKinds", "eventKinds", "pointKinds",
+            "documentKinds", "actionKinds",
+            "subjectKinds", "sourceKinds",
+        }
         assert set(all_kinds.keys()) == expected_keys
 
     def test_expand_kind_unknown_returns_self(self):

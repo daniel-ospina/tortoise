@@ -364,6 +364,11 @@ class RelationEdge:
     #: than dropped silently — the validated value is what the caller asked for and
     #: is what a reader of the receipt can check.
     qualifier: str | None = None
+    #: The #15674 meaning family this edge belongs to (`realises`/`produces`
+    #: when named by predicate OR by a `semantics` gloss), carried so the
+    #: one-fact-one-edge guard can recognise a pack verb whose meaning realises
+    #: a capability even when its predicate is not the literal `realises`.
+    meaning: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -397,6 +402,134 @@ def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
     hid = next(hid for hid, _kind in holders if hid)
     kind = next((k for i, k in holders if i == hid and k), None)
     return hid, kind
+
+
+def _predicate_in_plan(edges: list[RelationEdge], *,
+                       predicate: str, src_name: str, dst_name: str) -> bool:
+    """Did the stated ``predicate`` on ``src_name -> dst_name`` survive PLANNING?"""
+    return any(
+        (e.stated_predicate == predicate or predicate in e.folded)
+        and e.src_name == src_name and e.dst_name == dst_name
+        for e in edges)
+
+
+def _relation_meaning(predicate: object, semantics: object) -> str | None:
+    """The #15674 meaning for the realises/produces family, or ``None``.
+
+    Both the canonical predicate AND a `semantics` gloss count, and a pack's
+    passive spelling (`producedBy`, semantics `produces`) is the same meaning
+    as the active word — otherwise a twin written through the pack spelling
+    bypassed the one-fact-one-edge guard entirely (#15674 review P2).
+    """
+    p = str(predicate or "").strip().casefold()
+    s = (semantics.strip().casefold()
+         if isinstance(semantics, str) and semantics.strip() else "")
+    if p == "realises" or s == "realises":
+        return "realises"
+    if p in ("produces", "producedby") or s == "produces":
+        return "produces"
+    return None
+
+
+def _produces_is_active(predicate: object) -> bool:
+    """Is this the ACTIVE `produces` word (producer -> product as stated)?
+
+    Every other produces-meaning spelling (the pack's passive `producedBy`, or
+    a semantics-only gloss) follows the meaning's STATED orientation
+    (product -> producer); only the active `produces` word is stated the other
+    way, so its stored order is target -> source (ONTOLOGY §8 `<-`).
+    """
+    return str(predicate or "").strip().casefold() == "produces"
+
+
+def _meaning_orientation_outcome(predicate: object, semantics: object,
+                                 src_kind: str | None,
+                                 dst_kind: str | None) -> str | None:
+    """The meaning's verdict on this STATED pair.
+
+    Returns ``as_asked`` / ``reversed_orientation`` (or ``None`` when nothing
+    declares the pair). Mirrors `_declared_orientation`'s meaning fallback so
+    the guard can compare the endpoints the planner WILL write, not a
+    predicate-word heuristic (#15674 review P2).
+
+    ⛔ THE ACTIVE `produces` WORD IS ALWAYS REVERSED. ONTOLOGY §8 records the
+    meaning's edge `<-` (target -> source: "the TARGET is the producer and
+    brought the source into existence"), while the only shipped pack row that
+    declares the meaning spells it PASSIVE (`venture:producedBy`, semantics
+    `produces`, `venture:asset -> venture:program` = product -> producer).
+    Feeding that passive kind placement to the active word unswapped stored
+    `Asset produces Program` and `Program produces Asset` as ONE edge — two
+    opposite assertions collapsing, with the first stored inverted — and made
+    the twin guard drop a SAME-DIRECTION `produces` as an "inverse spelling"
+    against a planned `realises` (#15674 review P2). The active word states
+    producer -> product, so the stored order is the reverse of the stated one
+    for EVERY stated order — a voice rule, not a kind-placement one.
+    """
+    try:
+        from .relation_guards import (
+            ORIENTATION_AS_ASKED,
+            ORIENTATION_REVERSED,
+            declared_relation_pairs_by_meaning,
+            orient_declared_pair,
+        )
+
+        meaning = _relation_meaning(predicate, semantics)
+        if meaning is None:
+            return None
+        if meaning == "produces" and _produces_is_active(predicate):
+            return ORIENTATION_REVERSED
+        pairs = (declared_relation_pairs_by_meaning() or {}).get(meaning)
+        if not pairs:
+            return None
+        verdict = orient_declared_pair(
+            predicate, src_kind, dst_kind, declared={predicate: pairs})
+        if verdict.outcome in (ORIENTATION_AS_ASKED, ORIENTATION_REVERSED):
+            return verdict.outcome
+        return None
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+
+
+def _meaning_reversal_payload(predicate: str, src_kind: str | None,
+                              dst_kind: str | None,
+                              pairs: tuple = ()) -> dict | None:
+    """The AX echo for a reversal driven by the relation's MEANING.
+
+    Shape-identical to `relation_guards.orient_declared_pair`'s reversal
+    payload, so the receipt, the warning and ``reoriented`` cannot tell the two
+    legs apart (``__init__``'s warning loop reads ``predicate``/``stated``/
+    ``message``; the guard reads ``outcome``).
+    """
+    try:
+        from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    return {
+        "outcome": ORIENTATION_REVERSED,
+        "predicate": predicate,
+        "stated": {"from": src_kind, "to": dst_kind},
+        "written": {"from": dst_kind, "to": src_kind},
+        "rule": RULE_ORIENTATION,
+        "evidence": "meaning-direction",
+        "declaredFor": [{"fromKind": one, "toKind": two}
+                        for one, two in pairs],
+        "message": (
+            f"relation {predicate!r} was STATED as {src_kind} -> {dst_kind}; "
+            f"the meaning records the edge {dst_kind} -> {src_kind} "
+            "(target -> source, ONTOLOGY §8) — the ends were swapped, not the "
+            "predicate, and nothing was dropped"),
+    }
+
+
+def _realises_in_plan_by_ids(edges: list[RelationEdge], *,
+                             src_id: str, dst_id: str) -> bool:
+    """Did a `realises`-meaning edge survive PLANNING with these ORIENTED ids?"""
+    return any(
+        (getattr(e, "meaning", None) == "realises"
+         or e.predicate == "realises" or e.stated_predicate == "realises"
+         or "realises" in e.folded or getattr(e, "label", None) == "realises")
+        and e.src_id == src_id and e.dst_id == dst_id
+        for e in edges)
 
 
 def _serves_in_plan(edges: list[RelationEdge], *,
@@ -435,10 +568,8 @@ def _serves_in_plan(edges: list[RelationEdge], *,
     fact, which must not suppress anything. The names keep the pair identity
     exactly as the story wrote it.
     """
-    return any(
-        (e.stated_predicate == "serves" or "serves" in e.folded)
-        and e.src_name == provider and e.dst_name == consumer
-        for e in edges)
+    return _predicate_in_plan(
+        edges, predicate="serves", src_name=provider, dst_name=consumer)
 
 
 def _endpoint_reason(entity_index: dict, name: str) -> str | None:
@@ -743,8 +874,21 @@ def _direction_for(label: str | None, predicate: str,
 
 def _declared_orientation(predicate: str, src_kind: str | None,
                           dst_kind: str | None,
-                          declared: dict | None = None) -> dict | None:
+                          declared: dict | None = None,
+                          *,
+                          semantics: str | None = None,
+                          stated_kinds: tuple[str | None, str | None] | None = None,
+                          stated_names: tuple[str | None, str | None] | None = None,
+                          pair_names: tuple[str | None, str | None] | None = None
+                          ) -> dict | None:
     """The DECLARED-orientation correction for this stated pair, or ``None``.
+
+    The predicate's own declared pairs are read first; when it has none (a
+    core meaning predicate such as `produces` that no pack spells directly),
+    the SAME declarations are read keyed by the Layer-2 MEANING (#15674), so a
+    pack row `producedBy` with `semantics: produces` still states which kinds
+    the meaning pairs and a reversed statement is redirected to the declared
+    order (mirroring `ownedBy`).
 
     ⛔ The step this closes (#14304): the statement arrives in the WORD ORDER it
     was stated in — ``src`` is the sentence's subject — and every arm below used
@@ -769,15 +913,191 @@ def _declared_orientation(predicate: str, src_kind: str | None,
     order (a write must not depend on a read this leg could not make).
     """
     try:
-        from .relation_guards import ORIENTATION_REVERSED, orient_declared_pair
+        from .relation_guards import (
+            ORIENTATION_REVERSED,
+            declared_relation_pairs_by_meaning,
+            orient_declared_pair,
+        )
 
         verdict = orient_declared_pair(
             predicate, src_kind, dst_kind, declared=declared)
         if verdict.outcome == ORIENTATION_REVERSED:
             return verdict.payload
+        # #15674 — the MEANING's declared pairs (mirroring `ownedBy`). A
+        # predicate with no direct pack rows (`produces`, whose pack row is
+        # spelled `producedBy` with `semantics: produces`) still has a declared
+        # endpoint orientation through its meaning; an undeclared meaning has
+        # no pairs and this falls through to the caller's own order.
+        direct_pairs = ()
+        if isinstance(declared, dict):
+            for _k, _v in declared.items():
+                if str(_k).strip().casefold() == str(predicate or "").strip().casefold():
+                    direct_pairs = _v or ()
+                    break
+        gloss = (semantics.strip()
+                 if isinstance(semantics, str) and semantics.strip()
+                 else "")
+        pred = str(predicate or "").strip()
+        canonical_meaning = next(
+            (known for known in ("realises", "produces")
+             if (gloss or pred).casefold() == known), None)
+        if canonical_meaning is None:
+            canonical_meaning = next(
+                (known for known in ("realises", "produces")
+                 if pred.casefold() == known), None)
+        if canonical_meaning is not None and not direct_pairs:
+            # The MEANING's verdict is computed from the STATED order — the
+            # extractor already emits the ORIENTED order plus
+            # `stated_src`/`stated_dst`, so re-applying a voice rule to the
+            # emitted order would flip an already-oriented pair back. Compare
+            # the desired STORED order with the CURRENT one and return a
+            # correction only when they differ (idempotent across the two
+            # doors).
+            _st_src, _st_dst = (
+                stated_kinds if stated_kinds is not None
+                else (src_kind, dst_kind))
+            outcome = _meaning_orientation_outcome(
+                predicate, semantics, _st_src, _st_dst)
+            if outcome == ORIENTATION_REVERSED:
+                # The current pair is either the STATED order (the usual case)
+                # or the already-swapped one (an extractor-preoriented record
+                # carrying `stated_src`/`stated_dst`): flip only the former.
+                # ⛔ Decide this on endpoint IDENTITIES, never on their KINDS:
+                # two same-kind endpoints have equal kinds under EITHER
+                # orientation, so a kind comparison read an
+                # already-preoriented same-kind pair as STATED and reversed it
+                # a second time, undoing the extractor's orientation
+                # (#16469 review P2).
+                _in_stated_order = (
+                    stated_names is None
+                    or pair_names is None
+                    or tuple(pair_names) == tuple(stated_names))
+                if _in_stated_order:
+                    pairs = ((declared_relation_pairs_by_meaning() or {})
+                             .get(canonical_meaning)) or ()
+                    if _produces_is_active(predicate):
+                        # the passive row's pair is stated product -> producer;
+                        # the active word places producer -> product.
+                        pairs = tuple((to, frm) for frm, to in pairs)
+                    return _meaning_reversal_payload(
+                        predicate, src_kind, dst_kind, pairs)
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
     return None
+
+
+_UNRESOLVED_OWNERSHIP_KINDS = frozenset({"other", "core:other", "unclassified"})
+
+
+def _subject_kind_folded() -> frozenset[str] | None:
+    """Case-folded declared §5 Subject kinds (bare and ``core:``-prefixed) + ``subject``."""
+    try:
+        from .kind_layers import subject_kind_names
+
+        names = subject_kind_names()
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    subj_folded = {"subject"}
+    for _sk in names:
+        _sk_fold = str(_sk).strip().casefold()
+        if not _sk_fold:
+            continue
+        subj_folded.add(_sk_fold)
+        if _sk_fold.startswith("core:"):
+            subj_folded.add(_sk_fold.split(":", 1)[1])
+    return frozenset(subj_folded)
+
+
+def _canonical_ownership_predicate(predicate: str) -> str:
+    """Normalise declared, snake-case, or case-folded ``ownedBy`` / ``managedBy`` spellings."""
+    try:
+        from .relation_guards import canonical_predicate
+
+        canon = canonical_predicate(predicate)
+        if canon in ("managedBy", "ownedBy"):
+            return canon
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        pass
+    folded = str(predicate or "").strip().casefold().replace("_", "").replace("-", "")
+    if folded == "managedby":
+        return "managedBy"
+    if folded == "ownedby":
+        return "ownedBy"
+    return str(predicate or "").strip()
+
+
+def _subject_or_unresolved_ownership_abstain(
+    predicate: str, src_kind: str | None, dst_kind: str | None,
+) -> bool:
+    """True when ``ownedBy``/``managedBy`` ends are Subject↔Subject or unresolved/catch-all."""
+    canon = _canonical_ownership_predicate(predicate)
+    if canon not in ("managedBy", "ownedBy"):
+        return False
+    if not (isinstance(src_kind, str) and src_kind.strip()
+            and isinstance(dst_kind, str) and dst_kind.strip()):
+        return False
+    src_norm = src_kind.strip().casefold()
+    dst_norm = dst_kind.strip().casefold()
+    if src_norm in _UNRESOLVED_OWNERSHIP_KINDS or dst_norm in _UNRESOLVED_OWNERSHIP_KINDS:
+        return True
+    subj_folded = _subject_kind_folded()
+    if subj_folded is None:
+        return False
+    return src_norm in subj_folded and dst_norm in subj_folded
+
+
+def _managed_by_orientation(
+    predicate: str, src_kind: str | None, dst_kind: str | None,
+    *, allow_owned: bool = False,
+) -> dict | None:
+    """ONTOLOGY §3.6 orientation for ``managedBy`` (and readable ``ownedBy`` fallback).
+
+    ``relation_guards.orient_declared_pair`` intentionally abstains on
+    ``managedBy`` until a pack declares a ``managedBy`` row (`#14304` pin), and
+    checks subject ends case-sensitively for ``ownedBy``. That left word-order
+    emissions like ``Person --managedBy--> Customer`` or mixed-case Subject kinds
+    (``core:NaturalPerson``) reaching the writer unflipped. ``ONTOLOGY §3.6`` defines
+    both senses as ``Entity -> Subject``. Only flips when ``src_kind`` is a declared
+    Subject kind (case-folded) and ``dst_kind`` is a concrete non-Subject kind;
+    abstains on Subject↔Subject or unresolved / catch-all ends
+    (``other``, ``core:other``, ``unclassified``), and skips ``ownedBy`` unless
+    ``allow_owned`` is True (so unreadable declaration sets stay fail-closed per
+    ``#14304``).
+    """
+    canon = _canonical_ownership_predicate(predicate)
+    allowed = ("managedBy", "ownedBy") if allow_owned else ("managedBy",)
+    if canon not in allowed:
+        return None
+    if not (isinstance(src_kind, str) and src_kind.strip()
+            and isinstance(dst_kind, str) and dst_kind.strip()):
+        return None
+    if _subject_or_unresolved_ownership_abstain(canon, src_kind, dst_kind):
+        return None
+    try:
+        from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
+    except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
+        return None
+    subj_folded = _subject_kind_folded()
+    if subj_folded is None:
+        return None
+    src_norm = src_kind.strip().casefold()
+    dst_norm = dst_kind.strip().casefold()
+    src_is_subj = src_norm in subj_folded
+    dst_is_subj = dst_norm in subj_folded
+    if not (src_is_subj and not dst_is_subj):
+        return None
+    return {
+        "outcome": ORIENTATION_REVERSED,
+        "predicate": predicate,
+        "stated": {"from": src_kind, "to": dst_kind},
+        "written": {"from": dst_kind, "to": src_kind},
+        "rule": RULE_ORIENTATION,
+        "evidence": f"ontology-3.6-{canon}",
+        "declaredFor": [{"fromKind": "Entity", "toKind": "Subject"}],
+        "message": (
+            f"{predicate} ({src_kind} -> {dst_kind}) is re-oriented to "
+            "Entity -> Subject (ONTOLOGY §3.6)"),
+    }
 
 
 def _containment_kind_eq(left: object, right: object) -> bool:
@@ -1196,27 +1516,30 @@ def plan_relation_edges(
     #: untouched — a prerequisite that is not a service ("the deploy cannot run
     #: until the build passes") writes exactly as it always did.
     served_pairs: set[tuple[str, str]] = set()
+    realised_pairs: set[tuple[str, str]] = set()
     for _rel in relations or ():
         if not isinstance(_rel, dict):
             continue
-        if str(_rel.get("predicate") or "").strip() != "serves":
+        _p = str(_rel.get("predicate") or "").strip()
+        _s = str(_rel.get("src") or "").strip()
+        _d = str(_rel.get("dst") or "").strip()
+        if not (_s and _d):
             continue
-        _provider = str(_rel.get("src") or "").strip()
-        _consumer = str(_rel.get("dst") or "").strip()
-        if _provider and _consumer:
-            served_pairs.add((_provider, _consumer))
-    #: #15666 review P2 — the `dependsOn` rows whose `serves` twin is STATED, held
-    #: back until the twin's fate is known. ⛔ The suppression below is decided
-    #: from the PLANNED edge set, never from the mere presence of the statement:
-    #: a stated `serves` can still be refused by the qualifier arm (or by any arm
-    #: after it), and suppressing its inverse on the strength of a statement that
-    #: wrote nothing lost BOTH halves of one fact (measured: `serves` with a
-    #: qualifier → refused, and the `dependsOn` it mirrored dropped with it,
-    #: `edges: []`). Order-independence is preserved by PLANNING the deferred rows
-    #: last, not by an earlier guess: they are decided against whatever survived
-    #: planning, whichever order the story listed them in. ⚠️ What the WRITER
-    #: then does with the twin is a later verdict this plan cannot see, so the
-    #: drop row states that much and no more (#15737 review P2).
+        _meaning = _relation_meaning(_p, _rel.get("semantics"))
+        if _p == "serves":
+            served_pairs.add((_s, _d))
+        elif _meaning == "realises":
+            # Both orders, so a `produces` twin is deferred for the oriented
+            # identity check below whichever way the orientation leg flips the
+            # stated realises pair (#15674 review P2).
+            realised_pairs.add((_s, _d))
+            realised_pairs.add((_d, _s))
+    #: #15666 review P2 / #15674 — inverse-spelling rows (`dependsOn` mirroring
+    #: `serves`, and `produces` mirroring `realises`) held back until the twin's
+    #: fate is known. ⛔ The suppression below is decided from the PLANNED edge
+    #: set, never from the mere presence of the statement: if the twin is refused
+    #: by any arm, the deferred row survives rather than dropping both halves of
+    #: one fact. Order-independence is preserved by PLANNING deferred rows last.
     inverse_spelling: list[dict] = []
     _in_order: list[dict] = []
     for _rel in relations or ():
@@ -1225,8 +1548,10 @@ def plan_relation_edges(
         _pred = str(_rel.get("predicate") or "").strip()
         _src = str(_rel.get("src") or "").strip()
         _dst = str(_rel.get("dst") or "").strip()
-        if (_pred == "dependsOn" and _src and _dst
-                and (_dst, _src) in served_pairs):
+        _pred_meaning = _relation_meaning(_pred, _rel.get("semantics"))
+        if ((_pred == "dependsOn" and _src and _dst and (_dst, _src) in served_pairs)
+                or (_pred_meaning == "produces" and _src and _dst
+                    and (_dst, _src) in realised_pairs)):
             inverse_spelling.append(_rel)
         else:
             _in_order.append(_rel)
@@ -1241,9 +1566,30 @@ def plan_relation_edges(
         predicate = str(rel.get("predicate") or "").strip()
         if not src or not dst or not predicate:
             continue
-        stated_predicate = predicate
+        _carried_stated = rel.get("stated_predicate")
+        stated_predicate = (
+            _carried_stated.strip()
+            if isinstance(_carried_stated, str) and _carried_stated.strip()
+            else predicate)
         semantics = rel.get("semantics")
         semantics = semantics if isinstance(semantics, str) else None
+        raw_qualifier = rel.get("qualifier")
+        # ── #15674 (owner decision 2026-12-10): `uses` is an alias/synonym of
+        # `access(read)`, never a separate competing edge type. Normalising here
+        # preserves `stated_predicate="uses"` on the receipt and lets `uses` and
+        # an explicit `access` on the same pair fold onto ONE edge instead of
+        # double-counting in retrieval and belief propagation.
+        _pred_fold = predicate.strip().casefold()
+        _sem_fold = (semantics.strip().casefold()
+                     if isinstance(semantics, str) and semantics.strip()
+                     else "")
+        if _pred_fold == "uses" or _sem_fold == "uses":
+            predicate = "access"
+            semantics = "access"
+            if raw_qualifier is None or (
+                isinstance(raw_qualifier, str) and not raw_qualifier.strip()
+            ):
+                raw_qualifier = "read"
         reason = _endpoint_reason(entity_index, src) \
             or _endpoint_reason(entity_index, dst)
         if reason is not None:
@@ -1262,27 +1608,12 @@ def plan_relation_edges(
         # `predicate: reads, semantics: access, qualifier: read` while letting
         # `semantics: access` through with no qualifier at all.
         qualifier, qualifier_refusal = validate_relation_qualifier(
-            qualifier_subject(semantics, predicate), rel.get("qualifier"))
+            qualifier_subject(semantics, predicate), raw_qualifier)
         if qualifier_refusal is not None:
             _drop_once(drops, seen_drops, src=src, dst=dst, predicate=predicate,
                        semantics=semantics, reason=qualifier_refusal)
             continue
-        # ── #15642 — ONE FACT, ONE EDGE. A stated `dependsOn` whose endpoints are
-        # the REVERSE of a stated `serves` is the consumer's dependency, i.e. the
-        # same fact already being written from the provider's end. The consumer's
-        # dependency is IMPLIED and never written, so this arm drops it and NAMES
-        # the reason rather than letting the graph hold both spellings.
-        # ⛔ #15666 review P2 — the refusal also requires the twin to have been
-        # PLANNED: every `serves` statement is planned by the time these rows are
-        # reached (the inverse-spelling rows are planned last), so
-        # `_serves_in_plan` reads the surviving plan. Suppressing on the
-        # STATEMENT's presence dropped BOTH halves of one fact whenever the
-        # `serves` was itself refused (measured: `serves` with a qualifier →
-        # refused, its inverse `dependsOn` dropped too, `edges: []`).
-        # ⚠️ #15737 review P2 — planned is still not WRITTEN, so the reason below
-        # claims only what the plan knows and points at the `serves` row for the
-        # writer's verdict; asserting "the `serves` edge is written" from here
-        # was a graph fact this leg cannot observe.
+        # ── #15642 / #15674 — ONE FACT, ONE EDGE.
         if (predicate == "dependsOn" and (dst, src) in served_pairs
                 and _serves_in_plan(edges, provider=dst, consumer=src)):
             _drop_once(
@@ -1297,6 +1628,45 @@ def plan_relation_edges(
                     f"fact, and whether it reached the graph is reported on "
                     f"that edge's own row — this leg cannot know it yet "
                     f"(#15737 review P2)"))
+            continue
+        _stated_src = rel.get("stated_src")
+        _stated_dst = rel.get("stated_dst")
+        _guard_src = (_stated_src.strip()
+                      if isinstance(_stated_src, str) and _stated_src.strip()
+                      else src)
+        _guard_dst = (_stated_dst.strip()
+                      if isinstance(_stated_dst, str) and _stated_dst.strip()
+                      else dst)
+        _guard_src_id, _guard_src_kind = _entity_kind(entity_index, _guard_src)
+        _guard_dst_id, _guard_dst_kind = _entity_kind(entity_index, _guard_dst)
+        _is_produces = _relation_meaning(predicate, semantics) == "produces"
+        if _is_produces:
+            # The twin identity is the STORED direction of the produces row —
+            # the order the orientation leg below writes. Computed from the
+            # STATED pair so an extractor-preoriented record (which carries
+            # `stated_src`/`stated_dst`) answers the same question as a direct
+            # plan (#15674 review P2).
+            _orient_outcome = _meaning_orientation_outcome(
+                predicate, semantics, _guard_src_kind, _guard_dst_kind)
+            _expected_realises = (
+                (_guard_dst_id, _guard_src_id)
+                if _orient_outcome == "reversed_orientation"
+                else (_guard_src_id, _guard_dst_id))
+        if (_is_produces
+                and (dst, src) in realised_pairs
+                and _realises_in_plan_by_ids(
+                    edges, src_id=_expected_realises[0],
+                    dst_id=_expected_realises[1])):
+            _drop_once(
+                drops, seen_drops, src=src, dst=dst, predicate=predicate,
+                semantics=semantics,
+                reason=(
+                    f"`{src} produces {dst}` and a planned `realises` over the "
+                    f"same pair are ONE fact from opposite ends — one fact, one "
+                    f"edge (#15674): `realises` records concrete thing -> "
+                    f"capability and the competing `produces` edge is not "
+                    f"written alongside it. `realises` is the spelling PLANNED "
+                    f"for this fact"))
             continue
         # Where the twin wrote NOTHING (refused, or routed to a writer this leg
         # does not call) this statement is the only carrier of the fact, and it
@@ -1322,19 +1692,42 @@ def plan_relation_edges(
                 declared_pairs = declared_relation_pairs()
             except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
                 declared_pairs = None
+        _abstain_ownership = _subject_or_unresolved_ownership_abstain(
+            predicate, src_kind, dst_kind)
         orientation = (_declared_orientation(predicate, src_kind, dst_kind,
-                                             declared_pairs)
-                       if declared_pairs is not None else None)
+                                             declared_pairs,
+                                             semantics=semantics,
+                                             stated_kinds=(_guard_src_kind,
+                                                           _guard_dst_kind),
+                                             stated_names=(_guard_src,
+                                                           _guard_dst),
+                                             pair_names=(src, dst))
+                       if (declared_pairs is not None and not _abstain_ownership)
+                       else None)
         if orientation is not None:
             src_id, dst_id = dst_id, src_id
             src_kind, dst_kind = dst_kind, src_kind
-        elif declared_pairs is not None:
-            containment = _containment_orientation(predicate, src_kind, dst_kind)
-            if containment is not None:
-                orientation, predicate = containment
-                if orientation is not None:
-                    src_id, dst_id = dst_id, src_id
-                    src_kind, dst_kind = dst_kind, src_kind
+        else:
+            managed = (
+                None if _abstain_ownership
+                else _managed_by_orientation(
+                    predicate, src_kind, dst_kind,
+                    allow_owned=(declared_pairs is not None),
+                )
+            )
+            if managed is not None:
+                orientation = managed
+                src_id, dst_id = dst_id, src_id
+                src_kind, dst_kind = dst_kind, src_kind
+            elif (declared_pairs is not None
+                  and (semantics is None or not semantics.strip()
+                       or semantics.strip().casefold() == "haspart")):
+                containment = _containment_orientation(predicate, src_kind, dst_kind)
+                if containment is not None:
+                    orientation, predicate = containment
+                    if orientation is not None:
+                        src_id, dst_id = dst_id, src_id
+                        src_kind, dst_kind = dst_kind, src_kind
 
         # ── 1. a DECLARED hierarchy over the stated pair wins ──────────────
         planned = plan_hierarchy_edges(
@@ -1386,7 +1779,8 @@ def plan_relation_edges(
                     write_path=RELATION_STRUCTURAL, declared_by=edge.pack,
                     stated_predicate=stated_predicate,
                     src_name=src, dst_name=dst, orientation=orientation,
-                    qualifier=qualifier))
+                    qualifier=qualifier,
+                    meaning=_relation_meaning(predicate, semantics)))
                 landed = True
             if not landed:
                 _drop_once(drops, seen_drops, src=src, dst=dst,
@@ -1463,7 +1857,8 @@ def plan_relation_edges(
                 write_path=RELATION_STRUCTURAL, declared_by=None,
                 stated_predicate=stated_predicate,
                 src_name=src, dst_name=dst, orientation=orientation,
-                qualifier=qualifier))
+                qualifier=qualifier,
+                meaning=_relation_meaning(predicate, semantics)))
             continue
         if mechanism in _DIRECT_MECHANISMS:
             # The operator-less half of the declared mechanism. The MEANING
@@ -1494,6 +1889,7 @@ def plan_relation_edges(
                 stated_predicate=stated_predicate, mechanism=mechanism,
                 label=label, src_name=src, dst_name=dst,
                 orientation=orientation, qualifier=qualifier,
+                meaning=_relation_meaning(predicate, semantics),
                 # The meaning's RULED direction, not the writer's IMPL default
                 # and not a blanket one-way (see ``_direction_for``): the pack
                 # row's declared MEANING first, then the verb, and the record's

@@ -547,6 +547,19 @@ def test_source_trust_search_survives_eviction(tenant, eviction_sdk, monkeypatch
         promoted = hits("T1")
         assert promoted[other] == promoted[target] == ("T1", None)
         assert target not in hits("T2")
+
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        t1_cid = resolve_kind_concept_id("T1", table="source")
+        assert graph.ro_query(
+            "MATCH (s:Source {id:$id}) OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+            "RETURN s.sourceKind, s.credibilityTier, s.kindConceptId, collect(k.id)",
+            params={"id": sid},
+        ).result_set == [["T1", "T1", t1_cid, [t1_cid]]]
+        with closing(_record_admin()) as conn, conn.cursor() as cur:
+            cur.execute("SELECT source_kind, credibility_tier, kind_concept_id FROM public.source "
+                        "WHERE org_id=%s AND graph_id=%s AND id=%s", (*tenant, sid))
+            assert cur.fetchone() == ("T1", "T1", t1_cid)
         # Trust also makes a provenance-only stub durable. Its Point
         # preceded the Source row, so the record cannot refill the edge.
         ref = "https://example.org/provenance"
@@ -631,7 +644,15 @@ def test_source_trust_search_survives_eviction(tenant, eviction_sdk, monkeypatch
                     attempt = pool.submit(sdk.register_source, sid, "T1", title=title, contentHash=title)
                     assert waiting.wait(10)
                     if conflict:
-                        sdk._create_point("claim", "collision", extractedFrom=[sid], dedup=False)
+                        # A new stub claims the ID spelling as its own URL. Mint
+                        # it directly: a pin now recovers the retained owner for
+                        # an extractedFrom reference by ID (#16429).
+                        graph._query(
+                            "MERGE (s:Source {id:$id}) SET s.url=$sid, "
+                            "s.canonicalUrl=$sid, s.title='collision', "
+                            "s.sourceKind='document'",
+                            {"id": deterministic_source_id(sid), "sid": sid},
+                        )
                         before = ownership()
                         assert before[0][0][1] == sid and before[0][0][0] != sid
                     else:

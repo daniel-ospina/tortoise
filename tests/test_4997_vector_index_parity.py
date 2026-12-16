@@ -1365,7 +1365,7 @@ def test_exactly_one_inventory_read_per_setup(monkeypatch):
 # fast path.
 def test_fast_path_still_measures_the_catalog(caplog):
     proj = _bare([_vector_row("Point")])
-    proj._schema_is_current = lambda: True  # the steady state
+    proj._schema_is_current = lambda *a, **k: True  # the steady state
     with caplog.at_level(logging.INFO):
         proj._ensure_indexes()
     assert proj._vector_indexed_labels == {"Point"}, (

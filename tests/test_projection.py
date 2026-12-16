@@ -2647,7 +2647,7 @@ def test_upsert_event_uses_dict_kind(live_proj):
         "subject": "agent-pi", "object": "doc-1", "objectType": "Document",
         "uses": [{"name": "tortoise-capture", "kind": "skill"}]}})
     rows = proj.g.query(
-        "MATCH (e:Event {eventId:'evt-1'})-[:uses]->(o:Object) "
+        "MATCH (e:Event {eventId:'evt-1'})-[:access]->(o:Object) "
         "RETURN o.name, o.objectKind"
     ).result_set
     assert rows and rows[0][0] == "tortoise-capture", rows
@@ -2734,7 +2734,7 @@ def test_upsert_event_legacy_string_uses_still_works(live_proj):
         "id": "evt-3", "eventKind": "review", "subject": "agent-pi",
         "object": "thing-1", "uses": "legacy-tool"}})
     rows = proj.g.query(
-        "MATCH (e:Event {eventId:'evt-3'})-[:uses]->(o:Object) "
+        "MATCH (e:Event {eventId:'evt-3'})-[:access]->(o:Object) "
         "RETURN o.name, o.objectKind"
     ).result_set
     assert rows and rows[0][0] == "legacy-tool", rows

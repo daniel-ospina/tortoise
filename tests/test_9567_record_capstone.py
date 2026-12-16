@@ -142,6 +142,7 @@ RECORD_TABLES_DECLARED = (
     "session",
     "session_narrative",
     "source",
+    "source_edit_binding",
     "subject",
 )
 
@@ -1730,8 +1731,45 @@ def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(arm
             (org_b, graph_b, f"p-{tag}", f"p-{tag}", "tenant B's claim"),
         )
 
+    insert_binding = (
+        "INSERT INTO public.source_edit_binding (org_id, graph_id, edit_key, digest, owner_id) "
+        "VALUES (%s, %s, %s, %s, %s)"
+    )
+    with armed.conn.cursor() as cur:
+        # source_edit_binding enforces RLS on all writes and keeps the
+        # standard record-table reader/service_role posture (authenticated
+        # SELECT only; service_role retains access for pg_dump/pg_restore;
+        # tortoise_record_app is append-only with SELECT+INSERT).
+        cur.execute(
+            "SELECT relrowsecurity, relforcerowsecurity, "
+            "has_table_privilege('tortoise_record_app', oid, 'UPDATE, DELETE, TRUNCATE') "
+            "FROM pg_class WHERE oid='public.source_edit_binding'::regclass"
+        )
+        assert cur.fetchone() == (True, True, False)
+        cur.execute(
+            "SELECT grantee, privilege_type FROM information_schema.table_privileges "
+            "WHERE table_schema='public' AND table_name='source_edit_binding' "
+            "AND grantee IN ('PUBLIC','anon','authenticated','service_role')"
+        )
+        privs_by_role: dict[str, set[str]] = {}
+        for grantee, privilege_type in cur.fetchall():
+            privs_by_role.setdefault(grantee, set()).add(privilege_type.upper())
+        assert "PUBLIC" not in privs_by_role
+        assert "anon" not in privs_by_role
+        assert privs_by_role.get("authenticated") == {"SELECT"}
+        assert {"SELECT", "INSERT"} <= privs_by_role.get("service_role", set())
+        cur.execute(insert_binding, (org_b, graph_b, tag, tag, "foreign"))
+
     conn = _app_conn(armed.dsn)
     try:
+        cur = rp.scope_connection(conn, org_a)
+        cur.execute(insert_binding, (*armed.tenant, tag, tag, "own"))
+        cur.execute("SELECT owner_id FROM public.source_edit_binding WHERE edit_key=%s", (tag,))
+        assert cur.fetchall() == [("own",)]
+        with pytest.raises(Exception) as refused:
+            cur.execute(insert_binding, (org_b, graph_b, tag + "-new", tag, "wrong"))
+        assert getattr(refused.value, "pgcode", None) == "42501"
+        conn.rollback()
         cur = rp.scope_connection(conn, org_a)
         cur.execute("SELECT count(*) FROM public.point WHERE org_id=%s", (org_b,))
         assert int(cur.fetchone()[0]) == 0, (

@@ -281,7 +281,8 @@ def declared_kind_universe(
         wanted = {str(a).strip() for a in active if str(a or "").strip()}
         packs = {ns: p for ns, p in packs.items() if ns in wanted}
     for field_name in ("objectKinds", "pointKinds", "eventKinds",
-                       "documentKinds", "actionKinds"):
+                       "documentKinds", "actionKinds",
+                       "subjectKinds", "sourceKinds"):
         for kind in (rows or {}).get(field_name) or ():
             full = str(kind or "").strip().casefold()
             if not full:
@@ -300,7 +301,8 @@ def declared_kind_universe(
     # define a kind only to describe it).
     for namespace, pack in (packs or {}).items():
         for field_name in ("object_kinds", "point_kinds", "event_kinds",
-                           "document_kinds", "action_kinds"):
+                           "document_kinds", "action_kinds",
+                           "subject_kinds", "source_kinds"):
             for kind in getattr(pack, field_name, ()) or ():
                 local = _local(kind)
                 if not local:

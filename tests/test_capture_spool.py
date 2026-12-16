@@ -36,9 +36,11 @@ from tortoise.capture_spool import (
     Snapshot,
     _entry_is_filed,
     backoff_delay,
+    capture_health_line,
     capture_key,
     classify_failure,
     content_digest,
+    entry_key,
     flush_spool,
     read_discards,
     read_spool_meta,
@@ -2302,8 +2304,8 @@ def test_an_unreadable_meta_is_kept_and_retried_never_quarantined(tmp_path):
     """
     entries = tmp_path / "entries"
     entries.mkdir(parents=True)
-    meta_path = entries / "locked.meta.json"
-    log_path = entries / "locked.turns.jsonl"
+    meta_path = entries / f"{entry_key('sess-locked')}.meta.json"
+    log_path = entries / f"{entry_key('sess-locked')}.turns.jsonl"
     body = json.dumps({"version": 1, "session_id": "sess-locked", "harness": "pi"})
     meta_path.write_text(body, encoding="utf-8")
     log_path.write_text('{"role":"user","content":"keep me"}\n', encoding="utf-8")
@@ -2442,15 +2444,16 @@ def test_a_repeatedly_unreadable_meta_records_ONCE_not_once_per_turn(tmp_path):
     """
     entries = tmp_path / "entries"
     entries.mkdir(parents=True)
-    meta_path = entries / "locked.meta.json"
+    meta_path = entries / f"{entry_key('s')}.meta.json"
     meta_path.write_text(json.dumps({"version": 1, "session_id": "s"}), encoding="utf-8")
     meta_path.chmod(0o000)
     try:
         from tortoise.capture_spool import list_spool_metas, read_discards
         for turn in range(5):
             # a new session spooled this turn — readable, exactly as in production
-            (entries / f"live{turn}.meta.json").write_text(
-                json.dumps({"version": 1, "session_id": f"live{turn}"}), encoding="utf-8")
+            live = f"live{turn}"
+            (entries / f"{entry_key(live)}.meta.json").write_text(
+                json.dumps({"version": 1, "session_id": live}), encoding="utf-8")
             list_spool_metas(tmp_path)
         lines = [line for line in read_discards(tmp_path) if line.get("reason") == "meta_unreadable"]
         assert len(lines) == 1, f"one event, not one per scan — got {len(lines)}"
@@ -5485,3 +5488,93 @@ def test_the_spool_ceilings_are_finite_and_identical_on_both_legs(tmp_path):
     assert json.loads(proc.stdout.strip().splitlines()[-1]) == [
         capture_spool.SPOOL_MAX_ENTRIES, capture_spool.SPOOL_MAX_TOTAL_BYTES,
     ]
+
+
+def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(tmp_path):
+    """#14359 shape 2 — a hand-placed second meta naming the same session_id must
+    not move the ceilings off what is on disk.
+
+    `_entry_bytes` keys off the meta's own `session_id` field, while the cheap
+    admission scan sums each file once. Every reader/writer addresses an entry by
+    `entry_key(session_id)`, so a meta whose file stem disagrees with its
+    `session_id` is an UNUSABLE meta — counted through the unreadable class and
+    repaired — never a second entry for that session. Treating it as a duplicate
+    entry discounted its bytes from the byte ceiling and inflated the count, so
+    `prune_spool` could evict a real FILED entry for a phantom slot.
+
+    MUTATION THAT REDS THIS: treat a meta whose file stem disagrees with its
+    `session_id` as a readable meta, or drop its bytes from the ceiling.
+    """
+    from tortoise.capture_spool import (
+        count_pending_captures,
+        prune_spool,
+        spool_saturated,
+    )
+
+    # (1) an UNFILED entry plus a disagreeing meta copy. The health read sees
+    # the bytes on disk; the repairing scan treats the copy as unusable.
+    unfiled_root = tmp_path / "unfiled"
+    sid = "14359-dup-unfiled"
+    write_spool_entry(unfiled_root, _snapshot(sid))
+    entries = unfiled_root / "entries"
+    dup_meta = entries / "dup.meta.json"
+    dup_meta.write_text(
+        (entries / f"{entry_key(sid)}.meta.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    on_disk = sum(p.stat().st_size for p in entries.iterdir())
+    assert spool_saturated(
+        unfiled_root, Bounds(max_total_bytes=on_disk - 1), repair=False
+    ) is True, (
+        "the health read must see the disagreeing meta's bytes on disk")
+    assert count_pending_captures(unfiled_root) == \
+        capture_health_line(unfiled_root).queued == 2, (
+        "the two pending-count surfaces must agree on the unusable meta")
+    assert spool_saturated(
+        unfiled_root, Bounds(max_total_bytes=on_disk + 1)) is False
+    assert not dup_meta.exists(), (
+        "the repairing scan must treat the disagreeing meta as unusable and remove it")
+    assert read_spool_meta(unfiled_root, sid) is not None
+    assert entry_key("a\ud800b") == "45e334b6c74ca5db8d8f8fcd1157fb31", (
+        "entry_key must encode a lone surrogate like the Pi leg (cross-leg stem parity)")
+
+    # (2) prune with the disagreeing meta still present must not evict a FILED
+    # entry to pay for bytes the duplicate meta does not own.
+    filed_root = tmp_path / "filed"
+    fsid = "14359-dup-filed"
+    write_spool_entry(filed_root, _snapshot(fsid))
+    flush_spool(filed_root, _Server().post, now=1000.0)
+    assert read_spool_meta(filed_root, fsid)["filed_key"]
+    fedir = filed_root / "entries"
+    (fedir / "dup.meta.json").write_text(
+        (fedir / f"{entry_key(fsid)}.meta.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    canonical = sum(
+        (fedir / f"{entry_key(fsid)}.{suffix}").stat().st_size
+        for suffix in ("meta.json", "turns.jsonl")
+        if (fedir / f"{entry_key(fsid)}.{suffix}").exists()
+    )
+    ceiling = Bounds(max_total_bytes=canonical + 1)
+    assert prune_spool(filed_root, None, ceiling) == [], (
+        "a duplicate meta must not make prune evict a filed entry for a copy "
+        "that is not on disk")
+    assert read_spool_meta(filed_root, fsid) is not None
+
+    # (3) the COUNT axis: the disagreeing meta must not add a phantom slot that
+    # evicts a second real FILED entry at max_entries=1.
+    evict_root = tmp_path / "evict"
+    older = "14359-dup-evict-a"
+    newer = "14359-dup-evict-b"
+    write_spool_entry(evict_root, _snapshot(older))
+    flush_spool(evict_root, _Server().post, now=1000.0)
+    write_spool_entry(evict_root, _snapshot(newer))
+    flush_spool(evict_root, _Server().post, now=2000.0)
+    evdir = evict_root / "entries"
+    (evdir / "dup.meta.json").write_text(
+        (evdir / f"{entry_key(newer)}.meta.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    prune_spool(evict_root, None, Bounds(max_entries=1, max_total_bytes=1 << 30))
+    assert read_spool_meta(evict_root, newer) is not None, (
+        "the disagreeing meta added a count slot and evicted a real filed entry")

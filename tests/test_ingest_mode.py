@@ -129,8 +129,12 @@ def _graph_signature(sdk):
     is excluded from BOTH node and edge props (asserted separately per the
     plan's "compared MODULO batch_id").
     """
-    node_keys: dict[str, tuple] = {}
-    rows = _query(sdk, "MATCH (n) RETURN n.id, labels(n), properties(n)")
+    # A property id can be missing (Meta) or shared across labels. Use
+    # physical IDs for joins only, never for cross-graph comparison.
+    node_keys: dict[int, tuple] = {}
+    rows = _query(sdk, "MATCH (n) RETURN id(n), labels(n), properties(n)")
+    source_urls = {props["id"]: props["url"] for _, labels, props in rows
+                   if "Source" in labels and props.get("id")}
     for nid, labels, props in rows:
         labels = tuple(sorted(labels or []))
         if "GraphEvent" in labels:
@@ -140,16 +144,32 @@ def _graph_signature(sdk):
         # presence in the signature, comparing only semantic values.
         if "Meta" in labels and props.get("key") == "skos_revision" and props.get("token"):
             props = {**props, "token": "<revision>"}
+        # Ownership keys embed per-run Source IDs. Resolve each one to
+        # its actual owner and retain the rest of the metadata verbatim.
+        if "Meta" in labels and str(props.get("key")).startswith("skos:Source:"):
+            owner = source_urls[props["key"].removeprefix("skos:Source:")]
+            assert props["sourceUrl"] == owner
+            props = {**props, "key": "skos:Source:" + owner}
+        # Registration digests include per-run IDs and timestamps. Compare
+        # each binding by its actual Source and keep duplicates in the census.
+        if "Meta" in labels and str(props.get("key")).startswith("skos:SourceEdit:registration:"):
+            # A self-alias repeats the same per-run digest. Keep the
+            # distinction between a self-alias, a missing alias and a
+            # reference to another registration.
+            if props.get("sourceAlias") == props["key"]:
+                props = {**props, "sourceAlias": "<self>"}
+            props = {**props, "key": "skos:SourceEdit:registration",
+                     "owner": source_urls[props["owner"]]}
         clean = tuple(sorted(
             (k, str(v)) for k, v in props.items() if k not in _VOLATILE_PROPS))
         node_keys[nid] = (labels, clean)
-    edge_rows = _query(sdk, "MATCH (a)-[r]->(b) RETURN type(r), a.id, b.id, properties(r)")
-    edge_set = set()
+    edge_rows = _query(sdk, "MATCH (a)-[r]->(b) RETURN type(r), id(a), id(b), properties(r)")
+    edge_set = []
     for typ, fa, tb, props in edge_rows:
         props = props or {}
         clean = tuple(sorted(
             (k, str(v)) for k, v in props.items() if k != "batch_id"))
-        edge_set.add((typ, node_keys.get(fa), node_keys.get(tb), clean))
+        edge_set.append((typ, node_keys.get(fa), node_keys.get(tb), clean))
     # multiset comparison (review-gate P2-2): a mode that double-writes a
     # node/edge with IDENTICAL props must be caught — frozenset dedupe
     # would collapse it; Counter preserves multiplicity.

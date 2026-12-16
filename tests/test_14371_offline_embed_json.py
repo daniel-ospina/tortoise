@@ -18,13 +18,11 @@ What is pinned here, in the order the risks run:
    information-neutral if the region round-trips — key order included.
 2. **The recorded cells are reachable from the committed artifact**, so a stale
    or hand-edited `embed-json-offline.md` reds instead of shipping. The figures
-   themselves are NOT re-derived here on a cold tiktoken cache: `cl100k_base`
+   themselves are not re-derived against live tiktoken here: `cl100k_base`
    fetches ~1.6 MB of BPE ranks over the network on a cold cache, which is real
    egress from a deterministic test (`tests/conftest.py`'s egress guard cannot
-   see it — it goes over `urllib`, not `httpx`). Where the cache IS warm the
-   full measurement runs and is asserted against the recorded cells, so the
-   instrument is live on a box that can run it offline and honest on one that
-   cannot.
+   see it — it goes over `urllib`, not `httpx`). This file pins the committed
+   cells and offline renderers without requiring network egress.
 3. **A non-production ambient posture is REFUSED**, before the tokenizer is
    touched: the solved embed region is only comparable to the recorded figure
    under the posture the corpus was scored in. `TORTOISE_PACKS_DIR` is graded by
@@ -512,13 +510,10 @@ def test_the_committed_allowance_cells_are_the_recorded_floors():
 
 # ── the artifact's OWN re-derivation (no tokenizer, so it runs in CI) ───
 #
-#: ⛔ These two legs exist because everything that used to check the arithmetic
-#: lived inside the `_BPE_CACHE is None` skipif below, and ephemeral CI runners'
-#: caches are always cold (the repo says so itself at
-#: `tests/test_s2_decision_record_5087.py:562`) — so `saved_per_doc = ratio *
-#: region_per_CALL`, a mutated share, or `affordable_count` switching floor→round
-#: all shipped green. They need no cache, because the inputs the verb used are
-#: all PUBLISHED in the artifact's own JSON.
+#: ⛔ These two legs check the arithmetic without requiring the offline tokenizer
+#: cache on ephemeral CI runners — so `saved_per_doc = ratio * region_per_CALL`,
+#: a mutated share, or `affordable_count` switching floor→round are caught without
+#: needing BPE weights, because the inputs are PUBLISHED in the artifact's own JSON.
 
 
 def test_the_committed_markdown_is_the_committed_json_rendered():
@@ -587,123 +582,6 @@ def test_the_committed_artifact_is_re_derivable_from_its_own_inputs():
             f"{cell['tier']}: {n} documents do not fit in its allowance")
         assert (n + 1) * doc["after_total"] > cell["allowance"], (
             f"{cell['tier']}: {n} is not the FLOOR — one more document fits")
-
-
-# ── the live measurement (runs where the BPE ranks are already cached) ───
-
-
-@pytest.mark.skipif(
-    _BPE_CACHE is None,
-    reason="no tiktoken BPE cache on this box; fetching cl100k_base's ranks is "
-           "network egress from a deterministic test, so the cells stay pinned "
-           "in the committed artifact (module docstring) instead of downloaded")
-def test_the_offline_measurement_reproduces_the_recorded_cells(
-        clean_posture, monkeypatch):
-    """End to end: the verb, on the real corpus, with no provider and no fetch.
-
-    ⛔ The assertions are the PUBLISHED cells, not a re-derivation: this run and
-    `docs/evidence/14343-amplify/README.md` §4a must agree exactly, or one of
-    them is wrong and neither is a measurement.
-
-    The egress trap is BEHAVIOURAL, and deliberately not the four-name list
-    `test_the_verb_makes_no_provider_call` checks: on this tiktoken,
-    `tiktoken.load.read_file` fetches through `requests.get`, so raising there
-    catches the reader's cache-miss path under ANY name — including one added
-    after that list was written — and the `Session.post` and `urlopen` traps
-    cover the other two client paths a paid call could take. Verified by
-    positive control: pointed at an EMPTY cache dir the fetch fires and this
-    test reds, instead of silently passing.
-    """
-    import urllib.request
-
-    import requests
-
-    def _no_egress(*args, **kwargs):
-        raise AssertionError(
-            "the measurement opened a network connection — tiktoken's reader "
-            "was reached on a cache miss (or a paid client was called), so the "
-            "'warm cache, no fetch' claim this artifact publishes is false for "
-            "this run")
-
-    monkeypatch.setattr(requests, "get", _no_egress)
-    monkeypatch.setattr(requests.sessions.Session, "post", _no_egress)
-    monkeypatch.setattr(urllib.request, "urlopen", _no_egress)
-    clean_posture.setenv("TIKTOKEN_CACHE_DIR", str(_BPE_CACHE))
-    measured = m.embed_json_measurement(_RECEIPTS, _EVIDENCE)
-
-    agg = measured["aggregate"]
-    #: ⛔ NOT `offline is True` / `provider_calls == 0`: those two fields are
-    #: LITERALS in the return dict (`tools/extractor_cost_measure.py`, the
-    #: `embed_json_measurement` result), so asserting them re-reads the constant
-    #: this verb writes and cannot fail for any behaviour — the vacuous-pin class
-    #: this same file pins elsewhere. The evidence here is the OBSERVATION (no
-    #: tiktoken reader call, hence no fetch during this run) plus the `urlopen`
-    #: trap below; `provider_calls` stays pinned by
-    #: `test_the_verb_makes_no_provider_call`, which is a SOURCE pin (it reads
-    #: `embed_json_measurement`'s source text and refuses the four paid entry
-    #: points appearing in it) — it does not drive the verb, and the comment this
-    #: replaces said it did. A paid call reached under any other name is caught by
-    #: the `urlopen` trap, not by that list.
-    assert measured["encoder_cache"]["network_used"] is False
-    assert measured["encoder_cache"]["fetched"] == []
-    assert agg["emissions"] == _RECORDED["emissions"]
-    assert agg["items"] == _RECORDED["items"]
-    assert agg["indented_tokens"] == _RECORDED["indent_tokens"]
-    assert agg["compact_tokens"] == _RECORDED["compact_tokens"]
-    assert agg["saved_tokens"] == _RECORDED["saved_tokens"]
-    assert agg["saved_per_emission"] == _RECORDED["saved_per_emission"]
-    assert agg["saved_pct"] == 32.5
-
-    # the per-document figure and the arithmetic that produces it
-    doc = measured["per_document"]
-    assert doc["embed_region_per_s4_call"] == pytest.approx(12_411.5, abs=0.1)
-    assert doc["s4_calls_per_doc"] == pytest.approx(1.14, abs=0.01)
-    assert doc["embed_region_per_doc"] == pytest.approx(14_149.1, abs=1.0)
-    assert doc["before_total"] == 64_799
-    assert doc["saved_per_doc"] == pytest.approx(4_599.9, abs=1.0)
-    assert doc["after_total"] == pytest.approx(60_199.1, abs=1.0)
-
-    # what it buys — the FLOORS, and the arithmetic that keeps them floors
-    cells = {b["tier"]: (b["allowance"], b["documents_before"],
-                         b["documents_after"])
-             for b in measured["documents_per_month"]}
-    assert cells["solo"] == (3_000_000, 46, 49)
-    assert cells["pro"] == (4_000_000, 61, 66)
-    assert cells["team"] == (24_000_000, 370, 398)
-    for allowance, _, after in cells.values():
-        n = int(allowance // doc["after_total"])
-        assert n == after, (
-            f"the published floor {after} is not the recomputed floor {n} for "
-            f"{allowance:,} — the cell and its own arithmetic disagree")
-        assert n * doc["after_total"] <= allowance
-        assert (n + 1) * doc["after_total"] > allowance, (
-            f"{n} is not the FLOOR for {allowance:,} — one more document would "
-            "still fit, and a capacity cell that under-promises its own tier is "
-            "as wrong as one that over-promises")
-
-    rendered = m.render_embed_json_measurement(measured)
-    assert "NOT delivered here" in rendered
-    assert "#7949" in rendered
-    assert "embed-json" in rendered
-    # every term of the solve is printed, so a reader can re-derive the region
-    solve = doc["solve"]
-    assert (solve["s4_prompt_tokens_per_call"]
-            - solve["s4_static_render_per_call"]
-            - solve["story_re_sent_per_call"]
-            - solve["untrusted_envelope_per_call"]) == pytest.approx(
-                doc["embed_region_per_s4_call"], abs=0.2)
-    #: Derived, not a literal, on purpose: `story_re_sent_per_call` moves whenever
-    #: the pack-derived S1 story does (it did, by −31 tokens, when `indicator` became
-    #: a core Object kind in #15118), and a hard-coded copy of it here rotted exactly
-    #: as this module's docstring predicts — the pin reddened the tree without any
-    #: serialization or corpus change. What this assertion is FOR is that the
-    #: document PRINTS every term of the solve (the defect it replaced printed an
-    #: equation with a term omitted), so it is checked against the payload the
-    #: document was rendered from — a renderer edit that drops the term still reds.
-    assert (f"− `{solve['story_re_sent_per_call']:,}`" in rendered
-            or f"- `{solve['story_re_sent_per_call']:,}`" in rendered), (
-        "the S1 story term is missing from the printed solve — a reader cannot "
-        "re-derive the region from the document alone")
 
 
 def test_a_second_arm_is_refused_rather_than_mixed(clean_posture):

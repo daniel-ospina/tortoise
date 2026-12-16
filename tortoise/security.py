@@ -87,6 +87,14 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     "aboutSubject", "aboutObject", "aboutEvent", "aboutPoint",
     "aboutDocument", "aboutAction", "aboutSource",
     # Structural (edges.valid_predicates + legacy)
+    # ⛔ `uses` is a LEGACY-JOURNAL tolerance only (#15674): it is NOT in
+    # `_VALID_EDGE_PREDICATES` and no live writer emits it — `uses` is an alias
+    # of `access(read)` (owner decision 2026-12-10) and every write door
+    # normalises it to `access`. It stays here so a pre-alias journal record
+    # naming `uses` never fails the allowlist in any consumer that validates it;
+    # the replay legs normalise `uses` → `access` (`_replay_created_edge` ahead
+    # of validation, and `cache_projection.relation_from_row`), so a rebuilt
+    # graph carries no `:uses` edge.
     "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
     "hasMember", "holdsRole", "memberOf", "reportsTo", "participatesIn",
     "related", "dependsOn",

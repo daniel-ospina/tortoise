@@ -120,7 +120,7 @@ class TestUsesProducesEdges:
         })
         # Verify uses edges
         r = proj.g.query(
-            "MATCH (e:Event {eventId:'ev-003'})-[u:uses]->(o:Object) "
+            "MATCH (e:Event {eventId:'ev-003'})-[u:access]->(o:Object) "
             "RETURN o.name ORDER BY o.name"
         ).result_set
         names = [row[0] for row in r]
@@ -141,7 +141,7 @@ class TestUsesProducesEdges:
             "startedAt": "2024-01-01T00:00:00Z",
         })
         r = proj.g.query(
-            "MATCH (e:Event {eventId:'ev-004'})-[u:uses]->(o:Object {name:'paper-xyz'}) "
+            "MATCH (e:Event {eventId:'ev-004'})-[u:access]->(o:Object {name:'paper-xyz'}) "
             "RETURN count(u) > 0"
         ).result_set
         assert r[0][0] is True
@@ -168,7 +168,7 @@ class TestUsesProducesEdges:
         # Count uses edges from event to each object
         for name, expected_count in [("a", 1), ("b", 1)]:
             r = proj.g.query(
-                "MATCH (e:Event {eventId:'ev-005'})-[u:uses]->(o:Object {name:$name}) "
+                "MATCH (e:Event {eventId:'ev-005'})-[u:access]->(o:Object {name:$name}) "
                 "RETURN count(u)",
                 params={"name": name},
             ).result_set
@@ -177,7 +177,7 @@ class TestUsesProducesEdges:
             )
         # Total uses edges from ev-005 should be exactly 2
         r_total = proj.g.query(
-            "MATCH (e:Event {eventId:'ev-005'})-[u:uses]->(o:Object) "
+            "MATCH (e:Event {eventId:'ev-005'})-[u:access]->(o:Object) "
             "RETURN count(u)"
         ).result_set
         assert r_total[0][0] == 2, (
@@ -1094,7 +1094,7 @@ class TestNegativePaths:
         # Only valid-input should get an Object node + uses edge
         proj = sdk._get_proj()
         r = proj.g.query(
-            "MATCH (e:Event {eventId:$eid})-[u:uses]->(o:Object) "
+            "MATCH (e:Event {eventId:$eid})-[u:access]->(o:Object) "
             "RETURN o.name ORDER BY o.name",
             params={"eid": ev["eventId"]},
         ).result_set

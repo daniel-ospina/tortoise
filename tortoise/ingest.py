@@ -1348,7 +1348,7 @@ def main(argv=None) -> IngestOutcome:
                     # live name (#452 via `_registration_id`), so a re-run
                     # resolves the same id instead of leaving a second carrier.
                     # Without it #125's own acceptance assertion —
-                    # `sessionCaptured -[:uses]-> (:Object {objectKind:'skill'})`
+                    # `sessionCaptured -[:access]-> (:Object {objectKind:'skill'})` (the `uses` alias maps to `access(read)`)
                     # (tests/test_ingest.py) — is a silent red: the edge the
                     # capture exists to write never lands (measured on CI
                     # run 40917794096, job 123637953240).
