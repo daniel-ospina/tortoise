@@ -729,12 +729,12 @@ jobs:
     strategy:
       fail-fast: false
       # #6744: BOUND THE FAN-OUT. Unset, a matrix ADMITS its whole shard set at
-      # once — a PR that selects all three lanes requests 20 matrix jobs at the
-      # same instant (12 fast + 5 slow + 3 carve-out). The `test-slow` and
+      # once — a PR that selects all three lanes requests 25 matrix jobs at the
+      # same instant (16 fast + 6 slow + 3 carve-out). The `test-slow` and
       # `test-carve-out` matrices are `if:`-guarded on the diff, but `test` is
       # NOT conditionally skippable: `changes` writes `python=true` on every
       # pull request (`# tier-1 smoke runs on every PR`), so every PR hands the
-      # pool all 12 fast legs at once — which is the fan-out this bounds.
+      # pool all 16 fast legs at once — which is the fan-out this bounds.
       # Measured over 9 `python-ci` runs (2026-10-30T21:48Z ..
       # 2026-10-31T02:54Z, jobs API `filter=all`, completed jobs only): ONE PR's
       # peak simultaneous jobs was p50 11 / **max 18** against a 12-runner pool
@@ -745,23 +745,23 @@ jobs:
       # `in_progress=3` at the read) serve one PR at a time.
       #
       # THE CAPS ARE DERIVED, NOT CHOSEN. At this head the three matrices carry
-      # `fast_shards: 16`, `slow_shards: 6`, `carve_shards: 3`: the split 4/3/2
-      # satisfies BOTH inequalities below (hold 9, <= 4 waves each) — the fast
-      # matrix needs `C >= 4` at 16 shards, the slow matrix needs `C >= 3` for its
-      # two-wave capped wall (SLOW_LEG_CAPPED_WALL_TARGET_MIN), and the carve-out
-      # takes the remaining 2 slots so the sum stays at `pool - 3 = 9`:
+      # `fast_shards: 16`, `slow_shards: 6`, `carve_shards: 3`. Selection rule: the
+      # minimum cap per lane clearing its own bound (the invariants do not pin a
+      # unique split), remainder to carve-out. Fast needs `C >= 4` at 16 shards;
+      # slow needs `C >= 3` for its two-wave capped wall (SLOW_LEG_CAPPED_WALL_TARGET_MIN);
+      # carve-out takes the remaining 2 so the sum stays at `pool - 3 = 9`.
       #   (a) DO NOT INVENT WAVES THE POOL ALREADY CREATES. Measured per-shard
       #       wall p50 10.5m (range 5.8–15.7m) against a measured start stagger
       #       across the 10 shards of 4.0–23.9m (p50 ~10m): under the present
       #       queue the pool already delivers these shards in 2–4 waves. A cap
       #       that needs MORE than 4 waves is strictly new wall —
-      #       `ceil(10/C) <= 4  =>  C >= 3`.
+      #       `ceil(16/C) <= 4  =>  C >= 4`.
       #   (b) NO SINGLE PR MAY HOLD THE POOL. The three matrices all start after
       #       `changes` and overlap, so a PR's maximum MATRIX hold is
       #       `C_fast + C_slow + C_carve`. Keeping 3 of the 12 measured
       #       runners outside any one PR's matrix bound so three other PRs can
       #       make progress on their matrix legs:
-      #       `sum <= pool - 3 = 9`, i.e. with equal caps `C <= 3`. This bounds
+      #       `sum <= pool - 3 = 9` (an equal-cap split forces `C <= 3`). This bounds
       #       MATRIX slots only; the eligible non-matrix jobs are bounded by
       #       neither this invariant nor the pool (see WHAT THIS DOES NOT DO).
       # The interval simulation over those same 9 runs — each job keeps its own
@@ -778,7 +778,7 @@ jobs:
       # 8 of this workflow's 12 non-matrix jobs are eligible concurrently with
       # the matrices (3 carry no `needs:`; the fourth `needs:`-less job is
       # `changes`, which the matrices wait on and so cannot overlap them; 5 need
-      # only `changes`). On a full selection a PR REQUESTS 31 jobs (20 matrix
+      # only `changes`). On a full selection a PR REQUESTS 36 jobs (25 matrix
       # legs + 11 non-matrix; `canary-streak` is push-gated), at most 17 of them
       # in flight at once (9 capped matrix slots + the 8 eligible non-matrix).
       # The POOL does not bound that -- it bounds only the subset that lands on

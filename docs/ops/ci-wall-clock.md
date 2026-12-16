@@ -250,7 +250,7 @@ parenthetical). At **`fast_shards: 16`** — the shipped shape at #16443, re-pac
 12 after the 2026-12-14 sweep grew the map (~927.5 s per shard, the emitted watchdog
 stays **31 m**) — the row reads: 5 m
 last-failed pre-phase + the emitted **31 m** per-shard
-watchdog (`origin/main` at `69dcc57e1fa` — the base this branch was rebased onto — reading; THIS head emits **30 m** — see below) + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
+watchdog (`origin/main` at `69dcc57e1fa` — the base this branch was rebased onto — reading; at `#15840`'s head it emitted **30 m**, and at `#16443`'s head the 16-shard emission is **31 m** — see below) + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
 whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions/jobs/127165076497`)
@@ -258,7 +258,7 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** on
-`origin/main` at `69dcc57e1fa`, worst shard **907.5 s** against the 930.0 s boundary. ⚠️ **UNGRADED since `#14948`**: the arm that compared this restated figure to `--emit-push-matrix` was retired with the documentation-measuring pin family, so re-read the emission before quoting the number — nothing reds when it rots. ⛔ **THIS PR IS WHAT MOVES THE TERM AT THIS HEAD — `31 m` → `30 m`, worst shard `907.5 s` → `895.3 s`, 12 shards either way** (re-derived with `--emit-push-matrix` on each tree; against that base the pools differ by exactly the two retired suites). ⛔ **EVERY FIGURE IN THIS PARAGRAPH IS PINNED TO THE SHA IT WAS MEASURED ON, NEVER TO THE MOVING REF `origin/main`** — `main` takes pool members most days, so a count stated against the ref is false a merge later; `69dcc57e1fa` is the base this branch was rebased onto and the tree these numbers name. ⛔ **SO THE TRIO, THE x 1.5 AND THE HEADROOM ABOVE ARE THAT BASE'S READING AND ARE DELIBERATELY NOT RE-CUT HERE**: this section's own rule is that they are hand re-added per re-cut, so a reader who wants them at THIS head's term re-derives them with the verb rather than reading a figure restated twice. At `#15840`'s head **THE MERGE DID NOT MOVE
+`origin/main` at `69dcc57e1fa`, worst shard **907.5 s** against the 930.0 s boundary. ⚠️ **UNGRADED since `#14948`**: the arm that compared this restated figure to `--emit-push-matrix` was retired with the documentation-measuring pin family, so re-read the emission before quoting the number — nothing reds when it rots. ⛔ **AT `#15840`'S HEAD THE TERM MOVED — `31 m` → `30 m`, worst shard `907.5 s` → `895.3 s`, 12 shards either way** (re-derived with `--emit-push-matrix` on each tree; against that base the pools differ by exactly the two retired suites); at `#16443`'s head the re-packed 16-shard emission is **31 m** / worst shard **927.5 s**. ⛔ **EVERY FIGURE IN THIS PARAGRAPH IS PINNED TO THE SHA IT WAS MEASURED ON, NEVER TO THE MOVING REF `origin/main`** — `main` takes pool members most days, so a count stated against the ref is false a merge later; `69dcc57e1fa` is the base this branch was rebased onto and the tree these numbers name. ⛔ **SO THE TRIO, THE x 1.5 AND THE HEADROOM ABOVE ARE THAT BASE'S READING AND ARE DELIBERATELY NOT RE-CUT HERE**: this section's own rule is that they are hand re-added per re-cut, so a reader who wants them at THIS head's term re-derives them with the verb rather than reading a figure restated twice. At `#15840`'s head **THE MERGE DID NOT MOVE
 THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.** Measured by packing
 each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
 the control is the same call on that tree, which returned 12 shards / 907.3 s / every row 31 m —
@@ -271,7 +271,7 @@ tree's manifest gives `aa31e7de365b0` **906.0 s on a 1395 pool**, `8173eef975ce`
 `tests/test_15761_tabular_ingest.py`), `e9628dce047` **907.1 s on 1402** (`#15847`'s three
 auto-inject suites) and `898e69bbc2f` **907.3 s on 1403** (`#15808`'s
 `tests/test_14198_hybrid_seam.py`), so BOTH sides read `907.3 s` on THAT base because both were then
-`main`'s document — ⛔ and neither is THIS head's reading, which is `895.3 s`.
+`main`'s document — ⛔ and neither is `#15840`'s head reading, which was `895.3 s` (at `#16443`'s head the 16-shard emission is `927.5 s`).
 ⛔ READ THAT CHAIN AS MEASUREMENTS OF NAMED TREES, never as live readings — `main` takes new pool
 members most days, so the figure on any later tree is whatever `--emit-push-matrix` prints THERE, and
 the base this was taken on is `898e69bbc2f`. ⛔ The pre-rebase figure is scoped the same way: the tip
@@ -724,8 +724,8 @@ same step with the same tail is the investigation.
   ~17 concurrent PR heads that is the arithmetic behind the p95 77-minute first-job wait, and it
   is a sharding/capacity question (#5215, #9539), not a timeout question. It does now bound how
   many of those jobs ONE run may hold at once — §7 — which moves the queue, not the work. It bounds
-  a `batch-fold` run too: 3 per matrix, so a fold with dedicated capacity for all 9 wall-carrying
-  legs still runs them 3 at a time (§7, "What the cap does NOT exempt").
+  a `batch-fold` run too: 4 on the fast matrix at this head, so a fold with dedicated capacity for
+  all 15 wall-carrying fast legs still runs them 4 at a time (§7, "What the cap does NOT exempt").
 - **It does not restore post-merge validation.** §4 — 17 of 20 recent push-to-main runs never
   ran, for reasons that predate this change.
 - **It does not make a superseded PR cheap.** Cancelling the superseded run frees the slot it was
@@ -776,7 +776,7 @@ is bounded".
 The monopolisation row is the one that names the queue: it is not that jobs are slow, it is that
 one run owns the pool, so every other PR waits for that run's shard set to drain.
 
-**The cap is `3` on all three matrices, and it is pinned from both sides rather than chosen:**
+**The cap was `3` on all three matrices at #6744's 10-shard shape, and this section's derivation is that measurement:**
 ⛔ **Re-derived at #16443 (16 / 6 / 3 shards): the shipped caps are 4 / 3 / 2** — fast needs
 `C >= 4` at 16 shards, slow needs `C >= 3` for its 2-wave capped wall, and the sum stays
 `9 = pool - 3`. The `3 / 3 / 3` derivation below is #6744's measurement at the 10-shard shape.
@@ -791,18 +791,20 @@ one run owns the pool, so every other PR waits for that run's shard set to drain
    those runners, so it bounds one PR's matrix fan-out and is not a guarantee that three other PRs
    always get a runner (see "What the cap does NOT bound: the total").
 
-With ONE cap for all three matrices — the choice this section makes — only `C = 3` satisfies both:
-invariant 1 forces `C >= 3` and invariant 2 forces `C <= 3`. ⛔ The two inequalities alone do NOT
+With ONE cap for all three matrices — #6744's choice — only `C = 3` satisfied both at the 10-shard
+shape: invariant 1 forced `C >= 3` and invariant 2 forced `C <= 3`. ⛔ The two inequalities alone do NOT
 pin 3: an unequal split can satisfy them (3/2/3 holds 8 matrix slots and needs at most 3 waves, and
-`tests/test_ci_selection.py` accepts it), so what rules those splits out is the choice of a single
-cap, not the invariants. An interval simulation over the same 9 runs — each job keeps its own
+`tests/test_ci_selection.py` accepts it), so what ruled those splits out was the choice of a single
+cap, not the invariants. At `#16443`'s 16 / 6 / 3 shape that equal-cap choice is superseded: no single
+cap fits (`C >= 4` from fast, `3C <= 9` from invariant 2), and the shipped 4 / 3 / 2 is the minimum cap
+per lane clearing its own bound, remainder to carve-out. An interval simulation over the same 9 runs — each job keeps its own
 observed start as an earliest bound, so the delta is an **upper** bound: it does not credit back
 the queue the PR no longer waits behind — gives per-PR peak / matrix-band delta:
 
 | cap (fast/slow/carve) | per-PR peak (p50 / max) | matrix-band end delta (p50 / max) |
 | --- | --- | --- |
 | 2 / 2 / 2 — ⛔ rejected by invariant 1 (`ceil(10/2) = 5` waves) | 8 / 9 | +31.8 m / +38.5 m |
-| **3 / 3 / 3 (shipped)** | **9 / 12** | **+17.9 m / +23.2 m** |
+| **3 / 3 / 3 (shipped at #6744)** | **9 / 12** | **+17.9 m / +23.2 m** |
 | 4 / 4 / 3 — ⛔ rejected by invariant 2 (`sum = 11 > 12 - 3`) | 10 / 13 | +10.1 m / +14.4 m |
 | 5 / 3 / 3 — ⛔ rejected by invariant 2 (`sum = 11 > 12 - 3`) | 10 / 12 | +8.1 m / +9.6 m |
 | unset | 11 / 18 | 0 / 0 |
@@ -817,7 +819,7 @@ mirror case: `4 / 4 / 3` and `5 / 3 / 3` each hold 11 matrix slots, past `12 - 3
 invariant 2.
 
 **The accepted regression has two components, and only the run-level number judges it.** The slow
-matrix gains its second wave (`ceil(5/3)` = 2): one wave of the slow-leg wall is ~8.6 m on the
+matrix gained its second wave at #6744 (`ceil(5/3)` = 2; at #16443's 6 legs `ceil(6/3)` = 2): one wave of the slow-leg wall is ~8.6 m on the
 committed map's PROJECTION (`slow_wall_projection()`'s 8.59 m per leg, recomputed below — ⛔ not the
 measured p50, which the row above puts at 8.9 m; a projection is not a measurement and this file does
 not conflate them), so its band goes ~8.6 m → ~17.2 m (1 wave → 2), still narrower than
@@ -836,17 +838,16 @@ per-leg guideline: a guard that stopped at the per-leg share stayed GREEN while 
 double it, which is the false PASS a per-leg-share guard would let through — so the cap is a
 committed number that `tests/test_ci_selection.py::test_slow_shards_are_duration_packed_and_meet_the_wall_target`
 compares the projection against, not a number any test gets to opine. The fast
-matrix's band is pinned at `ceil(12/3)` = **4** waves at `fast_shards: 12` (#11576 raised it to 11)
-(it was `ceil(10/3)` = 4 at the 10-shard shape and `ceil(9/3)` = 3 at the 9-shard measurement) — exactly the 2–4 wave band invariant 1
+matrix's band is pinned at `ceil(16/4)` = **4** waves at `fast_shards: 16`, cap 4 (at #11576's 12 shards / cap 3 it was `ceil(12/3)` = 4; `ceil(10/3)` = 4 at 10 shards and `ceil(9/3)` = 3 at 9) — exactly the 2–4 wave band invariant 1
 protects, so the pin stays GREEN while the accounted regression grows by a wave. That matters for
 the arithmetic below: the `+17.9 m p50 / +23.2 m max` band delta was simulated on the 3-wave shape,
 so it is a LOWER bound on the shipped 4-wave one, not a measurement of it — re-derive before
 quoting it as the current figure. No saving is claimed on the runs where it took the full 4. The pair is what the simulation's **matrix-band end delta
 of +17.9 m p50 / +23.2 m max** (table above) records, and that — not the slow matrix's ~9 m in
 isolation — is the figure a keep-vs-rollback reading must use (see "The re-derivation cannot use
-per-job queue wait", below). Capping slow at
-5 to keep its single wave would put a PR's maximum **matrix** hold at 11 of 12 runners and fail
-invariant 2.
+per-job queue wait", below). At #16443 capping slow at
+6 to keep its single wave would put a PR's maximum **matrix** hold at 12 of 12 runners (4 + 6 + 2)
+and fail invariant 2.
 
 ⛔ **The clock this is judged on.** `cancel-in-progress` is keyed per PR (`refs/pull/N/merge`,
 §3), so a cap protects **other** PRs from this one. It does **not** make the capped PR finish
@@ -859,8 +860,8 @@ matrices**: `manifest-integrity`, `surface-guard` and `workflow-lint` carry no `
 and `test-concurrency-falkor`, `packs-compile`, `test-track-b`, `test-d14-hosted-api` and
 `test-record-postgres` need only `changes` — the same trigger the three matrices wait on.
 (`changes` is itself a fourth `needs:`-less job and is excluded from the 8 deliberately: the
-matrices wait on it, so it cannot overlap them.) On a full selection a PR therefore **requests 31
-jobs** (20 matrix legs + 11 non-matrix — the 12th, `canary-streak`, is `push`-gated), of which at
+matrices wait on it, so it cannot overlap them.) On a full selection a PR therefore **requests 36
+jobs** (25 matrix legs + 11 non-matrix — the 12th, `canary-streak`, is `push`-gated), of which at
 most **17 can be in flight at once** (9 capped matrix slots + the 8 eligible non-matrix). **The
 pool does not bound that** — it bounds only the subset that lands on it. `test` and
 `test-carve-out` ask for `ubuntu-latest`, and `test-slow` pins `ubuntu-24.04` — but on this repo
@@ -880,10 +881,11 @@ a fold is the one run this repo deliberately gives extra capacity to:
 `docs/ops/batch-integration.md` mechanism 3 ("CI priority for the fold") gives the fold's matrix
 rows their own runner class, and `tools/ci_selection.py::fast_matrix_include` states that
 exemption's scope in its own words — "A fold gets priority on the nine legs that carry the wall",
-the fast matrix's 10 shards minus the `canary_producer` row, which stays on the hosted label for the
-streak. Those nine are legs this cap bounds, so while the class seam is engaged (it is OFF by
+a #6744 comment written at the 10-shard shape (the fast matrix's shards minus the `canary_producer`
+row, which stays on the hosted label for the streak); at #16443's 16 shards that is 15 legs. Those
+15 are legs this cap bounds, so while the class seam is engaged (it is OFF by
 default: with `CI_FOLD_RUNNER_LABELS` unset every row resolves to its own runner) a fold with
-dedicated capacity for all 9 still runs them **4 at a time** (the fast matrix cap), and its own validation run carries the
+dedicated capacity for all 15 still runs them **4 at a time** (the fast matrix cap), and its own validation run carries the
 matrix-band delta above (+17.9 m p50 / +23.2 m max). This is recorded as a KNOWN COST of #6744, not
 as a decision that a fold run should be capped — the cap's justification ("no single PR may hold the
 pool") is a fairness bound between concurrent PRs, and a fold is not competing with them that way.
