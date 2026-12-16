@@ -329,6 +329,7 @@ from .projection import _FULLTEXT_INDEX_LABEL_FIELDS
 from .projection import _ANNOTATOR_PROPS as _ANNOTATOR_PROP_NAMES
 from .projection import _ENTITY_ID_PROP  # #3998: the write's own Source predicate
 from .projection import EVIDENCE_FOLD_KEY  # #10010: the dedup fold's record flag
+from .projection import _CANONICAL_ENTITY_LABELS, _ENTITY_MUTATION_STATE_OPS  # #16297 review 7: JSONL replay label matching
 from .graph_ops import counts_capture_ops  # #4282: the private capture door's
 from .graph_ops import phased  # #3359: per-capture graph-op accounting
 from .quota import (
@@ -14339,6 +14340,30 @@ def _cache_fold_denial_scope():
     return cache_fold_denial_scope()
 
 
+def _cache_fold_denial_scoped(fn):
+    """Wrap a write door so its CacheFoldDenial spans the whole call (#16297 review 7).
+
+    Decorator form (rather than a hand-placed ``with``) for the same reason as
+    ``_serialized_reading_event_write`` / ``_declares_apply_first_write_lane``:
+    the door's write region IS its body, and a re-indent would bury a one-line
+    semantic change under a mechanical one.
+
+    Re-entrant with an enclosing :func:`_cache_fold_denial_scope`
+    (``update_knowledge`` / ``create_entity`` already hold one): the nested
+    scope inherits the active verdict without re-consuming it, so a DIRECT
+    caller of ``_update_point`` / ``_update_entity`` / ``_create_entity`` keeps
+    ``has_cache_fold_denial() == True`` through ``_truth_store_value_rows``
+    while the scope's ``finally`` discards the verdict cleanly at exit.
+    """
+
+    @functools.wraps(fn)
+    def _scoped(*args, **kwargs):
+        with _cache_fold_denial_scope():
+            return fn(*args, **kwargs)
+
+    return _scoped
+
+
 def _raise_cache_fold_quota_exceeded(denial) -> None:
     """Fail closed with ``QuotaExceededError`` reconstructed from *denial* (#13829/#16385).
 
@@ -18467,11 +18492,40 @@ class TortoiseSDK:
         graphs), and otherwise scans the configured JSONL event log for missing
         IDs (embedded/local journaled deployments). Deleted nodes are excluded so
         genuine missing-endpoint refusals remain intact.
+
+        Returns ``{nid: (label, props)}`` — the FIRST matching label per id (the
+        historical first-label-wins contract). Callers that need EVERY label
+        sharing an id use :meth:`_lookup_nodes_by_label_in_record` directly.
+        """
+        by_label = self._lookup_nodes_by_label_in_record(
+            ids, labels=labels, first_per_id=True)
+        found: dict[str, tuple[str, dict]] = {}
+        for (_lbl, nid), props in by_label.items():
+            found[nid] = (_lbl, props)
+        return found
+
+    def _lookup_nodes_by_label_in_record(
+        self,
+        ids,
+        *,
+        labels: tuple[str, ...] = ("Point", "Subject", "Object", "Event"),
+        first_per_id: bool = False,
+    ) -> dict[tuple[str, str], dict]:
+        """Look up *ids* in the truth store, keyed by ``(label, id)`` (#16297 review 7).
+
+        The per-label view of the truth store: EVERY ``(label, nid)`` pair the
+        record proves, so a caller can retrieve all labels sharing an id without
+        a second probe. ``first_per_id=True`` folds to the FIRST matching label
+        per id (the ``_lookup_nodes_in_record`` contract), in ``labels`` order.
+
+        Zero new Postgres or Cypher door calls: the SAME doors
+        ``_lookup_nodes_in_record`` used (``record_serve.read_node`` / the Source
+        url lookup / the JSONL event log).
         """
         want = {str(i) for i in ids if isinstance(i, str) and i}
         if not want:
             return {}
-        found: dict[str, tuple[str, dict]] = {}
+        found: dict[tuple[str, str], dict] = {}
         # 1. Postgres record (authoritative + fail-closed when armed + tenant
         #    bound; never fall through to pre-cutover JSONL).
         pg_scope = self._pg_record_scope()
@@ -18511,8 +18565,9 @@ class TortoiseSDK:
                             props.setdefault("id", nid)
                             if label == "Event":
                                 props.setdefault("eventId", props["id"])
-                            found[nid] = (label, props)
-                            break
+                            found[(label, nid)] = props
+                            if first_per_id:
+                                break
             return found
         # 2. Local JSONL event log (embedded/journaled deployments)
         if not getattr(self, "_event_log_path", None):
@@ -18524,7 +18579,7 @@ class TortoiseSDK:
             "projection_version", "actor_user_id", "recorded_by",
             "_skos_inferred",
         }
-        replayed: dict[str, tuple[str, dict]] = {}
+        replayed: dict[tuple[str, str], dict] = {}
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
@@ -18542,14 +18597,21 @@ class TortoiseSDK:
                 if isinstance(pt, dict):
                     pid = pt.get("id")
                     if isinstance(pid, str) and pid in want:
-                        replayed[pid] = (
-                            "Point",
-                            {k: v for k, v in pt.items() if k != "operator"},
+                        _key = ("Point", pid)
+                        _props = {k: v for k, v in pt.items()
+                                  if k != "operator" and v is not None}
+                        # #16297 review 7: a creation re-emit MERGEs non-null
+                        # props onto the prior entry (matching `MERGE` /
+                        # `_apply_one`), never overwriting unconditionally.
+                        replayed[_key] = (
+                            {**replayed[_key], **_props}
+                            if _key in replayed else dict(_props)
                         )
             elif etype in ("PointRevised", "OperatorAnnotated"):
                 pid = ev.get("id")
-                if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
-                    cur = dict(replayed[pid][1])
+                _key = ("Point", pid)
+                if isinstance(pid, str) and _key in replayed:
+                    cur = dict(replayed[_key])
                     for k, v in ev.items():
                         if k in _envelope or k == "id":
                             continue
@@ -18571,43 +18633,56 @@ class TortoiseSDK:
                             cur.pop(k, None)
                         else:
                             cur[k] = v
-                    replayed[pid] = ("Point", cur)
+                    replayed[_key] = cur
             elif etype == "PointRetracted":
                 pid = ev.get("id")
-                if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
-                    cur = dict(replayed[pid][1])
+                _key = ("Point", pid)
+                if isinstance(pid, str) and _key in replayed:
+                    cur = dict(replayed[_key])
                     cur["status"] = "retracted"
                     if ev.get("valid_to") is not None:
                         cur["validTo"] = ev["valid_to"]
-                    replayed[pid] = ("Point", cur)
+                    replayed[_key] = cur
             elif etype == "PointSuperseded":
                 pid = ev.get("id")
-                if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
-                    cur = dict(replayed[pid][1])
+                _key = ("Point", pid)
+                if isinstance(pid, str) and _key in replayed:
+                    cur = dict(replayed[_key])
                     cur["status"] = "superseded"
                     cur["outdated"] = True
-                    replayed[pid] = ("Point", cur)
+                    replayed[_key] = cur
             elif etype == "PointInvalidated":
                 pid = ev.get("id")
-                if isinstance(pid, str) and pid in replayed and replayed[pid][0] == "Point":
-                    cur = dict(replayed[pid][1])
+                _key = ("Point", pid)
+                if isinstance(pid, str) and _key in replayed:
+                    cur = dict(replayed[_key])
                     cur["outdated"] = True
-                    replayed[pid] = ("Point", cur)
+                    replayed[_key] = cur
             elif etype == "PointsMerged":
                 for mid in ev.get("merge_ids") or ():
-                    replayed.pop(mid, None)
+                    replayed.pop(("Point", mid), None)
             elif etype == "ObjectRegistered":
                 oid = ev.get("id")
                 if isinstance(oid, str) and oid in want:
-                    props = {k: v for k, v in ev.items() if k not in _envelope}
-                    props.setdefault("id", oid)
-                    replayed[oid] = ("Object", props)
+                    _key = ("Object", oid)
+                    _props = {k: v for k, v in ev.items()
+                              if k not in _envelope and v is not None}
+                    _props.setdefault("id", oid)
+                    replayed[_key] = (
+                        {**replayed[_key], **_props}
+                        if _key in replayed else dict(_props)
+                    )
             elif etype == "SubjectAdded":
                 sid = ev.get("id")
                 if isinstance(sid, str) and sid in want:
-                    props = {k: v for k, v in ev.items() if k not in _envelope}
-                    props.setdefault("id", sid)
-                    replayed[sid] = ("Subject", props)
+                    _key = ("Subject", sid)
+                    _props = {k: v for k, v in ev.items()
+                              if k not in _envelope and v is not None}
+                    _props.setdefault("id", sid)
+                    replayed[_key] = (
+                        {**replayed[_key], **_props}
+                        if _key in replayed else dict(_props)
+                    )
             elif etype == "EventRecorded":
                 src_ev = ev.get("event") if isinstance(ev.get("event"), dict) else ev
                 eid = src_ev.get("id") or src_ev.get("eventId")
@@ -18624,23 +18699,29 @@ class TortoiseSDK:
                     props["id"] = eid or ev_id
                     props["eventId"] = ev_id or eid
                     for mk in matched:
-                        prev = replayed.get(mk)
-                        if prev is not None and prev[0] == "Event":
-                            merged = {**dict(prev[1]), **props}
+                        _key = ("Event", mk)
+                        prev = replayed.get(_key)
+                        if prev is not None:
+                            merged = {**dict(prev), **props}
                             if (src_ev.get("eventKind") is None
                                     and merged.get("eventKind") == "measurement"):
                                 merged["eventKind"] = "measurement"
-                            replayed[mk] = ("Event", merged)
+                            replayed[_key] = merged
                         else:
-                            replayed[mk] = ("Event", dict(props))
-            elif etype in ("DocumentCreated", "SourceCreated"):
+                            replayed[_key] = dict(props)
+            elif etype in ("DocumentCreated", "SourceCreated", "SourceVersioned"):
                 sid = ev.get("id")
                 surl = ev.get("url")
                 matched = [k for k in (sid, surl) if isinstance(k, str) and k in want]
                 if matched:
-                    props = {k: v for k, v in ev.items() if k not in _envelope}
+                    _props = {k: v for k, v in ev.items()
+                              if k not in _envelope and v is not None}
                     for mk in matched:
-                        replayed[mk] = ("Source", dict(props))
+                        _key = ("Source", mk)
+                        replayed[_key] = (
+                            {**replayed[_key], **_props}
+                            if _key in replayed else dict(_props)
+                        )
             elif etype == "EntityMutated":
                 nid = ev.get("id")
                 if isinstance(nid, str) and nid:
@@ -18662,10 +18743,10 @@ class TortoiseSDK:
                         _is_canonical = _canonical_lbl in (
                             "Point", "Object", "Subject", "Event", "Source")
                         _drop_keys = [
-                            rk for rk, (_rlbl, _rprops) in replayed.items()
+                            rk for rk, _rprops in replayed.items()
                             if (
-                                (not _is_canonical or _rlbl == _canonical_lbl)
-                                and (rk == nid
+                                (not _is_canonical or rk[0] == _canonical_lbl)
+                                and (rk[1] == nid
                                      or _rprops.get("id") == nid
                                      or _rprops.get("eventId") == nid
                                      or _rprops.get("url") == nid)
@@ -18673,16 +18754,29 @@ class TortoiseSDK:
                         ]
                         for _dk in _drop_keys:
                             replayed.pop(_dk, None)
-                    elif isinstance(ev.get("state"), dict):
+                    elif (op in _ENTITY_MUTATION_STATE_OPS
+                          and isinstance(ev.get("state"), dict)):
+                        _lbl = ev.get("label")
+                        _canonical_lbl = (
+                            str.__str__(_lbl)
+                            if isinstance(_lbl, str)
+                            else None
+                        )
+                        # #16297 review 7: a state op is KIND-scoped, matching
+                        # `_fold_entity_mutation` — a missing / non-canonical
+                        # label is a miss (no-op), never an id-wide merge.
+                        if _canonical_lbl not in _CANONICAL_ENTITY_LABELS:
+                            continue
                         _upd_keys = [
-                            rk for rk, (_rlbl, _rprops) in replayed.items()
-                            if rk == nid
-                            or _rprops.get("id") == nid
-                            or _rprops.get("eventId") == nid
-                            or _rprops.get("url") == nid
+                            rk for rk, _rprops in replayed.items()
+                            if rk[0] == _canonical_lbl
+                            and (rk[1] == nid
+                                 or _rprops.get("id") == nid
+                                 or _rprops.get("eventId") == nid
+                                 or _rprops.get("url") == nid)
                         ]
                         for _uk in _upd_keys:
-                            lbl, cur = replayed[_uk]
+                            cur = replayed[_uk]
                             # #16297 review 6: a `None` value in a state merge is
                             # a DELETE (`SET n += $state`), never a stored null —
                             # matching `_lookup_source_by_url_in_record`.
@@ -18692,11 +18786,20 @@ class TortoiseSDK:
                                     merged.pop(_sk, None)
                                 else:
                                     merged[_sk] = _sv
-                            replayed[_uk] = (lbl, merged)
+                            replayed[_uk] = merged
         label_set = set(labels)
-        for nid, (lbl, props) in replayed.items():
-            if lbl in label_set:
-                found[nid] = (lbl, props)
+        if first_per_id:
+            seen: set[str] = set()
+            for label in labels:
+                for (lbl, nid), props in replayed.items():
+                    if lbl != label or nid in seen:
+                        continue
+                    found[(lbl, nid)] = props
+                    seen.add(nid)
+        else:
+            for (lbl, nid), props in replayed.items():
+                if lbl in label_set:
+                    found[(lbl, nid)] = props
         return found
 
     def _truth_store_value_rows(self, node_id: str, *,
@@ -18710,27 +18813,35 @@ class TortoiseSDK:
         Returns ``{f":{lbl}": dict(props)}`` keyed by the SAME label spelling
         the value probes use (``probe_key[0]``), so a caller can supersede its
         FalkorDB rows for a label without a second probe. Uses zero new Cypher
-        or Postgres door calls: it only repackages ``_lookup_nodes_in_record`` /
+        or Postgres door calls: it only repackages ``_lookup_nodes_by_label_in_record`` /
         ``_lookup_source_by_url_in_record`` (which already consult the record).
         """
         if not isinstance(node_id, str) or not node_id:
             return {}
         nid = str.__str__(node_id)
-        has_unprojected = (
-            self._has_unprojected_jsonl_writes()
-            or _published_cache_fold_denial() is not None
-        )
-        if (not graph_rows_empty and not has_unprojected) or (
-                not has_unprojected and self._pg_record_scope() is None):
+        # #16297 review 7: `_has_unprojected_jsonl_writes` already asks the
+        # NON-consuming ``_has_pending_cache_fold_denial()`` — never the
+        # one-shot ``_published_cache_fold_denial()``, which would eat the
+        # verdict the write's own cache leg still has to honour.
+        has_unprojected = self._has_unprojected_jsonl_writes()
+        # Consult Postgres whenever it is armed (authoritative) — even when the
+        # derived graph already holds rows and no cache-skip is logged — so
+        # stale FalkorDB rows never shadow authoritative Postgres state.
+        # Without Postgres, fall back to local JSONL only when unprojected
+        # writes / a pending CacheFoldDenial make the graph stale.
+        # (`graph_rows_empty` is retained for the caller contract; it no longer
+        # gates the Postgres arm.)
+        if self._pg_record_scope() is None and not has_unprojected:
             return {}
-        found = self._lookup_nodes_in_record([nid], labels=labels)
+        found_by_label = self._lookup_nodes_by_label_in_record(
+            [nid], labels=labels)
         if "Source" in labels and not any(
-                lbl == "Source" for lbl, _ in found.values()):
+                lbl == "Source" for lbl, _ in found_by_label):
             src = self._lookup_source_by_url_in_record(nid)
             if src is not None:
-                found[nid] = ("Source", src)
+                found_by_label[("Source", nid)] = src
         out: dict[str, dict] = {}
-        for lbl, props in found.values():
+        for (lbl, _nid), props in found_by_label.items():
             if isinstance(props, dict):
                 out[f":{lbl}"] = dict(props)
         return out
@@ -28256,6 +28367,7 @@ class TortoiseSDK:
     @_serialized_reading_event_write
     @_declares_apply_first_write_lane("update_point")
     @derived_embedding.one_encode_scope
+    @_cache_fold_denial_scoped
     def _update_point(self, id: str, *, is_episodic: bool | None = None, **props) -> dict:
         """Update properties on an existing Point. Returns updated point dict.
 
@@ -63585,6 +63697,7 @@ class TortoiseSDK:
     # free (`derived_embedding.one_encode_scope`, whose docstring states the
     # per-label rule this comment must not contradict).
     @derived_embedding.one_encode_scope
+    @_cache_fold_denial_scoped
     def _create_entity(self, label: str, id_val: str, props: dict, event_type: str,
                        *, _skip_sanitize: bool = False,
                        is_episodic: bool | None = None,
@@ -65331,6 +65444,7 @@ class TortoiseSDK:
 
     @_serialized_reading_event_write
     @_declares_apply_first_write_lane("_update_entity")
+    @_cache_fold_denial_scoped
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (), **props) -> dict:
         if not isinstance(id_val, str):
             # #16297 review 6: a non-`str` id must reach a named refusal, never
@@ -67526,11 +67640,14 @@ class TortoiseSDK:
                                 if _rk_pt_cid_d:
                                     _pt_p["kindConceptId"] = _rk_pt_cid_d
                         if _pt_p:
-                            _pr_keys = keys_rendering_as(_pt_p, _PR_POINT_FIELDS)
-                            _pr_updates = {
-                                str.__str__(k) if isinstance(k, str) else k:
-                                    _pt_p[k] for k in _pr_keys
-                            }
+                            # #16297 review 7: key `_pr_updates` by the renderer
+                            # UNION (live `str(k)`), never by content
+                            # (`str.__str__(k)`) — a `str` subclass whose content
+                            # and `__str__` differ is filed by the writer under
+                            # `str(k)`, so content-keying would journal the wrong
+                            # name.
+                            _pr_updates = lifecycle_props_by_rendering(
+                                _pt_p, _PR_POINT_FIELDS)
                             _content_rendered = lifecycle_props_by_rendering(
                                 _pt_p, ("content",))
                             _pr_has_content = "content" in _content_rendered
@@ -67599,23 +67716,33 @@ class TortoiseSDK:
                             "Event": ("eventKind", "event_kind"),
                             "Source": ("sourceKind", "source_kind"),
                         }.get(_tlbl, ())
+                        # #16297 review 7: read kind props through the renderer
+                        # UNION, never a raw `_mk_d in _lp` hash test — a `str`
+                        # subclass key is filed under `str(k)` by the writer.
+                        _kind_rendered = lifecycle_props_by_rendering(_lp, _mk_tuple)
+                        _kcid_rendered = lifecycle_props_by_rendering(
+                            _lp, ("kindConceptId", "kind_concept_id"))
+                        _rk_d = None
                         for _mk_d in _mk_tuple:
-                            if (_mk_d in _lp and "kindConceptId" not in _lp
-                                    and "kind_concept_id" not in _lp):
-                                _rk_d = _lp.get(_mk_d)
-                                if isinstance(_rk_d, str) and _rk_d.strip():
-                                    _rk_cid_d = self._resolve_sdk_kind_concept_id(
-                                        _rk_d, entity_label=_tlbl,
-                                    )
-                                    if _rk_cid_d:
-                                        _lp["kindConceptId"] = _rk_cid_d
+                            if _mk_d in _kind_rendered:
+                                _rk_d = _kind_rendered[_mk_d]
                                 break
-                        if (_tlbl == "Source"
-                                and ("documentKind" in _lp or "document_kind" in _lp)
-                                and "genreConceptId" not in _lp
-                                and "genre_concept_id" not in _lp):
-                            _dg_d = _lp.get("documentKind") or _lp.get("document_kind")
-                            if isinstance(_dg_d, str) and _dg_d.strip():
+                        if (_rk_d is not None and not _kcid_rendered
+                                and isinstance(_rk_d, str) and _rk_d.strip()):
+                            _rk_cid_d = self._resolve_sdk_kind_concept_id(
+                                _rk_d, entity_label=_tlbl,
+                            )
+                            if _rk_cid_d:
+                                _lp["kindConceptId"] = _rk_cid_d
+                        if _tlbl == "Source":
+                            _doc_rendered = lifecycle_props_by_rendering(
+                                _lp, ("documentKind", "document_kind"))
+                            _genre_rendered = lifecycle_props_by_rendering(
+                                _lp, ("genreConceptId", "genre_concept_id"))
+                            _dg_d = (_doc_rendered.get("documentKind")
+                                     or _doc_rendered.get("document_kind"))
+                            if (_dg_d is not None and not _genre_rendered
+                                    and isinstance(_dg_d, str) and _dg_d.strip()):
                                 _dg_cid_d = self._resolve_sdk_kind_concept_id(
                                     _dg_d, entity_label="Document",
                                 )
@@ -67639,10 +67766,12 @@ class TortoiseSDK:
                         _merged_e = dict(_tbase)
                         _merged_e.setdefault("id", _tjid)
                         for _k, _v in _lp.items():
+                            _norm_k = (str.__str__(_k)
+                                       if isinstance(_k, str) else _k)
                             if _v is None:
-                                _merged_e.pop(_k, None)
+                                _merged_e.pop(_norm_k, None)
                             else:
-                                _merged_e[_k] = _v
+                                _merged_e[_norm_k] = _v
                         if _ue_result is None:
                             _ue_result = _merged_e
                 if _ue_result is not None:

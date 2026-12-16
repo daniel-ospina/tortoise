@@ -145,6 +145,10 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
         return str.__str__(value) if isinstance(value, str) else None
 
     state: dict | None = None
+    # #16297 review 7: id↔url linkage keys for a `:Source` once matched, so a
+    # later `SourceVersioned` / `EntityMutated` addressed by url links back to
+    # the same Source (matching `sdk._lookup_source_by_url_in_record`).
+    _src_keys: set[str] = set()
     for rec in records:
         if not isinstance(rec, dict):
             continue
@@ -209,8 +213,14 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                 pid = rec.get("id")
                 if pid != entity_id:
                     continue
-                state = {k: v for k, v in rec.items()
-                         if k in _READING_VALUE_PROBE_COLUMNS and v is not None}
+                # #16297 review 7: a creation re-emit MERGEs non-null value
+                # columns onto the prior state (matching `_apply_one`), never
+                # overwriting unconditionally.
+                if state is None:
+                    state = {}
+                for k, v in rec.items():
+                    if k in _READING_VALUE_PROBE_COLUMNS and v is not None:
+                        state[k] = v
             elif rtype in ("PointRevised", "OperatorAnnotated"):
                 if rec.get("id") != entity_id or state is None:
                     continue
@@ -254,12 +264,44 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
             if rtype in ("ObjectRegistered", "SubjectAdded", "DocumentCreated",
                          "SourceCreated", "SourceVersioned"):
                 rid = rec.get("id")
-                if rid != entity_id:
+                if label == "Source":
+                    from tortoise.source_identity import normalize_source_url
+                    surl = rec.get("url") or (
+                        rid if rtype == "DocumentCreated" else None)
+                    canon = (normalize_source_url(surl)
+                             if isinstance(surl, str) and surl else None)
+                    entity_canon = (normalize_source_url(entity_id)
+                                    if isinstance(entity_id, str) and entity_id
+                                    else None)
+                    ev_keys = {k for k in (rid, surl, canon)
+                               if isinstance(k, str) and k}
+                    # #16297 review 7: resolve a Source across id / url /
+                    # canonical url, with id↔url linkage — matching
+                    # `sdk._lookup_source_by_url_in_record`.
+                    is_match = (
+                        entity_id in ev_keys
+                        or (entity_canon is not None and entity_canon in ev_keys)
+                        or entity_id in _src_keys
+                        or (entity_canon is not None and entity_canon in _src_keys)
+                    )
+                    if not is_match:
+                        continue
+                    _src_keys |= ev_keys
+                elif rid != entity_id:
                     continue
-                state = {k: v for k, v in rec.items()
-                         if k in _READING_VALUE_PROBE_COLUMNS and v is not None}
+                if state is None:
+                    state = {}
+                for k, v in rec.items():
+                    if k in _READING_VALUE_PROBE_COLUMNS and v is not None:
+                        state[k] = v
             elif rtype == "EntityMutated":
-                if rec.get("id") != entity_id:
+                if label == "Source":
+                    nid = rec.get("id")
+                    if not isinstance(nid, str) or not nid:
+                        continue
+                    if nid != entity_id and nid not in _src_keys:
+                        continue
+                elif rec.get("id") != entity_id:
                     continue
                 op = rec.get("op")
                 if op == "delete":
@@ -269,6 +311,8 @@ def _journal_entity_value_state(log, entity_id: str, label: str) -> dict | None:
                             or _lbl_content(rec.get("label"))
                             not in _CANONICAL_ENTITY_LABELS):
                         state = None
+                        if label == "Source":
+                            _src_keys = set()
                     continue
                 if _lbl_content(rec.get("label")) != label:
                     continue
@@ -2155,7 +2199,8 @@ class EventAPI:
                     quantity_view_after_update(stored, props), door=door)
 
     def _refuse_entity_quantity_state_op(self, state: dict, record_map: dict, *,
-                                         door: str) -> None:
+                                         door: str,
+                                         degrade_read: bool = False) -> None:
         """Refuse a state op that would leave a malformed quantity on a node.
 
         The reading-value gate covers `:Event`; this covers the OTHER canonical
@@ -2164,8 +2209,13 @@ class EventAPI:
         member) on a node carrying a well-formed quantity strips one third of
         the value, so the RESULTING node state is graded (stored ∪ patch)
         through the same `quantity_view_after_update` predicate the SDK doors
-        use. A non-canonical label folds as a miss (no node write), and a
-        graph-less journal-only seam has no node to grade, so both abstain.
+        use. A non-canonical label folds as a miss (no node write). A
+        graph-less seam reconstructs the stored quantity from the journal
+        (``_journal_entity_value_state``), never abstains silently.
+
+        ``degrade_read`` is the eager ``emit_belief`` posture: on a transient
+        graph-read failure it falls back to the journal before withholding,
+        matching ``_refuse_reading_value_write``.
         """
         if not isinstance(state, dict) or not any(
                 key in state for key in QUANTITY_VALUE_FIELDS):
@@ -2199,12 +2249,23 @@ class EventAPI:
                     "RETURN n.quantityMinor, n.quantityExponent, n.unit",
                     params={"id": rid}).result_set
             except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
-                # Fail CLOSED, matching the reading-value gate: an unreadable
-                # stored quantity state must not admit a one-sided strip.
-                raise ReadingValueImmutableError(
-                    f"prior quantity state cannot be established at `{door}` "
-                    f"({exc}) — withholding the edit"
-                ) from exc
+                prior = None
+                if degrade_read:
+                    # #16297 review 7: `degrade_read` is the eager `emit_belief`
+                    # posture — fall back to the journal (the reconstruction
+                    # source) before withholding.
+                    try:
+                        prior = _journal_entity_value_state(_log, rid, node_label)
+                    except ReadingValueImmutableError:
+                        raise
+                if prior is None:
+                    # Fail CLOSED, matching the reading-value gate: an unreadable
+                    # stored quantity state must not admit a one-sided strip.
+                    raise ReadingValueImmutableError(
+                        f"prior quantity state cannot be established at `{door}` "
+                        f"({exc}) — withholding the edit"
+                    ) from exc
+                stored_states.append(prior)
             else:
                 for row in rows:
                     stored = {
@@ -3218,7 +3279,8 @@ class EventAPI:
                     degrade_read=True)
             else:
                 self._refuse_entity_quantity_state_op(
-                    _state, payload, door="EventAPI.emit_belief")
+                    _state, payload, door="EventAPI.emit_belief",
+                    degrade_read=True)
         # #16297 review 3: a `PointRevised` through this door can edit a
         # `:Point` reading's value in place (or strip one third of a stored
         # quantity) — refuse it eagerly, before the best-effort `except` below
