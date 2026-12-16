@@ -28,7 +28,7 @@ ONE request (`DELETE /actions/runs/{id}`), and the run listing takes a `created=
 filter, so the work is proportional to RUNS (thousands), not to artifacts (hundreds of
 thousands). That is the difference between work proportional to RUNS (thousands of
 requests) and work proportional to ARTIFACTS (hundreds of thousands) — the duration it
-implies is derived ONCE, in `docs/ops/ci-storage-retention.md` §4 (~12 days on the repo
+implies is derived ONCE, in `docs/ops/ci-storage-retention.md` §4 (~16 days on the repo
 token's 1,000 requests/hour), and deliberately not restated here, so the two cannot
 contradict each other again.
 
@@ -149,9 +149,10 @@ DEFAULT_RUN_KEEP_DAYS = 7
 #: documented limit, NOT the 5,000/hour a PAT gets, and this tool is normally run with the
 #: repo token. A pass stops here so it cannot burn the whole bucket and starve every other
 #: job in the repo that draws on `github.token` (`python-ci.yml`'s canary-streak does).
-#: README: two passes an hour at 400 is ~800 requests/hour ≈ 80 % of the bucket.
+#: README: two passes an hour at 300 is ~600 run deletes/hour + listings ≈ 650
+#: requests/hour, leaving ~35 % headroom on the 1,000 req/hour bucket.
 #: `truncated: true` in the report means there is more to do — re-run.
-DEFAULT_MAX_DELETES = 400
+DEFAULT_MAX_DELETES = 300
 #: Never evict below this many caches, nor one touched inside this window: a live job's
 #: restored cache must not be pulled out from under it to hit a byte target.
 DEFAULT_CACHE_KEEP_MIN = 40
@@ -307,12 +308,7 @@ def _request(
             # CREDENTIAL 403 just spends budget, but bucketing a rate-limit 403 with it
             # aborts a drain that was working — the BODY is the discriminator, so only a
             # rate-limit refusal is retried.
-            detail = (raw or "").lower()
-            if (
-                exc.code == 403
-                and ("rate limit" in detail or "abuse" in detail)
-                and attempt < retries
-            ):
+            if _is_rate_limit(exc.code, payload) and attempt < retries:
                 attempt += 1
                 # ⛔ GitHub's own guidance for a secondary limit: wait AT LEAST A MINUTE
                 # (or honour `retry-after`, which wins when present). Backing off at 5 s
@@ -350,6 +346,28 @@ def _message(payload: object) -> str:
     if isinstance(payload, dict):
         return str(payload.get("message") or payload)[:300]
     return str(payload)[:300]
+
+
+def _is_rate_limit(status: int, payload: object) -> bool:
+    """Whether an API answer is a rate limit rather than a credential/permission refusal.
+
+    GitHub returns **429** for a primary limit and **403** with a body naming either
+    "rate limit" or "abuse" for primary/secondary limits. A credential 403 ("forbidden",
+    "Resource not accessible by integration") must NOT be classified as a rate limit: it
+    is a real refusal the caller has to fix, not a soft stop.
+    """
+    if status == 429:
+        return True
+    if status != 403:
+        return False
+    text = _message(payload).lower()
+    if "rate limit" in text or "abuse" in text:
+        return True
+    try:
+        serialized = json.dumps(payload, default=str).lower()
+    except (TypeError, ValueError):
+        serialized = ""
+    return "rate limit" in serialized or "abuse" in serialized
 
 
 def _repo_slug(explicit: str | None) -> str:
@@ -474,6 +492,8 @@ def prune_runs(
     page = 1
     truncated = False
     deadline_hit = False
+    rate_limited = False
+    rate_limit_detail: str | None = None
 
     while deleted + len(failures) < max_deletes:
         # ⛔ The CLOCK, not only the count (see `DEFAULT_MAX_SECONDS`). Returning with
@@ -516,6 +536,8 @@ def prune_runs(
                     truncated,
                     failures,
                     skipped_open_pr=skipped_open_pr,
+                    rate_limited=rate_limited,
+                    rate_limit_detail=rate_limit_detail,
                 ),
             )
         # ⛔ A 200 whose LISTING KEY is missing is schema drift, not "nothing left to
@@ -537,6 +559,8 @@ def prune_runs(
                     truncated,
                     failures,
                     skipped_open_pr,
+                    rate_limited=rate_limited,
+                    rate_limit_detail=rate_limit_detail,
                 ),
             )
         runs = payload.get("workflow_runs") or []
@@ -601,6 +625,14 @@ def prune_runs(
                     # expired it). That is the goal state, not a failure.
                     deleted += 1
                     page_deletes += 1
+                elif _is_rate_limit(rc, body):
+                    # ⛔ Bounded soft-stop: retries are exhausted, so hammering the same
+                    # bucket only burns budget and produces a red tick. Record the stop,
+                    # keep what this pass already deleted, and break out of BOTH loops.
+                    truncated = True
+                    rate_limited = True
+                    rate_limit_detail = f"HTTP {rc}: {_message(body)}"
+                    break
                 else:
                     failures.append({"run": run.get("id"), "status": rc, "message": _message(body)})
             if deleted + len(failures) >= max_deletes:
@@ -631,6 +663,8 @@ def prune_runs(
         failures,
         skipped_open_pr=skipped_open_pr,
         deadline_hit=deadline_hit,
+        rate_limited=rate_limited,
+        rate_limit_detail=rate_limit_detail,
     )
 
 
@@ -645,6 +679,8 @@ def _runs_report(
     failures: list,
     skipped_open_pr: int = 0,
     deadline_hit: bool = False,
+    rate_limited: bool = False,
+    rate_limit_detail: str | None = None,
 ) -> dict:
     """ONE report shape, used by the normal return AND the mid-pass refusal.
 
@@ -664,6 +700,8 @@ def _runs_report(
         "skipped_open_pr": skipped_open_pr,
         "truncated": truncated,
         "deadline_hit": deadline_hit,
+        "rate_limited": rate_limited,
+        "rate_limit_detail": rate_limit_detail,
         "failures": failures[:10],
         "failure_count": len(failures),
     }
@@ -773,6 +811,9 @@ def prune_caches(
             "candidates": 0,
             "projected_bytes": None,
             "deadline_hit": True,
+            "truncated": False,
+            "rate_limited": False,
+            "rate_limit_detail": None,
         }
     report = {
         "scope": "caches",
@@ -798,6 +839,9 @@ def prune_caches(
         # the operator's readout every 30 minutes forever, indistinguishable from
         # "the field did not report".
         "projected_bytes": usage,
+        "truncated": False,
+        "rate_limited": False,
+        "rate_limit_detail": None,
     }
     if usage <= target_bytes:
         return report
@@ -884,6 +928,11 @@ def prune_caches(
                 report["deadline_hit"] = True
                 break
             if rc not in (200, 204, 404):
+                if _is_rate_limit(rc, body):
+                    report["rate_limited"] = True
+                    report["truncated"] = True
+                    report["rate_limit_detail"] = f"HTTP {rc}: {_message(body)}"
+                    break
                 report["failures"].append(
                     {"key": candidate.get("key"), "status": rc, "message": _message(body)}
                 )
@@ -947,6 +996,8 @@ def prune_packages(
         "keep": keep,
         "deadline_hit": False,
         "truncated": False,
+        "rate_limited": False,
+        "rate_limit_detail": None,
         "packages": [],
         "deleted": 0,
         "dry_run": not apply,
@@ -1038,6 +1089,7 @@ def prune_packages(
             "failure_count": 0,
         }
         pkg_deadline = False
+        pkg_rate_limited = False
         for index, version in enumerate(ordered):
             # ⛔ Per VERSION, not per package. This is the only scope with no delete cap,
             # so the clock is its only bound; checked once per package it overshot the
@@ -1076,6 +1128,12 @@ def prune_packages(
                 break
             if rc in (204, 200, 404):
                 entry["deleted"] += 1
+            elif _is_rate_limit(rc, body):
+                report["rate_limited"] = True
+                report["truncated"] = True
+                report["rate_limit_detail"] = f"HTTP {rc}: {_message(body)}"
+                pkg_rate_limited = True
+                break
             else:
                 entry["failure_count"] += 1
                 failures.append(
@@ -1090,14 +1148,18 @@ def prune_packages(
         # refused, its list was cut at the enumeration bound, or it completed.
         if pkg_deadline:
             entry["status"] = "deadline"
-        elif entry["failure_count"]:
+        elif entry["failure_count"] > 0:
             entry["status"] = f"failed({entry['failure_count']})"
+        elif pkg_rate_limited:
+            entry["status"] = "rate_limited"
         elif pkg_truncated:
             entry["status"] = "truncated"
         else:
             entry["status"] = "ok"
         report["packages"].append(entry)
         report["deleted"] += entry["deleted"]
+        if report["rate_limited"]:
+            break
     report["failures"] = failures[:10]
     report["failure_count"] = len(failures)
     return report
@@ -1148,6 +1210,7 @@ def _emit(report: dict) -> None:
             f"examined={runs.get('examined')} {verb}={runs.get('deleted')} "
             f"skipped-incomplete={runs.get('skipped_incomplete')}"
             f"{' TRUNCATED (re-run)' if runs.get('truncated') else ''}"
+            f"{' RATE LIMITED (re-run)' if runs.get('rate_limited') else ''}"
             f"{' DEADLINE hit' if runs.get('deadline_hit') else ''}"
         )
     caches = report.get("caches")
@@ -1158,6 +1221,7 @@ def _emit(report: dict) -> None:
             f"{'would evict' if caches.get('dry_run') else 'evicted'}={caches.get('evicted')} "
             f"freed={caches.get('freed_bytes')}"
             f"{' UNDER TARGET (nothing to do)' if caches.get('under_target') else ''}"
+            f"{' RATE LIMITED (re-run)' if caches.get('rate_limited') else ''}"
             f"{' DEADLINE hit' if caches.get('deadline_hit') else ''}"
         )
         # ⛔ `floor_blocked` is a state an operator has to be TOLD about, not one the report
@@ -1184,6 +1248,7 @@ def _emit(report: dict) -> None:
             print(
                 f"package: {entry['package']} versions={entry.get('versions', 0)}"
                 f"{' TRUNCATED (re-run)' if entry.get('truncated') else ''} "
+                f"{' RATE LIMITED (re-run)' if entry.get('status') == 'rate_limited' else ''}"
                 f"{'would delete' if packages.get('dry_run') else 'deleted'}"
                 f"={entry.get('deleted', 0)} status={entry.get('status') or 'UNKNOWN'}"
             )
@@ -1198,9 +1263,33 @@ def _emit(report: dict) -> None:
         # looking for a tail that was never the reason.
         if packages.get("truncated") and not packages.get("deadline_hit"):
             print("package: enumeration TRUNCATED at the page bound (re-run)")
+        if packages.get("rate_limited"):
+            print(f"package: RATE LIMITED (re-run) — {packages.get('rate_limit_detail')}")
         if packages.get("deadline_hit"):
             print("package: DEADLINE hit — pass returned early with its report")
-    for scope, body in report.get("unmeasured", {}).items():
+
+
+def _emit_diagnostics(report: dict) -> None:
+    """Failure/unmeasured details to stderr — also under --json, job logs are where
+    an operator looks first (stdout stays pure JSON for the caller that parses it)."""
+    for scope in ("runs", "caches", "packages"):
+        body = report.get(scope) or {}
+        if not isinstance(body, dict):
+            continue
+        for failure in (body.get("failures") or [])[:5]:
+            if not isinstance(failure, dict):
+                continue
+            ident = failure.get("run")
+            if ident is None:
+                ident = failure.get("key")
+            if "version" in failure:
+                pkg = failure.get("package")
+                ident = f"{pkg}:{failure.get('version')}" if pkg else failure.get("version")
+            print(
+                f"FAILED {scope} {ident}: HTTP {failure.get('status')}: {failure.get('message')}",
+                file=sys.stderr,
+            )
+    for scope, body in (report.get("unmeasured") or {}).items():
         print(f"UNMEASURED {scope}: {body}", file=sys.stderr)
 
 
@@ -1388,6 +1477,8 @@ def main(argv: list[str] | None = None) -> int:
     if failures:
         exit_code = 1
 
+    if failures or report.get("unmeasured"):
+        _emit_diagnostics(report)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:

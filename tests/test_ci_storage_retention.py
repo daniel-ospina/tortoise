@@ -1364,3 +1364,437 @@ class TestExitCodes:
         with pytest.raises(SystemExit) as exc:
             P.main(["--repo", "o/r", "--scope", "runs", flag, value])
         assert exc.value.code == 2
+
+
+# ── 7. bounded rate-limit soft-stop + job-log diagnostics (#16425) ───────────
+
+
+class TestRateLimitSoftStop:
+    @pytest.mark.parametrize(
+        "status,payload,expected",
+        [
+            (429, {"message": "Too Many Requests"}, True),
+            (403, {"message": "API rate limit exceeded"}, True),
+            (403, {"message": "You have exceeded a secondary rate limit"}, True),
+            (403, {"message": "abuse detection mechanism"}, True),
+            (403, {"message": "Resource not accessible by integration"}, False),
+            (403, {"message": "forbidden"}, False),
+            (409, {"message": "conflict"}, False),
+            (422, {"message": "Validation Failed"}, False),
+            (500, {"message": "server error"}, False),
+            (0, {"message": "transport: timed out"}, False),
+        ],
+    )
+    def test_the_rate_limit_discriminator(self, status, payload, expected):
+        assert P._is_rate_limit(status, payload) is expected
+
+    @pytest.mark.parametrize(
+        "status,message",
+        [
+            (403, "API rate limit exceeded for user"),
+            (403, "You have exceeded a secondary rate limit"),
+            (403, "You have triggered an abuse detection mechanism"),
+            (429, "Too Many Requests"),
+        ],
+    )
+    def test_a_rate_limited_run_delete_soft_stops_and_keeps_earlier_deletions(
+        self, gateway, monkeypatch, status, message
+    ):
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        gw = gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {
+                        "workflow_runs": [
+                            _run(1, "completed", "2026-11-01T00:00:00Z"),
+                            _run(2, "completed", "2026-11-02T00:00:00Z"),
+                            _run(3, "completed", "2026-11-03T00:00:00Z"),
+                        ]
+                    },
+                ),
+                ("DELETE", "/actions/runs/2"): (status, {"message": message}),
+            }
+        )
+        report = P.prune_runs("o/r", token="t", keep_days=7, apply=True, max_deletes=10)
+        assert report["deleted"] == 1
+        assert report["truncated"] is True
+        assert report["rate_limited"] is True
+        assert report["rate_limit_detail"] == f"HTTP {status}: {message}"
+        assert report["failure_count"] == 0
+        assert gw.deletes() == [
+            "/repos/o/r/actions/runs/1",
+            "/repos/o/r/actions/runs/2",
+        ], "a rate-limited DELETE must stop the pass — run 3 is never attempted"
+        assert not gw.deletes("/actions/runs/3")
+        listings = [p for m, p in gw.calls if m == "GET" and "/actions/runs" in p]
+        assert len(listings) == 1, "no further listing pages after the soft-stop"
+
+    def test_a_rate_limited_run_sweep_exits_0_with_counters(self, gateway, monkeypatch, capsys):
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {
+                        "workflow_runs": [
+                            _run(1, "completed", "2026-11-01T00:00:00Z"),
+                            _run(2, "completed", "2026-11-02T00:00:00Z"),
+                        ]
+                    },
+                ),
+                ("DELETE", "/actions/runs/2"): (
+                    403,
+                    {"message": "API rate limit exceeded"},
+                ),
+            }
+        )
+        monkeypatch.setenv("GH_TOKEN", "t")
+        rc = P.main(["--repo", "o/r", "--scope", "runs", "--apply", "--json"])
+        assert rc == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["runs"]["deleted"] == 1
+        assert report["runs"]["rate_limited"] is True
+
+    def test_retry_exhaustion_on_a_rate_limited_delete_soft_stops_without_hammering(
+        self, monkeypatch
+    ):
+        import contextlib
+        import io
+        import urllib.error
+
+        sleeps: list[float] = []
+        monkeypatch.setattr(P, "_SLEEP", lambda seconds: sleeps.append(seconds))
+        delete_2 = {"n": 0}
+        listings = {"n": 0}
+
+        class _Resp:
+            def __init__(self, status, payload):
+                self.status = status
+                self._body = json.dumps(payload).encode()
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            url = req.full_url
+            if "/pulls" in url:
+                return _Resp(200, [])
+            if req.get_method() == "DELETE":
+                if url.endswith("/2"):
+                    delete_2["n"] += 1
+                    raise urllib.error.HTTPError(
+                        url,
+                        403,
+                        "Forbidden",
+                        {},
+                        io.BytesIO(b'{"message": "API rate limit exceeded"}'),
+                    )
+                return _Resp(204, {})
+            if "/actions/runs" in url:
+                listings["n"] += 1
+            return _Resp(
+                200,
+                {
+                    "workflow_runs": [
+                        _run(1, "completed", "2026-11-01T00:00:00Z"),
+                        _run(2, "completed", "2026-11-02T00:00:00Z"),
+                    ]
+                },
+            )
+
+        monkeypatch.setattr(P.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setenv("GH_TOKEN", "t")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            rc = P.main(["--repo", "o/r", "--scope", "runs", "--apply", "--json"])
+        assert rc == 0
+        runs = json.loads(buffer.getvalue())["runs"]
+        assert runs["deleted"] == 1
+        assert runs["failure_count"] == 0
+        assert runs["rate_limited"] is True and runs["truncated"] is True
+        assert "403" in runs["rate_limit_detail"]
+        assert "rate limit" in runs["rate_limit_detail"]
+        assert delete_2["n"] == 3, "2 retries + the original attempt, then soft-stop"
+        assert sleeps.count(60.0) == 2
+        assert listings["n"] == 1, "no further listing pages after the soft-stop"
+
+    @pytest.mark.parametrize(
+        "status,message",
+        [
+            (403, "Resource not accessible by integration"),
+            (403, "forbidden"),
+            (409, "conflict"),
+            (422, "Validation Failed"),
+            (500, "server error"),
+        ],
+    )
+    def test_a_non_rate_limit_run_delete_refusal_still_fails(
+        self, gateway, monkeypatch, status, message
+    ):
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {"workflow_runs": [_run(1, "completed", "2026-11-01T00:00:00Z")]},
+                ),
+                ("DELETE", "/actions/runs/1"): (status, {"message": message}),
+            }
+        )
+        report = P.prune_runs("o/r", token="t", keep_days=7, apply=True)
+        assert report["failure_count"] == 1
+        assert report["rate_limited"] is False
+        assert report["rate_limit_detail"] is None
+        assert report["failures"] == [{"run": 1, "status": status, "message": message}]
+
+    def test_a_refused_run_delete_still_exits_1(self, gateway, monkeypatch, capsys):
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {"workflow_runs": [_run(1, "completed", "2026-11-01T00:00:00Z")]},
+                ),
+                ("DELETE", "/actions/runs/1"): (403, {"message": "forbidden"}),
+            }
+        )
+        monkeypatch.setenv("GH_TOKEN", "t")
+        rc = P.main(["--repo", "o/r", "--scope", "runs", "--apply", "--json"])
+        assert rc == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["runs"]["rate_limited"] is False
+        assert report["runs"]["failure_count"] == 1
+
+    def test_a_rate_limited_cache_delete_soft_stops(self, gateway, monkeypatch):
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        entries = [
+            _cache(1, "big", 6 * 1024**3, OLD),
+            _cache(2, "mid", 5 * 1024**3, OLD),
+        ]
+        gw = gateway(
+            {
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": 11 * 1024**3, "active_caches_count": 3},
+                ),
+                ("GET", "/actions/caches"): (200, {"actions_caches": entries}),
+                ("DELETE", "/actions/caches/2"): (
+                    403,
+                    {"message": "API rate limit exceeded"},
+                ),
+            }
+        )
+        report = P.prune_caches("o/r", token="t", apply=True, target_bytes=1, keep_min=1)
+        assert report["evicted"] == 1
+        assert report["truncated"] is True
+        assert report["rate_limited"] is True
+        assert report["rate_limit_detail"] == "HTTP 403: API rate limit exceeded"
+        assert report["failure_count"] == 0
+        assert gw.deletes("/actions/caches/") == [
+            "/repos/o/r/actions/caches/1",
+            "/repos/o/r/actions/caches/2",
+        ]
+
+    def test_a_non_rate_limit_cache_delete_refusal_still_fails(self, gateway, monkeypatch):
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        gateway(
+            {
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": 11 * 1024**3, "active_caches_count": 3},
+                ),
+                ("GET", "/actions/caches"): (
+                    200,
+                    {"actions_caches": [_cache(1, "big", 6 * 1024**3, OLD)]},
+                ),
+                ("DELETE", "/actions/caches/1"): (409, {"message": "conflict"}),
+            }
+        )
+        report = P.prune_caches("o/r", token="t", apply=True, target_bytes=1, keep_min=1)
+        assert report["evicted"] == 0
+        assert report["failure_count"] == 1
+        assert report["rate_limited"] is False
+        assert report["truncated"] is False
+        assert report["failures"][0]["status"] == 409
+
+    def _pkg_version(self, vid, created):
+        return {"id": vid, "created_at": created, "metadata": {"container": {"tags": []}}}
+
+    def test_a_rate_limited_package_delete_soft_stops(self, gateway, monkeypatch):
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        versions = [
+            self._pkg_version(1, "2026-12-10T00:00:00Z"),
+            self._pkg_version(2, "2026-12-09T00:00:00Z"),
+            self._pkg_version(3, "2026-12-08T00:00:00Z"),
+        ]
+        gw = gateway(
+            {
+                ("GET", "/packages/container/img/versions"): (200, versions),
+                ("DELETE", "/versions/2"): (429, {"message": "Too Many Requests"}),
+            }
+        )
+        report = P.prune_packages("o/r", token="t", packages=["img"], keep=1, apply=True)
+        entry = report["packages"][0]
+        assert report["rate_limited"] is True
+        assert report["truncated"] is True
+        assert report["rate_limit_detail"] == "HTTP 429: Too Many Requests"
+        assert report["failure_count"] == 0
+        assert entry["failure_count"] == 0
+        assert entry["status"] == "rate_limited"
+        assert entry["deleted"] == 0
+        assert gw.deletes("/versions/") == ["/users/o/packages/container/img/versions/2"]
+
+    def test_a_package_failure_before_rate_limit_is_not_masked(self, gateway, monkeypatch):
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        versions = [
+            self._pkg_version(1, "2026-12-10T00:00:00Z"),
+            self._pkg_version(2, "2026-12-09T00:00:00Z"),
+            self._pkg_version(3, "2026-12-08T00:00:00Z"),
+        ]
+        gw = gateway(
+            {
+                ("GET", "/packages/container/img/versions"): (200, versions),
+                ("DELETE", "/versions/2"): (403, {"message": "forbidden"}),
+                ("DELETE", "/versions/3"): (429, {"message": "Too Many Requests"}),
+            }
+        )
+        report = P.prune_packages("o/r", token="t", packages=["img"], keep=1, apply=True)
+        entry = report["packages"][0]
+        assert report["rate_limited"] is True
+        assert report["failure_count"] == 1
+        assert entry["failure_count"] == 1
+        assert entry["status"] == "failed(1)", "a real refusal must not be masked as rate_limited"
+        assert len(gw.deletes("/versions/")) == 2
+
+    def test_emit_marks_rate_limited_scopes(self, capsys):
+        P._emit(
+            {
+                "runs": {
+                    "cutoff": "c",
+                    "keep_days": 7,
+                    "examined": 1,
+                    "deleted": 0,
+                    "dry_run": False,
+                    "skipped_incomplete": 0,
+                    "truncated": True,
+                    "rate_limited": True,
+                },
+                "caches": {
+                    "usage_bytes": 1,
+                    "target_bytes": 1,
+                    "over_by_bytes": 0,
+                    "evicted": 0,
+                    "freed_bytes": 0,
+                    "dry_run": False,
+                    "under_target": False,
+                    "truncated": True,
+                    "rate_limited": True,
+                },
+                "packages": {
+                    "dry_run": False,
+                    "rate_limited": True,
+                    "rate_limit_detail": "HTTP 429: Too Many Requests",
+                    "truncated": True,
+                    "packages": [
+                        {
+                            "package": "img",
+                            "versions": 1,
+                            "deleted": 0,
+                            "status": "rate_limited",
+                        }
+                    ],
+                },
+            }
+        )
+        out = capsys.readouterr().out
+        assert out.count("RATE LIMITED") >= 3, out
+
+    def test_json_mode_writes_failure_diagnostics_to_stderr(self, gateway, monkeypatch, capsys):
+        monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
+        gateway(
+            {
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": 11 * 1024**3, "active_caches_count": 3},
+                ),
+                ("GET", "/actions/caches"): (
+                    200,
+                    {"actions_caches": [_cache(1, "big", 5 * 1024**3, OLD)]},
+                ),
+                ("DELETE", "/actions/caches/1"): (409, {"message": "conflict"}),
+            }
+        )
+        monkeypatch.setenv("GH_TOKEN", "t")
+        rc = P.main(
+            [
+                "--repo",
+                "o/r",
+                "--scope",
+                "caches",
+                "--apply",
+                "--cache-target-bytes",
+                "1",
+                "--cache-keep-min",
+                "1",
+                "--json",
+            ]
+        )
+        captured = capsys.readouterr()
+        assert rc == 1
+        report = json.loads(captured.out)
+        assert report["caches"]["failure_count"] == 1
+        assert "FAILED caches" in captured.err
+        assert "HTTP 409" in captured.err and "conflict" in captured.err
+
+    def test_json_mode_writes_unmeasured_diagnostics_to_stderr(self, gateway, monkeypatch, capsys):
+        gateway({("GET", "/actions/cache/usage"): (403, {"message": "needs read:packages"})})
+        monkeypatch.setenv("GH_TOKEN", "t")
+        rc = P.main(["--repo", "o/r", "--scope", "caches", "--json"])
+        captured = capsys.readouterr()
+        assert rc == 3
+        report = json.loads(captured.out)
+        assert "caches" in report["unmeasured"]
+        assert "UNMEASURED caches" in captured.err
+        assert "HTTP 403" in captured.err and "needs read:packages" in captured.err
+
+
+class TestDefaultCapAndWorkflowDiagnostics:
+    def test_default_max_deletes_is_300_everywhere(self):
+        assert P.DEFAULT_MAX_DELETES == 300
+        doc = yaml.safe_load(RETENTION_WORKFLOW.read_text(encoding="utf-8"))
+        triggers = doc[True]
+        assert triggers["workflow_dispatch"]["inputs"]["max_deletes"]["default"] == "300"
+        steps = doc["jobs"]["prune"]["steps"]
+        prune = next(s for s in steps if "ci_storage_prune" in str(s.get("run") or ""))
+        expr = str((prune.get("env") or {}).get("MAX_DELETES") or "")
+        assert "'300'" in expr
+        docs = (ROOT / "docs" / "ops" / "ci-storage-retention.md").read_text(encoding="utf-8")
+        assert "--max-deletes 300" in docs
+
+    def test_the_workflow_surfaces_failures_to_job_logs_and_checks_rate_limited_first(self):
+        body = RETENTION_WORKFLOW.read_text(encoding="utf-8")
+        case_at = body.index('case "$rc" in')
+        before = body[:case_at]
+        assert 'if [ "$rc" -ne 0 ]; then' in before
+        assert "head -40 prune-report.err >&2" in before
+        assert "prune-report.json" in before
+        assert "FAILED {scope}" in before
+        assert "UNMEASURED {scope}" in before
+        doc = yaml.safe_load(body)
+        steps = doc["jobs"]["prune"]["steps"]
+        verdict = next(s for s in steps if s.get("name") == "Assert the sweep reported a verdict")
+        script = verdict["run"]
+        assert "rate_limited={runs.get('rate_limited')}" in script
+        rate_at = script.index('if runs.get("rate_limited"):')
+        deadline_at = script.index('elif runs.get("deadline_hit"):')
+        truncated_at = script.index('elif runs.get("truncated"):')
+        assert rate_at < truncated_at
+        assert deadline_at < truncated_at
+        assert 'if caches.get("rate_limited"):' in script

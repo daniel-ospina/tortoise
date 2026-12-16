@@ -7,7 +7,7 @@ subjects.team: epistemic-team
 aboutSubjects: ci-runner-pool, ci-headroom-guards, ci-storage-retention
 aboutObjects: tortoise, tools/ci_storage_prune.py, .github/workflows/ci-storage-retention.yml
 created: 2026-12-11
-updated: 2026-12-11
+updated: 2026-12-15
 ---
 
 # CI storage retention — what actually bills a PUBLIC repo
@@ -105,21 +105,24 @@ Contract, because a cleanup that can cancel CI is worse than the bill:
   (`skipped_open_pr`): deleting a run takes its check-runs with it, which mutates a live
   PR's check state, and a check-run the merge rail cannot resolve is UNKNOWN — which
   BLOCKS. Measured 2026-12-11: four open PRs were already past the cutoff.
-- `--max-deletes 400` per pass, every 30 minutes while the backlog exists. ⛔ That cap is
+- `--max-deletes 300` per pass, every 30 minutes while the backlog exists. ⛔ That cap is
   set by **`GITHUB_TOKEN`'s 1,000 requests/hour per repository** — *not* the 5,000/hour a
-  PAT gets, and this job deliberately runs on the repo token. 400 × 2 ticks ≈ 800
-  requests/hour ≈ 80 % of the bucket, which leaves the rest for every other job in the repo
-  that draws on `github.token`. ⛔ That 800 counts RUN deletions only — a tick also issues
-  the cache arm's paced `DELETE`s (ceiling `total − keep_min`, 207 on the measured tree)
-  plus ~40 listing reads, so the pass CEILING is ~650 requests/tick ≈ 1,300/hour. It is not
-  reachable in the measured state (`would evict=1`), and `--max-seconds` bounds a tick under
-  the job timeout, but this is a run-deletion budget, not the pass's whole cost. The backlog arithmetic, measured 2026-12-11: the run
-  listing's `total_count` caps at **2,500 per window**, and every window tried (a day, a
-  month, three months) returns exactly 2,500 — so ≥2,500 runs/day for ≥90 days, i.e.
-  **≥225,000 runs** older than 7 days, each carrying its artifacts and logs. At ~19k
-  runs/day the drain converges in **~12 days**; after that a pass is a handful of API calls
-  and finishes in seconds, and the cadence should drop back to a daily tick (re-measure
-  `total_count` first). `truncated: true` in the report means "more to do, re-run".
+  PAT gets, and this job deliberately runs on the repo token. 300 × 2 ticks ≈ 600 run
+  deletions/hour + ~40 listing reads ≈ 650 requests/hour ≈ 65 % of the bucket, leaving
+  ~35 % headroom for every other job in the repo that draws on `github.token`. ⛔ The ~650
+  counts RUN deletions plus listings only — a tick also issues the cache arm's paced
+  `DELETE`s (ceiling `total − keep_min`, 207 on the measured tree), which is not reachable
+  in the measured state (`would evict=1`). `--max-seconds` bounds a tick under the job
+  timeout, and this is a run-deletion budget, not the pass's whole cost. The backlog
+  arithmetic, measured 2026-12-11: the run listing's `total_count` caps at **2,500 per
+  window**, and every window tried (a day, a month, three months) returns exactly 2,500 —
+  so ≥2,500 runs/day for ≥90 days, i.e. **≥225,000 runs** older than 7 days, each carrying
+  its artifacts and logs. At ~14.4k runs/day the drain converges in **~16 days**; after
+  that a pass is a handful of API calls and finishes in seconds, and the cadence should
+  drop back to a daily tick (re-measure `total_count` first). `truncated: true` in the
+  report means "more to do, re-run"; a rate-limit soft-stop (`rate_limited: true`) also
+  stops deleting and records `rate_limit_detail` so the next tick continues rather than
+  hammering the exhausted bucket.
   **A `user`-scoped PAT would raise the budget 5× and cut this to ~2 days** — an owner
   decision (the same credential is what §7.2 needs to read the billing line items).
 - Cache eviction is **largest-STALE-first, not LRU**, and that is a measurement: the LRU
