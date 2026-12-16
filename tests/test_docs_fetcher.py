@@ -482,6 +482,158 @@ def test_ingest_reingest_zero_new_nodes(sdk, tmp_path, monkeypatch):
     assert _docs_count() == 2, "unchanged re-ingest must add 0 new Document nodes"
 
 
+def test_opt_in_path_scopes_same_commit_sync_withdrawal_and_canonical_ids(
+        sdk, tmp_path, monkeypatch):
+    """#16034: opt-in repo path scopes (`readme`, `adr`, `handoffs`) preserve
+    strict `docs/` default, react to selection changes on an unchanged commit,
+    reconcile withdrawn scopes without deleting hidden in-scope files on a
+    truncated tree, reject invalid/symlink inputs fail-closed, and emit
+    canonical `staged_files` / `changed_files` IDs matching directory ingest."""
+    base = str(tmp_path / "ingest")
+    monkeypatch.setenv("TORTOISE_INGEST_BASE_DIR", base)
+
+    paths = [
+        "docs/guide.md",
+        "README.md",
+        "src/README.md",
+        "adr/0001-storage.md",
+        "decisions/0002-ep.md",
+        "handoffs/team.md",
+        "other.md",
+    ]
+    entries, blobs = _mk_files(*paths)
+    symlink_entry = gh_docs_entry("docs/link.md", text="target")
+    symlink_entry["mode"] = "120000"
+    blobs[symlink_entry["sha"]] = b"target"
+    all_entries = [*entries, symlink_entry]
+
+    t = MockGitHubDocsTransport(
+        trees=_docs_tree(sha="tree-v1", entries=all_entries), blobs=blobs)
+    idx = _indexer(t, monkeypatch)
+
+    # 1. Fail-closed scope validation before any network or disk I/O
+    for bad in ([], "docs", ["src"], ["../etc"]):
+        with pytest.raises(ValueError):
+            _run(idx.walk_repo(TEAM_A, "acme/repo1", path_scopes=bad))
+    assert t.requests == []
+
+    # 2. Default scope stays strictly `docs/` and skips symlinks (mode 120000)
+    s_default = _run(idx.walk_repo(TEAM_A, "acme/repo1"))
+    assert s_default["path_scopes"] == ["docs"]
+    assert s_default["blobs_fetched"] == 1
+    assert [f["path"] for f in s_default["staged_files"]] == ["docs/guide.md"]
+    assert [f["path"] for f in s_default["changed_files"]] == ["docs/guide.md"]
+
+    # 3. Same commit (`tree-v1`) + opt-in scopes: does NOT short-circuit,
+    #    reuses unchanged `docs/guide.md`, fetches ONLY newly included curated
+    #    files (exact root README.md, adr/, decisions/, handoffs/), ignores
+    #    nested src/README.md and other.md.
+    t_optin = MockGitHubDocsTransport(
+        trees=_docs_tree(sha="tree-v1", entries=all_entries), blobs=blobs)
+    idx_optin = _indexer(t_optin, monkeypatch)
+    s_optin = _run(idx_optin.walk_repo(
+        TEAM_A, "acme/repo1",
+        path_scopes=["handoffs", "readme", "docs", "adr"]))
+    assert s_optin["tree_changed"] is True
+    assert s_optin["path_scopes"] == ["docs", "readme", "adr", "handoffs"]
+    assert s_optin["blobs_unchanged"] == 1
+    assert s_optin["blobs_fetched"] == 4
+    expected_paths = sorted([
+        "README.md",
+        "adr/0001-storage.md",
+        "decisions/0002-ep.md",
+        "docs/guide.md",
+        "handoffs/team.md",
+    ])
+    assert [f["path"] for f in s_optin["staged_files"]] == expected_paths
+    assert [f["path"] for f in s_optin["changed_files"]] == sorted([
+        "README.md",
+        "adr/0001-storage.md",
+        "decisions/0002-ep.md",
+        "handoffs/team.md",
+    ])
+    corpus = os.path.join(base, TEAM_A, "acme/repo1", "main")
+    assert not os.path.exists(os.path.join(corpus, "src", "README.md"))
+    assert not os.path.exists(os.path.join(corpus, "other.md"))
+    assert not os.path.exists(os.path.join(corpus, "docs", "link.md"))
+
+    # Canonical doc_ids from walk_repo match index_sources_from_directory verbatim
+    org_root = GitHubDocsIndexer.org_root(TEAM_A)
+    ingest = sdk.index_sources_from_directory(
+        str(org_root), file_type="doc", extract_metadata=False,
+        corpus_name="acme-docs")
+    assert ingest["indexed"] == 5
+    indexed_urls = sorted(
+        row[0] for row in sdk._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.documentKind IS NOT NULL RETURN s.url"
+        ).result_set
+    )
+    assert sorted(f["doc_id"] for f in s_optin["staged_files"]) == indexed_urls
+
+    # 4. Same commit + equivalent reordered scopes ⇒ short-circuits with 0 blob fetches
+    t_repeat = MockGitHubDocsTransport(
+        trees=_docs_tree(sha="tree-v1", entries=all_entries), blobs=blobs)
+    idx_repeat = _indexer(t_repeat, monkeypatch)
+    s_repeat = _run(idx_repeat.walk_repo(
+        TEAM_A, "acme/repo1",
+        path_scopes=["docs", "adr", "readme", "handoffs"]))
+    assert s_repeat["tree_changed"] is False
+    assert s_repeat["blobs_fetched"] == 0
+    assert s_repeat["changed_files"] == []
+    assert [f["path"] for f in s_repeat["staged_files"]] == expected_paths
+    assert all(f["changed"] is False for f in s_repeat["staged_files"])
+    assert not any("git/blobs/" in str(r.url) for r in t_repeat.requests)
+
+    # 5. Same commit + withdraw `handoffs` ⇒ reconciles file off disk, 0 blob fetches
+    t_withdraw = MockGitHubDocsTransport(
+        trees=_docs_tree(sha="tree-v1", entries=all_entries), blobs=blobs)
+    idx_withdraw = _indexer(t_withdraw, monkeypatch)
+    s_withdraw = _run(idx_withdraw.walk_repo(
+        TEAM_A, "acme/repo1", path_scopes=["docs", "readme", "adr"]))
+    assert s_withdraw["tree_changed"] is True
+    assert s_withdraw["blobs_fetched"] == 0
+    assert s_withdraw["blobs_unchanged"] == 4
+    assert s_withdraw["files_reconciled_removed"] == 1
+    assert not os.path.exists(os.path.join(corpus, "handoffs", "team.md"))
+    assert "handoffs/team.md" not in {f["path"] for f in s_withdraw["staged_files"]}
+
+    # 6. Truncated tree + withdraw `readme`: hidden in-scope `docs/guide.md` is
+    #    preserved while explicitly withdrawn `README.md` is reconciled away.
+    docs_new = gh_docs_entry("docs/extra.md", text="# extra\n")
+    blobs_trunc = {**blobs, docs_new["sha"]: b"# extra\n"}
+    t_trunc = MockGitHubDocsTransport(
+        trees=_docs_tree(sha="tree-v2", entries=[docs_new]),
+        blobs=blobs_trunc,
+        tree_truncated=True)
+    idx_trunc = _indexer(t_trunc, monkeypatch)
+    s_trunc = _run(idx_trunc.walk_repo(
+        TEAM_A, "acme/repo1", path_scopes=["docs", "adr"]))
+    assert s_trunc["tree_truncated"] is True
+    assert os.path.isfile(os.path.join(corpus, "docs", "guide.md"))
+    assert os.path.isfile(os.path.join(corpus, "docs", "extra.md"))
+    assert not os.path.exists(os.path.join(corpus, "README.md"))
+    assert "README.md" not in {f["path"] for f in s_trunc["staged_files"]}
+    assert "docs/guide.md" in {f["path"] for f in s_trunc["staged_files"]}
+
+    # 7. Mid-walk failure on re-enabling `handoffs` leaves prior manifest & scopes intact
+    handoff_sha = next(e["sha"] for e in entries if e["path"] == "handoffs/team.md")
+    t_fail = MockGitHubDocsTransport(
+        trees=_docs_tree(sha="tree-v3", entries=all_entries),
+        blobs=blobs,
+        fail_blobs={handoff_sha},
+        fail_blobs_status=401)
+    idx_fail = _indexer(t_fail, monkeypatch)
+    with pytest.raises(GitHubFetchError):
+        _run(idx_fail.walk_repo(
+            TEAM_A, "acme/repo1", path_scopes=["docs", "adr", "handoffs"]))
+    manifest_path = os.path.join(
+        base, TEAM_A, ".manifest", "acme", "repo1", "main.json")
+    with open(manifest_path, encoding="utf-8") as mf:
+        manifest = json.load(mf)
+    assert manifest["path_scopes"] == ["docs", "adr"]
+    assert not os.path.exists(os.path.join(corpus, "handoffs", "team.md"))
+
+
 def _run(coro):
     import asyncio
     loop = asyncio.new_event_loop()

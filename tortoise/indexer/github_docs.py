@@ -44,9 +44,11 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+from tortoise.file_indexer import derive_document_id
 from tortoise.indexer.github_indexer import (
     _GITHUB_API,
     GitHubFetchError,
@@ -67,6 +69,70 @@ _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 # Branch fallback order (an explicit branch 404 → probe the defaults).
 _BRANCH_FALLBACKS = ("master", "main")
+
+# Approved opt-in repository path scopes for GitHub Docs indexing (#16034).
+# Default stays strictly `docs/`; callers may opt into additional curated
+# documentation surfaces without enabling an unrestricted repository scan.
+DEFAULT_DOCS_PATH_SCOPES: tuple[str, ...] = ("docs",)
+APPROVED_DOCS_PATH_SCOPES: tuple[str, ...] = ("docs", "readme", "adr", "handoffs")
+_APPROVED_DOCS_PATH_SCOPE_SET: frozenset[str] = frozenset(APPROVED_DOCS_PATH_SCOPES)
+_ADR_PREFIXES: tuple[str, ...] = ("adr/", "adrs/", "decisions/")
+# Git tree modes for regular files; excludes symlinks (120000) and gitlinks (160000).
+_REGULAR_FILE_MODES: frozenset[str] = frozenset({"100644", "100755"})
+
+
+def normalize_docs_path_scopes(
+    path_scopes: Iterable[str] | None = None,
+) -> tuple[str, ...]:
+    """Validate and canonicalize GitHub Docs path-selection scopes (#16034).
+
+    * ``None`` → ``("docs",)`` (preserves the existing default scope).
+    * An explicit sequence must name at least one member of
+      :data:`APPROVED_DOCS_PATH_SCOPES`; unknown tokens, bare strings, or empty
+      selections raise ``ValueError`` (fail-closed — never silently broadens to
+      the full repository).
+    * Returns a deduplicated tuple in canonical order so two equivalent scope
+      sets compare equal for manifest short-circuiting and single-flight keys.
+    """
+    if path_scopes is None:
+        return DEFAULT_DOCS_PATH_SCOPES
+    if isinstance(path_scopes, (str, bytes)):
+        raise ValueError(
+            "path_scopes must be a sequence of scope names, not a bare string"
+        )
+    seen: set[str] = set()
+    for raw in path_scopes:
+        if not isinstance(raw, str):
+            raise ValueError(
+                f"invalid docs path scope {raw!r}; allowed: "
+                f"{', '.join(APPROVED_DOCS_PATH_SCOPES)}"
+            )
+        token = raw.strip().lower()
+        if token not in _APPROVED_DOCS_PATH_SCOPE_SET:
+            raise ValueError(
+                f"unknown docs path scope {raw!r}; allowed: "
+                f"{', '.join(APPROVED_DOCS_PATH_SCOPES)}"
+            )
+        seen.add(token)
+    if not seen:
+        raise ValueError(
+            "path_scopes must select at least one approved scope "
+            f"({', '.join(APPROVED_DOCS_PATH_SCOPES)})"
+        )
+    return tuple(s for s in APPROVED_DOCS_PATH_SCOPES if s in seen)
+
+
+def _path_matches_scopes(path: str, scopes: tuple[str, ...]) -> bool:
+    """Return True iff a repo-relative POSIX tree path belongs to ``scopes``."""
+    if not path or path.startswith("/") or ".." in Path(path).parts:
+        return False
+    if "docs" in scopes and path.startswith("docs/"):
+        return True
+    if "readme" in scopes and path == "README.md":
+        return True
+    if "adr" in scopes and path.startswith(_ADR_PREFIXES):
+        return True
+    return "handoffs" in scopes and path.startswith("handoffs/")
 
 
 def _safe_segment(value: str, what: str) -> str:
@@ -227,14 +293,27 @@ class GitHubDocsIndexer(GitHubIndexer):
             f"{last_status})")
 
     @staticmethod
-    def _docs_entries(tree: dict) -> list[dict]:
-        """Recursive-tree blob entries under ``docs/`` (path-sorted)."""
+    def _docs_entries(
+        tree: dict,
+        *,
+        path_scopes: Sequence[str] | None = None,
+    ) -> list[dict]:
+        """Recursive-tree regular-file blob entries matching ``path_scopes`` (path-sorted).
+
+        Defaults to ``("docs",)`` when ``path_scopes`` is omitted. Rejects
+        non-blob entries and non-regular git modes (e.g. symlinks ``120000``,
+        submodules ``160000``) when ``mode`` is present.
+        """
+        scopes = normalize_docs_path_scopes(path_scopes)
         entries = []
         for e in tree.get("tree") or []:
             if e.get("type") != "blob":
                 continue
+            mode = e.get("mode")
+            if mode is not None and str(mode) not in _REGULAR_FILE_MODES:
+                continue
             path = e.get("path") or ""
-            if path == "docs" or not path.startswith("docs/"):
+            if not _path_matches_scopes(path, scopes):
                 continue
             entries.append(e)
         return sorted(entries, key=lambda e: e.get("path", ""))
@@ -285,25 +364,58 @@ class GitHubDocsIndexer(GitHubIndexer):
 
     # ── top-level entry ────────────────────────────────────────────
 
+    @classmethod
+    def _staged_file_records(
+        cls,
+        *,
+        org_root: Path,
+        corpus_dir: Path,
+        repo: str,
+        branch_used: str,
+        blobs: dict[str, str],
+        changed_paths: set[str],
+    ) -> list[dict[str, Any]]:
+        """Build canonical staged-file descriptors for downstream extraction (#16034)."""
+        records: list[dict[str, Any]] = []
+        for rel_path, sha in sorted(blobs.items()):
+            target = cls._stage_path(corpus_dir, rel_path)
+            if not target.is_file():
+                continue
+            records.append({
+                "repo": repo,
+                "branch": branch_used,
+                "path": rel_path,
+                "blob_sha": sha,
+                "staged_path": str(target),
+                "doc_id": derive_document_id(target, org_root),
+                "changed": rel_path in changed_paths,
+            })
+        return records
+
     async def walk_repo(self, org_id: str, repo: str, *,
-                        branch: str = "main") -> dict:
-        """Fetch + stage ONE repo's ``docs/`` under the org partition.
+                        branch: str = "main",
+                        path_scopes: Sequence[str] | None = None) -> dict:
+        """Fetch + stage ONE repo's selected documentation scopes under the org partition.
+
+        Defaults to ``path_scopes=("docs",)`` (preserving existing behavior).
+        Opt-in scopes (``"readme"``, ``"adr"``, ``"handoffs"``) are recorded in
+        the manifest alongside ``tree_sha`` and ``branch`` so changing the
+        selection on the same commit fetches newly included files and reconciles
+        withdrawn scopes cleanly (#16034).
 
         #1845: the corpus + manifest are ALWAYS branch-qualified by the
         RESOLVED branch (branch_used after the main→master fallback), so
         doc ids stay BRANCH-UNIQUE and a later "all branches" re-index of
         the same repo never duplicates the default-walk docs (same content
-        → same branch label → same doc id). Review P2-2: there is no legacy
-        unqualified layout — the one-time re-derivation is safe because no
-        docs were ever indexed before this shipped (github_docs_indexed was
-        false for every connected org; the old connect bug 404'd every
-        org-scoped walk).
+        → same branch label → same doc id).
 
-        Returns stats (see the module docstring for the guard semantics).
-        Raises GitHubFetchError on any failure — the caller marks the job
-        failed with a readable error; the manifest is never advanced past a
-        failed run (re-run resumes without gaps).
+        Returns stats including ``path_scopes``, ``staged_files`` (canonical
+        validated inventory for this walk), and ``changed_files`` (subset
+        fetched and staged during this run). Raises ValueError for invalid
+        ``path_scopes`` before any network/disk I/O, and GitHubFetchError on
+        fetch/staging failure (leaving the prior manifest and files untouched).
         """
+        scopes = normalize_docs_path_scopes(path_scopes)
         stats: dict[str, Any] = {
             "repo": repo, "branch": branch, "tree_sha": None,
             "tree_changed": True, "tree_truncated": False,
@@ -311,7 +423,8 @@ class GitHubDocsIndexer(GitHubIndexer):
             "blobs_fetched": 0, "blobs_unchanged": 0,
             "skipped_binary": 0, "skipped_oversized": 0,
             "files_staged": 0, "files_reconciled_removed": 0,
-            "staged_corpus": "", "errors": [],
+            "staged_corpus": "", "path_scopes": list(scopes),
+            "staged_files": [], "changed_files": [], "errors": [],
         }
         client = await self._get_client()
         pending: list[tuple[Path, Path]] = []  # (temp, target) staged this run
@@ -321,26 +434,50 @@ class GitHubDocsIndexer(GitHubIndexer):
             stats["branch"] = branch_used
             stats["branch_fell_back"] = fell_back
             stats["tree_sha"] = tree.get("sha")
+            org_root = self.org_root(org_id)
             # #1845: branch-qualified paths keyed on the RESOLVED branch
             # (see the docstring — always qualified, no legacy layout).
             corpus_dir, manifest_path = self._org_paths(
                 org_id, repo, branch_label=branch_used)
             stats["staged_corpus"] = str(corpus_dir)
             manifest = self._load_manifest(manifest_path)
+            manifest_blobs = manifest.get("blobs") or {}
+            raw_manifest_scopes = manifest.get("path_scopes")
+            try:
+                manifest_scopes = (
+                    normalize_docs_path_scopes(raw_manifest_scopes)
+                    if raw_manifest_scopes is not None
+                    else DEFAULT_DOCS_PATH_SCOPES
+                )
+            except ValueError:
+                manifest_scopes = ()
             stats["tree_truncated"] = bool(tree.get("truncated"))
-            entries = self._docs_entries(tree)
+            entries = self._docs_entries(tree, path_scopes=scopes)
             stats["docs_entries"] = len(entries)
 
-            # Fix 5: never short-circuit a truncated tree (partial view)
+            # Fix 5 + #16034: never short-circuit a truncated tree (partial view)
+            # or a changed path_scopes selection on the same commit, and confirm
+            # every manifest-recorded file is still present on disk.
             if (not tree.get("truncated")
                     and tree.get("sha") == manifest.get("tree_sha")
-                    and branch_used == manifest.get("branch")):
+                    and branch_used == manifest.get("branch")
+                    and scopes == manifest_scopes
+                    and all(self._stage_path(corpus_dir, p).is_file()
+                            for p in manifest_blobs)):
                 stats["tree_changed"] = False
+                stats["staged_files"] = self._staged_file_records(
+                    org_root=org_root,
+                    corpus_dir=corpus_dir,
+                    repo=repo,
+                    branch_used=branch_used,
+                    blobs=manifest_blobs,
+                    changed_paths=set(),
+                )
                 await self._close()
                 return stats
 
-            manifest_blobs = manifest.get("blobs") or {}
             kept: dict[str, str] = {}  # path -> sha we will keep staged on disk
+            changed_paths: set[str] = set()
             for entry in entries:
                 path = entry.get("path", "")
                 sha = entry.get("sha")
@@ -354,8 +491,9 @@ class GitHubDocsIndexer(GitHubIndexer):
                 if size > MAX_DOCS_BLOB_BYTES:
                     stats["skipped_oversized"] += 1
                     continue
-                # per-path blob-sha dedup — unchanged blob, no fetch.
-                if manifest_blobs.get(path) == sha:
+                target = self._stage_path(corpus_dir, path)
+                # per-path blob-sha dedup — unchanged blob already staged on disk.
+                if manifest_blobs.get(path) == sha and target.is_file():
                     stats["blobs_unchanged"] += 1
                     kept[path] = sha
                     continue
@@ -371,13 +509,13 @@ class GitHubDocsIndexer(GitHubIndexer):
                 if "\x00" in text:
                     stats["skipped_binary"] += 1
                     continue
-                target = self._stage_path(corpus_dir, path)
                 tmp = target.with_name(f".{target.name}.staging")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with open(tmp, "w", encoding="utf-8") as f:
                     f.write(text)
                 pending.append((tmp, target))
                 kept[path] = sha
+                changed_paths.add(path)
                 stats["blobs_fetched"] += 1
                 stats["files_staged"] += 1
 
@@ -386,16 +524,29 @@ class GitHubDocsIndexer(GitHubIndexer):
             for tmp, target in pending:
                 os.replace(tmp, target)
             # 2. remove stale files: any path the OLD manifest knew about that
-            #    is no longer kept (deleted from tree, OR now skipped as
-            #    oversized/binary) — Fix 2b. EXCEPT on a truncated tree: the
-            #    recursive view is PARTIAL, so a path absent from the listing
-            #    may simply sit beyond the truncation point — carry it forward
-            #    instead of unlinking (never destroy corpus files we cannot
-            #    see; Fix 5 × 2b interaction).
+            #    is no longer kept (deleted from tree, explicitly withdrawn via
+            #    path_scopes, OR now skipped as oversized/binary) — Fix 2b.
+            #    EXCEPT on a truncated tree: the recursive view is PARTIAL, so
+            #    an IN-SCOPE path absent from the listing may simply sit beyond
+            #    the truncation point — carry it forward instead of unlinking
+            #    (never infer deletion from truncation; Fix 5 × 2b interaction).
+            #    Paths belonging to an explicitly WITHDRAWN scope are still
+            #    reconciled away so withdrawn files cannot leak into extraction.
             if tree.get("truncated"):
                 for old_path, old_sha in manifest_blobs.items():
-                    if old_path not in kept:
+                    if old_path in kept:
+                        continue
+                    if _path_matches_scopes(old_path, scopes):
                         kept[old_path] = old_sha
+                    else:
+                        stale = self._stage_path(corpus_dir, old_path)
+                        try:
+                            if stale.is_file():
+                                stale.unlink()
+                                stats["files_reconciled_removed"] += 1
+                        except OSError as e:
+                            stats["errors"].append(
+                                f"reconcile unlink {old_path}: {e}")
             else:
                 for old_path in manifest_blobs:
                     if old_path in kept:
@@ -416,9 +567,20 @@ class GitHubDocsIndexer(GitHubIndexer):
             manifest = {
                 "tree_sha": tree.get("sha"),
                 "branch": branch_used,
+                "path_scopes": list(scopes),
                 "blobs": kept,
             }
             self._write_manifest(manifest_path, manifest)
+            staged_files = self._staged_file_records(
+                org_root=org_root,
+                corpus_dir=corpus_dir,
+                repo=repo,
+                branch_used=branch_used,
+                blobs=kept,
+                changed_paths=changed_paths,
+            )
+            stats["staged_files"] = staged_files
+            stats["changed_files"] = [f for f in staged_files if f["changed"]]
             await self._close()
             return stats
         except Exception as e:
