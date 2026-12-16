@@ -104,12 +104,14 @@ class _FakeSDK:
 
 
 class _Graph:
-    """A raw graph handle whose ``query`` answers the gate's TWO reads.
+    """A raw graph handle whose ``query`` answers the gate's reads by SHAPE.
 
-    `due_subscription_count` reads the event head first (``:GraphEventMeta``)
-    and the due count second, so the fake answers by QUERY SHAPE — a scripted
-    single result set would let the head masquerade as the count (or the reverse)
-    and a broken gate would still look green.
+    `due_subscription_count` asks the due-by-time count first, then the event
+    head (``:GraphEventMeta`` / ``:GraphEvent``), then the two-clause count
+    (#16399 moved the head read behind the time-only count), so the fake
+    answers by QUERY SHAPE — a scripted single result set would let the head
+    masquerade as the count (or the reverse) and a broken gate would still
+    look green.
     """
 
     def __init__(self, rows, log, head: int = 0):
