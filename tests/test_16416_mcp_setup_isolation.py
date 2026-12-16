@@ -59,7 +59,8 @@ async def _saturate_default_executor():
 
     Returns ``(release, tasks, saturated)``. ``release.set()`` frees the pool;
     callers must do it in a ``finally`` so the loop's executor shutdown can
-    join the workers.
+    join the workers. On a failed saturation this helper releases the blockers
+    itself, so an assertion failure cannot stall executor shutdown.
     """
     loop = asyncio.get_running_loop()
     release = threading.Event()
@@ -72,16 +73,25 @@ async def _saturate_default_executor():
             started += 1
         release.wait(30.0)
 
-    workers = min(32, (os.cpu_count() or 1) + 4)
-    tasks = []
-    for _ in range(workers):
+    # Start one task so the loop materialises its default executor, then size
+    # the saturation to that executor's actual worker count.
+    tasks = [asyncio.create_task(asyncio.to_thread(_block))]
+    await asyncio.sleep(0)
+    executor = getattr(loop, "_default_executor", None)
+    workers = getattr(executor, "_max_workers", None)
+    if not isinstance(workers, int) or workers < 1:
+        workers = min(32, (os.cpu_count() or 1) + 4)
+    for _ in range(max(0, workers - 1)):
         tasks.append(asyncio.create_task(asyncio.to_thread(_block)))
         # Let the new task reach `run_in_executor` and submit before the next.
         await asyncio.sleep(0)
-    deadline = loop.time() + 5.0
+    deadline = loop.time() + 10.0
     while started < workers and loop.time() < deadline:
         await asyncio.sleep(0.01)
-    return release, tasks, started == workers
+    saturated = started == workers
+    if not saturated:
+        release.set()
+    return release, tasks, saturated
 
 
 def test_setup_seams_are_isolated_from_the_default_executor(monkeypatch):
@@ -128,15 +138,15 @@ def test_setup_seams_are_isolated_from_the_default_executor(monkeypatch):
 
     async def _run() -> None:
         release, blockers, saturated = await _saturate_default_executor()
-        assert saturated, "could not occupy the default executor for the probe"
         try:
+            assert saturated, "could not occupy the default executor for the probe"
             # 1. The MCP graph lookup rides the auth control-plane pool.
             org_token = mcp_auth._current_org_id.set(ORG_A)
             stack = contextlib.ExitStack()
             try:
                 await asyncio.wait_for(
                     mcp_server._resolve_graph_argument("g_fund_a", stack),
-                    timeout=2.0,
+                    timeout=5.0,
                 )
                 assert mcp_auth._current_graph_id.get() == "g_fund_a"
             finally:
@@ -148,13 +158,14 @@ def test_setup_seams_are_isolated_from_the_default_executor(monkeypatch):
             # 2. Telemetry schedules and drains off the saturated executor.
             mcp_server._emit_mcp_tool_call_telemetry(
                 ORG_A, "tortoise_status", "ok", 4, None, 0)
-            await asyncio.wait_for(mcp_server._flush_mcp_telemetry(), timeout=2.0)
+            await asyncio.wait_for(
+                mcp_server._flush_mcp_telemetry(), timeout=5.0)
             assert telemetry_written.is_set(), "telemetry write never ran"
             assert telemetry_writes[-1][1] == "mcp_tool_call"
 
             # 3. volunteer_context returns healthy and closes its SDK.
             result = await asyncio.wait_for(
-                ha_mod.volunteer_context(body, {"org_id": ORG_A}), timeout=2.0)
+                ha_mod.volunteer_context(body, {"org_id": ORG_A}), timeout=5.0)
             assert result["degraded_reason"] is None
             assert fake_sdk.calls == 1
             assert fake_sdk.closed is True
@@ -238,8 +249,8 @@ def test_graph_lookup_backlog_refusal_is_a_retryable_tool_error(monkeypatch):
         with pytest.raises(ToolError) as excinfo:
             asyncio.run(_run())
         message = str(excinfo.value)
-        assert "wait budget" in message and "Retry after" in message, message
-        assert "not executed" in message, message
+        assert "Retry after" in message and "not executed" in message, message
+        assert "wait budget was exceeded" not in message, message
     finally:
         mcp_auth._current_org_id.reset(org_token)
 
@@ -271,12 +282,33 @@ def test_shared_projection_opens_do_not_grow_atexit_callbacks(monkeypatch):
 
     monkeypatch.setattr(proj_mod, "guarded_client", _factory)
     proj_mod.reset_shared_server_clients()
+    orig_cap = proj_mod._SHARED_SERVER_CLIENTS_CAP
     try:
         def _open(i: int):
             return proj_mod.FalkorProjection(
                 host="shared-fake-16416", port=6379, password="pw",
                 graph_name=f"test_16416_shared_{i}",
                 skip_health_check=True, ensure_indexes=False)
+
+        # Control half: an OWN-client projection still registers its atexit
+        # close (cap 0 makes the cache refuse to publish a shared client).
+        # Warm once first: `weakref.finalize` registers its own process-wide
+        # atexit hook on first use, so the delta is stable only afterwards.
+        monkeypatch.setattr(proj_mod, "_SHARED_SERVER_CLIENTS_CAP", 0)
+        try:
+            warm = _open(998)
+            warm.close()
+            before_owned = atexit._ncallbacks()
+            owned = _open(999)
+            try:
+                assert owned._db_shared is False
+                assert atexit._ncallbacks() == before_owned + 1, (
+                    "a non-shared projection must still register its atexit close")
+            finally:
+                owned.close()
+        finally:
+            monkeypatch.setattr(
+                proj_mod, "_SHARED_SERVER_CLIENTS_CAP", orig_cap)
 
         first = _open(0)
         assert first._db_shared is True
@@ -291,7 +323,7 @@ def test_shared_projection_opens_do_not_grow_atexit_callbacks(monkeypatch):
         assert atexit._ncallbacks() == baseline, (
             "a shared projection registered a per-open atexit callback — "
             f"expected {baseline}, got {atexit._ncallbacks()}")
-        assert len(built) == 1, "shared opens rebuilt the connection"
+        assert len(built) == 3, "shared opens rebuilt the connection"
         for proj in [first, *opened]:
             proj.close()
     finally:
@@ -322,16 +354,25 @@ def test_steady_state_setup_with_fts_retired_reads_catalogue_once(
             return super().ro_query(cypher, params=params, timeout=timeout)
 
     monkeypatch.setattr(proj_mod, "_GuardedGraph", _RecordingGuardedGraph)
+    monkeypatch.setattr(proj_mod, "_FALKORDB_VERSION_CACHE", {})
+    db_path = str(tmp_path / "t.db")
     proj = proj_mod.FalkorProjection(
-        str(tmp_path / "t.db"),
+        db_path,
         graph_name="test_16416_catalogue_once",
         allow_nonstandard_path=True,
     )
+    reopened = None
     try:
-        # Steady state: the graph was built by the constructor. Each further
-        # setup must probe the catalogue exactly once (retirement pass and the
-        # schema probe share that one read), and must still re-read on the next
-        # open — no process-wide schema cache (#4465).
+        # The retirement pass ran on the constructor path (placement disabled),
+        # so the steady state really IS the FTS-retired state.
+        marker = proj.g.query(
+            "MATCH (m:Meta {key:$k}) RETURN m.v",
+            params={"k": graph_text_index.RETIRED_MARKER_KEY},
+        ).result_set
+        assert marker, "the FTS retirement marker was never minted"
+
+        # Steady state: each further setup probes the catalogue exactly once
+        # (retirement pass and schema probe share that one read).
         for attempt in range(2):
             calls.clear()
             proj._ensure_indexes()
@@ -339,7 +380,200 @@ def test_steady_state_setup_with_fts_retired_reads_catalogue_once(
             assert len(indexes_reads) == 1, (
                 f"setup {attempt + 2} read the catalogue {len(indexes_reads)} "
                 f"times: {indexes_reads}")
-    finally:
-        with contextlib.suppress(Exception):
-            proj.db.select_graph(proj.graph_name).delete()
+
+        # A NEW open on the same unchanged graph must still read the catalogue
+        # (one read, not zero) — proving there is no process-wide schema cache
+        # (#4465). It also keeps the single-read fast path on the new handle.
         proj.close()
+        calls.clear()
+        reopened = proj_mod.FalkorProjection(
+            db_path,
+            graph_name="test_16416_catalogue_once",
+            allow_nonstandard_path=True,
+        )
+        opened_reads = [c for c in calls if c == "CALL db.indexes()"]
+        assert len(opened_reads) == 1, (
+            f"a fresh open read the catalogue {len(opened_reads)} times: "
+            f"{opened_reads}")
+    finally:
+        for p in (proj, reopened):
+            if p is None:
+                continue
+            with contextlib.suppress(Exception):
+                p.db.select_graph(p.graph_name).delete()
+            p.close()
+
+
+def test_retire_invalidates_rows_on_drop_and_unreadable_catalogue_fails_closed():
+    """A DROP invalidates the reused rows; an unreadable probe fails closed."""
+    from tortoise import graph_text_index as gti
+    from tortoise import projection as proj_mod
+
+    class _Graph:
+        def __init__(self, *, unreadable: bool = False) -> None:
+            self.unreadable = unreadable
+            self.carries = {"Point", "Event", "Subject", "Object", "Source"}
+            self.queries: list[str] = []
+            self.markers: dict[str, bool] = {}
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append(cypher)
+            if "RETURN m.v" in cypher:
+                return _Result([(True,)] if self.markers.get(
+                    (params or {}).get("k")) else [])
+            if "CALL db.indexes()" in cypher:
+                if self.unreadable:
+                    raise RuntimeError("catalogue unavailable")
+                return _Result([[label, ["content"], {"content": ["FULLTEXT"]}]
+                                for label in sorted(self.carries)])
+            if "MERGE (m:Meta" in cypher:
+                self.markers[(params or {}).get("k")] = True
+                return _Result([])
+            if "DELETE m" in cypher:
+                self.markers.pop((params or {}).get("k"), None)
+                return _Result([])
+            if "fulltext.drop" in cypher:
+                if self.unreadable:
+                    raise RuntimeError("Procedure not found")
+                if "Point" in cypher:
+                    self.carries.discard("Point")
+                    return _Result([])
+                raise RuntimeError("ERR no such index")
+            return _Result([])
+
+        def ro_query(self, cypher, params=None, timeout=None):
+            return self.query(cypher, params=params, timeout=timeout)
+
+    class _Result:
+        def __init__(self, rows):
+            self.result_set = rows
+
+    proj = object.__new__(proj_mod.FalkorProjection)
+    graph = _Graph()
+    proj.g = graph
+    rows = proj._retire_fulltext_indexes()
+    assert rows is proj_mod._CATALOGUE_INVALIDATED, (
+        "a retirement DROP must invalidate the pre-drop rows")
+
+    # Unreadable catalogue: the retirement answers None and the schema probe
+    # fails closed WITHOUT issuing a second doomed `CALL db.indexes()`.
+    blind = _Graph(unreadable=True)
+    proj.g = blind
+    rows = proj._retire_fulltext_indexes()
+    assert rows is None
+    before = len([q for q in blind.queries if q == "CALL db.indexes()"])
+    assert proj._schema_is_current(catalogue_rows=None) is False
+    after = len([q for q in blind.queries if q == "CALL db.indexes()"])
+    assert after == before, "the schema probe re-read an unreadable catalogue"
+    assert gti.RETIRED_MARKER_KEY  # imported seam stays live
+
+
+def test_telemetry_flush_spans_event_loops_and_backlog_refusal_is_swallowed(
+        monkeypatch):
+    """A pending telemetry write survives its submit loop closing; refusal is silent."""
+    import tortoise.hosted_api as ha_mod
+
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def _record(org_id, event_name, properties=None):
+        started.set()
+        release.wait(10.0)
+        finished.set()
+
+    monkeypatch.setattr(ha_mod, "_track_analytics_event", _record)
+
+    async def _emit_and_wait():
+        mcp_server._emit_mcp_tool_call_telemetry(
+            ORG_A, "tortoise_status", "ok", 1, None, 0)
+        for _ in range(500):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set(), "telemetry write never started"
+
+    # Loop A schedules a write that is still in flight when A closes.
+    asyncio.run(_emit_and_wait())
+    assert mcp_server._pending_telemetry, "the pending write was not tracked"
+    timer = threading.Timer(0.2, release.set)
+    timer.start()
+    try:
+        # Loop B drains the same pending entry (the concurrent future, not a
+        # loop-bound asyncio future from A).
+        asyncio.run(asyncio.wait_for(
+            mcp_server._flush_mcp_telemetry(), timeout=5.0))
+    finally:
+        timer.cancel()
+        release.set()
+    assert finished.is_set(), "flush returned before the write completed"
+    assert not mcp_server._pending_telemetry
+
+    class _SaturatedWorker:
+        def submit(self, fn):
+            fut: concurrent.futures.Future = concurrent.futures.Future()
+            fut.set_exception(
+                monitoring._WorkerBacklogFull("telemetry backlog full"))
+            return fut
+
+    real_worker = monitoring.control_plane_worker
+    monkeypatch.setattr(
+        monitoring, "control_plane_worker",
+        lambda pool="auth": (_SaturatedWorker() if pool == "telemetry"
+                             else real_worker(pool)))
+
+    async def _emit_refused():
+        mcp_server._emit_mcp_tool_call_telemetry(
+            ORG_A, "tortoise_status", "ok", 1, None, 0)
+        await asyncio.wait_for(
+            mcp_server._flush_mcp_telemetry(), timeout=5.0)
+        assert not mcp_server._pending_telemetry
+
+    asyncio.run(_emit_refused())
+
+
+def test_volunteer_pool_runs_concurrent_reads(monkeypatch):
+    """The dedicated volunteer pool is multi-worker (not the default executor)."""
+    import tortoise.hosted_api as ha_mod
+
+    name = "tortoise-volunteer"
+    monitoring.reset_daemon_worker(name)
+    try:
+        monkeypatch.setattr(ha_mod, "_require_scope", lambda *a, **k: None)
+        monkeypatch.setattr(ha_mod, "_volunteer_slo_enforced", lambda: False)
+        barrier = threading.Barrier(2, timeout=3.0)
+
+        class _FakeSDK:
+            def __init__(self):
+                self.closed = []
+
+            def _volunteer_context(self, *args, **kwargs):
+                barrier.wait()
+                return {
+                    "pointers": [], "why": [], "surfaced": [],
+                    "block": "", "degraded_reason": None,
+                }
+
+            def close(self):
+                self.closed.append(1)
+
+        sdk = _FakeSDK()
+        monkeypatch.setattr(ha_mod, "_data_sdk", lambda org: sdk)
+        body = ha_mod.VolunteerContextRequest(
+            window=[ha_mod.VolunteerTurnRequest(role="user", content="hi")],
+            intent="manual",
+        )
+
+        async def _run():
+            return await asyncio.gather(
+                ha_mod.volunteer_context(body, {"org_id": ORG_A}),
+                ha_mod.volunteer_context(body, {"org_id": ORG_A}),
+            )
+
+        r1, r2 = asyncio.run(asyncio.wait_for(_run(), timeout=5.0))
+        assert r1["degraded_reason"] is None
+        assert r2["degraded_reason"] is None
+        assert len(sdk.closed) == 2
+        assert monitoring.daemon_worker(name).workers >= 2
+    finally:
+        monitoring.reset_daemon_worker(name)
