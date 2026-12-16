@@ -1622,7 +1622,7 @@ async def post_relations_mitigate(
         if req.strength is not None:
             mit_kw["strength"] = req.strength
         if req.charge is None and req.magnitude is None and req.strength is None:
-            mit_kw.update(_existing_mitigation_terms(sdk, op_id))
+            mit_kw |= _existing_mitigation_terms(sdk, op_id)
         elif req.strength is None and (req.charge is None or req.magnitude is None):
             existing_terms = _existing_mitigation_terms(sdk, op_id)
             if req.charge is None and existing_terms.get("charge"):
