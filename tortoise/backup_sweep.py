@@ -1796,8 +1796,10 @@ def _sweep_graph_list(source, org_id: str, *,
     seam is the name the sweep has always dumped (behavior-preserving; see
     #770/#2023). Custom graphs come from ``enumerate_org_graphs``; the row
     ``namespace`` is the FalkorDB graph to select/dump (customs are
-    ``org_{tid}_{gid}``). kind='default' rows from the seam are skipped
-    (the default is synthesized — never doubled).
+    ``org_{tid}_{gid}``). On the registry lane kind='default' rows from the
+    seam are skipped (the default is synthesized — never doubled); on the
+    Supabase lane a kind='default' row whose namespace is DISTINCT from the
+    default pointer is a real graph and is emitted under its own row id.
 
     #16405: the default pointer may ALIAS a custom row's namespace (a
     promotion moved ``organizations.graph_name`` onto a custom graph whose
@@ -1878,14 +1880,26 @@ def _sweep_graph_list(source, org_id: str, *,
                     "ID) — repair the row, do not re-provision it"),
             })
             continue
-        if ns == default_name and not matched_default:
-            # #16405: the default pointer aliases ONE row's namespace (either a
-            # cleanly promoted kind='default' row or a promoted custom row whose
-            # organizations.graph_name moved ahead of kind) — the synthesized
-            # default above already emits it, so skip it ONCE. Any additional
-            # row claiming the same default namespace still emits so callers
-            # like _active_graph_names detect Duplicate active graph namespace.
-            matched_default = True
+        if ns == default_name:
+            if not matched_default:
+                # #16405: the default pointer aliases ONE row's namespace (either
+                # a cleanly promoted kind='default' row or a promoted custom row
+                # whose organizations.graph_name moved ahead of kind) — the
+                # synthesized default above already emits it, so skip it ONCE.
+                matched_default = True
+                continue
+            # ⛔ A SECOND row claiming the default pointer's namespace is a row
+            # defect (fail closed): emit it as ``_invalid`` so EVERY caller
+            # refuses — ``_active_graph_names`` raises and ``_record_org_storage``
+            # fails the aggregate instead of metering the same graph twice.
+            graphs.append({
+                "graph_id": row_gid,
+                "kind": r.get("kind", "custom"),
+                "namespace": "", "graph_name": "", "_invalid": True,
+                "_invalid_reason": (
+                    "Duplicate active graph namespace — another active row "
+                    "already claims the default pointer; repair the duplicate row"),
+            })
             continue
         graphs.append({
             # A distinct-namespace row is a non-default graph; its object key is

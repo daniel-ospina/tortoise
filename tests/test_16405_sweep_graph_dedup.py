@@ -250,7 +250,8 @@ def _sdk_with_tenant():
 
 
 def test_record_graphs_binds_every_active_graph_and_refuses_duplicates(monkeypatch):
-    """#16405: live meter fed by _sweep_graph_list supplies ALL 4 graphs so _record_graphs binds every row."""
+    """#16405: live meter fed by _sweep_graph_list supplies ALL 4 graphs so
+    _record_graphs binds every row, and still refuses incomplete/duplicate sets."""
     from tortoise import graph_storage, supabase_control
     from tortoise.projection_eviction import _record_graphs
 
@@ -287,6 +288,25 @@ def test_record_graphs_binds_every_active_graph_and_refuses_duplicates(monkeypat
     monkeypatch.setattr(graph_storage, "_active_record_rows", lambda source, org, timeout=None: rows)
     result = _record_graphs(_Sdk(), ORG, PROMOTED_NS, PROMOTED_GID, per_graph, time.monotonic() + 60.0)
     assert result == {LEGACY_NS: LEGACY_GID, PROMOTED_NS: PROMOTED_GID, SIB1_NS: SIB1_GID, SIB2_NS: SIB2_GID}
+
+    # An incomplete measured map still refuses (fail-closed, never a partial bind).
+    assert _record_graphs(
+        _Sdk(), ORG, PROMOTED_NS, PROMOTED_GID,
+        {PROMOTED_NS: 5.0, LEGACY_NS: 3.0, SIB1_NS: 2.0},
+        time.monotonic() + 60.0) == {}
+
+    # Two distinct rows claiming ONE namespace still refuse.
+    dup_rows = [
+        {"id": PROMOTED_GID, "org_id": ORG, "namespace": PROMOTED_NS, "status": "active", "kind": "default"},
+        {"id": SIB1_GID, "org_id": ORG, "namespace": LEGACY_NS, "status": "active", "kind": "custom"},
+        {"id": SIB2_GID, "org_id": ORG, "namespace": LEGACY_NS, "status": "active", "kind": "custom"},
+    ]
+    monkeypatch.setattr(graph_storage, "_active_record_rows",
+                        lambda source, org, timeout=None: dup_rows)
+    assert _record_graphs(
+        _Sdk(), ORG, PROMOTED_NS, PROMOTED_GID,
+        {PROMOTED_NS: 5.0, LEGACY_NS: 3.0, SIB2_NS: 1.0},
+        time.monotonic() + 60.0) == {}
 
 
 def test_cleanly_promoted_twice_drifted_and_pre_graphs_fallback_shapes():
