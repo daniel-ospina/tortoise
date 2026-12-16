@@ -5701,6 +5701,10 @@ def _entity_unlink_statement(
         org_id, graph_id, src_label, src, "src")
     tgt_select, tgt_params = _endpoint_resolution(
         org_id, graph_id, tgt_label, tgt, "tgt")
+    # `%s` binds POSITIONALLY in SQL-text order: the two USING sub-selects
+    # appear before the WHERE, so their params come FIRST. (The upsert's
+    # select-list placeholders precede its FROM sub-selects; a DELETE has no
+    # select list, so the two orders are not interchangeable.)
     return Statement(
         f"DELETE FROM public.relation USING {src_select}, {tgt_select} "
         "WHERE public.relation.org_id = %s AND public.relation.graph_id = %s "
@@ -5710,8 +5714,8 @@ def _entity_unlink_statement(
         "AND public.relation.tgt_label = %s "
         "AND public.relation.tgt_key = tgt.node_key "
         "AND public.relation.idx = %s",
-        (org_id, graph_id, rel_type, src_label, tgt_label, idx,
-         *src_params, *tgt_params),
+        (*src_params, *tgt_params,
+         org_id, graph_id, rel_type, src_label, tgt_label, idx),
     )
 
 
@@ -8654,10 +8658,17 @@ def _declared_mutations(
     if isinstance(effect, SkosMutation):
         return _skos_mutation_statements(org_id, graph_id, effect.action, record, columns, source_position)
     if isinstance(effect, RelationUpsert):
-        if record_type == "EntityLinked" and record.get("op") == "unlink":
-            # #16552 review P2: the retraction half of EntityLinked — DELETE
-            # the concrete row instead of upserting the edge back.
-            return [_entity_unlink_statement(org_id, graph_id, record)]
+        if record_type == "EntityLinked":
+            op = record.get("op")
+            if op == "unlink":
+                # #16552 review P2: the retraction half of EntityLinked — DELETE
+                # the concrete row instead of upserting the edge back.
+                return [_entity_unlink_statement(org_id, graph_id, record)]
+            if op is not None and op != "link":
+                # The graph fold treats an unknown op as malformed and writes
+                # nothing; the record route matches it rather than falling
+                # through to the upsert (which would resurrect the edge).
+                return []
         if record.get("delete_only") is True:
             # #2489/#7969: a `delete_only` descriptor is the graph's pass-2b
             # delete of a resurrected phantom edge. An UPSERT here re-created

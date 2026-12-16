@@ -2146,9 +2146,15 @@ def test_entity_linked_unlink_deletes_the_relation_row():
     sql, params = statements[0].sql, statements[0].params
     assert sql.startswith("DELETE FROM public.relation"), sql
     assert "INSERT" not in sql and "node_identity" not in sql
-    assert params[0] == "o" and params[1] == "g"
-    assert params[2] == "aboutObject"
-    assert params[3] == "Event" and params[4] == "Object"
+    # `%s` binds positionally in SQL-text order: the USING resolvers' params
+    # come BEFORE the WHERE params, so the placeholder count and the order
+    # must agree (a WHERE-first tuple binds the edge type into the subselect).
+    assert sql.count("%s") == len(params)
+    assert params[:6] == (
+        "o", "g", "github-pr-acme/repo1-7",
+        "o", "g", "github-issue-acme/repo1-100",
+    )
+    assert params[6:] == ("o", "g", "aboutObject", "Event", "Object", 0)
 
 
 # ════════════════════════════════════════════════════════════════════════════
