@@ -3345,6 +3345,8 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             functools.partial(_capture_intake_rearm_sync, org),
             op="capture_intake.rearm")
     except Exception:  # noqa: BLE001, RUF100 - a re-arm fault must not stop the drain
+        _logger.warning("capture intake drain (%s): re-arm failed — parked rows "
+                        "stay parked until the store answers", key)
         rearmed = 0
     if rearmed:
         _logger.info(
@@ -10529,6 +10531,7 @@ def _capture_health() -> dict:
                 "intake": {"enabled": None, "accepted": None,
                            "completed": None, "failed": None, "rearmed": None,
                            "deferred": None, "enrolled": None,
+                           "rearm_failures": None,
                            "last_failure_at": None,
                            "last_failure_reason": None},
                 "error": str(exc)[:200]}
@@ -10568,6 +10571,11 @@ def _capture_health() -> dict:
         # i.e. accepted turns a rebuild/restart had orphaned and this process
         # recovered (#14712).
         "enrolled": _ic.enrolled,
+        # ⛔ AND THE NEGATIVE FACT HAS A READER TOO (#14707 review): a re-arm
+        # that could NOT run is neither `failed` (that counts parked TURNS) nor
+        # `rearmed == 0` (which also means "nothing was due"). This counter is
+        # what tells a broken re-arm path from an empty backoff queue.
+        "rearm_failures": _ic.rearm_failures,
         "last_failure_at": (
             None if _ic.last_failure_at is None
             else datetime.fromtimestamp(_ic.last_failure_at, UTC).isoformat()),

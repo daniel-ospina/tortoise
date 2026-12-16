@@ -797,6 +797,92 @@ def test_a_restart_with_a_surviving_index_re_admits_the_tenant(
         "graded nothing about the already-indexed path")
 
 
+def test_the_session_detail_route_publishes_a_parked_rows_own_rearm_wait(
+    monkeypatch: pytest.MonkeyPatch, intake, intake_clock,
+) -> None:
+    """⛔ THE ROUTE, not just the helper: `GET /v1/sessions/{id}` is the address
+    the 202 handed the caller, and THIS is where the parked wait is published.
+
+    A helper-only test leaves the wiring free: reverting the route's
+    `next_attempt_after_s` to the old constant `_CAPTURE_INTAKE_REARM_AFTER_S`
+    would keep every suite green. So this drives `get_session_detail` itself
+    with a parked row on the SLOW tier and then on the fast tier.
+
+    MUTATION THAT REDS THIS: restore the constant on the route — the slow-tier
+    assertion fails (30 min instead of 6 h).
+    """
+    import time as _time
+
+    now = _time.time()
+    parked = {
+        "item_id": "ci_1", "state": "failed", "accepted_at": now - 7200,
+        "attempts": ci.CAPTURE_INTAKE_MAX_ATTEMPTS,
+        "rearms": ci.CAPTURE_INTAKE_REARM_FAST_TIERS,
+        "failed_at": now, "last_error": "402 quota",
+        "body": {"home": "staged", "content_sha256": "aa"},
+    }
+
+    class _G:
+        @staticmethod
+        def query(*_a, **_k):
+            class _R:
+                result_set = ()
+            return _R()
+
+    class _Proj:
+        g = _G()
+
+    class _SDK:
+        def _get_proj(self):
+            return _Proj()
+
+    async def _sdk(_org):
+        return _SDK()
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _sdk)
+    monkeypatch.setattr(ha, "_capture_intake_status_sync",
+                        lambda org, sid: parked)
+
+    out = asyncio.run(ha.get_session_detail("s1", _org()))
+    assert out["status"] == "accepted"
+    assert out["extraction"]["phase"] == "failed"
+    assert out["extraction"]["retrying"] is True
+    assert out["extraction"]["reason"] == "402 quota"
+    wait = out["extraction"]["next_attempt_after_s"]
+    assert wait > ci.CAPTURE_INTAKE_REARM_AFTER_S * 10, (
+        f"the route told a slow-tier parked row to wait {wait}s — a constant "
+        "30 min is 12x too short for the rows parked longest")
+
+    parked["rearms"] = 0
+    fast = asyncio.run(ha.get_session_detail("s1", _org()))
+    assert 0 < fast["extraction"]["next_attempt_after_s"] <= \
+        ci.CAPTURE_INTAKE_REARM_AFTER_S, (
+            f"a fast-tier parked row must be told the 30 min tier, got "
+            f"{fast['extraction']['next_attempt_after_s']}s")
+
+
+def test_a_rearm_that_cannot_run_is_counted_separately_from_parked_rows() -> None:
+    """⛔ `rearmed == 0` MEANS BOTH "nothing due" AND "re-arm is broken" — so a
+    store error in the re-arm path has its own counter (`rearm_failures`).
+
+    MUTATION THAT REDS THIS: drop the `counters.rearm_failures += 1` in
+    `CaptureIntake.rearm`'s except arm — the parked-row fault is silent again.
+    """
+    class _BrokenStore(ci.MemoryIntakeStore):
+        def rearm_failed(self, now: float) -> int:
+            raise ci.IntakeStoreUnavailable("graph down")
+
+    counters = ci.IntakeCounters()
+    q = ci.CaptureIntake(store=_BrokenStore(), counters=counters,
+                         now=lambda: 1_800_000_000.0, stage_root=lambda: None)
+    assert q.rearm() == 0
+    assert counters.rearm_failures == 1, (
+        "a failed re-arm left no trace — an operator cannot tell a broken "
+        "re-arm path from an empty backoff queue")
+    assert counters.failed == 0, (
+        "a store error must not be counted as a PARKED TURN")
+
+
 def test_a_parked_rows_remaining_wait_follows_its_own_tier_and_age() -> None:
     """⛔ THE WAIT THE STATUS ADDRESS PUBLISHES IS THE ROW'S, NOT A CONSTANT.
 

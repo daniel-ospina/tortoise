@@ -1004,6 +1004,7 @@ The body carries
             "code": "capture_capacity_saturated", "retry_after": 30,
             "intake": {"enabled": true, "accepted": 0, "completed": 0, "failed": 0,
                        "rearmed": 0, "deferred": 0, "enrolled": 0,
+                       "rearm_failures": 0,
                        "last_failure_at": null, "last_failure_reason": null},
             "error": null}
 ```
@@ -1024,7 +1025,11 @@ terminal — a row parked on an org condition (quota, recording off) is put back
 conditions requeued WITHOUT spending an attempt (a busy box, not a broken item) and `enrolled` counts
 accepted turns recovered from the staging volume by the recovery pass — a non-zero `enrolled` means a
 queue index was lost (a rebuild, a restart) and the bodies rebuilt it. A parked turn is also answerable
-per tenant at the `status_url` the `202` returned (`extraction.phase: "failed"` with the reason).
+per tenant at the `status_url` the `202` returned (`extraction.phase: "failed"` with the reason
+and `extraction.next_attempt_after_s` computed from the row's own re-arm tier and `failed_at`).
+`rearm_failures` counts re-arm passes that could NOT read the store: `rearmed: 0` alone cannot
+tell "nothing was due" from "the re-arm path is broken", and `failed` counts parked TURNS,
+not store faults — this is the counter that separates them.
 
 ⛔ **It is REPORTED, never folded into `status`** — the same rule as `wait_bound_breaches`. A full
 gate refuses `POST /v1/sessions` while every other route (including `/health`) is healthy; restarting
@@ -4972,7 +4977,7 @@ operator who read the line above as "CI defends this" would never run it.
 > 3. the SDK **read-path** bound — `tortoise/embeddings.py::await_read_ready_reason`,
 >    `:1636` (#13528);
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
->    `:5677-5681` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
+>    `:5679-5683` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
 >    the thread it starts; the import and the comment above it are not the reader). ⚠️ Re-pinned
 >    here by hand: before this, entry 4 cited lines 3818 to 3822 — `_logger.info("… deferred …")`,
 >    `except`, `_logger.warning(…)` — until `#14948` retired the arm that flagged it, which is why

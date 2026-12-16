@@ -1278,6 +1278,12 @@ class IntakeCounters:
     rearmed: int = 0
     deferred: int = 0
     enrolled: int = 0
+    #: How many times a drain's `rearm()` could not read/update the store.
+    #: ⛔ A SEPARATE COUNTER, not `failed`: `failed` counts PARKED TURNS, and a
+    #: store error is the opposite fact — a re-arm that did not happen, so the
+    #: parked rows stay parked with no way to tell "nothing due" from "the
+    #: re-arm path is broken".
+    rearm_failures: int = 0
     #: When the last item was parked and why. ⛔ The `failed` COUNT alone says a
     #: turn was parked but never WHY, and the whole point of parking is that a
     #: human can act on it (#14707 review P1-b: "publish a `failed` count/reason
@@ -1405,6 +1411,7 @@ class CaptureIntake:
         try:
             n = int(self.store.rearm_failed(float(self.now())))
         except Exception:  # noqa: BLE001, RUF100 - a re-arm failure must not stop a drain
+            self.counters.rearm_failures += 1
             return 0
         self.counters.rearmed += n
         return n
