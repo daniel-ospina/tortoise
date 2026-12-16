@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
-from fastmcp.apps import UI_MIME_TYPE
 import pytest
+from fastmcp.apps import UI_MIME_TYPE
 from starlette.testclient import TestClient
 
 from tortoise import mcp_auth, mcp_server, sense_making

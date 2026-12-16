@@ -16,13 +16,28 @@ function jsonResponse(body, status = 200) {
 
 describe('MapView', () => {
   test('renders Day-1 empty CTAs when graph has no goals or decisions and routes ?org_id= on creation', async () => {
-    const fetchMock = vi.fn(async (url) => {
+    const fetchMock = vi.fn(async (url, init = {}) => {
       const s = String(url)
+      if (init.method === 'POST' && s.includes('/sense-making/goals')) {
+        return jsonResponse({ goal_id: 'g-new', id: 'g-new', title: 'Ship SLO dashboard', status: 'live', goal_state: 'active' }, 200)
+      }
       if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], capabilities: { can_write: true } })
       if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], capabilities: { can_write: true } })
       if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
-      if (s.includes('/relations/link')) {
-        return jsonResponse({ from_id: 'g-new', to_id: null, predicate: 'core:goal' }, 200)
+      if (s.includes('/sense-making/goals/g-new')) {
+        return jsonResponse({
+          root: { id: 'g-new', title: 'Ship SLO dashboard', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          measurement_status: 'unmeasured',
+          indicators: [],
+          targets: [],
+          nodes: [],
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
       }
       return jsonResponse({}, 404)
     })
@@ -42,6 +57,18 @@ describe('MapView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Connect Data sources/i }))
     expect(onOpenDataSources).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Create your first Goal/i }))
+    fireEvent.change(screen.getByLabelText(/Goal title/i), { target: { value: 'Ship SLO dashboard' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Create Goal$/i }))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([u, init]) => String(u).includes('/sense-making/goals') && init?.method === 'POST',
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Ship SLO dashboard' })).toBeTruthy())
   })
 
   test('guards org switches against late stale responses, enforces read-only capabilities, and handles shared 403/404 cleanly', async () => {

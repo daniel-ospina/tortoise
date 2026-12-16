@@ -45,13 +45,17 @@ export function MapView({
 
   useEffect(() => {
     if (!initialRoute) return
-    if (initialRoute.graphId) setGraphId(initialRoute.graphId)
+    setGraphId(initialRoute.graphId || 'default')
     if (initialRoute.kind === 'decision' && initialRoute.id) {
       setMode('decision')
       setSelectedDecisionId(initialRoute.id)
     } else if ((initialRoute.kind === 'goal' || initialRoute.kind === 'entity') && initialRoute.id) {
       setMode('goal')
       setSelectedGoalId(initialRoute.id)
+    } else {
+      setMode('goal')
+      setSelectedGoalId(null)
+      setSelectedDecisionId(null)
     }
   }, [initialRoute])
 
@@ -153,7 +157,7 @@ export function MapView({
     onNavigateHash(buildMapHash({ kind: nextKind, id: nextId, graphId: nextGraph }))
   }
 
-  async function runWrite(fn) {
+  const runWrite = useCallback(async (fn) => {
     setActionError('')
     try {
       const res = await fn()
@@ -163,23 +167,30 @@ export function MapView({
       setActionError(err?.message || 'Action was rejected by the server.')
       return null
     }
-  }
+  }, [reloadWorkspace])
+
+  const handleSearch = useCallback((q) => api.search(q), [api])
+  const handleFetchCandidates = useCallback((req) => api.getCandidates(req), [api])
+  const handleConnect = useCallback((body) => runWrite(() => api.linkRelation(body)), [api, runWrite])
+  const handleMitigate = useCallback((body) => runWrite(() => api.mitigateRelation(body)), [api, runWrite])
+  const handleCloseConnect = useCallback(() => setConnectState(null), [])
 
   async function handleCreateFirstGoal(e) {
     e.preventDefault()
     if (!firstGoalTitle.trim()) return
     const res = await runWrite(() =>
-      api.linkRelation({
-        predicate: 'core:goal',
-        draft_source: { title: firstGoalTitle.trim(), kind: 'core:goal' },
+      api.createGoal({
+        title: firstGoalTitle.trim(),
+        kind: 'core:goal',
       }),
     )
-    if (res?.from_id) {
+    const newId = res?.goal_id || res?.id
+    if (newId) {
       setFirstGoalTitle('')
       setCreateGoalOpen(false)
       setMode('goal')
-      setSelectedGoalId(res.from_id)
-      syncRoute('goal', res.from_id)
+      setSelectedGoalId(newId)
+      syncRoute('goal', newId)
     }
   }
 
@@ -342,11 +353,11 @@ export function MapView({
           targetEdge={connectState.targetEdge}
           contextView={connectState.contextView}
           defaultPredicate={connectState.defaultPredicate}
-          onSearch={(q) => api.search(q)}
-          onFetchCandidates={(req) => api.getCandidates(req)}
-          onConnect={(body) => runWrite(() => api.linkRelation(body))}
-          onMitigate={(body) => runWrite(() => api.mitigateRelation(body))}
-          onClose={() => setConnectState(null)}
+          onSearch={handleSearch}
+          onFetchCandidates={handleFetchCandidates}
+          onConnect={handleConnect}
+          onMitigate={handleMitigate}
+          onClose={handleCloseConnect}
         />
       )}
 

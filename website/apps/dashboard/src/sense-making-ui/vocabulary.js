@@ -42,11 +42,11 @@ const MEASUREMENT_LABELS = {
 }
 
 export const DRAFT_KIND_OPTIONS = [
-  { value: 'core:goal', label: 'Goal' },
-  { value: 'core:Project', label: 'Initiative' },
-  { value: 'core:indicator', label: 'Indicator' },
-  { value: 'statement', label: 'Claim' },
-  { value: 'option', label: 'Option' },
+  { value: 'core:goal', label: 'Goal', layer: 'Object' },
+  { value: 'core:Project', label: 'Initiative', layer: 'Object' },
+  { value: 'core:WorkItem', label: 'Work item / Option', layer: 'Object' },
+  { value: 'core:indicator', label: 'Indicator', layer: 'Object' },
+  { value: 'statement', label: 'Claim', layer: 'Point' },
 ]
 
 export const CREDIBILITY_TIERS = [

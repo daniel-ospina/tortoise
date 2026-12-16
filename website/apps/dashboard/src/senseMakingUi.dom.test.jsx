@@ -99,7 +99,6 @@ function makeCascadeFixture(overrides = {}) {
         predicate: 'addresses',
         display_label: 'Addresses goal',
         mechanism: 'IMPL',
-        epistemic: true,
         edge_kind: 'operator',
         operator_id: 'op-1',
         signal_label: 'Supports goal (0.82)',
@@ -316,6 +315,13 @@ describe('GoalCascadeMap', () => {
     fireEvent.click(screen.getByRole('button', { name: /Publish/i }))
     await waitFor(() => expect(onPromoteEntity).toHaveBeenCalledWith('init-draft'))
 
+    // Retract shows 2-step confirmation and honest non-undo banner (ONTOLOGY §4.3)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Retract' })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
+    await waitFor(() => expect(onRetractEntity).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByText(/retracted and archived/i)).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+
     // Read-only mode strips all write buttons cleanly
     rerender(<GoalCascadeMap cascade={makeCascadeFixture()} canWrite={false} />)
     expect(screen.getByText(/Read-only view/i)).toBeTruthy()
@@ -374,7 +380,7 @@ describe('DecisionArgumentGraph', () => {
 describe('ConnectComposer', () => {
   test('query-first narrows to relation candidates with auto-select, non-blocking suggestion, flip, and edge mitigation wording', async () => {
     const onSearch = vi.fn().mockResolvedValue({
-      results: [{ id: 'ind-9', title: 'Deployment frequency', kind: 'dev:doraMetric', kind_label: 'DORA metric', layer: 'Object' }],
+      items: [{ id: 'ind-9', title: 'Deployment frequency', kind: 'dev:doraMetric', kind_label: 'DORA metric', layer: 'Object' }],
     })
     const onFetchCandidates = vi.fn().mockResolvedValue({
       mode: 'node_pair',
@@ -466,6 +472,72 @@ describe('ConnectComposer', () => {
       expect(screen.getByText(/Add claim to mitigate \/ boost relevance of Automated rollback on Argo Rollouts/)).toBeTruthy(),
     )
   })
+
+  test('draft Claim includes layer=Point and swapped_ends draft sends draft_source+to_id without self-loop', async () => {
+    const onFetchCandidates = vi.fn().mockResolvedValue({
+      mode: 'node_pair',
+      from: { id: 'goal-1', title: 'Zero-downtime releases' },
+      candidates: [
+        {
+          id: 'addresses',
+          predicate: 'addresses',
+          display_label: 'Addresses goal',
+          preview: 'New claim addresses Zero-downtime releases',
+          flippable: true,
+          swapped_ends: true,
+          effective_from_id: null,
+          effective_to_id: 'goal-1',
+        },
+      ],
+      primary: [
+        {
+          id: 'addresses',
+          predicate: 'addresses',
+          display_label: 'Addresses goal',
+          preview: 'New claim addresses Zero-downtime releases',
+          flippable: true,
+          swapped_ends: true,
+          effective_from_id: null,
+          effective_to_id: 'goal-1',
+        },
+      ],
+      more: [],
+    })
+    const onConnect = vi.fn().mockResolvedValue({ ok: true })
+
+    render(
+      <ConnectComposer
+        fromEntity={{ id: 'goal-1', title: 'Zero-downtime releases', kind: 'core:goal' }}
+        onSearch={vi.fn().mockResolvedValue({ items: [] })}
+        onFetchCandidates={onFetchCandidates}
+        onConnect={onConnect}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Create new draft/i }))
+    fireEvent.change(screen.getByLabelText(/Draft title/i), { target: { value: 'Canary cutover hypothesis' } })
+    fireEvent.change(screen.getByLabelText(/Kind/i), { target: { value: 'statement' } })
+    fireEvent.click(screen.getByRole('button', { name: /Use draft/i }))
+
+    await waitFor(() => expect(onFetchCandidates).toHaveBeenCalledTimes(1))
+    expect(onFetchCandidates.mock.calls[0][0].draft_target).toMatchObject({
+      title: 'Canary cutover hypothesis',
+      kind: 'statement',
+      layer: 'Point',
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }))
+    await waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1))
+    const submitPayload = onConnect.mock.calls[0][0]
+    expect(submitPayload.from_id).toBeUndefined()
+    expect(submitPayload.to_id).toBe('goal-1')
+    expect(submitPayload.draft_source).toMatchObject({
+      title: 'Canary cutover hypothesis',
+      kind: 'statement',
+      layer: 'Point',
+    })
+    expect(submitPayload.draft_target).toBeUndefined()
+  })
 })
 
 describe('HistoryDrawer & InlineCards & XSS inert rendering', () => {
@@ -484,9 +556,18 @@ describe('HistoryDrawer & InlineCards & XSS inert rendering', () => {
             confidence_history_note: 'Detailed belief transition log is only retained when the durable record store is armed.',
           }}
         />
-        <DecisionRankingCard payload={{ decision: { id: 'd1', title: xssTitle }, options: [] }} workspaceUrl={null} />
+        <DecisionRankingCard
+          payload={{ decision: { id: 'd1', title: xssTitle }, options: [], workspaceUrl: 'https://evil.example.com/#/map/decision/d1' }}
+          workspaceUrl={null}
+        />
         <GoalCascadeCard payload={makeCascadeFixture()} workspaceUrl="https://tortoise.premiselabs.co/team#/map/goal/goal-1" />
-        <EntitySummaryCard payload={{ entity: { id: 'p1', title: 'Plain claim', kind_label: 'Claim', ep_state: 'absent', belief_label: 'Unmeasured' } }} workspaceUrl={null} />
+        <EntitySummaryCard
+          payload={{
+            entity: { id: 'p1', title: 'Plain claim', kind_label: 'Claim', ep_state: 'absent', belief_label: 'Unmeasured' },
+            workspace_url: 'https://evil.example.com/#/map/entity/p1',
+          }}
+          workspaceUrl={null}
+        />
       </div>,
     )
 

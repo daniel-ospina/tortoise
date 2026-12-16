@@ -1,9 +1,17 @@
 import { displayPredicateLabel } from './vocabulary.js'
 
+function isEpistemicEdge(edge) {
+  return Boolean(
+    edge?.epistemic
+    || edge?.operator_id
+    || ['IMPL', 'NAND', 'coherence'].includes(edge?.mechanism),
+  )
+}
+
 function edgeStroke(edge) {
   if (edge?.mechanism === 'NAND') return '#f87171'
   if (edge?.mechanism === 'coherence') return '#fbbf24'
-  if (edge?.epistemic) return '#06b6d4'
+  if (isEpistemicEdge(edge)) return '#06b6d4'
   return '#64748b'
 }
 
@@ -73,7 +81,7 @@ export function SpatialEdges({
               ? 'url(#sm-arrow-red)'
               : item.edge.mechanism === 'coherence'
                 ? 'url(#sm-arrow-amber)'
-                : item.edge.epistemic
+                : isEpistemicEdge(item.edge)
                   ? 'url(#sm-arrow-cyan)'
                   : 'url(#sm-arrow-slate)'
           return (
@@ -108,7 +116,7 @@ export function SpatialEdges({
       <div className="sm-edge-list">
         {rendered.map((item) => {
           const label = displayPredicateLabel(item.edge)
-          const showMitigate = canWrite && item.edge.epistemic && typeof onMitigateEdge === 'function'
+          const showMitigate = canWrite && isEpistemicEdge(item.edge) && typeof onMitigateEdge === 'function'
           return (
             <span key={item.key} className="sm-edge-pill">
               <span>{label}</span>

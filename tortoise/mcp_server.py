@@ -14047,7 +14047,8 @@ _UI_ENRICHED_TOOLS = frozenset({
 
 def _register_mcp_app_resources() -> None:
     """Register static tenant-free ui:// HTML bundles with deny-all ResourceCSP."""
-    from fastmcp.apps import AppConfig, ResourceCSP, UI_MIME_TYPE
+    from fastmcp.apps import UI_MIME_TYPE, AppConfig, ResourceCSP
+
     from tortoise.ui_bundles import load_ui_bundle
 
     deny_csp = ResourceCSP(
@@ -14133,6 +14134,8 @@ def _build_ui_enrichment_sync(
         labels, raw_props = resolved
         reg = sense_making._safe_registry()
         projected = sense_making._project_node(raw_props, labels, registry=reg)
+        if visibility is not None and not sense_making._admit_node(visibility, projected["id"]):
+            return None, None
         raw_kind = projected["kind"]
         goal_kinds = {"goal", "core:goal", "initiative", "project", "core:Project", "WorkItem", "core:WorkItem"}
         is_cascade = raw_kind in goal_kinds
@@ -14207,6 +14210,7 @@ async def _dispatch_with_ui_enrichment(
         return res
 
     import json as _json
+
     import anyio
 
     raw_sc = getattr(res, "structured_content", None)

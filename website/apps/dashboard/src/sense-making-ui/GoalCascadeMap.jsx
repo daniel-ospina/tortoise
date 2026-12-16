@@ -36,7 +36,7 @@ export function GoalCascadeMap({
   const [dwell, setDwell] = useState('1')
   const [selectedFeed, setSelectedFeed] = useState('')
   const [actionError, setActionError] = useState('')
-  const [undoState, setUndoState] = useState(null)
+  const [retractNotice, setRetractNotice] = useState('')
   const [busy, setBusy] = useState(false)
 
   if (!cascade || !cascade.root) {
@@ -134,7 +134,7 @@ export function GoalCascadeMap({
     try {
       const res = await onRetractEntity(entityId)
       setConfirmRetractId(null)
-      setUndoState({ entityId, label: res?.label || 'Item retracted' })
+      setRetractNotice(res?.label || 'Item retracted and archived.')
     } catch (err) {
       setActionError(err?.message || 'Could not retract item.')
     } finally {
@@ -155,21 +155,10 @@ export function GoalCascadeMap({
           <button type="button" className="sm-chip-btn" onClick={() => setActionError('')}>Dismiss</button>
         </div>
       )}
-      {undoState && (
+      {retractNotice && (
         <div className="sm-banner" role="status">
-          <span>{undoState.label}</span>
-          {typeof onPromoteEntity === 'function' && (
-            <button
-              type="button"
-              className="sm-chip-btn"
-              onClick={async () => {
-                await handlePromote(undoState.entityId)
-                setUndoState(null)
-              }}
-            >
-              Undo
-            </button>
-          )}
+          <span>{retractNotice}</span>
+          <button type="button" className="sm-chip-btn" onClick={() => setRetractNotice('')}>Dismiss</button>
         </div>
       )}
 
@@ -353,7 +342,7 @@ export function GoalCascadeMap({
                     </option>
                   ))}
                   {catalogFeeds.map((cat) => (
-                    <option key={cat.key} value={`catalog:${cat.key}`}>
+                    <option key={cat.key} value={`${cat.key}:${cat.key}`}>
                       Available connector · {cat.name}
                     </option>
                   ))}
@@ -374,17 +363,23 @@ export function GoalCascadeMap({
 
         {zoomMode !== 'Overview' && (indicators.length > 0 || orphanTargets.length > 0) && (
           <div className="sm-tier-grid" aria-label="Indicators and targets">
-            {indicators.map((ind) => (
-              <div key={ind.id} className="sm-card">
-                <div className="sm-card-header">
-                  <div>
-                    <span className="sm-dim">{ind.kind_label || 'Indicator'}</span>
-                    <div style={{ fontWeight: 600 }}>{ind.title}</div>
+            {indicators.map((ind) => {
+              const feedLabel =
+                ind.feed?.source_title
+                || ind.feed?.sources?.[0]?.name
+                || ind.feed?.feed_slug
+                || ind.feed?.source_type
+              return (
+                <div key={ind.id} className="sm-card">
+                  <div className="sm-card-header">
+                    <div>
+                      <span className="sm-dim">{ind.kind_label || 'Indicator'}</span>
+                      <div style={{ fontWeight: 600 }}>{ind.title}</div>
+                    </div>
+                    {feedLabel && (
+                      <span className="sm-pill accent">{feedLabel}</span>
+                    )}
                   </div>
-                  {ind.feed?.source_title && (
-                    <span className="sm-pill accent">{ind.feed.source_title}</span>
-                  )}
-                </div>
                 {(ind.targets || []).map((tgt) => (
                   <div key={tgt.id} className="sm-dim">
                     Target: {tgt.display_text || `${tgt.comparator} ${tgt.threshold}`}
@@ -395,8 +390,9 @@ export function GoalCascadeMap({
                     Latest: {ind.readings[0].raw_value ?? ind.readings[0].value}{ind.readings[0].unit || ''}
                   </div>
                 )}
-              </div>
-            ))}
+                </div>
+              )
+            })}
             {orphanTargets.map((tgt) => (
               <div key={tgt.id} className="sm-card">
                 <span className="sm-dim">Target</span>

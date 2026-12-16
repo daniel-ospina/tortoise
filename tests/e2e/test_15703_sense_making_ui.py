@@ -1,21 +1,18 @@
 from __future__ import annotations
 
-from collections.abc import Generator
-import contextlib
-import json
-from pathlib import Path
 import re
 import socket
 import threading
 import time
-from types import SimpleNamespace
+from collections.abc import Generator
+from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
-from fastapi.staticfiles import StaticFiles
-from playwright.sync_api import Browser, expect
 import pytest
 import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from playwright.sync_api import Browser, expect
 
 from tortoise import hosted_api as ha
 from tortoise.sdk import TortoiseSDK
@@ -46,11 +43,14 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
     role_state = {"role": "owner", "org_id": "team-e2e-sm", "graph_ns": "team_e2e_sm"}
     test_limits = {"max_users_per_team": 25, "max_graphs_per_team": 10, "max_graph_nodes": 50000}
 
-    # Keep one persistent embedded FalkorDB client inside the E2E server and serialize offloads
+    # Keep one persistent embedded FalkorDB client per E2E namespace and serialize offloads
     # so concurrent browser requests never close/unlink the shared redislite socket mid-flight.
     orig_close = TortoiseSDK.close
     shared_sdk = TortoiseSDK(db_path=db_file, namespace=role_state["graph_ns"])
+    day1_sdk = TortoiseSDK(db_path=db_file, namespace="team_e2e_day1")
     shared_sdk._get_proj()
+    day1_sdk._get_proj()
+    sdk_map = {"team-e2e-sm": shared_sdk, "team-e2e-day1": day1_sdk}
     e2e_sdk_lock = threading.Lock()
 
     async def _noop_async(*_a, **_kw):
@@ -65,8 +65,9 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
 
         return await anyio.to_thread.run_sync(_locked)
 
-    monkeypatch.setattr(ha, "_data_sdk", lambda org, attach_projection=False: shared_sdk)
+    monkeypatch.setattr(ha, "_data_sdk", lambda org, attach_projection=False: sdk_map.get(org.get("org_id"), shared_sdk))
     monkeypatch.setattr(shared_sdk, "close", lambda: None)
+    monkeypatch.setattr(day1_sdk, "close", lambda: None)
     monkeypatch.setattr(ha, "_cp_offload", _serialized_offload)
     monkeypatch.setattr(ha, "_graph_offload", _serialized_offload)
     monkeypatch.setattr(ha, "_read_offload", _serialized_offload)
@@ -253,6 +254,7 @@ window.addEventListener('message', (ev) => {
     finally:
         server.should_exit = True
         thread.join(timeout=5.0)
+        orig_close(day1_sdk)
         orig_close(shared_sdk)
         if orig_override is None:
             ha.app.dependency_overrides.pop(ha.get_current_org_session_ungated, None)
@@ -263,7 +265,6 @@ window.addEventListener('message', (ev) => {
 def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(browser: Browser, e2e_server: dict) -> None:
     base_url = e2e_server["base_url"]
     root_goal = e2e_server["root_goal"]
-    child_init = e2e_server["child_init"]
     dec_id = e2e_server["dec_id"]
     unmeasured_goal = e2e_server["unmeasured_goal"]
     xss_goal = e2e_server["xss_goal"]
@@ -312,6 +313,14 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         # Zoom into child initiative & see pinned Parent goals breadcrumb
         page.get_by_role("button", name="Zoom into Automated canary gates").click()
         expect(page.get_by_role("button", name="↑ Zero-downtime releases v2")).to_be_visible(timeout=10_000)
+
+        # Exercise live ConnectComposer search (GET /api/v1/sense-making/search returns {items})
+        page.get_by_role("button", name="+ Connect").first.click()
+        page.get_by_placeholder("Search existing knowledge to connect...").fill("runbook")
+        expect(page.get_by_label("Search matches").get_by_role("button", name="Legacy runbook")).to_be_visible(timeout=10_000)
+        page.get_by_label("Search matches").get_by_role("button", name="Legacy runbook").click()
+        expect(page.get_by_role("radiogroup", name="Allowed relationships")).to_be_visible(timeout=10_000)
+        page.get_by_role("button", name="Close").first.click()
 
         # ── Scenario 2: Decision Argument Graph, Mitigation & Promote ─────────
         page.goto(f"{base_url}/#/map/decision/{dec_id}", wait_until="domcontentloaded", timeout=20_000)
@@ -381,5 +390,21 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         assert csp_violations == [], f"Strict CSP violation: {csp_violations}"
         assert external_requests == [], f"Strict CSP bundle made unexpected external requests: {external_requests}"
         assert app_console_errors == [], f"Strict CSP bundle console errors: {app_console_errors}"
+
+        # ── Scenario 3d: Day-1 empty graph "+ Create your first Goal" ─────────
+        role_state["org_id"] = "team-e2e-day1"
+        role_state["graph_ns"] = "team_e2e_day1"
+        role_state["role"] = "owner"
+        day1_page = context.new_page()
+        day1_errors: list[str] = []
+        day1_page.on("pageerror", lambda err: day1_errors.append(str(err)))
+        day1_page.on("console", lambda m: day1_errors.append(m.text) if m.type == "error" else None)
+        day1_page.goto(f"{base_url}/#/map", wait_until="domcontentloaded", timeout=20_000)
+        expect(day1_page.get_by_role("button", name="+ Create your first Goal")).to_be_visible(timeout=15_000)
+        day1_page.get_by_role("button", name="+ Create your first Goal").click()
+        day1_page.get_by_label("Goal title").fill("Zero-defect deploys")
+        day1_page.get_by_role("button", name="Create Goal").click()
+        expect(day1_page.get_by_role("heading", name="Zero-defect deploys")).to_be_visible(timeout=15_000)
+        assert day1_errors == [], f"Unexpected Day-1 console/page errors: {day1_errors}"
     finally:
         context.close()

@@ -41,13 +41,25 @@ export function ConnectComposer({
   }, [initialToEntity])
 
   useEffect(() => {
-    if (!isEdgeMode || typeof onFetchCandidates !== 'function') return undefined
+    if (!isEdgeMode) return undefined
     let active = true
     setErrorMsg('')
+    if (!targetEdge?.operator_id || typeof onFetchCandidates !== 'function') {
+      const promptText = `Add claim to mitigate / boost relevance of ${targetEdge.from_title || targetEdge.from_id} on ${targetEdge.to_title || targetEdge.to_id}`
+      const localCands = [
+        { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+        { id: 'decrease:mild', charge: 'decrease', magnitude: 'mild', display_label: 'Mitigates relevance · mild (0.8×)', write_path: 'mitigation' },
+        { id: 'decrease:strong', charge: 'decrease', magnitude: 'strong', display_label: 'Mitigates relevance · strong (0.4×)', write_path: 'mitigation' },
+        { id: 'increase:mild', charge: 'increase', magnitude: 'mild', display_label: 'Boosts relevance · mild (1.2×)', write_path: 'mitigation' },
+      ]
+      setCandidatesPayload({ mode: 'edge_mitigation', prompt: promptText, primary: localCands, more: [], candidates: localCands })
+      setSelectedCandidateId('decrease:moderate')
+      return undefined
+    }
     onFetchCandidates({
       from_id: targetEdge.from_id,
       to_id: targetEdge.to_id,
-      target_operator_id: targetEdge.operator_id || undefined,
+      target_operator_id: targetEdge.operator_id,
       suggest: false,
     })
       .then((res) => {
@@ -74,7 +86,10 @@ export function ConnectComposer({
     onSearch(query.trim())
       .then((res) => {
         if (!active) return
-        setSearchResults(Array.isArray(res?.results) ? res.results : [])
+        const rows = Array.isArray(res?.items)
+          ? res.items
+          : (Array.isArray(res?.results) ? res.results : [])
+        setSearchResults(rows)
       })
       .catch(() => {
         if (!active) return
@@ -140,7 +155,8 @@ export function ConnectComposer({
   function handleApplyDraftTarget(e) {
     e.preventDefault()
     if (!draftTitle.trim()) return
-    const draftObj = { title: draftTitle.trim(), kind: draftKind }
+    const kindSpec = DRAFT_KIND_OPTIONS.find((opt) => opt.value === draftKind)
+    const draftObj = { title: draftTitle.trim(), kind: draftKind, layer: kindSpec?.layer || 'Object' }
     setSelectedTarget(draftObj)
     setCreateDraftOpen(false)
     loadPairCandidates(null, draftObj)
@@ -160,19 +176,33 @@ export function ConnectComposer({
     setSubmitBusy(true)
     setErrorMsg('')
     try {
-      const baseFrom = selectedCand.effective_from_id || fromEntity.id
-      const baseTo = selectedCand.effective_to_id || selectedTarget?.id || null
-      const finalFrom = flipped && baseTo ? baseTo : baseFrom
-      const finalTo = flipped && baseTo ? baseFrom : baseTo
-      await onConnect({
-        from_id: finalFrom,
-        to_id: finalTo,
-        predicate: selectedCand.predicate || selectedCand.id,
-        direction: selectedCand.direction ?? undefined,
-        operator: selectedCand.write_path === 'operator' ? true : undefined,
-        label: selectedCand.predicate || selectedCand.id,
-        draft_target: !selectedTarget?.id && selectedTarget?.title ? selectedTarget : undefined,
-      })
+      const isDraftTarget = !selectedTarget?.id && Boolean(selectedTarget?.title)
+      if (isDraftTarget) {
+        const draftIsSource = Boolean(selectedCand.swapped_ends) !== Boolean(flipped)
+        await onConnect({
+          from_id: draftIsSource ? undefined : fromEntity.id,
+          to_id: draftIsSource ? fromEntity.id : undefined,
+          predicate: selectedCand.predicate || selectedCand.id,
+          direction: selectedCand.direction ?? undefined,
+          operator: selectedCand.write_path === 'operator' ? true : undefined,
+          label: selectedCand.predicate || selectedCand.id,
+          draft_source: draftIsSource ? selectedTarget : undefined,
+          draft_target: draftIsSource ? undefined : selectedTarget,
+        })
+      } else {
+        const baseFrom = selectedCand.effective_from_id || fromEntity.id
+        const baseTo = selectedCand.effective_to_id || selectedTarget?.id || null
+        const finalFrom = flipped && baseTo ? baseTo : baseFrom
+        const finalTo = flipped && baseTo ? baseFrom : baseTo
+        await onConnect({
+          from_id: finalFrom,
+          to_id: finalTo,
+          predicate: selectedCand.predicate || selectedCand.id,
+          direction: selectedCand.direction ?? undefined,
+          operator: selectedCand.write_path === 'operator' ? true : undefined,
+          label: selectedCand.predicate || selectedCand.id,
+        })
+      }
       onClose?.()
     } catch (err) {
       setErrorMsg(err?.message || 'Could not save connection.')

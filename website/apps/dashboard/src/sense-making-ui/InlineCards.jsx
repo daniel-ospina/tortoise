@@ -15,10 +15,10 @@ function FullMapLink({ workspaceUrl }) {
   )
 }
 
-export function DecisionRankingCard({ payload = null, workspaceUrl = null }) {
+export function DecisionRankingCard({ payload = null, workspaceUrl = undefined }) {
   const decision = payload?.decision || {}
   const options = Array.isArray(payload?.options) ? payload.options : []
-  const resolvedUrl = workspaceUrl ?? payload?.workspaceUrl ?? payload?.workspace_url ?? null
+  const resolvedUrl = workspaceUrl !== undefined ? workspaceUrl : (payload?.workspaceUrl ?? payload?.workspace_url ?? null)
 
   return (
     <article className="sm-inline-card" aria-label="Decision ranking summary">
@@ -58,11 +58,11 @@ export function DecisionRankingCard({ payload = null, workspaceUrl = null }) {
   )
 }
 
-export function GoalCascadeCard({ payload = null, workspaceUrl = null }) {
+export function GoalCascadeCard({ payload = null, workspaceUrl = undefined }) {
   const root = payload?.root || {}
   const children = Array.isArray(payload?.nodes) ? payload.nodes : []
   const indicators = Array.isArray(payload?.indicators) ? payload.indicators : []
-  const resolvedUrl = workspaceUrl ?? payload?.workspaceUrl ?? payload?.workspace_url ?? null
+  const resolvedUrl = workspaceUrl !== undefined ? workspaceUrl : (payload?.workspaceUrl ?? payload?.workspace_url ?? null)
 
   const st = statusBadgeForNode(root)
   const ms = measurementBadgeForNode({ ...root, measurement_status: payload?.measurement_status || root.measurement_status })
@@ -101,9 +101,9 @@ export function GoalCascadeCard({ payload = null, workspaceUrl = null }) {
   )
 }
 
-export function EntitySummaryCard({ payload = null, workspaceUrl = null }) {
+export function EntitySummaryCard({ payload = null, workspaceUrl = undefined }) {
   const entity = payload?.entity || payload || {}
-  const resolvedUrl = workspaceUrl ?? payload?.workspaceUrl ?? payload?.workspace_url ?? null
+  const resolvedUrl = workspaceUrl !== undefined ? workspaceUrl : (payload?.workspaceUrl ?? payload?.workspace_url ?? null)
   const cf = confidenceBadgeForNode(entity)
   const st = statusBadgeForNode(entity)
 

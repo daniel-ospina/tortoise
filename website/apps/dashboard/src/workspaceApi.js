@@ -60,6 +60,7 @@ export function createWorkspaceApi({ orgId, graphId = null, fetchImpl = null } =
 
   return {
     listGoals: () => requestJson('/sense-making/goals'),
+    createGoal: (body) => requestJson('/sense-making/goals', { method: 'POST', body }),
     getGoalCascade: (goalId, depth = 2) =>
       requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}`, { params: { depth } }),
     listDecisions: () => requestJson('/sense-making/decisions'),

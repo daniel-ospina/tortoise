@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import '../tokens.css'
+import './card.css'
 import { DecisionRankingCard } from '../InlineCards.jsx'
 import { safeWorkspaceUrl, subscribeHostToolResults } from './hostBridge.js'
 

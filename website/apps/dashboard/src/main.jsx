@@ -14226,6 +14226,7 @@ function claimIntentInFlight() {
 
         {tab === 'map' && team && (
           <MapView
+            key={currentOrgId || orgIdRef.current || team.org_id || team.id || 'no-org'}
             orgId={currentOrgId || orgIdRef.current || team.org_id || team.id || ''}
             graphs={graphs}
             initialRoute={mapRoute}
