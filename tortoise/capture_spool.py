@@ -65,6 +65,7 @@ __all__ = [
     "DEFAULT_BOUNDS",
     "DISCARD_BYTES_EXCEEDED",
     "DISCARD_CORRUPT",
+    "DISCARD_CORRUPT_IDENTITY",
     "DISCARD_COUNT_EXCEEDED",
     "DISCARD_ENTRY_GROWTH_REFUSED",
     "DISCARD_ENTRY_TOO_LARGE",
@@ -310,6 +311,12 @@ DISCARD_ENTRY_FAILED = "entry_failed"
 #: The spool's own `entries/` listing cannot be read — every capture is invisible.
 DISCARD_SPOOL_UNREADABLE = "spool_unreadable"
 DISCARD_CORRUPT = "corrupt_entry"
+#: A turn in the incoming snapshot carries a source identity that is present
+#: but NOT a non-empty string (``doc_id``/``source_id``/``source_ref``). The
+#: write is REFUSED before anything is read or written, and the stored entry
+#: (if any) is left byte-identical — serialising it would silently drop the
+#: label and file an unlabelled turn (#16006).
+DISCARD_CORRUPT_IDENTITY = "corrupt_source_identity"
 #: The META could not be READ: EACCES/EACCES-adjacent I/O refusals (``EIO``,
 #: ``EISDIR``, ``ESTALE``) or an ``ENOENT`` that raced another drain's unlink.
 #: We never saw the bytes, so we know nothing about whether they are valid
@@ -378,7 +385,10 @@ RETAINED_DISCARD_REASONS = frozenset(
      # concluded, quarantined or unlinked, so the entry survives to retry. The
      # arm also writes `retained: True` on the record — this membership is the
      # reading for a record that carries no flag (an older leg's line).
-     DISCARD_META_UNREADABLE})
+     DISCARD_META_UNREADABLE,
+     # A corrupted source identity refuses the write and leaves the stored entry
+     # byte-identical — nothing is deleted, so it is never a loss (#16006).
+     DISCARD_CORRUPT_IDENTITY})
 
 
 def is_lost_discard(record: dict) -> bool:
@@ -980,9 +990,64 @@ def _discard_path(root: Path) -> Path:
 # ── Keys ───────────────────────────────────────────────────────────────────
 
 
+#: The OPTIONAL source-identity keys a turn may carry through the spool
+#: (#16006). Only these three, only as non-empty strings, only when present —
+#: an absent/empty value is OMITTED (the turn stays byte-identical to a plain
+#: chat turn), and a present non-string value is a corrupted identity, REFUSED
+#: rather than silently downgraded into an unlabelled turn. Matches
+#: ``extractor_v2._PROVENANCE_KEYS`` order, and the TS leg (`serialiseTurn` /
+#: `parseSpoolTurns`) carries the same three.
+_SOURCE_IDENTITY_KEYS = ("doc_id", "source_id", "source_ref")
+
+
+def _canonical_turn(turn: dict) -> dict:
+    """The canonical wire form of one turn: `role`, `content`, then any stated
+    source identity, in a fixed key order.
+
+    The fixed order is what makes `content_digest`/`capture_key` byte-identical
+    to `_serialise_turn` (the log bytes) and to the TS leg's
+    `serialiseTurn`/`contentDigest` for the same turn. A missing `role`/`content`
+    or a present, non-empty, whitespace/NON-string identity value raises
+    `ValueError`: silently dropping it would turn a labelled turn into an
+    unlabelled one.
+    """
+    if (
+        not isinstance(turn, dict)
+        or not isinstance(turn.get("role"), str)
+        or not isinstance(turn.get("content"), str)
+    ):
+        raise ValueError("capture turn must carry string 'role' and 'content'")
+    obj = {"role": turn["role"], "content": turn["content"]}
+    for key in _SOURCE_IDENTITY_KEYS:
+        value = turn.get(key)
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"capture turn {key!r} must be a non-empty string when present, "
+                f"got {value!r}")
+        obj[key] = value
+    return obj
+
+
+def _turn_prefix_equal(a: dict, b: dict) -> bool:
+    """Two turns are the SAME for the append/rewrite decision (#16006).
+
+    A changed `doc_id`/`source_id`/`source_ref` is a DIVERGENCE — a full
+    rewrite — never an append that would carry the old label forward silently
+    while the snapshot states a new one. Tolerant like the pre-existing `.get()`
+    comparison: an absent/empty label compares equal on both sides, so a plain
+    chat turn still extends a plain chat prefix byte-for-byte.
+    """
+    if a.get("role") != b.get("role") or a.get("content") != b.get("content"):
+        return False
+    return all((a.get(k) or "") == (b.get(k) or "") for k in _SOURCE_IDENTITY_KEYS)
+
+
 def content_digest(turns: list[dict]) -> str:
     """sha256 of the canonical turns — the dedup + capture-key source."""
-    blob = json.dumps(turns, separators=(",", ":"), ensure_ascii=False)
+    blob = json.dumps(
+        [_canonical_turn(t) for t in turns], separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(_utf8(blob)).hexdigest()
 
 
@@ -1785,7 +1850,7 @@ def _sweep_stale_temp_files(root: Path, max_age_s: float = 300.0) -> None:
 
 
 def _serialise_turn(turn: dict) -> str:
-    return json.dumps({"role": turn["role"], "content": turn["content"]}, ensure_ascii=False) + "\n"
+    return json.dumps(_canonical_turn(turn), ensure_ascii=False) + "\n"
 
 
 def _log_has_complete_records(path: Path) -> bool:
@@ -1881,7 +1946,23 @@ def _parse_turns(data: bytes) -> list[dict]:
         # file a malformed line.
         role = parsed.get("role") if isinstance(parsed, dict) else None
         if isinstance(role, str) and role and isinstance(parsed.get("content"), str):
-            turns.append({"role": role, "content": parsed["content"]})
+            turn = {"role": role, "content": parsed["content"]}
+            # #16006: carry the optional identity keys — but only as non-empty
+            # strings. A present non-string identity on a stored line is a
+            # CORRUPT line (no shipped writer emits one): skipping it is the
+            # flag, never a silent downgrade into an unlabelled turn.
+            corrupt = False
+            for key in _SOURCE_IDENTITY_KEYS:
+                value = parsed.get(key)
+                if value is None or value == "":
+                    continue
+                if not isinstance(value, str) or not value.strip():
+                    corrupt = True
+                    break
+                turn[key] = value
+            if corrupt:
+                continue
+            turns.append(turn)
     return turns
 
 
@@ -3280,6 +3361,23 @@ def write_spool_entry(
     discards: list[dict] = []
     if not snapshot.turns:
         return {"written": False, "bytes": 0, "discards": discards}
+    # #16006: a turn carrying a present-but-NON-string source identity is
+    # REFUSED before anything is read or written. Serialising it would silently
+    # drop the label and file an unlabelled turn — the exact lost-label shape
+    # the identity carry exists to prevent. The canonical form is computed up
+    # front so the refusal happens before the digest/keys below (which raise on
+    # the same corruption).
+    try:
+        for turn in snapshot.turns:
+            _canonical_turn(turn)
+    except ValueError as exc:
+        discards.append(_record_refusal(root, {
+            "session_id": snapshot.session_id,
+            "reason": DISCARD_CORRUPT_IDENTITY,
+            "retained": True,
+            "detail": str(exc),
+        }))
+        return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id), "discards": discards}
     try:
         _entries_dir(root).mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError as exc:
@@ -3425,8 +3523,7 @@ def write_spool_entry(
         and _log_has_complete_records(log_path)
         and len(snapshot.turns) > len(stored)
         and all(
-            t.get("role") == snapshot.turns[i].get("role")
-            and t.get("content") == snapshot.turns[i].get("content")
+            _turn_prefix_equal(t, snapshot.turns[i])
             for i, t in enumerate(stored)
         )
     )
@@ -5333,6 +5430,29 @@ def _is_standing_refusal(reason: object) -> bool:
 _STATUS_DETAIL_CHARS = 8192
 
 
+def _conflict_status_record(conflict: dict) -> dict:
+    """The `status.json` record for a recordable conflict refusal.
+
+    One builder for BOTH the recording-disabled arm (a STANDING refusal, which
+    outranks the momentary quota/capacity refusals met in the same pass) and the
+    ordinary recordable-conflict arm below, so the two cannot drift (#16006).
+    """
+    status = conflict.get("status")
+    record = {
+        "version": 1,
+        "state": "blocked",
+        "reason": conflict.get("code")
+        or (str(status) if status is not None else None),
+        "updated_at": _now_iso(),
+    }
+    if status is not None:
+        record["status"] = status
+    detail = conflict.get("detail")
+    if isinstance(detail, str) and detail:
+        record["detail"] = detail[:_STATUS_DETAIL_CHARS]
+    return record
+
+
 def _record_capture_status(root: Path, summary: FlushSummary, *,
                            held_claim: bool = False) -> None:
     """Persist what this flush OBSERVED (agent-infra#2100).
@@ -5503,10 +5623,25 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
     # hold the carry — see `policy_parked_ids`. Only a POSITIVE zero releases it,
     # which is also what the tail clear below requires.
     parked_now = policy_parked_ids(root) if prior_is_standing else []
+    # ⛔ A STANDING REFUSAL OBSERVED IN THIS PASS OUTRANKS A MOMENTARY ONE
+    # (#16006, the reply-ordering fix). `capture_recording_disabled` parks
+    # entries TERMINALLY (quarantine, re-armable only by `--retry-terminal`),
+    # while a quota/capacity refusal is TRANSIENT (retried on its own backoff
+    # clock). A pass that sees BOTH must name the standing cause: recording the
+    # later quota instead hides the "recording is off" state the operator can
+    # actually reverse, and the parked entries stay parked behind a wrong
+    # `402 quota` diagnosis. The standing CARRY above handles a refusal seen in a
+    # PREVIOUS pass; this handles one seen NOW.
+    recording_disabled_now = (
+        summary.conflict_record is not None
+        and summary.conflict_record.get("code") == CAPTURE_RECORDING_DISABLED_CODE
+    )
     if (prior_is_standing and summary.filed == 0
             and (parked_now is None or parked_now)):
         record = dict(prior)
         record["updated_at"] = _now_iso()
+    elif recording_disabled_now:
+        record = _conflict_status_record(summary.conflict_record)
     elif quota is not None:
         status = quota.get("status")
         record = {
@@ -5561,19 +5696,7 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
         # `conflict`, so the record cannot depend on queue order (review finding: a
         # pass that saw a policy 409 and THEN an in-flight one used to record the
         # in-flight code and write nothing at all).
-        status = summary.conflict_record.get("status")
-        record = {
-            "version": 1,
-            "state": "blocked",
-            "reason": summary.conflict_record.get("code")
-            or (str(status) if status is not None else None),
-            "updated_at": _now_iso(),
-        }
-        if status is not None:
-            record["status"] = status
-        detail = summary.conflict_record.get("detail")
-        if isinstance(detail, str) and detail:
-            record["detail"] = detail[:_STATUS_DETAIL_CHARS]
+        record = _conflict_status_record(summary.conflict_record)
 
     elif summary.attempted > 0:
         # ⛔ A CONFLICT BLOCK IS NOT ERASED BY A PASS THAT FILED NOTHING. This arm
