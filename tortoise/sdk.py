@@ -19114,7 +19114,10 @@ class TortoiseSDK:
         if pg_stack is None:
             pg_stack = []
             self._pg_scope_stack = pg_stack
-        pg_holder = {"conn": None, "cur": None, "org_id": None}
+        pg_holder = {"conn": None, "cur": None, "org_id": None,
+                      # #16472: one lazy ``_lifecycle_events`` fold shared by
+                      # every PG reader in the scope (not re-scanned per reader).
+                      "lifecycle_cache": {"loaded": False, "events": ()}}
         pg_stack.append(pg_holder)
         stack.append({})
         try:
@@ -19799,7 +19802,17 @@ class TortoiseSDK:
         probe_order = ("Point", "Subject", "Object", "Event", "Source")
         probed: dict[str, set[str]] = {}
         source_fallback_probed: set[str] = set()
-        lifecycle_cache = {"loaded": False, "events": ()}
+        # #16472: reuse the scope's shared lifecycle cache when one is active
+        # (spans every PG reader in the same ``_truth_snapshot_scope``) instead
+        # of a throwaway local dict that is discarded per overlay call.
+        _pg_stack = getattr(self, "_pg_scope_stack", None)
+        _pg_holder = _pg_stack[-1] if _pg_stack else None
+        lifecycle_cache = (
+            _pg_holder["lifecycle_cache"]
+            if isinstance(_pg_holder, dict)
+            and "lifecycle_cache" in _pg_holder
+            else {"loaded": False, "events": ()}
+        )
 
         with self._scoped_pg_record(org_id) as (conn, cur):
 
@@ -19835,6 +19848,60 @@ class TortoiseSDK:
             def _batch_read(label, keys_in):
                 from .cache_projection import EVENT_STREAM_FOLDS
 
+                if label in EVENT_STREAM_FOLDS:
+                    # #16472: read the FalkorDB-resident subset FIRST (one
+                    # static ``WHERE n.id IN $ids`` ro_query per fold label),
+                    # so a full ``_lifecycle_events`` scan over ``journal_event``
+                    # runs ONLY for keys absent from FalkorDB — 0 scans when the
+                    # Objects/Subjects are all resident (the live hosted case).
+                    proj = getattr(self, "_proj", None)
+                    if proj is not None and keys_in:
+                        uniq = sorted(
+                            {k for k in keys_in if isinstance(k, str) and k})
+                        if uniq:
+                            cached_status: dict[str, Any] = {}
+                            try:
+                                if label == "Object":
+                                    rows = proj.g.ro_query(
+                                        "MATCH (n:Object) WHERE n.id IN $ids "
+                                        "RETURN n.id, n.status",
+                                        params={"ids": uniq},
+                                    ).result_set
+                                else:
+                                    rows = proj.g.ro_query(
+                                        "MATCH (n:Subject) WHERE n.id IN $ids "
+                                        "RETURN n.id, n.status",
+                                        params={"ids": uniq},
+                                    ).result_set
+                                cached_status = {
+                                    row[0]: row[1]
+                                    for row in rows
+                                    if row and isinstance(row[0], str)
+                                }
+                            except Exception:
+                                cached_status = {}
+                            resident = [k for k in uniq if k in cached_status]
+                            absent = [k for k in uniq if k not in cached_status]
+                            if resident or absent:
+                                out: dict[str, dict] = {}
+                                if resident:
+                                    for k, props in record_serve.read_nodes_batch(
+                                        conn, org_id=org_id, graph_id=graph_id,
+                                        label=label, keys=resident, cur=cur,
+                                        lifecycle_events=(),
+                                    ).items():
+                                        if cached_status[k] is not None:
+                                            props["status"] = cached_status[k]
+                                        else:
+                                            props.pop("status", None)
+                                        out[k] = props
+                                if absent:
+                                    out.update(record_serve.read_nodes_batch(
+                                        conn, org_id=org_id, graph_id=graph_id,
+                                        label=label, keys=absent, cur=cur,
+                                        lifecycle_events=_lifecycle_events_once(),
+                                    ))
+                                return out
                 lifecycle = (_lifecycle_events_once()
                              if label in EVENT_STREAM_FOLDS else None)
                 return record_serve.read_nodes_batch(
@@ -19973,7 +20040,10 @@ class TortoiseSDK:
                 "FROM public.relation "
                 "WHERE org_id = %s AND graph_id = %s "
                 "AND rel_type IN ('IMPL', 'NAND') "
-                "AND (src_key = ANY(%s) OR tgt_key = ANY(%s)) "
+                "AND ((src_label IN ('Point', 'Subject', 'Object', 'Event', "
+                "'Source') AND src_key = ANY(%s)) "
+                "OR (tgt_label IN ('Point', 'Subject', 'Object', 'Event', "
+                "'Source') AND tgt_key = ANY(%s))) "
                 "ORDER BY src_key, idx, tgt_key",
                 (org_id, graph_id, seeds, seeds),
             )
@@ -20057,8 +20127,90 @@ class TortoiseSDK:
         return out, overlay
 
     def _record_rank_one_hop(self, menu_ids) -> list[str]:
-        """One-hop non-operator claim ids connected to *menu_ids* in truth store."""
-        return self._record_rank_one_hop_and_overlay(menu_ids)[0]
+        """One-hop non-operator claim ids connected to *menu_ids* in truth store (#16461/#16472).
+
+        On Postgres this is a LIGHTWEIGHT indexed walk — no overlay hydration,
+        no ``_lifecycle_events`` scan: the menu's incoming IMPL/NAND operators
+        are resolved by ``idx_relation_tgt``, filtered to ``is_operator = true``
+        Points via ``public.point``, and their outgoing non-operator claim ids
+        are resolved by ``idx_relation_src`` (with a nested-operator filter) —
+        four tiny indexed queries instead of a full
+        :meth:`_record_scenario_overlay`. The JSONL/fallback arm keeps the
+        overlay shape (its journal has no relation index to walk).
+        """
+        source = self._truth_store_source()
+        if source is None or source[0] != "pg":
+            return self._record_rank_one_hop_and_overlay(menu_ids)[0]
+        org_id, graph_id = source[1]
+        menu_uniq = sorted(
+            {str(m) for m in menu_ids if isinstance(m, str) and m})
+        if not menu_uniq:
+            return []
+
+        def _first_col(row):
+            if not row:
+                return None
+            if isinstance(row, Mapping):
+                return next(iter(row.values()), None)
+            return row[0]
+
+        with self._scoped_pg_record(org_id) as (_conn, cur):
+            # Operators whose output side reaches a menu member.
+            cur.execute(
+                "SELECT DISTINCT src_key FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('IMPL', 'NAND') "
+                "AND src_label = 'Point' "
+                "AND tgt_label IN ('Point', 'Subject', 'Object', 'Event', "
+                "'Source') "
+                "AND tgt_key = ANY(%s)",
+                (org_id, graph_id, menu_uniq),
+            )
+            cand_ops = sorted({
+                c for c in (_first_col(r) for r in cur.fetchall())
+                if isinstance(c, str) and c
+            })
+            if not cand_ops:
+                return []
+            # Keep only genuine operators (not plain Point sources).
+            cur.execute(
+                "SELECT node_key FROM public.point "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND node_key = ANY(%s) AND is_operator = true",
+                (org_id, graph_id, cand_ops),
+            )
+            op_ids = sorted({
+                c for c in (_first_col(r) for r in cur.fetchall())
+                if isinstance(c, str) and c
+            })
+            if not op_ids:
+                return []
+            # Their outgoing non-operator claim ids.
+            cur.execute(
+                "SELECT DISTINCT tgt_key FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('IMPL', 'NAND') "
+                "AND src_label = 'Point' AND src_key = ANY(%s)",
+                (org_id, graph_id, op_ids),
+            )
+            cand_claims = sorted({
+                c for c in (_first_col(r) for r in cur.fetchall())
+                if isinstance(c, str) and c
+            })
+            if not cand_claims:
+                return []
+            # Strip nested operators (an operator-shaped claim is not a claim).
+            cur.execute(
+                "SELECT node_key FROM public.point "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND node_key = ANY(%s) AND is_operator = true",
+                (org_id, graph_id, cand_claims),
+            )
+            nested_ops = {
+                c for c in (_first_col(r) for r in cur.fetchall())
+                if isinstance(c, str) and c
+            }
+            return [cid for cid in cand_claims if cid not in nested_ops]
 
     def _lookup_active_mitigation_in_record(self, op_id: str) -> list[list[str]]:
         """Return ``[[mid]]`` for a live (non-terminal) mitigation on *op_id* in the truth store (#16385)."""
@@ -46504,7 +46656,6 @@ class TortoiseSDK:
             # already commits, which is exactly "hold the boundary still".
             base_interior = list(dict.fromkeys(menu))
             interior = list(base_interior)
-            _menu_overlay = None
             if menu:
                 for row in proj.g.ro_query(
                     "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
@@ -46516,17 +46667,14 @@ class TortoiseSDK:
                 ).result_set:
                     if row[0] and row[0] not in interior:
                         interior.append(row[0])
-                _one_hop, _menu_overlay = (
-                    self._record_rank_one_hop_and_overlay(menu)
-                )
-                for _cid in _one_hop:
+                # #16472: the PG 1-hop is a lightweight indexed walk (no overlay
+                # hydration), so the overlay is hydrated for the FULL interior
+                # exactly once below — never once per menu + once per interior.
+                for _cid in self._record_rank_one_hop(menu):
                     if _cid and _cid not in interior:
                         interior.append(_cid)
 
-            if _menu_overlay is not None and interior == base_interior:
-                _scenario_overlay = _menu_overlay
-            else:
-                _scenario_overlay = self._record_scenario_overlay(interior)
+            _scenario_overlay = self._record_scenario_overlay(interior)
             scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}

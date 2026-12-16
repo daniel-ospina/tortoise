@@ -754,6 +754,87 @@ def compute_operator_weight(proj, op_id: str, use_dynamic: bool = False) -> floa
     )
 
 
+def compute_operator_weights_batch(proj, op_ids, *,
+                                   use_dynamic: bool = False
+                                   ) -> dict[str, float]:
+    """Batch form of :func:`compute_operator_weight` — 3 queries for N operators (#16472).
+
+    One ``WHERE o.id IN $ids`` query per read shape replaces the per-operator
+    N+1 (:func:`compute_operator_weight` issues 1–5 round-trips per operator).
+    Weight parity with the single form is EXACT: the same three read shapes
+    (Point props coalesced to neutral, the #9269 nested-operator input count,
+    live mitigations) feed the same :func:`compute_operator_weight_from_props`
+    arithmetic, so a batch of N cannot drift from N single calls.
+
+    ``use_dynamic=True`` has no batched shape (the dynamic arm reads
+    per-relationship message strengths per operator) and delegates per id via
+    :func:`compute_operator_weight`. An empty/deduped-to-empty ``op_ids``
+    issues ZERO queries and returns ``{}``. A requested id with no Point row
+    prices at ``1.0`` (the neutral totality guard, as the single form does).
+    """
+    g = proj.g
+    uniq = sorted({o for o in op_ids if isinstance(o, str) and o})
+    if not uniq:
+        return {}
+    if use_dynamic:
+        return {
+            oid: compute_operator_weight(proj, oid, use_dynamic=True)
+            for oid in uniq
+        }
+    # 1. Operator props, coalesced to neutral exactly as the single form.
+    prop_rows = g.query(
+        "MATCH (o:Point) WHERE o.id IN $ids "
+        "RETURN o.id, o.op_type, "
+        "coalesce(o.annotator_bias, $n) AS bias, "
+        "coalesce(o.annotator_precision, $n) AS precision, "
+        "coalesce(o.annotator_consistency, $n) AS consistency, "
+        "coalesce(o.annotator_directness, $n) AS directness",
+        params={"ids": uniq, "n": ANNOTATION_TERM_NEUTRAL},
+    ).result_set
+    props_by_op: dict[str, dict] = {}
+    for row in prop_rows:
+        op_id, op_type, bias, precision, consistency, directness = row
+        props_by_op[op_id] = {
+            "op_type": op_type,
+            "annotator_bias": bias,
+            "annotator_precision": precision,
+            "annotator_consistency": consistency,
+            "annotator_directness": directness,
+        }
+    # 2. Nested-operator input count — the #9269 structure read, batched.
+    input_counts: dict[str, int] = {}
+    for row in g.query(
+        "MATCH (o:Point)-[r:IMPL|NAND]->(p:Point) "
+        "WHERE o.id IN $ids AND p.is_operator = true "
+        "RETURN o.id, count(p)",
+        params={"ids": uniq},
+    ).result_set:
+        input_counts[row[0]] = int(row[1])
+    # 3. Live mitigations, grouped per operator and resolved by the SAME
+    # ``_modulator_from_values`` the single form's ``_mitigation_modulators``
+    # uses, so a live/retracted split cannot drift between the two paths.
+    mods_by_op: dict[str, list[float]] = {}
+    for row in g.query(
+        "MATCH (o:Point)-[:mitigated_by]->(m:Point) "
+        f"WHERE o.id IN $ids AND {_live_only('m.status')} "
+        "RETURN o.id, m.mitigation_strength, m.mitigation_charge, "
+        "m.mitigation_magnitude, m.confidence",
+        params={"ids": uniq},
+    ).result_set:
+        op_id, strength, charge, magnitude, confidence = row
+        mods_by_op.setdefault(op_id, []).append(
+            _modulator_from_values(strength, charge, magnitude, confidence))
+    return {
+        oid: compute_operator_weight_from_props(
+            props_by_op.get(oid, {}),
+            input_ops_count=input_counts.get(oid, 0),
+            modulator_factors=mods_by_op.get(oid, []),
+            dynamic_multiplier=1.0,
+        )
+        for oid in uniq
+    }
+
+
 def _mitigation_is_live_props(props) -> bool:
     """Python mirror of the mitigation query's ``_live_only('m.status')``."""
     from .live import DRAFT_STATUS, is_terminal_status
