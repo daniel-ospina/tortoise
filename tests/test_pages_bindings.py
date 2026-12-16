@@ -1499,7 +1499,10 @@ def _expected_public(rels) -> set[str]:
     for rel in rels:
         if _WEBSITE_TOP_LEVEL_STAGED.get(rel.split("/", 1)[0]) is not True:
             continue
-        if rel.endswith(".md") or "node_modules" in rel.split("/"):
+        # Top-level Markdown files explicitly classified `public` (e.g. `setup.md`,
+        # #15902) are allowlisted ahead of `--exclude='*.md'`; all other `.md`
+        # files at any depth stay excluded.
+        if (rel.endswith(".md") and _WEBSITE_TOP_LEVEL_STAGED.get(rel) is not True) or "node_modules" in rel.split("/"):
             continue
         expected.add(rel)
     return expected
@@ -2857,9 +2860,22 @@ def test_the_purge_and_the_probe_enumerate_the_same_paths() -> None:
 _WEBSITE_TOP_LEVEL_STAGED = cpur.load_classification(UPLOAD_CLASSIFICATION_PATH)
 
 
+def _rsync_filter_rules(code: str) -> list[tuple[str, str]]:
+    """Every `--include='…'` / `--exclude='…'` rule in a shipped shell run block, in order."""
+    return re.findall(r"--(include|exclude)='([^']*)'", code)
+
+
 def _rsync_exclude_patterns(code: str) -> list[str]:
     """Every `--exclude='…'` value in a shipped shell run block."""
     return re.findall(r"--exclude='([^']*)'", code)
+
+
+def _rsync_is_excluded(rules: list[tuple[str, str]], name: str, is_dir: bool) -> bool:
+    """First-match rsync include/exclude semantics for a TOP-LEVEL entry."""
+    for kind, pattern in rules:
+        if _rsync_pattern_matches(pattern, name, is_dir):
+            return kind == "exclude"
+    return False
 
 
 def _rsync_pattern_matches(pattern: str, name: str, is_dir: bool) -> bool:
@@ -2943,14 +2959,14 @@ def test_every_top_level_entry_under_website_is_classified() -> None:
     # claim, not a pin. Patterns are evaluated with rsync semantics (basename
     # match when unanchored), not an anchored-substring probe: an unanchored
     # `--exclude='consent.js'` or `--exclude='*.xml'` really does drop the file.
-    patterns = _rsync_exclude_patterns(_step_code(DEPLOY))
+    rules = _rsync_filter_rules(_step_code(DEPLOY))
     for name, staged in _WEBSITE_TOP_LEVEL_STAGED.items():
         is_dir = (REPO / "website" / name).is_dir()
-        excluded = any(_rsync_pattern_matches(p, name, is_dir) for p in patterns)
+        excluded = _rsync_is_excluded(rules, name, is_dir)
         assert excluded != staged, (
             f"{name} is classified {'public' if staged else 'excluded'} but the "
             f"deploy step {'excludes' if excluded else 'does not exclude'} it "
-            f"(patterns: {patterns})"
+            f"(rules: {rules})"
         )
 
 
@@ -4140,7 +4156,11 @@ def test_the_shipped_extractor_reads_the_shipped_constant(tmp_path) -> None:
     is the key file the deploy uploads (`website/<key>.txt`), which is what the
     served bytes must equal — so a wrong extraction cannot agree with it.
     """
-    served = sorted(p for p in (REPO / "website").glob("*.txt") if p.stem != "robots")
+    served = sorted(
+        p
+        for p in (REPO / "website").glob("*.txt")
+        if re.fullmatch(r"[a-f0-9]{32}", p.stem)
+    )
     assert len(served) == 1, f"expected exactly one served IndexNow key file, got {served}"
     served_key = served[0].stem
     rc, out, calls = _run_indexnow_gate(tmp_path, cwd=REPO)

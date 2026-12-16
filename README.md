@@ -38,6 +38,16 @@ A product of [Premise Labs](https://premiselabs.co).
 
 ## Quickstart — Install → Connect → Query
 
+### 0. 1-line setup for coding agents
+
+Paste this into your agent harness (Claude Code, Antigravity, Codex, Cursor, Pi, Hermes, Claude Desktop/Web, or ChatGPT):
+
+```text
+Set up Tortoise with me: https://premiselabs.co/setup.md
+```
+
+It connects over hosted MCP (`https://api.premiselabs.co/mcp`) using OAuth 2.1 where supported — zero manual `.mcp.json` edits and zero secrets pasted into chat. Machine-readable discovery lives at [`/llms.txt`](https://premiselabs.co/llms.txt), [`/llms-full.txt`](https://premiselabs.co/llms-full.txt), and [`/.well-known/mcp.json`](https://premiselabs.co/.well-known/mcp.json).
+
 ### 1. Install
 
 New to Tortoise? There are two ways to run it:
