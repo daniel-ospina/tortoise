@@ -1,0 +1,423 @@
+"""Task 1 tests (#15703): core auth-free sense-making read projections."""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+import pytest
+
+from tortoise.goal_judgement import Target, judge_and_record
+
+
+def _seed_calibrated_point(sdk, content: str, *, kind: str = "statement", status: str = "live",
+                           alpha: float = 8.0, beta: float = 2.0, confidence: float | None = None,
+                           extracted_from: str | None = None) -> str:
+    kwargs: dict[str, object] = {"pointKind": kind, "status": status}
+    if extracted_from is not None:
+        kwargs["extractedFrom"] = extracted_from
+    res = sdk.create_entity("point", content, **kwargs)
+    pid = res["node"]["id"]
+    if status == "live":
+        sdk._set_point_baseline(pid, alpha, beta, source="set-by-author")
+        if confidence is not None:
+            sdk._get_proj().g.query(
+                "MATCH (p:Point {id:$id}) SET p.confidence=$c",
+                params={"id": pid, "c": confidence},
+            )
+    return pid
+
+
+class _DenySetPolicy:
+    """Test ReadVisibilityPolicy denying an explicit id set."""
+
+    def __init__(self, denied: set[str], allowed_ids: frozenset[str] | None = None):
+        self._denied = set(denied)
+        self.allowed_ids = allowed_ids
+
+    def allows_node(self, entity_id: str) -> bool:
+        return entity_id not in self._denied
+
+
+def test_sense_making_module_has_zero_hosted_auth_imports_and_preserves_sdk_surface():
+    from tortoise.__all__ import __all__ as sdk_all
+    from tortoise import sense_making
+
+    src = Path(sense_making.__file__).read_text()
+    tree = ast.parse(src)
+    forbidden = {"hosted_api", "supabase_control", "session_auth", "oauth", "mcp_auth"}
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.update(alias.name.split("."))
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.update(node.module.split("."))
+    assert not (imported & forbidden), f"Core sense_making imported hosted modules: {imported & forbidden}"
+
+    # Every direct Cypher call in sense_making.py must use ro_query, never query().
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "query" and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "g":
+                pytest.fail("sense_making.py must use .g.ro_query(...), never .g.query(...)")
+
+    assert len(sdk_all) == 40
+
+
+def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_factory, monkeypatch):
+    monkeypatch.delenv("TORTOISE_DASHBOARD_URL", raising=False)
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import goal_cascade_projection, list_sense_making_goals
+
+        goal = sdk.create_entity("object", "Cut deploy failures", objectKind="core:goal",
+                                 description="Reduce prod rollback rate")["node"]["id"]
+        init_a = sdk.create_entity("object", "Canary auto-rollback", objectKind="core:Project")["node"]["id"]
+        init_b = sdk.create_entity("object", "Schema migration gate", objectKind="core:WorkItem")["node"]["id"]
+        sub_task = sdk.create_entity("object", "Add canary webhook", objectKind="dev:issue")["node"]["id"]
+        related_obj = sdk.create_entity("object", "Q4 Hiring Plan", objectKind="core:Project")["node"]["id"]
+        draft_init = sdk.create_entity("object", "Draft speculative item", objectKind="core:WorkItem", status="draft")["node"]["id"]
+
+        # Cascade links: initiative addresses goal; sub_task decomposes init_a; cyclic link back from sub_task to goal
+        sdk.link_entities("addresses", init_a, goal, direction="->")
+        sdk.link_entities("IMPL", init_b, goal, operator=True, label="addresses", direction="->")
+        sdk.link_entities("hasPart", init_a, sub_task)
+        sdk.link_entities("addresses", draft_init, goal, direction="->")
+        sdk.link_entities("related", goal, related_obj)
+        # Inject a cycle edge sub_task -> goal via hasPart to ensure cycle guard handles DAG loops cleanly
+        sdk._get_proj().g.query(
+            "MATCH (s:Object {id:$sid}), (g:Object {id:$gid}) MERGE (s)-[:hasPart]->(g)",
+            params={"sid": sub_task, "gid": goal},
+        )
+
+        # Indicator (dev:doraMetric subclass of core:indicator) + target + reading + judgement
+        ind_id = sdk.create_entity(
+            "object", "Change failure rate", objectKind="dev:doraMetric",
+            sourceType="github", feedSlug="github-deployments",
+        )["node"]["id"]
+        tgt_id = sdk.create_entity(
+            "object", "Max 2% CFR", objectKind="core:target",
+            comparator="<=", threshold=2.0, dwell=1,
+        )["node"]["id"]
+        sdk.link_entities("measuredBy", goal, ind_id, direction="->")
+        sdk.link_entities("hasTarget", ind_id, tgt_id, direction="->")
+        sdk.create_entity(
+            "event", "CFR reading 1.2%", eventKind="measurement",
+            aboutObject=ind_id, value=1.2, unit="%", startedAt="2026-12-15T10:00:00Z",
+        )
+        judge_and_record(
+            sdk,
+            goal_id=goal,
+            indicator_id=ind_id,
+            target=Target(target_id=tgt_id, comparator="<=", threshold=2.0, dwell=1),
+        )
+
+        # Linked decision (:Event {eventKind: 'decision'}) and legacy eventId-only decision
+        dec_res = sdk.create_entity("event", "Choose canary rollout engine", eventKind="decision")
+        dec_id = dec_res["node"]["id"]
+        sdk.link_entities("consideredIn", init_a, dec_id)
+        # Legacy eventId-only decision directly touching goal
+        sdk._get_proj().g.query(
+            "CREATE (d:Event {eventId: 'ev_legacy_dec', name: 'Legacy approval', eventKind: 'decision', startedAt: '2026-12-15T08:00:00Z'})"
+        )
+        sdk._get_proj().g.query(
+            "MATCH (g:Object {id:$gid}), (d:Event {eventId:'ev_legacy_dec'}) MERGE (g)-[:consideredIn]->(d)",
+            params={"gid": goal},
+        )
+
+        # SKOS #15705 nodes + edges + TAGGED :Tag — must NEVER leak into cascade nodes/edges
+        sdk._get_proj().g.query(
+            "MATCH (g:Object {id:$gid}) "
+            "CREATE (cs:ConceptScheme {id:'cs_obj', slug:'core:objectTypes', prefLabel:'Object Types'}), "
+            "(c:Concept {id:'cpt_goal', slug:'core:goal', prefLabel:'Goal'})-[:IN_SCHEME]->(cs), "
+            "(g)-[:HAS_KIND]->(c), "
+            "(tg:Tag {id:'tag_rel', name:'reliability'}), "
+            "(g)-[:TAGGED]->(tg), "
+            "(g)-[:HAS_GENRE]->(:Concept {id:'cpt_gen', slug:'core:ops', prefLabel:'Reliability Ops'})",
+            params={"gid": goal},
+        )
+
+        # 1. list_sense_making_goals excludes non-goal Objects and SKOS concepts
+        goals_res = list_sense_making_goals(sdk)
+        goal_ids = [g["id"] for g in goals_res["goals"]]
+        assert goal in goal_ids
+        assert init_a not in goal_ids
+        assert "cpt_goal" not in goal_ids
+
+        # 2. goal_cascade_projection depth=1 shows has_more_children on init_a & hides drafts by default
+        shallow = goal_cascade_projection(sdk, goal, depth=1, include_related=True, include_drafts=False)
+        assert shallow["root"]["id"] == goal
+        assert shallow["root"]["kind_label"] == "Goal"
+        assert shallow["root"]["ep_state"] in ("measured", "baseline", "absent")
+        child_ids = {n["id"] for n in shallow["nodes"]}
+        assert init_a in child_ids and init_b in child_ids
+        assert draft_init not in child_ids
+        assert "cpt_goal" not in child_ids and "tag_rel" not in child_ids and "cpt_gen" not in child_ids
+        init_a_node = next(n for n in shallow["nodes"] if n["id"] == init_a)
+        assert init_a_node["has_more_children"] is True
+        assert init_a_node["child_count"] >= 1
+
+        # Embedded indicator + target + reading + judgement assessment
+        assert len(shallow["indicators"]) == 1
+        ind = shallow["indicators"][0]
+        assert ind["id"] == ind_id
+        assert ind["kind_label"] == "Dora Metric"
+        assert ind["feed"]["source_type"] == "github"
+        assert ind["feed"]["feed_slug"] == "github-deployments"
+        assert len(ind["targets"]) == 1
+        assert ind["targets"][0]["comparator"] == "<="
+        assert ind["targets"][0]["threshold"] == 2.0
+        assert len(ind["readings"]) == 1
+        assert ind["readings"][0]["value"] == 1.2
+        assert shallow["measurement_status"] == "met"
+
+        # Related items isolated with epistemic=False; drafts toggled when requested
+        assert [r["id"] for r in shallow["related_neighbors"]] == [related_obj]
+        assert shallow["related_neighbors"][0]["epistemic"] is False
+        assert sorted(shallow["topics"]) == ["Reliability Ops", "reliability"]
+        rel_dec_ids = {d["decision_id"] for d in shallow["related_decisions"]}
+        assert dec_id in rel_dec_ids
+        assert "ev_legacy_dec" in rel_dec_ids
+
+        # 3. Zooming into init_a pins parent goal context above
+        zoomed = goal_cascade_projection(sdk, init_a, depth=2, include_drafts=False)
+        assert zoomed["root"]["id"] == init_a
+        assert [p["id"] for p in zoomed["parent_contexts"]] == [goal]
+        assert zoomed["parent_contexts"][0]["measurement_status"] == "met"
+        assert sub_task in {n["id"] for n in zoomed["nodes"]}
+        assert any(d["decision_id"] == dec_id for d in zoomed["related_decisions"])
+
+        # include_drafts=True reveals draft initiative
+        with_drafts = goal_cascade_projection(sdk, goal, depth=1, include_drafts=True)
+        assert draft_init in {n["id"] for n in with_drafts["nodes"]}
+    finally:
+        sdk.close()
+
+
+def test_ep_state_honesty_and_hybrid_source_redaction(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import goal_cascade_projection, search_entities
+
+        unmeasured_goal = sdk.create_entity("object", "Unmeasured Goal", objectKind="core:goal")["node"]["id"]
+        draft_claim = sdk.create_entity("point", "Draft unmeasured premise", status="draft")["node"]["id"]
+        baseline_claim = _seed_calibrated_point(sdk, "Baseline only premise", alpha=3.0, beta=1.0)
+        measured_claim = _seed_calibrated_point(sdk, "Measured claim", alpha=8.0, beta=2.0, confidence=0.82)
+
+        # Mark baseline_claim as baseline_set=True with no posterior_alpha to represent prior-only baseline
+        sdk._get_proj().g.query(
+            "MATCH (p:Point {id:$id}) REMOVE p.posterior_alpha, p.posterior_beta, p.confidence "
+            "SET p.ep_alpha=3.0, p.ep_beta=1.0, p.baseline_set=true",
+            params={"id": baseline_claim},
+        )
+        sdk._get_proj().g.query(
+            "MATCH (p:Point {id:$id}) SET p.posterior_alpha=8.0, p.posterior_beta=2.0, p.baseline_set=false",
+            params={"id": measured_claim},
+        )
+        # Hybrid (:Object:Source) node with secret raw text + persisted posterior (issue #14593)
+        hybrid_id = "obj_hybrid_secret"
+        sdk._get_proj().g.query(
+            "CREATE (n:Object:Source {id:$id, name:'Public Wrapper', objectKind:'core:goal', "
+            "url:'https://example.org/doc', text:'SECRET_RAW_BODY', content:'SECRET_RAW_BODY', "
+            "posterior_alpha:9.0, posterior_beta:1.0, confidence:0.9, status:'live'})",
+            params={"id": hybrid_id},
+        )
+
+        # Unmeasured goal: NEVER fabricate 50%
+        ug = goal_cascade_projection(sdk, unmeasured_goal)
+        assert ug["root"]["ep_state"] == "absent"
+        assert ug["root"]["belief"] is None
+        assert ug["root"]["belief_label"] == "Unmeasured"
+
+        # Hybrid Object:Source: ep_state reads RAW props before publishable_payload,
+        # while SECRET_RAW_BODY never leaks in projection or search
+        hg = goal_cascade_projection(sdk, hybrid_id)
+        assert hg["root"]["ep_state"] == "measured"
+        assert hg["root"]["belief"] == pytest.approx(0.9)
+        assert "SECRET_RAW_BODY" not in str(hg)
+
+        secret_search = search_entities(sdk, "SECRET_RAW_BODY", include_drafts=True)
+        assert secret_search["items"] == []
+
+        by_name = search_entities(sdk, "Public Wrapper", include_drafts=True)
+        assert [i["id"] for i in by_name["items"]] == [hybrid_id]
+        assert "SECRET_RAW_BODY" not in str(by_name)
+
+        # Search checks ep_state honesty across draft (absent), baseline, measured
+        all_pts = search_entities(sdk, "premise", include_drafts=True)
+        by_id = {i["id"]: i for i in all_pts["items"]}
+        assert by_id[draft_claim]["ep_state"] == "absent"
+        assert by_id[draft_claim]["belief"] is None
+        assert by_id[draft_claim]["belief_label"] == "Unmeasured"
+        assert by_id[baseline_claim]["ep_state"] == "baseline"
+        assert by_id[baseline_claim]["belief_label"] == "Starting estimate"
+
+        meas_search = search_entities(sdk, "Measured claim")
+        assert meas_search["items"][0]["ep_state"] == "measured"
+        assert meas_search["items"][0]["belief_label"] == "82% confidence"
+    finally:
+        sdk.close()
+
+
+def test_decision_argument_graph_and_list_with_mitigation_and_sources(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import decision_argument_graph, list_sense_making_decisions
+
+        goal = sdk.create_entity("object", "Scale enterprise reliability", objectKind="core:goal")["node"]["id"]
+        opt_a = sdk.create_entity("object", "Dual-region active-active", objectKind="core:Project")["node"]["id"]
+        opt_b = sdk.create_entity("object", "Single-region + warm standby", objectKind="core:Project")["node"]["id"]
+        dec_id = sdk.create_entity("event", "Pick HA architecture", eventKind="decision")["node"]["id"]
+
+        sdk.link_entities("consideredIn", opt_a, dec_id)
+        sdk.link_entities("consideredIn", opt_b, dec_id)
+        sdk.link_entities("addresses", opt_a, goal, direction="->")
+
+        src_url = "https://engineering.example.com/ha-postmortem"
+        sdk.create_entity("document", src_url, documentKind="postmortem", title="HA Postmortem")
+        sup_claim = _seed_calibrated_point(
+            sdk, "Active-active eliminates single-AZ brownout", alpha=9.0, beta=1.0, extracted_from=src_url
+        )
+        ref_claim = _seed_calibrated_point(sdk, "Cross-region consensus doubles p99 write latency", alpha=7.0, beta=3.0)
+        sdk.link_entities("references", src_url, opt_a, entity_label="Object")
+
+        op_sup = sdk.link_entities("supports", sup_claim, opt_a, operator=True, direction="->")
+        sdk.link_entities("refutes", ref_claim, opt_a, operator=True, direction="->")
+        sdk.link_entities("supports", ref_claim, opt_b, operator=True, direction="->")
+        sdk._mitigate_operator(
+            op_sup["id"],
+            "Regional failover drill only tested read replicas",
+            charge="decrease",
+            magnitude="strong",
+            credibility="medium",
+        )
+
+        # Calibrate graph for EP scenario
+        sdk.check_confidence(recompute=True)
+
+        listed = list_sense_making_decisions(sdk)
+        assert any(d["decision_id"] == dec_id for d in listed["decisions"])
+
+        graph = decision_argument_graph(sdk, dec_id)
+        assert graph["decision"]["id"] == dec_id
+        assert len(graph["options"]) == 2
+        assert graph["ranking_unavailable"] is False
+        assert graph["options"][0]["basis"]["kind"] == "scenario"
+        # Mitigations wired onto operator edge via weights ladder
+        mitigated_edges = [e for e in graph["edges"] if e.get("mitigations")]
+        assert len(mitigated_edges) == 1
+        edge = mitigated_edges[0]
+        assert edge["operator_id"] == op_sup["id"]
+        assert edge["mitigations"][0]["charge"] == "decrease"
+        assert edge["mitigations"][0]["magnitude"] == "strong"
+        assert edge["mitigations"][0]["multiplier"] == pytest.approx(0.5)
+        assert "strong" in edge["signal_label"].lower() or "mitigated" in edge["signal_label"].lower()
+        # Sources & affected goals surfaced
+        assert any(s.get("url") == src_url for s in graph["sources"])
+        assert any(g["id"] == goal for g in graph["affected_goals"])
+        # No "+2/-1" simplistic counts anywhere
+        assert "+1/-1" not in str(graph)
+
+        # Unmeasured option degrades honestly, and CalibrationError falls back without crashing
+        from tortoise.exceptions import CalibrationError
+
+        dec2 = sdk.create_entity("event", "Uncalibrated decision", eventKind="decision")["node"]["id"]
+        uncal_pt = sdk.create_entity("point", "Uncalibrated claim", status="live")["node"]["id"]
+        sdk.link_entities("consideredIn", uncal_pt, dec2)
+        unmeasured = decision_argument_graph(sdk, dec2)
+        assert len(unmeasured["options"]) == 1
+        assert unmeasured["options"][0]["ep_state"] == "absent"
+        assert unmeasured["options"][0]["belief_label"] == "Unmeasured"
+
+        orig_rank = sdk._rank_options
+        sdk._rank_options = lambda _did: (_ for _ in ()).throw(CalibrationError("uncalibrated evidence"))
+        try:
+            degraded = decision_argument_graph(sdk, dec2)
+            assert degraded["ranking_unavailable"] is True
+            assert "uncalibrated" in (degraded["ranking_error"] or "")
+            assert len(degraded["options"]) == 1
+        finally:
+            sdk._rank_options = orig_rank
+    finally:
+        sdk.close()
+
+
+def test_entity_history_and_sources_and_workspace_url(sdk_factory, monkeypatch):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import build_workspace_url, entity_history_and_sources
+
+        sdk.create_entity("document", "https://metrics.example.com/bench", documentKind="report", title="Bench Report")
+        p1 = _seed_calibrated_point(sdk, "Initial latency claim: 120ms", alpha=6.0, beta=4.0)
+        p2 = _seed_calibrated_point(
+            sdk, "Updated latency claim: 85ms", alpha=8.0, beta=2.0, extracted_from="https://metrics.example.com/bench"
+        )
+        sdk.supersede_knowledge(p1, p2)
+
+        hist = entity_history_and_sources(sdk, p2)
+        assert hist["entity"]["id"] == p2
+        assert any(s.get("url") == "https://metrics.example.com/bench" for s in hist["sources"])
+        assert len(hist["revisions"]) >= 2
+        assert hist["confidence_history_unavailable"] is True
+
+        # build_workspace_url hosted vs self-host vs explicit override
+        monkeypatch.delenv("TORTOISE_DASHBOARD_URL", raising=False)
+        assert build_workspace_url("goal", "obj_1", hosted=False) is None
+        assert build_workspace_url("goal", "obj_1", graph_id="default", hosted=True) == "https://app.premiselabs.co/#/map/goal/obj_1"
+        assert build_workspace_url("decision", "ev 1", graph_id="gr_custom", hosted=True) == "https://app.premiselabs.co/#/map/decision/ev%201?graph=gr_custom"
+        monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://local.tortoise.test/")
+        assert build_workspace_url("entity", "pt_1", hosted=False) == "https://local.tortoise.test/#/map/entity/pt_1"
+    finally:
+        sdk.close()
+
+
+def test_read_visibility_policy_omits_denied_items_and_fails_closed(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import (
+            SenseMakingNotFoundError,
+            decision_argument_graph,
+            entity_history_and_sources,
+            goal_cascade_projection,
+            list_sense_making_decisions,
+            list_sense_making_goals,
+            search_entities,
+        )
+
+        goal = sdk.create_entity("object", "Top Goal", objectKind="core:goal")["node"]["id"]
+        visible_init = sdk.create_entity("object", "Visible Initiative", objectKind="core:Project")["node"]["id"]
+        secret_init = sdk.create_entity("object", "Restricted Initiative", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("addresses", visible_init, goal, direction="->")
+        sdk.link_entities("addresses", secret_init, goal, direction="->")
+
+        dec_id = sdk.create_entity("event", "Arch Decision", eventKind="decision")["node"]["id"]
+        sdk.link_entities("consideredIn", visible_init, dec_id)
+        secret_claim = _seed_calibrated_point(sdk, "Restricted claim", alpha=8.0, beta=2.0)
+        sdk.link_entities("supports", secret_claim, visible_init, operator=True, direction="->")
+
+        policy = _DenySetPolicy({secret_init, secret_claim})
+
+        # Search & lists omit denied items
+        assert secret_init not in {i["id"] for i in search_entities(sdk, "Initiative", visibility=policy)["items"]}
+        assert secret_claim not in {i["id"] for i in search_entities(sdk, "Restricted", visibility=policy)["items"]}
+
+        # Cascade omits secret_init while keeping visible_init
+        cascade = goal_cascade_projection(sdk, goal, depth=2, visibility=policy)
+        assert visible_init in {n["id"] for n in cascade["nodes"]}
+        assert secret_init not in {n["id"] for n in cascade["nodes"]}
+
+        # Decision graph omits secret_claim
+        dgraph = decision_argument_graph(sdk, dec_id, visibility=policy)
+        assert secret_claim not in {n["id"] for n in dgraph["nodes"]}
+
+        # Root lookup on denied entity fails closed
+        with pytest.raises(SenseMakingNotFoundError):
+            goal_cascade_projection(sdk, secret_init, visibility=policy)
+        with pytest.raises(SenseMakingNotFoundError):
+            entity_history_and_sources(sdk, secret_claim, visibility=policy)
+
+        deny_dec = _DenySetPolicy({dec_id, goal})
+        assert dec_id not in {d["decision_id"] for d in list_sense_making_decisions(sdk, visibility=deny_dec)["decisions"]}
+        assert goal not in {g["id"] for g in list_sense_making_goals(sdk, visibility=deny_dec)["goals"]}
+        with pytest.raises(SenseMakingNotFoundError):
+            decision_argument_graph(sdk, dec_id, visibility=deny_dec)
+    finally:
+        sdk.close()
