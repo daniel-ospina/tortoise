@@ -232,6 +232,10 @@ MIGRATIONS = [
     "20261214022307_record_skos_subject_index.sql",
     "20261214022309_record_skos_event_index.sql",
     "20261214022311_record_skos_source_indexes.sql",
+    "20261216020000_record_source_edit_binding.sql",
+    "20261216030000_record_journal_lifecycle_id_index.sql",
+    "20261216030001_record_journal_recorded_indexes.sql",
+    "20261216140000_record_skos_topics_backfill.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and
