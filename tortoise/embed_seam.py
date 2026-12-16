@@ -2020,6 +2020,8 @@ class _Collector:
                 # #16528 — low-priority write chunk.
                 ticket = payload
                 if self._stop:
+                    with self._wakeup:
+                        self._write_boot_in_flight = False
                     self._decline_write(ticket, _STOPPED_BEFORE_ENCODE)
                     return
                 try:
@@ -2137,6 +2139,13 @@ class _Collector:
                             if not self._write_queue:
                                 continue
                     ticket = self._write_queue.popleft()
+                    # ⛔ RECORD THE BOOT PHASE AT THE POP, under this lock, not only
+                    # in ``_fire_write``: a query submitted in the gap between the
+                    # pop and the fire read ``False`` and sized its valve for the
+                    # request budget while the chunk it queues behind pays a worker
+                    # boot — a false TimeoutError on a healthy boot.
+                    if write_backing_booting():
+                        self._write_boot_in_flight = True
                     return ("write", ticket)
             window_s = resolve_max_wait_ms() / 1000.0
             limit = resolve_max_batch()
@@ -2953,7 +2962,10 @@ def _write_lane_status(query_backing: str) -> dict:
     """#16528 additive write-lane telemetry for ``seam_status()`` / ``/health``."""
     write_backing = resolve_write_backing()
     collector = _collector
-    queued = len(collector._write_queue) if collector is not None else 0
+    queued = 0
+    if collector is not None:
+        with collector._wakeup:
+            queued = len(collector._write_queue)
     view = {
         "backing": write_backing,
         "independent": write_backing != query_backing,

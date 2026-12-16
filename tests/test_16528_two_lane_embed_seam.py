@@ -463,11 +463,15 @@ def test_independent_worker_write_ticket_uses_startup_budget(monkeypatch):
 
 
 def test_write_ready_gate_follows_write_backing(monkeypatch):
-    """An independent external write backing is ready without a local model."""
-    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_INPROCESS)
+    """A booting QUERY lane must not decline a write served by an external backing."""
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
     monkeypatch.setenv(
         embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_EXTERNAL)
     monkeypatch.setattr(
         embeddings.EmbeddingModel, "get",
         classmethod(lambda cls, load_timeout=None: None))
+    # The query backing is a booting worker; the write backing is external, so
+    # no boot is on the write's path. Pre-fix the gate read the QUERY lane and
+    # declined with `backing_cold`; the write must be ready.
+    assert embed_seam.backing_booting() is True
     assert embeddings.EmbeddingModel.await_write_ready_reason(0.01) is None
