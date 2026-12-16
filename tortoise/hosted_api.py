@@ -21843,6 +21843,11 @@ async def upload_pack_manifest(
     # as the install below does — a pre-check that could not see them would
     # refuse the very manifests it exists to admit.
     sdk = _org_sdk_for_credential(org)
+    # #16502: bind the request's Postgres record tenant onto the SDK so
+    # upsert_tenant_manifest's SKOS seeder targets the tenant's record graph
+    # when TORTOISE_RECORD_DSN is armed (unarmed deployments stay a no-op via
+    # sdk._pg_record_scope()).
+    _bind_record_tenant(sdk, org)
     result = validate_manifest_for_tenant(sdk, manifest_yaml)
     if not result.ok:
         raise HTTPException(status_code=422,
@@ -44512,7 +44517,9 @@ def _pack_entry_activation(pack: dict, ns: str) -> str | None:
     return "disabled" if pack.get("activated") is False else "active"
 
 
-def _apply_import_pack_config(sdk, payload: dict) -> None:
+def _apply_import_pack_config(
+    sdk, payload: dict, *, record_tenant: tuple[str, str] | None = None,
+) -> None:
     """#1936: apply the payload's pack config after a successful restore.
 
     - ``pack_config`` present: for each pack with a custom manifest ``yaml``,
@@ -44655,7 +44662,7 @@ def _apply_import_pack_config(sdk, payload: dict) -> None:
             # 'active' here is what resurrected every disabled custom pack.
             upsert_tenant_manifest(
                 sdk, yaml_text, extra_manifests=sibling_yamls,
-                status=want_status)
+                status=want_status, record_tenant=record_tenant)
         else:
             # Starter-pack (or manifest-less) activation record, written at
             # the artifact's own state (idempotent MERGE).
@@ -44981,8 +44988,16 @@ async def import_org(org_id: str, request: Request,
         # inherited stamp once the pool reuses it — the job then writes a store
         # the reader never looks at (the reason `_run_indexing` /
         # `_run_docs_indexing` use this same split).
-        sdk = _org_sdk_from_name(org_id, await _cp_offload(
-            lambda: _org_default_namespace(org_id), op="org_sdk"))
+        # #16502 / #10180: read BOTH the default graph namespace and id from
+        # `_org_default_graph` in one round trip and bind the default-graph
+        # record tenant so `_apply_import_pack_config -> upsert_tenant_manifest`
+        # seeds custom manifest SKOS concepts into the tenant's Postgres record
+        # when armed (self-host / unarmed deployments remain a no-op).
+        moved, default_graph_id = await _cp_offload(
+            lambda: _org_default_graph(org_id), op="org_sdk")
+        sdk = _org_sdk_from_name(org_id, moved)
+        _bind_default_graph_record_tenant(
+            sdk, org_id, default_graph_id=default_graph_id)
         registry_sdk = None
         try:
             if is_supabase_enabled():

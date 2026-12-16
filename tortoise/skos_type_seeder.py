@@ -24,7 +24,7 @@ import contextlib
 import copy
 import logging
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -1142,24 +1142,27 @@ def _concept_seed_event(spec: ConceptSeedSpec) -> dict[str, Any]:
 def build_custom_manifest_seed_events(manifest_data: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Build SKOS seed events for ONE tenant custom pack manifest (#16502).
 
-    Uses the core specs as the parent/lookup table so custom concepts can
-    inherit from core concepts, then emits only the scheme/concept/link events
-    the manifest introduces or customizes.  The shipped-pack rulings are NOT
-    applied here — tenant manifests are tenant-authored and must not inherit
+    Uses the core + shipped-pack specs as the parent/lookup table so custom
+    concepts can inherit from or link to both core and shipped starter-pack
+    concepts (e.g. ``broader: [dev:issue]`` or ``related: [product-strategy:customer]``),
+    then diffs against that base so ONLY the scheme/concept/link events the
+    custom manifest introduces or customizes are emitted (shipped concepts are
+    never re-emitted).  The shipped-pack rulings are NOT applied to the custom
+    manifest itself — tenant manifests are tenant-authored and must not inherit
     the shipped catalog's owner-approved overrides.
     """
     ns = str(manifest_data.get("namespace") or "").strip()
     ont = manifest_data.get("ontology")
     if not ns or not isinstance(ont, Mapping):
         return []
-    core_specs = _build_core_specs()
-    specs = {key: copy.deepcopy(spec) for key, spec in core_specs.items()}
+    base_specs = _specs_from_pack_manifests()
+    specs = {key: copy.deepcopy(spec) for key, spec in base_specs.items()}
     compile_manifest_ontology(
         manifest_data, specs=specs, apply_shipped_rulings=False,
     )
     custom_specs = {
         key: spec for key, spec in specs.items()
-        if key not in core_specs or spec != core_specs[key]
+        if key not in base_specs or spec != base_specs[key]
     }
     if not custom_specs:
         return []
@@ -1519,6 +1522,7 @@ def seed_quiet_record_tenants(
     conn: Any,
     *,
     org_id: str | None = None,
+    tenants: Sequence[tuple[str, str]] | None = None,
 ) -> dict[str, int]:
     """Idempotently seed SKOS Type Schemes for quiet Postgres tenant graphs (#16502).
 
@@ -1526,30 +1530,97 @@ def seed_quiet_record_tenants(
     ``cs_core:objectTypes`` scheme in ``public.concept_scheme``.  Seed every
     such graph's core vocabulary now, so a later first write never lands a
     ``HAS_KIND`` edge against missing concepts.
-    """
-    scheme_id = SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]
-    sql = (
-        "SELECT g.org_id, g.id FROM public.graphs g "
-        "WHERE NOT EXISTS ("
-        "SELECT 1 FROM public.concept_scheme cs "
-        "WHERE cs.org_id = g.org_id AND cs.graph_id = g.id AND cs.id = %s"
-        ")"
-    )
-    params: tuple[Any, ...] = (scheme_id,)
-    if org_id is not None:
-        sql = (
-            "SELECT g.org_id, g.id FROM public.graphs g "
-            "WHERE g.org_id = %s AND NOT EXISTS ("
-            "SELECT 1 FROM public.concept_scheme cs "
-            "WHERE cs.org_id = g.org_id AND cs.graph_id = g.id AND cs.id = %s"
-            ")"
-        )
-        params = (org_id, scheme_id)
-    sql += " ORDER BY g.org_id, g.id"
 
-    cur = conn.cursor()
+    Runs on the ``tortoise_record_app`` role (``NOBYPASSRLS``), which has no
+    grant on ``public.graphs`` and reads ``public.record_cursor`` /
+    ``public.concept_scheme`` under ``FORCE ROW LEVEL SECURITY``:
+
+    * When ``tenants`` is supplied explicitly (for multi-org control-plane
+      sweeps where ``org_id`` may be ``None``), each ``(row_org, row_graph)``
+      is scoped via :func:`tortoise.record_projection.scope_connection` before
+      checking ``public.concept_scheme`` and seeded when
+      ``cs_core:objectTypes`` is absent.
+    * When ``tenants`` is ``None``, ``org_id`` is required (``ValueError`` if
+      omitted, because ``tortoise_record_app`` cannot enumerate across orgs
+      under RLS), the connection is scoped to ``org_id``, and provisioned
+      graphs missing ``cs_core:objectTypes`` are read from
+      ``public.record_cursor``.
+    """
+    from tortoise.record_projection import scope_connection
+
+    scheme_id = SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]
+    summary = {
+        "schemes": 0,
+        "concepts": 0,
+        "links": 0,
+        "events": 0,
+        "applied": 0,
+        "backfilled_relations": 0,
+        "graphs": 0,
+        "seeded_graphs": 0,
+    }
+
+    def _seed_one(row_org: str, row_graph: str) -> None:
+        result = seed_type_schemes_to_store(
+            record_conn=conn,
+            org_id=row_org,
+            graph_id=row_graph,
+            backfill_relations=True,
+        )
+        for key in ("schemes", "concepts", "links", "events", "applied",
+                    "backfilled_relations"):
+            summary[key] += int(result.get(key, 0) or 0)
+        summary["graphs"] += 1
+        summary["seeded_graphs"] += 1
+
+    if tenants is not None:
+        seen_tenants: set[tuple[str, str]] = set()
+        for entry in tenants:
+            if not entry or len(entry) < 2:
+                continue
+            row_org, row_graph = str(entry[0]), str(entry[1])
+            if not row_org or not row_graph:
+                continue
+            if org_id is not None and row_org != org_id:
+                continue
+            pair = (row_org, row_graph)
+            if pair in seen_tenants:
+                continue
+            seen_tenants.add(pair)
+            cur = scope_connection(conn, row_org)
+            try:
+                cur.execute(
+                    "SELECT 1 FROM public.concept_scheme "
+                    "WHERE org_id = %s AND graph_id = %s AND id = %s LIMIT 1",
+                    (row_org, row_graph, scheme_id),
+                )
+                already_seeded = cur.fetchone() is not None
+            finally:
+                close = getattr(cur, "close", None)
+                if callable(close):
+                    close()
+            if not already_seeded:
+                _seed_one(row_org, row_graph)
+        return summary
+
+    if not org_id:
+        raise ValueError(
+            "seed_quiet_record_tenants requires org_id when tenants is not "
+            "explicitly supplied (tortoise_record_app cannot enumerate "
+            "across orgs under RLS)"
+        )
+
+    sql = (
+        "SELECT rc.org_id, rc.graph_id FROM public.record_cursor rc "
+        "WHERE rc.org_id = %s AND NOT EXISTS ("
+        "SELECT 1 FROM public.concept_scheme cs "
+        "WHERE cs.org_id = rc.org_id AND cs.graph_id = rc.graph_id "
+        "AND cs.id = %s"
+        ") ORDER BY rc.org_id, rc.graph_id"
+    )
+    cur = scope_connection(conn, org_id)
     try:
-        cur.execute(sql, params)
+        cur.execute(sql, (org_id, scheme_id))
         fetchall = getattr(cur, "fetchall", None)
         if callable(fetchall):
             rows = list(fetchall() or ())
@@ -1565,31 +1636,13 @@ def seed_quiet_record_tenants(
         if callable(close):
             close()
 
-    summary = {
-        "schemes": 0,
-        "concepts": 0,
-        "links": 0,
-        "events": 0,
-        "applied": 0,
-        "backfilled_relations": 0,
-        "graphs": 0,
-        "seeded_graphs": 0,
-    }
     for row in rows:
         if not row or len(row) < 2:
             continue
         row_org, row_graph = str(row[0]), str(row[1])
-        result = seed_type_schemes_to_store(
-            record_conn=conn,
-            org_id=row_org,
-            graph_id=row_graph,
-            backfill_relations=True,
-        )
-        for key in ("schemes", "concepts", "links", "events", "applied",
-                    "backfilled_relations"):
-            summary[key] += int(result.get(key, 0) or 0)
-        summary["graphs"] += 1
-        summary["seeded_graphs"] += 1
+        if not row_org or not row_graph:
+            continue
+        _seed_one(row_org, row_graph)
     return summary
 
 

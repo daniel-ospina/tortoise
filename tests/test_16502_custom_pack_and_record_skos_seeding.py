@@ -1,23 +1,40 @@
 """#16502 — custom tenant pack + explicit-conn/quiet Postgres SKOS seeding.
 
-Covers the three gaps reported by the #15705 SKOS audit:
+Covers the three gaps reported by the #15705 SKOS audit and the Round-1
+review invariants on PR #16537:
 1. ``upsert_tenant_manifest`` seeds a custom manifest's SKOS Concepts/links
-   into BOTH FalkorDB (graph cache) and Postgres (routing through
-   ``live_write.replay_seed_events`` + ``backfill_kind_concept_relations``), so
-   a custom kind resolves ``kindConceptId`` + ``HAS_KIND`` in the graph.
+   (including links targeting shipped starter-pack concepts) into BOTH
+   FalkorDB (graph cache) and Postgres (acquiring tenant scope + org advisory
+   lock before routing through ``live_write.replay_seed_events`` +
+   ``backfill_kind_concept_relations``), while honoring caller-owned
+   ``record_conn`` transactions, unarmed SDKs, and non-poisoning cache rules.
 2. ``RecordWriter.write`` seeds SKOS Type Schemes for explicit ``conn=`` and
    custom ``connect=`` callers too; an explicit caller-owned transaction always
-   defers the seeded mark so a rollback retries on the next write.
-3. ``seed_quiet_record_tenants`` seeds quiet graphs missing
-   ``cs_core:objectTypes`` and skips already-seeded ones; the creation hook
-   wires it into provisioning when the record is armed.
+   defers the seeded mark so a rollback retries on the next write, and
+   non-driver doubles are skipped via ``_SeedConnectionUnsupported``.
+3. ``seed_quiet_record_tenants`` operates under ``tortoise_record_app`` RLS
+   (``scope_connection`` + ``public.record_cursor`` for single-org calls,
+   per-org ``scope_connection`` + ``public.concept_scheme`` probe for explicit
+   multi-org ``tenants=[...]`` sweeps, and ``ValueError`` when both are
+   omitted); ``provision_graph_record`` re-applies
+   ``_bound_provision_statements`` on the post-commit transaction and commits
+   twice on success (or rolls back the quiet-seed leg without failing
+   provisioning).
+4. Hosted production callers (``upload_pack_manifest`` and ``import_org`` /
+   ``_apply_import_pack_config``) bind the tenant's record scope onto the SDK
+   so custom manifest uploads and restores seed Postgres when armed.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 from types import SimpleNamespace
 
-from tortoise import live_write, record_projection
+import pytest
+from starlette.requests import Request
+
+from tortoise import hosted_api, live_write, record_projection, supabase_control
 from tortoise import record_allocator as ra
 from tortoise import record_writer as rw
 from tortoise import skos_type_seeder as seeder
@@ -40,13 +57,18 @@ ontology:
       prefLabel: Contract
       altLabels: [contract]
       broader: [core:agreement]
-      related: [core:rule]
+      related: [core:rule, product-strategy:customer]
       exactMatch: [tenant-ops:masterAgreement]
     - slug: tenant-ops:masterAgreement
       scheme: core:objectTypes
       schemeRole: kind
       prefLabel: Master Agreement
       broader: [core:agreement]
+    - slug: tenant-ops:escalation
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Escalation
+      broader: [dev:issue]
     - slug: tenant-ops:legal
       scheme: tenant-ops:topics
       schemeRole: topic
@@ -66,14 +88,31 @@ RECORD = {
 class _FakeCursor:
     def __init__(self, conn: _FakeConn) -> None:
         self._conn = conn
+        self._last_sql = ""
+        self._last_params: object = None
 
     def execute(self, sql, params=None) -> None:
-        self._conn.statements.append((str(sql), params))
+        text = str(sql)
+        self._last_sql = text
+        self._last_params = params
+        self._conn.statements.append((text, params))
+        self._conn.trace.append(("SQL", text, params, self._conn.guc_set))
+        if text == record_projection.TENANT_GUC_SQL and params:
+            self._conn.guc_set = params[0]
 
     def fetchall(self):
         return list(self._conn.rows or [])
 
     def fetchone(self):
+        if self._last_sql == record_projection.TENANT_SCOPE_SQL:
+            return (self._conn.guc_set, False)
+        if "FROM public.concept_scheme" in self._last_sql and self._last_params:
+            org_p, graph_p, _scheme = self._last_params
+            assert self._conn.guc_set == org_p, (
+                f"public.concept_scheme queried under wrong GUC "
+                f"{self._conn.guc_set!r} != {org_p!r}"
+            )
+            return (1,) if (org_p, graph_p) in self._conn.seeded_schemes else None
         rows = self.fetchall()
         return rows[0] if rows else None
 
@@ -88,31 +127,40 @@ class _FakeCursor:
 
 
 class _FakeConn:
-    """Minimal DB-API double (no driver ``.info``, like a unit-test fake)."""
+    """DB-API double supporting real ``scope_connection`` GUC verification."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, driver_identity: bool = False) -> None:
         self.statements: list[tuple[str, object]] = []
+        self.trace: list[tuple[object, ...]] = []
         self.rows: list[tuple[str, str]] | None = None
+        self.seeded_schemes: set[tuple[str, str]] = set()
+        self.guc_set: str | None = None
         self.commits = 0
         self.rollbacks = 0
+        if driver_identity:
+            self.info = object()
 
     def cursor(self) -> _FakeCursor:
         return _FakeCursor(self)
 
     def commit(self) -> None:
         self.commits += 1
+        self.guc_set = None
+        self.trace.append(("COMMIT", self.commits))
 
     def rollback(self) -> None:
         self.rollbacks += 1
+        self.guc_set = None
+        self.trace.append(("ROLLBACK", self.rollbacks))
 
     def close(self) -> None:
         pass
 
 
-def test_custom_manifest_seeds_both_stores_and_custom_kind_resolves(
+def test_custom_manifest_seeds_both_stores_shipped_links_and_locks(
         tmp_path, monkeypatch) -> None:
-    record_conn = _FakeConn()
-    replayed: list[list[dict]] = []
+    record_conn = _FakeConn(driver_identity=True)
+    replayed: list[tuple[list[dict], list[tuple[str, object]]]] = []
     backfilled: list[tuple[str, str]] = []
     core_seeded: list[tuple[str, str]] = []
 
@@ -121,16 +169,9 @@ def test_custom_manifest_seeds_both_stores_and_custom_kind_resolves(
         core_seeded.append((org_id, graph_id))
         return {"applied": 1}
 
-    @contextlib.contextmanager
-    def _fake_scope(conn, org_id):
-        cur = conn.cursor()
-        try:
-            yield cur
-        finally:
-            cur.close()
-
     def _fake_replay(events, conn, *, org_id="", graph_id=""):
-        replayed.append(list(events))
+        # Snapshot SQL already executed on conn BEFORE replay runs.
+        replayed.append((list(events), list(conn.statements)))
         return len(events)
 
     def _fake_backfill(conn, *, org_id="", graph_id=""):
@@ -141,7 +182,7 @@ def test_custom_manifest_seeds_both_stores_and_custom_kind_resolves(
     def _fake_open():
         yield record_conn
 
-    monkeypatch.setattr(record_projection, "scope_connection", _fake_scope)
+    monkeypatch.setattr(seeder, "_SEEDED_RECORD_TENANTS", set())
     monkeypatch.setattr(live_write, "replay_seed_events", _fake_replay)
     monkeypatch.setattr(seeder, "backfill_kind_concept_relations", _fake_backfill)
     monkeypatch.setattr(seeder, "ensure_record_type_schemes_seeded", _fake_ensure_core)
@@ -160,25 +201,53 @@ def test_custom_manifest_seeds_both_stores_and_custom_kind_resolves(
             "core:objectTypes", "tenant-ops:contract")
         master_id = deterministic_concept_id(
             "core:objectTypes", "tenant-ops:masterAgreement")
+        escalation_id = deterministic_concept_id(
+            "core:objectTypes", "tenant-ops:escalation")
         agreement_id = deterministic_concept_id(
             "core:objectTypes", "core:agreement")
         rule_id = deterministic_concept_id("core:objectTypes", "core:rule")
+        dev_issue_id = deterministic_concept_id("core:objectTypes", "dev:issue")
+        ps_customer_id = deterministic_concept_id(
+            "core:subjectTypes", "product-strategy:customer")
 
-        # 1. Postgres routing: live_write.replay_seed_events + backfill.
+        # 1. Postgres routing: scope_connection + pg_advisory_xact_lock BEFORE replay.
         assert replayed, "Postgres seed events were never routed through live_write"
-        events = replayed[-1]
+        events, pre_replay_sql = replayed[-1]
+        sql_texts = [sql for sql, _params in pre_replay_sql]
+        assert any(sql == record_projection.TENANT_GUC_SQL for sql in sql_texts), (
+            "scope_connection tenant GUC was not set before replay"
+        )
+        assert any(sql == record_projection.TENANT_SCOPE_SQL for sql in sql_texts), (
+            "scope_connection role verification did not run before replay"
+        )
+        assert any("pg_advisory_xact_lock" in sql for sql in sql_texts), (
+            "org advisory lock was not acquired before replay"
+        )
+        guc_idx = next(
+            i for i, (s, _) in enumerate(pre_replay_sql)
+            if s == record_projection.TENANT_GUC_SQL
+        )
+        lock_idx = next(
+            i for i, (s, _) in enumerate(pre_replay_sql)
+            if "pg_advisory_xact_lock" in s
+        )
+        assert guc_idx < lock_idx
+
         scheme_events = {
             (e["slug"], e["role"])
             for e in events if e["type"] == "ConceptSchemeUpserted"
         }
         assert ("core:objectTypes", "kind") in scheme_events
+        assert ("core:subjectTypes", "kind") in scheme_events
         assert ("tenant-ops:topics", "topic") in scheme_events
+        # ONLY custom concepts are emitted — shipped concepts are NOT re-emitted.
         assert {
             e["slug"]: (e["origin"], e["pack_id"])
             for e in events if e["type"] == "ConceptCreated"
         } == {
             "tenant-ops:contract": ("pack", "tenant-ops"),
             "tenant-ops:masterAgreement": ("pack", "tenant-ops"),
+            "tenant-ops:escalation": ("pack", "tenant-ops"),
             "tenant-ops:legal": ("pack", "tenant-ops"),
         }
         links = {
@@ -187,15 +256,18 @@ def test_custom_manifest_seeds_both_stores_and_custom_kind_resolves(
         }
         assert (contract_id, agreement_id, "BROADER") in links
         assert (contract_id, rule_id, "RELATED") in links
+        assert (contract_id, ps_customer_id, "RELATED") in links
         assert (contract_id, master_id, "EXACT_MATCH") in links
+        # Custom concept broader targeting a shipped starter-pack concept emits ConceptLinked.
+        assert (escalation_id, dev_issue_id, "BROADER") in links
         assert core_seeded == [(ORG, GRAPH)]
         assert backfilled == [(ORG, GRAPH)]
-        assert record_conn.commits >= 1
+        assert record_conn.commits == 1
 
         # Undo the Postgres-seam monkeypatches before driving the graph write.
         monkeypatch.undo()
 
-        # 2. FalkorDB graph carries the same vocabulary and resolves the kind.
+        # 2. FalkorDB graph carries the same vocabulary (incl. shipped-pack links).
         proj = sdk._get_proj()
         rows = proj.g.query(
             "MATCH (c:Concept {id: $id})-[:BROADER]->(p:Concept) "
@@ -205,6 +277,12 @@ def test_custom_manifest_seeds_both_stores_and_custom_kind_resolves(
         assert rows == [[
             "tenant-ops:contract", "pack", "tenant-ops", "core:agreement",
         ]]
+        shipped_broader = proj.g.query(
+            "MATCH (c:Concept {id: $id})-[:BROADER]->(p:Concept) "
+            "RETURN p.slug",
+            params={"id": escalation_id},
+        ).result_set
+        assert shipped_broader == [["dev:issue"]]
         links_graph = proj.g.query(
             "MATCH (c:Concept {id: $id})-[r:RELATED|EXACT_MATCH]->(t:Concept) "
             "RETURN type(r), t.slug ORDER BY type(r), t.slug",
@@ -213,6 +291,7 @@ def test_custom_manifest_seeds_both_stores_and_custom_kind_resolves(
         assert links_graph == [
             ["EXACT_MATCH", "tenant-ops:masterAgreement"],
             ["RELATED", "core:rule"],
+            ["RELATED", "product-strategy:customer"],
         ]
         schemes = proj.g.query(
             "MATCH (s:ConceptScheme {id: $id}) RETURN s.slug, s.role",
@@ -233,56 +312,201 @@ def test_custom_manifest_seeds_both_stores_and_custom_kind_resolves(
         sdk.close()
 
 
-def test_record_writer_seeds_explicit_conn_and_custom_connect_once_committed(
+def test_custom_manifest_record_guards_caller_conn_unarmed_and_no_cache_poisoning(
+        tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(seeder, "_SEEDED_RECORD_TENANTS", set())
+    monkeypatch.delenv(rw.RECORD_DSN_ENV, raising=False)
+
+    replayed: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        live_write, "replay_seed_events",
+        lambda events, conn, *, org_id="", graph_id="": (
+            replayed.append((org_id, graph_id)) or len(events)
+        ),
+    )
+    monkeypatch.setattr(
+        seeder, "backfill_kind_concept_relations",
+        lambda conn, *, org_id="", graph_id="": 0,
+    )
+
+    sdk = TortoiseSDK(
+        str(tmp_path / "graph.db"),
+        event_log_path=str(tmp_path / "journal.jsonl"),
+    )
+    try:
+        # 1. Unarmed SDK (TORTOISE_RECORD_DSN unset) with _record_tenant set:
+        #    MUST NOT fall back to _record_tenant or open Postgres.
+        sdk._bind_record_tenant(ORG, GRAPH)
+        opened = {"count": 0}
+
+        @contextlib.contextmanager
+        def _forbid_open():
+            opened["count"] += 1
+            raise AssertionError("unarmed SDK must not open Postgres")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(sdk, "_open_pg_record", _forbid_open, raising=False)
+        upsert_tenant_manifest(sdk, MANIFEST)
+        assert opened["count"] == 0
+        assert replayed == []
+
+        # 2. Caller-owned record_conn with empty/missing tenant is skipped cleanly.
+        unscoped_conn = _FakeConn(driver_identity=True)
+        sdk._record_tenant = None
+        upsert_tenant_manifest(sdk, MANIFEST, record_conn=unscoped_conn)
+        assert unscoped_conn.statements == []
+        assert unscoped_conn.commits == 0
+        assert unscoped_conn.rollbacks == 0
+
+        # 3. Caller-owned record_conn with explicit record_tenant:
+        #    seeds on the caller's connection, NEVER commits, NEVER rolls back,
+        #    and NEVER marks _SEEDED_RECORD_TENANTS.
+        caller_conn = _FakeConn(driver_identity=True)
+        upsert_tenant_manifest(
+            sdk, MANIFEST, record_conn=caller_conn, record_tenant=(ORG, GRAPH),
+        )
+        assert caller_conn.commits == 0
+        assert caller_conn.rollbacks == 0
+        assert not seeder._SEEDED_RECORD_TENANTS
+        assert (ORG, GRAPH) in replayed
+
+        # Even if replay fails on caller-owned record_conn, do NOT roll back.
+        failing_conn = _FakeConn(driver_identity=True)
+        monkeypatch.setattr(
+            live_write, "replay_seed_events",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        upsert_tenant_manifest(
+            sdk, MANIFEST, record_conn=failing_conn, record_tenant=(ORG, GRAPH),
+        )
+        assert failing_conn.commits == 0
+        assert failing_conn.rollbacks == 0
+        assert not seeder._SEEDED_RECORD_TENANTS
+
+        # 4. Core-seed failure on an OWNED connection MUST NOT poison
+        #    _SEEDED_RECORD_TENANTS even when custom seeding + commit succeed.
+        monkeypatch.setattr(
+            live_write, "replay_seed_events",
+            lambda events, conn, *, org_id="", graph_id="": len(events),
+        )
+        monkeypatch.setenv(rw.RECORD_DSN_ENV, "postgresql://record.test/db")
+        sdk._bind_record_tenant(ORG, GRAPH)
+        non_driver_conn = _FakeConn(driver_identity=False)
+
+        @contextlib.contextmanager
+        def _open_non_driver():
+            yield non_driver_conn
+
+        monkeypatch.setattr(sdk, "_open_pg_record", _open_non_driver, raising=False)
+        upsert_tenant_manifest(sdk, MANIFEST)
+        # Non-driver conn raises _SeedConnectionUnsupported during core seed;
+        # custom seed still commits, and the tenant stays UNMARKED.
+        assert non_driver_conn.commits == 1
+        assert not seeder._SEEDED_RECORD_TENANTS
+
+        # 5. Once core seeding succeeds on a driver-shaped owned connection,
+        #    commit lands AND _SEEDED_RECORD_TENANTS is marked.
+        driver_conn = _FakeConn(driver_identity=True)
+
+        @contextlib.contextmanager
+        def _open_driver():
+            yield driver_conn
+
+        monkeypatch.setattr(sdk, "_open_pg_record", _open_driver, raising=False)
+        upsert_tenant_manifest(sdk, MANIFEST)
+        assert driver_conn.commits == 1
+        assert ("postgresql://record.test/db", ORG, GRAPH) in seeder._SEEDED_RECORD_TENANTS
+    finally:
+        sdk.close()
+
+
+def test_record_writer_seeds_explicit_conn_custom_connect_rollback_retry_and_driver_guard(
         monkeypatch) -> None:
-    calls: list[tuple[tuple[str, str], dict]] = []
-
-    def _fake_ensure(conn, *, org_id="", graph_id="", cache_key="",
-                     defer_mark=False):
-        calls.append(((org_id, graph_id), {
-            "cache_key": cache_key, "defer_mark": defer_mark,
-        }))
-        return {"applied": 1}
-
     from tests.test_record_writer_seam import FakeConnection
 
-    monkeypatch.setattr(seeder, "ensure_record_type_schemes_seeded", _fake_ensure)
-    monkeypatch.setenv(rw.RECORD_DSN_ENV, "postgresql://record.test/db")
+    dsn = "postgresql://record.test/db"
+    monkeypatch.setattr(seeder, "_SEEDED_RECORD_TENANTS", set())
+    monkeypatch.setenv(rw.RECORD_DSN_ENV, dsn)
 
+    replay_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        live_write, "replay_seed_events",
+        lambda events, conn, *, org_id="", graph_id="": (
+            replay_calls.append((org_id, graph_id)) or len(events)
+        ),
+    )
+    monkeypatch.setattr(
+        seeder, "backfill_kind_concept_relations",
+        lambda conn, *, org_id="", graph_id="": 0,
+    )
+
+    writer = rw.RecordWriter(dsn=dsn)
+
+    # 1. _SeedConnectionUnsupported guard: FakeConnection has NO `.info`, so
+    #    best-effort seeding skips cleanly without failing the write or
+    #    poisoning _SEEDED_RECORD_TENANTS.
+    non_driver = FakeConnection()
+    res_fake = writer.write(
+        [RECORD], org_id=ORG, graph_id=GRAPH, conn=non_driver,
+        position=False, defer_seed_mark=False,
+    )
+    assert res_fake.applied == 1
+    assert replay_calls == []
+    assert not seeder._SEEDED_RECORD_TENANTS
+
+    # 2. Explicit driver-shaped conn: REAL ensure_record_type_schemes_seeded
+    #    always defers marking even when caller passed defer_seed_mark=False.
     explicit = FakeConnection()
-    writer = rw.RecordWriter(dsn="postgresql://record.test/db")
+    explicit.info = object()
     first = writer.write(
         [RECORD], org_id=ORG, graph_id=GRAPH, conn=explicit,
         position=False, defer_seed_mark=False,
     )
-    # Explicit conn is the caller's transaction: mark is ALWAYS deferred.
-    assert calls[-1] == ((ORG, GRAPH), {
-        "cache_key": "postgresql://record.test/db", "defer_mark": True,
-    })
-    assert first.seed_cache_key == "postgresql://record.test/db"
+    assert first.seed_cache_key == dsn
+    assert replay_calls == [(ORG, GRAPH)]
+    assert (dsn, ORG, GRAPH) not in seeder._SEEDED_RECORD_TENANTS
 
-    # No commit/mark happened (simulating a rollback): the next write retries.
+    # Simulating caller rollback (no mark_record_type_schemes_seeded call):
+    # the next write MUST retry seeding.
     writer.write(
         [RECORD], org_id=ORG, graph_id=GRAPH, conn=explicit,
         position=False, defer_seed_mark=False,
     )
-    assert len(calls) == 2
+    assert replay_calls == [(ORG, GRAPH), (ORG, GRAPH)]
 
-    custom_conn = FakeConnection()
-    custom = rw.RecordWriter(
-        dsn="postgresql://record.test/db", connect=lambda _dsn: custom_conn)
-    third = custom.write(
-        [RECORD], org_id=ORG, graph_id=GRAPH, position=False,
+    # Simulating caller commit: marking the cache prevents re-seeding.
+    seeder.mark_record_type_schemes_seeded(
+        org_id=ORG, graph_id=GRAPH, cache_key=first.seed_cache_key,
     )
-    assert len(calls) == 3
-    assert calls[-1][0] == (ORG, GRAPH)
-    assert third.seed_cache_key == "postgresql://record.test/db"
+    assert (dsn, ORG, GRAPH) in seeder._SEEDED_RECORD_TENANTS
+    writer.write(
+        [RECORD], org_id=ORG, graph_id=GRAPH, conn=explicit,
+        position=False, defer_seed_mark=False,
+    )
+    assert len(replay_calls) == 2
+
+    # 3. Custom connect= hook with a fresh graph seeds and honors defer_seed_mark=False.
+    custom_graph = "graph-custom-16502"
+    custom_conn = FakeConnection()
+    custom_conn.info = object()
+    custom = rw.RecordWriter(dsn=dsn, connect=lambda _dsn: custom_conn)
+    third = custom.write(
+        [RECORD], org_id=ORG, graph_id=custom_graph,
+        position=False, defer_seed_mark=False,
+    )
+    assert third.seed_cache_key == dsn
+    assert replay_calls[-1] == (ORG, custom_graph)
+    assert (dsn, ORG, custom_graph) in seeder._SEEDED_RECORD_TENANTS
+    custom.write(
+        [RECORD], org_id=ORG, graph_id=custom_graph,
+        position=False, defer_seed_mark=False,
+    )
+    assert len(replay_calls) == 3
 
 
-def test_seed_quiet_record_tenants_filters_and_provisioning_wires_it(
+def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
         monkeypatch) -> None:
-    conn = _FakeConn()
-    conn.rows = [("org-a", "graph-a"), ("org-b", "graph-b")]
+    conn = _FakeConn(driver_identity=True)
     seeded: list[tuple[str, str, bool]] = []
 
     def _fake_seed(*, record_conn, org_id="", graph_id="", backfill_relations=True):
@@ -293,13 +517,34 @@ def test_seed_quiet_record_tenants_filters_and_provisioning_wires_it(
         }
 
     monkeypatch.setattr(seeder, "seed_type_schemes_to_store", _fake_seed)
+
+    # 1. org_id=None without explicit tenants raises ValueError under RLS.
+    with pytest.raises(ValueError, match="requires org_id"):
+        seeder.seed_quiet_record_tenants(conn)
+
+    # 2. Single-org call scopes via real scope_connection BEFORE querying
+    #    public.record_cursor (never public.graphs).
+    conn.rows = [("org-a", "graph-a1"), ("org-a", "graph-a2")]
     summary = seeder.seed_quiet_record_tenants(conn, org_id="org-a")
     assert seeded == [
-        ("org-a", "graph-a", True), ("org-b", "graph-b", True),
+        ("org-a", "graph-a1", True), ("org-a", "graph-a2", True),
     ]
-    # The query targets graphs lacking cs_core:objectTypes and filters by org.
-    query_sql, query_params = conn.statements[-1]
-    assert "public.graphs" in query_sql
+    guc_idx = next(
+        i for i, (s, p) in enumerate(conn.statements)
+        if s == record_projection.TENANT_GUC_SQL and p == ("org-a",)
+    )
+    scope_idx = next(
+        i for i, (s, _) in enumerate(conn.statements)
+        if s == record_projection.TENANT_SCOPE_SQL
+    )
+    query_idx = next(
+        i for i, (s, _) in enumerate(conn.statements)
+        if "public.record_cursor" in s
+    )
+    assert guc_idx < scope_idx < query_idx
+    query_sql, query_params = conn.statements[query_idx]
+    assert "public.graphs" not in query_sql
+    assert "public.record_cursor" in query_sql
     assert "public.concept_scheme" in query_sql
     assert "NOT EXISTS" in query_sql.upper()
     assert query_params == ("org-a", SCHEME_IDS["core:objectTypes"])
@@ -307,21 +552,54 @@ def test_seed_quiet_record_tenants_filters_and_provisioning_wires_it(
     assert summary["concepts"] == 4
     assert summary["applied"] == 6
 
-    # Already-seeded graphs are excluded by the NOT EXISTS query itself.
+    # Already-seeded graphs are excluded by the NOT EXISTS query.
     conn.rows = []
     seeded.clear()
-    empty = seeder.seed_quiet_record_tenants(conn)
+    empty = seeder.seed_quiet_record_tenants(conn, org_id="org-a")
     assert seeded == []
     assert empty["graphs"] == 0
     assert empty["applied"] == 0
 
-    # The armed creation hook wires the quiet-tenant seeder into provisioning.
+    # 3. Explicit multi-org tenants=[...] sweep scopes each org before probing
+    #    public.concept_scheme and skips graphs already holding the scheme.
+    sweep_conn = _FakeConn(driver_identity=True)
+    sweep_conn.seeded_schemes.add(("org-b", "graph-b"))
+    seeded.clear()
+    sweep = seeder.seed_quiet_record_tenants(
+        sweep_conn,
+        tenants=[("org-a", "graph-a"), ("org-b", "graph-b"), ("org-c", "graph-c")],
+    )
+    assert seeded == [("org-a", "graph-a", True), ("org-c", "graph-c", True)]
+    assert sweep["graphs"] == 2
+    guc_orgs = [
+        p[0] for s, p in sweep_conn.statements
+        if s == record_projection.TENANT_GUC_SQL
+    ]
+    assert guc_orgs == ["org-a", "org-b", "org-c"]
+
+    # Explicit tenants filtered by org_id only touches that org.
+    filtered_conn = _FakeConn(driver_identity=True)
+    seeded.clear()
+    filtered = seeder.seed_quiet_record_tenants(
+        filtered_conn,
+        org_id="org-a",
+        tenants=[("org-a", "graph-a"), ("org-c", "graph-c")],
+    )
+    assert seeded == [("org-a", "graph-a", True)]
+    assert filtered["graphs"] == 1
+
+    # 4. provision_graph_record: commits twice (cursor + quiet seed) and
+    #    re-applies _bound_provision_statements after commit #1.
     quiet_calls: list[dict] = []
     monkeypatch.setattr(
         seeder, "seed_quiet_record_tenants",
-        lambda connection, **kw: (quiet_calls.append(kw) or {"graphs": 1}),
+        lambda connection, **kw: (
+            connection.trace.append(("QUIET_SEED", kw))
+            or quiet_calls.append(kw)
+            or {"graphs": 1}
+        ),
     )
-    provision_conn = _FakeConn()
+    provision_conn = _FakeConn(driver_identity=True)
 
     def _fake_provision(conn, *, org_id, graph_id, enumerated_floor=None):
         return SimpleNamespace(
@@ -334,4 +612,122 @@ def test_seed_quiet_record_tenants_filters_and_provisioning_wires_it(
     result = rw.provision_graph_record(org_id=ORG, graph_id=GRAPH)
     assert result["provisioned"] is True
     assert quiet_calls == [{"org_id": ORG}]
-    assert provision_conn.commits >= 1
+    assert provision_conn.commits == 2
+    timeout_indices = [
+        i for i, entry in enumerate(provision_conn.trace)
+        if entry[0] == "SQL" and "statement_timeout" in str(entry[1])
+    ]
+    commit1_idx = next(
+        i for i, entry in enumerate(provision_conn.trace)
+        if entry == ("COMMIT", 1)
+    )
+    quiet_idx = next(
+        i for i, entry in enumerate(provision_conn.trace)
+        if entry[0] == "QUIET_SEED"
+    )
+    commit2_idx = next(
+        i for i, entry in enumerate(provision_conn.trace)
+        if entry == ("COMMIT", 2)
+    )
+    assert len(timeout_indices) == 2
+    assert timeout_indices[0] < commit1_idx < timeout_indices[1] < quiet_idx < commit2_idx
+
+    # 5. Quiet-seed failure rolls back the post-commit transaction without
+    #    failing provisioning.
+    failing_prov_conn = _FakeConn(driver_identity=True)
+    monkeypatch.setattr(
+        rw, "_default_connect", lambda _dsn, **_kw: failing_prov_conn)
+    monkeypatch.setattr(
+        seeder, "seed_quiet_record_tenants",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("seed failed")),
+    )
+    res_fail = rw.provision_graph_record(org_id=ORG, graph_id=GRAPH)
+    assert res_fail["provisioned"] is True
+    assert failing_prov_conn.commits == 1
+    assert failing_prov_conn.rollbacks >= 1
+
+
+def test_hosted_upload_pack_manifest_and_import_bind_record_tenant(
+        tmp_path, monkeypatch) -> None:
+    record_conn = _FakeConn(driver_identity=True)
+    replayed: list[tuple[str, str, int]] = []
+
+    @contextlib.contextmanager
+    def _fake_open():
+        yield record_conn
+
+    monkeypatch.setattr(seeder, "_SEEDED_RECORD_TENANTS", set())
+    monkeypatch.setattr(
+        live_write, "replay_seed_events",
+        lambda events, conn, *, org_id="", graph_id="": (
+            replayed.append((org_id, graph_id, len(events))) or len(events)
+        ),
+    )
+    monkeypatch.setattr(
+        seeder, "backfill_kind_concept_relations",
+        lambda conn, *, org_id="", graph_id="": 0,
+    )
+    monkeypatch.setattr(
+        seeder, "ensure_record_type_schemes_seeded",
+        lambda *a, **kw: {"applied": 1},
+    )
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setenv(rw.RECORD_DSN_ENV, "postgresql://record.test/db")
+
+    sdk = TortoiseSDK(
+        str(tmp_path / "graph.db"),
+        event_log_path=str(tmp_path / "journal.jsonl"),
+    )
+    monkeypatch.setattr(sdk, "_open_pg_record", _fake_open, raising=False)
+    monkeypatch.setattr(hosted_api, "_org_sdk_for_credential", lambda _org: sdk)
+    try:
+        raw_body = json.dumps({"manifest_yaml": MANIFEST}).encode("utf-8")
+
+        async def _receive():
+            return {"type": "http.request", "body": raw_body, "more_body": False}
+
+        req = Request(
+            {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "POST",
+                "path": "/v1/packs/manifests",
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(raw_body)).encode("ascii")),
+                ],
+                "client": ("127.0.0.1", 12345),
+            },
+            receive=_receive,
+        )
+        org = {
+            "org_id": ORG,
+            "graph_id": None,
+            "default_graph_id": GRAPH,
+            "scopes": ["graphs:write"],
+        }
+        resp = asyncio.run(hosted_api.upload_pack_manifest(req, org=org))
+        assert resp["activated"] is True
+        assert resp["namespace"] == "tenant-ops"
+        assert sdk._record_tenant == (ORG, GRAPH)
+        assert replayed and replayed[-1][0] == ORG and replayed[-1][1] == GRAPH
+
+        # Verify import pack-config path also seeds Postgres when bound via
+        # _bind_default_graph_record_tenant (the exact binding import_org runs).
+        replayed.clear()
+        sdk._record_tenant = None
+        hosted_api._bind_default_graph_record_tenant(
+            sdk, ORG, default_graph_id=GRAPH,
+        )
+        assert sdk._record_tenant == (ORG, GRAPH)
+        hosted_api._apply_import_pack_config(
+            sdk,
+            {"pack_config": {"schema_version": 1, "packs": [{
+                "namespace": "tenant-ops",
+                "status": "active",
+                "yaml": MANIFEST,
+            }]}},
+        )
+        assert replayed and replayed[-1][0] == ORG and replayed[-1][1] == GRAPH
+    finally:
+        sdk.close()

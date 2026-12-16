@@ -3723,10 +3723,14 @@ def provision_graph_record(*, org_id: str, graph_id: str,
         # has not been seeded yet (a graph that is only read/never written has
         # no first live write to trigger seeding). Best-effort: provisioning
         # has already committed, so a seeding failure is logged and never
-        # undoes the cut-over.
+        # undoes the cut-over. Re-apply `_bound_provision_statements` on this
+        # post-commit transaction because `connection.commit()` above cleared
+        # the transaction-local `statement_timeout` GUC (`seed_quiet_record_tenants`
+        # installs `app.current_org_id` via `scope_connection`).
         try:
             from .skos_type_seeder import seed_quiet_record_tenants
 
+            _bound_provision_statements(connection)
             seed_quiet_record_tenants(connection, org_id=org_id)
             connection.commit()
         except Exception as seed_exc:

@@ -488,7 +488,12 @@ def _seed_tenant_manifest_skos(
                 scope = scope_fn()
         except Exception:  # noqa: BLE001, RUF100
             scope = None
-    if scope is None:
+    # Only fall back to a carried `sdk._record_tenant` when the caller
+    # explicitly handed in `record_conn`: when both `record_conn` and
+    # `record_tenant` are omitted, `sdk._pg_record_scope()` is the single
+    # authority so an unarmed SDK (`TORTOISE_RECORD_DSN` unset) exits cleanly
+    # without opening Postgres or logging spurious warnings.
+    if scope is None and record_conn is not None:
         try:
             carried = getattr(sdk, "_record_tenant", None)
             if (isinstance(carried, tuple) and len(carried) == 2
@@ -497,12 +502,14 @@ def _seed_tenant_manifest_skos(
         except Exception:  # noqa: BLE001, RUF100
             scope = None
 
-    org_id = str(scope[0]) if scope else ""
-    graph_id = str(scope[1]) if scope else ""
-    if record_conn is None and (not org_id or not graph_id):
+    if (isinstance(scope, (tuple, list)) and len(scope) == 2
+            and isinstance(scope[0], str) and isinstance(scope[1], str)
+            and scope[0] and scope[1]):
+        org_id, graph_id = scope[0], scope[1]
+    else:
         return
 
-    def _apply_record(conn: Any) -> None:
+    def _apply_record(conn: Any, *, owns_conn: bool) -> None:
         from tortoise.skos_type_seeder import (
             ensure_record_type_schemes_seeded,
             mark_record_type_schemes_seeded,
@@ -516,16 +523,19 @@ def _seed_tenant_manifest_skos(
             cache_key = record_writer.record_dsn() or cache_key
         except Exception:  # noqa: BLE001, RUF100
             pass
+        core_seeded_ok = False
         try:
             try:
                 ensure_record_type_schemes_seeded(
                     conn, org_id=org_id, graph_id=graph_id,
                     cache_key=cache_key, defer_mark=True,
                 )
+                core_seeded_ok = True
             except Exception as seed_exc:  # noqa: BLE001, RUF100
                 # Best-effort core seeding: a stub/fake connection cannot seed,
                 # but the manifest's own seeding below is still attempted (and
-                # is itself idempotent).
+                # is itself idempotent). `core_seeded_ok` stays False so the
+                # tenant is NEVER marked seeded when core seeding failed.
                 log.warning(
                     "pack manifest %s: core SKOS seeding did not run for %s/%s "
                     "(%s: %s)",
@@ -536,20 +546,23 @@ def _seed_tenant_manifest_skos(
                 manifest_data, record_conn=conn, org_id=org_id,
                 graph_id=graph_id, backfill_relations=True,
             )
-            conn.commit()
+            if owns_conn:
+                conn.commit()
         except Exception:
-            with contextlib.suppress(Exception):
-                conn.rollback()
+            if owns_conn:
+                with contextlib.suppress(Exception):
+                    conn.rollback()
             raise
         else:
-            with contextlib.suppress(Exception):
-                mark_record_type_schemes_seeded(
-                    org_id=org_id, graph_id=graph_id, cache_key=cache_key,
-                )
+            if owns_conn and core_seeded_ok:
+                with contextlib.suppress(Exception):
+                    mark_record_type_schemes_seeded(
+                        org_id=org_id, graph_id=graph_id, cache_key=cache_key,
+                    )
 
     if record_conn is not None:
         try:
-            _apply_record(record_conn)
+            _apply_record(record_conn, owns_conn=False)
         except Exception as exc:  # noqa: BLE001, RUF100
             log.warning(
                 "pack manifest %s: Postgres SKOS seeding did not run (%s: %s) "
@@ -562,7 +575,7 @@ def _seed_tenant_manifest_skos(
         return
     try:
         with opener() as conn:
-            _apply_record(conn)
+            _apply_record(conn, owns_conn=True)
     except Exception as exc:  # noqa: BLE001, RUF100
         log.warning(
             "pack manifest %s: Postgres SKOS seeding did not run (%s: %s) "
