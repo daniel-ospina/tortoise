@@ -285,10 +285,25 @@ def test_rest_create_point_honors_idempotency_key_and_header(hosted_client):
     assert r3.json()["id"] == r4.json()["id"]
     assert r1.json()["id"] != r3.json()["id"]
 
+    # A whitespace-only body key must not shadow a valid header key.
+    r5 = client.post(
+        "/v1/points",
+        json={"content": "rest ws key", "dedup": False,
+              "idempotency_key": "   "},
+        headers={"X-Idempotency-Key": "rest-ws-header"})
+    r6 = client.post(
+        "/v1/points",
+        json={"content": "rest ws key", "dedup": False,
+              "idempotency_key": "   "},
+        headers={"X-Idempotency-Key": "rest-ws-header"})
+    assert r5.status_code == 200, r5.text
+    assert r6.status_code == 200, r6.text
+    assert r5.json()["id"] == r6.json()["id"]
+
     import tortoise.hosted_api as ha
     sdk = ha._make_sdk(namespace="team-001")
     try:
-        assert _point_count(sdk) == 2, "REST keyed replays minted extra Points"
+        assert _point_count(sdk) == 3, "REST keyed replays minted extra Points"
     finally:
         sdk.close()
 
@@ -352,6 +367,13 @@ def test_hosted_rest_about_edge_failure_keeps_key_bound_to_point(
     from tortoise.projection import FalkorProjection
 
     client, _db_path = hosted_client
+    import tortoise.hosted_api as ha
+    dream_calls: list[int] = []
+    write_op_calls: list[int] = []
+    monkeypatch.setattr(ha, "_enqueue_dream",
+                        lambda *a, **k: dream_calls.append(1))
+    monkeypatch.setattr(ha, "_record_write_op",
+                        lambda *a, **k: write_op_calls.append(1))
 
     calls: list[int] = []
 
@@ -377,8 +399,10 @@ def test_hosted_rest_about_edge_failure_keeps_key_bound_to_point(
     assert r2.json()["id"] == r3.json()["id"]
     assert len(calls) == 2, (
         "the retry must finish the pending edge once, then replay without re-writing")
+    assert len(dream_calls) == 1, (
+        "once-only post-write bookkeeping did not run exactly once")
+    assert len(write_op_calls) == 1
 
-    import tortoise.hosted_api as ha
     sdk = ha._make_sdk(namespace="team-001")
     try:
         assert _point_count(sdk) == 1, "about-edge failure allowed a duplicate Point"
@@ -477,6 +501,57 @@ def test_inflight_wait_bound_refuses_without_minting(tmp_path):
     state, owner = ledger.acquire(fp, wait_s=0.05)
     assert state == "acquired"
     ledger.release(fp, owner)
+
+
+def test_partial_record_completion_is_claimed_by_exactly_one_retry(tmp_path):
+    ledger = open_store(tmp_path / "idem")
+    fp = fingerprint_for_write(
+        org_id="org-1", graph_id="graph-1", operation="op",
+        idempotency_key="partial-key")
+    state, owner = ledger.acquire(fp)
+    assert state == "acquired"
+    ledger.mark_pending(
+        fp, {"id": "p-1"}, {"about_object": "o-1"}, owner=owner)
+
+    state, payload = ledger.acquire(fp)
+    assert state == "acquired_pending"
+    owner2, result, pending = payload
+    assert result == {"id": "p-1"}
+    assert pending == {"about_object": "o-1"}
+
+    waited: dict = {}
+
+    def _waiter():
+        waited["state"], waited["payload"] = ledger.acquire(fp, wait_s=2.0)
+
+    t = threading.Thread(target=_waiter)
+    t.start()
+    time.sleep(0.05)
+    ledger.confirm(fp, {"id": "p-1"}, owner=owner2)
+    t.join(3)
+    assert waited["state"] == "resolved"
+    assert waited["payload"] == {"id": "p-1"}
+
+
+def test_expired_resolved_records_are_compacted_from_disk(tmp_path, monkeypatch):
+    from tortoise import write_idempotency as wi
+
+    ledger = open_store(tmp_path / "idem")
+    key = "expiring-key"
+    execute_idempotent(
+        org_id="org-1", graph_id="graph-1", operation="op",
+        idempotency_key=key, write_fn=lambda: {"id": "p-old"},
+        store=ledger)
+    fp = fingerprint_for_write(
+        org_id="org-1", graph_id="graph-1", operation="op",
+        idempotency_key=key)
+    assert fp in ledger.path.read_text(encoding="utf-8")
+    monkeypatch.setattr(wi, "WRITE_IDEMPOTENCY_TTL_S", 0.01)
+    time.sleep(0.03)
+    ok, stored = ledger.lookup_resolved(fp)
+    assert ok is False and stored is None
+    assert fp not in ledger.path.read_text(encoding="utf-8"), (
+        "expired record stayed in the on-disk ledger after runtime pruning")
 
 
 def test_stale_claim_owner_cannot_confirm_or_release_new_holder(tmp_path,

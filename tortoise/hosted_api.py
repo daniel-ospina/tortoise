@@ -18506,31 +18506,12 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # idempotency key (body field or X-Idempotency-Key header). An unkeyed
     # request takes the exact pre-existing path below with no ledger touch.
     try:
-        _idem_key = normalize_idempotency_key(
-            body.idempotency_key or request.headers.get("X-Idempotency-Key"))
+        _idem_key = normalize_idempotency_key(body.idempotency_key)
+        if not _idem_key:
+            _idem_key = normalize_idempotency_key(
+                request.headers.get("X-Idempotency-Key"))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    _idem_fp = ""
-    _idem_store = None
-    _pending_about_key = "__pending_about_object__"
-    if _idem_key:
-        _idem_fp = fingerprint_for_write(
-            org_id=org["org_id"],
-            graph_id=graph_identity_for_sdk(
-                None,
-                graph_ref=str(org.get("graph_id")
-                              or _data_graph_name(org) or "default")),
-            operation="rest.create_point",
-            idempotency_key=_idem_key)
-        _idem_store = await asyncio.to_thread(_open_write_idem_store)
-        # Fast replay path: an already-resolved key with NO pending edge returns
-        # the original response before sdk-open / quota / metering / audit.
-        _replayed, _stored = await asyncio.to_thread(
-            _idem_store.lookup_resolved, _idem_fp)
-        if _replayed and not (
-                isinstance(_stored, dict)
-                and _stored.get(_pending_about_key)):
-            return _point_response_payload(_stored)
 
     # #3773: the SDK open and the quota count are SYNC FalkorDB work too — they
     # go through the #3498 offload seam (graph pool) instead of running on the
@@ -18543,6 +18524,25 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
+    _idem_fp = ""
+    _idem_store = None
+    if _idem_key:
+        _idem_fp = fingerprint_for_write(
+            org_id=org["org_id"],
+            graph_id=graph_identity_for_sdk(
+                sdk,
+                graph_ref=str(org.get("graph_id")
+                              or _data_graph_name(org) or "default")),
+            operation="rest.create_point",
+            idempotency_key=_idem_key)
+        _idem_store = await asyncio.to_thread(_open_write_idem_store)
+        # Fast replay only AFTER _data_sdk_offloaded has validated graph
+        # admission/ownership (a revoked/missing graph must still 403, never
+        # serve a cached 200). Clean RESOLVED replays skip quota/metering/audit.
+        _replayed, _stored = await asyncio.to_thread(
+            _idem_store.lookup_resolved, _idem_fp)
+        if _replayed:
+            return _point_response_payload(_stored)
     # #16385: plain POST /v1/points is record-first (`PointAdded`); when
     # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
     # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
@@ -18601,14 +18601,13 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 out["id"], body.about_object, "aboutObject",
                 target_label="Object")
 
-        def _finish_pending_edge(stored: dict) -> dict:
-            pending_target = stored[_pending_about_key]
-            out = {k: v for k, v in stored.items()
-                   if k != _pending_about_key}
+        def _finish_pending_edge(out: dict, pending: dict) -> dict:
+            pending_target = (pending or {}).get("about_object")
+            if not pending_target:
+                raise ValueError("pending idempotency record has no about_object")
             sdk._get_proj().create_about_edge(
                 out["id"], pending_target, "aboutObject",
                 target_label="Object")
-            _idem_store.update_resolved(_idem_fp, out)
             return out
 
         def _write_with_idem() -> tuple[dict, bool]:
@@ -18621,10 +18620,19 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 return out, False
             state, payload = _idem_store.acquire(_idem_fp)
             if state == "resolved":
-                stored = payload
-                if isinstance(stored, dict) and stored.get(_pending_about_key):
-                    return _finish_pending_edge(stored), True
-                return stored, True
+                return payload, True
+            if state == "acquired_pending":
+                owner, partial_result, pending = payload
+                owner = str(owner)
+                try:
+                    out = _finish_pending_edge(partial_result, pending)
+                except BaseException:
+                    _idem_store.release(_idem_fp, owner)
+                    raise
+                _idem_store.confirm(_idem_fp, out, owner=owner)
+                # The completing retry returns replayed=False so the once-only
+                # post-write bookkeeping (dream/audit/metering/onboarding) runs.
+                return out, False
             owner = str(payload)
             try:
                 out = _create_point_only()
@@ -18635,14 +18643,13 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 try:
                     _create_about_edge(out)
                 except BaseException:
-                    # Point is committed; keep the key bound to it with a
-                    # PENDING EDGE marker so a retry finishes the edge rather
-                    # than minting a duplicate Point OR returning false success
-                    # with the edge silently dropped.
+                    # Point is committed; record PARTIAL with the pending edge
+                    # metadata so exactly one retry finishes the edge, confirms,
+                    # and runs the once-only post-write bookkeeping.
                     with contextlib.suppress(ValueError, KeyError):
-                        _idem_store.confirm(
-                            _idem_fp,
-                            {**out, _pending_about_key: body.about_object},
+                        _idem_store.mark_pending(
+                            _idem_fp, out,
+                            {"about_object": body.about_object},
                             owner=owner)
                     raise
             _idem_store.confirm(_idem_fp, out, owner=owner)

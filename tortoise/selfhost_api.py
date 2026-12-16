@@ -310,8 +310,9 @@ async def create_point(
     )
     sdk = _sdk()
     try:
-        _idem_key = normalize_idempotency_key(
-            body.idempotency_key or x_idempotency_key)
+        _idem_key = normalize_idempotency_key(body.idempotency_key)
+        if not _idem_key:
+            _idem_key = normalize_idempotency_key(x_idempotency_key)
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 

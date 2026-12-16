@@ -89,6 +89,7 @@ from tortoise.state_intent import (
 # the tool itself. Delete both this import and the archive record together, or neither.
 from tortoise.live import is_terminal_status as _is_terminal_status  # noqa: F401  (archived-handler dependency)  # #12502/#13034
 from tortoise.write_idempotency import (
+    WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S as _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
     IdempotencyInFlight as _IdempotencyInFlight,
     execute_idempotent as _execute_idempotent,
     graph_identity_for_sdk as _graph_identity_for_sdk,
@@ -4850,6 +4851,9 @@ ERR_BUNDLE_INVALID = -32008
 # reaches the SDK): invalid granularity / promotion_policy on tortoise_ingest
 # return {error, code: ERR_INVALID} naming the valid values (E2E-8.3 pin).
 ERR_INVALID = -32003
+# #13173 Step 2: a same-key write is still in flight — retryable conflict, NOT
+# a malformed-argument refusal (ERR_INVALID would tell clients not to retry).
+ERR_IDEMPOTENCY_IN_FLIGHT = -32010
 
 
 # #1486 (code-review P1): server-managed node properties tenant props must
@@ -5145,7 +5149,12 @@ def _run_idempotent_write(operation: str, idempotency_key: str, sdk,
             should_cache=lambda result: not isinstance(result, _SafeError),
         )
     except _IdempotencyInFlight as exc:
-        return _SafeError({"error": str(exc), "code": ERR_INVALID})
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_IN_FLIGHT,
+            "retryable": True,
+            "retry_after": _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
+        })
 
 
 def _arguments_carry_idempotency_key(name: str, arguments) -> bool:

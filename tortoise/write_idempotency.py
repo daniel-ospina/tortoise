@@ -24,6 +24,10 @@ Concurrency contract:
 * a replay of a RESOLVED key returns the stored result verbatim;
 * a second request carrying the same key while the first is CLAIMED waits for
   the first to settle (then replays its result) instead of minting a duplicate;
+* a PARTIAL record (primary write committed, a secondary step still pending,
+  e.g. an about edge) is completed by exactly ONE retry — which claims the
+  completion, finishes the secondary write and confirms — while concurrent
+  retries wait and then replay the completed result;
 * if the holder neither resolves nor releases within the wait window, the
   second request raises :class:`IdempotencyInFlight` (refused safely — nothing
   is minted);
@@ -37,8 +41,8 @@ file: same-process callers share one instance/lock, and cross-process callers
 serialize claim/confirm/release through the file lock and re-read the log
 before deciding. Records carry only the fingerprint, state, owner token and
 result — never the raw key. Resolved records expire after
-:data:`WRITE_IDEMPOTENCY_TTL_S` and the log is compacted on load when stale
-lines are dropped.
+:data:`WRITE_IDEMPOTENCY_TTL_S`, and the log is compacted when pruning drops
+records (including during a long-lived process).
 """
 from __future__ import annotations
 
@@ -93,6 +97,7 @@ WRITE_IDEMPOTENCY_TTL_S = 86400.0
 WRITE_IDEMPOTENCY_MAX_RECORDS = 10_000
 
 _STATE_CLAIMED = "claimed"
+_STATE_PARTIAL = "partial"
 _STATE_RESOLVED = "resolved"
 _STATE_RELEASED = "released"
 
@@ -353,17 +358,26 @@ class WriteIdempotencyStore:
         self._append_locked(rec)
         self._condition.notify_all()
 
+    def _prune_and_compact_locked(self) -> None:
+        if self._prune_locked(time.time()):
+            self._rewrite_locked()
+
     # ── claim / confirm / release ──────────────────────────────────────────
     def acquire(self, fingerprint: str, *,
                 wait_s: float | None = None) -> tuple[str, Any]:
         """Claim ``fingerprint`` or replay its result.
 
-        Returns ``("resolved", result)`` for a completed write, or
-        ``("acquired", owner_token)`` when this caller now owns the claim.
+        Returns:
+        * ``("resolved", result)`` for a completed write;
+        * ``("acquired", owner_token)`` for a fresh primary write;
+        * ``("acquired_pending", (owner_token, result, pending))`` when a
+          PARTIAL record needs its secondary write completed (exactly one
+          retry gets this arm; concurrent retries wait then replay).
+
         Raises :class:`IdempotencyInFlight` if a live peer holds the claim for
         longer than the wait bound. The returned token must be passed to
-        :meth:`confirm` / :meth:`release`; a stale claimant whose claim was
-        reclaimed has its token rejected.
+        :meth:`confirm` / :meth:`release` / :meth:`mark_pending`; a stale
+        claimant whose claim was reclaimed has its token rejected.
         """
         wait = (WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S
                 if wait_s is None else float(wait_s))
@@ -372,20 +386,36 @@ class WriteIdempotencyStore:
             while True:
                 with self._process_lock():
                     self._sync_from_disk_locked()
-                    self._prune_locked(time.time())
+                    self._prune_and_compact_locked()
                     rec = self._records.get(fingerprint)
-                    if rec is None or rec.get("state") == _STATE_RELEASED:
+                    state = rec.get("state") if rec else None
+                    if rec is None or state == _STATE_RELEASED:
                         token = secrets.token_hex(12)
                         self._set_locked(fingerprint, {
                             "fingerprint": fingerprint,
                             "state": _STATE_CLAIMED,
+                            "phase": "write",
                             "owner": token,
                             "claimed_at": time.time(),
                         })
                         return ("acquired", token)
-                    if rec.get("state") == _STATE_RESOLVED:
+                    if state == _STATE_RESOLVED:
                         return ("resolved", copy.deepcopy(rec.get("result")))
-                    if rec.get("state") == _STATE_CLAIMED:
+                    if state == _STATE_PARTIAL:
+                        token = secrets.token_hex(12)
+                        self._set_locked(fingerprint, {
+                            **rec,
+                            "state": _STATE_CLAIMED,
+                            "phase": "complete",
+                            "owner": token,
+                            "claimed_at": time.time(),
+                        })
+                        return ("acquired_pending", (
+                            token,
+                            copy.deepcopy(rec.get("result")),
+                            copy.deepcopy(rec.get("pending")),
+                        ))
+                    if state == _STATE_CLAIMED:
                         claimed_at = rec.get("claimed_at")
                         try:
                             age = time.time() - float(claimed_at)
@@ -397,12 +427,18 @@ class WriteIdempotencyStore:
                             # owner token makes the stale holder's late settlement a
                             # no-op (see confirm/release).
                             token = secrets.token_hex(12)
-                            self._set_locked(fingerprint, {
-                                "fingerprint": fingerprint,
-                                "state": _STATE_CLAIMED,
+                            new_rec = {
+                                **rec,
                                 "owner": token,
                                 "claimed_at": time.time(),
-                            })
+                            }
+                            self._set_locked(fingerprint, new_rec)
+                            if rec.get("phase") == "complete":
+                                return ("acquired_pending", (
+                                    token,
+                                    copy.deepcopy(rec.get("result")),
+                                    copy.deepcopy(rec.get("pending")),
+                                ))
                             return ("acquired", token)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -411,6 +447,31 @@ class WriteIdempotencyStore:
                 # Poll briefly so a holder in ANOTHER process (which cannot
                 # notify this Condition) is still observed as resolved.
                 self._condition.wait(timeout=min(remaining, 0.1))
+
+    def mark_pending(self, fingerprint: str, result: Any, pending: dict,
+                     *, owner: str | None = None) -> None:
+        """Record a PARTIAL state after a primary write committed.
+
+        ``pending`` carries the metadata needed to finish the secondary write
+        on a retry; another retry will claim the completion exactly once.
+        """
+        with self._condition, self._process_lock():
+            self._sync_from_disk_locked()
+            rec = self._records.get(fingerprint)
+            if rec is None or rec.get("state") != _STATE_CLAIMED:
+                raise ValueError(
+                    f"idempotency key {fingerprint[:12]!r} is not claimed")
+            if owner is None or rec.get("owner") != owner:
+                raise ValueError(
+                    f"idempotency claim for {fingerprint[:12]!r} is no longer owned "
+                    "by this caller")
+            self._set_locked(fingerprint, {
+                "fingerprint": fingerprint,
+                "state": _STATE_PARTIAL,
+                "result": result,
+                "pending": pending,
+                "partial_at": time.time(),
+            })
 
     def confirm(self, fingerprint: str, result: Any, *,
                 owner: str | None = None) -> None:
@@ -447,36 +508,13 @@ class WriteIdempotencyStore:
                 "resolved_at": time.time(),
             })
 
-    def update_resolved(self, fingerprint: str, result: Any) -> bool:
-        """Update a RESOLVED record only to the same-id final result.
-
-        Used to finish a partial write (e.g. a pending about-edge) without
-        forking the bound id.
-        """
-        with self._condition, self._process_lock():
-            self._sync_from_disk_locked()
-            rec = self._records.get(fingerprint)
-            if rec is None or rec.get("state") != _STATE_RESOLVED:
-                return False
-            old = rec.get("result")
-            if (isinstance(old, dict) and isinstance(result, dict)
-                    and old.get("id") != result.get("id")):
-                raise ValueError(
-                    "update_resolved cannot change the bound id")
-            self._set_locked(fingerprint, {
-                **rec,
-                "state": _STATE_RESOLVED,
-                "result": result,
-                "resolved_at": time.time(),
-            })
-            return True
-
     def release(self, fingerprint: str, owner: str | None = None) -> bool:
         """Return a CLAIMED key after a write that produced nothing.
 
-        Only a CLAIMED record owned by ``owner`` may be released; a RESOLVED
-        record is terminal and a stale claimant cannot delete someone else's
-        result.
+        A completion claim over a PARTIAL record returns to PARTIAL (the point
+        already committed; only the secondary write is retryable). Only a
+        CLAIMED record owned by ``owner`` may be released; a RESOLVED record is
+        terminal and a stale claimant cannot delete someone else's result.
         """
         with self._condition, self._process_lock():
             self._sync_from_disk_locked()
@@ -485,24 +523,33 @@ class WriteIdempotencyStore:
                 return False
             if owner is None or rec.get("owner") != owner:
                 return False
-            self._records.pop(fingerprint, None)
-            self._append_locked({"fingerprint": fingerprint,
-                                 "state": _STATE_RELEASED})
-            self._condition.notify_all()
+            if rec.get("phase") == "complete":
+                self._set_locked(fingerprint, {
+                    "fingerprint": fingerprint,
+                    "state": _STATE_PARTIAL,
+                    "result": rec.get("result"),
+                    "pending": rec.get("pending"),
+                    "partial_at": time.time(),
+                })
+            else:
+                self._records.pop(fingerprint, None)
+                self._append_locked({"fingerprint": fingerprint,
+                                     "state": _STATE_RELEASED})
+                self._condition.notify_all()
             return True
 
     def get(self, fingerprint: str) -> dict[str, Any] | None:
         with self._condition, self._process_lock():
             self._sync_from_disk_locked()
-            self._prune_locked(time.time())
+            self._prune_and_compact_locked()
             rec = self._records.get(fingerprint)
             return dict(rec) if rec else None
 
     def lookup_resolved(self, fingerprint: str) -> tuple[bool, Any]:
-        """Fast non-blocking replay lookup: ``(True, result)`` when resolved."""
+        """Fast non-blocking replay lookup: ``(True, result)`` when RESOLVED."""
         with self._condition, self._process_lock():
             self._sync_from_disk_locked()
-            self._prune_locked(time.time())
+            self._prune_and_compact_locked()
             rec = self._records.get(fingerprint)
             if rec is not None and rec.get("state") == _STATE_RESOLVED:
                 return True, copy.deepcopy(rec.get("result"))
