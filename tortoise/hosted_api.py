@@ -9858,7 +9858,7 @@ class WaitBoundMiddleware:
         idem_key = _mcp_auth.idempotency_key_from_scope(scope)
         idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
             org_id or "", safe_route_label, idem_key)
-        _emit_wait_bound_breach(org_id or "", safe_route_path,
+        _emit_wait_bound_breach(org_id or "", safe_route_label,
                                 scope.get("method", ""),
                                 int((time.monotonic() - t0) * 1000),
                                 stages=stages_view,

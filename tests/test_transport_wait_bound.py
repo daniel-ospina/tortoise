@@ -1253,10 +1253,10 @@ def test_mcp_breach_is_recorded_exactly_once_on_the_composed_path(
         f"one request recorded {len(breach)} breach events — the seam emitted "
         f"a second one for a refusal the transport already delivered: {breach}")
     # The surviving event is the MIDDLEWARE's (it answered the caller): no
-    # ``tool_name``, and the path is the transport's, not the seam's hardcoded
-    # ``/mcp`` literal.
+    # ``tool_name``. Its path is the canonical route class (#13173), which /mcp/
+    # normalises to so breach and outcome rows join consistently.
     assert "tool_name" not in breach[0], breach
-    assert breach[0]["path"] == "/mcp/", breach
+    assert breach[0]["path"] == "/mcp", breach
     timeouts = [p for e, p in seen
                 if e == "mcp_tool_call" and p.get("status") == "timeout"]
     assert timeouts == [], (

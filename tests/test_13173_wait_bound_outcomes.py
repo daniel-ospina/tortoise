@@ -170,6 +170,7 @@ async def test_rest_abandoned_dispatch_outcome_is_recorded(
               if r[1] == ha._TRANSPORT_WAIT_BOUND_EVENT]
     assert len(breach) == 1, analytics_rows
     assert breach[0][0] == org
+    assert breach[0][2]["path"] == route
     assert breach[0][2]["idempotency_fingerprint"] == expected_fp
     assert set(breach[0][2]) <= ha._ALLOWED_ANALYTICS_PROPS
     assert key not in json.dumps(breach[0][2])
@@ -407,6 +408,7 @@ async def test_mcp_surface_middleware_refusal_does_not_record_false_landed(
     breach = [r for r in analytics_rows
               if r[1] == ha._TRANSPORT_WAIT_BOUND_EVENT]
     assert len(breach) == 1
+    assert breach[0][2]["path"] == "/mcp"
     assert breach[0][2]["idempotency_fingerprint"] == (
         ma.wait_bound_idempotency_fingerprint("org-13173-presse", "/mcp", key))
 
