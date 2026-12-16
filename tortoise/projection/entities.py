@@ -2308,10 +2308,10 @@ def _restore_source_owner(g: Any, owner: str) -> bool:
         g,
         "MATCH (p:Meta {key:'skos:Source:' + $id}) WHERE p.sourceUrl IS NOT NULL "
         "MERGE (s:Source {id:$id}) ON CREATE SET s.url=p.sourceUrl, "
-        "s.sourceKind=p.sourceKind, s.documentKind=p.sourceDocumentKind, "
+        "s.sourceKind=coalesce(s.sourceKind, p.sourceKind, 'document'), s.documentKind=p.sourceDocumentKind, "
         "s.canonicalUrl=p.sourceCanonicalUrl, s.kindConceptId=coalesce(p.kind,p.sourceKindId), "
-        "s.genreConceptId=coalesce(p.genre,p.sourceGenreId) RETURN s.id",
-        {"id": owner},
+        "s.genreConceptId=coalesce(p.genre,p.sourceGenreId), s.ingestedAt=coalesce(s.ingestedAt, $now) RETURN s.id",
+        {"id": owner, "now": _now_iso()},
     ).result_set
     return bool(restored)
 
@@ -6683,7 +6683,8 @@ class _EntityHandlers:
             # contract — a node that already carries an authoritative
             # `sourceKind` (a stub, a connector Source, a session Source)
             # keeps it, and a partial re-write cannot change it.
-            + _SOURCE_KIND_UPDATE +
+            "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
+            "    s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
             # #5422: the document :Source's version anchor (ONTOLOGY §4.6 —
             # the hash names a version, identity is `url`). Gated so a write
             # that CARRIES no hash ($ch IS NULL) or an EMPTY one ($ch = '' —
@@ -8229,6 +8230,7 @@ class _EntityHandlers:
             "    s.sourceKind = coalesce(s.sourceKind, $sk), "
             "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
             "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
+            "    s.ingestedAt = coalesce(s.ingestedAt, $now), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
@@ -8888,7 +8890,7 @@ class _EntityHandlers:
             # legacy line stays a no-op.
             "           s.ingestedAt = CASE WHEN $stub_completion AND $ingestedAtStored "
             "                             THEN coalesce($ingestedAt, s.ingestedAt) "
-            "                             ELSE s.ingestedAt END, "
+            "                             ELSE coalesce(s.ingestedAt, $now) END, "
             "           s.sourcePath = coalesce($sp, s.sourcePath), "
             # #3644: the window start moves ONLY on the same hash-diff gate as
             # `version`/`updatedAt` — a create/stub-completion (stored hash

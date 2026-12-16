@@ -2752,13 +2752,15 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # (#13094) joins them for `record_cursor`'s reason one level over: it is the
     # change feed's record home, NOT a node table — it carries no graph property
     # mapped to a column — so a placement decision here would be an empty map that
-    # asserts nothing. None of the four
+    # asserts nothing. `source_edit_binding` (#16378) joins them for the same
+    # reason: it is the anonymous-retry owner binding, NOT a node table — it
+    # carries no graph property mapped to a column. None of these
     # is the axis this pin exists for — the readers must agree on every table the
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
     assert set(real) - set(independent) <= {
         "session_narrative", "record_cursor", "graph_event",
-        "concept_scheme", "concept",
+        "concept_scheme", "concept", "source_edit_binding",
     }, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):
