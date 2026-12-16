@@ -5353,6 +5353,8 @@ def run_structural_query(
     excluded_statuses: tuple | None = None,
     leg_trace: list[dict] | None = None,
     context: str | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
 ) -> list[tuple[str, float]]:
     """Run structural/kind query via range indexes.
 
@@ -5443,7 +5445,22 @@ def run_structural_query(
         params = {}
         if entity_type == "operator":
             conditions.append("n.is_operator = true")
-        if kind:
+        if kinds or kind_concept_ids:
+            kcid_field = "genreConceptId" if entity_type == "document" else "kindConceptId"
+            kind_clauses: list[str] = []
+            if kinds:
+                kind_list = list(kinds)
+                if len(kind_list) == 1:
+                    kind_clauses.append(f"n.{kind_field} = $kind")
+                    params["kind"] = kind_list[0]
+                else:
+                    kind_clauses.append(f"n.{kind_field} IN $kinds")
+                    params["kinds"] = kind_list
+            if kind_concept_ids:
+                kind_clauses.append(f"n.{kcid_field} IN $kcids")
+                params["kcids"] = list(kind_concept_ids)
+            conditions.append("(" + " OR ".join(kind_clauses) + ")" if len(kind_clauses) > 1 else kind_clauses[0])
+        elif kind:
             conditions.append(f"n.{kind_field} = $kind")
             params["kind"] = kind
 
@@ -5919,7 +5936,8 @@ def degradation_chain(
     entity_type: str = "point",
     limit: int = 20,
     is_embedded: bool = True,
-    expanded_kinds=None,  # accepted for SDK compat; kind expansion is post-retrieval (sdk.py)
+    expanded_kinds=None,  # forwarded to structural only when explicitly non-None (#15784)
+    kind_concept_ids: Sequence[str] | None = None,
     elevated_timeout_ms: int | None = None,
     vector_index_api: str | None = None,
     excluded_statuses: tuple | None = None,
@@ -6123,12 +6141,17 @@ def degradation_chain(
             )] = "vector"
 
         if strategies.get("structural"):
+            _struct_kwargs = _runner_kwargs("structural")
+            if expanded_kinds is not None:
+                _struct_kwargs["kinds"] = tuple(expanded_kinds)
+            if kind_concept_ids is not None:
+                _struct_kwargs["kind_concept_ids"] = tuple(kind_concept_ids)
             futures[executor.submit(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
                     run_structural_query)), graph, kind,
                 entity_type=entity_type, limit=limit,
                 timeout_ms=runner_timeout, excluded_statuses=excluded_statuses,
-                **_runner_kwargs("structural"),
+                **_struct_kwargs,
             )] = "structural"
 
         # Collect results with 500ms total timeout across all strategies.

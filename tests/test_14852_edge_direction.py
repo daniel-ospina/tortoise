@@ -313,8 +313,8 @@ class TestTheGovernanceDoorAnswers:
         """
         sdk = sdk_mcp
         owner = _subject(sdk, "Dana Whitlock")
-        account = _object(sdk, "NordicFreight account",
-                          "product-strategy:customer")
+        account = _object(sdk, "NordicFreight product",
+                          "product-strategy:product")
         sdk.link_entities("ownedBy", account, owner)
 
         rows = ms.tortoise_get(owner, type="governance")
@@ -323,8 +323,8 @@ class TestTheGovernanceDoorAnswers:
         assert rows[0]["id"] == account
         assert rows[0]["direction"] == "in"
         # The row is still the entity's own properties, unrenamed.
-        assert rows[0]["name"] == "NordicFreight account"
-        assert rows[0]["objectKind"] == "product-strategy:customer"
+        assert rows[0]["name"] == "NordicFreight product"
+        assert rows[0]["objectKind"] == "product-strategy:product"
 
     def test_an_inverted_ownership_is_REPORTED_not_answered_as_empty(self, sdk_mcp):
         """⛔ THE T6 FINDING: 6 `ownedBy` rows, `[]` for all four owners asked.

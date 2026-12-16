@@ -165,9 +165,11 @@ class TestPackValidate:
 
     def test_broken_pack_fails_with_actionable_message(self, tmp_path):
         manifest = _scaffold("mydomain", tmp_path)
-        # Mutate: uppercase kind → camelCase violation.
-        broken = manifest.read_text().replace("  objectKinds: []",
-                                              "  objectKinds: [BadCase]")
+        # Mutate: uppercase bare concept slug → camelCase violation.
+        broken = manifest.read_text().replace(
+            "  concepts: []",
+            "  concepts:\n    - slug: BadCase\n      scheme: core:objectTypes",
+        )
         manifest.write_text(broken)
         r = _run_cli("pack", "validate", str(manifest.parent))
         assert r.returncode == 1
@@ -251,10 +253,15 @@ class TestPackValidate:
         # directory-name filter lose it. (A schema error is keyed by directory,
         # so it would be found either way.)
         manifest.write_text(
-            manifest.read_text()
-            .replace("  objectKinds: []", "  objectKinds: [contract]")
-            .replace("  kindDefs: {}",
-                     "  kindDefs:\n    contract:\n      nearMisses: [gadget]"))
+            manifest.read_text().replace(
+                "  concepts: []",
+                "  concepts:\n"
+                "    - slug: contract\n"
+                "      scheme: core:objectTypes\n"
+                "      behavior:\n"
+                "        nearMisses: [gadget]",
+            )
+        )
 
         r = _run_cli("pack", "validate", str(renamed))
         out = r.stdout + r.stderr
@@ -287,10 +294,15 @@ class TestPackValidate:
         manifest.parent.rename(renamed)
         broken = renamed / "manifest.yaml"
         broken.write_text(
-            broken.read_text()
-            .replace("  objectKinds: []", "  objectKinds: [contract]")
-            .replace("  kindDefs: {}",
-                     "  kindDefs:\n    contract:\n      nearMisses: [gadget]"))
+            broken.read_text().replace(
+                "  concepts: []",
+                "  concepts:\n"
+                "    - slug: contract\n"
+                "      scheme: core:objectTypes\n"
+                "      behavior:\n"
+                "        nearMisses: [gadget]",
+            )
+        )
 
         r = _run_cli("pack", "validate", str(tmp_path / "packs"))
         out = r.stdout + r.stderr
@@ -397,12 +409,15 @@ class TestMintRoundTrip:
         from tortoise.value_extractor import compile_value_brief
 
         manifest = _scaffold("mydomain", tmp_path)
-        # Give the pack a real kind + kindDefs so the vocabulary is observable.
+        # Give the pack a real concept + definition so the vocabulary is observable.
         text = manifest.read_text().replace(
-            "  objectKinds: []", "  objectKinds: [contract]")
-        text = text.replace(
-            "  kindDefs: {}",
-            "  kindDefs:\n    contract:\n      description: A commercial agreement\n")
+            "  concepts: []",
+            "  concepts:\n"
+            "    - slug: contract\n"
+            "      scheme: core:objectTypes\n"
+            "      prefLabel: Contract\n"
+            "      definition: A commercial agreement\n",
+        )
         manifest.write_text(text)
         brief = compile_value_brief(packs_dir=manifest.parent.parent)
         # compile_value_brief returns a FLAT dict {kind: semantics} — the
@@ -417,7 +432,9 @@ class TestMintRoundTrip:
         in #1933/#1934)."""
         manifest = _scaffold("mydomain", tmp_path)
         text = manifest.read_text().replace(
-            "  objectKinds: []", "  objectKinds: [contract]")
+            "  concepts: []",
+            "  concepts:\n    - slug: contract\n      scheme: core:objectTypes",
+        )
         manifest.write_text(text)
         reg = PackRegistry(manifest.parent.parent)
         n = reg.load_all()

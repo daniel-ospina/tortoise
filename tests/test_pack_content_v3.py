@@ -115,8 +115,6 @@ class TestProductDeliveryChain:
         # kind, and neither replacement declares one (no core kind is their
         # genus).
         assert ps.kind_subclasses == {
-            "feature": "WorkItem",
-            "requirement": "WorkItem",
             "customerProblem": "Problem",
             "capability": "other",  # #15684 — the honest default parent
         }
@@ -379,7 +377,7 @@ class TestDevManifest:
         assert dev.kind_subclasses == {
             "epic": "Project", "issue": "WorkItem",
             "pullRequest": "WorkItem", "bug": "Problem",
-            "incident": "Problem", "risk": "Problem",
+            "technicalDebt": "Problem",
             # #7860 step 1: `indicator` is a CORE Object kind, so the pack keeps
             # its DORA/DRIVE scoping as a SUBCLASS rather than a declaration — a
             # manifest that declared the core-owned name is refused and DROPPED
