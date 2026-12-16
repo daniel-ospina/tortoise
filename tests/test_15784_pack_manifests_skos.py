@@ -985,4 +985,79 @@ ontology:
     assert {"document", "acme:analystFeed"} <= _layer_kind_vocabulary("Source")
 
 
+def test_manage_source_trust_syncs_tier_kind_concept_and_preserves_custom(tmp_path: Path, monkeypatch) -> None:
+    """#16455: promoting a tier-form Source moves its tier Concept, never a custom one."""
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id as resolve
+
+    sdk = TortoiseSDK(str(tmp_path / "tier_trust"), event_log_path=str(tmp_path / "tier_trust.jsonl"))
+    try:
+        sdk._ensure_type_schemes_seeded()
+        proj = sdk._get_proj()
+        t1 = resolve("T1", table="source")
+        t2 = resolve("T2", table="source")
+        custom = deterministic_concept_id("core:sourceTypes", "core:conversation")
+        assert t1 and t2 and custom and len({t1, t2, custom}) == 3
+
+        url = "https://example.test/guide"
+        sdk.register_source(url, "T2", title="windlass guide", _searchText="windlass guide")
+        sdk.manage_source_trust(url, tier="T1")
+        tier_state = proj.g.ro_query(
+            "MATCH (s:Source {url:$url}) OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+            "RETURN s.sourceKind, s.credibilityTier, s.kindConceptId, collect(k.id)",
+            params={"url": url},
+        ).result_set
+        assert tier_state == [["T1", "T1", t1, [t1]]]
+        assert url not in {
+            h.get("id") for h in sdk.search_knowledge(
+                "windlass", entity_type="source", kind="T2", scope="current", limit=5)}
+        assert url in {
+            h.get("id") for h in sdk.search_knowledge(
+                "windlass", entity_type="source", kind="T1", scope="current", limit=5)}
+
+        custom_url = "https://example.test/custom"
+        sdk.register_source(
+            custom_url, "T2", title="windlass custom", _searchText="windlass custom",
+            kindConceptId=custom,
+        )
+        sdk.manage_source_trust(custom_url, tier="T1")
+        custom_state = proj.g.ro_query(
+            "MATCH (s:Source {url:$url}) OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+            "RETURN s.sourceKind, s.credibilityTier, s.kindConceptId, collect(k.id)",
+            params={"url": custom_url},
+        ).result_set
+        assert custom_state == [["T1", "T1", custom, [custom]]]
+        assert custom_url not in {
+            h.get("id") for h in sdk.search_knowledge(
+                "windlass", entity_type="source", kind="T2", scope="current", limit=5)}
+
+        # The #16385 cache-denial arm records the tier/Concept state and skips
+        # the cache fold; replay applies it (both arms carry the sync).
+        from tortoise.allowance_gate import CacheFoldDenial
+
+        denied_url = "https://example.test/denied"
+        sdk.register_source(denied_url, "T2", title="windlass denied", _searchText="windlass denied")
+        denial = CacheFoldDenial(
+            dimension="derived_layer", used=200, limit=100, allowance=100,
+            estimated=False, detail="over cap",
+        )
+        with monkeypatch.context() as mode:
+            mode.setattr("tortoise.sdk._published_cache_fold_denial", lambda: denial)
+            assert sdk.manage_source_trust(denied_url, tier="T1")["credibilityTier"] == "T1"
+        declined = proj.g.ro_query(
+            "MATCH (s:Source {url:$url}) OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+            "RETURN s.sourceKind, s.credibilityTier, s.kindConceptId, collect(k.id)",
+            params={"url": denied_url},
+        ).result_set
+        assert declined == [["T2", "T2", t2, [t2]]]
+        sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+        replayed = proj.g.ro_query(
+            "MATCH (s:Source {url:$url}) OPTIONAL MATCH (s)-[:HAS_KIND]->(k:Concept) "
+            "RETURN s.sourceKind, s.credibilityTier, s.kindConceptId, collect(k.id)",
+            params={"url": denied_url},
+        ).result_set
+        assert replayed == [["T1", "T1", t1, [t1]]]
+    finally:
+        sdk.close()
+
+
 
