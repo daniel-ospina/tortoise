@@ -133,6 +133,7 @@ __all__ = [
     "CAPTURE_INTAKE_LABEL",
     "CAPTURE_INTAKE_MAX_ATTEMPTS",
     "CAPTURE_INTAKE_REARM_AFTER_S",
+    "CAPTURE_INTAKE_REARM_BATCH",
     "CAPTURE_INTAKE_RECLAIM_AFTER_S",
     "CAPTURE_INTAKE_STAGE_SUBDIR",
     "CAPTURE_QUEUE_MAX_DEPTH",
@@ -195,6 +196,12 @@ CAPTURE_INTAKE_REARM_SLOW_AFTER_S = 21600.0
 
 #: How many re-arms run on the FAST tier before an item drops to the slow one.
 CAPTURE_INTAKE_REARM_FAST_TIERS = 3
+
+#: How many PARKED rows one re-arm pass may put back in the queue. A boot/sweep
+#: must not re-arm an entire backlog in one statement (#16514): a tenant with
+#: hundreds of parked rows re-armed at once burned the shared burst credits and
+#: drained them item-by-item against the same org-wide refusal.
+CAPTURE_INTAKE_REARM_BATCH = 16
 
 
 def rearm_delay_s(rearms: int) -> float:
@@ -750,7 +757,8 @@ class IntakeStore(Protocol):
     def reclaim_stale(self, now: float,
                       after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S) -> int: ...
 
-    def rearm_failed(self, now: float) -> int: ...
+    def rearm_failed(self, now: float,
+                     limit: int | None = None) -> int: ...
 
     def rows(self, *, state: str | None = None,
              limit: int = 100) -> list[CaptureIntakeItem]: ...
@@ -858,18 +866,24 @@ class MemoryIntakeStore:
                 reclaimed += 1
             return reclaimed
 
-    def rearm_failed(self, now: float) -> int:
+    def rearm_failed(self, now: float,
+                     limit: int | None = None) -> int:
         """Put PARKED rows back in the queue once their backoff has elapsed.
 
         The two tiers and the reason they exist are the graph store's (see
         `GraphIntakeStore.rearm_failed`); this implementation must agree with it
         or a lane's recovery behaviour would depend on which store it got.
+
+        Order is `(failed_at, item_id)` and `limit` bounds how many rows one
+        pass may re-arm (None re-arms the whole eligible set, preserving the
+        pre-#16514 behaviour).
         """
         fast_cut = float(now) - CAPTURE_INTAKE_REARM_AFTER_S
         slow_cut = float(now) - CAPTURE_INTAKE_REARM_SLOW_AFTER_S
+        cap = None if limit is None else max(0, int(limit))
         with self._lock:
-            rearmed = 0
-            for row in self._rows.values():
+            eligible: list[tuple[float, str, dict]] = []
+            for item_id, row in self._rows.items():
                 if row["state"] != IntakeState.FAILED.value:
                     continue
                 failed_at = row.get("failed_at")
@@ -880,6 +894,13 @@ class MemoryIntakeStore:
                     else fast_cut
                 if float(failed_at) > cutoff:
                     continue
+                eligible.append((float(failed_at), item_id, row))
+            eligible.sort(key=lambda entry: (entry[0], entry[1]))
+            rearmed = 0
+            for _failed_at, _item_id, row in eligible:
+                if cap is not None and rearmed >= cap:
+                    break
+                rearms = int(row.get("rearms") or 0)
                 row["state"] = IntakeState.QUEUED.value
                 row["attempts"] = 0
                 row["rearms"] = rearms + 1
@@ -1006,18 +1027,22 @@ _RECLAIM_STALE_CYPHER = (
 #: statement as the write — a read-then-write would let two drains re-arm the
 #: same row and reset `attempts` twice. `exp()` is not portable across the
 #: engines this store runs on, hence two cutoffs rather than a computed delay.
-_REARM_CYPHER = (
+_REARM_MATCH = (
     f"MATCH (i:{CAPTURE_INTAKE_LABEL}) "
     "WHERE i.state = $failed AND i.failed_at IS NOT NULL "
     "  AND ( (coalesce(i.rearms, 0) < $fast_tiers "
     "         AND i.failed_at <= $cutoff_fast) "
     "     OR (coalesce(i.rearms, 0) >= $fast_tiers "
     "         AND i.failed_at <= $cutoff_slow) ) "
+    "WITH i ORDER BY i.failed_at ASC, i.item_id ASC "
+)
+_REARM_WRITE = (
     "SET i.state = $queued, i.attempts = 0, i.claimed_at = null, "
     "    i.next_attempt_at = $now, i.failed_at = null, "
     "    i.rearms = coalesce(i.rearms, 0) + 1, i.last_rearmed_at = $now "
     "RETURN count(i)"
 )
+_REARM_CYPHER = _REARM_MATCH + _REARM_WRITE
 
 
 class GraphIntakeStore:
@@ -1180,7 +1205,8 @@ class GraphIntakeStore:
         })
         return int(rows[0][0]) if rows and rows[0] else 0
 
-    def rearm_failed(self, now: float) -> int:
+    def rearm_failed(self, now: float,
+                     limit: int | None = None) -> int:
         """Put PARKED rows back in the queue once their backoff has elapsed.
 
         ⛔ WHY THIS EXISTS AT ALL (#14707 review P1-b). The parked classes are
@@ -1189,15 +1215,24 @@ class GraphIntakeStore:
         so `failed` as a terminal state IS the lost conversation #10479 forbids.
         Parking stays, because a visible row is how an operator sees the
         condition; it just stops being the end of the row's life.
+
+        Order is deterministic (`failed_at`, then `item_id`) and `limit` bounds
+        one pass so a boot/sweep cannot re-arm an entire backlog at once
+        (#16514); None means no limit (the pre-#16514 behaviour).
         """
-        rows = self._run(_REARM_CYPHER, {
+        params: dict[str, Any] = {
             "failed": IntakeState.FAILED.value,
             "queued": IntakeState.QUEUED.value,
             "fast_tiers": CAPTURE_INTAKE_REARM_FAST_TIERS,
             "cutoff_fast": float(now) - CAPTURE_INTAKE_REARM_AFTER_S,
             "cutoff_slow": float(now) - CAPTURE_INTAKE_REARM_SLOW_AFTER_S,
             "now": float(now),
-        })
+        }
+        cypher = _REARM_CYPHER
+        if limit is not None:
+            cypher = _REARM_MATCH + "LIMIT $limit " + _REARM_WRITE
+            params["limit"] = max(0, int(limit))
+        rows = self._run(cypher, params)
         return int(rows[0][0]) if rows and rows[0] else 0
 
 
@@ -1426,16 +1461,23 @@ class CaptureIntake:
         except Exception:  # noqa: BLE001, RUF100 - a reclaim failure must not stop a drain
             return 0
 
-    def rearm(self) -> int:
+    def rearm(self, limit: int | None = None) -> int:
         """Re-queue PARKED items whose backoff has elapsed. Idempotent.
 
         Next to `reclaim()` for the same reason: both are "make previously
         accepted work runnable again", and both are only useful at the start of a
         drain. ⛔ Unlike `reclaim`, a failure here IS counted — a store that
         cannot re-arm is a store silently keeping conversations parked.
+
+        `limit` bounds the rows one pass re-arms (None = no limit, the
+        pre-#16514 behaviour).
         """
         try:
-            n = int(self.store.rearm_failed(float(self.now())))
+            now = float(self.now())
+            if limit is None:
+                n = int(self.store.rearm_failed(now))
+            else:
+                n = int(self.store.rearm_failed(now, limit=limit))
         except Exception:  # noqa: BLE001, RUF100 - a re-arm failure must not stop a drain
             # ⛔ COUNTED **AND** LOGGED (#14707 review): the counter is what an
             # operator reads on `/health`, the log line is what says WHY. A

@@ -105,6 +105,12 @@ def intake(monkeypatch: pytest.MonkeyPatch, tmp_path, intake_clock):
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TASKS", set())
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_LAST_DRAIN", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ORG_COOLDOWN", {})
+    # The host-overload gate is default-ON and reads the process-global
+    # capacity snapshot; keep this suite's drains independent of the runner's
+    # actual CPU load (#16514).
+    monkeypatch.setattr(ha._monitoring, "capacity_snapshot",
+                        lambda: {"reasons": []})
     # the entry-gate PREFLIGHT the door runs before accepting (see the stub).
     monkeypatch.setattr(ha, "_capture_session_impl", _gates_pass_impl)
     return store
@@ -713,8 +719,10 @@ def test_a_parked_capture_is_re_armed_and_then_processed(
         "a parked row must not be retried before its backoff — that is a model "
         "call per turn against a condition that has not changed")
 
-    # …and after it, the SAME turn lands.
+    # …and after it, the SAME turn lands. The org-wide 402 cooldown uses the
+    # real monotonic clock (#16514), so simulate it having elapsed too.
     intake_clock["t"] += ci.CAPTURE_INTAKE_REARM_AFTER_S + 1
+    ha._CAPTURE_INTAKE_ORG_COOLDOWN.clear()
     asyncio.run(ha._capture_intake_drain(_org(), None, "org_1:None"))
     assert processed == ["s1"], (
         "the parked turn must be RE-ARMED and processed — a terminal park is a "
@@ -887,6 +895,7 @@ def test_a_parked_row_keeps_its_tenant_registered_for_a_later_sweep(
 
     monkeypatch.setattr(ha, "_capture_session_impl", _fine)
     intake_clock["t"] += ci.CAPTURE_INTAKE_REARM_AFTER_S + 1
+    ha._CAPTURE_INTAKE_ORG_COOLDOWN.clear()
     asyncio.run(ha._capture_intake_drain(_org(), "org_1", key))
     assert processed == ["s1"], (
         "a parked turn was never re-armed — the parked row is a lost conversation")
