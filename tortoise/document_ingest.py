@@ -63,6 +63,7 @@ from .security import (
     resolve_global_addresses,
     validate_public_url,
 )
+from .source_identity import SourceKey, compute_content_hash
 
 _USERINFO_RE = re.compile(r"://[^/\s?#]+@")
 
@@ -125,12 +126,15 @@ REASON_URL_TIMEOUT = "url_timeout"
 REASON_URL_TRANSPORT = "url_transport_error"
 REASON_URL_INVALID = "url_invalid_location"
 REASON_NOT_BYTES = "payload_not_bytes"
+REASON_SOURCE_IDENTITY_INVALID = "source_identity_invalid"
+REASON_DIGEST_MISMATCH = "digest_mismatch"
 
 REASONS: frozenset[str] = frozenset({
     REASON_TOO_LARGE, REASON_EMPTY_BODY, REASON_URL_REFUSED,
     REASON_URL_UNRESOLVED, REASON_URL_BLOCKED, REASON_URL_TOO_LARGE,
     REASON_URL_TOO_MANY_REDIRECTS, REASON_URL_HTTP_ERROR, REASON_URL_TIMEOUT,
     REASON_URL_TRANSPORT, REASON_URL_INVALID, REASON_NOT_BYTES,
+    REASON_SOURCE_IDENTITY_INVALID, REASON_DIGEST_MISMATCH,
 })
 
 ERR_INVALID = "ERR_INVALID"
@@ -239,6 +243,87 @@ def require_ingestible_text(parsed, *, source: str = "document") -> str:
         "its own `:Source`), or ingest the file through the directory/bulk "
         "route, which has no synchronous bound",
         code=ERR_QUOTA, reason=REASON_TOO_LARGE)
+
+
+# ── verified file → capture turn (#16006) ──────────────────────────────────
+
+
+def source_turn_from_document(
+    key: SourceKey,
+    raw: bytes,
+    expected_sha256: str,
+    *,
+    doc_id: str | None = None,
+    source_ref: str | None = None,
+    filename: str | None = None,
+    mime_type: str | None = None,
+) -> dict:
+    """Build ONE verified capture turn from an already-authorized source's bytes.
+
+    The turn is ``{"role": "user", "content": <text>, "source_id": <key.id>}``
+    plus ``doc_id`` / ``source_ref`` when the caller supplies them as clean,
+    non-empty strings.
+
+    ⛔ The identity is NEVER inferred from the filename or the text (the
+    #16006 owner ruling): ``source_id`` comes from the already-resolved,
+    authorized :class:`tortoise.source_identity.SourceKey`, and ``doc_id`` /
+    ``source_ref`` only from the caller's own strings. A caller that does not
+    hold a resolved key cannot label the turn at all.
+
+    Refuses — with a named :class:`DocumentIngestError` — a missing/malformed
+    identity, a digest that does not match the bytes, or a present non-string
+    optional identity, so a labelled line is never silently downgraded into an
+    unlabelled one. ``filename``/``mime_type`` are parse HINTS only (the parser
+    detects the format by content), never identity.
+    """
+    if not isinstance(key, SourceKey):
+        raise DocumentIngestError(
+            "a source turn needs an already-resolved SourceKey "
+            "(tortoise.source_identity.SourceKey); a raw filename or text cannot "
+            "stand in for one", reason=REASON_SOURCE_IDENTITY_INVALID)
+    source_id = key.id
+    if not isinstance(source_id, str) or not source_id.strip():
+        raise DocumentIngestError(
+            "the resolved SourceKey carries no usable id",
+            reason=REASON_SOURCE_IDENTITY_INVALID)
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise DocumentIngestError(
+            "document payload must be bytes", reason=REASON_NOT_BYTES)
+    if not isinstance(expected_sha256, str) or not expected_sha256.strip():
+        raise DocumentIngestError(
+            "an expected SHA-256 digest is required to verify the source bytes",
+            reason=REASON_SOURCE_IDENTITY_INVALID)
+    raw_len = raw.nbytes if isinstance(raw, memoryview) else len(raw)
+    if raw_len > MAX_INGEST_BINARY_BYTES:
+        raise DocumentIngestError(
+            f"the document is {raw_len:,} bytes, over the "
+            f"{MAX_INGEST_BINARY_BYTES:,}-byte ingestion cap; split the file or "
+            "ingest it through the directory/bulk route",
+            code=ERR_QUOTA, reason=REASON_TOO_LARGE)
+    raw_bytes = raw if isinstance(raw, bytes) else bytes(raw)
+    actual = compute_content_hash(raw_bytes)
+    if actual != expected_sha256.strip().lower():
+        raise DocumentIngestError(
+            f"the source bytes do not match the expected SHA-256 digest "
+            f"(expected {expected_sha256.strip().lower()}, got {actual}) — "
+            "refused rather than filing text whose origin cannot be verified",
+            reason=REASON_DIGEST_MISMATCH)
+
+    parsed = parse_document_payload(
+        raw_bytes, filename=filename, mime_type=mime_type)
+    text = require_ingestible_text(parsed, source=source_id)
+
+    turn: dict = {"role": "user", "content": text, "source_id": source_id}
+    for field, value in (("doc_id", doc_id), ("source_ref", source_ref)):
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise DocumentIngestError(
+                f"{field!r} must be a non-empty string when supplied, got "
+                f"{value!r}",
+                reason=REASON_SOURCE_IDENTITY_INVALID)
+        turn[field] = value
+    return turn
 
 
 # ── URL → bytes (SSRF-guarded, bounded, pinned) ───────────────────────────
@@ -632,4 +717,5 @@ __all__ = [
     "filename_from_url",
     "parse_document_payload",
     "require_ingestible_text",
+    "source_turn_from_document",
 ]

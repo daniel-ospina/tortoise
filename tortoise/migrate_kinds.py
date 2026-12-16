@@ -112,8 +112,9 @@ ENTITY_LABELS: dict[str, tuple[str, str]] = {
 MIGRATIONS: list[tuple[str, str, str]] = [
     # ── Object kinds ───────────────────────────────────────────────────
     ("product",      "product-strategy:product",      "object"),
-    ("customer",     "product-strategy:customer",     "object"),
-    ("competitor",   "product-strategy:competitor",   "object"),
+    # `customer` and `competitor` moved from Object (`core:objectTypes`) to
+    # Subject (`core:subjectTypes`) under #15783/#15784 — an Object -> Subject
+    # label move `_do_migrate` (property SET on one label) cannot perform.
     ("customerSegment", "product-strategy:customerSegment", "object"),
     ("market",       "product-strategy:market",       "object"),
     ("epic",         "dev:epic",                      "object"),

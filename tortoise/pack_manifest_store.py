@@ -80,19 +80,30 @@ def _tenant_fold_declarations(raw: dict) -> list[str]:
     ont = raw.get("ontology")
     if not isinstance(ont, dict):
         return []
+    found: set[object] = set()
     kind_defs = ont.get("kindDefs")
-    if not isinstance(kind_defs, dict):
-        return []
+    if isinstance(kind_defs, dict):
+        for k, spec in kind_defs.items():
+            if isinstance(spec, dict) and ("statuses" in spec or "folds" in spec):
+                found.add(k)
+    concepts = ont.get("concepts")
+    if concepts:
+        from tortoise.pack_registry import _iter_concepts_entries
+
+        ns = str(raw.get("namespace") or "").strip()
+        for _ks, _rs, full_slug, _sc, _sr, item in _iter_concepts_entries(concepts, ns):
+            bhv = item.get("behavior")
+            has_fold = ("statuses" in item or "folds" in item) or (
+                isinstance(bhv, dict) and ("statuses" in bhv or "folds" in bhv)
+            )
+            if has_fold:
+                found.add(full_slug.split(":", 1)[-1])
     # `key=str`: a YAML map may carry a non-string key (`1:`), and `sorted()`
     # over a mixed key set raises `TypeError` — out of a helper that runs
     # BEFORE the shared validator, so the raise would replace its diagnostic
     # (and surface as an unhandled error on the tenant upload route). The
     # shared validator reports the offending key by name.
-    return sorted(
-        (k for k, spec in kind_defs.items()
-         if isinstance(spec, dict) and ("statuses" in spec or "folds" in spec)),
-        key=str,
-    )
+    return sorted(found, key=str)
 
 # ── Tenant-view memoization (#1154 + #1350) ────────────────────────────────
 # Key: (tenant_identity, pack_config_version) → compiled view. The shared

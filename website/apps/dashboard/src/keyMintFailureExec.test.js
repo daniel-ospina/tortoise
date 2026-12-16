@@ -919,8 +919,11 @@ function provisionInAppEnv({ body, ok = true, status = 201 } = {}) {
   return { deps, calls, provisionInApp: build(deps, ['async function provisionInApp']).provisionInApp }
 }
 
-test('#4370: the provision envelope hands over only a revealable plaintext (the org still resolves)', async () => {
-  for (const bad of [42, {}, [], '   ', '\u200b']) {
+test('#4370/#8225: the provision envelope hands over only a revealable plaintext (the org still resolves)', async () => {
+  // Both non-revealable halves: falsy (#8225: '', null, undefined, 0, false)
+  // and truthy-but-unrevealable (#4370: non-string, blank, invisible). The
+  // org is committed in every case, so the envelope must still resolve it.
+  for (const bad of ['', null, undefined, 0, false, 42, {}, [], '   ', '\u200b']) {
     const { provisionInApp } = provisionInAppEnv({ body: { org_id: 'o-1', org_name: 'Org', api_key: bad } })
     const out = await provisionInApp({ user: { id: 'u1' } }, 'Org')
     assert.equal(out && out.api_key, '',
@@ -968,7 +971,7 @@ test('#4370: the welcomeKey write site stores only a revealable string (no later
   // Every shape is awaited IN TURN (not `return`ed out of the loop): a `return`
   // here exited the test on the first shape, silently skipping `{}`/`[]`/blank
   // and making the positive control below dead code.
-  for (const bad of [42, {}, [], '   ', '\u200b']) {
+  for (const bad of ['', null, undefined, 0, false, 42, {}, [], '   ', '\u200b']) {
     const env = welcomeCreateOrgEnv({ provisioned: { api_key: bad, org_name: 'Org', graph_name: 'g' } })
     await env.handleWizardCreateOrg()
     assert.deepEqual(env.calls.welcomeKey, [''],
@@ -978,6 +981,67 @@ test('#4370: the welcomeKey write site stores only a revealable string (no later
   await real.handleWizardCreateOrg()
   assert.deepEqual(real.calls.welcomeKey, ['tt_welcome'],
     'a valid provisioned key must still reach setWelcomeKey')
+})
+
+function wizardProvisionEnv({ body, ok = true, status = 201 } = {}) {
+  const calls = { welcomeKey: [], welcomeOrgName: [], graphName: [], teamReady: [], step: [], wizardOrgError: [] }
+  const deps = {
+    calls,
+    revealablePlaintext,
+    // provisionInApp deps
+    document: { cookie: '' },
+    readSession: async () => ({ kind: 'signed-in', user: { id: 'u1', email: 'a@b.c', displayName: 'A' } }),
+    API_BASE: '/api',
+    fetch: async () => ({ ok, status, json: async () => body }),
+    window: { location: { search: '' } },
+    bounceToAuth: () => {},
+    oauthErrorHash: () => '',
+    setWelcomeProvisioning: () => {},
+    setWelcomeProvisionError: () => {},
+    // handleWizardCreateOrg deps
+    wizardOrgBusy: false,
+    wizardOrgName: 'Org',
+    orgNameError: () => '',
+    teams: [],
+    sessionRef: { current: { user: { id: 'u1' } } },
+    setWizardOrgError: (v) => calls.wizardOrgError.push(v),
+    setWizardOrgName: () => {},
+    setWelcomeKey: (v) => calls.welcomeKey.push(v),
+    setWelcomeOrgName: (v) => calls.welcomeOrgName.push(v),
+    setWelcomeGraphName: (v) => calls.graphName.push(v),
+    setWelcomeTeamReady: (v) => calls.teamReady.push(v),
+    setWizardStep: (v) => calls.step.push(v),
+    setWizardOrgBusy: () => {},
+    loadTeams: async () => {},
+    refreshTeam: async () => ({ org_id: 'o-1' }),
+    teamRefreshSeqRef: { current: 0 },
+    loadAlerts: () => {},
+  }
+  const built = build(deps, ['async function provisionInApp', 'async function handleWizardCreateOrg'])
+  return { calls, handleWizardCreateOrg: built.handleWizardCreateOrg }
+}
+
+test('#8225: a 201 carrying org_name with a falsy api_key advances the wizard (no error card)', async () => {
+  // Drives the REAL provisionInApp and handleWizardCreateOrg together: the
+  // old envelope gate returned null on a falsy api_key, so the wizard rendered
+  // "Could not create your organization" and stayed on step 0 even though the
+  // org existed. Both non-revealable halves must advance and store ''.
+  for (const bad of ['', null, undefined, 0, false, 42, {}, [], '   ', '\u200b']) {
+    const env = wizardProvisionEnv({ body: { org_id: 'o-1', org_name: 'Org', api_key: bad, graph_name: 'g' } })
+    await env.handleWizardCreateOrg()
+    assert.deepEqual(env.calls.welcomeKey, [''],
+      `api_key=${JSON.stringify(bad)} must resolve welcomeKey to ''`)
+    assert.deepEqual(env.calls.step, [1],
+      `api_key=${JSON.stringify(bad)} must advance the wizard past step 0`)
+    assert.deepEqual(env.calls.teamReady, [true], 'the provisioned org is ready')
+    assert.equal(env.calls.wizardOrgError.some((m) => /Could not create your organization/.test(m)), false,
+      `api_key=${JSON.stringify(bad)} must never render the creation-failed card`)
+  }
+  const real = wizardProvisionEnv({ body: { org_id: 'o-1', org_name: 'Org', api_key: 'tt_provisioned', graph_name: 'g' } })
+  await real.handleWizardCreateOrg()
+  assert.deepEqual(real.calls.welcomeKey, ['tt_provisioned'], 'a revealable plaintext is still shown once')
+  assert.deepEqual(real.calls.step, [1])
+  assert.deepEqual(real.calls.wizardOrgError, [''], 'no error card on success')
 })
 
 // ── the graph reveal modal's derived gate + guarded copy ────────────────────

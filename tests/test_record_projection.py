@@ -150,6 +150,83 @@ def test_every_type_the_fold_dispatches_on_has_a_record_mutation():
     )
 
 
+def _set_journal_event_types() -> set[str]:
+    """`projection._SET_JOURNAL_EVENT_TYPES` — the set-dispatched choice-set types.
+
+    Parsed from the module's AST rather than a quote-sensitive regex so a
+    reformat or quote-style switch cannot make the extraction return an empty
+    set and let the totality leg pass vacuously (#16417 review).
+    """
+    path = REPO_ROOT / "tortoise" / "projection" / "__init__.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        target = value = None
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target, value = node.target.id, node.value
+        elif (isinstance(node, ast.Assign) and len(node.targets) == 1
+              and isinstance(node.targets[0], ast.Name)):
+            target, value = node.targets[0].id, node.value
+        if target != "_SET_JOURNAL_EVENT_TYPES" or value is None:
+            continue
+        if isinstance(value, ast.Call) and value.args:
+            value = value.args[0]
+        if not isinstance(value, (ast.Set, ast.List, ast.Tuple)):
+            raise AssertionError(
+                "_SET_JOURNAL_EVENT_TYPES is not a literal collection — the "
+                "set-dispatched totality guard cannot parse it"
+            )
+        names: set[str] = set()
+        for element in value.elts:
+            if not (isinstance(element, ast.Constant)
+                    and isinstance(element.value, str)):
+                raise AssertionError(
+                    "_SET_JOURNAL_EVENT_TYPES contains a non-literal entry — "
+                    "the set-dispatched totality guard cannot parse it"
+                )
+            names.add(element.value)
+        return names
+    raise AssertionError(
+        "_SET_JOURNAL_EVENT_TYPES not found in tortoise/projection/__init__.py"
+    )
+
+
+def test_every_set_dispatched_and_graph_event_type_has_a_record_mutation():
+    """The emit surface the literal/constant producer scan cannot see (#16417).
+
+    `choice_sets._emit_journal` calls `_emit_event(kind, ...)` with a RUNTIME
+    `kind` variable, so `_producer_emit_vocabulary`'s literal-argument regex
+    never saw `SetCreated` / `MemberAdded` / `MemberRetired` — they reached the
+    journal and the record replay refused them with `UnknownJournalRecordType`.
+    The graph store's declared event vocabulary (`sdk._GRAPH_EVENT_TYPES`) is
+    the authoritative list of types that door emits, and the graph fold's
+    choice-set dispatch set is the same vocabulary one layer down — pin both
+    against the registry so a set-dispatched type cannot slip through again.
+    """
+    from tortoise import sdk as sdk_module
+
+    graph_types = set(sdk_module._GRAPH_EVENT_TYPES)
+    assert {"PointAdded", "OperatorAdded"} <= graph_types, (
+        "sdk._GRAPH_EVENT_TYPES did not resolve to the graph event vocabulary "
+        "— the totality leg would be vacuously green"
+    )
+    missing_sdk = sorted(graph_types - set(rp.JOURNAL_EVENT_TYPES))
+    assert not missing_sdk, (
+        f"{missing_sdk} are emitted through sdk._GRAPH_EVENT_TYPES but have no "
+        "declared record mutation — a set-dispatched type reaching the journal "
+        "is refused at replay time (#16417)"
+    )
+    set_types = _set_journal_event_types()
+    assert {"SetCreated", "MemberAdded", "MemberRetired"} <= set_types, (
+        "_set_journal_event_types() returned an empty/partial vocabulary — the "
+        "set-dispatched totality leg would pass vacuously"
+    )
+    missing_set = sorted(set_types - set(rp.JOURNAL_EVENT_TYPES))
+    assert not missing_set, (
+        f"{missing_set} are dispatched by projection._SET_JOURNAL_EVENT_TYPES "
+        "but have no declared record mutation (#16417)"
+    )
+
+
 def test_every_torn_tail_harmless_type_has_a_record_mutation():
     missing = sorted(_log_torn_tail_harmless_vocabulary() - set(rp.JOURNAL_EVENT_TYPES))
     assert not missing, (
@@ -276,6 +353,18 @@ _MINIMAL_RECORDS: dict[str, dict] = {
     "EntityKindSet": {"id": "u1", "label": "Source", "kindConceptId": "cpt_src", "genreConceptId": "cpt_brief"},
     "EntityTagged": {"entity_label": "Point", "entity_id": "p1", "concept_id": "cpt_claim"},
     "EntityUntagged": {"entity_label": "Point", "entity_id": "p1", "concept_id": "cpt_claim"},
+    # #15195 / #16417 — the PRODUCER shape (`choice_sets._emit_journal`:
+    # `_emit_event(kind, {"setId": ..., "recordKind": ..., **fields}, id=set_id,
+    # **payload)`, so the JSONL record carries `id` + the payload fields at top
+    # level, and `journal_event.payload` carries the same minus envelopes).
+    "SetCreated": {"id": "cs_1", "setId": "cs_1",
+                  "recordKind": "setCreated", "source": "p1",
+                  "word": "mutuallyExclusive", "charge": "NAND"},
+    "MemberAdded": {"id": "cs_1", "setId": "cs_1",
+                   "recordKind": "memberAdded", "member": "p1",
+                   "operator_ids": ["op1"]},
+    "MemberRetired": {"id": "cs_1", "setId": "cs_1",
+                     "recordKind": "memberRetired", "member": "p1"},
 }
 
 

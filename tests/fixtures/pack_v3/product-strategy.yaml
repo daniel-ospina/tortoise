@@ -28,6 +28,7 @@ ontology:
     # §6.2a), a capability no shipped pack declares any more. It is NOT a mirror
     # of the shipped pack; that pack has no `architecture` kind.
     - component
+    - interface
 
   subclassOf:
     feature: WorkItem

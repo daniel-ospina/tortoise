@@ -1,397 +1,401 @@
-# Venture — general domain pack (issue #2725, epic #2696)
-#
-# A fund / venture-builder / accelerator / holding-co vocabulary that is
-# vertical-neutral: a biotech portfolio, an agritech portfolio and a software
-# portfolio are described with the same kinds. Vertical vocabulary belongs in an
-# overlay pack, never here.
-#
-# Design rules this manifest encodes (issue #2725, owner-approved):
-#   1. State lives on Objects. Points and Events never carry state. Every
-#      state-bearing concept below is an objectKind, so a re-mention MERGEs onto
-#      one node and supersession — not append — decides the current value.
-#   2. Full ontology. Subjects (the companies and people) are core; Objects are
-#      the state carriers; Points are the claims (core `statement`, carried by the
-#      core `aboutObject` / `aboutSubject` edges — the `relations` below connect
-#      Objects to Objects/Subjects only, so they never attach a claim); Events are
-#      the dated occurrences.
-#   3. No cross-pack references. Every relation endpoint and chain step is either
-#      a kind of this pack or a core kind. Nothing here resolves against another
-#      pack, so dropping or upgrading a sibling pack can never silently delete
-#      this one.
-#   4. `opportunity`/`deal` is CRM vocabulary and is NOT declared here.
-#      `roleOpening` is HR vocabulary and is NOT declared here (hiring needs are
-#      carried as action items until an HR pack exists). See
-#      docs/EXPANSION_PACKS.md (Domain pack example).
-#
-# Deferred mechanisms (declared as intent, never invented here):
-#   - Per-kind status folds (event kind → Object.status) are pack-declared folds:
-#     #2729 lands the mechanism. Each state-bearing kind below declares its
-#     `statuses` vocabulary and (where the pack has the driving event) its
-#     `folds`; the kindDef description keeps the prose for the extractor.
-#     A kind with `statuses` OWNS its Object state: the built-in connector fold
-#     no longer applies to it, so `github.issue.closed` cannot re-label a
-#     venture Object with the connector's `completed`.
-#   - Value fields (committed/released amounts, valuation) need a declared
-#     property surface: #2818, behind #2782. Until then the amount is not
-#     declared here.
-#   - Declared relations' DECLARATION binds a runtime write path only when the
-#     relation is a core structural predicate or declares a `mechanism`: #2766.
-#     The `semantics:` field carries the writable-predicate mapping wherever one
-#     exists. (#2766 verdict: `create_edge` is strict, but `create_operator` is
-#     warn-not-block — it accepts any label; a missing `mechanism` leaves the
-#     `op_type` undeclared, it does not make the writer refuse.)
-#   - `fundingAgreement` subclasses the core `agreement` kind and is declared so
-#     below. It was previously declared as `Object` because the subclassOf gate
-#     was believed to reject lowercase canonical parents; `agreement` has been an
-#     allowed parent since #2727, so the intent is now expressed directly.
+# Unified SKOS Concept Manifest — Venture (`venture`)
+# Migrated from legacy objectKinds/subclassOf/equivalentTo/kindDefs to ontology.concepts (#15784)
 
 namespace: venture
 name: Venture
 version: 0.1.0
 tier: free
-description: >-
-  General venture vocabulary — a fund's stake in a backed company, the programmes
-  that stake runs, the assets those programmes produce, the funding agreements
-  and tranches behind them, the conditions that gate a release, the dated
-  disbursement events, and the action items a meeting produces. Vertical-neutral
+description: General venture vocabulary — a fund's stake in a backed company, the programmes that stake
+  runs, the assets those programmes produce, the funding agreements and tranches behind them, the conditions
+  that gate a release, the dated disbursement events, and the action items a meeting produces. Vertical-neutral
   (biotech, agritech, software use the same kinds).
-
 ontology:
   extends: core
-
-  # ── State carriers ────────────────────────────────────────────────────────
-  # Objects = state. Each of these holds a current value that a later claim must
-  # SUPERSEDE, never append to.
-  objectKinds:
-  - investment
-  - program
-  - asset
-  - fundingAgreement
-  - tranche
-  - condition
-  - actionItem
-
-  # ── Dated occurrences ─────────────────────────────────────────────────────
-  # Events carry NO state. A release of funds is a `disbursement` event; the
-  # tranche Object keeps `pending → conditions-met → released`. Splitting these
-  # is what makes "has tranche 2 been released?" answerable as current state
-  # while the timeline stays intact.
-  eventKinds:
-  - disbursement
-  - conditionMet
-  - actionItemCompleted
-
-  subclassOf:
-    # A programme is a project-shaped unit of work.
-    program: Project
-    # An action item is a unit of work with an owner and a due date.
-    actionItem: WorkItem
-    # Core `agreement` (a grant, priced round, SAFE, convertible note and loan are
-    # all agreements). Declared directly: `agreement` is a canonical lowercase
-    # object kind, and every member of CANONICAL_OBJECT_KINDS is an allowed
-    # subclassOf parent (`tortoise/pack_registry.py`, relaxed by #2727).
-    fundingAgreement: agreement
-
-  hierarchies:
-  - path: Investment → Program
-    type: hasPart
-  - path: Program → Asset
-    type: hasPart
-
-  kindDefs:
-    investment:
-      description: >-
-        The fund's stake in — and ongoing relationship with — a company it backs.
-        This is the portfolio position, not the company: the company itself is a
-        core Subject. Lifecycle: prospective → invested → active → written-off.
-      # #11824 S0 — these are PIPELINE STAGES, not `status` words. A knowledge
-      # kind's `status` is the four-word lifecycle vocabulary
-      # (`tortoise/lifecycle_vocabulary.py`); a kind's OWN words are positions,
-      # and position lives on the stage axis (design §3.2, §4). `written-off`
-      # reads TERMINAL BY SLOT, not by being a word any reader has to know.
+  concepts:
+  - slug: venture:investment
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Investment
+    altLabels:
+    - portfolio company
+    - portfolio position
+    - stake
+    - investee
+    - shareholding
+    - investida
+    - participação
+    definition: 'The fund''s stake in — and ongoing relationship with — a company it backs. This is the
+      portfolio position, not the company: the company itself is a core Subject. Lifecycle: prospective
+      → invested → active → written-off.'
+    broader:
+    - core:Object
+    behavior:
+      examples:
+      - Alpha Holdings (seed position)
+      - the fund's stake in Delta Sciences
+      nearMisses:
+      - program
+      - fundingAgreement
       pipeline:
         defaultStage: prospective
         stages:
-        - {id: prospective, label: Prospective, order: 0, slot: entry}
-        - {id: invested, label: Invested, order: 1, slot: active}
-        - {id: active, label: Active, order: 2, slot: active}
-        - {id: written-off, label: Written off, order: 3, slot: terminal,
-           outcome: lost}
-      synonyms:
-      - portfolio company
-      - portfolio position
-      - stake
-      - investee
-      - shareholding
-      - investida
-      - participação
+        - id: prospective
+          label: Prospective
+          order: 0
+          slot: entry
+        - id: invested
+          label: Invested
+          order: 1
+          slot: active
+        - id: active
+          label: Active
+          order: 2
+          slot: active
+        - id: written-off
+          label: Written off
+          order: 3
+          slot: terminal
+          outcome: lost
+  - slug: venture:program
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Program
+    altLabels:
+    - programme
+    - platform
+    - workstream
+    - product line
+    - initiative
+    - frente
+    - projeto
+    definition: 'A multi-milestone initiative under an investment that produces deliverables — an R&D
+      programme, product line, platform or brand. Lifecycle: proposed → prioritized → active → paused
+      / deprioritized.'
+    broader:
+    - core:Project
+    behavior:
       examples:
-      - "Alpha Holdings (seed position)"
-      - "the fund's stake in Delta Sciences"
-      nearMisses:
-      - program
-      - fundingAgreement
-
-    program:
-      description: >-
-        A multi-milestone initiative under an investment that produces
-        deliverables — an R&D programme, product line, platform or brand.
-        Lifecycle: proposed → prioritized → active → paused / deprioritized.
-      # `paused` / `deprioritized` are SUSPENDED, never terminal: a deprioritized
-      # programme is not ended, so it must not close the Object (#11824 S0).
-      pipeline:
-        defaultStage: proposed
-        stages:
-        - {id: proposed, label: Proposed, order: 0, slot: entry}
-        - {id: prioritized, label: Prioritized, order: 1, slot: entry}
-        - {id: active, label: Active, order: 2, slot: active}
-        - {id: paused, label: Paused, order: 3, slot: suspended}
-        - {id: deprioritized, label: Deprioritized, order: 4, slot: suspended}
-      synonyms:
-      - programme
-      - platform
-      - workstream
-      - product line
-      - initiative
-      - frente
-      - projeto
-      examples:
-      - "Program Alpha"
-      - "the fermentation platform programme"
+      - Program Alpha
+      - the fermentation platform programme
       nearMisses:
       - asset
       - actionItem
-
-    asset:
-      description: >-
-        A produced or protected thing a programme owns — a product, technology,
-        dataset, patent family or other intellectual property. Lifecycle:
-        idea → developing → validated → protected → licensed.
-      # No stage here is TERMINAL, and that is deliberate rather than unfinished
-      # (#11824 S0): the pack declares no ending for an asset, and inventing one
-      # — `licensed` is a live business position, not an ending — would record a
-      # decision no one made. A kind needs no terminal stage; an Object with a
-      # real ending supersedes or deprecates it on the lifecycle axis.
       pipeline:
-        defaultStage: idea
+        defaultStage: proposed
         stages:
-        - {id: idea, label: Idea, order: 0, slot: entry}
-        - {id: developing, label: Developing, order: 1, slot: active}
-        - {id: validated, label: Validated, order: 2, slot: active}
-        - {id: protected, label: Protected, order: 3, slot: active}
-        - {id: licensed, label: Licensed, order: 4, slot: active}
-      synonyms:
-      - product
-      - technology
-      - intellectual property
-      - patent
-      - trade unit
-      - ativo
-      - tecnologia
-      - patente
+        - id: proposed
+          label: Proposed
+          order: 0
+          slot: entry
+        - id: prioritized
+          label: Prioritized
+          order: 1
+          slot: entry
+        - id: active
+          label: Active
+          order: 2
+          slot: active
+        - id: paused
+          label: Paused
+          order: 3
+          slot: suspended
+        - id: deprioritized
+          label: Deprioritized
+          order: 4
+          slot: suspended
+  - slug: venture:asset
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Asset
+    altLabels:
+    - product
+    - technology
+    - intellectual property
+    - patent
+    - trade unit
+    - ativo
+    - tecnologia
+    - patente
+    definition: 'A produced or protected thing a programme owns — a product, technology, dataset, patent
+      family or other intellectual property. Lifecycle: idea → developing → validated → protected → licensed.'
+    broader:
+    - core:Object
+    behavior:
       examples:
-      - "Patent Family P-101"
-      - "Trade Unit T-1"
+      - Patent Family P-101
+      - Trade Unit T-1
       nearMisses:
       - program
       - fundingAgreement
       enforcement: retry
-
-    fundingAgreement:
-      description: >-
-        A funding instrument — the agreement under which money is committed to a
-        programme or company: a grant, term of award, priced round, SAFE,
-        convertible note or loan. Lifecycle: prospect → applied → awarded →
-        active → closed.
       pipeline:
-        defaultStage: prospect
+        defaultStage: idea
         stages:
-        - {id: prospect, label: Prospect, order: 0, slot: entry}
-        - {id: applied, label: Applied, order: 1, slot: entry}
-        - {id: awarded, label: Awarded, order: 2, slot: active}
-        - {id: active, label: Active, order: 3, slot: active}
-        - {id: closed, label: Closed, order: 4, slot: terminal,
-           outcome: completed}
-      synonyms:
-      - grant
-      - term of award
-      - round
-      - loan
-      - convertible note
-      - SAFE
-      - financing agreement
-      - edital
-      - outorga
-      - convênio
-      - fomento
+        - id: idea
+          label: Idea
+          order: 0
+          slot: entry
+        - id: developing
+          label: Developing
+          order: 1
+          slot: active
+        - id: validated
+          label: Validated
+          order: 2
+          slot: active
+        - id: protected
+          label: Protected
+          order: 3
+          slot: active
+        - id: licensed
+          label: Licensed
+          order: 4
+          slot: active
+  - slug: venture:fundingAgreement
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Funding Agreement
+    altLabels:
+    - grant
+    - term of award
+    - round
+    - loan
+    - convertible note
+    - SAFE
+    - financing agreement
+    - edital
+    - outorga
+    - convênio
+    - fomento
+    definition: 'A funding instrument — the agreement under which money is committed to a programme or
+      company: a grant, term of award, priced round, SAFE, convertible note or loan. Lifecycle: prospect
+      → applied → awarded → active → closed.'
+    broader:
+    - core:agreement
+    behavior:
       examples:
-      - "Grant G-2026-01"
-      - "Round R-1 (priced)"
+      - Grant G-2026-01
+      - Round R-1 (priced)
       nearMisses:
       - tranche
       - investment
-
-    tranche:
-      description: >-
-        A scheduled parcel of the funds committed by a funding agreement — the
-        release of each parcel is conditional. The tranche is the state carrier:
-        it holds the current release position. Lifecycle: pending →
-        conditions-met → released (a denial is recorded as a terminal
-        non-release). The actual movement of money is the `disbursement` event,
-        never a property of this Object.
-      # `denied` is TERMINAL BY SLOT, which is what the description already said
-      # in prose ("a denial is recorded as a terminal non-release") — the slot is
-      # that sentence, in the model (#11824 S0). Outcome `lost`: the money was
-      # not obtained. It is NOT `withdrawn`, which would record that WE walked
-      # away, a different event.
       pipeline:
-        defaultStage: pending
+        defaultStage: prospect
         stages:
-        - {id: pending, label: Pending, order: 0, slot: entry}
-        - {id: conditions-met, label: Conditions met, order: 1, slot: entry}
-        - {id: released, label: Released, order: 2, slot: terminal,
-           outcome: won}
-        - {id: denied, label: Denied, order: 3, slot: terminal,
-           outcome: lost}
-      folds:
-      - event: disbursement
-        stage: released
-      synonyms:
-      - parcel
-      - installment
-      - milestone payment
-      - parcela
-      - desembolso programado
+        - id: prospect
+          label: Prospect
+          order: 0
+          slot: entry
+        - id: applied
+          label: Applied
+          order: 1
+          slot: entry
+        - id: awarded
+          label: Awarded
+          order: 2
+          slot: active
+        - id: active
+          label: Active
+          order: 3
+          slot: active
+        - id: closed
+          label: Closed
+          order: 4
+          slot: terminal
+          outcome: completed
+  - slug: venture:tranche
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Tranche
+    altLabels:
+    - parcel
+    - installment
+    - milestone payment
+    - parcela
+    - desembolso programado
+    definition: 'A scheduled parcel of the funds committed by a funding agreement — the release of each
+      parcel is conditional. The tranche is the state carrier: it holds the current release position.
+      Lifecycle: pending → conditions-met → released (a denial is recorded as a terminal non-release).
+      The actual movement of money is the `disbursement` event, never a property of this Object.'
+    broader:
+    - core:Object
+    behavior:
       examples:
-      - "Tranche T1 (30% on signature)"
-      - "Tranche T2 (70% on 75% spend)"
+      - Tranche T1 (30% on signature)
+      - Tranche T2 (70% on 75% spend)
       nearMisses:
       - fundingAgreement
       - condition
-
-    condition:
-      description: >-
-        A gating requirement attached to a tranche (or a funding agreement) that
-        must be satisfied before it may advance — for example a spend threshold
-        that unlocks the next parcel. Lifecycle: unmet → met. Satisfaction is
-        recorded as the dated `conditionMet` event; this Object holds the
-        current position.
-      # `met` is a live position, not an ending: a condition can be re-gated, so
-      # it is not a terminal stage (#11824 S0).
-      pipeline:
-        defaultStage: unmet
-        stages:
-        - {id: unmet, label: Unmet, order: 0, slot: entry}
-        - {id: met, label: Met, order: 1, slot: active}
       folds:
-      - event: conditionMet
-        stage: met
-      synonyms:
-      - requirement
-      - precondition
-      - gating requirement
-      - condition precedent
-      - condição
-      - requisito
-      - pré-requisito
-      - gatilho
+      - event: disbursement
+        stage: released
+      pipeline:
+        defaultStage: pending
+        stages:
+        - id: pending
+          label: Pending
+          order: 0
+          slot: entry
+        - id: conditions-met
+          label: Conditions met
+          order: 1
+          slot: entry
+        - id: released
+          label: Released
+          order: 2
+          slot: terminal
+          outcome: won
+        - id: denied
+          label: Denied
+          order: 3
+          slot: terminal
+          outcome: lost
+  - slug: venture:condition
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Condition
+    altLabels:
+    - requirement
+    - precondition
+    - gating requirement
+    - condition precedent
+    - condição
+    - requisito
+    - pré-requisito
+    - gatilho
+    definition: 'A gating requirement attached to a tranche (or a funding agreement) that must be satisfied
+      before it may advance — for example a spend threshold that unlocks the next parcel. Lifecycle: unmet
+      → met. Satisfaction is recorded as the dated `conditionMet` event; this Object holds the current
+      position.'
+    scopeNote: Gating contractual condition precedent under product-strategy:requirement.
+    broader:
+    - product-strategy:requirement
+    behavior:
       examples:
-      - "spend-threshold-75pct"
-      - "board approval of the next parcel"
+      - spend-threshold-75pct
+      - board approval of the next parcel
       nearMisses:
       - tranche
       - actionItem
       enforcement: retry
-
-    actionItem:
-      description: >-
-        An owned, dated commitment produced by a meeting or a review — the
-        "next steps" list. Lifecycle: open → in-progress → done. Completion is
-        recorded as the dated `actionItemCompleted` event.
-      pipeline:
-        defaultStage: open
-        stages:
-        - {id: open, label: Open, order: 0, slot: entry}
-        - {id: in-progress, label: In progress, order: 1, slot: active}
-        - {id: done, label: Done, order: 2, slot: terminal,
-           outcome: completed}
       folds:
-      - event: actionItemCompleted
-        stage: done
-      synonyms:
-      - action item
-      - next step
-      - follow-up
-      - to-do
-      - task
-      - pendência
-      - próximo passo
-      - dever de casa
+      - event: conditionMet
+        stage: met
+      pipeline:
+        defaultStage: unmet
+        stages:
+        - id: unmet
+          label: Unmet
+          order: 0
+          slot: entry
+        - id: met
+          label: Met
+          order: 1
+          slot: active
+  - slug: venture:actionItem
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Action Item
+    altLabels:
+    - action item
+    - next step
+    - follow-up
+    - to-do
+    - task
+    - pendência
+    - próximo passo
+    - dever de casa
+    definition: 'An owned, dated commitment produced by a meeting or a review — the "next steps" list.
+      Lifecycle: open → in-progress → done. Completion is recorded as the dated `actionItemCompleted`
+      event.'
+    broader:
+    - core:WorkItem
+    behavior:
       examples:
-      - "Action Item AI-1: send the revised model to the board"
+      - 'Action Item AI-1: send the revised model to the board'
       nearMisses:
       - program
       - condition
       enforcement: warn
-
-    disbursement:
-      description: >-
-        The dated movement of money against a tranche — a release of funds. An
-        Event: it records that the transfer happened and carries no state. The
-        tranche Object holds whether the parcel is still pending.
-      synonyms:
-      - release of funds
-      - payment
-      - cash movement
-      - desembolso
-      - liberação
-      - depósito
+      folds:
+      - event: actionItemCompleted
+        stage: done
+      pipeline:
+        defaultStage: open
+        stages:
+        - id: open
+          label: Open
+          order: 0
+          slot: entry
+        - id: in-progress
+          label: In progress
+          order: 1
+          slot: active
+        - id: done
+          label: Done
+          order: 2
+          slot: terminal
+          outcome: completed
+  - slug: venture:disbursement
+    scheme: core:eventTypes
+    schemeRole: kind
+    prefLabel: Disbursement
+    altLabels:
+    - release of funds
+    - payment
+    - cash movement
+    - desembolso
+    - liberação
+    - depósito
+    definition: 'The dated movement of money against a tranche — a release of funds. An Event: it records
+      that the transfer happened and carries no state. The tranche Object holds whether the parcel is
+      still pending.'
+    broader:
+    - core:Event
+    behavior:
       examples:
-      - "Disbursement D1, on the signature date"
+      - Disbursement D1, on the signature date
       nearMisses:
       - tranche
       - conditionMet
       enforcement: warn
-
-    conditionMet:
-      description: >-
-        The dated satisfaction of a gating condition. An Event: a fact about when
-        the condition was met, carrying no state. The condition Object holds the
-        current position.
-      synonyms:
-      - condition satisfied
-      - requirement met
-      - requisito comprovado
+  - slug: venture:conditionMet
+    scheme: core:eventTypes
+    schemeRole: kind
+    prefLabel: Condition Met
+    altLabels:
+    - condition satisfied
+    - requirement met
+    - requisito comprovado
+    definition: 'The dated satisfaction of a gating condition. An Event: a fact about when the condition
+      was met, carrying no state. The condition Object holds the current position.'
+    broader:
+    - core:Event
+    behavior:
       examples:
-      - "conditionMet: spend-threshold-75pct, per the monthly statement"
+      - 'conditionMet: spend-threshold-75pct, per the monthly statement'
       nearMisses:
       - disbursement
       - condition
       enforcement: warn
-
-    actionItemCompleted:
-      description: >-
-        The dated completion of an action item. An Event: it records when the
-        commitment closed and carries no state. The action item Object holds
-        open / in-progress / done.
-      synonyms:
-      - action item done
-      - commitment closed
-      - pendência concluída
+  - slug: venture:actionItemCompleted
+    scheme: core:eventTypes
+    schemeRole: kind
+    prefLabel: Action Item Completed
+    altLabels:
+    - action item done
+    - commitment closed
+    - pendência concluída
+    definition: 'The dated completion of an action item. An Event: it records when the commitment closed
+      and carries no state. The action item Object holds open / in-progress / done.'
+    broader:
+    - core:Event
+    behavior:
       examples:
-      - "Action Item AI-1 completed"
+      - Action Item AI-1 completed
       nearMisses:
       - actionItem
       enforcement: warn
-
-  # ── Relations ─────────────────────────────────────────────────────────────
-  # Declared relations are declaration-only at runtime today (#2766): only the
-  # core structural allowlist is writable via create_edge. `semantics:` names the
-  # structural predicate the extractor should emit for the relation where one
-  # exists, and is left equal to the predicate where none does yet. Two of the
-  # mappings are INVERSE-named (partOf → hasPart, producedBy → produces) — the
-  # same convention dev uses for decomposesInto → hasPart. Every endpoint is a
-  # kind of this pack or a core entity type — no cross-pack references.
   relations:
   - predicate: funds
     mechanism: IMPL
@@ -441,30 +445,18 @@ ontology:
     fromKind: venture:investment
     toKind: Subject
     cardinality: many_to_one
-    # #11083 — the per-edge sense ruling (c) requires. `ownedBy`'s target is
-    # deliberately open (Subject or Object), so the PREDICATE no longer says
-    # which end owns which; `<-` records it: the SOURCE (the investment) is the
-    # ownership interest, the target (the company) is what it is a stake in.
-    # Without this row the table default (`ownedBy` -> `->`) would assert the
-    # company owns the investment — the opposite of the pack's own sentence
-    # (`packs/venture/manifest.yaml` kindDefs.fundingAgreement comment: "the
-    # fund's stake in — and ongoing relationship with — a company it backs").
-    direction: "<-"
-    # Weakest-supported relation (implied by portfolio/shareholder language
-    # rather than an attested verb) — declared extractable for consistency with
-    # its siblings; gate it if #2787 wires `extractable` into enforcement.
+    direction: <-
     extractable: true
-
-  # ── Chains ────────────────────────────────────────────────────────────────
-  # Kind-path chains the extractor respects when connecting entities. The
-  # per-kind STATE lifecycle is now declared machine-readably per kind
-  # (`statuses` / `folds` above, #2729); chains remain kind paths.
+  hierarchies:
+  - path: Investment → Program
+    type: hasPart
+  - path: Program → Asset
+    type: hasPart
   chains:
   - id: ventureFundingFlow
     name: Funding Flow
-    description: How committed funding reaches a company — an agreement is
-      parcelled into tranches, each gated by a condition, and each release is
-      recorded as a dated disbursement event.
+    description: How committed funding reaches a company — an agreement is parcelled into tranches, each
+      gated by a condition, and each release is recorded as a dated disbursement event.
     steps:
     - fundingAgreement
     - tranche
@@ -473,8 +465,8 @@ ontology:
     enforcement: warn
   - id: venturePortfolioFlow
     name: Portfolio Flow
-    description: How a stake carries work that produces assets — a programme
-      belongs to an investment and produces the assets the company owns.
+    description: How a stake carries work that produces assets — a programme belongs to an investment
+      and produces the assets the company owns.
     steps:
     - investment
     - program
@@ -482,40 +474,24 @@ ontology:
     enforcement: warn
   - id: ventureActionLoop
     name: Action Item Lifecycle
-    description: An action item is opened from a meeting and closed by a dated
-      completion event; the Object carries open → in-progress → done.
+    description: An action item is opened from a meeting and closed by a dated completion event; the Object
+      carries open → in-progress → done.
     steps:
     - actionItem
     - actionItemCompleted
     enforcement: warn
-
-  memory_granularity: >-
-    Durable: the current position of each stake, programme, asset, funding
-    agreement, tranche, condition and action item; the reason it is where it is;
-    which conditions are still open; who owns which action item and by when.
-    Ephemeral: meeting logistics, attendance, scheduling, pleasantries, and
-    superseded restatements of a state already recorded.
-
+  memory_granularity: 'Durable: the current position of each stake, programme, asset, funding agreement,
+    tranche, condition and action item; the reason it is where it is; which conditions are still open;
+    who owns which action item and by when. Ephemeral: meeting logistics, attendance, scheduling, pleasantries,
+    and superseded restatements of a state already recorded.'
 extraction:
   active: true
-  # Empty = active for every source type. Narrowing to the meeting source kinds
-  # is NOT declared. Those kinds ARE registered in the pack validator now
-  # (#2726 landed 2026-09-24 in `2d7af8bfc`), so this is a choice rather than a
-  # constraint — a pack that declares an unregistered source type would still be
-  # dropped from the registry.
   sourceTypes: []
   enforcement:
     default: warn
-    # Per-kind retry lives on the kindDefs themselves — the kindDefs rung wins
-    # this map anyway, so a second declaration of the same choice would just be
-    # drift-prone. Only the two kinds whose evidence justifies a bounded
-    # classifier retry declare `retry`: `asset` (the same word names both a
-    # programme and an asset) and `condition` (a gating requirement is easily
-    # confused with the tranche it gates).
     kinds: {}
     relations: {}
     chains: {}
-
 connectors: []
 tools: []
 depends_on: []
