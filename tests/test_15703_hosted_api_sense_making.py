@@ -218,15 +218,18 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     sdk_closed_during_suggest = {"closed": False}
     orig_suggest = __import__("tortoise.relation_candidates", fromlist=["suggest_relation"]).suggest_relation
 
-    import tortoise.relation_candidates as rc
+    import tortoise.sense_making_routes as smr
+
+    suggest_calls = {"n": 0}
 
     def _spy_suggest(*a, **kw):
+        suggest_calls["n"] += 1
         # Suggestion must run only AFTER the SDK was closed
         assert sdk_closed_during_suggest["closed"] is True
         # Verify suggest_relation executes synchronously in worker thread
         return orig_suggest(*a, transport=lambda _p: {"model": "jev", "answers": {"rel_rel0": {"type": "choice", "choice": "addresses"}}}, **kw)
 
-    monkeypatch.setattr(rc, "suggest_relation", _spy_suggest)
+    monkeypatch.setattr(smr, "suggest_relation", _spy_suggest)
     orig_close = TortoiseSDK.close
 
     def _spy_close(self):
@@ -240,6 +243,7 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     )
     assert cand_resp.status_code == 200, cand_resp.text
     assert sdk_closed_during_suggest["closed"] is True
+    assert suggest_calls["n"] == 1
 
     # 2. Link draft_init -> goal, promote draft -> live, inline PATCH rename
     bad_draft = client.post(
@@ -247,6 +251,11 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"draft_source": {"layer": "bogus", "title": "Nope"}, "to_id": goal, "predicate": "addresses"},
     )
     assert bad_draft.status_code == 422, bad_draft.text
+    bad_param = client.post(
+        "/v1/relations/link",
+        json={"from_id": draft_init, "to_id": goal, "predicate": "hasPart", "weight": 0.5},
+    )
+    assert bad_param.status_code == 422, bad_param.text
     lnk = client.post(
         "/v1/relations/link",
         json={"from_id": draft_init, "to_id": goal, "predicate": "addresses", "direction": "->"},

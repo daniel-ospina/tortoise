@@ -731,6 +731,46 @@ async def post_relations_link(
     if need_draft_dst and req.draft_target.get("kind"):
         approved_kinds.append(str(req.draft_target["kind"]))
 
+    plan = declared_write_plan(pred)
+    plan_paths = tuple(plan.get("paths") or ()) if plan else ()
+    plan_mechs = tuple(plan.get("mechanisms") or ()) if plan else ()
+    is_structural = pred in _STRUCTURAL_PREDICATES or ("structural" in plan_paths and not req.operator)
+
+    # Never accept parameters the selected writer cannot record.
+    if pred == "coherence":
+        if req.confidence is not None or req.weight is not None:
+            raise HTTPException(status_code=422, detail="Coherence relations do not accept confidence or weight.")
+    elif is_structural and not req.operator:
+        if req.label is not None or req.confidence is not None or req.weight is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Structural relations do not accept label, confidence, or weight.",
+            )
+        if req.direction not in (None, "->"):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Structural relation {pred!r} has a fixed direction; {req.direction!r} is not supported.",
+            )
+    elif pred in ("mutuallySupportive", "mutuallyExclusive"):
+        if req.confidence is not None or req.weight is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Epistemic support/refute relations do not accept confidence or weight.",
+            )
+        if req.direction not in (None, "<->"):
+            raise HTTPException(status_code=422, detail=f"{pred!r} is bidirectional; direction must be '<->'.")
+    elif pred in ("supports", "refutes"):
+        if req.confidence is not None or req.weight is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Epistemic support/refute relations do not accept confidence or weight.",
+            )
+    elif req.operator and (req.confidence is not None or req.weight is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="Operator-mediated relations do not accept confidence or weight.",
+        )
+
     def _do(sdk):
         g = sdk._get_proj().g
         from_id = req.from_id
@@ -749,75 +789,93 @@ async def post_relations_link(
         prepared_src = _prepare_draft_entity(req.draft_source, "draft_source") if need_draft_src else None
         prepared_dst = _prepare_draft_entity(req.draft_target, "draft_target") if need_draft_dst else None
 
+        created_ids: list[str] = []
         created_nodes = 0
         if prepared_src is not None:
             from_id = _create_draft_entity(sdk, prepared_src)
+            created_ids.append(from_id)
             created_nodes += 1
         if prepared_dst is not None:
             to_id = _create_draft_entity(sdk, prepared_dst)
+            created_ids.append(to_id)
             created_nodes += 1
 
         if not from_id or not to_id:
             raise ValueError("Both source and target entity ids are required")
 
-        plan = declared_write_plan(pred)
-        plan_paths = tuple(plan.get("paths") or ()) if plan else ()
-        plan_mechs = tuple(plan.get("mechanisms") or ()) if plan else ()
-        is_structural = pred in _STRUCTURAL_PREDICATES or ("structural" in plan_paths and not req.operator)
-
-        if pred == "coherence":
-            res = sdk._create_operator("coherence", from_id, [to_id], direction=req.direction or "->")
-            op_id = res.get("id")
-        elif is_structural and not req.operator:
-            res = sdk.link_entities(pred, from_id, to_id, direction=None)
-            op_id = None
-        elif pred == "mutuallySupportive":
-            res = sdk.link_entities("supports", from_id, to_id, operator=True, direction="<->")
-            op_id = res.get("id")
-        elif pred == "mutuallyExclusive":
-            res = sdk.link_entities("refutes", from_id, to_id, operator=True, direction="<->")
-            op_id = res.get("id")
-        elif pred in ("supports", "refutes"):
-            res = sdk.link_entities(
-                pred,
-                from_id,
-                to_id,
-                operator=True,
-                direction=req.direction or "->",
-            )
-            op_id = res.get("id")
-        elif req.operator:
-            op_mech = plan_mechs[0] if plan_mechs else "IMPL"
-            if pred in ("NAND", "refutes"):
-                op_mech = "NAND"
-            elif pred in ("IMPL", "supports", "addresses", "measuredBy", "hasTarget"):
-                op_mech = "IMPL"
-            if op_mech == "coherence":
-                res = sdk._create_operator("coherence", from_id, [to_id], direction=req.direction or "->")
-            else:
+        try:
+            if pred == "coherence":
+                res = sdk._create_operator(
+                    "coherence", from_id, [to_id], label=req.label, direction=req.direction or "->"
+                )
+                op_id = res.get("id")
+            elif is_structural and not req.operator:
+                res = sdk.link_entities(pred, from_id, to_id, direction=None)
+                op_id = None
+            elif pred == "mutuallySupportive":
                 res = sdk.link_entities(
-                    op_mech,
+                    "supports", from_id, to_id, operator=True, label=req.label or pred, direction="<->"
+                )
+                op_id = res.get("id")
+            elif pred == "mutuallyExclusive":
+                res = sdk.link_entities(
+                    "refutes", from_id, to_id, operator=True, label=req.label or pred, direction="<->"
+                )
+                op_id = res.get("id")
+            elif pred in ("supports", "refutes"):
+                res = sdk.link_entities(
+                    pred,
                     from_id,
                     to_id,
                     operator=True,
-                    label=None if pred in ("IMPL", "NAND") and not req.label else (req.label or pred),
+                    label=req.label or pred,
                     direction=req.direction or "->",
                 )
-            op_id = res.get("id")
-        else:
-            extra: dict[str, Any] = {}
-            if req.confidence is not None:
-                extra["confidence"] = req.confidence
-            if req.weight is not None:
-                extra["weight"] = req.weight
-            res = sdk.link_entities(
-                pred,
-                from_id,
-                to_id,
-                direction=req.direction or "->",
-                **extra,
-            )
-            op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
+                op_id = res.get("id")
+            elif req.operator:
+                op_mech = plan_mechs[0] if plan_mechs else "IMPL"
+                if pred in ("NAND", "refutes"):
+                    op_mech = "NAND"
+                elif pred in ("IMPL", "supports", "addresses", "measuredBy", "hasTarget"):
+                    op_mech = "IMPL"
+                if op_mech == "coherence":
+                    res = sdk._create_operator(
+                        "coherence", from_id, [to_id], label=req.label, direction=req.direction or "->"
+                    )
+                else:
+                    res = sdk.link_entities(
+                        op_mech,
+                        from_id,
+                        to_id,
+                        operator=True,
+                        label=None if pred in ("IMPL", "NAND") and not req.label else (req.label or pred),
+                        direction=req.direction or "->",
+                    )
+                op_id = res.get("id")
+            else:
+                extra: dict[str, Any] = {}
+                if req.confidence is not None:
+                    extra["confidence"] = req.confidence
+                if req.weight is not None:
+                    extra["weight"] = req.weight
+                if req.label is not None:
+                    extra["label"] = req.label
+                res = sdk.link_entities(
+                    pred,
+                    from_id,
+                    to_id,
+                    direction=req.direction or "->",
+                    **extra,
+                )
+                op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
+        except Exception:
+            # A refused relation write must not leave orphan draft node(s) behind.
+            for cid in created_ids:
+                try:
+                    sdk.delete_knowledge(cid)
+                except Exception:
+                    logger.warning("failed to roll back orphan draft entity %s", cid)
+            raise
 
         payload = {
             "from_id": from_id,
@@ -1298,7 +1356,9 @@ async def post_relations_mitigate(
         ).result_set
         orig_dir = str(active_direct_rows[0][0]) if active_direct_rows else "->"
 
-        # 2. Resolve or mint the carrying operator preserving direction via create_kwargs
+        # 2. Resolve or mint the carrying operator preserving direction via create_kwargs.
+        # With no explicit label, reuse an existing single-pair operator on the
+        # triple regardless of the label it was filed under (never mint a twin).
         op_id, reused, err = decide_wiring.resolve_or_create_operator(
             sdk,
             sdk._get_proj(),
@@ -1307,6 +1367,7 @@ async def post_relations_mitigate(
             target_id,
             req.label,
             {},
+            any_label=req.label is None,
             create_kwargs={"direction": orig_dir},
         )
         if not op_id:
@@ -1321,11 +1382,19 @@ async def post_relations_mitigate(
         if req.strength is not None:
             mit_kw["strength"] = req.strength
         had_mitigation = bool(sdk._probe_existing_mitigation(sdk._get_proj(), op_id))
-        mit = sdk._mitigate_operator(
-            op_id,
-            reason_clean,
-            **mit_kw,
-        )
+        try:
+            mit = sdk._mitigate_operator(
+                op_id,
+                reason_clean,
+                **mit_kw,
+            )
+        except Exception:
+            if not reused:
+                try:
+                    sdk.delete_knowledge(op_id)
+                except Exception:
+                    logger.warning("failed to roll back newly minted operator %s", op_id)
+            raise
 
         # 3. Only after operator + mitigation succeed neutralize the superseded
         #    direct edge — a refused mitigation must not destroy the original edge.
@@ -1338,6 +1407,7 @@ async def post_relations_mitigate(
                 "operator_id": op_id,
                 "operator_created": created_flag,
                 "mitigation": mit,
+                "note": err,
             },
             nodes_written,
             "operator",
