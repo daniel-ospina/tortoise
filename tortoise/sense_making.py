@@ -1064,7 +1064,7 @@ def _collect_indicator_surface(
                 g, iid, [r.reading_id for r in raw_readings if r.reading_id and _admit_node(visibility, r.reading_id)]
             )
             for r in raw_readings:
-                if r.reading_id and not _admit_node(visibility, r.reading_id):
+                if not r.reading_id or not _admit_node(visibility, r.reading_id):
                     continue
                 fb = fallbacks.get(r.reading_id or "", {})
                 readings_list.append({
@@ -2253,7 +2253,7 @@ def entity_history_and_sources(
                         "started_at": r.started_at,
                     }
                     for r in raw_r
-                    if not r.reading_id or _admit_node(visibility, r.reading_id)
+                    if r.reading_id and _admit_node(visibility, r.reading_id)
                 ]
             except Exception as exc:
                 logger.warning("Failed readings history for %s: %s", eid, exc)
