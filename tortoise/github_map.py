@@ -331,6 +331,13 @@ def issue_to_event(issue: dict, repo: str,
         # registers is unambiguous. Older records without this key keep the
         # name-based path (backward compat, still refusing an ambiguous name).
         "targetObjectId": f"github-issue-{repo}-{n['number']}",
+        # #1843 (Slice 1a): the Object's stable id as the SOURCE reference
+        # target, so `_materialize_connector_source` wires
+        # `(Source)-[:references]->(Object)` for issue entities (PRs stay
+        # Event-only — `pr_to_event` emits no `sourceObjectId`). The same
+        # stable-id form as `targetObjectId`, but a distinct field: the Event
+        # folds ONTO the Object by id while the Source REFERENCES it.
+        "sourceObjectId": f"github-issue-{repo}-{n['number']}",
         # #8019: the digest's input is the canonical item-state projection, not
         # the producer-shaped event envelope — so the title/labels/assignees
         # content rides HERE and the record id / action label never do. #8010:

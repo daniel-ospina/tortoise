@@ -2705,6 +2705,14 @@ class _EntityHandlers:
         # `:Event` has no read filter, so a node that already carries the key
         # still reads it back.
         "story_arc",
+        # #1843 (Slice 1a): the connector event's SOURCE reference target
+        # (`sourceObjectId`) is a replay coordinate the materializer READS to
+        # wire `(Source)-[:references]->(Object)` — the same envelope-routing
+        # shape as `targetObjectId` (#16224, which lives in `_META_KEYS`).
+        # Declared here (the Event's own handled set) so the extra-props lane
+        # can never put it on an `:Event` node; the durable journal payload
+        # still keeps it (it is deliberately NOT in `ENVELOPE_KEYS`).
+        "sourceObjectId",
     })
     # #3998 (D30): the DECLARED extra-property surface of a :Source. The graph
     # is the INDEX of the raw, not its store — so this is a CLOSED set, not an
@@ -6035,8 +6043,13 @@ class _EntityHandlers:
                 # second call.
                 from tortoise import derived_embedding
                 # #13224: DERIVED vector — see `_upsert_subject` for the scope.
+                # #1843 (Slice 1a): the Object text is name + distinct title,
+                # composed through the ONE rule (`compose`) so this graph copy
+                # and the record's column (#13220) encode the SAME text (the
+                # `write_scope` memo makes the second call free).
                 embedding = derived_embedding.encode(
-                    name, self.required_embedding_dim, bounded=True)
+                    derived_embedding.compose("ObjectRegistered", ev).text,
+                    self.required_embedding_dim, bounded=True)
             except Exception:
                 pass
         # #1155-P1: canonical id must win on MATCH too. The produces-edge
