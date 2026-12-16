@@ -10984,19 +10984,15 @@ test("#14374: the write-failure record states what actually remains on disk", ()
   }
 });
 
-test("#14359 shape 2: duplicate metadata counts one physical entry in saturation and pruning", async () => {
-  // A hand-placed second meta naming the same session_id must not credit one
-  // entry's bytes once per meta: `spoolEntryBytes` keys off the meta's own
-  // `session_id` field, while a per-meta sum invents bytes that are not on
-  // disk. Both predicates must agree per distinct session_id, or saturation
-  // admits a write and the same write's prune evicts a FILED entry to pay for
-  // a copy that does not exist.
-  //
-  // A disagreeing meta is an UNUSABLE meta (every reader addresses entries by
-  // `entryKey(session_id)`), so it is counted through the unreadable class and
-  // repaired — never treated as a second entry for that session. Treating it as
-  // a duplicate entry discounted its bytes from the byte ceiling and inflated
-  // the count, so `pruneSpool` could evict a real FILED entry for a phantom slot.
+test("#14359 shape 2: a disagreeing meta is unusable, not a second entry", async () => {
+  // A hand-placed second meta naming the same session_id must not move the
+  // ceilings off what is on disk. `spoolEntryBytes` keys off the meta's own
+  // `session_id`, while the cheap scan sums each file once. Every reader/writer
+  // addresses entries by `entryKey(session_id)`, so a meta whose file stem
+  // disagrees with its `session_id` is an UNUSABLE meta — counted through the
+  // unreadable class and repaired — never a second entry for that session.
+  // Treating it as a duplicate entry discounted its bytes and inflated the
+  // count, so `pruneSpool` could evict a real FILED entry for a phantom slot.
   //
   // MUTATION THAT REDS THIS: treat a meta whose file stem disagrees with its
   // `session_id` as a readable meta, or drop its bytes from the ceiling.
@@ -11004,10 +11000,8 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
   const unfiled = "sess-duplicate-meta";
   writeSpoolEntry(saturatedSpool, snapshot(unfiled));
   const unfiledMeta = join(saturatedSpool, "entries", `${entryKey(unfiled)}.meta.json`);
-  writeFileSync(
-    join(saturatedSpool, "entries", `${entryKey(unfiled)}-duplicate.meta.json`),
-    readFileSync(unfiledMeta, "utf8"),
-  );
+  const dupUnfiled = join(saturatedSpool, "entries", `${entryKey(unfiled)}-duplicate.meta.json`);
+  writeFileSync(dupUnfiled, readFileSync(unfiledMeta, "utf8"));
   const unfiledSize = spoolEntryBytes(saturatedSpool, unfiled);
   const entriesDir = join(saturatedSpool, "entries");
   const diskBytes = readdirSync(entriesDir).reduce(
@@ -11037,9 +11031,16 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
   assert.equal(
     spoolSaturated(saturatedSpool, { maxEntries: 10, maxTotalBytes: unfiledSize + 1 }),
     false,
-    "a duplicate meta must not make an UNFILED spool read as saturated",
   );
+  assert.equal(
+    existsSync(dupUnfiled),
+    false,
+    "the repairing scan must treat the disagreeing meta as unusable and remove it",
+  );
+  assert.ok(readSpoolEntry(saturatedSpool, unfiled));
 
+  // (2) prune with the disagreeing meta still present must not evict a FILED
+  // entry to pay for bytes the duplicate meta does not own.
   const prunedSpool = tmpSpool();
   const filed = "sess-duplicate-meta-filed";
   writeSpoolEntry(prunedSpool, snapshot(filed));
@@ -11052,10 +11053,6 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
     readFileSync(filedMeta, "utf8"),
   );
   const filedSize = spoolEntryBytes(prunedSpool, filed);
-  assert.equal(
-    spoolSaturated(prunedSpool, { maxEntries: 10, maxTotalBytes: filedSize + 1 }),
-    false,
-  );
   const pruned = pruneSpool(prunedSpool, null, {
     maxEntries: 10,
     maxTotalBytes: filedSize + 1,
@@ -11065,27 +11062,25 @@ test("#14359 shape 2: duplicate metadata counts one physical entry in saturation
     [],
     "a duplicate meta must not make prune evict a FILED entry for a copy that is not on disk",
   );
-  assert.ok(readSpoolEntry(prunedSpool, filed), "the filed entry was evicted for a copy that is not on disk");
+  assert.ok(readSpoolEntry(prunedSpool, filed));
 
-  // The eviction loop: the disagreeing meta must not distort the count or byte
-  // arithmetic enough to stop eviction while a real over-ceiling entry remains.
+  // (3) the COUNT axis: the disagreeing meta must not add a phantom slot that
+  // evicts a second real FILED entry at maxEntries=1.
   const evictSpool = tmpSpool();
-  const dupSid = "sess-dup-evict-a";
-  const otherSid = "sess-dup-evict-b";
-  writeSpoolEntry(evictSpool, snapshot(dupSid));
+  const olderSid = "sess-dup-evict-a";
+  const newerSid = "sess-dup-evict-b";
+  writeSpoolEntry(evictSpool, snapshot(olderSid));
   await flushSpool(TEST_CFG, { dir: evictSpool, fetchImpl: recordingServer().fetchImpl, now: 1 });
-  writeSpoolEntry(evictSpool, snapshot(otherSid));
+  writeSpoolEntry(evictSpool, snapshot(newerSid));
   await flushSpool(TEST_CFG, { dir: evictSpool, fetchImpl: recordingServer().fetchImpl, now: 2 });
-  const dupMeta = join(evictSpool, "entries", `${entryKey(dupSid)}.meta.json`);
+  const newerMeta = join(evictSpool, "entries", `${entryKey(newerSid)}.meta.json`);
   writeFileSync(
-    join(evictSpool, "entries", `${entryKey(dupSid)}-duplicate.meta.json`),
-    readFileSync(dupMeta, "utf8"),
+    join(evictSpool, "entries", `${entryKey(newerSid)}-duplicate.meta.json`),
+    readFileSync(newerMeta, "utf8"),
   );
-  const otherBytes = spoolEntryBytes(evictSpool, otherSid);
-  pruneSpool(evictSpool, null, { maxEntries: 10, maxTotalBytes: otherBytes - 1 });
-  assert.equal(
-    spoolEntryBytes(evictSpool, otherSid),
-    0,
-    "prune must keep evicting past a duplicate meta until the spool fits the ceiling",
+  pruneSpool(evictSpool, null, { maxEntries: 1, maxTotalBytes: 1 << 30 });
+  assert.ok(
+    readSpoolEntry(evictSpool, newerSid),
+    "the disagreeing meta added a count slot and evicted a real filed entry",
   );
 });

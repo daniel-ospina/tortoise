@@ -36,6 +36,7 @@ from tortoise.capture_spool import (
     Snapshot,
     _entry_is_filed,
     backoff_delay,
+    capture_health_line,
     capture_key,
     classify_failure,
     content_digest,
@@ -5505,69 +5506,73 @@ def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(t
     `session_id` as a readable meta, or drop its bytes from the ceiling.
     """
     from tortoise.capture_spool import (
-        _entries_dir,
-        _entry_bytes,
-        _health_scan,
-        _meta_path,
         count_pending_captures,
         prune_spool,
         spool_saturated,
     )
 
-    # (1) saturation over an UNFILED entry, so the byte ceiling decides.
+    # (1) an UNFILED entry plus a disagreeing meta copy. The health read sees
+    # the bytes on disk; the repairing scan treats the copy as unusable.
     unfiled_root = tmp_path / "unfiled"
     sid = "14359-dup-unfiled"
     write_spool_entry(unfiled_root, _snapshot(sid))
-    (_entries_dir(unfiled_root) / "dup.meta.json").write_text(
-        _meta_path(unfiled_root, sid).read_text(encoding="utf-8"),
+    entries = unfiled_root / "entries"
+    dup_meta = entries / "dup.meta.json"
+    dup_meta.write_text(
+        (entries / f"{entry_key(sid)}.meta.json").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    on_disk = sum(p.stat().st_size for p in _entries_dir(unfiled_root).iterdir())
+    on_disk = sum(p.stat().st_size for p in entries.iterdir())
     assert spool_saturated(
         unfiled_root, Bounds(max_total_bytes=on_disk - 1), repair=False
     ) is True, (
         "the health read must see the disagreeing meta's bytes on disk")
-    assert count_pending_captures(unfiled_root) == _health_scan(unfiled_root)[0] == 2, (
+    assert count_pending_captures(unfiled_root) == \
+        capture_health_line(unfiled_root).queued == 2, (
         "the two pending-count surfaces must agree on the unusable meta")
     assert spool_saturated(
-        unfiled_root, Bounds(max_total_bytes=on_disk + 1)) is False, (
-        "a duplicate meta must not make the spool read as over its byte ceiling")
+        unfiled_root, Bounds(max_total_bytes=on_disk + 1)) is False
+    assert not dup_meta.exists(), (
+        "the repairing scan must treat the disagreeing meta as unusable and remove it")
+    assert read_spool_meta(unfiled_root, sid) is not None
 
-    # (2) prune over a FILED entry with a loose count, so bytes decide.
+    # (2) prune with the disagreeing meta still present must not evict a FILED
+    # entry to pay for bytes the duplicate meta does not own.
     filed_root = tmp_path / "filed"
     fsid = "14359-dup-filed"
     write_spool_entry(filed_root, _snapshot(fsid))
     flush_spool(filed_root, _Server().post, now=1000.0)
     assert read_spool_meta(filed_root, fsid)["filed_key"]
-    (_entries_dir(filed_root) / "dup.meta.json").write_text(
-        _meta_path(filed_root, fsid).read_text(encoding="utf-8"),
+    fedir = filed_root / "entries"
+    (fedir / "dup.meta.json").write_text(
+        (fedir / f"{entry_key(fsid)}.meta.json").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    real = _entry_bytes(filed_root, fsid)
-    ceiling = Bounds(max_total_bytes=real + 1)
-    assert spool_saturated(filed_root, ceiling) is False
+    canonical = sum(
+        (fedir / f"{entry_key(fsid)}.{suffix}").stat().st_size
+        for suffix in ("meta.json", "turns.jsonl")
+        if (fedir / f"{entry_key(fsid)}.{suffix}").exists()
+    )
+    ceiling = Bounds(max_total_bytes=canonical + 1)
     assert prune_spool(filed_root, None, ceiling) == [], (
         "a duplicate meta must not make prune evict a filed entry for a copy "
         "that is not on disk")
     assert read_spool_meta(filed_root, fsid) is not None
 
-    # (3) the eviction loop: the disagreeing meta must not distort the count or
-    # byte arithmetic enough to stop eviction while a real over-ceiling entry
-    # remains.
+    # (3) the COUNT axis: the disagreeing meta must not add a phantom slot that
+    # evicts a second real FILED entry at max_entries=1.
     evict_root = tmp_path / "evict"
-    dup_sid = "14359-dup-evict-a"
-    other_sid = "14359-dup-evict-b"
-    write_spool_entry(evict_root, _snapshot(dup_sid))
+    older = "14359-dup-evict-a"
+    newer = "14359-dup-evict-b"
+    write_spool_entry(evict_root, _snapshot(older))
     flush_spool(evict_root, _Server().post, now=1000.0)
-    write_spool_entry(evict_root, _snapshot(other_sid))
+    write_spool_entry(evict_root, _snapshot(newer))
     flush_spool(evict_root, _Server().post, now=2000.0)
-    (_entries_dir(evict_root) / "dup.meta.json").write_text(
-        _meta_path(evict_root, dup_sid).read_text(encoding="utf-8"),
+    evdir = evict_root / "entries"
+    (evdir / "dup.meta.json").write_text(
+        (evdir / f"{entry_key(newer)}.meta.json").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    other_bytes = _entry_bytes(evict_root, other_sid)
-    tight = Bounds(max_total_bytes=other_bytes - 1)
-    prune_spool(evict_root, None, tight)
-    assert _entry_bytes(evict_root, other_sid) == 0, (
-        "prune must keep evicting past a duplicate meta until the spool fits "
-        "the ceiling")
+    prune_spool(evict_root, None, Bounds(max_entries=1, max_total_bytes=1 << 30))
+    assert read_spool_meta(evict_root, newer) is not None, (
+        "the disagreeing meta added a count slot and evicted a real filed entry")
