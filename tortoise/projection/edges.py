@@ -3821,6 +3821,21 @@ class _EdgeHandlers:
             return 0, "malformed"
         validate_rel_type(rel_type)
 
+        known_keys = frozenset({
+            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+            "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
+            "rel_type", "edge_type", "relType", "props",
+        })
+        edge_props: dict[str, Any] = {}
+        raw_props = ev.get("props")
+        if isinstance(raw_props, Mapping):
+            for k, v in raw_props.items():
+                if isinstance(k, str) and k != "embedding" and v is not None:
+                    edge_props[k] = v
+        for k, v in ev.items():
+            if k not in known_keys and isinstance(k, str) and k != "embedding" and v is not None:
+                edge_props[k] = v
+
         if rel_type == "BROADER":
             if src_id == tgt_id:
                 if replay_window_open():
@@ -3849,21 +3864,25 @@ class _EdgeHandlers:
                 raise BroaderCycleError(
                     f"SKOS BROADER cycle refused: adding {src_id!r} -> {tgt_id!r} creates a cycle"
                 )
+        if edge_props:
+            import json as _json
+
+            clean_props = {
+                k: (_json.dumps(v, sort_keys=True) if isinstance(v, Mapping) else v)
+                for k, v in edge_props.items()
+            }
             cypher = (
                 "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
-                "MERGE (s)-[:BROADER]->(t) RETURN count(s)"
+                f"MERGE (s)-[r:{rel_type}]->(t) SET r += $props RETURN count(s)"
             )
-        elif rel_type == "RELATED":
-            cypher = (
-                "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
-                "MERGE (s)-[:RELATED]->(t) RETURN count(s)"
-            )
+            params: dict[str, Any] = {"sid": src_id, "tid": tgt_id, "props": clean_props}
         else:
             cypher = (
                 "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
-                "MERGE (s)-[:EXACT_MATCH]->(t) RETURN count(s)"
+                f"MERGE (s)-[:{rel_type}]->(t) RETURN count(s)"
             )
-        r = self._write_taxonomy(self.g, cypher, {"sid": src_id, "tid": tgt_id})
+            params = {"sid": src_id, "tid": tgt_id}
+        r = self._write_taxonomy(self.g, cypher, params)
         matched = int(r.result_set[0][0]) if r.result_set else 0
         if matched > 0:
             inv = getattr(self, "_invalidate_graph_concept_cache", None)

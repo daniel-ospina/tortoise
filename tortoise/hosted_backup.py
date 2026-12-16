@@ -58,9 +58,10 @@ import re
 import secrets
 import threading
 import time
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Callable, Protocol  # noqa: UP035
+from typing import Any, Callable, Protocol  # noqa: UP035
 
 from tortoise.backup_ledger import (
     BACKUP_OBJECT_SUFFIXES,
@@ -1222,6 +1223,85 @@ def _restore_retires_vector(node_labels, *, node_id=None,
     return bool(_gated_labels_of(node_labels))
 
 
+def _extract_extra_skos_schemes(
+    dump: Mapping[str, Any],
+    existing_nodes: Iterable[tuple[Sequence[str], Mapping[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Return deduplicated ``:ConceptScheme`` property bags from ``dump["skos_schemes"]``.
+
+    Record-sourced logical snapshots (``export_snapshot_from_record``) carry
+    ``:ConceptScheme`` rows in top-level ``snapshot["skos_schemes"]`` rather
+    than in ``snapshot["nodes"]``, whereas FalkorDB ``dump_graph`` already emits
+    them as ``:ConceptScheme`` nodes. This helper validates the top-level list
+    fail-closed and returns only schemes not already present in ``existing_nodes``.
+    """
+    raw_schemes = dump.get("skos_schemes")
+    if raw_schemes is None:
+        return []
+    if not isinstance(raw_schemes, list):
+        raise ValueError(f"Malformed dump: skos_schemes is not a list ({raw_schemes!r})")
+
+    existing_ids: set[str] = set()
+    existing_slugs: set[str] = set()
+    for labels, props in existing_nodes:
+        if "ConceptScheme" not in labels:
+            continue
+        sid = props.get("id")
+        if isinstance(sid, str) and sid.strip():
+            existing_ids.add(sid.strip())
+        slug = props.get("slug")
+        if isinstance(slug, str) and slug.strip():
+            existing_slugs.add(slug.strip())
+
+    from tortoise.ids import deterministic_scheme_id
+
+    extra: list[dict[str, Any]] = []
+    for raw in raw_schemes:
+        if not isinstance(raw, dict):
+            raise ValueError(f"Malformed dump skos_scheme entry: {raw!r}")
+        if _DUMP_ID_PROP in raw:
+            raise ValueError(
+                f"skos_scheme props contain reserved property {_DUMP_ID_PROP!r} — "
+                "refusing to clobber it during restore"
+            )
+        props: dict[str, Any] = {}
+        for k, v in raw.items():
+            if v is None:
+                continue
+            if k == "governance_mode":
+                props.setdefault("governanceMode", v)
+            elif k == "created_at":
+                props.setdefault("createdAt", v)
+            elif k == "updated_at":
+                props.setdefault("updatedAt", v)
+            else:
+                props[k] = v
+
+        slug_raw = props.get("slug")
+        slug = slug_raw.strip() if isinstance(slug_raw, str) and slug_raw.strip() else None
+        sid_raw = props.get("id")
+        sid = sid_raw.strip() if isinstance(sid_raw, str) and sid_raw.strip() else None
+        if not sid and slug:
+            sid = deterministic_scheme_id(slug)
+            props["id"] = sid
+        if not sid and not slug:
+            continue
+        if (sid and sid in existing_ids) or (slug and slug in existing_slugs):
+            continue
+        if sid:
+            props["id"] = sid
+            existing_ids.add(sid)
+        if slug:
+            props["slug"] = slug
+            existing_slugs.add(slug)
+        props.setdefault("role", "topic")
+        props.setdefault("governanceMode", "open")
+        if slug:
+            props.setdefault("title", slug)
+        extra.append(props)
+    return extra
+
+
 def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
                   allow_unserved_vectors: bool = False) -> dict:
     """Rebuild the graph from a logical dump into graph handle ``g``.
@@ -1346,6 +1426,11 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
             dict(raw_props),
         ))
 
+    extra_schemes = _extract_extra_skos_schemes(
+        dump,
+        ((labels, props) for _did, labels, props in node_rows),
+    )
+
     # #11641: the VECTOR half of the same pre-mutation validation (#3895's discipline). A node that
     # carries a vector is about to be written label-scoped below, so the label it will be written
     # against must be one `run_vector_query` serves; an EDGE that carries one is refused outright,
@@ -1361,6 +1446,17 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
      strip_edge_vector_indexes) = _require_served_restore_labels(
         node_rows, edge_rows,
         allow_unserved_vectors=allow_unserved_vectors)
+    strip_scheme_vector_indexes: set[int] = set()
+    for s_idx, sp in enumerate(extra_schemes):
+        if isinstance(sp.get(EMBEDDING_PROPERTY), list):
+            if allow_unserved_vectors:
+                strip_scheme_vector_indexes.add(s_idx)
+            else:
+                raise ValueError(
+                    f"Malformed dump skos_scheme {sp.get('id') or sp.get('slug')!r}: "
+                    "it carries a vector on label ['ConceptScheme'], which "
+                    "`run_vector_query` does not serve (#11641)."
+                )
 
     # ── #13626: the WRITE-STOP for the coverage-gated labels' vectors ──
     # A restore re-materialises a dump, so it is a WRITER of `embedding` on every label it
@@ -1510,16 +1606,30 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
     baseline_edges = int(g.query(
         "MATCH ()-[r]->() RETURN count(r)").result_set[0][0])
 
-    for dump_id, labels, props in node_rows:
+    create_rows: list[tuple[int | None, list[str], dict]] = [
+        *node_rows,
+        *((None, ["ConceptScheme"], sp) for sp in extra_schemes),
+    ]
+    for dump_id, labels, props in create_rows:
         props = dict(props)
-        if dump_id in strip_vector_ids:
-            # `allow_unserved_vectors` (#11641): the node is restored WITHOUT its vector, so the
-            # migration that relabels it can still run. Popped here rather than only skipped in the
-            # vector pass below — the node CREATE would otherwise carry the plain-list value and
-            # leave an `embedding` that is neither served nor absent (a plain list also poisons
-            # vector search, which is why the vecf32 pass exists at all).
+        if dump_id is not None:
+            if dump_id in strip_vector_ids:
+                # `allow_unserved_vectors` (#11641): the node is restored WITHOUT its vector, so the
+                # migration that relabels it can still run. Popped here rather than only skipped in the
+                # vector pass below — the node CREATE would otherwise carry the plain-list value and
+                # leave an `embedding` that is neither served nor absent (a plain list also poisons
+                # vector search, which is why the vecf32 pass exists at all).
+                props.pop(EMBEDDING_PROPERTY, None)
+            props[_DUMP_ID_PROP] = dump_id
+        elif isinstance(props.get(EMBEDDING_PROPERTY), list):
             props.pop(EMBEDDING_PROPERTY, None)
-        props[_DUMP_ID_PROP] = dump_id
+        if "Concept" in labels and isinstance(props.get("behavior"), Mapping):
+            # Older record-sourced dumps serialized public.concept.behavior as a
+            # nested dict, which FalkorDB rejects on SET n = $p; normalize to
+            # behaviorJson matching _upsert_concept / ConceptCache.load_from_graph.
+            beh = props.pop("behavior")
+            if beh and "behaviorJson" not in props:
+                props["behaviorJson"] = json.dumps(beh, sort_keys=True)
         safe_labels = ":".join(labels)
         if safe_labels:
             g.query(f"CREATE (n:{safe_labels}) SET n = $p", params={"p": props})
@@ -1541,7 +1651,7 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
     # label either way, which is the label a read queries it by. One statement per label (≤5)
     # rather than one per node.
     embed_rows_by_label: dict[str, list[dict]] = {}
-    dropped_vectors = 0
+    dropped_vectors = len(strip_scheme_vector_indexes)
     for dump_id, labels, props in node_rows:
         vector = props.get(EMBEDDING_PROPERTY)
         if not isinstance(vector, list):
@@ -1615,7 +1725,7 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
         for dump_id, labels, _props in node_rows
         if dump_id in strip_vector_ids
         for label in (labels or (_UNLABELLED_DUMP_ENTRY,))
-    } | {
+    } | ({"ConceptScheme"} if strip_scheme_vector_indexes else set()) | {
         relationship_target(edge_rows[index][2])
         for index in strip_edge_vector_indexes
         if _linkable(edge_rows[index])
@@ -3743,11 +3853,19 @@ def _restore_into_temp_verify_swap(
                 "Backup payload missing nodes list — refusing to restore "
                 "with count verification disabled"
             )
+        extra_schemes = _extract_extra_skos_schemes(
+            payload,
+            (
+                (list(n.get("labels") or []), dict(n.get("props") or {}))
+                for n in nodes_list
+                if isinstance(n, dict)
+            ),
+        )
         expected_nodes = sum(
             1 for n in nodes_list
             if not _is_export_skip_node(list(n.get("labels") or []),
                                         dict(n.get("props") or {}))
-        )
+        ) + len(extra_schemes)
     if expected_edges is None:
         expected_edges = payload.get("edge_count")
     if expected_nodes is None or expected_edges is None:
