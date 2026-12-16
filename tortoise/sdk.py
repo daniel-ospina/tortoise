@@ -21858,6 +21858,14 @@ class TortoiseSDK:
         # #329: server-managed fields rejected on the props passthrough
         # (the explicit-id path via props.pop("id") below is preserved for operators)
         props = _sanitize_props(props)
+        # #16454: collapse snake_case kind aliases onto canonical camelCase
+        # properties after the label-owned kind guards above have seen the
+        # caller's original spellings (#9287 invisible, #5475 approval).
+        # The explicit positional `kind` beats a `point_kind` alias; an
+        # explicit canonical `pointKind` prop still wins (#5475/#9287).
+        if "pointKind" not in props:
+            props.pop("point_kind", None)
+        normalize_kind_aliases(props)
         # R2 (#1541) D3: search_keys is stored flat (see _flatten_search_keys_prop).
         _flatten_search_keys_prop(props)
         # #11239 (DM1's home): `mentions` is a list of RECORD dicts and no path
@@ -28836,6 +28844,11 @@ class TortoiseSDK:
                                 # endpoint and not the other.
                                 goal_ending=lambda: _stored_goal_ending_view(
                                     proj, id, label="Point"))
+        # #16454: normalize snake_case kind aliases AFTER the point label's
+        # guards above have inspected the original spellings, so the live
+        # write, the journaled PointRevised payload and replay all carry the
+        # canonical camelCase property with no stale snake alias.
+        normalize_kind_aliases(props)
         # ⛔ #11702 (review cycle 12, P2): THIS is the THIRD writer that moves a
         # belief pair, and it was the one that left the `n.confidence` mirror
         # behind. `reject_belief_props` refuses `credibility` and the baseline
@@ -64465,6 +64478,12 @@ class TortoiseSDK:
             _refuse_ending_dropped_by_a_re_mention(
                 proj, id_val, props, label=label,
                 surface=f"create_{label.lower()}")
+        # #16454: collapse snake_case kind aliases onto canonical camelCase
+        # properties after the label-owned guards above have seen the original
+        # spellings (approval gate, lifecycle/carrier guards, and the callers'
+        # #5140 document-kind refusal), so the live write, journaled create
+        # payload and replay agree on one property.
+        normalize_kind_aliases(props)
         # Build event dict. (#2296 review) The ENVELOPE owns `type`: the
         # `**props` splat would otherwise let a caller prop of that name become
         # the type BOTH the live fold and the journal record dispatch on —
@@ -69541,6 +69560,8 @@ class TortoiseSDK:
                     "type='event') — it shadows the nested EventRecorded "
                     "payload and would drop the record's about* links (#8398)")
             eventKind = props.pop("eventKind", None)
+            if eventKind is None:
+                eventKind = props.pop("event_kind", None)
             if not eventKind:
                 # AX Rule 2 (#15144): the bare sentence said what failed and
                 # nothing about what to do. The corrective third part names the
@@ -69749,6 +69770,8 @@ class TortoiseSDK:
                         _wire_about_value(proj, eid, _val, _rel_or_link)
         elif t == "document":
             documentKind = props.pop("documentKind", None)
+            if documentKind is None:
+                documentKind = props.pop("document_kind", None)
             if not documentKind:
                 _doc_kinds = sorted(self._declared_kinds_for_layer("document"))
                 raise ValueError(
@@ -74253,6 +74276,10 @@ class TortoiseSDK:
             _refuse_unpaired_narrative(
                 ev, door="create_source", label="Source",
                 journal_armed=bool(self._event_log_path))
+            # #16454: normalize AFTER the #5140 document-kind guard above and
+            # the approval/narrative gates, so the record-first Source payload
+            # carries canonical camelCase kind properties too.
+            normalize_kind_aliases(ev)
             if "sourceKind" in ev and "kindConceptId" not in ev:
                 _kcid = self._resolve_sdk_kind_concept_id(
                     ev["sourceKind"], table="source",

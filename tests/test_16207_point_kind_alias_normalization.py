@@ -227,6 +227,164 @@ def test_sdk_live_update_normalizes_kind_alias_before_write_and_journal(tmp_path
         assert "object_kind" not in rebuilt
 
 
+def test_live_create_point_normalizes_snake_case_kind_alias(tmp_path) -> None:
+    from contextlib import closing
+
+    from tortoise.sdk import TortoiseSDK
+
+    journal = tmp_path / "events.jsonl"
+    with closing(TortoiseSDK(
+        str(tmp_path / "create_point_alias.db"),
+        event_log_path=str(journal),
+        _skip_embed_warmup=True,
+    )) as sdk:
+        sdk._ensure_type_schemes_seeded()
+        explicit_kind = sdk._create_point(
+            "statement", "explicit kind wins", point_kind="goal", status="live",
+        )
+        canonical_prop = sdk._create_point(
+            "statement", "canonical prop wins",
+            pointKind="goal", point_kind="observation", status="live",
+        )
+        proj = sdk._get_proj()
+
+        def point_props(pid: str) -> dict:
+            rows = proj.g.ro_query(
+                "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                params={"id": pid},
+            ).result_set
+            return rows[0][0] if rows else {}
+
+        for pid, expected_kind in (
+            (explicit_kind["id"], "statement"),
+            (canonical_prop["id"], "goal"),
+        ):
+            props = point_props(pid)
+            assert props.get("pointKind") == expected_kind
+            assert "point_kind" not in props
+            assert props.get("kindConceptId") == resolve_kind_concept_id(
+                expected_kind, table="point")
+
+            journal_events = [
+                e for e in EventLog(str(journal)).read_all()
+                if e.get("type") == "PointAdded"
+                and (e.get("point") or {}).get("id") == pid
+            ]
+            assert len(journal_events) == 1
+            point_state = journal_events[0]["point"]
+            assert point_state.get("pointKind") == expected_kind
+            assert "point_kind" not in point_state
+
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        for pid, expected_kind in (
+            (explicit_kind["id"], "statement"),
+            (canonical_prop["id"], "goal"),
+        ):
+            rebuilt = point_props(pid)
+            assert rebuilt.get("pointKind") == expected_kind
+            assert "point_kind" not in rebuilt
+            assert rebuilt.get("kindConceptId") == resolve_kind_concept_id(
+                expected_kind, table="point")
+
+
+def test_live_update_point_normalizes_snake_case_kind_alias(tmp_path) -> None:
+    from contextlib import closing
+
+    from tortoise.sdk import TortoiseSDK
+
+    journal = tmp_path / "events.jsonl"
+    with closing(TortoiseSDK(
+        str(tmp_path / "update_point_alias.db"),
+        event_log_path=str(journal),
+        _skip_embed_warmup=True,
+    )) as sdk:
+        sdk._ensure_type_schemes_seeded()
+        pid = sdk._create_point("statement", "updatable", status="live")["id"]
+        sdk._update_point(pid, point_kind="goal")
+        proj = sdk._get_proj()
+        goal_cid = resolve_kind_concept_id("goal", table="point")
+        assert goal_cid
+
+        def check(proj_obj) -> None:
+            props = proj_obj.g.ro_query(
+                "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                params={"id": pid},
+            ).result_set[0][0]
+            assert props.get("pointKind") == "goal"
+            assert props.get("kindConceptId") == goal_cid
+            assert "point_kind" not in props
+            assert "kind_concept_id" not in props
+            edges = proj_obj.g.ro_query(
+                "MATCH (p:Point {id:$id})-[:HAS_KIND]->(c:Concept) "
+                "RETURN collect(c.id)",
+                params={"id": pid},
+            ).result_set[0][0]
+            assert edges == [goal_cid]
+
+        check(proj)
+        events = EventLog(str(journal)).read_all()
+        mutation = next(
+            e for e in events
+            if e.get("type") == "PointRevised" and e.get("id") == pid
+        )
+        assert mutation.get("pointKind") == "goal"
+        assert mutation.get("kindConceptId") == goal_cid
+        assert "point_kind" not in mutation
+        assert "kind_concept_id" not in mutation
+
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        check(proj)
+
+
+def test_live_create_entity_normalizes_snake_case_kind_alias(tmp_path) -> None:
+    from contextlib import closing
+
+    from tortoise.sdk import TortoiseSDK
+
+    journal = tmp_path / "events.jsonl"
+    with closing(TortoiseSDK(
+        str(tmp_path / "create_entity_alias.db"),
+        event_log_path=str(journal),
+        _skip_embed_warmup=True,
+    )) as sdk:
+        sdk._ensure_type_schemes_seeded()
+        obj = sdk._create_object(
+            "Alias Object 16454", object_kind="marketing:campaign",
+        )
+        oid = obj["id"]
+        proj = sdk._get_proj()
+
+        def object_props() -> dict:
+            rows = proj.g.ro_query(
+                "MATCH (n:Object {id:$id}) RETURN properties(n)",
+                params={"id": oid},
+            ).result_set
+            return rows[0][0] if rows else {}
+
+        props = object_props()
+        assert props.get("objectKind") == "marketing:campaign"
+        assert "object_kind" not in props
+        kind_cid = props.get("kindConceptId")
+        assert kind_cid
+
+        event = next(
+            e for e in EventLog(str(journal)).read_all()
+            if e.get("type") == "ObjectRegistered" and e.get("id") == oid
+        )
+        assert event.get("objectKind") == "marketing:campaign"
+        # The projection-compat snake key may mirror the canonical value, but
+        # must never retain a stale conflicting alias.
+        if "object_kind" in event:
+            assert event["object_kind"] == "marketing:campaign"
+        assert event.get("kindConceptId") == kind_cid
+
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        rebuilt = object_props()
+        assert rebuilt.get("objectKind") == "marketing:campaign"
+        assert rebuilt.get("kindConceptId") == kind_cid
+        assert "object_kind" not in rebuilt
+
+
 def test_record_projection_prefers_canonical_kind_spelling() -> None:
     stmts = rp.mutations_for(
         {"type": "EntityMutated", "op": "revise", "label": "Point", "id": "pt_16207",
