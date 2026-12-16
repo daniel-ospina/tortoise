@@ -32,6 +32,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from starlette.requests import Request
 
 from tortoise import hosted_api, live_write, record_projection, supabase_control
@@ -486,9 +487,29 @@ def test_record_writer_seeds_explicit_conn_custom_connect_rollback_retry_and_dri
     assert len(replay_calls) == 2
 
     # 3. Custom connect= hook with a fresh graph seeds and honors defer_seed_mark=False.
+    # The hook returns a driver-backed WRAPPER that does not forward `.info`
+    # directly (only through `_raw`), so the identity check must follow it.
     custom_graph = "graph-custom-16502"
-    custom_conn = FakeConnection()
-    custom_conn.info = object()
+
+    class _WrappedConn:
+        def __init__(self, inner):
+            self._raw = inner
+
+        def cursor(self):
+            return self._raw.cursor()
+
+        def commit(self):
+            self._raw.commit()
+
+        def rollback(self):
+            self._raw.rollback()
+
+        def close(self):
+            self._raw.close()
+
+    inner_conn = FakeConnection()
+    inner_conn.info = object()
+    custom_conn = _WrappedConn(inner_conn)
     custom = rw.RecordWriter(dsn=dsn, connect=lambda _dsn: custom_conn)
     third = custom.write(
         [RECORD], org_id=ORG, graph_id=custom_graph,
@@ -731,3 +752,34 @@ def test_hosted_upload_pack_manifest_and_import_bind_record_tenant(
         assert replayed and replayed[-1][0] == ORG and replayed[-1][1] == GRAPH
     finally:
         sdk.close()
+
+
+def test_custom_manifest_link_to_another_installed_tenant_pack_is_emitted() -> None:
+    """A custom manifest may link to a concept declared by ANOTHER installed
+    tenant pack (validation already admits it via the sibling set); the seed
+    event builder resolves that target instead of silently dropping the link."""
+    sibling_yaml = MANIFEST.replace("tenant-ops", "tenant-hr")
+    linking_yaml = MANIFEST.replace(
+        "exactMatch: [tenant-ops:masterAgreement]",
+        "exactMatch: [tenant-ops:masterAgreement, tenant-hr:contract]",
+    )
+    events = seeder.build_custom_manifest_seed_events(
+        yaml.safe_load(linking_yaml),
+        available_manifests={"tenant-hr": sibling_yaml},
+    )
+    contract_id = deterministic_concept_id(
+        "core:objectTypes", "tenant-ops:contract")
+    sibling_id = deterministic_concept_id(
+        "core:objectTypes", "tenant-hr:contract")
+    links = {
+        (e["src_id"], e["tgt_id"], e["rel_type"])
+        for e in events if e["type"] == "ConceptLinked"
+    }
+    assert (contract_id, sibling_id, "EXACT_MATCH") in links
+    emitted_slugs = {
+        e["slug"] for e in events if e["type"] == "ConceptCreated"
+    }
+    assert "tenant-hr:contract" not in emitted_slugs, (
+        "the other installed pack's concept must only be a link target, "
+        "not re-emitted by this manifest's seed"
+    )

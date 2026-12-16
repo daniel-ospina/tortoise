@@ -1139,23 +1139,42 @@ def _concept_seed_event(spec: ConceptSeedSpec) -> dict[str, Any]:
     return ev
 
 
-def build_custom_manifest_seed_events(manifest_data: Mapping[str, Any]) -> list[dict[str, Any]]:
+def build_custom_manifest_seed_events(
+    manifest_data: Mapping[str, Any],
+    *,
+    available_manifests: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """Build SKOS seed events for ONE tenant custom pack manifest (#16502).
 
-    Uses the core + shipped-pack specs as the parent/lookup table so custom
+    Uses the core + shipped-pack specs PLUS every other installed tenant
+    manifest (``available_manifests``) as the parent/lookup table so custom
     concepts can inherit from or link to both core and shipped starter-pack
-    concepts (e.g. ``broader: [dev:issue]`` or ``related: [product-strategy:customer]``),
-    then diffs against that base so ONLY the scheme/concept/link events the
-    custom manifest introduces or customizes are emitted (shipped concepts are
-    never re-emitted).  The shipped-pack rulings are NOT applied to the custom
-    manifest itself — tenant manifests are tenant-authored and must not inherit
-    the shipped catalog's owner-approved overrides.
+    concepts (e.g. ``broader: [dev:issue]`` or ``related: [product-strategy:customer]``)
+    and to another installed tenant pack's concepts, then diffs against that
+    base so ONLY the scheme/concept/link events the custom manifest introduces
+    or customizes are emitted (other packs' concepts are never re-emitted).
+    The shipped-pack rulings are NOT applied to the custom manifest itself —
+    tenant manifests are tenant-authored and must not inherit the shipped
+    catalog's owner-approved overrides.
     """
+    import yaml
+
     ns = str(manifest_data.get("namespace") or "").strip()
     ont = manifest_data.get("ontology")
     if not ns or not isinstance(ont, Mapping):
         return []
     base_specs = _specs_from_pack_manifests()
+    for other_ns, yaml_text in sorted((available_manifests or {}).items()):
+        if other_ns == ns or not isinstance(yaml_text, str):
+            continue
+        try:
+            other_data = yaml.safe_load(yaml_text)
+        except Exception:  # noqa: BLE001, RUF100
+            continue
+        if isinstance(other_data, Mapping):
+            compile_manifest_ontology(
+                other_data, specs=base_specs, apply_shipped_rulings=False,
+            )
     specs = {key: copy.deepcopy(spec) for key, spec in base_specs.items()}
     compile_manifest_ontology(
         manifest_data, specs=specs, apply_shipped_rulings=False,
@@ -1339,9 +1358,22 @@ class _SeedConnectionUnsupported(RuntimeError):
 
 def _has_driver_identity(conn: Any) -> bool:
     try:
-        return getattr(conn, "info", None) is not None
+        if getattr(conn, "info", None) is not None:
+            return True
     except Exception:  # noqa: BLE001, RUF100
         return False
+    # A pool/proxy wrapper may not forward `.info`; follow the common wrapped
+    # handle attributes before refusing, so a legitimate wrapper is not
+    # silently skipped as if it were a unit-test double.
+    for attr in ("_raw", "_conn", "connection"):
+        try:
+            inner = getattr(conn, attr, None)
+            if (inner is not None and inner is not conn
+                    and getattr(inner, "info", None) is not None):
+                return True
+        except Exception:  # noqa: BLE001, RUF100
+            continue
+    return False
 
 _BACKFILL_REL_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("object", "Object", "HAS_KIND", "kind_concept_id"),
@@ -1465,9 +1497,15 @@ def seed_custom_manifest_to_store(
     graph_id: str = "",
     journal: Any = None,
     backfill_relations: bool = True,
+    available_manifests: Mapping[str, str] | None = None,
 ) -> dict[str, int]:
     """Seed ONE custom tenant pack manifest into FalkorDB and/or Postgres (#16502)."""
-    events = build_custom_manifest_seed_events(manifest_data)
+    if record_conn is not None and (not org_id or not graph_id):
+        raise ValueError(
+            "seed_custom_manifest_to_store needs org_id and graph_id for Postgres")
+    events = build_custom_manifest_seed_events(
+        manifest_data, available_manifests=available_manifests,
+    )
     summary = {
         "schemes": sum(1 for e in events if e["type"] == "ConceptSchemeUpserted"),
         "concepts": sum(1 for e in events if e["type"] == "ConceptCreated"),

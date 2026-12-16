@@ -446,6 +446,7 @@ def _seed_tenant_manifest_skos(
     *,
     record_conn: Any | None = None,
     record_tenant: tuple[str, str] | None = None,
+    available_manifests: Mapping[str, str] | None = None,
 ) -> None:
     """Best-effort SKOS Concept seeding for a just-installed tenant manifest (#16502).
 
@@ -472,7 +473,10 @@ def _seed_tenant_manifest_skos(
 
             with _live_write_scope("pack_manifest_seed"):
                 ensure_graph_type_schemes_seeded(proj)
-            seed_custom_manifest_to_store(manifest_data, projection=proj)
+            seed_custom_manifest_to_store(
+                manifest_data, projection=proj,
+                available_manifests=available_manifests,
+            )
         except Exception as exc:  # noqa: BLE001, RUF100
             log.warning(
                 "pack manifest %s: FalkorDB SKOS seeding did not run (%s: %s) "
@@ -507,6 +511,18 @@ def _seed_tenant_manifest_skos(
             and scope[0] and scope[1]):
         org_id, graph_id = scope[0], scope[1]
     else:
+        try:
+            from tortoise import record_writer
+
+            armed = record_writer.record_dsn() is not None
+        except Exception:  # noqa: BLE001, RUF100
+            armed = False
+        if armed:
+            log.warning(
+                "pack manifest %s: Postgres SKOS seeding skipped — no record "
+                "tenant (org_id/graph_id) was resolved for this route",
+                manifest_data.get("namespace"),
+            )
         return
 
     def _apply_record(conn: Any, *, owns_conn: bool) -> None:
@@ -545,6 +561,7 @@ def _seed_tenant_manifest_skos(
             seed_custom_manifest_to_store(
                 manifest_data, record_conn=conn, org_id=org_id,
                 graph_id=graph_id, backfill_relations=True,
+                available_manifests=available_manifests,
             )
             if owns_conn:
                 conn.commit()
@@ -618,6 +635,12 @@ def upsert_tenant_manifest(
     ns = result.namespace
     assert ns is not None
     raw = yaml.safe_load(manifest_yaml)
+    # Other installed tenant manifests + this import's siblings are link
+    # targets for the custom manifest's SKOS edges; exclude this namespace so
+    # it is compiled fresh below.
+    available_manifests = dict(_get_tenant_manifest_yamls(sdk))
+    available_manifests.update(extra_manifests or {})
+    available_manifests.pop(ns, None)
     g = _target_graph(sdk, None)
     lock_graph = _resolved_graph_name(sdk, None)
     sha = _sha256(manifest_yaml)
@@ -655,6 +678,7 @@ def upsert_tenant_manifest(
     # Postgres and the graph cache resolves the custom vocabulary immediately.
     _seed_tenant_manifest_skos(
         sdk, raw, record_conn=record_conn, record_tenant=record_tenant,
+        available_manifests=available_manifests,
     )
     return {"namespace": ns, "version": str(raw.get("version", "0.1.0")),
             "status": status, "source": "custom"}

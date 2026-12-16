@@ -2397,9 +2397,13 @@ class RecordWriter:
             except _SeedConnectionUnsupported as seed_exc:
                 # A generic stub/double (a unit-test fake) has no Postgres
                 # driver identity; provisioning is best-effort, so the write
-                # below (and the replay) proceeds untouched.
-                _logger.debug(
-                    "SKOS Type Scheme seeding skipped for %s/%s: %s",
+                # below (and the replay) proceeds untouched. WARN (not DEBUG)
+                # so a real custom connect= wrapper that hides the driver is
+                # visible instead of a silent seeding skip.
+                _logger.warning(
+                    "SKOS Type Scheme seeding skipped for %s/%s: %s "
+                    "— the write proceeds, but this tenant's core vocabulary "
+                    "stays unseeded until the target exposes its driver connection",
                     org_id, graph_id, seed_exc,
                 )
             except Exception as seed_exc:
