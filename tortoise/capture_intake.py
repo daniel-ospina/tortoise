@@ -1285,12 +1285,18 @@ class IntakeCounters:
     #: parked rows stay parked with no way to tell "nothing due" from "the
     #: re-arm path is broken".
     rearm_failures: int = 0
-    #: When the last item was parked and why. ⛔ The `failed` COUNT alone says a
-    #: turn was parked but never WHY, and the whole point of parking is that a
-    #: human can act on it (#14707 review P1-b: "publish a `failed` count/reason
-    #: on `/health` so the state has a reader").
+    #: When the last item was parked and its CLASS. ⛔ The `failed` COUNT alone
+    #: says a turn was parked but never WHY, and the whole point of parking is
+    #: that a human can act on it (#14707 review P1-b: "publish a `failed`
+    #: count/reason on `/health` so the state has a reader").
+    #: ⛔ A CLASS (curated code + HTTP status), NEVER the raw exception text (#14707
+    #: review F1): `/health` is PUBLIC and this object is process-wide across
+    #: tenants, so a raw message carried a staged path, a graph id, quota figures
+    #: and provider/driver text from whichever tenant failed last. The full text
+    #: is logged server-side; the published field names the class only.
     last_failure_at: float | None = None
-    last_failure_reason: str | None = None
+    last_failure_code: str | None = None
+    last_failure_status: int | None = None
     #: ⛔ THE INCREMENTS ARE NOT ATOMIC WITHOUT THIS (#14707 review): the SAME
     #: object is bumped from the graph-pool threads (`accept` runs inside
     #: `_graph_offload`), from every per-tenant drain thread (`rearm`,
@@ -1307,11 +1313,14 @@ class IntakeCounters:
         with self._lock:
             setattr(self, name, int(getattr(self, name) or 0) + int(n))
 
-    def note_failure(self, reason: str, at: float) -> None:
+    def note_failure(self, code: str | None, at: float, *,
+                     status: int | None = None) -> None:
+        """Record a parked/failed turn by CLASS (code + status), never raw text."""
         with self._lock:
             self.failed += 1
             self.last_failure_at = float(at)
-            self.last_failure_reason = str(reason)[:200]
+            self.last_failure_code = str(code) if code is not None else None
+            self.last_failure_status = int(status) if status is not None else None
 
 
 @dataclass
@@ -1470,7 +1479,9 @@ class CaptureIntake:
         with contextlib.suppress(OSError):
             os.unlink(item.staged_path)
 
-    def fail(self, item: CaptureIntakeItem, error: str) -> str:
+    def fail(self, item: CaptureIntakeItem, error: str, *,
+             failure_code: str | None = None,
+             failure_status: int | None = None) -> str:
         """Requeue with backoff, or park as `failed` past the attempt bound.
 
         Returns the state the item now has, so the caller's log line names the
@@ -1495,7 +1506,8 @@ class CaptureIntake:
         self.store.release(item.item_id, error=error, now=now,
                            next_attempt_at=next_at, terminal=terminal)
         if terminal:
-            self.counters.note_failure(error, now)
+            self.counters.note_failure(failure_code or "attempts_exhausted", now,
+                                       status=failure_status)
             return IntakeState.FAILED.value
         return IntakeState.QUEUED.value
 
@@ -1519,7 +1531,9 @@ class CaptureIntake:
         return IntakeState.QUEUED.value
 
     # ── observability ──────────────────────────────────────────────────────
-    def park(self, item: CaptureIntakeItem, error: str) -> str:
+    def park(self, item: CaptureIntakeItem, error: str, *,
+             failure_code: str | None = None,
+             failure_status: int | None = None) -> str:
         """Park an item as `failed` NOW, on a verdict that cannot change YET.
 
         ⛔ `fail()` exists for the ATTEMPT BOUND; this exists for a refusal that
@@ -1540,7 +1554,8 @@ class CaptureIntake:
         now = float(self.now())
         self.store.release(item.item_id, error=error, now=now,
                            next_attempt_at=None, terminal=True)
-        self.counters.note_failure(error, now)
+        self.counters.note_failure(failure_code or "parked", now,
+                                   status=failure_status)
         return IntakeState.FAILED.value
 
     def has_rows(self) -> bool:

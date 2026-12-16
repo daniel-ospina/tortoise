@@ -1005,7 +1005,8 @@ The body carries
             "intake": {"enabled": true, "accepted": 0, "completed": 0, "failed": 0,
                        "rearmed": 0, "deferred": 0, "enrolled": 0,
                        "rearm_failures": 0,
-                       "last_failure_at": null, "last_failure_reason": null},
+                       "last_failure_at": null, "last_failure_code": null,
+                       "last_failure_status": null},
             "error": null}
 ```
 
@@ -1017,15 +1018,17 @@ saturated box that is accepting turns into the intake reads `refusing: false`, w
 `refusing: true` now means captures are being turned away.
 
 ⛔ **The `intake` block is the other half of the same read.** `accepted`/`completed`/`failed` are
-counters since process start. `failed` carries `last_failure_reason` and `last_failure_at` because a
-count alone never said WHY a turn was parked, and `rearmed` beside it is what proves parking is not
+counters since process start. `failed` carries `last_failure_code` + `last_failure_status` and
+`last_failure_at` because a count alone never said WHY a turn was parked — and the published pair is a
+curated CLASS, never the raw exception message (this block is unauthenticated and process-wide across
+tenants; the full text is in the drain's server-side log line, #14707 review F1) — and `rearmed` beside it is what proves parking is not
 terminal — a row parked on an org condition (quota, recording off) is put back in the queue after
 `CAPTURE_INTAKE_REARM_AFTER_S` (30 min for the first three re-arms, then the single slow tier
 `CAPTURE_INTAKE_REARM_SLOW_AFTER_S`, 6 h — two tiers, measured from `failed_at`, not a doubling curve). `deferred` counts
 conditions requeued WITHOUT spending an attempt (a busy box, not a broken item) and `enrolled` counts
 accepted turns recovered from the staging volume by the recovery pass — a non-zero `enrolled` means a
 queue index was lost (a rebuild, a restart) and the bodies rebuilt it. A parked turn is also answerable
-per tenant at the `status_url` the `202` returned (`extraction.phase: "failed"` with the reason
+per tenant at the `status_url` the `202` returned (`extraction.phase: "failed"` with a scrubbed reason
 and `extraction.next_attempt_after_s` computed from the row's own re-arm tier and `failed_at`).
 `rearm_failures` counts re-arm passes that could NOT read the store: `rearmed: 0` alone cannot
 tell "nothing was due" from "the re-arm path is broken", and `failed` counts parked TURNS,

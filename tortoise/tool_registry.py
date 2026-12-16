@@ -1540,8 +1540,9 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_create_edge",
         id="surface.create_edge",
         description="Create a typed structural edge between two entities. "
-                    "Relation: performs, produces, uses, memberOf, ownedBy, managedBy, "
-                    "about*, related, dependsOn, etc. Operator-less per the reification "
+                    "Relation: performs, produces, uses (aliased to access(read), "
+                    "stored as access), memberOf, ownedBy, managedBy, about*, related, "
+                    "dependsOn, etc. Operator-less per the reification "
                     "rule (v3.5 §8) — lazy promotion via operator_action when mitigation "
                     "is needed. Returns {edge, created, nudges}, plus "
                     "relation_declaration and warnings[] when the packs declare no "

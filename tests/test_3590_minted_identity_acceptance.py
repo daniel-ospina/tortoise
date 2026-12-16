@@ -867,7 +867,7 @@ def test_a_bare_mention_mints_nothing_and_drops_its_link(sdk):
                 "MATCH (e:Event {eventId:'ev-registered'})-[:produces]->(o:Object) "
                 "RETURN o.id").result_set},
             "uses": {r[0] for r in proj.g.query(
-                "MATCH (e:Event {eventId:'ev-registered'})-[:uses]->(o:Object) "
+                "MATCH (e:Event {eventId:'ev-registered'})-[:access]->(o:Object) "
                 "RETURN o.id").result_set},
         }
 
@@ -1290,7 +1290,7 @@ def test_a_mention_of_a_superseded_name_does_not_mint_an_incarnation(sdk):
 
     # 3. The link was DROPPED (recorded), never fabricated onto a ghost.
     assert proj.g.query(
-        "MATCH (e:Event {eventId:'ev-after-retire'})-[:uses]->(o) "
+        "MATCH (e:Event {eventId:'ev-after-retire'})-[:access]->(o) "
         "RETURN o.id").result_set == [], (
         "the attribution edge was wired to an entity the record never named")
 

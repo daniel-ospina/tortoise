@@ -18167,6 +18167,59 @@ class TortoiseSDK:
             with contextlib.suppress(Exception):
                 conn.close()
 
+    @contextlib.contextmanager
+    def _scoped_pg_record(self, org_id: str):
+        """One tenant-scoped Postgres record connection + cursor per read scope (#16461).
+
+        Inside :meth:`_truth_snapshot_scope` the first caller borrows the
+        connection and installs the tenant scope ONCE; later readers in the same
+        scope reuse the same ``(conn, cur)`` so the scope prologue
+        (``set_config`` + role-posture verify) runs once per call rather than
+        once per reader. Outside a scope (and for a mismatched tenant inside
+        one) it borrows an ephemeral scoped connection and closes it on exit.
+        """
+        stack = getattr(self, "_pg_scope_stack", None)
+        holder = stack[-1] if stack else None
+        if holder is not None and holder.get("conn") is not None:
+            if holder.get("org_id") == org_id:
+                yield holder["conn"], holder["cur"]
+                return
+            with self._open_pg_record() as conn:
+                from . import record_projection
+
+                cur = record_projection.scope_connection(conn, org_id)
+                try:
+                    yield conn, cur
+                finally:
+                    with contextlib.suppress(Exception):
+                        cur.close()
+            return
+        if holder is not None:
+            from . import record_projection, record_serve
+
+            conn = record_serve.open_record()
+            holder["conn"] = conn
+            try:
+                cur = record_projection.scope_connection(conn, org_id)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    conn.close()
+                holder["conn"] = None
+                raise
+            holder["cur"] = cur
+            holder["org_id"] = org_id
+            yield conn, cur
+            return
+        with self._open_pg_record() as conn:
+            from . import record_projection
+
+            cur = record_projection.scope_connection(conn, org_id)
+            try:
+                yield conn, cur
+            finally:
+                with contextlib.suppress(Exception):
+                    cur.close()
+
     def _mark_cache_skipped_write(self) -> None:
         """Durably mark that this journal holds writes skipped from FalkorDB (#16385)."""
         log = self._get_event_log() if getattr(self, "_event_log_path", None) else None
@@ -18494,16 +18547,36 @@ class TortoiseSDK:
         each one re-walked and re-parsed the whole journal. The holder lives
         only for the duration of the call, so a later journal append is still
         seen by the next read — no cross-call cache.
+
+        #16461: the same scope also owns ONE tenant-scoped Postgres record
+        connection + cursor (``_pg_scope_stack``), closed in ``finally`` on
+        every exit path, so the four readers share a single open/scope/set_config
+        instead of opening a pooled connection per reader.
         """
         stack = getattr(self, "_journal_snapshot_stack", None)
         if stack is None:
             stack = []
             self._journal_snapshot_stack = stack
+        pg_stack = getattr(self, "_pg_scope_stack", None)
+        if pg_stack is None:
+            pg_stack = []
+            self._pg_scope_stack = pg_stack
+        pg_holder = {"conn": None, "cur": None, "org_id": None}
+        pg_stack.append(pg_holder)
         stack.append({})
         try:
             yield
         finally:
             stack.pop()
+            pg_stack.pop()
+            cur = pg_holder.get("cur")
+            if cur is not None:
+                with contextlib.suppress(Exception):
+                    cur.close()
+            conn = pg_holder.get("conn")
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    conn.close()
 
     def _journal_truth_snapshot(self) -> dict:
         """Fold the configured JSONL journal into a bounded read-only snapshot.
@@ -18795,10 +18868,7 @@ class TortoiseSDK:
         kind, scope = source
         if kind == "pg":
             org_id, graph_id = scope
-            from . import record_projection
-
-            with self._open_pg_record() as conn:
-                cur = record_projection.scope_connection(conn, org_id)
+            with self._scoped_pg_record(org_id) as (_conn, cur):
                 cur.execute(
                     "SELECT coalesce(id, event_id), event_kind, ended_at "
                     "FROM public.event "
@@ -18866,10 +18936,7 @@ class TortoiseSDK:
         ended = False
         if kind == "pg":
             org_id, graph_id = scope
-            from . import record_projection
-
-            with self._open_pg_record() as conn:
-                cur = record_projection.scope_connection(conn, org_id)
+            with self._scoped_pg_record(org_id) as (_conn, cur):
                 cur.execute(
                     "SELECT coalesce(id, event_id), event_kind, ended_at "
                     "FROM public.event "
@@ -19148,7 +19215,14 @@ class TortoiseSDK:
         }
 
     def _record_scenario_overlay(self, seed_ids) -> dict | None:
-        """Hydrate the bounded EP scenario neighborhood read-only (#16404)."""
+        """Hydrate the bounded EP scenario neighborhood read-only (#16404).
+
+        #16461: all node hydration is batched per label through
+        ``record_serve.read_nodes_batch`` on ONE tenant-scoped connection and
+        cursor (shared with the other truth-store readers by
+        :meth:`_truth_snapshot_scope`), instead of a per-key ``_read_any`` loop
+        issuing one query per label/fallback per key.
+        """
         source = self._truth_store_source()
         if source is None:
             return None
@@ -19164,51 +19238,148 @@ class TortoiseSDK:
                 snap.get("edges") or [], aliases=snap.get("aliases") or {},
             )
         org_id, graph_id = scope
-        from . import record_projection, record_serve
+        from . import record_serve
 
         nodes: dict[str, dict] = {}
         labels: dict[str, str] = {}
         relations: list[dict] = []
-        with self._open_pg_record() as conn:
-            cur = record_projection.scope_connection(conn, org_id)
+        probe_order = ("Point", "Subject", "Object", "Event", "Source")
+        probed: dict[str, set[str]] = {}
+        source_fallback_probed: set[str] = set()
+        lifecycle_cache = {"loaded": False, "events": ()}
 
-            def _read_any(key):
-                if not isinstance(key, str) or not key or key in nodes:
+        with self._scoped_pg_record(org_id) as (conn, cur):
+
+            def _lifecycle_events_once():
+                if not lifecycle_cache["loaded"]:
+                    from .cache_projection import _lifecycle_events
+
+                    lifecycle_cache["events"] = _lifecycle_events(
+                        cur, org_id=org_id, graph_id=graph_id)
+                    lifecycle_cache["loaded"] = True
+                return lifecycle_cache["events"]
+
+            def _bind_node(key, label, props):
+                if key in nodes:
                     return nodes.get(key)
-                for label in ("Point", "Subject", "Object", "Event", "Source"):
-                    props = record_serve.read_node(
-                        conn, org_id=org_id, graph_id=graph_id,
-                        label=label, key=key,
+                if not isinstance(props, dict) or not props:
+                    return None
+                p = dict(props)
+                p.setdefault("id", key)
+                if label == "Event":
+                    p.setdefault("eventId", p["id"])
+                nodes[key] = p
+                labels[key] = label
+                for alias in (p.get("id"), p.get("eventId"),
+                              p.get("name")
+                              if label in ("Object", "Subject") else None):
+                    if (isinstance(alias, str) and alias
+                            and alias not in nodes):
+                        nodes[alias] = p
+                        labels[alias] = label
+                return p
+
+            def _batch_read(label, keys_in):
+                from .cache_projection import EVENT_STREAM_FOLDS
+
+                lifecycle = (_lifecycle_events_once()
+                             if label in EVENT_STREAM_FOLDS else None)
+                return record_serve.read_nodes_batch(
+                    conn, org_id=org_id, graph_id=graph_id, label=label,
+                    keys=keys_in, cur=cur, lifecycle_events=lifecycle,
+                )
+
+            def _hydrate_keys(key_hints):
+                # Pass 1: hinted labels from relation rows, batched per label.
+                hinted: dict[str, set[str]] = {}
+                for key, hints in key_hints.items():
+                    if not isinstance(key, str) or not key or key in nodes:
+                        continue
+                    for label in hints:
+                        if label not in probe_order:
+                            continue
+                        if label in probed.get(key, ()):
+                            continue
+                        hinted.setdefault(label, set()).add(key)
+                for label in probe_order:
+                    group = hinted.get(label)
+                    if not group:
+                        continue
+                    todo = sorted(
+                        k for k in group
+                        if k not in nodes
+                        and label not in probed.get(k, ())
                     )
-                    if label == "Source" and props is None:
-                        cur.execute(
-                            "SELECT node_key FROM public.source "
-                            "WHERE org_id = %s AND graph_id = %s "
-                            "AND (url = %s OR id = %s) LIMIT 1",
-                            (org_id, graph_id, key, key),
-                        )
-                        srow = cur.fetchone()
-                        if srow and srow[0]:
-                            props = record_serve.read_node(
-                                conn, org_id=org_id, graph_id=graph_id,
-                                label="Source", key=srow[0],
-                            )
-                    if isinstance(props, dict) and props:
-                        p = dict(props)
-                        p.setdefault("id", key)
-                        if label == "Event":
-                            p.setdefault("eventId", p["id"])
-                        nodes[key] = p
-                        labels[key] = label
-                        for alias in (p.get("id"), p.get("eventId"),
-                                      p.get("name")
-                                      if label in ("Object", "Subject") else None):
-                            if (isinstance(alias, str) and alias
-                                    and alias not in nodes):
-                                nodes[alias] = p
-                                labels[alias] = label
-                        return p
-                return None
+                    if not todo:
+                        continue
+                    for k in todo:
+                        probed.setdefault(k, set()).add(label)
+                    batch = _batch_read(label, todo)
+                    for k in todo:
+                        if k in nodes:
+                            continue
+                        _bind_node(k, label, batch.get(k))
+                # Pass 2: remaining uncached keys, fixed legacy label priority.
+                for label in probe_order:
+                    todo = sorted(
+                        k for k in key_hints
+                        if isinstance(k, str) and k and k not in nodes
+                        and label not in probed.get(k, ())
+                    )
+                    if not todo:
+                        continue
+                    for k in todo:
+                        probed.setdefault(k, set()).add(label)
+                    batch = _batch_read(label, todo)
+                    for k in todo:
+                        if k in nodes:
+                            continue
+                        _bind_node(k, label, batch.get(k))
+                # Pass 3: batched Source url/id fallback for keys that missed
+                # every label probe (one query for the whole miss set).
+                missing = sorted(
+                    k for k in key_hints
+                    if isinstance(k, str) and k and k not in nodes
+                    and "Source" in probed.get(k, ())
+                    and k not in source_fallback_probed
+                )
+                if not missing:
+                    return
+                for k in missing:
+                    source_fallback_probed.add(k)
+                missing_set = set(missing)
+                cur.execute(
+                    "SELECT node_key, url, id FROM public.source "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND (url = ANY(%s) OR id = ANY(%s))",
+                    (org_id, graph_id, missing, missing),
+                )
+                key_to_node_key: dict[str, str] = {}
+                for srow in cur.fetchall():
+                    if not srow:
+                        continue
+                    if isinstance(srow, Mapping):
+                        node_key = srow.get("node_key")
+                        url = srow.get("url")
+                        sid = srow.get("id")
+                    else:
+                        node_key = srow[0] if len(srow) > 0 else None
+                        url = srow[1] if len(srow) > 1 else None
+                        sid = srow[2] if len(srow) > 2 else None
+                    if not isinstance(node_key, str) or not node_key:
+                        continue
+                    for field in (url, sid):
+                        if (isinstance(field, str) and field in missing_set
+                                and field not in key_to_node_key):
+                            key_to_node_key[field] = node_key
+                if not key_to_node_key:
+                    return
+                node_keys = sorted(set(key_to_node_key.values()))
+                batch = _batch_read("Source", node_keys)
+                for k in sorted(key_to_node_key):
+                    if k in nodes:
+                        continue
+                    _bind_node(k, "Source", batch.get(key_to_node_key[k]))
 
             def _fetch_relations(sql, params):
                 cur.execute(sql, params)
@@ -19231,6 +19402,18 @@ class TortoiseSDK:
                     })
                 return out
 
+            def _collect_hints(rels, key_hints):
+                for r in rels:
+                    for end, lbl_key in (("src", "src_label"),
+                                         ("tgt", "tgt_label")):
+                        k = r.get(end)
+                        if not isinstance(k, str) or not k:
+                            continue
+                        key_hints.setdefault(k, set())
+                        lbl = r.get(lbl_key)
+                        if isinstance(lbl, str) and lbl in probe_order:
+                            key_hints[k].add(lbl)
+
             incident = _fetch_relations(
                 "SELECT rel_type, src_label, src_key, tgt_label, tgt_key, "
                 "       idx, direction, weight, label, confidence "
@@ -19242,13 +19425,9 @@ class TortoiseSDK:
                 (org_id, graph_id, seeds, seeds),
             )
             relations.extend(incident)
-            keys_to_read = set(seeds)
-            for r in incident:
-                for k in (r["src"], r["tgt"]):
-                    if isinstance(k, str) and k:
-                        keys_to_read.add(k)
-            for k in sorted(keys_to_read):
-                _read_any(k)
+            key_hints: dict[str, set[str]] = {s: set() for s in seeds}
+            _collect_hints(incident, key_hints)
+            _hydrate_keys(key_hints)
 
             operator_ids: set[str] = set()
             for r in incident:
@@ -19271,10 +19450,7 @@ class TortoiseSDK:
                     (org_id, graph_id, opids),
                 )
                 relations.extend(op_rels)
-                for r in op_rels:
-                    for k in (r["src"], r["tgt"]):
-                        if isinstance(k, str) and k:
-                            keys_to_read.add(k)
+                _collect_hints(op_rels, key_hints)
                 cur.execute(
                     "SELECT src_key, tgt_key FROM public.relation "
                     "WHERE org_id = %s AND graph_id = %s "
@@ -19295,18 +19471,18 @@ class TortoiseSDK:
                         "idx": 0, "direction": None, "weight": None,
                         "label": None, "confidence": None,
                     })
-                    keys_to_read.add(tgt_key)
-                for k in sorted(keys_to_read):
-                    _read_any(k)
+                    key_hints.setdefault(tgt_key, set()).add("Point")
+                _hydrate_keys(key_hints)
         return self._shape_scenario_overlay(
             seeds, nodes, labels, relations, aliases={},
         )
 
-    def _record_rank_one_hop(self, menu_ids) -> list[str]:
-        """One-hop non-operator claim ids connected to *menu_ids* in truth store."""
+    def _record_rank_one_hop_and_overlay(self, menu_ids
+                                         ) -> tuple[list[str], dict | None]:
+        """One-hop non-operator claim ids plus the overlay they were read from (#16461)."""
         overlay = self._record_scenario_overlay(menu_ids)
         if not overlay:
-            return []
+            return [], overlay
         menu = {str(m) for m in menu_ids if isinstance(m, str)}
         nodes = overlay.get("nodes") or {}
         out: list[str] = []
@@ -19325,7 +19501,11 @@ class TortoiseSDK:
                 iso = cprops.get("is_operator")
                 if iso is None or iso is False:
                     out.append(cid)
-        return out
+        return out, overlay
+
+    def _record_rank_one_hop(self, menu_ids) -> list[str]:
+        """One-hop non-operator claim ids connected to *menu_ids* in truth store."""
+        return self._record_rank_one_hop_and_overlay(menu_ids)[0]
 
     def _lookup_active_mitigation_in_record(self, op_id: str) -> list[list[str]]:
         """Return ``[[mid]]`` for a live (non-terminal) mitigation on *op_id* in the truth store (#16385)."""
@@ -39647,6 +39827,10 @@ class TortoiseSDK:
                         })
         else:
             rel = conn["relation"]
+            if isinstance(rel, str) and rel == "uses":
+                # #15674: `uses` is an alias of `access(read)`, accepted here
+                # and normalised to `access` on write (no separate :uses edge).
+                rel = "access"
             from .projection.edges import _VALID_EDGE_PREDICATES
             if rel != "extractedFrom" and rel not in _VALID_EDGE_PREDICATES:
                 violations.append({
@@ -43717,6 +43901,9 @@ class TortoiseSDK:
                 ids["connections"].append(oid)
             else:
                 rel = conn["relation"]
+                if rel == "uses":
+                    # #15674: alias of `access(read)` — stored as `access`.
+                    rel = "access"
                 if rel == "extractedFrom":
                     # (Point)-[:extractedFrom]->(Source) — MERGE-based, so
                     # re-ingest is safe. Source side resolves by url/ref.
@@ -45464,7 +45651,7 @@ class TortoiseSDK:
                 f"Cannot file human approval: Points {missing} do not exist or are operators"
             )
 
-        # #16385 fail-closed: `(Event)-[:uses]->(Source)` is not record-addressable
+        # #16385 fail-closed: `(Event)-[:access]->(Source)` (alias of `uses`) is not record-addressable
         # on `DirectEdgeCreated`, so a `:Source` artifact cannot commit its `uses`
         # provenance link into the truth store alone. Refuse BEFORE step 4 so no
         # orphaned `humanApproval` Event lands in the record.
@@ -45485,7 +45672,7 @@ class TortoiseSDK:
         if _cache_denial is not None:
             _prov_edges: list[tuple[str, str, str, str, str]] = [
                 ("performs", approver_id, "Subject", event_id, "Event"),
-                ("uses", event_id, "Event", artifact_id, "Object"),
+                ("access", event_id, "Event", artifact_id, "Object"),
             ]
             for pid in point_ids:
                 _prov_edges.append(
@@ -45508,7 +45695,7 @@ class TortoiseSDK:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
         else:
             proj.create_edge(approver_id, event_id, "performs")
-            proj.create_edge(event_id, artifact_id, "uses")
+            proj.create_edge(event_id, artifact_id, "access")
             for pid in point_ids:
                 proj.create_about_edge(event_id, pid, "aboutPoint")
 
@@ -45667,7 +45854,9 @@ class TortoiseSDK:
             # IMPL/NAND operator (one hop). Nothing is expanded beyond that — the
             # scenario clamps everything outside its scope to the belief the graph
             # already commits, which is exactly "hold the boundary still".
-            interior = list(dict.fromkeys(menu))
+            base_interior = list(dict.fromkeys(menu))
+            interior = list(base_interior)
+            _menu_overlay = None
             if menu:
                 for row in proj.g.ro_query(
                     "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
@@ -45679,11 +45868,17 @@ class TortoiseSDK:
                 ).result_set:
                     if row[0] and row[0] not in interior:
                         interior.append(row[0])
-                for _cid in self._record_rank_one_hop(menu):
+                _one_hop, _menu_overlay = (
+                    self._record_rank_one_hop_and_overlay(menu)
+                )
+                for _cid in _one_hop:
                     if _cid and _cid not in interior:
                         interior.append(_cid)
 
-            _scenario_overlay = self._record_scenario_overlay(interior)
+            if _menu_overlay is not None and interior == base_interior:
+                _scenario_overlay = _menu_overlay
+            else:
+                _scenario_overlay = self._record_scenario_overlay(interior)
             scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}
@@ -74074,7 +74269,18 @@ class TortoiseSDK:
                 # spelling another Source now claims. Two unregistered owners
                 # of one URL stay ambiguous rather than minting a third.
                 from tortoise.projection.entities import _resolve_source_stub
-                source, _, _, _ = _resolve_source_stub(graph, url, registration=True)
+                resolved_url = url
+                # An ID spelling resolves through the recorded owner's URL, and
+                # must never claim a different resident owner (#16455).
+                if url.startswith(SOURCE_ID_PREFIX):
+                    row = self._record_source_for_url(url, allow_id=True)
+                    if row:
+                        stored = normalize_source_url(row["url"])
+                        live = resolve_source(graph, url)
+                        if live.exists and normalize_source_url(live.url) != stored:
+                            raise ValueError("Source ID conflicts with a registered URL")
+                        resolved_url = stored
+                source, _, _, _ = _resolve_source_stub(graph, resolved_url, registration=True)
                 if not source.id:
                     raise ValueError("Ambiguous Source URL")
                 return source, None
@@ -74110,12 +74316,14 @@ class TortoiseSDK:
                 raise ValueError("Source identity changed during resolution")
             yield current
 
-    def _record_source_for_url(self, url: str, *, allow_id=False):
+    def _record_source_for_url(self, url: str, *, allow_id=False, id_only=False):
         """Resolve an evicted registration in the same scope as the writer.
 
         A newly minted local ID need not be the record's key. A canonical
         URL may also be ambiguous on a legacy store. The anchored reader
-        rejects a second row rather than changing either Source.
+        rejects a second row rather than changing either Source. ``id_only``
+        looks up the identity key alone, so an opaque ID spelling that also
+        equals another row's URL cannot address the wrong owner (#16455).
         """
         from contextlib import closing
 
@@ -74129,9 +74337,11 @@ class TortoiseSDK:
         if not tenant:
             return None
         with closing(open_record()) as conn:
-            row = _read_row(conn, org_id=tenant[0], graph_id=tenant[1], table="source",
-                            key_column="canonical_url", key=normalize_source_url(url))
-            if not row and allow_id:
+            row = None
+            if not id_only:
+                row = _read_row(conn, org_id=tenant[0], graph_id=tenant[1], table="source",
+                                key_column="canonical_url", key=normalize_source_url(url))
+            if not row and (allow_id or id_only):
                 row = _read_row(conn, org_id=tenant[0], graph_id=tenant[1], table="source",
                                 key_column="node_key", key=url)
             return row
@@ -74184,7 +74394,7 @@ class TortoiseSDK:
             # (`update_knowledge`); the recorded owner id still addresses the
             # row. `_resolve_source_stub` supplies that id from the Meta pin
             # even when the cache node is evicted (#16378).
-            prior = self._record_source_for_url(source.id, allow_id=True)
+            prior = self._record_source_for_url(source.id, id_only=True)
         if not prior:
             return source, kind, concept, ingested, None
 
@@ -74801,8 +75011,10 @@ class TortoiseSDK:
 
         Writes ``credibilityTier`` only; never touches ``sourceKind`` (legacy
         type strings are preserved). Mirrors to ``sourceKind`` when it is
-        already a tier-form (keeps the dual-write invariant). Dirty-marks the
-        inheritance gate + clears the reliability cache.
+        already a tier-form (keeps the dual-write invariant) and moves that
+        tier's inferred Concept with it (#16455), preserving any explicit
+        non-tier ``kindConceptId``. Dirty-marks the inheritance gate + clears
+        the reliability cache.
         """
         from tortoise.source_credibility import TIER_PRIORS, canonical_tier
 
@@ -74814,6 +75026,21 @@ class TortoiseSDK:
                 f"(gold/high/medium/low/unverified)"
             )
         proj = self._get_proj()
+
+        def _tier_concept_state(skind, concept):
+            """Mirror a tier-form sourceKind's tier-default Concept (#16455)."""
+            if skind not in TIER_PRIORS:
+                return {}
+            old_cid = proj._resolve_live_kind_concept_id(
+                skind, entity_label="Source", fallback_to_other=False)
+            if isinstance(concept, str) and concept.strip() and concept != old_cid:
+                return {}
+            new_cid = proj._resolve_live_kind_concept_id(
+                tier, entity_label="Source", fallback_to_other=False)
+            if isinstance(new_cid, str) and new_cid.strip():
+                return {"kindConceptId": new_cid.strip()}
+            return {}
+
         with self._locked_source(url) as source:
             _tier_denial = _published_cache_fold_denial()
             if _tier_denial is not None:
@@ -74843,6 +75070,7 @@ class TortoiseSDK:
                 state: dict = {"credibilityTier": tier}
                 if skind in TIER_PRIORS:
                     state["sourceKind"] = tier
+                    state.update(_tier_concept_state(skind, concept))
                 seed = {"url": url, "sourceKind": skind, "kindConceptId": concept, "ingestedAt": ingested}
                 committed = self._journal_entity_mutation(
                     "Source", source_id, "revise", state=state, provenance={"source_trust": seed})
@@ -74866,9 +75094,7 @@ class TortoiseSDK:
             state = {"credibilityTier": tier}
             if skind in TIER_PRIORS:
                 state["sourceKind"] = tier
-            # As in the legacy setter, trust changes the tier fields
-            # only. An assigned Concept may equal an intermediate tier's
-            # default. Equality cannot establish that it was inferred.
+                state.update(_tier_concept_state(skind, concept))
             # A Point's extractedFrom may be the only creator. Include the
             # identity needed to materialize that stub before replaying the
             # patch, without overwriting a registered Source's metadata.
@@ -76109,10 +76335,11 @@ class TortoiseSDK:
         it is not an SDK method.)
 
         ``relation`` must be one of the typed structural relations:
-        performs, produces, uses, authoredBy, ownedBy, managedBy, hasMember,
-        holdsRole, memberOf, reportsTo, participatesIn, consideredIn, hasPart,
-        related, dependsOn, references, wasDerivedFrom, aboutSubject,
-        aboutObject, aboutEvent, aboutDocument, aboutSource, aboutAction
+        performs, produces, access (alias: uses), authoredBy, ownedBy,
+        managedBy, hasMember, holdsRole, memberOf, reportsTo, participatesIn,
+        consideredIn, hasPart, related, dependsOn, references, wasDerivedFrom,
+        aboutSubject, aboutObject, aboutEvent, aboutDocument, aboutSource,
+        aboutAction
         (``from``/``to`` are Python keywords — mapped to from_id/to_id).
 
         ``consideredIn`` (#15147 S4) is the decision menu —
@@ -76193,6 +76420,10 @@ class TortoiseSDK:
         _canonical = self._canonical_relation_spelling(relation)
         if _canonical:
             relation = _canonical
+        # #15674 (owner decision 2026-12-10): `uses` is an alias of
+        # `access(read)`, never a second edge type.
+        if relation == "uses":
+            relation = "access"
         if relation == "hasMember":
             # ⛔ #15195: MEMBERSHIP HAS ONE WRITER. A bare `hasMember` edge here
             # is invisible to the set fold — it would produce a set that HAS edges,

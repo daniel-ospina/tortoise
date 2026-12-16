@@ -677,7 +677,10 @@ _EDGE_PREDICATES: dict[str, tuple[str, ...]] = {
     "selectedIn": ("tortoise:selectedIn",),
     "realises": ("tortoise:realises",),
     "serves": ("tortoise:serves",),
-    "access": ("tortoise:access",),
+    # #15674: `uses` is an alias of `access(read)` and stored as `access`,
+    # so the PROV-O alignment `uses` carried (`prov:used` / `schema:instrument`)
+    # rides the canonical spelling too.
+    "access": ("prov:used", "schema:instrument", "tortoise:access"),
     "BROADER": ("skos:broader",),
     "CONCEPT_BROADER": ("skos:broader",),
     "RELATED": ("skos:related",),

@@ -366,8 +366,10 @@ def test_exhausted_item_is_parked_failed_and_stays_listable(stage_root):
     assert store.depth() == 0, "a failed item is not queued work any more"
     assert q.next_item() is None, "nor may it be parked-and-claimable at once"
     assert q.stats()["failed"] == 1
-    # The reader the review asked for: WHY the last one parked.
-    assert q.counters.last_failure_reason == "still broken"
+    # The reader the review asked for: WHY the last one failed — a CLASS, not
+    # the raw error message (#14707 review F1: `/health` is public).
+    assert q.counters.last_failure_code == "attempts_exhausted"
+    assert q.counters.last_failure_status is None
 
 
 def test_a_parked_item_is_RE_ARMED_after_its_backoff(stage_root):
