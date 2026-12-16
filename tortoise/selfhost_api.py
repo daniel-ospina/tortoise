@@ -13,6 +13,7 @@ hybrid search, EP dreaming.
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import os
@@ -57,6 +58,9 @@ class CreatePointRequest(BaseModel):
     # one it already has (with a logged warning) otherwise — never a silent
     # drop.
     credibility: str | int | float | None = None
+    # #13173 Step 2 (owner-approved 2026-12-16): optional idempotency key,
+    # also accepted via the X-Idempotency-Key header.
+    idempotency_key: str | None = Field(default=None, max_length=255)
 
     @field_validator("kind")
     @classmethod
@@ -290,9 +294,48 @@ def _point_out(result: dict) -> dict:
 
 
 @router.post("/points", response_model=PointResponse, dependencies=[Depends(_require_key)])
-async def create_point(body: CreatePointRequest):
+async def create_point(
+    body: CreatePointRequest,
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
+):
     """Create a Point in the self-host graph (registry: POST /v1/points)."""
+    from tortoise.write_idempotency import (
+        IdempotencyInFlight,
+        fingerprint_for_write,
+        normalize_idempotency_key,
+    )
+    from tortoise.write_idempotency import (
+        open_store as _open_write_idem_store,
+    )
     sdk = _sdk()
+    try:
+        _idem_key = normalize_idempotency_key(
+            body.idempotency_key or x_idempotency_key)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    _idem_fp = ""
+    _idem_store = None
+    _idem_acquired = False
+    if _idem_key:
+        _idem_fp = fingerprint_for_write(
+            org_id="selfhost",
+            graph_id=str(getattr(sdk, "_graph_name", None)
+                         or getattr(sdk, "_namespace", None)
+                         or "selfhost"),
+            operation="rest.selfhost.create_point",
+            idempotency_key=_idem_key)
+        _idem_store = _open_write_idem_store()
+        try:
+            _idem_state, _stored = await asyncio.to_thread(
+                _idem_store.acquire, _idem_fp)
+        except IdempotencyInFlight:
+            raise HTTPException(
+                status_code=409,
+                detail="another request with this idempotency_key is still in flight",
+            ) from None
+        if _idem_state == "resolved":
+            return _point_out(_stored)
+        _idem_acquired = True
     try:
         # #4032/#1088: forward caller confidence/authoredBy/credibility as
         # props — only when supplied (a None would stamp a null property).
@@ -311,8 +354,13 @@ async def create_point(body: CreatePointRequest):
             **_author_props,
         )
     except Exception as e:  # noqa: BLE001, F841, RUF100
+        if _idem_acquired:
+            await asyncio.to_thread(_idem_store.release, _idem_fp)
         _logger.exception("selfhost create_point failed")
         raise HTTPException(status_code=500, detail="Internal error")  # noqa: B904
+    if _idem_acquired:
+        await asyncio.to_thread(_idem_store.confirm, _idem_fp, result)
+        _idem_acquired = False
     return _point_out(result)
 
 

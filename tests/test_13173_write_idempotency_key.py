@@ -1,0 +1,307 @@
+"""#13173 Step 2 — optional write-surface idempotency keys.
+
+Owner-approved 2026-12-16 (`#13173#issuecomment-7775963781`), additive on:
+``tortoise_create_point``, ``tortoise_link_entities`` and REST
+``POST /v1/points`` (body field or ``X-Idempotency-Key`` header).
+
+Contract pinned here:
+* a replay carrying the same key returns the original id/result and mints no
+  second Point / Operator (even with ``dedup=False`` or on the operator arm,
+  which has no dedup of its own);
+* concurrent overlapping keyed writes produce ONE node/operator, never two;
+* unkeyed calls preserve 100% of the previous behaviour (distinct unkeyed
+  operators are never folded together);
+* the REST door honours both the body field and the header;
+* ``_write_retry_safety`` marks a keyed write retry-safe only when an explicit
+  key is supplied to a handler that accepts one.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from unittest import mock
+
+import pytest
+
+from tortoise import mcp_server as mcp
+from tortoise.embeddings import EMBEDDING_DIM
+from tortoise.sdk import TortoiseSDK
+
+_EMBED_PATCH = "tortoise.embeddings.compute_embedding"
+_DIM = EMBEDDING_DIM if isinstance(EMBEDDING_DIM, int) else 384
+
+
+def _embed(text: str, max_tokens: int = 512):
+    return [float(len(text) % 97)] + [0.25] * (_DIM - 1)
+
+
+def _point_count(sdk: TortoiseSDK) -> int:
+    return int(sdk.graph_overview(section="structure")["total"])
+
+
+def _operator_count(sdk: TortoiseSDK) -> int:
+    return int(sdk.graph_overview(section="structure")["operators"])
+
+
+@pytest.fixture
+def mcp_sdk(tmp_path, monkeypatch):
+    """Real embedded SDK behind the MCP handlers, isolated ledger + stdio mode."""
+    monkeypatch.setenv("TORTOISE_WRITE_IDEMPOTENCY_DIR", str(tmp_path / "idem"))
+    monkeypatch.setenv("TORTOISE_API_KEY", "")
+    token = mcp._transport_mode.set("stdio")
+    try:
+        with mock.patch(_EMBED_PATCH, _embed):
+            sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+            monkeypatch.setattr(mcp, "_get_org_sdk", lambda: sdk)
+            monkeypatch.setattr(
+                mcp, "_maybe_onboarding_auto_complete", lambda **kw: None)
+            try:
+                yield sdk
+            finally:
+                sdk.close()
+    finally:
+        mcp._transport_mode.reset(token)
+
+
+# ── (a) create_point replay ──────────────────────────────────────────────
+
+def test_mcp_create_point_replay_with_same_key_returns_one_point(mcp_sdk):
+    sdk = mcp_sdk
+    r1 = mcp.tortoise_create_point(
+        "statement", "idempotent point", dedup=False, idempotency_key="k-create")
+    r2 = mcp.tortoise_create_point(
+        "statement", "idempotent point", dedup=False, idempotency_key="k-create")
+    assert "error" not in r1, r1
+    assert "error" not in r2, r2
+    assert r1["id"] == r2["id"], "a keyed replay returned a different Point id"
+    assert _point_count(sdk) == 1, "a keyed replay minted a duplicate Point"
+
+
+# ── (b) link_entities(operator=True) replay ──────────────────────────────
+
+def test_mcp_link_entities_operator_replay_returns_one_operator(mcp_sdk):
+    sdk = mcp_sdk
+    a = mcp.tortoise_create_point("statement", "premise A")
+    b = mcp.tortoise_create_point("statement", "premise B")
+    assert "error" not in a and "error" not in b, (a, b)
+
+    r1 = mcp.tortoise_link_entities(
+        "IMPL", a["id"], b["id"], operator=True, idempotency_key="k-op")
+    r2 = mcp.tortoise_link_entities(
+        "IMPL", a["id"], b["id"], operator=True, idempotency_key="k-op")
+    assert "error" not in r1, r1
+    assert "error" not in r2, r2
+    assert r1.get("id") == r2.get("id"), "a keyed replay returned a different operator id"
+    assert _operator_count(sdk) == 1, "a keyed replay stacked a duplicate operator"
+
+
+# ── (c) concurrent overlapping keyed writes ──────────────────────────────
+
+def test_concurrent_keyed_create_point_produces_one_node(mcp_sdk, monkeypatch):
+    sdk = mcp_sdk
+    original = sdk._create_point
+    calls: list[int] = []
+
+    def _slow(*args, **kwargs):
+        calls.append(1)
+        time.sleep(0.20)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sdk, "_create_point", _slow)
+    barrier = threading.Barrier(2)
+    results: list[dict] = []
+    errors: list[BaseException] = []
+
+    def _worker():
+        token = mcp._transport_mode.set("stdio")
+        try:
+            barrier.wait()
+            results.append(mcp.tortoise_create_point(
+                "statement", "concurrent point", dedup=False,
+                idempotency_key="k-concurrent"))
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            mcp._transport_mode.reset(token)
+
+    threads = [threading.Thread(target=_worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+
+    assert not errors, errors
+    assert len(results) == 2, results
+    assert all("error" not in r for r in results), results
+    assert len({r["id"] for r in results}) == 1, results
+    assert len(calls) == 1, "both overlapping keyed writes reached the SDK"
+    assert _point_count(sdk) == 1
+
+
+def test_concurrent_keyed_operator_writes_produce_one_operator(mcp_sdk, monkeypatch):
+    sdk = mcp_sdk
+    a = mcp.tortoise_create_point("statement", "concurrent premise A")
+    b = mcp.tortoise_create_point("statement", "concurrent premise B")
+    original = sdk._create_operator
+    calls: list[int] = []
+
+    def _slow(*args, **kwargs):
+        calls.append(1)
+        time.sleep(0.20)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sdk, "_create_operator", _slow)
+    barrier = threading.Barrier(2)
+    results: list[dict] = []
+    errors: list[BaseException] = []
+
+    def _worker():
+        token = mcp._transport_mode.set("stdio")
+        try:
+            barrier.wait()
+            results.append(mcp.tortoise_link_entities(
+                "IMPL", a["id"], [b["id"]], operator=True,
+                idempotency_key="k-op-concurrent"))
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            mcp._transport_mode.reset(token)
+
+    threads = [threading.Thread(target=_worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+
+    assert not errors, errors
+    assert len(results) == 2, results
+    assert all("error" not in r for r in results), results
+    assert len({r.get("id") for r in results}) == 1, results
+    assert len(calls) == 1, "both overlapping keyed operator writes reached the SDK"
+    assert _operator_count(sdk) == 1
+
+
+# ── (d) unkeyed calls preserve existing semantics ────────────────────────
+
+def test_unkeyed_calls_preserve_existing_semantics(mcp_sdk):
+    sdk = mcp_sdk
+    p1 = mcp.tortoise_create_point(
+        "statement", "unkeyed point", dedup=False)
+    p2 = mcp.tortoise_create_point(
+        "statement", "unkeyed point", dedup=False)
+    assert p1["id"] != p2["id"], "unkeyed dedup=False calls unexpectedly folded"
+    assert _point_count(sdk) == 2
+
+    a = mcp.tortoise_create_point("statement", "unkeyed premise A")
+    b = mcp.tortoise_create_point("statement", "unkeyed premise B")
+    o1 = mcp.tortoise_link_entities(
+        "IMPL", a["id"], b["id"], operator=True)
+    o2 = mcp.tortoise_link_entities(
+        "IMPL", a["id"], b["id"], operator=True)
+    assert o1.get("id") != o2.get("id"), (
+        "distinct unkeyed operators were folded together")
+    assert _operator_count(sdk) == 2
+
+
+# ── (e) REST POST /v1/points honors body field + header ──────────────────
+
+@pytest.fixture
+def hosted_client(tmp_path, monkeypatch):
+    """Hosted API TestClient over an isolated embedded graph + ledger."""
+    import tortoise.hosted_api as ha
+
+    monkeypatch.setenv("TORTOISE_DB_URI", "")
+    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "hosted.db"))
+    monkeypatch.setenv("TORTOISE_WRITE_IDEMPOTENCY_DIR", str(tmp_path / "idem"))
+    monkeypatch.setenv("TORTOISE_API_KEY", "")
+    monkeypatch.setenv("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+    monkeypatch.setenv("RATE_LIMIT_DISABLED", "1")
+    db_path = str(tmp_path / "hosted.db")
+    original_init = ha.TortoiseSDK.__init__
+
+    def _patched_init(self, db_path_arg=None, *, namespace=None,
+                      graph_name=None, **kwargs):
+        original_init(self, db_path, namespace=namespace, graph_name=graph_name)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
+    ha._FALLBACK_KEEPALIVE.clear()
+    team = {
+        "org_id": "team-001", "key_id": "test-key-001", "tier": "free",
+        "graph_id": None, "scopes": [], "legacy_full_access": True,
+        "delegation_depth": None, "created_by_key_id": None,
+        "max_users": 1, "max_graphs": 1, "max_points": 10000,
+        "max_api_keys": 2,
+    }
+    ha.app.dependency_overrides[ha.get_current_org] = lambda: dict(team)
+    try:
+        from tests._verdict import verdict_client
+        with verdict_client(ha.app) as tc:
+            yield tc, db_path
+    finally:
+        ha.app.dependency_overrides.clear()
+        ha._FALLBACK_KEEPALIVE.clear()
+
+
+def test_rest_create_point_honors_idempotency_key_and_header(hosted_client):
+    client, _db_path = hosted_client
+
+    # Body-field spelling.
+    r1 = client.post("/v1/points", json={
+        "content": "rest keyed point", "dedup": False,
+        "idempotency_key": "rest-key-body"})
+    r2 = client.post("/v1/points", json={
+        "content": "rest keyed point", "dedup": False,
+        "idempotency_key": "rest-key-body"})
+    assert r1.status_code == 200, r1.text
+    assert r2.status_code == 200, r2.text
+    assert r1.json()["id"] == r2.json()["id"]
+
+    # Header spelling.
+    r3 = client.post(
+        "/v1/points",
+        json={"content": "rest header point", "dedup": False},
+        headers={"X-Idempotency-Key": "rest-key-header"})
+    r4 = client.post(
+        "/v1/points",
+        json={"content": "rest header point", "dedup": False},
+        headers={"X-Idempotency-Key": "rest-key-header"})
+    assert r3.status_code == 200, r3.text
+    assert r4.status_code == 200, r4.text
+    assert r3.json()["id"] == r4.json()["id"]
+    assert r1.json()["id"] != r3.json()["id"]
+
+    import tortoise.hosted_api as ha
+    sdk = ha._make_sdk(namespace="team-001")
+    try:
+        assert _point_count(sdk) == 2, "REST keyed replays minted extra Points"
+    finally:
+        sdk.close()
+
+
+# ── (f) wait-bound retry safety for keyed writes ─────────────────────────
+
+def test_write_retry_safety_marks_keyed_writes_safe_only_with_explicit_key():
+    assert mcp._write_retry_safety(
+        "tortoise_create_point",
+        {"kind": "statement", "content": "x", "dedup": False,
+         "idempotency_key": "k"},
+    ) is True
+    assert mcp._write_retry_safety(
+        "tortoise_link_entities",
+        {"relation": "IMPL", "from_id": "a", "operator": True,
+         "idempotency_key": "k"},
+    ) is True
+    # Unkeyed non-converging calls stay unsafe.
+    assert mcp._write_retry_safety(
+        "tortoise_create_point",
+        {"kind": "statement", "content": "x", "dedup": False},
+    ) is False
+    assert mcp._write_retry_safety(
+        "tortoise_link_entities",
+        {"relation": "IMPL", "from_id": "a", "operator": True},
+    ) is False
+    # A blank key is unkeyed.
+    assert mcp._write_retry_safety(
+        "tortoise_link_entities",
+        {"relation": "IMPL", "from_id": "a", "idempotency_key": "   "},
+    ) is False

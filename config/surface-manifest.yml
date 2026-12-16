@@ -204,6 +204,15 @@
 # (kept for in-repo callers). A note on the shard-layout input that names a retired tool is
 # the same rot this header exists to stop.
 #
+# ROW RE-STAMPED FOR #13173 STEP 2 (owner-approved 2026-12-16,
+# `daniel-ospina/tortoise#13173#issuecomment-7775963781`): `tortoise_link_entities`
+# gained an optional `idempotency_key` parameter (and `tortoise_create_point` / REST
+# `POST /v1/points` gained the matching surface parameter); the additive parameter moves
+# the row's `served_from` and `served_attributes` cells, re-stamped from the code's own
+# derivation (`tools/surface_manifest.py check`). No tool or public SDK method was added
+# or removed — `counts:`/`high_water_counts:` are unchanged. The owner approval is also
+# recorded in `docs/product/canonical-mcp-tools.md` ("Amended 2026-12-16").
+#
 # `cut_at_commit` IS a DEFAULT-BRANCH COMMIT, never a lane one (#11057 review F1). It names
 # the `main` commit this baseline was cut AGAINST, so `cut --commit <sha-in-main>` — not the
 # worktree HEAD it happened to run in. This repo squash-merges and deletes the source
@@ -2139,8 +2148,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_link_entities
-  served_from: tortoise/mcp_server.py:c8c8a2edf167f073
-  served_attributes: dfc0f40718e48217
+  served_from: tortoise/mcp_server.py:0cf42798b4b6f3e5
+  served_attributes: cec0dbea7d3e0037
   family: graph
   family_rank: 2
   served: http

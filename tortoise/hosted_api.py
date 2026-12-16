@@ -15897,6 +15897,10 @@ class CreatePointRequest(BaseModel):
     # the Field description above is the class: **a value the store can hold
     # must never be a 200 with the value missing.**
     goalState: str | None = None
+    # #13173 Step 2 (owner-approved 2026-12-16): optional client idempotency
+    # key. Also accepted via the X-Idempotency-Key header; scoped per
+    # (org, graph, operation) and stored only as a server fingerprint.
+    idempotency_key: str | None = Field(default=None, max_length=255)
 
     @field_validator("goalState")
     @classmethod
@@ -18468,10 +18472,67 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     return node
 
 
+def _point_response_payload(result: dict) -> dict:
+    """The POST /v1/points response shape, derived from an SDK write result.
+
+    Shared by the fresh-write and idempotent-replay arms so a replay returns
+    the same response fields without re-running quota/metering/audit side effects.
+    """
+    return {
+        "id": result["id"],
+        "content": result["content"],
+        "kind": result.get("pointKind", result.get("kind", "")),
+        "created_at": result.get("createdAt", result.get("created_at", "")),
+    }
+
+
 @app.post("/v1/points", response_model=PointResponse)
 async def create_point(body: CreatePointRequest, request: Request, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Create a Point in the org's graph."""
     _require_scope(org, "graphs:write", "create_point")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+    from tortoise.write_idempotency import (
+        IdempotencyInFlight,
+        fingerprint_for_write,
+        normalize_idempotency_key,
+    )
+    from tortoise.write_idempotency import (
+        open_store as _open_write_idem_store,
+    )
+
+    # #13173 Step 2: replay safety only when the caller supplies an explicit
+    # idempotency key (body field or X-Idempotency-Key header). An unkeyed
+    # request takes the exact pre-existing path below with no ledger touch.
+    try:
+        _idem_key = normalize_idempotency_key(
+            body.idempotency_key or request.headers.get("X-Idempotency-Key"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    _idem_fp = ""
+    _idem_store = None
+    _idem_acquired = False
+    if _idem_key:
+        _idem_fp = fingerprint_for_write(
+            org_id=org["org_id"],
+            graph_id=str(org.get("graph_id") or _data_graph_name(org) or "default"),
+            operation="rest.create_point",
+            idempotency_key=_idem_key)
+        _idem_store = _open_write_idem_store()
+        try:
+            _idem_state, _stored = await asyncio.to_thread(
+                _idem_store.acquire, _idem_fp)
+        except IdempotencyInFlight:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "idempotency_key_in_flight",
+                        "message": ("another request with this idempotency_key "
+                                    "is still in flight — retry shortly")},
+            ) from None
+        if _idem_state == "resolved":
+            return _point_response_payload(_stored)
+        _idem_acquired = True
+
     # #3773: the SDK open and the quota count are SYNC FalkorDB work too — they
     # go through the #3498 offload seam (graph pool) instead of running on the
     # loop before the off-loaded write below. #9567 review round 12: the
@@ -18482,15 +18543,18 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # write graph held 200 Points in 48 minutes while the gate reported a frozen
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
-    sdk = await _data_sdk_offloaded(org)
-    # #16385: plain POST /v1/points is record-first (`PointAdded`); when
-    # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
-    # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
-    _point_truth_carried = not bool(body.about_object)
-    cache_fold = await _check_org_limit_off_loop(
-        org, "points", sdk=sdk, truth_carried=_point_truth_carried)
-    from tortoise.allowance_gate import cache_fold_denial_scope
-    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+    try:
+        sdk = await _data_sdk_offloaded(org)
+        # #16385: plain POST /v1/points is record-first (`PointAdded`); when
+        # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
+        # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
+        _point_truth_carried = not bool(body.about_object)
+        cache_fold = await _check_org_limit_off_loop(
+            org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+    except BaseException:
+        if _idem_acquired:
+            await asyncio.to_thread(_idem_store.release, _idem_fp)
+        raise
 
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
@@ -18543,16 +18607,25 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
 
         result = await asyncio.to_thread(_write_point)
     except HTTPException:
+        if _idem_acquired:
+            await asyncio.to_thread(_idem_store.release, _idem_fp)
         raise
     except QuotaExceededError as e:
+        if _idem_acquired:
+            await asyncio.to_thread(_idem_store.release, _idem_fp)
         raise HTTPException(
             status_code=402,
             detail=quota_refusal_payload(e),
         ) from None
     except Exception:
+        if _idem_acquired:
+            await asyncio.to_thread(_idem_store.release, _idem_fp)
         import logging
         logging.getLogger("tortoise.api").exception("create_point failed")
         raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
+    if _idem_acquired:
+        await asyncio.to_thread(_idem_store.confirm, _idem_fp, result)
+        _idem_acquired = False
     # Dreaming (#85): enqueue the new point's dirty roots for background EP
     # stabilization (non-blocking — fast path is never gated on the dream).
     # C5 (#2114, sweep parity): the enqueue rides the WRITTEN graph — a
@@ -18623,12 +18696,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # #308 (R1, delta 8): one Point created → one point_create event.
     await _abuse_record_points(request, org, 1)
 
-    return {
-        "id": result["id"],
-        "content": result["content"],
-        "kind": result.get("pointKind", result.get("kind", "")),
-        "created_at": result.get("createdAt", result.get("created_at", "")),
-    }
+    return _point_response_payload(result)
 
 
 @app.get("/v1/events")
