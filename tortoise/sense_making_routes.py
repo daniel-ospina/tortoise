@@ -242,13 +242,15 @@ def _create_draft_entity(
         kw = {**kw, "url": url}
     if dlayer in ("object", "subject"):
         label = "Object" if dlayer == "object" else "Subject"
-        # READ-ONLY existence probe: `_entity_identity_decision_for` mints (and
-        # adopts an id-less holder with a `SET`) outside the create lock — a
-        # preflight that writes would stamp an id and then refuse with 409 after
-        # `create_entity` merged its props onto the same node.
-        from .entity_identity import live_name_holder_ids
+        # READ-ONLY existence probe with the SAME matching `resolve_or_mint` uses
+        # (raw name, folded name AND `canonical_name`): `_entity_identity_decision_for`
+        # mints and adopts (a `SET` outside the create lock), so a preflight that
+        # wrote could stamp an id and then refuse with 409 after `create_entity`
+        # merged its props onto the same node; a raw-name-only probe misses the
+        # folded/alias holder and lets that same partial write happen.
+        from .entity_identity import _live_holders_same_entity
 
-        holders = live_name_holder_ids(sdk._get_proj().g, label, dtitle)
+        holders, _name_props = _live_holders_same_entity(sdk._get_proj().g, label, dtitle)
         if holders:
             existing = next((str(h) for h in holders if h), None)
             detail = (
@@ -524,12 +526,13 @@ def _create_object_or_conflict(
     visibility: ReadVisibilityPolicy | None = None,
     **kw: Any,
 ) -> str:
-    # READ-ONLY existence probe: `_entity_identity_decision_for` mints (and
-    # adopts an id-less holder with a `SET`) outside the create lock, so a
-    # preflight that writes can refuse 409 AFTER `create_entity` merged its props.
-    from .entity_identity import live_name_holder_ids
+    # READ-ONLY existence probe with the SAME matching `resolve_or_mint` uses
+    # (raw name, folded name AND `canonical_name`): `_entity_identity_decision_for`
+    # mints and adopts (a `SET` outside the create lock), so a preflight that
+    # writes can refuse 409 AFTER `create_entity` merged its props.
+    from .entity_identity import _live_holders_same_entity
 
-    holders = live_name_holder_ids(sdk._get_proj().g, "Object", name)
+    holders, _name_props = _live_holders_same_entity(sdk._get_proj().g, "Object", name)
     if holders:
         existing = next((str(h) for h in holders if h), None)
         if existing and _admit_node(visibility, existing):
@@ -1362,7 +1365,11 @@ async def post_goal_target(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        goal_cid, _ = _resolve_admitted_entity(g, visibility, goal_id, label="Goal")
+        goal_cid, goal_res = _resolve_admitted_entity(g, visibility, goal_id, label="Goal")
+        # Default names are goal-scoped: an unqualified "Target <= 5.0" collided
+        # with the first goal's target and refused a normal second-goal request
+        # with advice ("pass its id") the request schema cannot satisfy.
+        goal_label = str(goal_res[1].get("name") or goal_cid).strip()
 
         created_nodes = 0
         created_ids: list[str] = []
@@ -1375,7 +1382,7 @@ async def post_goal_target(
         try:
             # Create/validate the target first: a duplicate-name refusal must not
             # leave a measuredBy edge or indicator behind.
-            tgt_name = (req.target_name or "").strip() or f"Target {comp} {req.threshold}"
+            tgt_name = (req.target_name or "").strip() or f"Target {comp} {req.threshold} · {goal_label}"
             tgt_id = _create_object_or_conflict(
                 sdk,
                 tgt_name,
@@ -1400,7 +1407,7 @@ async def post_goal_target(
                     ind_snapshot = {k: ind_res[1].get(k) for k in ind_props}
                     sdk.update_knowledge(ind_id, **ind_props)
             else:
-                ind_name = (req.indicator_name or "").strip() or "Goal indicator"
+                ind_name = (req.indicator_name or "").strip() or f"Indicator · {goal_label}"
                 ind_kw: dict[str, Any] = {"objectKind": req.indicator_kind}
                 if req.source_type is not None:
                     ind_kw["sourceType"] = req.source_type

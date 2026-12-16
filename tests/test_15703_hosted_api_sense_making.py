@@ -860,3 +860,47 @@ def test_relations_link_refuses_decision_edges_on_non_decisions(sense_making_cli
             json={"from_id": option, "to_id": not_a_decision, "predicate": predicate},
         )
         assert resp.status_code == 422, (predicate, resp.text)
+
+
+def test_goal_create_refuses_a_folded_name_collision_without_mutating_the_holder(sense_making_client):
+    """A name held by a folded spelling must 409 BEFORE any write lands on it."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        holder = sdk.create_entity("object", "The Owner", objectKind="core:Project")["node"]["id"]
+    finally:
+        sdk.close()
+
+    resp = client.post("/v1/sense-making/goals", json={"title": "the owner"})
+    assert resp.status_code == 409, resp.text
+
+    sdk_chk = seed_sdk()
+    try:
+        rows = sdk_chk._get_proj().g.ro_query(
+            "MATCH (n) WHERE n.id=$id RETURN properties(n)", params={"id": holder}
+        ).result_set
+        props = rows[0][0]
+        assert props.get("objectKind") == "core:Project"
+        assert not props.get("goalState")
+    finally:
+        sdk_chk.close()
+
+
+def test_goal_target_defaults_are_goal_scoped(sense_making_client):
+    """Two goals may create a target with the same comparator/threshold."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal_a = sdk.create_entity("object", "First goal", objectKind="core:goal")["node"]["id"]
+        goal_b = sdk.create_entity("object", "Second goal", objectKind="core:goal")["node"]["id"]
+    finally:
+        sdk.close()
+
+    for gid in (goal_a, goal_b):
+        resp = client.post(
+            f"/v1/sense-making/goals/{gid}/targets",
+            json={"comparator": "<=", "threshold": 5.0, "dwell": 1},
+        )
+        assert resp.status_code == 200, (gid, resp.text)
