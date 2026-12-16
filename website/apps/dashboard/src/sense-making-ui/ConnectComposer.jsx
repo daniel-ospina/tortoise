@@ -5,6 +5,28 @@ import {
   displayPredicateLabel,
 } from './vocabulary.js'
 
+// Mirror of the server's structural predicate set (`tortoise/relation_candidates.py`
+// `_STRUCTURAL_PREDICATES`) plus its `write_path`: `/v1/relations/link` refuses
+// `label`, `confidence`, and `weight` on a structural write with 422.
+const STRUCTURAL_PREDICATES = new Set([
+  'hasPart',
+  'dependsOn',
+  'ownedBy',
+  'consideredIn',
+  'selectedIn',
+  'related',
+  'serves',
+  'managedBy',
+])
+
+function submitLabelForCandidate(cand) {
+  if (!cand) return undefined
+  const pred = cand.predicate || cand.id
+  if (cand.write_path === 'operator') return pred
+  if (cand.write_path === 'structural') return undefined
+  return STRUCTURAL_PREDICATES.has(pred) ? undefined : pred
+}
+
 export function ConnectComposer({
   fromEntity = null,
   toEntity: initialToEntity = null,
@@ -206,7 +228,7 @@ export function ConnectComposer({
           predicate: selectedCand.predicate || selectedCand.id,
           direction: selectedCand.direction ?? undefined,
           operator: selectedCand.write_path === 'operator' ? true : undefined,
-          label: selectedCand.predicate || selectedCand.id,
+          label: submitLabelForCandidate(selectedCand),
           draft_source: draftIsSource ? selectedTarget : undefined,
           draft_target: draftIsSource ? undefined : selectedTarget,
         })
@@ -221,7 +243,7 @@ export function ConnectComposer({
           predicate: selectedCand.predicate || selectedCand.id,
           direction: selectedCand.direction ?? undefined,
           operator: selectedCand.write_path === 'operator' ? true : undefined,
-          label: selectedCand.predicate || selectedCand.id,
+          label: submitLabelForCandidate(selectedCand),
         })
       }
       onClose?.()

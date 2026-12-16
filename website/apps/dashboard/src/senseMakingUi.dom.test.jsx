@@ -447,6 +447,7 @@ describe('ConnectComposer', () => {
           preview: 'Zero-downtime releases is measured by Deployment frequency',
           flippable: true,
           auto_selected: true,
+          write_path: 'operator',
         },
         {
           id: 'related',
@@ -454,6 +455,7 @@ describe('ConnectComposer', () => {
           display_label: 'Related',
           preview: 'Zero-downtime releases is related to Deployment frequency',
           flippable: false,
+          write_path: 'structural',
         },
       ],
       primary: [
@@ -464,6 +466,7 @@ describe('ConnectComposer', () => {
           preview: 'Zero-downtime releases is measured by Deployment frequency',
           flippable: true,
           auto_selected: true,
+          write_path: 'operator',
         },
       ],
       more: [
@@ -473,6 +476,7 @@ describe('ConnectComposer', () => {
           display_label: 'Related',
           preview: 'Zero-downtime releases is related to Deployment frequency',
           flippable: false,
+          write_path: 'structural',
         },
       ],
     })
@@ -494,6 +498,10 @@ describe('ConnectComposer', () => {
     await waitFor(() => expect(screen.getByText(/Zero-downtime releases is measured by Deployment frequency/)).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: /Connect/i }))
     await waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1))
+    const operatorBody = onConnect.mock.calls[0][0]
+    expect(operatorBody.predicate).toBe('measuredBy')
+    expect(operatorBody.operator).toBe(true)
+    expect(operatorBody.label).toBe('measuredBy')
 
     // Edge mitigation mode copy check
     render(
@@ -575,6 +583,7 @@ describe('ConnectComposer', () => {
           preview: 'Zero-downtime releases is related to Legacy release playbook',
           flippable: false,
           auto_selected: true,
+          write_path: 'structural',
         },
       ],
       primary: [
@@ -585,6 +594,7 @@ describe('ConnectComposer', () => {
           preview: 'Zero-downtime releases is related to Legacy release playbook',
           flippable: false,
           auto_selected: true,
+          write_path: 'structural',
         },
       ],
       more: [],
@@ -616,6 +626,65 @@ describe('ConnectComposer', () => {
       to_id: 'rel-1',
       predicate: 'related',
     })
+    // A structural candidate must not carry `label` — /v1/relations/link refuses it with 422.
+    expect(onConnect.mock.calls[0][0].label).toBeUndefined()
+    expect(onConnect.mock.calls[0][0].operator).toBeUndefined()
+  })
+
+  test('draft target with a structural candidate omits label in the submitted body', async () => {
+    const onFetchCandidates = vi.fn().mockResolvedValue({
+      mode: 'node_pair',
+      from: { id: 'goal-1', title: 'Zero-downtime releases' },
+      candidates: [
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Canary cutover hypothesis',
+          flippable: false,
+          effective_from_id: 'goal-1',
+          effective_to_id: null,
+          write_path: 'structural',
+        },
+      ],
+      primary: [
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Canary cutover hypothesis',
+          flippable: false,
+          effective_from_id: 'goal-1',
+          effective_to_id: null,
+          write_path: 'structural',
+        },
+      ],
+      more: [],
+    })
+    const onConnect = vi.fn().mockResolvedValue({ ok: true })
+
+    render(
+      <ConnectComposer
+        fromEntity={{ id: 'goal-1', title: 'Zero-downtime releases', kind: 'core:goal' }}
+        onSearch={vi.fn().mockResolvedValue({ items: [] })}
+        onFetchCandidates={onFetchCandidates}
+        onConnect={onConnect}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Create new draft/i }))
+    fireEvent.change(screen.getByLabelText(/Draft title/i), { target: { value: 'Canary cutover hypothesis' } })
+    fireEvent.change(screen.getByLabelText(/Kind/i), { target: { value: 'statement' } })
+    fireEvent.click(screen.getByRole('button', { name: /Use draft/i }))
+
+    await waitFor(() => expect(onFetchCandidates).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }))
+    await waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1))
+    const draftBody = onConnect.mock.calls[0][0]
+    expect(draftBody.predicate).toBe('related')
+    expect(draftBody.label).toBeUndefined()
+    expect(draftBody.operator).toBeUndefined()
+    expect(draftBody.draft_target).toMatchObject({ title: 'Canary cutover hypothesis', kind: 'statement' })
   })
 
   test('draft Claim includes layer=Point and swapped_ends draft sends draft_source+to_id without self-loop', async () => {
