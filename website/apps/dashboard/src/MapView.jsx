@@ -350,6 +350,8 @@ export function MapView({
     setFeeds(null)
     setActionError('')
     setUnavailableError('')
+    setCreateGoalOpen(false)
+    setFirstGoalTitle('')
   }, [orgId, resolvedGraphId])
 
   function syncRoute(nextKind, nextId, nextGraph = resolvedGraphId) {
@@ -377,6 +379,8 @@ export function MapView({
     setHistoryState({ data: null, loading: false, error: '' })
     setActionError('')
     setUnavailableError('')
+    setCreateGoalOpen(false)
+    setFirstGoalTitle('')
     setLoading(true)
     syncRoute('index', null, nextGraphId)
   }
@@ -471,10 +475,7 @@ export function MapView({
 
   const hasSpatialCanvas = (mode === 'goal' && cascade) || (mode === 'decision' && decisionGraph)
   const isLoadingCanvas =
-    (graphsPending || (loading && mode !== 'entity')) &&
-    !hasSpatialCanvas &&
-    !unavailableError &&
-    !actionError
+    (loading || graphsPending) && !hasSpatialCanvas && !unavailableError && !actionError
   const historyOpen = Boolean(historyState.data || historyState.loading || historyState.error)
 
   const pickMode = useMemo(() => {
@@ -715,7 +716,7 @@ export function MapView({
         </div>
       )}
 
-      {mode === 'entity' && (
+      {mode === 'entity' && !isLoadingCanvas && (
         <section className="sm-card" aria-label="Item view">
           <div className="sm-card-header">
             <div>

@@ -3323,6 +3323,7 @@ function claimIntentInFlight() {
   // Panel-request sequence — a slow open must not clobber a NEWER open's
   // panel (panelGraphId in the handler closure is stale by design).
   const graphPanelReqRef = React.useRef(0)
+  const graphsLoadSeqRef = React.useRef(0)
   // ── #2728: Configured packs (Settings home 5 + the modal) ──
   // ONE state object for the whole surface: the Settings home and the
   // Graphs-tab row both open the SAME dialog, and two entry points may never
@@ -7537,17 +7538,21 @@ function claimIntentInFlight() {
   async function loadGraphs(orgId) {
     const tok = sessionTokenRef.current
     if (!tok || !orgId) return
+    const seq = ++graphsLoadSeqRef.current
+    if (orgIdRef.current === orgId) setGraphsStatus('loading')
     try {
       // #3501: same-origin proxy; the `__Host-session` cookie authenticates.
       const res = await fetch(`${API_BASE}/v1/graphs?org_id=${orgId}`)
       // #1842 P2-1: terminal state on failure — a non-200 (or a transport
       // error below) must not leave graphsStatus 'loading' forever.
+      if (orgIdRef.current !== orgId || graphsLoadSeqRef.current !== seq) return
       if (!res.ok) {
-        if (orgIdRef.current === orgId) setGraphsStatus('error')
+        setGraphsStatus('error')
         return
       }
       const list = await res.json()
       if (orgIdRef.current === orgId) {
+        if (graphsLoadSeqRef.current !== seq) return
         setGraphs(list)
         setGraphsLoaded(true) // Round-26
         setGraphsStatus('ok')
@@ -7564,7 +7569,7 @@ function claimIntentInFlight() {
       }
     } catch {
       // #1842 P2-1: transport/parse failure → terminal 'error', never eternal shimmer
-      if (orgIdRef.current === orgId) setGraphsStatus('error')
+      if (orgIdRef.current === orgId && graphsLoadSeqRef.current === seq) setGraphsStatus('error')
     }
   }
 
