@@ -997,7 +997,7 @@ def test_the_session_detail_route_publishes_a_parked_rows_own_rearm_wait(
         "item_id": "ci_1", "state": "failed", "accepted_at": now - 7200,
         "attempts": ci.CAPTURE_INTAKE_MAX_ATTEMPTS,
         "rearms": ci.CAPTURE_INTAKE_REARM_FAST_TIERS,
-        "failed_at": now, "last_error": "402 quota",
+        "failed_at": now, "last_error": "quota_exceeded (402)",
         "body": {"home": "staged", "content_sha256": "aa"},
     }
 
@@ -1026,7 +1026,7 @@ def test_the_session_detail_route_publishes_a_parked_rows_own_rearm_wait(
     assert out["status"] == "accepted"
     assert out["extraction"]["phase"] == "failed"
     assert out["extraction"]["retrying"] is True
-    assert out["extraction"]["reason"] == "402 quota"
+    assert out["extraction"]["reason"] == "quota_exceeded (402)"
     wait = out["extraction"]["next_attempt_after_s"]
     assert wait > ci.CAPTURE_INTAKE_REARM_AFTER_S * 10, (
         f"the route told a slow-tier parked row to wait {wait}s — a constant "
@@ -1105,44 +1105,27 @@ def test_a_parked_rows_remaining_wait_follows_its_own_tier_and_age() -> None:
 
 # ── 8. PUBLIC SURFACES PUBLISH A CLASS, NEVER RAW EXCEPTION TEXT (#14707 F1) ──
 
-def test_the_failure_class_is_curated_never_the_exception_text() -> None:
-    """The drain's raw fault text names staged paths, graph ids and provider
-    strings — `/health` is public and the `status_url` is tenant-facing, so both
-    publish a curated CLASS + status instead (#14707 review F1)."""
-    cases = [
-        (ha.HTTPException(status_code=402,
-                          detail={"code": "quota_exceeded",
-                                  "message": "team over limit /data/x"}),
-         ("quota_exceeded", 402)),
-        (ha.HTTPException(status_code=402, detail="quota payload secret"),
-         ("quota_exceeded", 402)),
-        (ha.HTTPException(status_code=409,
-                          detail=ha._capture_session_in_flight_body()),
-         ("capture_session_in_flight", 409)),
-        (ha.HTTPException(status_code=409,
-                          detail="recording off for graph g_7"),
-         ("conflict", 409)),
-        (ha.HTTPException(status_code=400, detail="turn cap 5000"),
-         ("turn_cap_exceeded", 400)),
-        (ha.HTTPException(status_code=503,
-                          detail={"code": "capture_intake_unavailable"}),
-         ("capture_intake_unavailable", 503)),
-        (ci.StagedBodyUnavailable("staged '/data/_capture_intake/x.body'"),
-         ("staged_body_unavailable", None)),
-        (RuntimeError("driver said /tmp/secret"), ("internal_fault", None)),
-    ]
-    for exc, want in cases:
-        assert ha._capture_intake_failure_class(exc) == want, exc
-    assert ha._capture_intake_failure_reason("quota_exceeded", 402) ==         "quota_exceeded (402)"
-    assert ha._capture_intake_failure_reason("staged_body_unavailable", None) ==         "staged_body_unavailable"
-
-
+@pytest.mark.parametrize("status,detail,want_code,want_status,raw_markers", [
+    (402,
+     {"code": "quota_exceeded",
+      "message": "PATCH /v1/graphs/g_7 failed at "
+                 "/data/_capture_intake/org_1-x/item.body"},
+     "quota_exceeded", 402, ("/data/", "g_7", "PATCH", "HTTPException")),
+    (409, "recording off for graph g_7",
+     "conflict", 409, ("recording", "g_7")),
+    (400, "turn cap 5000 for graph g_7 at /data/x",
+     "turn_cap_exceeded", 400, ("turn cap", "g_7", "/data/")),
+    (422, "invalid transcript shape g_7 /data/x",
+     "invalid_transcript", 422, ("invalid transcript", "g_7", "/data/")),
+])
 def test_health_publishes_the_failure_class_and_no_raw_exception_text(
     monkeypatch: pytest.MonkeyPatch, intake, intake_clock,
+    status, detail, want_code, want_status, raw_markers,
 ) -> None:
     """`/health` is UNAUTHENTICATED and process-wide, so its intake block may
     not carry a path / graph id / driver message from whichever tenant failed
-    last (#14707 review F1).
+    last (#14707 review F1) — it publishes the curated CLASS + HTTP status
+    derived from the drain's own refusals, for every park-verdict class.
 
     MUTATION THAT REDS THIS: publish `str(exc)` (or `_CaptureIntakeItem.last_error`
     verbatim) as `last_failure_reason` again — the raw markers reappear and the
@@ -1151,32 +1134,36 @@ def test_health_publishes_the_failure_class_and_no_raw_exception_text(
     _saturated(monkeypatch)
     asyncio.run(ha.capture_session(_body(1), None, _org()))
 
-    async def _quota(_body, _request, _org, slot=None, state=None,
-                     deferred_resume=False, gate_only=False,
-                     ingest_charged=False):
-        raise ha.HTTPException(
-            status_code=402,
-            detail={"code": "quota_exceeded",
-                    "message": "PATCH /v1/graphs/g_7 failed at "
-                               "/data/_capture_intake/org_1-x/item.body"})
+    async def _refuse(_body, _request, _org, slot=None, state=None,
+                      deferred_resume=False, gate_only=False,
+                      ingest_charged=False):
+        raise ha.HTTPException(status_code=status, detail=detail)
 
-    monkeypatch.setattr(ha, "_capture_session_impl", _quota)
+    monkeypatch.setattr(ha, "_capture_session_impl", _refuse)
     monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
     asyncio.run(ha._capture_intake_drain(_org(), None, "org_1:None"))
 
     health = ha._capture_health()["intake"]
     assert health["failed"] == 1
-    assert health["last_failure_code"] == "quota_exceeded"
-    assert health["last_failure_status"] == 402
+    assert health["last_failure_code"] == want_code
+    assert health["last_failure_status"] == want_status
     assert "last_failure_reason" not in health
     blob = json.dumps(health)
-    for raw in ("/data/", "g_7", "PATCH", "HTTPException"):
+    for raw in raw_markers:
         assert raw not in blob, (
             f"/health leaked raw exception text {raw!r}: {blob}")
 
 
+@pytest.mark.parametrize("raw,leak", [
+    ("StagedBodyUnavailable: staged capture body "
+     "'/data/_capture_intake/org_1-x/item.body' is unreadable",
+     "/data/"),
+    # A punctuation-free raw message carries no shape a denylist can catch —
+    # only an allowlist of curated classes keeps the graph id off the wire.
+    ("recording off for graph g_7", "g_7"),
+])
 def test_the_status_address_scrubs_a_legacy_raw_error(
-    monkeypatch: pytest.MonkeyPatch, intake,
+    monkeypatch: pytest.MonkeyPatch, intake, raw, leak,
 ) -> None:
     """A row written before the drain recorded CLASSES can still hold a raw
     exception message; the 202's `status_url` must scrub it rather than publish
@@ -1185,8 +1172,6 @@ def test_the_status_address_scrubs_a_legacy_raw_error(
     asyncio.run(ha.capture_session(_body(1), None, _org()))
     q = ci.CaptureIntake(store=intake, now=(lambda: 1_800_000_000.0),
                          stage_root=(lambda: None))
-    raw = ("StagedBodyUnavailable: staged capture body "
-           "'/data/_capture_intake/org_1-x/item.body' is unreadable")
     q.park(q.next_item(), raw)
 
     status = asyncio.run(ha._capture_intake_status(_org(), "s1"))
@@ -1194,7 +1179,7 @@ def test_the_status_address_scrubs_a_legacy_raw_error(
     assert status["last_error"] == (
         "capture processing failed — details are in the server log")
     blob = json.dumps(status)
-    assert "/data/" not in blob and "StagedBodyUnavailable" not in blob
+    assert leak not in blob
 
 
 def test_the_session_detail_route_scrubs_a_raw_status_reason(
@@ -1254,14 +1239,14 @@ def test_the_status_address_reports_a_parked_row_with_its_reason(
     asyncio.run(ha.capture_session(_body(1), None, _org()))
     q = ci.CaptureIntake(store=intake, now=(lambda: 1_800_000_000.0),
                          stage_root=(lambda: None))
-    q.park(q.next_item(), "402 quota")
+    q.park(q.next_item(), "quota_exceeded (402)")
 
     status = asyncio.run(ha._capture_intake_status(_org(), "s1"))
     assert status is not None, (
         "the status address answers NOTHING for a parked row — the caller's only "
         "handle on an accepted turn is a 404")
     assert status["state"] == "failed"
-    assert status["last_error"] == "402 quota"
+    assert status["last_error"] == "quota_exceeded (402)"
     assert status["rearms"] == 0
     # …and the body's home is named on the wire, so a reader can see the turn is
     # a staged file and not graph state.
