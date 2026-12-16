@@ -40595,6 +40595,19 @@ def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
                 "and no (org_id, graph_id) tenant is resolvable for the export — "
                 "an empty event list would be indistinguishable from an empty "
                 "feed (#13094)")
+        if org_id is not None and _tenant[0] != org_id:
+            # ⛔ CROSS-TENANT REFUSAL (#16189), the `format=tortoise` twin of the
+            # portable arm's guard (#15704). The resolved tenant can be the
+            # process-AMBIENT `TORTOISE_RECORD_ORG_ID` pair; on a box that set it
+            # and also serves a second org that is a WRONG tenant which fails
+            # silently, and the export would carry org X's change feed under org
+            # A's authenticated body and audit row.
+            raise RuntimeError(
+                "the resolved record tenant "
+                f"({_tenant[0]!r}, {_tenant[1]!r}) is NOT the authenticated "
+                f"org {org_id!r} — refusing to export another tenant's graph "
+                "(#16189)"
+            )
         if _tenant is not None:
             # ⛔ THE COVERAGE GATE (`#15857`). An export is a DR/portability
             # artefact: an `events` list read from an uncovered record is not a
