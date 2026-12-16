@@ -8,11 +8,20 @@
 --   - Idempotent ON CONFLICT DO NOTHING on every insert.
 --   - Zero orphan node_identity rows when a matching Topic Concept already exists
 --     (including runtime ULID Concepts or concurrent live writers).
---   - Exact Unicode whitespace normalization & deterministic cpt_<sha256[:16]>
---     ID parity with tortoise/ids.py::normalize_tag_name / deterministic_tag_id.
+--   - Exact Unicode whitespace normalization (29 Python str.split() code points)
+--     & deterministic cpt_<sha256[:16]> IDs matching tortoise/ids.py::deterministic_tag_id
+--     under a UTF-8 database ctype (guarded below).
 
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '15min';
+
+-- Verify the database ctype supports Unicode case folding (reject plain C locale).
+DO $$
+BEGIN
+    IF lower(E'\u00c9') <> E'\u00e9' THEN
+        RAISE EXCEPTION '20261216140000_record_skos_topics_backfill requires a UTF-8 ctype for Unicode lower()';
+    END IF;
+END $$;
 
 -- 1. Ensure the default open `core:topics` ConceptScheme exists for every
 --    (org_id, graph_id) holding at least one valid normalized Point tag.
@@ -172,6 +181,11 @@ BEGIN
           ON cs.org_id = t.org_id
          AND cs.graph_id = t.graph_id
          AND cs.slug = 'core:topics'
+        JOIN public.node_identity ni
+          ON ni.org_id = t.org_id
+         AND ni.graph_id = t.graph_id
+         AND ni.node_label = 'Concept'
+         AND ni.node_key = 'cpt_' || left(encode(sha256(convert_to('core:topics:' || t.norm, 'UTF8')), 'hex'), 16)
         WHERE NOT EXISTS (
             SELECT 1
             FROM public.concept c
@@ -307,6 +321,7 @@ matched_concepts AS (
         pt.org_id,
         pt.graph_id,
         pt.point_key,
+        pt.norm,
         COALESCE(c_slug.node_key, c_id.node_key) AS matched_key
     FROM point_tags pt
     JOIN public.concept_scheme cs
@@ -331,6 +346,7 @@ desired_edges AS (
         mc.org_id,
         mc.graph_id,
         mc.point_key,
+        mc.norm,
         COALESCE(ls.live_key, mc.matched_key) AS target_concept_key
     FROM matched_concepts mc
     LEFT JOIN live_successor ls
@@ -356,6 +372,19 @@ JOIN public.point p
   ON p.org_id = e.org_id
  AND p.graph_id = e.graph_id
  AND p.node_key = e.point_key
+ AND p.tags IS NOT NULL
+ AND jsonb_typeof(p.tags) = 'array'
+ AND EXISTS (
+     SELECT 1
+     FROM jsonb_array_elements(p.tags) AS cur_elem
+     WHERE jsonb_typeof(cur_elem) = 'string'
+       AND lower(btrim(regexp_replace(
+           cur_elem #>> '{}',
+           E'[ \t\r\n\013\f\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+',
+           ' ',
+           'g'
+       ), ' ')) = e.norm
+ )
 JOIN public.concept tgt
   ON tgt.org_id = e.org_id
  AND tgt.graph_id = e.graph_id

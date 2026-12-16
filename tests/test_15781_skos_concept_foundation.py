@@ -1134,71 +1134,9 @@ await db.close();
             skos_relations=tuple(first["relations"]),
         )
     else:
-        # DB-free shard fallback: construct the exact post-backfill RecordView
-        # and verify rebuild_from_record materializes every (:Point)-[:TAGGED]->(:Concept) edge.
-        view = cp.RecordView(
-            nodes=(
-                cp.node_from_row("Point", {
-                    "node_key": "pt-ws", "node_label": "Point", "id": "pt-ws",
-                    "content": "Whitespace point", "point_kind": "statement",
-                    "status": "live", "is_operator": False,
-                    "tags": ["  AI\u00a0Safety\t", "\u3000ai   safety\n", "\u2003Data\u202fOps\u205f"],
-                    "props": {},
-                }),
-                cp.node_from_row("Point", {
-                    "node_key": "pt-dirty", "node_label": "Point", "id": "pt-dirty",
-                    "content": "Dirty tags point", "point_kind": "statement",
-                    "status": "live", "is_operator": False,
-                    "tags": ["", " \t\u3000\u00a0", "Clean Tag"],
-                    "props": {},
-                }),
-                cp.node_from_row("Point", {
-                    "node_key": "pt-nonarray", "node_label": "Point", "id": "pt-nonarray",
-                    "content": "Non-array tags", "point_kind": "statement",
-                    "status": "live", "is_operator": False,
-                    "props": {},
-                }),
-                cp.node_from_row("Point", {
-                    "node_key": "pt-reuse", "node_label": "Point", "id": "pt-reuse",
-                    "content": "Reuse point", "point_kind": "statement",
-                    "status": "live", "is_operator": False,
-                    "tags": ["Existing-Topic", "LEGACY-ML"],
-                    "props": {},
-                }),
-            ),
-            relations=(),
-            skos_schemes=({
-                "id": "cs_core:topics", "slug": "core:topics", "role": "topic",
-                "governance_mode": "open", "title": "Topics",
-                "description": "Default open Topic ConceptScheme for Point and entity tags",
-            },),
-            skos_concepts=(
-                {"id": expected_ai, "scheme_id": "cs_core:topics", "slug": "ai safety",
-                 "pref_label": "AI Safety", "alt_labels": [], "status": "live", "origin": "runtime", "props": {}},
-                {"id": expected_ops, "scheme_id": "cs_core:topics", "slug": "data ops",
-                 "pref_label": "Data Ops", "alt_labels": [], "status": "live", "origin": "runtime", "props": {}},
-                {"id": expected_clean, "scheme_id": "cs_core:topics", "slug": "clean tag",
-                 "pref_label": "Clean Tag", "alt_labels": [], "status": "live", "origin": "runtime", "props": {}},
-                {"id": existing_ulid, "scheme_id": "cs_core:topics", "slug": "existing-topic",
-                 "pref_label": "Existing Topic", "alt_labels": [], "status": "live", "origin": "runtime", "props": {}},
-                {"id": sup_live, "scheme_id": "cs_core:topics", "slug": "machine learning",
-                 "pref_label": "Machine Learning", "alt_labels": [], "status": "live", "origin": "runtime", "props": {}},
-                {"id": sup_old, "scheme_id": "cs_core:topics", "slug": "legacy-ml",
-                 "pref_label": "Legacy ML", "alt_labels": [], "status": "superseded",
-                 "superseded_by": sup_live, "origin": "runtime", "props": {}},
-            ),
-            skos_relations=(
-                {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-dirty",
-                 "tgt_label": "Concept", "tgt_key": expected_clean, "idx": 0, "props": {}},
-                {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-reuse",
-                 "tgt_label": "Concept", "tgt_key": existing_ulid, "idx": 0, "props": {}},
-                {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-reuse",
-                 "tgt_label": "Concept", "tgt_key": sup_live, "idx": 0, "props": {}},
-                {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-ws",
-                 "tgt_label": "Concept", "tgt_key": expected_ai, "idx": 0, "props": {}},
-                {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-ws",
-                 "tgt_label": "Concept", "tgt_key": expected_ops, "idx": 0, "props": {}},
-            ),
+        pytest.skip(
+            "pglite node_modules not installed; migration is executed by "
+            "supabase/tests/pglite/validate.mjs and test_9078 live Postgres job"
         )
 
     proj = FalkorProjection(str(tmp_path / "rebuild_16497.db"), graph_name="test")
