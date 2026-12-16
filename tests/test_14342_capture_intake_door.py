@@ -105,6 +105,7 @@ def intake(monkeypatch: pytest.MonkeyPatch, tmp_path, intake_clock):
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TASKS", set())
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_LAST_DRAIN", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ORG_COOLDOWN", {})
     # the entry-gate PREFLIGHT the door runs before accepting (see the stub).
     monkeypatch.setattr(ha, "_capture_session_impl", _gates_pass_impl)
     return store

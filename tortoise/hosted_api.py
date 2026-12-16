@@ -2533,6 +2533,12 @@ def _reserve_capture_slot(session_key: str | None = None) -> _CaptureSlot:
 # staged bodies (which is what makes a graph REBUILD non-lossy, and closes
 # `#14712`). State this rather than imply a global worker that does not exist.
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    CAPTURE_INTAKE_REARM_AFTER_S as _CAPTURE_INTAKE_REARM_AFTER_S,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    CAPTURE_INTAKE_REARM_BATCH as _CAPTURE_INTAKE_REARM_BATCH,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     CaptureIntake as _CaptureIntakeQueue,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
@@ -2581,6 +2587,16 @@ _CAPTURE_INTAKE_TASKS: set = set()
 #: registry holds exactly the tenants with work outstanding.
 _CAPTURE_INTAKE_TENANTS: dict[str, tuple[dict, str | None]] = {}
 _CAPTURE_INTAKE_LAST_DRAIN: dict[str, float] = {}
+#: Org-wide refusal cooldown per tenant key: monotonic deadline after a 402
+#: `quota_exceeded` or a 409 recording-off refusal. The queue's remaining rows
+#: are NOT touched during the cooldown (no attempts charged, nothing dropped);
+#: one probe replaces the hundreds the drain used to make in a loop (#16514).
+_CAPTURE_INTAKE_ORG_COOLDOWN: dict[str, float] = {}
+#: Capacity snapshot reasons that mean the box itself is starving: background
+#: intake yields instead of competing with live requests (#16514).
+_CAPTURE_INTAKE_HOST_OVERLOAD_REASONS = frozenset({
+    "cpu-steal", "cgroup-throttled", "load-above-cpus",
+})
 #: A per-tenant COUNTER bumped by every request that registers the tenant.
 #:
 #: ⛔ The eviction guard (#14707 review P2). A drain that finds its queue empty
@@ -2663,6 +2679,47 @@ def _capture_intake_enabled() -> bool:
     # `tests/test_env_truthy.py` reds (#4097 — it caught this one). Default-ON,
     # so an unset/blank/garbage value keeps the intake enabled, as the tuple did.
     return env_flag("TORTOISE_CAPTURE_INTAKE", True)
+
+
+def _capture_intake_host_overloaded() -> bool:
+    """True when `monitoring.capacity_snapshot()` reports host starvation.
+
+    Yields background intake (sweep kicks and drain claims) while the shared
+    box is CPU-starved, so a backlog drain cannot push steal/load into the
+    live request path's timeouts (#16514). Toggleable with
+    `TORTOISE_CAPTURE_INTAKE_HOST_BACKPRESSURE` (default ON). A read failure is
+    fail-open: an unreadable snapshot names no reason, and the queue's normal
+    safety (capacity slots, org cooldown) still applies.
+    """
+    if not env_flag("TORTOISE_CAPTURE_INTAKE_HOST_BACKPRESSURE", True):
+        return False
+    try:
+        reasons = _monitoring.capacity_snapshot().get("reasons") or []
+    except Exception:  # noqa: BLE001, RUF100 - a health read must not stop a drain
+        return False
+    return any(reason in _CAPTURE_INTAKE_HOST_OVERLOAD_REASONS
+               for reason in reasons)
+
+
+def _capture_intake_tenant_key(org: dict, graph: str | None) -> str:
+    return f"{org.get('org_id')}:{graph}"
+
+
+def _capture_intake_in_cooldown(key: str, now: float | None = None) -> bool:
+    """Whether this tenant is inside its org-wide refusal cooldown."""
+    until = _CAPTURE_INTAKE_ORG_COOLDOWN.get(key)
+    if until is None:
+        return False
+    current = time.monotonic() if now is None else float(now)
+    if current < float(until):
+        return True
+    _CAPTURE_INTAKE_ORG_COOLDOWN.pop(key, None)
+    return False
+
+
+def _capture_intake_clear_org_cooldown(key: str) -> None:
+    """A successful capture proves the org-wide condition cleared."""
+    _CAPTURE_INTAKE_ORG_COOLDOWN.pop(key, None)
 
 
 def _count_capacity_refusal() -> None:
@@ -3103,12 +3160,22 @@ async def _capture_intake_sweep(interval: float) -> None:
             await _capture_intake_enrol()
         except Exception:  # noqa: BLE001, RUF100 - recovery must not end the sweep
             _logger.exception("capture intake sweep: enrolment pass failed")
+        if _capture_intake_host_overloaded():
+            # Host is starved: skip every kick this pass. Tenants stay
+            # registered and rows stay queued — nothing is dropped, no attempt
+            # is charged, and the next quiet pass resumes them.
+            for _key in list(_CAPTURE_INTAKE_TENANTS):
+                _CAPTURE_INTAKE_COUNTERS.bump("deferred")
+            _logger.info("capture intake sweep deferred: host capacity pressure")
+            continue
         now = time.monotonic()
         for key, (org, graph) in list(_CAPTURE_INTAKE_TENANTS.items()):
             last = _CAPTURE_INTAKE_LAST_DRAIN.get(key)
             if last is not None and (now - last) < interval:
                 continue
             if key in _CAPTURE_INTAKE_DRAINERS:
+                continue
+            if _capture_intake_in_cooldown(key, now):
                 continue
             try:
                 _capture_intake_kick(org, graph)
@@ -3350,6 +3417,13 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
     `rearm()` then puts it back after a backoff, because those verdicts are
     conditions of the ORG that change (#14707 review P1-b).
     """
+    if _capture_intake_host_overloaded():
+        # Yield BEFORE claiming or mutating anything: the item stays queued,
+        # no attempt is charged, and `deferred` records the condition (#16514).
+        _CAPTURE_INTAKE_COUNTERS.bump("deferred")
+        _logger.info(
+            "capture intake drain (%s) deferred: host capacity pressure", key)
+        return
     # ⛔ RECLAIM FIRST, THEN RE-ARM: a drain task that died mid-item left its row
     # `extracting` (no query for `queued` can ever see it again), and a row parked
     # as `failed` is invisible to `claim_next` until its backoff elapses. Both are
@@ -3372,6 +3446,17 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             "capture intake drain (%s) re-armed %s parked item(s) whose backoff "
             "elapsed — a parked row is not the end of a conversation's life",
             key, rearmed)
+        # The parked backoff and the org cooldown are both
+        # CAPTURE_INTAKE_REARM_AFTER_S; a row now due means that window has
+        # elapsed for this tenant, so the cooldown is cleared too.
+        _capture_intake_clear_org_cooldown(key)
+    if _capture_intake_in_cooldown(key):
+        # An org-wide refusal (402 quota / 409 recording-off) already probed
+        # this tenant inside the cooldown window; leave its rows for later.
+        _logger.info(
+            "capture intake drain (%s) skipped: org-wide refusal cooldown "
+            "active", key)
+        return
     claim_faults = 0
     generation = _CAPTURE_INTAKE_GENERATION.get(key, 0)
     while True:
@@ -3465,6 +3550,8 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             _logger.warning(
                 "capture intake item %s %s before capture (attempt %s): %r",
                 item.item_id, state, item.attempts, exc)
+            if _capture_intake_start_org_cooldown(key, exc):
+                return
             continue
         try:
             # ⛔ THE BODY COMES FROM THE STAGED FILE, NOT FROM THE ROW (#14707
@@ -3496,6 +3583,7 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             await _graph_offload(
                 functools.partial(_capture_intake_finish_sync, org, item),
                 op="capture_intake.finish")
+            _capture_intake_clear_org_cooldown(key)
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # noqa: BLE001, RUF100 - one item's fault
@@ -3503,6 +3591,8 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str) -> None:
             _logger.warning(
                 "capture intake item %s %s after attempt %s: %r",
                 item.item_id, state, item.attempts, exc)
+            if _capture_intake_start_org_cooldown(key, exc):
+                return
         finally:
             if slot is not None:
                 slot.release()
@@ -3585,6 +3675,41 @@ def _capture_intake_failure_reason(code: str, status: int | None) -> str:
     return code if status is None else f"{code} ({status})"
 
 
+def _capture_intake_org_wide_refusal(exc: BaseException) -> bool:
+    """Is this refusal a condition of the whole ORG, not this item?
+
+    Only two classes qualify (#16514): `402` / `quota_exceeded`, and the `409`
+    recording-off policy (`capture_recording_disabled`, or its legacy prose
+    shape). Per-item verdicts (`400` turn cap, `422` invalid transcript) and
+    the transient same-session `409` are NOT org-wide — they must keep their
+    existing per-item handling.
+    """
+    code, status = _capture_intake_failure_class(exc)
+    detail = getattr(exc, "detail", None)
+    if (status == 402 or code == "quota_exceeded"
+            or (isinstance(detail, dict)
+                and detail.get("code") == "quota_exceeded")):
+        return True
+    if status == 409:
+        if (isinstance(detail, dict)
+                and detail.get("code") == _CAPTURE_RECORDING_DISABLED_CODE):
+            return True
+        if (isinstance(detail, str)
+                and "Session recording is disabled" in detail):
+            return True
+    return False
+
+
+def _capture_intake_start_org_cooldown(key: str,
+                                       exc: BaseException) -> bool:
+    """Record the tenant cooldown on an org-wide refusal; True when set."""
+    if not _capture_intake_org_wide_refusal(exc):
+        return False
+    _CAPTURE_INTAKE_ORG_COOLDOWN[key] = (
+        time.monotonic() + float(_CAPTURE_INTAKE_REARM_AFTER_S))
+    return True
+
+
 async def _capture_intake_settle_sync(org: dict, item, exc: BaseException) -> str:
     """Settle a failed pass by FAULT CLASS (#14707 review P1/P2).
 
@@ -3637,7 +3762,8 @@ def _capture_intake_rearm_sync(org: dict) -> int:
     sdk = None
     try:
         sdk = _capture_intake_open_sdk(org)
-        return _capture_intake_for_proj(sdk._get_proj()).rearm()
+        return _capture_intake_for_proj(sdk._get_proj()).rearm(
+            limit=_CAPTURE_INTAKE_REARM_BATCH)
     finally:
         if sdk is not None:
             with contextlib.suppress(Exception):
@@ -5535,6 +5661,7 @@ async def _stop_liveness(app) -> None:
         with suppress(Exception):
             await asyncio.gather(*drains, return_exceptions=True)
     _CAPTURE_INTAKE_DRAINERS.clear()
+    _CAPTURE_INTAKE_ORG_COOLDOWN.clear()
 
 
 def _watcher_expected_on_this_host() -> bool:
@@ -6148,6 +6275,7 @@ async def _lifespan(app):
         # only this pass.
         try:
             if _capture_intake_enabled():
+                _CAPTURE_INTAKE_ORG_COOLDOWN.clear()
                 _intake_interval = max(
                     5.0, float(os.environ.get(
                         "TORTOISE_CAPTURE_INTAKE_SWEEP_S", "") or
@@ -26590,8 +26718,11 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
         # would then be served 200 + a receipt with 0 turns extracted, forever.
         _state: dict = {"resolved_session_id": _resolved_session_id}
         try:
-            return await _capture_session_impl(
+            _verb = await _capture_session_impl(
                 body, request, org, slot=slot, state=_state)
+            _capture_intake_clear_org_cooldown(
+                _capture_intake_tenant_key(org, _data_graph_name(org)))
+            return _verb
         except asyncio.CancelledError:
             _attempt = _state.get("attempt")
             if _attempt is not None:
