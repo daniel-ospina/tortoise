@@ -547,6 +547,15 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
             json={"from_id": from_id, "to_id": to_id, "predicate": pred},
         )
         assert link_r.status_code == 200, (pred, link_r.text)
+    sdk_ref_chk = seed_sdk()
+    try:
+        phantom = sdk_ref_chk._get_proj().g.ro_query(
+            "MATCH (s:Source {url:$u}) RETURN count(*)",
+            params={"u": src_obj},
+        ).result_set
+        assert phantom[0][0] == 0
+    finally:
+        sdk_ref_chk.close()
     ret_subgoal = client.post(f"/v1/sense-making/entities/{sub_goal_id}/retract", json={})
     assert ret_subgoal.status_code == 200, ret_subgoal.text
     assert ret_subgoal.json()["status"] == "archived"
@@ -1115,6 +1124,11 @@ def test_draft_source_preserves_url_and_draft_status(sense_making_client):
         src = sdk2.get_entity(src_id)
         assert src.get("url") == url
         assert src.get("status") == "draft"
+        rows = sdk2._get_proj().g.ro_query(
+            "MATCH (s:Source {id:$sid})-[:references]->(g) WHERE g.id = $gid RETURN count(*)",
+            params={"sid": src_id, "gid": goal},
+        ).result_set
+        assert rows[0][0] >= 1
     finally:
         sdk2.close()
     duplicate = client.post(

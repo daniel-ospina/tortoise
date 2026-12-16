@@ -262,8 +262,8 @@ def _create_draft_entity(
         url = str(kw.get("url") or dtitle)
         resolved_url = sdk._resolve_source_url(url)
         rows = sdk._get_proj().g.ro_query(
-            "MATCH (s:Source) WHERE s.url = $u OR s.title = $t RETURN s.id LIMIT 1",
-            params={"u": resolved_url, "t": dtitle},
+            "MATCH (s:Source) WHERE s.url = $u RETURN s.id LIMIT 1",
+            params={"u": resolved_url},
         ).result_set
         if rows and rows[0] and rows[0][0]:
             existing_id = str(rows[0][0])
@@ -1373,13 +1373,15 @@ async def post_relations_link(
             elif is_structural and not req.operator:
                 structural_kwargs: dict[str, Any] = {"direction": None}
                 if pred == "references":
+                    src_resolved = _ro_resolve_entity(g, from_id)
+                    src_labels = set(src_resolved[0]) if src_resolved else set()
                     ref_resolved = _ro_resolve_entity(g, to_id)
                     ref_labels = set(ref_resolved[0]) if ref_resolved else set()
                     ref_label = next(
                         (lbl for lbl in ("Event", "Object", "Subject", "Source") if lbl in ref_labels),
                         None,
                     )
-                    if ref_label is not None:
+                    if "Source" in src_labels and ref_label is not None:
                         structural_kwargs["entity_label"] = ref_label
                 res = _link_with_visibility(
                     sdk, visibility, pred, from_id, to_id, **structural_kwargs
