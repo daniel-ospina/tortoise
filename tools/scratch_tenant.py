@@ -165,7 +165,8 @@ AMBIENT_URL_NAMES = ("TORTOISE_API_URL", "TORTOISE_MCP_URL")
 #: ⛔ AND THE LEGACY GRAPH TRIO, which is a SECOND graph address the same review missed. Scrubbing
 #: `TORTOISE_DB_URI` is not enough on a box configured from this repo's own `.env.example`: when it
 #: is absent, `tortoise/__main__.py` honours `FALKORDB_HOST` / `FALKORDB_PORT` /
-#: `FALKORDB_PASSWORD` as a `docker://` target (still shipped in `.env.example` and still probed by
+#: `FALKORDB_PASSWORD` as a `docker://` target (documented in `.env.example` — commented out by
+#: default since #15905 — and still probed by
 #: `doctor`), so `tortoise init` / `tortoise index` in the child would write the REAL graph while the
 #: banner said the graph names were removed. Scrubbing the modern name and INHERITING its legacy
 #: fallback is the same asymmetry as the SCRATCH/primary split above, one level down.

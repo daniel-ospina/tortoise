@@ -2025,7 +2025,8 @@ def test_the_legacy_trio_is_named_as_the_cause_and_the_remedy_matches():
     file" (false — the trio decided it) and offer "export the file's keys" as the
     remedy (inert — the trio outranks the file's key, so the same store comes
     back). `.env.example` still ships the trio, so this is a live state
-    (#12428 review).
+    (note: since #15905 the trio is commented out in `.env.example`, but the
+    legacy resolver still honours it when a `.env` activates it) (#12428 review).
     """
     row = _rows_text({"read_by_this_command": True,
                       "applied_when_graded": False,

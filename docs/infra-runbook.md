@@ -2093,9 +2093,11 @@ install defeats the purpose of hosting locally.
   127.0.0.1:6379. A **stdio** MCP entry sets its own `env` block; the compose
   daemon resolves `TORTOISE_DB_URI` from its own environment, and the committed
   repo-root `.mcp.json`'s `tortoise` entry carries no `env` at all (see the
-  exception above). The legacy `FALKORDB_*` trio defaults to the
-  same port (`FALKORDB_PORT=6379` in `.env.example`; code defaults stay
-  on the legacy port — env-overridable — for backward compat with older local containers).
+  exception above). The legacy `FALKORDB_*` trio is documented in
+  `.env.example` but commented out by default (an active pair with a blank
+  password would resolve the CLI to a passwordless URI — #15905). Its port
+  defaults to 6379 when activated (code defaults stay on the legacy port —
+  env-overridable — for backward compat with older local containers).
 - The MCP server loads a repo-root `.env` if present and **fails loud** when the
   URI is unset — it never silently connects to an empty embedded graph.
 - `FalkorProjection.from_uri` accepts `docker://`, `redis://`, and `rediss://`.

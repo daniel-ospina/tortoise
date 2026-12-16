@@ -966,8 +966,9 @@ class TestCliOnboardDbTarget:
         assert re.search(r"Points: \d+", out), out
 
     def test_falkordb_env_honored_as_docker_uri(self, monkeypatch, capsys):
-        """#715 P2 conf 55: legacy FALKORDB_* trio (still in .env.example,
-        still probed by doctor) set without TORTOISE_DB_URI must be HONORED
+        """#715 P2 conf 55: legacy FALKORDB_* trio (documented in .env.example —
+        commented out by default since #15905 — still probed by doctor) set
+        without TORTOISE_DB_URI must be HONORED
         as a docker:// URI matching doctor semantics — not silently dropped,
         which would switch Docker->embedded on upgrade with no warning."""
         from tortoise.__main__ import _resolve_db_target

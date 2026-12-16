@@ -58,6 +58,9 @@ class FakeOllamaResponse:
 @pytest.fixture
 def capture_ollama_request(monkeypatch):
     """Patch urllib to capture the request and return a canned Ollama response."""
+    # OllamaModel honors OLLAMA_HOST (#15905) — pin the default base here so a
+    # developer's exported OLLAMA_HOST cannot move the asserted URL.
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
     captured = {}
 
     def fake_urlopen(req, timeout=None):
