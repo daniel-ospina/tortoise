@@ -856,7 +856,7 @@ def suggest_relation(
 
     # Secondary fallback via escalate (explicit injection or llm_choice.as_escalate)
     escalate_fn = escalate
-    if escalate_fn is None and llm_choice.is_available() if hasattr(llm_choice, "is_available") else False:
+    if escalate_fn is None and hasattr(llm_choice, "is_available") and llm_choice.is_available():
         escalate_fn = llm_choice.as_escalate(confirm_on_write=False)
 
     if escalate_fn is not None:
