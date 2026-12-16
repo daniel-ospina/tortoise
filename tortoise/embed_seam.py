@@ -1891,13 +1891,18 @@ def shutdown_write_async(*, drain: bool = True,
     with _write_async_lock:
         queue = _write_async_queue
     if queue is not None:
-        gone = queue.stop(
+        queue.stop(
             drain=drain,
             timeout=DEFAULT_DRAIN_S if timeout is None else timeout)
-        if gone:
-            with _write_async_lock:
-                if _write_async_queue is queue:
-                    _write_async_queue = None
+        # ⛔ Clear the singleton UNCONDITIONALLY: `stop()` sets `_closed=True`
+        # even when the bounded drain timed out (a wedged backing), so keeping a
+        # not-yet-gone queue here would wedge every future submit on a closed
+        # queue for the life of the process. The old consumer keeps draining
+        # its in-flight item on its own thread; the next submit builds a fresh
+        # queue (a new bound — see docs/infra-runbook.md).
+        with _write_async_lock:
+            if _write_async_queue is queue:
+                _write_async_queue = None
     reset_repair_hint()
 
 

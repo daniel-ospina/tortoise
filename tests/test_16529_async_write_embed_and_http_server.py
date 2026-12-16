@@ -171,8 +171,12 @@ def test_full_queue_rejects_non_silently_and_reports_telemetry(caplog):
         assert stats["enqueued"] == 2
         assert stats["oldest_pending_s"] is not None
         assert stats["oldest_pending_s"] > 0
-        assert "record_vector_backfill.py" in caplog.text
-        assert "backfill_embeddings.py" in caplog.text
+        # A SUBMIT-time decline does NOT emit the "remain without a vector"
+        # repair hint: the caller (the derived fold) answers it with a
+        # synchronous encode, so the row is embedded (runbook §4.1.1e). The
+        # hint is for accepted items that later fail (see the backing-failure
+        # test below).
+        assert "remain without a vector" not in caplog.text
         gated.release.set()
         assert q.wait_for_drain(10.0)
         accepted = gated.calls
@@ -596,6 +600,92 @@ def test_http_server_non_ascii_bearer_token_answers_401():
             resp.read()
         finally:
             conn.close()
+
+
+def test_fold_sync_fallback_on_queue_decline_embeds_without_repair_hint(
+        monkeypatch, caplog):
+    """A submit-time decline is answered by the fold's synchronous encode: the
+    vector lands and the "remain without a vector" repair hint is NOT logged
+    (runbook §4.1.1e)."""
+    import logging
+
+    from tortoise.projection import entities
+
+    class _Store:
+        def __init__(self) -> None:
+            self.queries: list[tuple[str, dict]] = []
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, dict(params or {})))
+
+            class _R:
+                result_set = ([[1]] if "RETURN count(n) AS landed" in cypher
+                              else [])
+
+            return _R()
+
+    class _Proj:
+        required_embedding_dim = None
+        _SUBJECT_HANDLED = frozenset()
+        _OBJECT_HANDLED = frozenset()
+
+        def __init__(self) -> None:
+            self.g = _Store()
+
+        def _resolve_live_kind_concept_id(self, *a, **k):
+            return None
+
+        def _sync_entity_kind_concept_edges(self, *a, **k):
+            return None
+
+        def _persist_extra_props(self, *a, **k):
+            return None
+
+        def _union_entity_aliases(self, *a, **k):
+            return None
+
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(embed_seam, "submit_write_async", lambda *a, **k: False)
+    monkeypatch.setattr(embed_seam, "encode_texts",
+                        lambda texts, **kw: [[1.5, 2.5] for _ in texts])
+    from tortoise import embeddings as _emb
+    monkeypatch.setattr(_emb, "encode_for_row",
+                        lambda *a, **k: [1.5, 2.5])
+    proj = _Proj()
+    with caplog.at_level(logging.WARNING, logger="tortoise.embed_write_queue"):
+        entities._EntityHandlers._upsert_subject(
+            proj, {"id": "sub-fallback-1", "name": "dave"})
+    assert any("MATCH (n:Subject" in c for c, _ in proj.g.queries), \
+        proj.g.queries
+    assert "remain without a vector" not in caplog.text
+    from tortoise import embed_write_queue as ewq
+    assert ("Subject", "sub-fallback-1") not in ewq._WRITE_GEN
+    embed_seam.shutdown_write_async(drain=True)
+
+
+def test_timed_out_shutdown_clears_singleton_so_next_submit_works(monkeypatch):
+    """A drain timeout must not leave a permanently closed singleton behind."""
+    gated = _GatedEmbed()
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+    monkeypatch.setattr(embed_seam, "encode_texts", gated)
+    embed_seam.reset_seam()
+    try:
+        assert embed_seam.submit_write_async(
+            ["first"], on_vectors=lambda rows: None, label="wedge") is True
+        assert gated.entered.wait(10.0)
+        # Bounded drain times out (wedged backing); the old queue is closed.
+        embed_seam.shutdown_write_async(drain=True, timeout=0.05)
+        gated.release.set()
+        # The singleton was cleared: a new submit builds a fresh queue.
+        got: list[list[list[float]]] = []
+        assert embed_seam.submit_write_async(
+            ["second"], on_vectors=got.append, label="wedge") is True
+        assert _wait_until(lambda: bool(got))
+    finally:
+        gated.release.set()
+        embed_seam.shutdown_write_async(drain=True, timeout=2.0)
 
 
 def test_http_server_shutdown_without_start_returns_promptly():

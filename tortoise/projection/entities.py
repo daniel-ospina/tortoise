@@ -176,9 +176,19 @@ def _submit_deferred_entity_embedding(
     def _on_decline(_reason: str) -> None:
         _release_once()
 
-    return embed_seam.submit_write_async(
-        [text], on_vectors=_on_vectors, on_decline=_on_decline,
-        label=label_kind)
+    try:
+        accepted = embed_seam.submit_write_async(
+            [text], on_vectors=_on_vectors, on_decline=_on_decline,
+            label=label_kind)
+    except BaseException:
+        _release_once()
+        raise
+    if not accepted:
+        # `submit_write_async` returns False without calling `on_decline` when
+        # the lever turned off between the gate check and the submit — release
+        # the generation ref here so the bounded state cannot leak.
+        _release_once()
+    return accepted
 
 
 def _derived_mirror_required(entity_type: str, *,

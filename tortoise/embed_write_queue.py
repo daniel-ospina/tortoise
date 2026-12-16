@@ -224,7 +224,7 @@ class WriteEmbedQueue:
             self._record_decline(
                 item,
                 f"queue_start_failed: {type(exc).__name__}: {exc}",
-                error=True, hint_key="queue_start_failed")
+                error=True, hint_key="queue_start_failed", hint=False)
             return False
         declined: str | None = None
         unstartable = False
@@ -237,9 +237,14 @@ class WriteEmbedQueue:
                 self._enqueued += 1
                 self._cond.notify()
         if declined is not None:
+            # A SUBMIT-time decline is answered by the caller (the derived
+            # folds fall back to a synchronous encode), so it must NOT emit the
+            # "remain without a vector" repair hint — the row is embedded
+            # (runbook §4.1.1e). Only an ACCEPTED item that later fails or is
+            # abandoned is genuinely vectorless.
             self._record_decline(item, declined, error=unstartable,
                                  count_dropped=not unstartable,
-                                 hint_key=declined)
+                                 hint_key=declined, hint=False)
             return False
         return True
 
@@ -424,7 +429,8 @@ class WriteEmbedQueue:
     def _record_decline(self, item: PendingWriteEmbed, reason: str, *,
                         error: bool = False,
                         count_dropped: bool = False,
-                        hint_key: str | None = None) -> None:
+                        hint_key: str | None = None,
+                        hint: bool = True) -> None:
         with self._cond:
             if error:
                 self._failed += 1
@@ -437,7 +443,7 @@ class WriteEmbedQueue:
         # exclude a post-bound refusal (wrong-width store, encoder raised). A
         # queue decline is reported by this queue's own telemetry (`failed` /
         # `dropped_full` / `last_error` on /health) and the latched repair hint.
-        self._run_decline(item, reason, hint=True, hint_key=hint_key)
+        self._run_decline(item, reason, hint=hint, hint_key=hint_key)
 
     def _run_decline(self, item: PendingWriteEmbed, reason: str, *,
                      hint: bool = True, hint_key: str | None = None) -> None:
