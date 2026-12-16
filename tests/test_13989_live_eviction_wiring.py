@@ -798,15 +798,17 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
     a pass it did not ask for.
 
     ⛔ The plateau is NOT declared on the FIRST no-shrink pass: `GRAPH.MEMORY
-    USAGE` quantizes the total to whole MB, so a single sub-MB pass (the
-    `batch=1` here) cannot cross a 1 MB boundary. The guard waits for TWO
-    consecutive passes that each removed a node and measured no smaller — the
-    cumulative evidence of a genuine plateau, not the rounding of one batch.
+    USAGE` quantizes the total to whole MB, so a 300-node pass (≈0.4 MB at the
+    measured ≈1.4 KB/Point) cannot cross a 1 MB boundary on its own. Two passes
+    (~0.84 MB) still cannot cover the step; the guard waits until the cumulative
+    stalled deletions reach the 1 MB step (pass 3 here) — the evidence of a
+    genuine plateau, not the rounding of one batch.
     """
     from tortoise.graph_storage import GraphStorageReading
     from tortoise.projection_eviction import make_room
 
-    graph = _FakeGraph({"Point": ["a", "b", "c"]})
+    nodes = [f"k{i}" for i in range(3000)]
+    graph = _FakeGraph({"Point": nodes})
 
     def _flat() -> GraphStorageReading:
         return GraphStorageReading(
@@ -816,12 +818,13 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
 
     plateau = make_room(
         graph, target_mb=0.0, measure=_flat, record_probe=lambda c: True,
-        folded=_fold_of("a", "b", "c"), batch=1, max_passes=4, dry_run=False)
+        folded=_fold_of(*nodes), batch=300, max_passes=4, dry_run=False)
     # ⛔ ASSERT THE OBSERVABLE FACTS, not the composed sentence (review cycle 3,
     # P2): a rewording must not redden the test that protects the behaviour —
-    # stop after TWO passes that each removed nodes and reclaimed nothing.
-    assert plateau.removed == 2, plateau.as_dict()
-    assert plateau.passes == 2, plateau.as_dict()
+    # stop once the stalled passes have cumulatively removed enough to cover the
+    # whole-MB meter step.
+    assert plateau.removed == 900, plateau.as_dict()
+    assert plateau.passes == 3, plateau.as_dict()
     assert plateau.after_mb == 100.0
     assert plateau.ok is False, plateau.as_dict()
     assert "reclamation plateau" in (plateau.reason or "")
@@ -887,7 +890,98 @@ def test_a_quantized_meter_does_not_falsely_abort_on_a_sub_mb_pass():
     assert report.ok is True, report.as_dict()
     assert report.removed == 500, report.as_dict()
     assert report.passes == 2, report.as_dict()
-    assert "reclamation plateau" not in (report.reason or "")
+
+
+def test_a_measured_rate_plateau_waits_for_the_quantization_step():
+    """⛔ #16406: the window must cover the 1 MB meter step at the MEASURED rate.
+
+    `live-v4` deleted 186–232 Points per pass at ~1.37 KB/Point (≈0.26–0.33 MB),
+    so TWO stalled passes (~0.5–0.65 MB) still cannot be read by the whole-MB
+    meter. With a 200-node batch at ~1.4 KB/node, pass 2 has removed only
+    ~560 KB — it must NOT abort; pass 4 has removed ~1.12 MB, enough to call the
+    flat reading a genuine plateau.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(2000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _floor() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=95.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_floor, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=200, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
+    assert report.passes == 4, report.as_dict()      # pass 2 did NOT abort
+    assert report.removed == 800, report.as_dict()   # 4 × 200 nodes ≈ 1.12 MB
+    assert graph.node_count == 1200, graph.node_count
+
+
+def test_a_held_all_pass_is_neutral_and_never_read_as_a_plateau():
+    """⛔ A held-all pass removed nothing: its diagnosis is `no evictable
+    candidates left`, never `reclamation plateau` (#16406 review P3).
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(300)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _flat() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_flat, record_probe=lambda c: False,
+        folded=_fold_of(*nodes), batch=250, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert report.removed == 0, report.as_dict()
+    assert "no evictable candidates left" in (report.reason or ""), report.as_dict()
+    assert "reclamation plateau" not in (report.reason or ""), report.as_dict()
+
+
+def test_a_neutral_pass_does_not_reset_the_stalled_evidence():
+    """⛔ A held-all pass is NEUTRAL: it neither increments nor resets the
+    stalled streak. When it coincides with asynchronous reclamation (the meter
+    shrinks with no deletions of ours), the accumulated evidence must survive —
+    resetting it would let an async GC step mask a genuine plateau.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(1500)]
+    graph = _FakeGraph({"Point": nodes})
+    readings = iter([100.0, 100.0, 50.0, 50.0, 50.0])
+
+    def _meter() -> GraphStorageReading:
+        value = next(readings)
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=value, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(value,), min_mb=value, max_mb=value,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    calls = {"n": 0}
+
+    def _hold_second_pass(c) -> bool:
+        index = calls["n"]
+        calls["n"] += 1
+        return not (300 <= index < 600)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_meter, record_probe=_hold_second_pass,
+        folded=_fold_of(*nodes), batch=300, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
+    assert report.removed == 900, report.as_dict()   # 3 deleting passes
+    assert report.passes == 4, report.as_dict()
 
 
 def test_a_genuine_plateau_still_stops_and_never_empties_the_graph():
@@ -895,8 +989,9 @@ def test_a_genuine_plateau_still_stops_and_never_empties_the_graph():
 
     When deleting nodes never reduces `total_mb` — the allocator or a large index
     floor holds the figure up — the loop must stop with `reclamation plateau`
-    rather than empty the graph. The two-pass window is the evidence: two
-    consecutive passes that each removed nodes and measured no smaller, not one.
+    rather than empty the graph. The evidence is consecutive non-shrinking
+    passes that each removed nodes, cumulatively covering the whole-MB meter
+    step (three 250-node passes at the measured ≈1.4 KB/Point; two is not).
     """
     from tortoise.projection_eviction import make_room
 
@@ -916,10 +1011,12 @@ def test_a_genuine_plateau_still_stops_and_never_empties_the_graph():
 
     assert report.ok is False, report.as_dict()
     assert "reclamation plateau" in (report.reason or "")
-    assert report.removed == 500, report.as_dict()   # two passes, then stop
-    assert report.passes == 2, report.as_dict()
-    # ⛔ It must NOT empty the graph: half the nodes remain.
-    assert graph.node_count == 500, graph.node_count
+    # Three 250-node passes = 750 nodes ≈ 1.05 MB at the measured ≈1.4 KB/Point —
+    # enough to cover the whole-MB meter step; two (≈0.7 MB) is not.
+    assert report.removed == 750, report.as_dict()   # three passes, then stop
+    assert report.passes == 3, report.as_dict()
+    # ⛔ It must NOT empty the graph: a quarter of the nodes remain.
+    assert graph.node_count == 250, graph.node_count
 
 
 def test_eviction_requires_verified_partial_before_losing_a_point(monkeypatch):
