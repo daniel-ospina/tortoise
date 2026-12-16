@@ -507,18 +507,24 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
             f"apply_deferred_embedding refuses an empty vector for {label} "
             f"({key_value})")
     from .projection import _live_write_scope
-    from .vector_write import clear_then_set_prefix, set_embedding_clause
+    from .vector_write import (
+        _embedding_door,
+        clear_then_set_prefix,
+        set_embedding_clause,
+    )
 
     emb = [float(x) for x in vector]
     key = (label, key_value)
     if label == "Subject":
         cypher = ("MATCH (n:Subject {id: $key}) "
                   + clear_then_set_prefix("n", "$emb")
-                  + "SET " + set_embedding_clause("n", "$emb"))
+                  + "SET " + set_embedding_clause("n", "$emb")
+                  + " RETURN count(n) AS landed")
     elif label == "Object":
         cypher = ("MATCH (n:Object {id: $key}) "
                   + clear_then_set_prefix("n", "$emb")
-                  + "SET " + set_embedding_clause("n", "$emb"))
+                  + "SET " + set_embedding_clause("n", "$emb")
+                  + " RETURN count(n) AS landed")
     else:
         raise ValueError(
             f"apply_deferred_embedding refuses label {label!r}: only "
@@ -530,7 +536,18 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
         if generation is not None and not bump_generation and generation != current:
             return False
         with _live_write_scope(scope_reason or "embed-write-queue"):
-            store.query(cypher, params=params)
+            result = _embedding_door(store, cypher, params)
+        landed = 0
+        rows = getattr(result, "result_set", None) or ()
+        try:
+            if rows and rows[0]:
+                landed = int(rows[0][0] or 0)
+        except Exception:
+            landed = 0
+        if landed <= 0:
+            raise RuntimeError(
+                f"apply_deferred_embedding landed on 0 {label} node(s) for "
+                f"{key_value!r} — the deferred vector was NOT written (#16529)")
         if bump_generation:
             with _WRITE_GEN_LOCK:
                 _WRITE_GEN[key] = current + 1

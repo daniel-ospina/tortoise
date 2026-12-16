@@ -197,7 +197,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         prefix = "Bearer "
         if not header.startswith(prefix):
             return False
-        return hmac.compare_digest(header[len(prefix):], token)
+        # Compare BYTES: `hmac.compare_digest` raises TypeError on str input
+        # with non-ASCII characters (a latin-1-decoded header can carry them),
+        # which would crash the handler instead of answering 401 (#16529 review).
+        try:
+            supplied = header[len(prefix):].encode("utf-8", "surrogateescape")
+            expected = token.encode("utf-8", "surrogateescape")
+        except UnicodeEncodeError:
+            return False
+        return hmac.compare_digest(supplied, expected)
 
     # ── routes ─────────────────────────────────────────────────────────────
 

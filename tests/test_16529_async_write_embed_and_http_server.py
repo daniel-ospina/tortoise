@@ -256,6 +256,11 @@ def test_stale_deferred_generation_does_not_overwrite_newer_sync_write():
         def query(self, cypher, params=None, timeout=None):
             self.calls.append((cypher, dict(params or {})))
 
+            class _R:
+                result_set = [[1]] if "RETURN count(n) AS landed" in cypher else []
+
+            return _R()
+
     g = _G()
     stale = deferred_generation("Subject", "sub-gen-1")
     # A newer synchronous write bumps the generation.
@@ -353,10 +358,11 @@ def test_deferred_hook_on_derived_subject_and_object_folds(monkeypatch):
 
             self.authorized.append(_CACHE_WRITE_AUTHORIZED.get() is not None)
             self.queries.append((cypher, dict(params or {})))
+            landed = ("RETURN count(n) AS landed" in cypher)
 
             class _R:
                 def __init__(self) -> None:
-                    self.result_set: list = []
+                    self.result_set: list = [[1]] if landed else []
 
             return _R()
 
@@ -522,6 +528,30 @@ def test_http_server_fail_closed_arms():
                                    token="secret")
         assert status == 500, body
         assert server.state.snapshot()["errors"] == 7
+
+
+def test_http_server_non_ascii_bearer_token_answers_401():
+    """A non-ASCII bearer token (latin-1-decoded header) must answer 401, not
+    crash the handler: `hmac.compare_digest` rejects non-ASCII str input."""
+    import http.client
+    import urllib.parse
+
+    with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2,
+                         token="secret") as server:
+        parsed = urllib.parse.urlsplit(server.embed_url)
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port,
+                                          timeout=10)
+        try:
+            conn.request("POST", parsed.path,
+                         body=json.dumps({"model": "test-model",
+                                          "texts": ["a"]}),
+                         headers={"content-type": "application/json",
+                                  "authorization": "Bearer t\u00f6k\u00e9n"})
+            resp = conn.getresponse()
+            assert resp.status == 401, resp.status
+            resp.read()
+        finally:
+            conn.close()
 
 
 def test_http_server_refuses_empty_token_and_open_bind_without_auth():
