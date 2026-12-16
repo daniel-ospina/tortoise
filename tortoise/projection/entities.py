@@ -7883,6 +7883,14 @@ class _EntityHandlers:
                             "MERGE (e)-[:access]->(o)",
                             params={"id": stub_id, "eid": eid},
                         )
+                        # #15674: one fact, one edge — retire a legacy `:uses`
+                        # edge for the same pair so a re-captured Event does not
+                        # hold both spellings.
+                        self.g.query(
+                            "MATCH (e:Event {eventId:$eid})-[old:uses]->(o:Object {id:$id}) "
+                            "DELETE old",
+                            params={"id": stub_id, "eid": eid},
+                        )
         # ── Auto-create participatesIn edges (#212) ──
         # (Subject)-[:participatesIn]->(Event) for each participant id,
         # falling back to the event.subject field when no explicit participants.

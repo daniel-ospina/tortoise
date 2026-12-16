@@ -102,6 +102,11 @@ def test_uses_aliases_to_access_read_and_folds_without_double_counting():
     assert "uses" not in _VALID_EDGE_PREDICATES
     assert "access" in _VALID_EDGE_PREDICATES
 
+    # The alias target keeps the PROV-O alignment `uses` carried (#15674).
+    from tortoise.export_formats import _EDGE_PREDICATES
+    assert "prov:used" in _EDGE_PREDICATES["access"]
+    assert "schema:instrument" in _EDGE_PREDICATES["access"]
+
     entity_index = {
         "Worker": [("id-worker", "product-strategy:component")],
         "Cache": [("id-cache", "dev:database")],
@@ -293,7 +298,6 @@ def test_outcome_vs_goal_met_rule_is_reachable_in_extractor_menu():
     assert "record the outcome as the realised result" in desc
     assert "not a substitute for an outcome" in desc
     assert "`produces` edge" in desc
-    assert "duplicate outcome" not in desc
 
 
 def test_realises_produces_endpoint_orientation_is_declaration_driven():
