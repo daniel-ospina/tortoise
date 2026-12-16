@@ -253,6 +253,12 @@ class RelationLinkRequest(BaseModel):
     graph_id: str | None = None
 
 
+class CreateGoalRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    kind: str = Field(default="core:goal")
+    graph_id: str | None = None
+
+
 class GoalTargetCreateRequest(BaseModel):
     indicator_id: str | None = None
     indicator_name: str | None = None
@@ -411,6 +417,52 @@ async def get_sense_making_goal_cascade(
         "goal", entity_id, graph_id=scoped_org.get("graph_id"), hosted=True
     )
     return res
+
+
+@router.post("/sense-making/goals")
+async def post_sense_making_goal(
+    req: CreateGoalRequest,
+    request: Request,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, _, _ = await _authorize_workspace_access(
+        org, "write", "sense_making.goal_create", graph_id=req.graph_id or graph_id
+    )
+    title = (req.title or "").strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="Goal title is required")
+    kind = (req.kind or "core:goal").strip() or "core:goal"
+
+    def _do(sdk):
+        created = sdk.create_entity("object", title, objectKind=kind, status="live", goalState="active")
+        gid = created["node"]["id"]
+        return (
+            {
+                "goal_id": gid,
+                "id": gid,
+                "title": title,
+                "kind": kind,
+                "status": "live",
+                "goal_state": "active",
+                "workspace_url": build_workspace_url(
+                    "goal", gid, graph_id=scoped_org.get("graph_id"), hosted=True
+                ),
+            },
+            1,
+            "goal",
+            gid,
+            {"kind": kind},
+        )
+
+    return await _run_write(
+        request,
+        scoped_org,
+        _do,
+        op="sense_making.goal_create",
+        check_limit=True,
+        approved_kinds=[kind],
+    )
 
 
 @router.get("/sense-making/decisions")
