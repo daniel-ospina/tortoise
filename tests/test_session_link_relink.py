@@ -39,6 +39,7 @@ import uuid
 
 import pytest
 
+from tests._embedded import _wipe_or
 from tortoise import hosted_api as ha
 from tortoise import record_read as _record_read
 from tortoise import record_writer as _record_writer
@@ -59,8 +60,11 @@ def record_only_relink(monkeypatch):
     ``_org_default_graph`` returns a nameable default-graph tenant (the answer
     that gates the record read); ``record_holds_turns`` answers True; the pooled
     open and the turn read are mocked so no ``TORTOISE_RECORD_DSN`` is needed.
+    Yields ``(org, state)`` — flip ``state["answered"]`` to make the record
+    answer PARTIAL (the rows are still carried, the whole transcript is not).
     """
     org = f"test-1843-relink-{uuid.uuid4().hex[:10]}"
+    state = {"answered": True}
 
     monkeypatch.setattr(
         ha, "_org_default_graph",
@@ -73,15 +77,49 @@ def record_only_relink(monkeypatch):
 
     def _fake_session_turns(conn, *, org_id, graph_id, session_id,
                             turn_max_index=None):
+        # The relink must hand the record read the `:Session`'s own mark —
+        # inclusive, so a one-turn session (index 0) reads 0 here.
+        assert turn_max_index == 0, (
+            f"the relink must read the `:Session` turn_max_index (0 for the "
+            f"one-turn session this fixture builds), got {turn_max_index!r}")
         turn = _record_read.Turn(
             turn_id=f"{session_id}_t0", index=0,
             content="[user] ship github.com/test/repo/issues/42 today")
+        answered = state["answered"]
         return _record_read.TurnAnswer(
-            answered=True, turns=(turn,), turn_count=1, reason="turn rows",
-            kind=_record_read.TurnAnswer.COMPLETE)
+            answered=answered, turns=(turn,), turn_count=1,
+            reason="turn rows",
+            kind=(_record_read.TurnAnswer.COMPLETE if answered
+                  else _record_read.TurnAnswer.PARTIAL))
 
     monkeypatch.setattr(ha._record_read, "session_turns", _fake_session_turns)
-    return org
+    return org, state
+
+
+def _record_only_session(org: str):
+    """A fresh graph holding ONE ``record_only`` session: a ``:Session`` node
+    with ``turn_max_index=0`` (one turn, inclusive end) and NO turn ``:Point``
+    — plus the WorkItem Object the index minted."""
+    sdk = ha._make_sdk(namespace=org)
+    proj = sdk._get_proj()
+    proj.g.query(
+        "MERGE (s:Session {id: 's-rec-only'}) "
+        "SET s.turn_max_index = 0")
+    # The index lands → the WorkItem Object materializes.
+    sdk._create_object("test/repo#42", objectKind="pm:issue")
+    return sdk, proj
+
+
+def _teardown(sdk, org: str) -> None:
+    """Close the test's SDK and drop its graph so a shared container does not
+    accumulate leaked nodes."""
+    sdk.close()
+    with contextlib.suppress(Exception):
+        drop = ha._make_sdk(namespace=org)
+        try:
+            _wipe_or(drop._get_proj())
+        finally:
+            drop.close()
 
 
 def test_record_only_session_relinks_aboutobject_without_inflating(
@@ -97,21 +135,12 @@ def test_record_only_session_relinks_aboutobject_without_inflating(
     endpoint, so ``entity_links_attempted`` reads 2 while ``entity_links_created``
     stays 1. The ``attempted == 1`` assertion is the no-inflation pin.
     """
-    org = record_only_relink
-    sdk = ha._make_sdk(namespace=org)
+    org, _state = record_only_relink
+    sdk, proj = _record_only_session(org)
     try:
-        proj = sdk._get_proj()
-        # A record_only session: the turns live in Postgres, so the graph holds
-        # NO turn Point node — only the Session itself.
-        proj.g.query(
-            "MERGE (s:Session {id: 's-rec-only'}) "
-            "SET s.turn_max_index = 1")
-        # The index lands → the WorkItem Object materializes.
-        sdk._create_object("test/repo#42", objectKind="pm:issue")
-
         ha._relink_sessions_after_index(org)
 
-        edges = proj.g.query(
+        edges = proj.g.ro_query(
             "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
             "RETURN o.id").result_set
         assert edges, (
@@ -123,7 +152,7 @@ def test_record_only_session_relinks_aboutobject_without_inflating(
         # have minted. The edge EXISTS and its target is an `:Object` — that is
         # the behaviour under test; the exact id is not.
 
-        counters = proj.g.query(
+        counters = proj.g.ro_query(
             "MATCH (s:Session {id: 's-rec-only'}) "
             "RETURN s.entity_links_attempted, s.entity_links_created"
         ).result_set
@@ -134,10 +163,24 @@ def test_record_only_session_relinks_aboutobject_without_inflating(
         assert counters[0][1] == 1, (
             f"entity_links_created must be 1, got {counters[0][1]}")
     finally:
-        sdk.close()
-        # Best-effort teardown: drop this test's graph so a shared container
-        # does not accumulate leaked nodes.
-        with contextlib.suppress(Exception):
-            drop = ha._make_sdk(namespace=org)
-            drop._get_proj().g.query("MATCH (n) DETACH DELETE n")
-            drop.close()
+        _teardown(sdk, org)
+
+
+def test_partial_record_answer_still_relinks(record_only_relink):
+    """A PARTIAL record answer carries the turn rows the record DOES hold, and
+    on this lane they are the only evidence there is (the session has zero
+    graph turn Points). Dropping them returns the pass to a silent no-op for
+    the split-store session — the exact class of defect this slice removes."""
+    org, state = record_only_relink
+    state["answered"] = False  # the fake answers PARTIAL carrying its turn
+    sdk, proj = _record_only_session(org)
+    try:
+        ha._relink_sessions_after_index(org)
+        edges = proj.g.ro_query(
+            "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
+            "RETURN o.id").result_set
+        assert edges, (
+            "a PARTIAL record answer still holds turn rows — the session must "
+            "relink from them instead of silently doing nothing")
+    finally:
+        _teardown(sdk, org)

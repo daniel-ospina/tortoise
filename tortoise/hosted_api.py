@@ -56883,7 +56883,7 @@ def _relink_sessions_after_index(org_id: str) -> None:
         # Graph-resident turn points: the pre-arming population and any capture
         # whose record write was refused. Linked exactly as before (Session +
         # per-Point).
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (s:Session)-[:CONTAINS]->(t:Point) "
             "WHERE t.pointKind='event' "
             "RETURN s.id, t.id, t.content").result_set
@@ -56897,7 +56897,7 @@ def _relink_sessions_after_index(org_id: str) -> None:
         # record_only sessions — zero graph turn Points — are not invisible to
         # the pass. `turn_max_index` is the live id-space end the record read
         # needs to tell a COMPLETE record from a split store.
-        all_sessions = proj.g.query(
+        all_sessions = proj.g.ro_query(
             "MATCH (s:Session) RETURN s.id, s.turn_max_index").result_set
 
         for sid, mark in all_sessions:
@@ -56937,6 +56937,16 @@ def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
     the STORED framed ``"[role] body"`` contents — the same text the graph path
     feeds the linker from ``t.content`` — so ``extract_refs`` sees identical
     input on both lanes.
+
+    A PARTIAL answer (``answered=False``, ``kind=PARTIAL``) still CARRIES the
+    turn rows the record holds, and on this lane they are the only evidence
+    there is: the session reached this helper precisely because it has ZERO
+    graph turn Points, so there is no other store to merge with. Dropping them
+    would make the split-store session a silent relink no-op — the very defect
+    this slice removes — so those rows ARE linked from, with a WARNING naming
+    the divergence. A record holding no rows at all answers nothing for the
+    session: ``NO_ACCOUNT`` is the ordinary pre-arming state (debug), anything
+    else is a divergence (warning).
     """
     try:
         conn = _open_record()
@@ -56948,9 +56958,26 @@ def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
                     turn_max_index if isinstance(turn_max_index, int) else None))
         finally:
             conn.close()
+        turns = tuple(getattr(answer, "turns", ()) or ())
         if not answer.answered:
-            return []
-        return [turn.content for turn in answer.turns]
+            reason = getattr(answer, "reason", None)
+            kind = getattr(answer, "kind", None)
+            if turns:
+                _logger.warning(
+                    "record turn read for relink is PARTIAL (session=%s, "
+                    "team=%s, kind=%s: %s) — linking from the %d turn(s) the "
+                    "record holds; this session has no graph turn points to "
+                    "merge with", session_id, org_id, kind, reason, len(turns))
+            elif kind == _record_read.TurnAnswer.NO_ACCOUNT:
+                _logger.debug(
+                    "record holds no account of session %s (team=%s: %s) — "
+                    "nothing to relink", session_id, org_id, reason)
+            else:
+                _logger.warning(
+                    "record did not answer for session %s (team=%s, kind=%s: "
+                    "%s) — nothing to relink", session_id, org_id, kind,
+                    reason)
+        return [turn.content for turn in turns]
     except Exception:
         _logger.warning(
             "record turn read for relink failed (session=%s, team=%s) — "
