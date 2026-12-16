@@ -525,8 +525,11 @@ class TestClashRules:
         # The row is derived from the manifest, not from memory: every entry is
         # the namespace's own name or a declared synonym carrying a space or a
         # hyphen (a single generic word is exactly the substring trap).
+        from tortoise.pack_registry import normalize_concepts_ontology
+
+        _norm = normalize_concepts_ontology(RAW["ontology"], NS)
         declared = {syn.lower()
-                    for spec in RAW["ontology"]["kindDefs"].values()
+                    for spec in _norm["kindDefs"].values()
                     for syn in (spec.get("synonyms") or [])}
         compound = {w for w in declared
                     if (" " in w or "-" in w) and w.isascii()}
@@ -1106,7 +1109,9 @@ class TestKindsAreMintable:
         # #11824 S0: the kind's own words are its PIPELINE stages now, so the
         # "the kind does not declare the framework's words" claim is read off
         # the axis the kind actually declares ON.
-        mandate = RAW["ontology"]["kindDefs"]["mandate"]
+        from tortoise.pack_registry import normalize_concepts_ontology
+
+        mandate = normalize_concepts_ontology(RAW["ontology"], NS)["kindDefs"]["mandate"]
         declared = set(mandate.get("statuses") or ())
         declared |= {st["id"] for st in (mandate.get("pipeline") or {})
                      .get("stages") or ()}
@@ -1321,8 +1326,11 @@ class TestKindsAreMintable:
         }
         for name, (kind, _stage) in cases.items():
             sdk._create_object(name, objectKind=kind, status="live")
+        from tortoise.pack_registry import normalize_concepts_ontology
+
+        _norm = normalize_concepts_ontology(RAW["ontology"], NS)
         for name, (kind, stage) in cases.items():
-            decl = RAW["ontology"]["kindDefs"][kind.partition(":")[2]]["pipeline"]
+            decl = _norm["kindDefs"][kind.partition(":")[2]]["pipeline"]
             move = P.advance_stage(sdk, name, kind, stage, declared=decl)
             assert move.applied, (name, move)
 

@@ -585,6 +585,7 @@ def _concept_props_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
         ("pref_label", "prefLabel"),
         ("alt_labels", "altLabels"),
         ("definition", "definition"),
+        ("scope_note", "scopeNote"),
         ("status", "status"),
         ("origin", "origin"),
         ("pack_id", "packId"),
