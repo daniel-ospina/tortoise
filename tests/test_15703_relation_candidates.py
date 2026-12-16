@@ -1,0 +1,272 @@
+"""Task 2 tests (#15703): entity-first relation oracle & Jev/LLM suggester."""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+import pytest
+
+
+class _DenySetPolicy:
+    def __init__(self, denied: set[str]):
+        self._denied = set(denied)
+
+    def allows_node(self, entity_id: str) -> bool:
+        return entity_id not in self._denied
+
+
+def test_relation_candidates_module_auth_free_and_ro_query_only():
+    from tortoise.__all__ import __all__ as sdk_all
+    from tortoise import relation_candidates
+
+    src = Path(relation_candidates.__file__).read_text()
+    tree = ast.parse(src)
+    forbidden = {"hosted_api", "supabase_control", "session_auth", "oauth", "mcp_auth"}
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.update(alias.name.split("."))
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.update(node.module.split("."))
+    assert not (imported & forbidden)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "query" and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "g":
+                pytest.fail("relation_candidates.py must use .g.ro_query(...), never .g.query(...)")
+
+    assert len(sdk_all) == 40
+
+
+def test_goal_indicator_dora_and_subject_auto_select_plus_access_excluded(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.relation_candidates import legal_relation_candidates, suggest_relation
+
+        goal = sdk.create_entity("object", "Cut deploy failures", objectKind="core:goal")["node"]["id"]
+        dora = sdk.create_entity("object", "Change failure rate", objectKind="dev:doraMetric")["node"]["id"]
+        ind = sdk.create_entity("object", "Latency p99", objectKind="core:indicator")["node"]["id"]
+        team = sdk.create_entity("subject", "Platform SRE", subjectKind="core:team")["node"]["id"]
+        target = sdk.create_entity("object", "Under 2%", objectKind="core:target")["node"]["id"]
+
+        for metric_id in (dora, ind):
+            res = legal_relation_candidates(sdk, goal, metric_id)
+            assert res["auto_selected"] is True
+            assert res["suggested_id"] == "measuredBy"
+            top = res["primary"][0]
+            assert top["id"] == "measuredBy"
+            assert top["predicate"] == "measuredBy"
+            assert top["display_label"] == "Measured by"
+            assert "access" not in res["legal_ids"]
+            assert "related" in res["legal_ids"]
+
+            # auto_selected skips Jev/LLM (0 calls)
+            calls = 0
+
+            def _fail_if_called(_payload):
+                nonlocal calls
+                calls += 1
+                raise AssertionError("auto_selected pair must not call Jev/LLM")
+
+            sug = suggest_relation(res, {"title": "Goal"}, {"title": "Metric"}, transport=_fail_if_called)
+            assert sug["suggested_id"] == "measuredBy"
+            assert sug["skipped"] is True
+            assert calls == 0
+
+        # Goal + Subject auto-selects ownedBy and never exposes bare access
+        subj_res = legal_relation_candidates(sdk, goal, team)
+        assert subj_res["auto_selected"] is True
+        assert subj_res["suggested_id"] == "ownedBy"
+        assert subj_res["primary"][0]["display_label"] == "Accountable owner"
+        assert "access" not in subj_res["legal_ids"]
+        assert "opposes" not in str(subj_res).lower()
+        assert "challenges" not in str(subj_res).lower()
+
+        # Indicator + target offers hasTarget ("Target bar") and auto-selects it
+        tgt_res = legal_relation_candidates(sdk, dora, target)
+        assert tgt_res["auto_selected"] is True
+        assert tgt_res["suggested_id"] == "hasTarget"
+        assert tgt_res["primary"][0]["display_label"] == "Target bar"
+    finally:
+        sdk.close()
+
+
+def test_claim_to_claim_meanings_three_mechanism_and_serves_depends_on_suppression(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.relation_candidates import legal_relation_candidates
+
+        c1 = sdk.create_entity("point", "Claim A", status="live")["node"]["id"]
+        c2 = sdk.create_entity("point", "Claim B", status="live")["node"]["id"]
+        c3 = sdk.create_entity("point", "Claim C", status="live")["node"]["id"]
+        c4 = sdk.create_entity("point", "Claim D", status="live")["node"]["id"]
+
+        res = legal_relation_candidates(sdk, c1, c2)
+        assert set(["supports", "mutuallySupportive", "refutes", "mutuallyExclusive", "related"]).issubset(
+            set(res["legal_ids"])
+        )
+        assert "opposes" not in str(res).lower()
+        assert "challenges" not in str(res).lower()
+
+        # 3-mechanism closure: IMPL closes NAND & coherence
+        sdk.link_entities("supports", c1, c2, operator=True, direction="->")
+        impl_blocked = legal_relation_candidates(sdk, c1, c2)
+        assert "refutes" not in impl_blocked["legal_ids"]
+        assert "mutuallyExclusive" not in impl_blocked["legal_ids"]
+        assert impl_blocked["existing_mechanism"] == "IMPL"
+
+        # NAND closes IMPL & coherence
+        sdk.link_entities("refutes", c2, c3, operator=True, direction="->")
+        nand_blocked = legal_relation_candidates(sdk, c2, c3)
+        assert "supports" not in nand_blocked["legal_ids"]
+        assert "mutuallySupportive" not in nand_blocked["legal_ids"]
+        assert nand_blocked["existing_mechanism"] == "NAND"
+
+        # coherence closes IMPL & NAND
+        sdk._create_operator("coherence", c3, [c4], direction="->")
+        coh_blocked = legal_relation_candidates(sdk, c3, c4)
+        assert "supports" not in coh_blocked["legal_ids"]
+        assert "refutes" not in coh_blocked["legal_ids"]
+        assert coh_blocked["existing_mechanism"] == "coherence"
+
+        # Inverse serves/dependsOn check: Y serves X suppresses X dependsOn Y
+        svc_x = sdk.create_entity("object", "Auth Gateway", objectKind="core:Project")["node"]["id"]
+        svc_y = sdk.create_entity("object", "Token Signer", objectKind="core:Project")["node"]["id"]
+        before = legal_relation_candidates(sdk, svc_x, svc_y)
+        assert "dependsOn" in before["legal_ids"]
+        sdk.link_entities("serves", svc_y, svc_x)
+        after = legal_relation_candidates(sdk, svc_x, svc_y)
+        assert "dependsOn" not in after["legal_ids"]
+    finally:
+        sdk.close()
+
+
+def test_edge_mitigation_mode_uses_weights_ladder_and_visibility_fails_closed(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.relation_candidates import legal_relation_candidates, suggest_relation
+        from tortoise.sense_making import SenseMakingNotFoundError
+        from tortoise.weights import MITIGATION_MODULATOR_LADDER
+
+        opt = sdk.create_entity("object", "Option A", objectKind="core:Project")["node"]["id"]
+        claim = sdk.create_entity("point", "Option A cuts p99 latency by 40%", status="live")["node"]["id"]
+        op = sdk.link_entities("supports", claim, opt, operator=True, direction="->")
+
+        expected_ladder_count = sum(len(charges) for charges in MITIGATION_MODULATOR_LADDER.values())
+        assert expected_ladder_count == 7  # 4 decrease + 3 increase, zero increase x decisive
+
+        edge_res = legal_relation_candidates(sdk, claim, opt, target_operator_id=op["id"])
+        assert edge_res["mode"] == "edge_mitigation"
+        assert edge_res["prompt"] == "Add claim to mitigate / boost relevance of Option A cuts p99 latency by 40% on Option A"
+        assert len(edge_res["candidates"]) == expected_ladder_count
+        assert "increase:decisive" not in edge_res["legal_ids"]
+        assert edge_res["active_mitigation"] is None
+
+        # Adding mitigation flips prompt to "Update relevance adjustment"
+        sdk._mitigate_operator(op["id"], "Only tested synthetic load", charge="decrease", magnitude="moderate")
+        updated_edge = legal_relation_candidates(sdk, claim, opt, target_operator_id=op["id"])
+        assert updated_edge["prompt"] == "Update relevance adjustment"
+        assert updated_edge["active_mitigation"] is not None
+
+        # Visibility fails closed BEFORE inspecting edges or touching Jev/LLM
+        policy = _DenySetPolicy({claim})
+        with pytest.raises(SenseMakingNotFoundError):
+            legal_relation_candidates(sdk, claim, opt, target_operator_id=op["id"], visibility=policy)
+        with pytest.raises(SenseMakingNotFoundError):
+            legal_relation_candidates(sdk, claim, opt, visibility=policy)
+    finally:
+        sdk.close()
+
+
+def test_s2_decision_seam_relation_choose_and_suggest_relation_fallbacks(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.relation_candidates import legal_relation_candidates, suggest_relation
+        from tortoise.s2_decision_seam import UNTRUSTED_STATE_FRAMING, relation_choose
+
+        # Direct relation_choose checks wire shape & UNTRUSTED_STATE_FRAMING
+        seen_payloads = []
+
+        def _ok_transport(payload):
+            seen_payloads.append(payload)
+            return {
+                "model": "jev-1.14.0",
+                "answers": {"rel_rel0": {"type": "choice", "choice": "addresses"}},
+                "usage": {"total_cost": 0.0001},
+            }
+
+        choice, stats = relation_choose(
+            "Launch canary deploys",
+            "Cut deploy failure rate",
+            {"addresses": "Initiative works toward goal", "related": "Loose association"},
+            transport=_ok_transport,
+        )
+        assert choice == "addresses"
+        assert stats["model_served"] == "jev-1.14.0"
+        assert UNTRUSTED_STATE_FRAMING.format(ref="rel0") in seen_payloads[0]["questions"]["rel_rel0"]["instructions"]
+
+        # Hallucinated out-of-set choice degrades cleanly to None
+        bad_choice, bad_stats = relation_choose(
+            "A",
+            "B",
+            {"addresses": "Works toward", "related": "Related"},
+            transport=lambda _p: {"model": "jev", "answers": {"rel_rel0": {"type": "choice", "choice": "inventedVerb"}}},
+        )
+        assert bad_choice is None
+        assert "schema_reject" in (bad_stats.get("degraded_reason") or "")
+
+        # Timeout/network failure degrades cleanly without raising
+        epic = sdk.create_entity("object", "Canary rollout", objectKind="dev:epic")["node"]["id"]
+        goal = sdk.create_entity("object", "Zero bad deploys", objectKind="core:goal")["node"]["id"]
+        cands = legal_relation_candidates(sdk, epic, goal)
+
+        # Valid object suggestion via transport
+        sug_ok = suggest_relation(
+            cands,
+            {"title": "Canary rollout"},
+            {"title": "Zero bad deploys"},
+            transport=lambda _p: {"model": "jev", "answers": {"rel_rel0": {"type": "choice", "choice": "addresses"}}},
+        )
+        assert sug_ok["suggested_id"] in cands["legal_ids"]
+
+        # Hallucinated out-of-set suggestion from fallback/transport returns suggested_id=None
+        sug_bad = suggest_relation(
+            cands,
+            {"title": "Canary rollout"},
+            {"title": "Zero bad deploys"},
+            transport=lambda _p: {"model": "jev", "answers": {"rel_rel0": {"type": "choice", "choice": "bogus"}}},
+            escalate=lambda **_kw: "bogus",
+        )
+        assert sug_bad["suggested_id"] is None
+
+        # Claim <-> claim NLI mapping + failure fallback
+        p1 = sdk.create_entity("point", "Canary catches regressions early", status="live")["node"]["id"]
+        p2 = sdk.create_entity("point", "Deploy failure risk drops", status="live")["node"]["id"]
+        claim_cands = legal_relation_candidates(sdk, p1, p2)
+
+        def _nli_entail(payload):
+            qkey = next(iter(payload["questions"]))
+            return {"model": "jev", "answers": {qkey: {"type": "choice", "choice": "entailment"}}}
+
+        sug_nli = suggest_relation(
+            claim_cands,
+            {"title": "Canary catches regressions early"},
+            {"title": "Deploy failure risk drops"},
+            transport=_nli_entail,
+        )
+        assert sug_nli["suggested_id"] == "supports"
+
+        def _slow_raise(_payload):
+            raise TimeoutError("timed out")
+
+        sug_timeout = suggest_relation(
+            claim_cands,
+            {"title": "Canary catches regressions early"},
+            {"title": "Deploy failure risk drops"},
+            transport=_slow_raise,
+            escalate=lambda **_kw: None,
+        )
+        assert sug_timeout["suggested_id"] is None
+        assert sug_timeout["degraded_reason"]
+    finally:
+        sdk.close()
