@@ -1,6 +1,8 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import { parseMapHash, buildMapHash, savePendingMapHash, resolveInitialMapRoute } from './workspaceRoute.js'
+import { MapView } from './MapView.jsx'
 // #1623: plan display data (build-time import of product/pricing.json).
 // #4336: TIER_LABELS is the display-name map; its parity against
 // product.html's `labels` map is pinned by tests/test_website_static.py.
@@ -1285,7 +1287,7 @@ function bounceToAuth(search = "", hash = "") {
 // welcome.html's landingHash) and read error params from BOTH surfaces.
 const landingHash = window.location.hash
 // #2509: known dashboard tab names for URL↔hash sync (deep-linkability).
-const KNOWN_TABS = ['overview', 'keys', 'graphs', 'members', 'billing', 'settings', 'profile']
+const KNOWN_TABS = ['overview', 'map', 'keys', 'graphs', 'members', 'billing', 'settings', 'profile']
 function oauthErrorParams() {
   const p = new URLSearchParams(window.location.search)
   const h = new URLSearchParams(landingHash.replace(/^#/, ''))
@@ -2879,12 +2881,14 @@ function claimIntentInFlight() {
     }
   }
 
+  const [initialMapRoute] = React.useState(() => resolveInitialMapRoute(initialHash))
   const initialTab = (() => {
     const h = initialHash
     if (h.startsWith('#/')) {
       const candidate = h.slice(2)
       if (KNOWN_TABS.includes(candidate)) return candidate
     }
+    if (initialMapRoute) return 'map'
     // #3890: a section deep-link (#settings-memory-heading) opens the tab that
     // holds the section, so a middle-click / new-tab / shared URL lands on the
     // source toggles rather than the Overview.
@@ -2893,6 +2897,7 @@ function claimIntentInFlight() {
     return 'overview'
   })()
   const [tab, setTab] = React.useState(initialTab)
+  const [mapRoute, setMapRoute] = React.useState(initialMapRoute)
   // #3890: the section a deep link is waiting to focus, seeded from the
   // landing hash so a new-tab deep link focuses too (the effect below runs
   // once the section's tab has rendered).
@@ -2908,8 +2913,9 @@ function claimIntentInFlight() {
   const popProcessingRef = React.useRef(false)
   React.useEffect(() => {
     if (!tabSyncRef.current) { tabSyncRef.current = true; return }
-    const hash = '#/' + tab
+    const hash = tab === 'map' && mapRoute ? buildMapHash(mapRoute) : '#/' + tab
     if (window.location.hash !== hash) {
+      if (tab === 'map' && parseMapHash(window.location.hash)) return
       // #3890: keep a section deep-link intact for the tab it targets —
       // rewriting it to '#/<tab>' would drop the section the user landed on.
       const section = resolveSectionHash(window.location.hash)
@@ -2917,7 +2923,7 @@ function claimIntentInFlight() {
       programmaticTabChangeRef.current = true
       window.history.pushState({ tab }, '', hash)
     }
-  }, [tab])
+  }, [tab, mapRoute])
   // #2509: sync URL hash → tab on browser back/forward (popstate) or
   // address-bar edits (hashchange). Clears intra-tab sub-state for parity
   // with nav-button clicks.
@@ -2944,6 +2950,15 @@ function claimIntentInFlight() {
         // #3890: a hash change to the tab we are already on is a state no-op —
         // bump the tick so the focus effect still runs.
         setDeepLinkTick((n) => n + 1)
+        setSelectedSessionId(null)
+        setSessionDetail(null)
+        return
+      }
+      const nextMapRoute = parseMapHash(h)
+      if (nextMapRoute) {
+        programmaticTabChangeRef.current = false
+        setMapRoute(nextMapRoute)
+        setTab('map')
         setSelectedSessionId(null)
         setSessionDetail(null)
         return
@@ -5324,7 +5339,9 @@ function claimIntentInFlight() {
     // navigate to API Keys pass 'keys' through tabOverride so the replaceState
     // uses the correct tab even though the closure holds 'overview'.
     const tabToUse = tabOverride || tab
-    if (window.location.hash !== '#/' + tabToUse) {
+    if (tabToUse === 'map' && parseMapHash(window.location.hash)) {
+      // Preserve map deep-link route on post-setup exit.
+    } else if (window.location.hash !== '#/' + tabToUse) {
       window.history.replaceState({ tab: tabToUse }, '', '#/' + tabToUse)
     }
     // #1847/#2323 (Option B): re-fire the onboarding-state load NOW that the
@@ -5470,6 +5487,7 @@ function claimIntentInFlight() {
       // deliberately NOT handled here: it shows, it never redirects — #3485.)
       // #1860 (P3-5): preserve the search params — /auth's OAuth-error
       // banner reads ?error=... #1909: an error FRAGMENT rides along too.
+      savePendingMapHash(window.location.hash)
       bounceToAuth(window.location.search, oauthErrorHash())
       return { routedAway: true }
     }
@@ -5618,6 +5636,7 @@ function claimIntentInFlight() {
           // preserve the SEARCH and any ERROR fragment so /auth renders the
           // banner (never a live #access_token fragment: it must not be
           // re-ingested by the destination).
+          savePendingMapHash(window.location.hash)
           bounceToAuth(window.location.search, oauthErrorHash())
           return
         }
@@ -5914,6 +5933,7 @@ function claimIntentInFlight() {
       sessionTokenRef.current = null
       setTeams([])
       setAuthed(false)
+      savePendingMapHash(window.location.hash)
       bounceToAuth()
     }
     window.addEventListener('focus', onFocus)
@@ -12196,6 +12216,7 @@ function claimIntentInFlight() {
         <div className="logo">Tortoise</div>
         <nav>
           <button className={tab === 'overview' ? 'active' : ''} onClick={() => { setTab('overview'); setSelectedSessionId(null); setSessionDetail(null); }}>Overview</button>
+          <button className={tab === 'map' ? 'active' : ''} data-tab="map" onClick={() => setTab('map')}>Map</button>
           <button className={tab === 'keys' ? 'active' : ''} data-tab="keys" onClick={() => { setTab('keys'); setSelectedSessionId(null); setSessionDetail(null); }}>API Keys</button>
           <button className={tab === 'graphs' ? 'active' : ''} data-tab="graphs" onClick={() => setTab('graphs')}>Graphs</button>
           <button className={tab === 'members' ? 'active' : ''} onClick={() => setTab('members')}>Members</button>
@@ -12949,6 +12970,11 @@ function claimIntentInFlight() {
               <OverviewConnectionCard state={onboarding} loading={onboardingLoading} />
               <OverviewDigestCard points={team.point_count ?? 0} />
               <OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => setTab('settings')} />
+            </div>
+            <div className="overview-actions" style={{ marginTop: 12 }}>
+              <button type="button" className="ghost small" onClick={() => setTab('map')}>
+                Open Goal &amp; Decision Map →
+              </button>
             </div>
           </section>
         )}
@@ -14196,6 +14222,26 @@ function claimIntentInFlight() {
               })}
             </div>
           </section>
+        )}
+
+        {tab === 'map' && team && (
+          <MapView
+            key={currentOrgId || orgIdRef.current || team.org_id || team.id || 'no-org'}
+            orgId={currentOrgId || orgIdRef.current || team.org_id || team.id || ''}
+            graphs={graphs}
+            initialRoute={mapRoute}
+            onNavigateHash={(nextHash) => {
+              const parsed = parseMapHash(nextHash)
+              if (parsed) setMapRoute(parsed)
+              if (window.location.hash !== nextHash) {
+                programmaticTabChangeRef.current = true
+                window.history.pushState({ tab: 'map' }, '', nextHash)
+              }
+            }}
+            onOpenDataSources={() => {
+              window.location.hash = '#settings-memory-heading'
+            }}
+          />
         )}
 
         {/* #2728: the Configured-packs dialog. Rendered at the App root (NOT

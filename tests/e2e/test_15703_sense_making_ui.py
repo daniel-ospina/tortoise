@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+import os
+import re
+import socket
+import threading
+import time
+from collections.abc import Generator
+from pathlib import Path
+
+import pytest
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from playwright.sync_api import Browser, expect
+
+if not os.environ.get("RUN_DASHBOARD_E2E"):
+    pytest.skip("dashboard e2e: opt-in via RUN_DASHBOARD_E2E=1", allow_module_level=True)
+
+from tests.e2e.auth.bff_test_helpers import ensure_dashboard_dist
+from tortoise import hosted_api as ha
+from tortoise import mcp_server
+from tortoise.sdk import TortoiseSDK
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+DIST_DIR = REPO_ROOT / "website" / "apps" / "dashboard" / "dist"
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _seed_calibrated(sdk: TortoiseSDK, text: str, *, kind: str = "statement", alpha: float = 8.0, beta: float = 2.0) -> str:
+    pid = sdk.create_entity("point", text, pointKind=kind)["node"]["id"]
+    sdk._set_point_baseline(pid, alpha, beta, source="set-by-author")
+    return pid
+
+
+@pytest.fixture()
+def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dict, None, None]:
+    # Same contract as the sibling dashboard e2e suites: build (mtime-cached)
+    # rather than rely on a tracked dist, and fail loudly if the toolchain is absent.
+    ensure_dashboard_dist()
+    if not (DIST_DIR / "index.html").is_file():
+        pytest.fail(f"Dashboard dist missing at {DIST_DIR} — run `npm run build` in website/apps/dashboard")
+
+    db_file = str(tmp_path / "e2e_sm.db")
+    role_state = {"role": "owner", "org_id": "team-e2e-sm", "graph_ns": "team_e2e_sm"}
+    test_limits = {"max_users_per_team": 25, "max_graphs_per_team": 10, "max_graph_nodes": 50000}
+
+    # Keep one persistent embedded FalkorDB client per E2E namespace and serialize offloads
+    # so concurrent browser requests never close/unlink the shared redislite socket mid-flight.
+    orig_close = TortoiseSDK.close
+    shared_sdk = TortoiseSDK(db_path=db_file, namespace=role_state["graph_ns"])
+    day1_sdk = TortoiseSDK(db_path=db_file, namespace="team_e2e_day1")
+    shared_sdk._get_proj()
+    day1_sdk._get_proj()
+    sdk_map = {"team-e2e-sm": shared_sdk, "team-e2e-day1": day1_sdk}
+    e2e_sdk_lock = threading.Lock()
+
+    async def _noop_async(*_a, **_kw):
+        return None
+
+    async def _serialized_offload(fn, op="", **_kw):
+        import anyio
+
+        def _locked():
+            with e2e_sdk_lock:
+                return fn()
+
+        return await anyio.to_thread.run_sync(_locked)
+
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com")
+    monkeypatch.setattr(ha, "_data_sdk", lambda org, attach_projection=False: sdk_map.get(org.get("org_id"), shared_sdk))
+    monkeypatch.setattr(shared_sdk, "close", lambda: None)
+    monkeypatch.setattr(day1_sdk, "close", lambda: None)
+    monkeypatch.setattr(ha, "_cp_offload", _serialized_offload)
+    monkeypatch.setattr(ha, "_graph_offload", _serialized_offload)
+    monkeypatch.setattr(ha, "_read_offload", _serialized_offload)
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop_async)
+    monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
+    monkeypatch.setattr(ha, "_async_audit", _noop_async)
+    monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
+
+    async def _fake_org_dep(request: Request):
+        return {
+            "org_id": role_state["org_id"],
+            "key_id": None,
+            "actor_user_id": "9f2c1a40-0000-4a00-8000-000000000001",
+            "tier": "pro",
+            "graph_id": None,
+            "graph_namespace": role_state["graph_ns"],
+            "membership_role": role_state["role"],
+            "limits": test_limits,
+        }
+
+    orig_override = ha.app.dependency_overrides.get(ha.get_current_org_session_ungated)
+    ha.app.dependency_overrides[ha.get_current_org_session_ungated] = _fake_org_dep
+
+    # Seed realistic live-FalkorDB sense-making fixture using persistent shared_sdk
+    sdk = shared_sdk
+    parent_goal = sdk.create_entity("object", "Platform Reliability 2027", objectKind="core:goal")["node"]["id"]
+    root_goal = sdk.create_entity("object", "Zero-downtime releases", objectKind="core:goal")["node"]["id"]
+    sdk.link_entities("hasPart", parent_goal, root_goal)
+
+    child_init = sdk.create_entity("object", "Automated canary gates", objectKind="core:Project")["node"]["id"]
+    sdk.link_entities("IMPL", child_init, root_goal, direction="->", operator=True, label="addresses")
+    grand_task = sdk.create_entity("object", "Add rollout webhook", objectKind="core:WorkItem")["node"]["id"]
+    sdk.link_entities("hasPart", child_init, grand_task)
+
+    draft_child = sdk.create_entity("object", "Shadow traffic replay", objectKind="core:Project", status="draft")["node"]["id"]
+    sdk.link_entities("IMPL", draft_child, root_goal, direction="->", operator=True, label="addresses")
+
+    related_doc = sdk.create_entity("object", "Legacy runbook", objectKind="core:Project")["node"]["id"]
+    sdk.link_entities("related", root_goal, related_doc)
+
+    unmeasured_goal = sdk.create_entity("object", "Unmeasured Objective", objectKind="core:goal")["node"]["id"]
+
+    xss_title = '<script>window.__smXss=1</script><img src=x onerror="window.__smXss=2">Safe goal'
+    xss_goal = sdk.create_entity("object", xss_title, objectKind="core:goal")["node"]["id"]
+
+    # Seed open Decision with weighted evidence + mitigation + goal link
+    dec_id = sdk.create_entity("event", "Pick canary controller", eventKind="decision")["node"]["id"]
+    opt_a = sdk.create_entity("object", "Argo Rollouts", objectKind="core:Project")["node"]["id"]
+    opt_b = sdk.create_entity("object", "Manual nginx", objectKind="core:Project")["node"]["id"]
+    sdk.link_entities("consideredIn", opt_a, dec_id)
+    sdk.link_entities("consideredIn", opt_b, dec_id)
+    sdk.link_entities("addresses", opt_a, root_goal, direction="->")
+
+    sup_claim = _seed_calibrated(sdk, "Automated rollback cuts MTTR by 60%", alpha=9.0, beta=1.0)
+    ref_claim = _seed_calibrated(sdk, "Requires CRD upgrade across clusters", alpha=7.0, beta=3.0)
+    sdk.link_entities("supports", sup_claim, opt_a, operator=True, direction="->")
+    sdk.link_entities("refutes", ref_claim, opt_b, operator=True, direction="->")
+
+    wrapper = FastAPI()
+
+    @wrapper.get("/api/session")
+    async def api_session():
+        return {
+            "user": {"id": "9f2c1a40-0000-4a00-8000-000000000001", "email": "e2e@premise-labs.dev", "displayName": "E2E User"},
+            "expiresAt": int(time.time()) + 3600,
+        }
+
+    @wrapper.get("/api/v1/organizations")
+    async def api_orgs():
+        return [{"org_id": role_state["org_id"], "name": "E2E Org"}]
+
+    @wrapper.get("/api/v1/team")
+    async def api_team():
+        return {"org_id": role_state["org_id"], "org_name": "E2E Org", "tier": "pro", "anon": False, "graph_ready": True, "point_count": 8}
+
+    @wrapper.get("/api/v1/graphs")
+    async def api_graphs():
+        return [{"graph_id": "default", "name": "Default", "is_default": True}]
+
+    @wrapper.get("/api/v1/onboarding/state")
+    async def api_onboarding():
+        return {"onboarding": {"onboarding_complete": True}}
+
+    @wrapper.get("/api/v1/user/identity")
+    async def api_identity():
+        return {"methods": [], "login_methods": 0, "keys_tier": 0, "banner": {"show": False}}
+
+    @wrapper.get("/api/v1/team/keys")
+    async def api_keys():
+        return []
+
+    @wrapper.get("/api/v1/sessions")
+    async def api_sessions():
+        return []
+
+    @wrapper.get("/api/v1/team/alerts")
+    async def api_alerts():
+        return []
+
+    @wrapper.get("/api/v1/backups")
+    async def api_backups():
+        return {"backups": []}
+
+    @wrapper.get("/api/v1/graphs/{gid}/backups")
+    async def api_graph_backups(gid: str):
+        return {"backups": []}
+
+    @wrapper.get("/api/v1/organizations/{org_id}/members")
+    async def api_members(org_id: str):
+        return []
+
+    @wrapper.get("/_test/mcp-app-frame")
+    async def mcp_app_frame():
+        # Serve through the production helper: the deployment's configured origin is
+        # injected into the document's <meta>, never taken from the payload.
+        html = mcp_server._ui_bundle_with_configured_origin("decision-card")
+        return HTMLResponse(
+            content=html,
+            headers={
+                "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
+            },
+        )
+
+    @wrapper.get("/_test/mcp-app-host")
+    async def mcp_app_host():
+        host_html = """<!doctype html>
+<html><body>
+<iframe id="app-frame" src="/_test/mcp-app-frame" style="width:100%;height:360px;border:0;"></iframe>
+<script>
+const frame = document.getElementById('app-frame');
+window.addEventListener('message', (ev) => {
+  if (ev.data && ev.data.method === 'ui/notifications/initialized') {
+    frame.contentWindow.postMessage({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        _meta: {
+          ui: {
+            kind: 'decision_ranking',
+            decision: { id: 'dec-csp', title: '<img src=x onerror="window.__mcpXss=1">Live Decision Card' },
+            options: [
+              { id: 'opt-csp', option_id: 'opt-csp', rank: 1, title: 'Canary Cutover', ep_state: 'measured', belief_label: '88% scenario confidence', signal_label: 'Strong weighted support' }
+            ],
+            workspaceUrl: 'https://dash.example.com/#/map/decision/dec-csp'
+          }
+        },
+        structuredContent: {
+          decision_id: 'dec-csp',
+          workspace_url: 'https://dash.example.com/#/map/decision/dec-csp'
+        }
+      }
+    }, '*');
+  }
+});
+</script>
+</body></html>"""
+        return HTMLResponse(host_html)
+
+    # Mount the real hosted_api app under /api so /api/v1/sense-making/*, /relations/*, /decisions/* run natively!
+    wrapper.mount("/api", ha.app)
+    wrapper.mount("/", StaticFiles(directory=str(DIST_DIR), html=True), name="dashboard")
+
+    port = _free_port()
+    config = uvicorn.Config(wrapper, host="127.0.0.1", port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    deadline = time.monotonic() + 10.0
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert server.started, "E2E server failed to start"
+
+    try:
+        yield {
+            "base_url": f"http://127.0.0.1:{port}",
+            "role_state": role_state,
+            "parent_goal": parent_goal,
+            "root_goal": root_goal,
+            "child_init": child_init,
+            "draft_child": draft_child,
+            "unmeasured_goal": unmeasured_goal,
+            "xss_goal": xss_goal,
+            "dec_id": dec_id,
+        }
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)
+        orig_close(day1_sdk)
+        orig_close(shared_sdk)
+        if orig_override is None:
+            ha.app.dependency_overrides.pop(ha.get_current_org_session_ungated, None)
+        else:
+            ha.app.dependency_overrides[ha.get_current_org_session_ungated] = orig_override
+
+
+def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(browser: Browser, e2e_server: dict) -> None:
+    base_url = e2e_server["base_url"]
+    root_goal = e2e_server["root_goal"]
+    dec_id = e2e_server["dec_id"]
+    unmeasured_goal = e2e_server["unmeasured_goal"]
+    xss_goal = e2e_server["xss_goal"]
+    role_state = e2e_server["role_state"]
+
+    context = browser.new_context()
+    page = context.new_page()
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    try:
+        # ── Scenario 1: Goal Cascade Journey ──────────────────────────────────
+        page.goto(f"{base_url}/#/map/goal/{root_goal}", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_role("heading", name="Zero-downtime releases")).to_be_visible(timeout=15_000)
+        expect(page.get_by_text("Automated canary gates")).to_be_visible()
+        # Draft children are requested (include_drafts=true) and publishable from the map
+        expect(page.get_by_text("Shadow traffic replay")).to_be_visible(timeout=10_000)
+        page.get_by_role("button", name="Publish").click()
+        expect(page.get_by_text("Shadow traffic replay")).to_be_visible(timeout=10_000)
+        expect(page.get_by_role("button", name="Publish")).to_have_count(0, timeout=10_000)
+        expect(page.get_by_text("Status:").first).to_be_visible()
+        expect(page.get_by_text("Measurement:").first).to_be_visible()
+        expect(page.get_by_text("Confidence:").first).to_be_visible()
+
+        # Zero backend jargon on the rendered map
+        body_text = page.locator("main").inner_text()
+        for bad_term in ("measuredBy", "hasTarget", "challenges", "opposes"):
+            assert bad_term not in body_text, f"Unexpected backend/banned term on Map UI: {bad_term}"
+
+        # Create Indicator + Target on root goal
+        page.get_by_role("button", name="+ Add target").click()
+        page.get_by_label("Indicator name").fill("Latency p95")
+        page.get_by_label("Threshold").fill("200")
+        page.get_by_role("button", name="Save target").click()
+        expect(page.get_by_text("Latency p95")).to_be_visible(timeout=10_000)
+
+        # Inline rename root goal
+        page.get_by_role("button", name="Rename").first.click()
+        page.get_by_label("Edit entity title").fill("Zero-downtime releases v2")
+        page.get_by_role("button", name="Save").click()
+        expect(page.get_by_role("heading", name="Zero-downtime releases v2")).to_be_visible(timeout=10_000)
+
+        # Open Related & Sources & History
+        page.get_by_role("button", name="Related (1)").click()
+        expect(page.get_by_text("Legacy runbook")).to_be_visible()
+        # Related-link Promote opens a composer pre-targeted at that item and loads candidates
+        page.get_by_role("button", name="Promote").click()
+        expect(page.get_by_role("radiogroup", name="Allowed relationships")).to_be_visible(timeout=10_000)
+        page.get_by_role("button", name="Close").first.click()
+        page.get_by_role("button", name="Sources & History").first.click()
+        expect(page.get_by_label("Sources and History")).to_be_visible(timeout=10_000)
+
+        # Zoom into child initiative & see pinned Parent goals breadcrumb
+        page.get_by_role("button", name="Zoom into Automated canary gates").click()
+        expect(page.get_by_role("button", name="↑ Zero-downtime releases v2")).to_be_visible(timeout=10_000)
+
+        # Exercise live ConnectComposer search (GET /api/v1/sense-making/search returns {items})
+        page.get_by_role("button", name="+ Connect").first.click()
+        page.get_by_placeholder("Search existing knowledge to connect...").fill("runbook")
+        expect(page.get_by_label("Search matches").get_by_role("button", name="Legacy runbook")).to_be_visible(timeout=10_000)
+        page.get_by_label("Search matches").get_by_role("button", name="Legacy runbook").click()
+        expect(page.get_by_role("radiogroup", name="Allowed relationships")).to_be_visible(timeout=10_000)
+        page.get_by_role("button", name="Close").first.click()
+
+        # ── Scenario 2: Decision Argument Graph, Mitigation & Promote ─────────
+        page.goto(f"{base_url}/#/map/decision/{dec_id}", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_role("heading", name="Pick canary controller")).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("heading", name="Argo Rollouts")).to_be_visible()
+
+        dec_text = page.locator("main").inner_text()
+        assert "+1/-0" not in dec_text and "+2/-1" not in dec_text
+
+        # Mitigate relevance on supporting line
+        page.get_by_role("button", name="Adjust relevance").first.click()
+        page.get_by_placeholder("e.g. Regional DNS TTL adds 45s delay").fill("Staging metrics lag 30s")
+        page.get_by_role("button", name="Save relevance adjustment").click()
+        expect(page.get_by_text("Staging metrics lag 30s")).to_be_visible(timeout=10_000)
+
+        # Choose & promote option to goal -> navigates back to Goal Cascade Map
+        page.get_by_role("button", name="Choose").first.click()
+        expect(page.get_by_text("Chosen")).to_be_visible(timeout=10_000)
+        page.get_by_role("button", name="Create Initiative under Goal →").click()
+        expect(page).to_have_url(re.compile(rf"#/map/goal/{re.escape(root_goal)}"), timeout=10_000)
+        expect(page.get_by_role("region", name="Focal goal").get_by_role("heading", name="Zero-downtime releases v2")).to_be_visible(timeout=10_000)
+
+        # ── Scenario 3a: Read-only viewer role & Unmeasured honesty ───────────
+        role_state["role"] = "viewer"
+        page.goto(f"{base_url}/#/map/goal/{unmeasured_goal}", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_text("Read-only view")).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("region", name="Focal goal").get_by_text("Unmeasured", exact=True)).to_be_visible()
+        assert "50%" not in page.locator("main").inner_text()
+        assert page.get_by_role("button", name="+ Add target").count() == 0
+
+        # ── Scenario 3b: XSS inert text rendering ─────────────────────────────
+        page.goto(f"{base_url}/#/map/goal/{xss_goal}", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_role("heading", name="Safe goal", exact=False)).to_be_visible(timeout=15_000)
+        expect(page.locator("main")).to_contain_text("<script>window.__smXss=1</script>")
+        assert page.evaluate("window.__smXss") is None
+
+        assert console_errors == [], f"Unexpected console errors on Dashboard Map: {console_errors}"
+        assert page_errors == [], f"Unexpected page errors on Dashboard Map: {page_errors}"
+
+        # ── Scenario 3c: Strict CSP single-file MCP App iframe verification ───
+        csp_violations: list[str] = []
+        external_requests: list[str] = []
+        app_console_errors: list[str] = []
+        app_page = context.new_page()
+        app_page.on("pageerror", lambda err: app_console_errors.append(str(err)))
+        app_page.on(
+            "console",
+            lambda m: (
+                csp_violations.append(m.text)
+                if "content security policy" in m.text.lower() or "csp" in m.text.lower()
+                else (app_console_errors.append(m.text) if m.type == "error" else None)
+            ),
+        )
+        app_page.on(
+            "request",
+            lambda req: external_requests.append(req.url) if not req.url.startswith(base_url) else None,
+        )
+
+        app_page.goto(f"{base_url}/_test/mcp-app-host", wait_until="networkidle", timeout=20_000)
+        iframe = app_page.frame_locator("#app-frame")
+        expect(iframe.get_by_text("Live Decision Card", exact=False)).to_be_visible(timeout=10_000)
+        expect(iframe.locator("body")).to_contain_text('<img src=x onerror="window.__mcpXss=1">')
+        expect(iframe.get_by_text("Canary Cutover")).to_be_visible()
+        expect(iframe.get_by_role("link", name="Open full map ↗")).to_be_visible()
+        assert iframe.locator("body").evaluate("() => window.__mcpXss") is None
+        assert app_page.evaluate("window.__mcpXss") is None
+        assert csp_violations == [], f"Strict CSP violation: {csp_violations}"
+        assert external_requests == [], f"Strict CSP bundle made unexpected external requests: {external_requests}"
+        assert app_console_errors == [], f"Strict CSP bundle console errors: {app_console_errors}"
+
+        # ── Scenario 3d: Day-1 empty graph "+ Create your first Goal" ─────────
+        role_state["org_id"] = "team-e2e-day1"
+        role_state["graph_ns"] = "team_e2e_day1"
+        role_state["role"] = "owner"
+        day1_page = context.new_page()
+        day1_errors: list[str] = []
+        day1_page.on("pageerror", lambda err: day1_errors.append(str(err)))
+        day1_page.on("console", lambda m: day1_errors.append(m.text) if m.type == "error" else None)
+        day1_page.goto(f"{base_url}/#/map", wait_until="domcontentloaded", timeout=20_000)
+        expect(day1_page.get_by_role("button", name="+ Create your first Goal")).to_be_visible(timeout=15_000)
+        day1_page.get_by_role("button", name="+ Create your first Goal").click()
+        day1_page.get_by_label("Goal title").fill("Zero-defect deploys")
+        day1_page.get_by_role("button", name="Create Goal").click()
+        expect(day1_page.get_by_role("heading", name="Zero-defect deploys")).to_be_visible(timeout=15_000)
+        assert day1_errors == [], f"Unexpected Day-1 console/page errors: {day1_errors}"
+    finally:
+        context.close()
