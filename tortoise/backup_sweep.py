@@ -101,6 +101,9 @@ from typing import Any, Callable  # noqa: UP035
 from .backup_config import BackupConfig
 from .graph_storage import (
     _failed_reading,
+    _is_missing_graph_reading,
+    _zero_reading,
+    _zero_substitution_logged,
     combine_graph_storage_readings,
     measure_projection_storage,
     record_graph_storage,
@@ -1435,11 +1438,19 @@ def enumerate_org_graphs(source, org_id: str) -> list[dict[str, Any]]:
         except Exception as e:
             raise RuntimeError(
                 f"team-graph enumeration failed for {org_id}: {e}") from e
-        out = [
-            {"graph_id": r["graph_id"], "kind": r["kind"],
-             "namespace": r["namespace"]}
-            for r in rows
-        ]
+        out = []
+        for r in rows:
+            entry = {"graph_id": r["graph_id"], "kind": r["kind"],
+                     "namespace": r["namespace"]}
+            # #16405: a Supabase kind='default' row carries its REAL id in
+            # ``stable_id`` while ``graph_id`` is the "default" literal. Keep the
+            # real id so a demoted default can be swept under its own object key
+            # instead of colliding with the synthesized default. (Custom rows
+            # have stable_id == graph_id, so nothing is added for them.)
+            stable = r.get("stable_id")
+            if stable is not None and stable != entry["graph_id"]:
+                entry["stable_id"] = stable
+            out.append(entry)
         # graph_metadata is default-first + active-only already; keep a
         # deterministic order regardless of seam version.
         out.sort(key=lambda g: (0 if g["kind"] == "default" else 1,
@@ -1788,37 +1799,67 @@ def _sweep_graph_list(source, org_id: str, *,
     seam is the name the sweep has always dumped (behavior-preserving; see
     #770/#2023). Custom graphs come from ``enumerate_org_graphs``; the row
     ``namespace`` is the FalkorDB graph to select/dump (customs are
-    ``org_{tid}_{gid}``). kind='default' rows from the seam are skipped
-    (the default is synthesized — never doubled).
+    ``org_{tid}_{gid}``). On the registry lane kind='default' rows from the
+    seam are skipped (the default is synthesized — never doubled); on the
+    Supabase lane a kind='default' row whose namespace is DISTINCT from the
+    default pointer is a real graph and is emitted under its own row id.
+
+    #16405: the default pointer may ALIAS a custom row's namespace (a
+    promotion moved ``organizations.graph_name`` onto a custom graph whose
+    row still reads ``kind='custom'``). That namespace is then emitted ONCE
+    — as the synthesized default — never again as the custom row. And a
+    ``kind='default'`` row whose namespace is DISTINCT from the pointer
+    (the demoted graph, still ``kind='default'`` after a partial promotion)
+    is a real graph that must be measured/dumped under its OWN row id, not
+    the ``"default"`` literal the synthesized default already occupies.
 
     Rows: ``[{graph_id, kind, namespace, graph_name}]`` where
     ``graph_name`` is the dump/select name (namespace for customs; the
-    seam-resolved default name). Fail-closed: any seam failure raises
-    RuntimeError (the caller's resolution-failure isolation).
+    seam-resolved default name). The synthesized default row may also carry
+    ``alias_ids`` — the real row id of the row its namespace aliases (read by
+    ``resolve_active_graph``). A distinct-namespace ``kind='default'`` row is
+    emitted with ``kind="custom"`` under its real row id. Fail-closed: any
+    seam failure raises RuntimeError (the caller's resolution-failure
+    isolation).
     """
     default_name = org_graph_name(source, org_id)  # raises → per-org resolution failure
     # A quota read supplies the complete, counted active set. Use the same
     # legacy default resolution and custom locator checks for both callers.
     rows = enumerate_org_graphs(source, org_id) if active_rows is None else active_rows
+    supabase = _is_supabase_source(source)
     graphs: list[dict[str, Any]] = [{
         "graph_id": "default", "kind": "default",
         "namespace": default_name, "graph_name": default_name,
     }]
+    matched_default = False
+    seen_namespaces = {default_name}
     for r in rows:
-        if r.get("kind") == "default":
-            continue  # synthesized above — never doubled
+        if r.get("kind") == "default" and not supabase:
+            # Registry lane: the default :Graph node is a MARKER (its gid is the
+            # "default" literal) — the default is synthesized above, never doubled.
+            continue
         gid = r.get("graph_id")
         ns = r.get("namespace")
+        real_gid = r.get("stable_id") or (None if gid == "default" else gid)
+        row_gid = real_gid or gid
+        row_kind = r.get("kind", "custom")
+        # A default-sentinel row with no stable id must never reuse the
+        # synthesized default's graph_id in an error row: it would overwrite
+        # graph_results["default"] in the sweep loop.
+        invalid_gid = (
+            f"invalid_default_{len(graphs)}"
+            if gid == "default" and real_gid is None
+            else (row_gid or f"custom_{len(graphs)}"))
         if not gid or not ns:
-            # A custom Graph row missing id/namespace cannot be dumped or
-            # keyed — fail that graph closed (visible per-graph error), the
-            # sweep never guesses a namespace.
+            # A Graph row missing id/namespace cannot be dumped or keyed — fail
+            # that graph closed (visible per-graph error), the sweep never
+            # guesses a namespace.
             graphs.append({
-                "graph_id": gid or f"custom_{len(graphs)}",
-                "kind": r.get("kind", "custom"),
+                "graph_id": invalid_gid,
+                "kind": row_kind,
                 "namespace": "", "graph_name": "", "_invalid": True,
                 "_invalid_reason": (
-                    "custom Graph row missing id/namespace — cannot dump"),
+                    f"{row_kind} Graph row missing id/namespace — cannot dump"),
             })
             continue
         # #15138: the row's namespace must be a NAME, not a graph ID. An id-shaped
@@ -1834,28 +1875,76 @@ def _sweep_graph_list(source, org_id: str, *,
 
         try:
             ns = assert_tenant_locator(
-                ns, org_id=org_id, graph_id=gid, where=f"sweep({org_id}/{gid})")
+                ns, org_id=org_id, graph_id=real_gid,
+                where=f"sweep({org_id}/{row_gid})")
         except GraphIdentityError as exc:
             logger.warning(
                 "sweep: graph %s/%s declares a namespace %r that is not a "
                 "storage name for this tenant (%s) — refused (per-graph error, "
                 "never a guessed name)",
-                org_id, gid, ns, exc)
+                org_id, row_gid, ns, exc)
             graphs.append({
-                "graph_id": gid, "kind": r.get("kind", "custom"),
+                "graph_id": invalid_gid, "kind": row_kind,
                 "namespace": "", "graph_name": "", "_invalid": True,
                 # ⛔ The ROW DEFECT is the reason, not a missing column: this arm
                 # fires on a namespace that is PRESENT and wrong (an id, or a name
                 # embedding another graph's id). Reporting it as "missing" sends
                 # the operator to re-provision a row that exists (#15138 review).
                 "_invalid_reason": (
-                    "custom Graph row has a namespace that is not a storage "
+                    f"{row_kind} Graph row has a namespace that is not a storage "
                     "name (a graph ID, or a name embedding a different graph's "
                     "ID) — repair the row, do not re-provision it"),
             })
             continue
+        if gid == "default" and real_gid is None and ns != default_name:
+            # A Supabase default row with no stable row id whose namespace no
+            # longer matches the default pointer is a torn read — emitting it
+            # would share graph_id="default" with the synthesized default and
+            # collide on the graph_results key. Fail it closed.
+            graphs.append({
+                "graph_id": invalid_gid,
+                "kind": row_kind,
+                "namespace": "", "graph_name": "", "_invalid": True,
+                "_invalid_reason": (
+                    "default Graph row has no stable row id and its namespace "
+                    "does not match the default pointer — cannot key it without "
+                    "colliding with the synthesized default"),
+            })
+            continue
+        if ns == default_name and not matched_default:
+            # #16405: the default pointer aliases ONE row's namespace (either a
+            # cleanly promoted kind='default' row or a promoted custom row whose
+            # organizations.graph_name moved ahead of kind) — the synthesized
+            # default above already emits it, so skip it ONCE and record the
+            # alias so `resolve_active_graph` still resolves the row's real id
+            # to the default surface (#2376).
+            matched_default = True
+            if row_gid and row_gid != "default":
+                graphs[0].setdefault("alias_ids", []).append(row_gid)
+            continue
+        if ns in seen_namespaces:
+            # ⛔ A SECOND row claiming an already-emitted namespace (the default
+            # pointer or any non-default graph) is a row defect (fail closed):
+            # emit it as ``_invalid`` so EVERY caller refuses —
+            # ``_active_graph_names`` raises and ``_record_org_storage`` fails
+            # the aggregate instead of metering/dumping the same graph twice.
+            graphs.append({
+                "graph_id": invalid_gid,
+                "kind": row_kind,
+                "namespace": "", "graph_name": "", "_invalid": True,
+                "_invalid_reason": (
+                    "Duplicate active graph namespace — another active row "
+                    "already claims this namespace; repair the duplicate row"),
+            })
+            continue
+        seen_namespaces.add(ns)
         graphs.append({
-            "graph_id": gid, "kind": r.get("kind", "custom"),
+            # A distinct-namespace row is a non-default graph; its object key is
+            # its REAL row id (stable_id on the Supabase default row, or gid
+            # otherwise) — never the "default" literal, which the synthesized
+            # default occupies.
+            "graph_id": row_gid,
+            "kind": "custom",
             "namespace": ns, "graph_name": ns,
         })
     return graphs
@@ -1912,8 +2001,8 @@ def _record_org_storage(db, org_id: str, graphs: list[dict[str, Any]]) -> None:
             # this meter stayed dormant). The meter is total by contract; the
             # guard below is belt-and-braces for an unexpected raise.
             try:
-                readings.append(measure_projection_storage(
-                    SimpleNamespace(g=g, db=db, graph_name=gname)))
+                reading = measure_projection_storage(
+                    SimpleNamespace(g=g, db=db, graph_name=gname))
             except Exception as e:
                 # ⛔ THE THIRD SKIP PATH — and until review round 1 it was the ONE
                 # that dropped the graph instead of failing the aggregate. Its two
@@ -1931,7 +2020,25 @@ def _record_org_storage(db, org_id: str, graphs: list[dict[str, Any]]) -> None:
                 logger.exception(
                     "storage metering: measurement raised for %s/%s — failing "
                     "the aggregate", org_id, gname)
-                readings.append(_failed_reading(gname, 0, 0, "", e))
+                reading = _failed_reading(gname, 0, 0, "", e)
+            if not getattr(reading, "ok", False) and _is_missing_graph_reading(reading):
+                # Mirror `measure_org_live_storage`: a registered-but-never-written
+                # graph (e.g. a demoted `team_<org>` legacy row) holds 0 bytes;
+                # letting it veto `combine_graph_storage_readings` leaves the org
+                # ledger unrecorded (`0.0 MB` on read — fail-open). One warning
+                # per (org, graph) pair, not per sweep, for the same reason the
+                # live meter dedupes it.
+                if (org_id, gname) not in _zero_substitution_logged:
+                    if len(_zero_substitution_logged) > 4096:
+                        _zero_substitution_logged.clear()
+                    _zero_substitution_logged.add((org_id, gname))
+                    logger.warning(
+                        "storage metering: %s/%s answered as a MISSING graph (%s) — "
+                        "counting it as 0 bytes; if this graph should hold data, "
+                        "the control plane and the engine disagree about its name",
+                        org_id, gname, getattr(reading, "error", ""))
+                reading = _zero_reading(gname)
+            readings.append(reading)
         combined = combine_graph_storage_readings(readings, graph_name=org_id)
         if combined is None:
             logger.debug("storage metering: no measurable graph for %s", org_id)
@@ -3051,6 +3158,7 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
     client error, not a control-plane failure).
     """
     invalid_seen = False
+    invalid_reason = None
     for row in _sweep_graph_list(source, org_id):
         if row.get("_invalid"):
             # #15138: an `_invalid` row is a ROW DEFECT (an id-shaped namespace),
@@ -3059,10 +3167,16 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
             # sent the operator looking for a tombstone instead of the column.
             if row.get("graph_id") == graph_id:
                 invalid_seen = True
+                invalid_reason = row.get("_invalid_reason")
             continue
-        if row["graph_id"] == graph_id:
+        if row["graph_id"] == graph_id or graph_id in (row.get("alias_ids") or ()):
             return row
     if invalid_seen:
+        if invalid_reason:
+            raise ValueError(
+                f"graph {graph_id!r} is ACTIVE but its row is invalid "
+                f"({invalid_reason}) -- so the sweep cannot dump or measure it; "
+                f"repair that row first (#15138)")
         raise ValueError(
             f"graph {graph_id!r} is ACTIVE but its `public.graphs.namespace` is "
             f"not a storage name for THIS graph -- the row is id-shaped, it embeds "

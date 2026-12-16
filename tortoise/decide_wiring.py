@@ -325,6 +325,24 @@ def participation_roles(sdk, decision_id: str) -> dict:
         params={"did": decision_id},
     ).result_set
     selected = [r[0] for r in sel_rows if isinstance(r[0], str) and r[0]]
+    # #16404: record-first decision writes (CacheFoldDenial) or evicted cache
+    # nodes live only in the truth store. Merge its participation facts with the
+    # cache answer; the cache stays the first source, the truth store fills any
+    # gap. ``ro_query`` above is unchanged (the #15147 read-only invariant).
+    _record_facts = None
+    _truth_reader = getattr(sdk, "_truth_store_participation", None)
+    if callable(_truth_reader):
+        _record_facts = _truth_reader(decision_id)
+    if isinstance(_record_facts, dict):
+        for _member in _record_facts.get("members") or ():
+            if (isinstance(_member, str) and _member
+                    and _member not in members):
+                members.append(_member)
+        for _sel in _record_facts.get("selected") or ():
+            if isinstance(_sel, str) and _sel and _sel not in selected:
+                selected.append(_sel)
+        if _record_facts.get("ended"):
+            ended = True
     selected_set = set(selected)
     # ⛔ THE ROLE IS A FUNCTION OF TWO FACTS, both of which are edges: whether the
     # option is in the MENU and whether it carries a SELECTION edge. The

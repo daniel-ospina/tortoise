@@ -1,4 +1,4 @@
-// tortoise-hook-version: 40
+// tortoise-hook-version: 42
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -665,6 +665,14 @@ export interface CaptureConfig {
 export interface Turn {
   role: "user" | "assistant";
   content: string;
+  /** #16006: optional source identity, carried through the spool wire format
+   *  (`serialiseTurn`/`parseSpoolTurns`/`contentDigest`/`captureKey`) so a
+   *  multi-document capture arrives labelled. Only non-empty strings; an
+   *  absent/empty value is OMITTED (byte-identical to a plain chat turn), and
+   *  a present non-string is REFUSED rather than silently downgraded. */
+  doc_id?: string;
+  source_id?: string;
+  source_ref?: string;
 }
 
 export interface PostResult {
@@ -1768,6 +1776,12 @@ export const DISCARD_TRANSCRIPT_EMPTY = "transcript_empty";
  *  read/decode failure must not delete the only copy of a conversation. */
 export const DISCARD_TRANSCRIPT_TORN = "transcript_torn";
 export const DISCARD_CORRUPT = "corrupt_entry";
+/** A turn in the incoming snapshot carries a source identity that is present
+ *  but NOT a non-empty string (`doc_id`/`source_id`/`source_ref`). The write is
+ *  REFUSED before anything is read or written, and the stored entry (if any) is
+ *  left byte-identical — serialising it would silently drop the label and file
+ *  an unlabelled turn (#16006). */
+export const DISCARD_CORRUPT_IDENTITY = "corrupt_source_identity";
 /** The meta could not be READ (EACCES, EIO, EISDIR, or an ENOENT raced between
  *  `readdir` and `open`) — we never saw its bytes, so we know nothing about
  *  whether they are valid (#11802).
@@ -2152,9 +2166,69 @@ export interface CaptureStatus {
   updated_at: string;
 }
 
+/** #16006: the optional source-identity keys a turn may carry through the spool
+ *  wire format — the same three, in the same order, as
+ *  `capture_spool._SOURCE_IDENTITY_KEYS` and `extractor_v2._PROVENANCE_KEYS`. */
+const SOURCE_IDENTITY_KEYS = ["doc_id", "source_id", "source_ref"] as const;
+
+/** The canonical wire form of one turn: `role`, `content`, then any stated
+ *  source identity, in a fixed key order. The fixed order is what makes
+ *  `contentDigest`/`captureKey` byte-identical to `serialiseTurn` (the log
+ *  bytes) and to the Python leg's `_serialise_turn`/`content_digest`. A
+ *  present, non-empty, NON-string identity value throws: it is a corrupted
+ *  identity, and silently dropping it would turn a labelled turn unlabelled. */
+function canonicalTurn(turn: Turn): { role: string; content: string } & Record<
+  (typeof SOURCE_IDENTITY_KEYS)[number],
+  string | undefined
+> {
+  if (
+    typeof turn !== "object" ||
+    turn === null ||
+    typeof turn.role !== "string" ||
+    typeof turn.content !== "string"
+  ) {
+    throw new Error("capture turn must carry string 'role' and 'content'");
+  }
+  const obj: Record<string, unknown> = { role: turn.role, content: turn.content };
+  const rawTurn = turn as unknown as Record<string, unknown>;
+  for (const key of SOURCE_IDENTITY_KEYS) {
+    const value = rawTurn[key];
+    if (value === undefined || value === null || value === "") continue;
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new Error(
+        `capture turn ${JSON.stringify(key)} must be a non-empty string when present, ` +
+          `got ${typeof value}`,
+      );
+    }
+    obj[key] = value;
+  }
+  return obj as { role: string; content: string } & Record<
+    (typeof SOURCE_IDENTITY_KEYS)[number],
+    string | undefined
+  >;
+}
+
+/** Two turns are the SAME for the append/rewrite decision (#16006). A changed
+ *  `doc_id`/`source_id`/`source_ref` is a DIVERGENCE — a full rewrite — never an
+ *  append that would carry the old label forward silently while the snapshot
+ *  states a new one. Tolerant like the pre-existing comparison: an absent/empty
+ *  label compares equal on both sides, so a plain chat turn still extends a
+ *  plain chat prefix byte-for-byte. */
+function turnPrefixEqual(a: Turn, b: Turn): boolean {
+  if (a.role !== b.role || a.content !== b.content) return false;
+  const recA = a as unknown as Record<string, unknown>;
+  const recB = b as unknown as Record<string, unknown>;
+  for (const key of SOURCE_IDENTITY_KEYS) {
+    if ((recA[key] || "") !== (recB[key] || "")) return false;
+  }
+  return true;
+}
+
 /** sha256 hex of the canonical turns (ordered `{role, content}` objects). */
 export function contentDigest(turns: Turn[]): string {
-  return createHash("sha256").update(JSON.stringify(turns), "utf8").digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify(turns.map(canonicalTurn)), "utf8")
+    .digest("hex");
 }
 
 /** The client-generated idempotency key: stable per (session, content). */
@@ -2164,9 +2238,37 @@ export function captureKey(sessionId: string, turns: Turn[]): string {
     .digest("hex");
 }
 
+/** UTF-8 bytes with AN UNPAIRED SURROGATE encoded as its 3-byte sequence
+ *  (WTF-8), matching Python's ``str.encode("utf-8", "surrogatepass")`` in
+ *  ``capture_spool._utf8``. For every well-formed string this is identical to
+ *  Node's `"utf8"` encoding; it differs only for a lone surrogate, which Node
+ *  otherwise replaces with U+FFFD and the two legs would derive different entry
+ *  stems from the same `session_id` (#14359 shape 2 — the stem validation must
+ *  never misread the other leg's canonical meta as corrupt). */
+function wtf8(s: string): Buffer {
+  const bytes: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const cp = s.codePointAt(i)!;
+    if (cp > 0xffff) i++;
+    if (cp < 0x80) bytes.push(cp);
+    else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    else if (cp < 0x10000) {
+      bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    }
+  }
+  return Buffer.from(bytes);
+}
+
 /** Filesystem-safe, collision-resistant stem for a session id. */
 export function entryKey(sessionId: string): string {
-  return createHash("sha256").update(sessionId, "utf8").digest("hex").slice(0, 32);
+  return createHash("sha256").update(wtf8(sessionId)).digest("hex").slice(0, 32);
 }
 
 function entriesDir(dir: string): string {
@@ -2242,7 +2344,7 @@ function logHasCompleteRecords(path: string): boolean {
 }
 
 function serialiseTurn(turn: Turn): string {
-  return `${JSON.stringify({ role: turn.role, content: turn.content })}\n`;
+  return `${JSON.stringify(canonicalTurn(turn))}\n`;
 }
 
 /** Read the write-ahead turn log. Unparseable lines are skipped (best effort).
@@ -2294,7 +2396,10 @@ function parseSpoolTurns(text: string): Turn[] {
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     try {
-      const parsed = JSON.parse(line) as { role?: unknown; content?: unknown };
+      const parsed = JSON.parse(line) as Record<string, unknown> & {
+        role?: unknown;
+        content?: unknown;
+      };
       // #8531 review: `role.length > 0` is the writers' contract — neither leg
       // ever emits an empty role (`extractTurns` requires user/assistant;
       // Python filters to the same pair) — and Python now applies the SAME
@@ -2306,7 +2411,23 @@ function parseSpoolTurns(text: string): Turn[] {
         parsed.role.length > 0 &&
         typeof parsed.content === "string"
       ) {
-        turns.push({ role: parsed.role, content: parsed.content });
+        const turn: Turn = { role: parsed.role, content: parsed.content };
+        // #16006: carry the optional identity keys — but only as non-empty
+        // strings. A present non-string identity on a stored line is a CORRUPT
+        // line (no shipped writer emits one): skipping it is the flag, never a
+        // silent downgrade into an unlabelled turn.
+        let corrupt = false;
+        for (const key of SOURCE_IDENTITY_KEYS) {
+          const value = parsed[key];
+          if (value === undefined || value === null || value === "") continue;
+          if (typeof value !== "string" || value.trim().length === 0) {
+            corrupt = true;
+            break;
+          }
+          turn[key] = value;
+        }
+        if (corrupt) continue;
+        turns.push(turn);
       }
     } catch {
       // corrupt line — skipped; a wholly unreadable entry is discarded upstream
@@ -2425,7 +2546,18 @@ export function listSpoolEntries(
       // Now this really IS a parse failure: the bytes were read and rejected.
       meta = undefined;
     }
-    if (!meta || typeof meta.session_id !== "string" || !meta.session_id) {
+    // #14359 shape 2: every reader/writer addresses an entry by
+    // `entryKey(session_id)`, so a meta whose file stem disagrees with its own
+    // `session_id` names an entry that is NOT the file on disk — treating it as
+    // a second meta for that session under-counted its bytes and inflated the
+    // entry count. It is an unusable meta, counted through the unreadable class
+    // like any other corrupt stem, never a duplicate entry.
+    if (
+      !meta ||
+      typeof meta.session_id !== "string" ||
+      !meta.session_id ||
+      name !== `${entryKey(meta.session_id)}.meta.json`
+    ) {
       const stem = name.replace(/\.meta\.json$/, "");
       // ⛔ COLLECTED WHATEVER `repair` IS — the same rule the read class above
       // follows. A corrupt meta is an entry that occupies disk and that
@@ -2436,11 +2568,17 @@ export function listSpoolEntries(
       // quarantine below are.
       corrupt.push(stem);
       if (!repair) continue;
+      const why =
+        meta && typeof meta.session_id === "string" && meta.session_id
+          ? `meta session_id disagrees with its file name: ${path}`
+          : meta
+            ? `meta has no usable session_id: ${path}`
+            : `meta is not valid JSON: ${path}`;
       discards.push(
         recordDiscard(dir, {
           session_id: `unreadable:${stem}`,
           reason: DISCARD_CORRUPT,
-          detail: meta ? `meta has no usable session_id: ${path}` : `meta is not valid JSON: ${path}`,
+          detail: why,
         }),
       );
       // Remove the corrupt META, but QUARANTINE the turn log, not delete it
@@ -3198,6 +3336,25 @@ export function writeSpoolEntry(
   if (snapshot.turns.length === 0) {
     return { written: false, bytes: 0, discards };
   }
+  // #16006: a turn carrying a present-but-NON-string source identity is
+  // REFUSED before anything is read or written. Serialising it would silently
+  // drop the label and file an unlabelled turn — the exact lost-label shape the
+  // identity carry exists to prevent. The canonical form is computed up front so
+  // the refusal happens before the digest/keys below (which throw on the same
+  // corruption).
+  try {
+    for (const turn of snapshot.turns) canonicalTurn(turn);
+  } catch (err) {
+    discards.push(
+      recordRefusal(dir, {
+        session_id: snapshot.sessionId,
+        reason: DISCARD_CORRUPT_IDENTITY,
+        retained: true,
+        detail: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+  }
   try {
     mkdirSync(entriesDir(dir), { recursive: true, mode: 0o700 });
   } catch (err) {
@@ -3320,7 +3477,7 @@ export function writeSpoolEntry(
     logHasCompleteRecords(logPath) &&
     snapshot.turns.length > stored.length &&
     stored.every(
-      (t, i) => t.role === snapshot.turns[i].role && t.content === snapshot.turns[i].content,
+      (t, i) => turnPrefixEqual(t, snapshot.turns[i]),
     );
 
   let extendsLog = extendsStored;
@@ -7510,6 +7667,16 @@ export function countPendingEntries(dir: string): number | undefined {
       pending += 1;
       continue;
     }
+    if (
+      typeof meta.session_id !== "string" ||
+      !meta.session_id ||
+      name !== `${entryKey(meta.session_id)}.meta.json`
+    ) {
+      // A meta whose file name disagrees with its `session_id` is the same
+      // unknowable/corrupt class `listSpoolEntries` collects as pending (#14359).
+      pending += 1;
+      continue;
+    }
     if (terminalMarker(meta) !== undefined) continue;
     if (entryFiled(meta)) continue;
     pending += 1;
@@ -8821,7 +8988,24 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // deliberately NOT re-derived here from `summary.conflict`: that field is
       // last-wins, so re-deriving made the record depend on queue order.
       const conflictToRecord = summary.conflictRecord;
-      // ⛔ ORDER IS QUOTA > CAPACITY > CONFLICT > OK, and it is a single
+      // One builder for BOTH conflict arms, so the recording-disabled record and
+      // the ordinary recordable-conflict record cannot drift (#16006).
+      const conflictStatusRecord = (c: ConflictRefusal): CaptureStatus => ({
+        version: 1,
+        state: "blocked",
+        reason: c.code,
+        status: c.status,
+        ...(c.detail ? { detail: c.detail.slice(0, STATUS_DETAIL_CHARS) } : {}),
+        updated_at: new Date().toISOString(),
+      });
+      // ⛔ A STANDING REFUSAL OBSERVED IN THIS PASS OUTRANKS A MOMENTARY ONE
+      // (#16006, the reply-ordering fix). `capture_recording_disabled` parks
+      // entries TERMINALLY, while a quota/capacity refusal is TRANSIENT. A pass
+      // that sees BOTH must name the standing cause: recording the later quota
+      // hides the "recording is off" state the operator can actually reverse.
+      const recordingDisabledNow =
+        conflictToRecord?.code === CAPTURE_RECORDING_DISABLED_CODE;
+      // ⛔ ORDER IS STANDING (prior OR 409 capture_recording_disabled) > QUOTA > CAPACITY > CONFLICT > OK, and it is a single
       // `if/else if` CHAIN on purpose: the capacity and conflict arms used to be
       // two INDEPENDENT `if`s after the chain, which silently inverted the
       // precedence to conflict > capacity > quota — so one mixed pass (entry A
@@ -8867,6 +9051,8 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         (parkedNow === undefined || parkedNow > 0)
       ) {
         next = { ...previous, updated_at: new Date().toISOString() };
+      } else if (recordingDisabledNow && conflictToRecord) {
+        next = conflictStatusRecord(conflictToRecord);
       } else if (summary.quota) {
         next = {
           version: 1,
@@ -8907,16 +9093,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // `summary.conflict`, so the record cannot depend on queue order. `code` is
         // ALWAYS set by `conflictRefusal`, so `reason` can never be a bare
         // `"undefined"` — the shape #14700 is about.
-        next = {
-          version: 1,
-          state: "blocked",
-          reason: conflictToRecord.code,
-          status: conflictToRecord.status,
-          ...(conflictToRecord.detail
-            ? { detail: conflictToRecord.detail.slice(0, STATUS_DETAIL_CHARS) }
-            : {}),
-          updated_at: new Date().toISOString(),
-        };
+        next = conflictStatusRecord(conflictToRecord);
       } else if (summary.attempted > 0) {
         // Some POST was ATTEMPTED and none of them was refused for quota, so the
         // recorded cause is superseded: the marker is the LAST OBSERVED

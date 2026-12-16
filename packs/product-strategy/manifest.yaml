@@ -136,8 +136,9 @@ ontology:
     definition: A part of a component that exposes the component's services to consumers, carrying its
       own owner, type and specification. This is the access-point sense of "interface" — not a contract/type
       and not a reified connection. Identity is (owning component, published specification), so a changed
-      specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol
-      styles are openapi, asyncapi, graphql and grpc.
+      specification is a new interface. Concrete technical APIs (`dev:api`) specialise this kind via SKOS
+      `broader` rather than acting as a peer kind; protocol styles include openapi, asyncapi, graphql and
+      grpc.
     broader:
     - core:Object
     behavior:

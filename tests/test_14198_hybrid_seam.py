@@ -2767,7 +2767,7 @@ class TestDeciderRungStage2Confirm15834:
         # `dispatch_decider` hardcodes `"prompt": f"{NLI_PROMPT}+{CLASSIFY_PROMPT}"`
         # no matter which leg handled `other_rows`, so the stamp CANNOT detect a
         # routing regression: send the non-NLI rows to `nli_choose` and the stamp
-        # still reads `nli-v1+classify-v2` while `part_of` / `declared` / `impl` are
+        # still reads `nli-v2+classify-v2` while `part_of` / `declared` / `impl` are
         # asked the RELATION question (measured green across 330 tests before this
         # assertion was added). Assert the instruction, which is what the model saw.
         kind_q = next(iter(seen[1]["questions"].values()))

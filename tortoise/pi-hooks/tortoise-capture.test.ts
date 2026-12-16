@@ -39,6 +39,7 @@ import {
   COHORT_COST_CAP_CODE,
   CAPTURE_CAPACITY_CODE,
   DISCARD_COUNT_EXCEEDED,
+  DISCARD_CORRUPT_IDENTITY,
   DISCARD_ENTRY_TOO_LARGE,
   DISCARD_HTTP_REJECTED,
   DISCARD_META_UNREADABLE,
@@ -4733,8 +4734,8 @@ test("an UNREADABLE meta is kept and retried, never quarantined or unlinked (#11
   // quarantine/unlink.
   const spool = tmpSpool();
   mkdirSync(join(spool, "entries"), { recursive: true });
-  const metaPath = join(spool, "entries", "locked.meta.json");
-  const logPath = join(spool, "entries", "locked.turns.jsonl");
+  const metaPath = join(spool, "entries", `${entryKey("sess-locked")}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey("sess-locked")}.turns.jsonl`);
   const meta = JSON.stringify({ version: 1, session_id: "sess-locked", harness: "pi" });
   writeFileSync(metaPath, meta);
   const turns = '{"role":"user","content":"keep me"}\n';
@@ -4808,15 +4809,16 @@ test("a repeatedly unreadable meta records ONCE, not once per turn (#11802)", ()
   // key the dedupe on `entriesDirStamp` instead of the unreadable stem set.
   const spool = tmpSpool();
   mkdirSync(join(spool, "entries"), { recursive: true });
-  const metaPath = join(spool, "entries", "locked.meta.json");
+  const metaPath = join(spool, "entries", `${entryKey("s")}.meta.json`);
   writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: "s" }));
   chmodSync(metaPath, 0o000);
   try {
     for (let turn = 0; turn < 5; turn++) {
       // a new session spooled this turn — readable, exactly as in production
+      const live = `live${turn}`;
       writeFileSync(
-        join(spool, "entries", `live${turn}.meta.json`),
-        JSON.stringify({ version: 1, session_id: `live${turn}` }),
+        join(spool, "entries", `${entryKey(live)}.meta.json`),
+        JSON.stringify({ version: 1, session_id: live }),
       );
       listSpoolEntries(spool);
     }
@@ -10981,4 +10983,256 @@ test("#14374: the write-failure record states what actually remains on disk", ()
       "the extra link could not be removed, so the record says it stayed",
     );
   }
+});
+
+test("#14359 shape 2: a disagreeing meta is unusable, not a second entry", async () => {
+  // A hand-placed second meta naming the same session_id must not move the
+  // ceilings off what is on disk. `spoolEntryBytes` keys off the meta's own
+  // `session_id`, while the cheap scan sums each file once. Every reader/writer
+  // addresses entries by `entryKey(session_id)`, so a meta whose file stem
+  // disagrees with its `session_id` is an UNUSABLE meta — counted through the
+  // unreadable class and repaired — never a second entry for that session.
+  // Treating it as a duplicate entry discounted its bytes and inflated the
+  // count, so `pruneSpool` could evict a real FILED entry for a phantom slot.
+  //
+  // MUTATION THAT REDS THIS: treat a meta whose file stem disagrees with its
+  // `session_id` as a readable meta, or drop its bytes from the ceiling.
+  const saturatedSpool = tmpSpool();
+  const unfiled = "sess-duplicate-meta";
+  writeSpoolEntry(saturatedSpool, snapshot(unfiled));
+  const unfiledMeta = join(saturatedSpool, "entries", `${entryKey(unfiled)}.meta.json`);
+  const dupUnfiled = join(saturatedSpool, "entries", `${entryKey(unfiled)}-duplicate.meta.json`);
+  writeFileSync(dupUnfiled, readFileSync(unfiledMeta, "utf8"));
+  const unfiledSize = spoolEntryBytes(saturatedSpool, unfiled);
+  const entriesDir = join(saturatedSpool, "entries");
+  const diskBytes = readdirSync(entriesDir).reduce(
+    (sum, n) => sum + statSync(join(entriesDir, n)).size,
+    0,
+  );
+  assert.equal(
+    spoolSaturated(
+      saturatedSpool,
+      { maxEntries: 10, maxTotalBytes: diskBytes - 1 },
+      {},
+      { repair: false },
+    ),
+    true,
+    "the health read must see the disagreeing meta's bytes on disk",
+  );
+  assert.equal(
+    countPendingEntries(saturatedSpool),
+    2,
+    "the pending-count surface must count the unusable meta as pending",
+  );
+  assert.equal(
+    captureHealthLine(saturatedSpool).queued,
+    countPendingEntries(saturatedSpool),
+    "the two pending-count surfaces must agree on the unusable meta",
+  );
+  assert.equal(
+    spoolSaturated(saturatedSpool, { maxEntries: 10, maxTotalBytes: unfiledSize + 1 }),
+    false,
+  );
+  assert.equal(
+    existsSync(dupUnfiled),
+    false,
+    "the repairing scan must treat the disagreeing meta as unusable and remove it",
+  );
+  assert.ok(readSpoolEntry(saturatedSpool, unfiled));
+  assert.equal(
+    entryKey("a\ud800b"),
+    "45e334b6c74ca5db8d8f8fcd1157fb31",
+    "entryKey must encode a lone surrogate like Python's surrogatepass (cross-leg stem parity)",
+  );
+
+  // (2) prune with the disagreeing meta still present must not evict a FILED
+  // entry to pay for bytes the duplicate meta does not own.
+  const prunedSpool = tmpSpool();
+  const filed = "sess-duplicate-meta-filed";
+  writeSpoolEntry(prunedSpool, snapshot(filed));
+  const server = recordingServer();
+  await flushSpool(TEST_CFG, { dir: prunedSpool, fetchImpl: server.fetchImpl, now: 1 });
+  assert.ok(readSpoolEntry(prunedSpool, filed)?.filed_key, "fixture must be a FILED entry");
+  const filedMeta = join(prunedSpool, "entries", `${entryKey(filed)}.meta.json`);
+  writeFileSync(
+    join(prunedSpool, "entries", `${entryKey(filed)}-duplicate.meta.json`),
+    readFileSync(filedMeta, "utf8"),
+  );
+  const filedSize = spoolEntryBytes(prunedSpool, filed);
+  const pruned = pruneSpool(prunedSpool, null, {
+    maxEntries: 10,
+    maxTotalBytes: filedSize + 1,
+  });
+  assert.deepEqual(
+    pruned,
+    [],
+    "a duplicate meta must not make prune evict a FILED entry for a copy that is not on disk",
+  );
+  assert.ok(readSpoolEntry(prunedSpool, filed));
+
+  // (3) the COUNT axis: the disagreeing meta must not add a phantom slot that
+  // evicts a second real FILED entry at maxEntries=1.
+  const evictSpool = tmpSpool();
+  const olderSid = "sess-dup-evict-a";
+  const newerSid = "sess-dup-evict-b";
+  writeSpoolEntry(evictSpool, snapshot(olderSid));
+  await flushSpool(TEST_CFG, { dir: evictSpool, fetchImpl: recordingServer().fetchImpl, now: 1 });
+  writeSpoolEntry(evictSpool, snapshot(newerSid));
+  await flushSpool(TEST_CFG, { dir: evictSpool, fetchImpl: recordingServer().fetchImpl, now: 2 });
+  const newerMeta = join(evictSpool, "entries", `${entryKey(newerSid)}.meta.json`);
+  writeFileSync(
+    join(evictSpool, "entries", `${entryKey(newerSid)}-duplicate.meta.json`),
+    readFileSync(newerMeta, "utf8"),
+  );
+  pruneSpool(evictSpool, null, { maxEntries: 1, maxTotalBytes: 1 << 30 });
+  assert.ok(
+    readSpoolEntry(evictSpool, newerSid),
+    "the disagreeing meta added a count slot and evicted a real filed entry",
+  );
+});
+
+// ── #16006: verified document source identities through the queue ────────
+
+test("#16006: an unlabelled turn digests byte-identically to the legacy spool", () => {
+  // The canonical form must not add, drop or reorder a key for a turn that
+  // states no identity, or every existing spool digest on disk would stop
+  // matching and a byte-identical re-snapshot would re-POST.
+  const turns = [{ role: "user" as const, content: "one" }];
+  const legacy = createHash("sha256").update(JSON.stringify(turns), "utf8").digest("hex");
+  assert.equal(contentDigest(turns), legacy);
+  assert.equal(
+    contentDigest(turns),
+    "6136cfdc4a52aac46eb1b49e59677d5f568d7b93b0b79cb9187eacf5905cd092",
+  );
+  assert.equal(
+    captureKey("s1", turns),
+    "4a57c8aaa69b17b64d2962b31f9f0d05ff49b8c606b7edacc82aba5a17664701",
+  );
+});
+
+test("#16006: a labelled turn digests to the SAME golden value as the Python leg", () => {
+  // The golden hex is pinned IDENTICAL in tests/test_16006_queue_source_identity.py
+  // — a JSON-serializer divergence between the two languages reds one file.
+  const turns = [
+    { role: "user" as const, content: "one", doc_id: "doc-a", source_ref: "r" },
+  ];
+  assert.equal(
+    contentDigest(turns),
+    "fb8c5bc199d064b72bc15aba546868de60bbfba0da5649730e408d0d0c44fb47",
+  );
+  assert.equal(
+    captureKey("s1", turns),
+    "baf711085198664267dba7fc14000bc27715e42a5d61b83c4c475c094d4b04d1",
+  );
+});
+
+test("#16006: writeSpoolEntry/readSpoolTurns round-trips a labelled turn", () => {
+  const spool = tmpSpool();
+  const turns = [
+    { role: "user" as const, content: "one", doc_id: "doc-a", source_ref: "r" },
+  ];
+  writeSpoolEntry(spool, snapshot("sess-id", turns));
+  assert.deepEqual(readSpoolTurns(spool, "sess-id"), turns);
+});
+
+test("#16006: a changed identity forces a rewrite, never an append", () => {
+  // A changed `doc_id` on an existing prefix turn is a DIVERGENCE: the whole
+  // log is rewritten so the NEW identity ships, never the stale one.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-id", [
+    { role: "user" as const, content: "one", doc_id: "a" },
+  ]));
+  writeSpoolEntry(spool, snapshot("sess-id", [
+    { role: "user" as const, content: "one", doc_id: "b" },
+    { role: "assistant" as const, content: "two" },
+  ]));
+  assert.deepEqual(readSpoolTurns(spool, "sess-id"), [
+    { role: "user", content: "one", doc_id: "b" },
+    { role: "assistant", content: "two" },
+  ]);
+  writeSpoolEntry(spool, snapshot("sess-ws", [{ role: "user" as const, content: "seed" }]));
+  writeFileSync(
+    join(spool, "entries", `${entryKey("sess-ws")}.turns.jsonl`),
+    '{"role":"user","content":"bad","doc_id":"   "}\n{"role":"user","content":"good"}\n',
+  );
+  assert.deepEqual(readSpoolTurns(spool, "sess-ws"), [{ role: "user", content: "good" }]);
+});
+
+test("#16006: a corrupt (non-string or whitespace) identity preserves existing entry bytes and deduplicates refusals", () => {
+  const spool = tmpSpool();
+  const initialTurns = [{ role: "user" as const, content: "initial", doc_id: "doc-keep" }];
+  const initRes = writeSpoolEntry(spool, snapshot("sess-id", initialTurns));
+  assert.equal(initRes.written, true);
+  assert.ok(initRes.bytes > 0);
+
+  for (const bad of [
+    [{ role: "user", content: "one", doc_id: 123 }],
+    [{ role: "user", content: "one", doc_id: "   " }],
+    [{ role: "user", content: "one", doc_id: 123 }],
+  ]) {
+    const res = writeSpoolEntry(spool, snapshot("sess-id", bad as never));
+    assert.equal(res.written, false);
+    assert.equal(res.bytes, initRes.bytes);
+    assert.ok(
+      res.discards.some((d) => d.reason === DISCARD_CORRUPT_IDENTITY),
+      "the corrupt identity must be refused with a named discard",
+    );
+  }
+  assert.deepEqual(readSpoolTurns(spool, "sess-id"), initialTurns);
+  const corruptDiscards = readDiscards(spool).filter((d) => d.reason === DISCARD_CORRUPT_IDENTITY);
+  assert.equal(corruptDiscards.length, 1);
+});
+
+test("#16006: recording-disabled outranks transient quota and capacity refusals in the same pass", async () => {
+  // `capture_recording_disabled` parks entries TERMINALLY; a later quota
+  // refusal in the SAME pass is TRANSIENT and must not overwrite the standing
+  // cause — recording the quota hides the "recording is off" state the operator
+  // can actually reverse.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-a"));
+  writeSpoolEntry(spool, snapshot("sess-b"));
+  const fetchImpl = async (url: string, init?: Record<string, unknown>) => {
+    if (init?.method === "GET") return { ok: false, status: 404, json: async () => ({}) };
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-a") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: { code: CAPTURE_RECORDING_DISABLED_CODE } }),
+      };
+    }
+    return {
+      ok: false,
+      status: 402,
+      json: async () => ({ detail: { code: "quota_exceeded" } }),
+    };
+  };
+  await sessionStartLines(spool, fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.reason, CAPTURE_RECORDING_DISABLED_CODE);
+  assert.equal(recorded?.status, 409);
+
+  const spoolCap = tmpSpool();
+  writeSpoolEntry(spoolCap, snapshot("sess-a"));
+  writeSpoolEntry(spoolCap, snapshot("sess-b"));
+  const fetchCapImpl = async (url: string, init?: Record<string, unknown>) => {
+    if (init?.method === "GET") return { ok: false, status: 404, json: async () => ({}) };
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-a") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: { code: CAPTURE_RECORDING_DISABLED_CODE } }),
+      };
+    }
+    return {
+      ok: false,
+      status: 429,
+      json: async () => ({ detail: { code: CAPTURE_CAPACITY_CODE } }),
+    };
+  };
+  await sessionStartLines(spoolCap, fetchCapImpl);
+  const recordedCap = readCaptureStatus(spoolCap);
+  assert.equal(recordedCap?.reason, CAPTURE_RECORDING_DISABLED_CODE);
+  assert.equal(recordedCap?.status, 409);
 });
