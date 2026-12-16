@@ -547,20 +547,25 @@ class TestSchedulingGuardFailSafe:
 
     @pytest.mark.asyncio
     async def test_executor_scheduling_failure_is_swallowed(self, monkeypatch):
-        """``loop.run_in_executor`` raising must not escape the emitter."""
-        from tortoise import mcp_server
+        """A telemetry-pool `submit` raising must not escape the emitter."""
+        from tortoise import mcp_server, monitoring
 
         class _Loop:
             def is_closed(self) -> bool:
                 return False
 
-            def run_in_executor(self, *a, **k):
-                raise RuntimeError("executor submit exploded")
+        class _BrokenWorker:
+            def submit(self, fn):
+                raise RuntimeError("telemetry pool submit exploded")
 
         monkeypatch.setattr(asyncio, "get_running_loop", lambda: _Loop())
+        monkeypatch.setattr(
+            monitoring, "control_plane_worker",
+            lambda pool="auth": _BrokenWorker())
         # Documented never to raise — a scheduling failure must be swallowed.
         mcp_server._emit_mcp_tool_call_telemetry(
             "t1", "tortoise_status", "ok", 3, None)
+        assert not mcp_server._pending_telemetry
 
     def test_thread_start_failure_is_swallowed(self, monkeypatch):
         """``Thread.start()`` raising must not escape the emitter (#4020 shape)."""
