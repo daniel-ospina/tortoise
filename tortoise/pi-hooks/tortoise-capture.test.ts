@@ -39,6 +39,7 @@ import {
   COHORT_COST_CAP_CODE,
   CAPTURE_CAPACITY_CODE,
   DISCARD_COUNT_EXCEEDED,
+  DISCARD_CORRUPT_IDENTITY,
   DISCARD_ENTRY_TOO_LARGE,
   DISCARD_HTTP_REJECTED,
   DISCARD_META_UNREADABLE,
@@ -11088,4 +11089,150 @@ test("#14359 shape 2: a disagreeing meta is unusable, not a second entry", async
     readSpoolEntry(evictSpool, newerSid),
     "the disagreeing meta added a count slot and evicted a real filed entry",
   );
+});
+
+// ── #16006: verified document source identities through the queue ────────
+
+test("#16006: an unlabelled turn digests byte-identically to the legacy spool", () => {
+  // The canonical form must not add, drop or reorder a key for a turn that
+  // states no identity, or every existing spool digest on disk would stop
+  // matching and a byte-identical re-snapshot would re-POST.
+  const turns = [{ role: "user" as const, content: "one" }];
+  const legacy = createHash("sha256").update(JSON.stringify(turns), "utf8").digest("hex");
+  assert.equal(contentDigest(turns), legacy);
+  assert.equal(
+    contentDigest(turns),
+    "6136cfdc4a52aac46eb1b49e59677d5f568d7b93b0b79cb9187eacf5905cd092",
+  );
+  assert.equal(
+    captureKey("s1", turns),
+    "4a57c8aaa69b17b64d2962b31f9f0d05ff49b8c606b7edacc82aba5a17664701",
+  );
+});
+
+test("#16006: a labelled turn digests to the SAME golden value as the Python leg", () => {
+  // The golden hex is pinned IDENTICAL in tests/test_16006_queue_source_identity.py
+  // — a JSON-serializer divergence between the two languages reds one file.
+  const turns = [
+    { role: "user" as const, content: "one", doc_id: "doc-a", source_ref: "r" },
+  ];
+  assert.equal(
+    contentDigest(turns),
+    "fb8c5bc199d064b72bc15aba546868de60bbfba0da5649730e408d0d0c44fb47",
+  );
+  assert.equal(
+    captureKey("s1", turns),
+    "baf711085198664267dba7fc14000bc27715e42a5d61b83c4c475c094d4b04d1",
+  );
+});
+
+test("#16006: writeSpoolEntry/readSpoolTurns round-trips a labelled turn", () => {
+  const spool = tmpSpool();
+  const turns = [
+    { role: "user" as const, content: "one", doc_id: "doc-a", source_ref: "r" },
+  ];
+  writeSpoolEntry(spool, snapshot("sess-id", turns));
+  assert.deepEqual(readSpoolTurns(spool, "sess-id"), turns);
+});
+
+test("#16006: a changed identity forces a rewrite, never an append", () => {
+  // A changed `doc_id` on an existing prefix turn is a DIVERGENCE: the whole
+  // log is rewritten so the NEW identity ships, never the stale one.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-id", [
+    { role: "user" as const, content: "one", doc_id: "a" },
+  ]));
+  writeSpoolEntry(spool, snapshot("sess-id", [
+    { role: "user" as const, content: "one", doc_id: "b" },
+    { role: "assistant" as const, content: "two" },
+  ]));
+  assert.deepEqual(readSpoolTurns(spool, "sess-id"), [
+    { role: "user", content: "one", doc_id: "b" },
+    { role: "assistant", content: "two" },
+  ]);
+  writeSpoolEntry(spool, snapshot("sess-ws", [{ role: "user" as const, content: "seed" }]));
+  writeFileSync(
+    join(spool, "entries", `${entryKey("sess-ws")}.turns.jsonl`),
+    '{"role":"user","content":"bad","doc_id":"   "}\n{"role":"user","content":"good"}\n',
+  );
+  assert.deepEqual(readSpoolTurns(spool, "sess-ws"), [{ role: "user", content: "good" }]);
+});
+
+test("#16006: a corrupt (non-string or whitespace) identity preserves existing entry bytes and deduplicates refusals", () => {
+  const spool = tmpSpool();
+  const initialTurns = [{ role: "user" as const, content: "initial", doc_id: "doc-keep" }];
+  const initRes = writeSpoolEntry(spool, snapshot("sess-id", initialTurns));
+  assert.equal(initRes.written, true);
+  assert.ok(initRes.bytes > 0);
+
+  for (const bad of [
+    [{ role: "user", content: "one", doc_id: 123 }],
+    [{ role: "user", content: "one", doc_id: "   " }],
+    [{ role: "user", content: "one", doc_id: 123 }],
+  ]) {
+    const res = writeSpoolEntry(spool, snapshot("sess-id", bad as never));
+    assert.equal(res.written, false);
+    assert.equal(res.bytes, initRes.bytes);
+    assert.ok(
+      res.discards.some((d) => d.reason === DISCARD_CORRUPT_IDENTITY),
+      "the corrupt identity must be refused with a named discard",
+    );
+  }
+  assert.deepEqual(readSpoolTurns(spool, "sess-id"), initialTurns);
+  const corruptDiscards = readDiscards(spool).filter((d) => d.reason === DISCARD_CORRUPT_IDENTITY);
+  assert.equal(corruptDiscards.length, 1);
+});
+
+test("#16006: recording-disabled outranks transient quota and capacity refusals in the same pass", async () => {
+  // `capture_recording_disabled` parks entries TERMINALLY; a later quota
+  // refusal in the SAME pass is TRANSIENT and must not overwrite the standing
+  // cause — recording the quota hides the "recording is off" state the operator
+  // can actually reverse.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-a"));
+  writeSpoolEntry(spool, snapshot("sess-b"));
+  const fetchImpl = async (url: string, init?: Record<string, unknown>) => {
+    if (init?.method === "GET") return { ok: false, status: 404, json: async () => ({}) };
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-a") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: { code: CAPTURE_RECORDING_DISABLED_CODE } }),
+      };
+    }
+    return {
+      ok: false,
+      status: 402,
+      json: async () => ({ detail: { code: "quota_exceeded" } }),
+    };
+  };
+  await sessionStartLines(spool, fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.reason, CAPTURE_RECORDING_DISABLED_CODE);
+  assert.equal(recorded?.status, 409);
+
+  const spoolCap = tmpSpool();
+  writeSpoolEntry(spoolCap, snapshot("sess-a"));
+  writeSpoolEntry(spoolCap, snapshot("sess-b"));
+  const fetchCapImpl = async (url: string, init?: Record<string, unknown>) => {
+    if (init?.method === "GET") return { ok: false, status: 404, json: async () => ({}) };
+    const body = JSON.parse(String(init?.body ?? "{}")) as { session_id?: string };
+    if (body.session_id === "sess-a") {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: { code: CAPTURE_RECORDING_DISABLED_CODE } }),
+      };
+    }
+    return {
+      ok: false,
+      status: 429,
+      json: async () => ({ detail: { code: CAPTURE_CAPACITY_CODE } }),
+    };
+  };
+  await sessionStartLines(spoolCap, fetchCapImpl);
+  const recordedCap = readCaptureStatus(spoolCap);
+  assert.equal(recordedCap?.reason, CAPTURE_RECORDING_DISABLED_CODE);
+  assert.equal(recordedCap?.status, 409);
 });
