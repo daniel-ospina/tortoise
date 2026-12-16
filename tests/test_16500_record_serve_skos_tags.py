@@ -704,19 +704,17 @@ def test_mode_off_uses_falkordb_with_zero_postgres_queries(
 ) -> None:
     """With TORTOISE_RECORD_SERVE=off, zero Postgres queries fire and FalkorDB serves everything."""
     store, _ids = _build_populated_pg_store()
-    _arm_env(monkeypatch, record_serve.MODE_OFF, with_dsn=True)
-    monkeypatch.setattr(record_serve, "open_record", store.open_connection)
+    # Seed FalkorDB with no Postgres DSN first so write-time pgvector semantic
+    # dedup (#15782) does not probe Postgres during fixture setup; then arm the
+    # DSN with MODE_OFF before exercising all read surfaces.
+    _arm_env(monkeypatch, record_serve.MODE_OFF, with_dsn=False)
 
     sdk = _make_sdk(tmp_path, "mode_off")
     sdk._record_tenant = TENANT
     try:
         pt = sdk._create_point("statement", "Falkor-only claim", tags=["LocalTag"])
-        # The write-side SKOS resolver wires a record connection whenever the DSN
-        # is armed, independent of TORTOISE_RECORD_SERVE (#16498 — pinned by
-        # test_15782's conn_factory test). MODE_OFF gates the record-serve READ
-        # doors, so measure zero Postgres opens/queries from this point on.
-        store.open_count = 0
-        store.query_count = 0
+        _arm_env(monkeypatch, record_serve.MODE_OFF, with_dsn=True)
+        monkeypatch.setattr(record_serve, "open_record", store.open_connection)
         _wire_hosted_list_points(monkeypatch, sdk=sdk, tenant=TENANT)
 
         tags = sdk._list_tags()
@@ -902,6 +900,20 @@ def test_mode_prefer_serves_evicted_skos_tags_across_all_surfaces(
         )
         assert [p["id"] for p in page_full["points"]] == ["pt-exact", "pt-grand"]
         assert page_full["truncated"] is False
+
+        # Empty legitimate Postgres results must NOT fall back to FalkorDB.
+        empty_search = sdk.search_knowledge(mode="tag", tag="NeverExisted")
+        assert empty_search["results"] == []
+        empty_list = asyncio.run(
+            hosted_api.list_points(
+                tag="NeverExisted",
+                limit=10,
+                org={"legacy_full_access": True},
+            )
+        )
+        assert empty_list["points"] == []
+        assert empty_list["truncated"] is False
+
         assert sdk_opens == []
         assert poison.calls == 0
         assert record_serve.fallback_counts() == {}
