@@ -91,6 +91,15 @@ class _HiddenDict(dict):
         return default
 
 
+class _HiddenPropsGetDict(dict):
+    """A dict subclass whose `.get("props")` hides the real nested props map."""
+
+    def get(self, key, default=None):
+        if key == "props":
+            return default
+        return dict.get(self, key, default)
+
+
 def _indexer(transport: MockGitHubTransport) -> GitHubIndexer:
     return GitHubIndexer("fake-token", httpx_client=httpx.AsyncClient(transport=transport))
 
@@ -319,6 +328,21 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                 "event": _HiddenDict({
                     "id": "e", "sourceObjectId": victim}),
             }]})
+        leading_content = "leading point before refused bundle"
+        with pytest.raises(BundleValidationError, match="sourceObjectId"):
+            sdk._ingest({
+                "points": [{"content": leading_content}],
+                "entities": [_HiddenPropsGetDict({
+                    "type": "event", "name": "E", "eventKind": "x",
+                    "props": {"sourceObjectId": victim},
+                })],
+            })
+        assert proj.g.ro_query(
+            "MATCH (p:Point) WHERE p.content = $c RETURN count(p)",
+            params={"c": leading_content},
+        ).result_set[0][0] == 0, (
+            "the hidden-props bundle was refused AFTER committing an earlier "
+            "bundle item")
 
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
         api = EventAPI(
@@ -368,6 +392,31 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             "a refused caller sourceObjectId attempt still forged a "
             "(Source)-[:references]->(Object) edge")
 
+        # A spoofed/aliased `event` key with a BENIGN map is stripped too —
+        # reverting the event-door strip to `props.pop("event")` would let it
+        # shadow the EventRecorded payload (#8398).
+        benign_ids = []
+        for key, label in ((_SneakyKey("event"), "sneaky"),
+                           (_AliasKey("harmless", "event"), "alias")):
+            node = sdk.create_entity(
+                "event", f"benign-event-{label}", eventKind="meeting",
+                **{key: {"payload": "must be stripped"}})["node"]
+            eid = node.get("eventId") or node.get("id")
+            assert eid, (label, node)
+            benign_ids.append(eid)
+        journal_records = EventLog(str(events / "events.jsonl")).read_all()
+        for eid in benign_ids:
+            rec = next(r for r in journal_records
+                       if r.get("type") == "EventRecorded"
+                       and eid in (r.get("id"), r.get("eventId")))
+            assert not any(isinstance(k, str) and str.__str__(k) == "event"
+                           for k in rec), (
+                f"a caller `event` key survived the event-door strip: {rec!r}")
+            assert proj.g.ro_query(
+                "MATCH (e:Event) WHERE e.eventId = $eid OR e.id = $eid "
+                "RETURN count(e)", params={"eid": eid},
+            ).result_set[0][0] == 1
+
         # ── Legitimate internal writer: indexer still wires Source -> Object ──
         stats = _run_indexer(
             _indexer(MockGitHubTransport(
@@ -395,5 +444,12 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                 refs_cypher, params={"id": target}).result_set[0][0] == 1, (
                 f"the internal Source -> Object edge for {target} did not "
                 "survive rebuild_all")
+        for eid in benign_ids:
+            assert proj.g.ro_query(
+                "MATCH (e:Event) WHERE e.eventId = $eid OR e.id = $eid "
+                "RETURN count(e)", params={"eid": eid},
+            ).result_set[0][0] == 1, (
+                f"the benign event {eid} whose spoofed `event` key was stripped "
+                "did not survive rebuild_all")
     finally:
         sdk.close()
