@@ -45,10 +45,24 @@ def test_uses_aliases_to_access_read_and_folds_without_double_counting():
     }
     warnings: list[str] = []
     kept, dropped = _assemble_relations(raw, entities, warnings)
-    assert dropped == 1  # duplicate `access(read)` folded/dropped after `uses` alias
+    # Not a drop: the alias folds onto the explicit `access(read)` edge.
+    assert dropped == 0
     assert len(kept) == 1
     assert kept[0]["predicate"] == "access"
     assert kept[0]["qualifier"] == "read"
+    assert not any("not a declared relation verb" in w for w in warnings), warnings
+
+    # A standalone `uses` is KEPT (normalised) at the extractor door, not
+    # dropped as an invented verb — the regression the alias ordering closes.
+    warnings_solo: list[str] = []
+    kept_solo, dropped_solo = _assemble_relations(
+        {"entities": entities,
+         "relations": [{"src": "Worker", "dst": "Cache", "predicate": "uses"}]},
+        entities, warnings_solo)
+    assert dropped_solo == 0, warnings_solo
+    assert len(kept_solo) == 1
+    assert kept_solo[0]["predicate"] == "access"
+    assert kept_solo[0]["qualifier"] == "read"
 
     entity_index = {
         "Worker": [("id-worker", "product-strategy:component")],
@@ -141,4 +155,41 @@ def test_outcome_vs_goal_met_rule_is_reachable_in_extractor_menu():
     if isinstance(desc, dict):
         desc = desc.get("description", "")
     assert "goalState: met" in desc
-    assert "duplicate outcome" in desc
+    assert "record the outcome as the realised result" in desc
+    assert "not a substitute for an outcome" in desc
+    assert "`produces` edge" in desc
+    assert "duplicate outcome" not in desc
+
+
+def test_realises_produces_endpoint_orientation_is_declaration_driven():
+    """#15674 item 1 (owner decision 2026-12-10): the declared endpoint
+    orientation is enforced in `relation_write`, mirroring `ownedBy`.
+    """
+    idx_realises = {
+        "Capability": [("id-cap", "product-strategy:capability")],
+        "Feature": [("id-feat", "product-strategy:feature")],
+    }
+    edges, drops = plan_relation_edges(
+        [{"src": "Capability", "dst": "Feature", "predicate": "realises"}],
+        idx_realises)
+    assert not drops
+    assert len(edges) == 1
+    assert edges[0].src_id == "id-feat"
+    assert edges[0].dst_id == "id-cap"
+    assert edges[0].orientation["outcome"] == "reversed_orientation"
+
+    # `produces` has no direct pack row — its declaration is the MEANING's
+    # (`venture:producedBy`, semantics `produces`, asset -> program).
+    idx_produces = {
+        "Program": [("id-prog", "venture:program")],
+        "Asset": [("id-asset", "venture:asset")],
+    }
+    edges_p, drops_p = plan_relation_edges(
+        [{"src": "Program", "dst": "Asset", "predicate": "produces"}],
+        idx_produces)
+    assert not drops_p
+    assert len(edges_p) == 1
+    assert edges_p[0].predicate == "produces"
+    assert edges_p[0].src_id == "id-asset"
+    assert edges_p[0].dst_id == "id-prog"
+    assert edges_p[0].orientation["outcome"] == "reversed_orientation"

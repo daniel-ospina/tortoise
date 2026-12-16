@@ -897,6 +897,9 @@ RELATION_DIRECTION_RULES: dict[str, str] = {
     "serves": "PROVIDER -> CONSUMER (one edge; the consumer's dependency is "
               "implied and never written as `dependsOn`)",
     "access": "doer -> the thing it reads or writes",
+    "produces": "the TARGET is the producer and brought the source into "
+                "existence (recorded direction `<-`); one fact, one edge with "
+                "`realises`",
 }
 
 # ── One-line GENUS-DIFFERENTIA gloss per closed-vocabulary value (#15642) ──

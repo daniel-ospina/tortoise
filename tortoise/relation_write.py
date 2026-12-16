@@ -750,8 +750,17 @@ def _direction_for(label: str | None, predicate: str,
 
 def _declared_orientation(predicate: str, src_kind: str | None,
                           dst_kind: str | None,
-                          declared: dict | None = None) -> dict | None:
+                          declared: dict | None = None,
+                          *,
+                          semantics: str | None = None) -> dict | None:
     """The DECLARED-orientation correction for this stated pair, or ``None``.
+
+    The predicate's own declared pairs are read first; when it has none (a
+    core meaning predicate such as `produces` that no pack spells directly),
+    the SAME declarations are read keyed by the Layer-2 MEANING (#15674), so a
+    pack row `producedBy` with `semantics: produces` still states which kinds
+    the meaning pairs and a reversed statement is redirected to the declared
+    order (mirroring `ownedBy`).
 
     ⛔ The step this closes (#14304): the statement arrives in the WORD ORDER it
     was stated in — ``src`` is the sentence's subject — and every arm below used
@@ -776,12 +785,39 @@ def _declared_orientation(predicate: str, src_kind: str | None,
     order (a write must not depend on a read this leg could not make).
     """
     try:
-        from .relation_guards import ORIENTATION_REVERSED, orient_declared_pair
+        from .relation_guards import (
+            ORIENTATION_REVERSED,
+            declared_relation_pairs_by_meaning,
+            orient_declared_pair,
+        )
 
         verdict = orient_declared_pair(
             predicate, src_kind, dst_kind, declared=declared)
         if verdict.outcome == ORIENTATION_REVERSED:
             return verdict.payload
+        # #15674 — the MEANING's declared pairs (mirroring `ownedBy`). A
+        # predicate with no direct pack rows (`produces`, whose pack row is
+        # spelled `producedBy` with `semantics: produces`) still has a declared
+        # endpoint orientation through its meaning; an undeclared meaning has
+        # no pairs and this falls through to the caller's own order.
+        direct_pairs = ()
+        if isinstance(declared, dict):
+            for _k, _v in declared.items():
+                if str(_k).strip().casefold() == str(predicate or "").strip().casefold():
+                    direct_pairs = _v or ()
+                    break
+        meaning = (semantics.strip()
+                   if isinstance(semantics, str) and semantics.strip()
+                   else str(predicate or "").strip())
+        if meaning in ("realises", "produces") and not direct_pairs:
+            by_meaning = declared_relation_pairs_by_meaning()
+            pairs = (by_meaning or {}).get(meaning)
+            if pairs:
+                verdict = orient_declared_pair(
+                    predicate, src_kind, dst_kind,
+                    declared={predicate: pairs})
+                if verdict.outcome == ORIENTATION_REVERSED:
+                    return verdict.payload
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
     return None
@@ -1456,7 +1492,8 @@ def plan_relation_edges(
         _abstain_ownership = _subject_or_unresolved_ownership_abstain(
             predicate, src_kind, dst_kind)
         orientation = (_declared_orientation(predicate, src_kind, dst_kind,
-                                             declared_pairs)
+                                             declared_pairs,
+                                             semantics=semantics)
                        if (declared_pairs is not None and not _abstain_ownership)
                        else None)
         if orientation is not None:

@@ -325,36 +325,31 @@ def declared_relation_rows() -> list[dict] | None:
     return [row for row in rows if isinstance(row, dict)]
 
 
-def declared_relation_pairs() -> dict[str, tuple[tuple[str, str], ...]] | None:
-    """``{predicate: ((fromKind, toKind), ...)}`` over every loaded pack.
+def _declared_pairs_by_field(field: str) -> dict[str, tuple[tuple[str, str], ...]] | None:
+    """``{row[field]: ((fromKind, toKind), ...)}`` over every loaded pack.
 
-    ``None`` means the declarations could not be read (no registry, an
-    unreadable row). Every caller must **fail open** on it — abstain, never
-    refuse — because the destructive direction is judging a write against a
-    vocabulary this module could not see.
+    Shared by :func:`declared_relation_pairs` (keyed on the predicate) and
+    :func:`declared_relation_pairs_by_meaning` (keyed on the Layer-2 meaning),
+    so the two readers cannot drift about which rows contribute a pair (#15674).
     """
     rows = declared_relation_rows()
     if rows is None:
         return None
     out: dict[str, list[tuple[str, str]]] = {}
     for row in rows:
-        predicate = row.get("predicate")
-        if not isinstance(predicate, str) or not predicate.strip():
+        key = row.get(field)
+        if not isinstance(key, str) or not key.strip():
             continue
-        predicate = predicate.strip()
+        key = key.strip()
         # A `declarationOnly: true` row is a vocabulary word its own pack author
         # has recorded as binding NO write path (`#11083`; `packs/
         # project-management`'s `onBoard` is the shipped one — "a board is a
         # VIEW over cards … it keeps its declaration with `declarationOnly: true`
         # + the reason, so the word stays in the vocabulary"). It stays
-        # RECOGNISED as a predicate (an empty tuple, so `canonical_predicate`
-        # still answers) and contributes NO pair — offering it as the right home
-        # for some pair would contradict the pack author's own recorded intent.
-        # ⚠️ This is not cosmetic: `onBoard` declares the LEGACY `from: Object /
-        # to: Object` shape, i.e. a LABEL pair, which matches EVERY
-        # object-to-object edge — so a caller writing `dependsOn(database, api)`
-        # was told `onBoard` was a declared alternative.
-        out.setdefault(predicate, [])
+        # RECOGNISED (an empty tuple, so `canonical_predicate` still answers)
+        # and contributes NO pair — offering it as the right home for some pair
+        # would contradict the pack author's own recorded intent.
+        out.setdefault(key, [])
         if row.get("declarationOnly"):
             continue
         # Both manifest generations: v3 spells ``fromKind``/``toKind``, the
@@ -368,8 +363,31 @@ def declared_relation_pairs() -> dict[str, tuple[tuple[str, str], ...]] | None:
             # DECLARED as a predicate (``declared_relation_predicates`` owns
             # that answer); it simply contributes nothing to the pair leg.
             continue
-        out[predicate].append((from_kind.strip(), to_kind.strip()))
-    return {pred: tuple(pairs) for pred, pairs in out.items()}
+        out[key].append((from_kind.strip(), to_kind.strip()))
+    return {k: tuple(pairs) for k, pairs in out.items()}
+
+
+def declared_relation_pairs() -> dict[str, tuple[tuple[str, str], ...]] | None:
+    """``{predicate: ((fromKind, toKind), ...)}`` over every loaded pack.
+
+    ``None`` means the declarations could not be read (no registry, an
+    unreadable row). Every caller must **fail open** on it — abstain, never
+    refuse — because the destructive direction is judging a write against a
+    vocabulary this module could not see.
+    """
+    return _declared_pairs_by_field("predicate")
+
+
+def declared_relation_pairs_by_meaning() -> dict[str, tuple[tuple[str, str], ...]] | None:
+    """``{semantics: ((fromKind, toKind), ...)}`` over every loaded pack.
+
+    The meaning-keyed view of the same declarations (#15674). An endpoint
+    orientation declared on a pack row under another predicate spelling
+    (``venture:producedBy`` with ``semantics: produces``) still states which
+    kinds that MEANING pairs — so a `produces` statement can be oriented from
+    the declaration rather than storing a passive phrasing inverted.
+    """
+    return _declared_pairs_by_field("semantics")
 
 
 def canonical_predicate(
