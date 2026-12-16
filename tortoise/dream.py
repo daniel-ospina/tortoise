@@ -1020,7 +1020,7 @@ class Dreamer:
         from .projection import _live_write_scope
 
         proj = self._sdk._get_proj()
-        cache = ConceptCache.load_from_graph(proj.g)
+        cache = ConceptCache.snapshot_for_projection(proj)
         scheme = cache.get_scheme_by_slug(scheme_slug) or cache.get_scheme(
             DEFAULT_TOPIC_SCHEME_ID
         )

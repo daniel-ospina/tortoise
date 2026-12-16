@@ -413,10 +413,12 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
         return (rows[0][0], str(rows[0][1]) if rows[0][1] else name)
 
 
-_SOURCE_GRAPH_CONCEPT_CACHE: weakref.WeakKeyDictionary[Any, tuple[Any, set[str]]] = (
-    weakref.WeakKeyDictionary()
-)
-_SOURCE_NONWEAK_CONCEPT_CACHE: dict[int, tuple[Any, set[str]]] = {}
+_SOURCE_GRAPH_CONCEPT_CACHE: weakref.WeakKeyDictionary[
+    Any, tuple[Any, Any, set[str]]
+] = weakref.WeakKeyDictionary()
+_SOURCE_NONWEAK_CONCEPT_CACHE: dict[int, tuple[Any, Any, set[str]]] = {}
+# Sentinel revision for graphs that cannot answer the Meta token query (mocks).
+_NO_SKOS_REVISION = object()
 
 
 def _clear_source_kind_concept_cache(g: Any | None = None) -> None:
@@ -461,34 +463,36 @@ def _resolve_source_kind_concept_id(g: Any, raw_kind: str | None) -> str | None:
         use_weak = False
         entry = _SOURCE_NONWEAK_CONCEPT_CACHE.get(id(g))
 
-    if entry is not None:
-        graph_cc, misses = entry
-        cid = resolve_kind_concept_id(
-            cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
-        )
-        if cid is not None:
-            misses.discard(miss_key)
-            return cid
-        if miss_key in misses:
-            return None
+    from tortoise.concept_cache import ConceptCache
+
+    try:
+        token = ConceptCache.graph_revision(g)
+    except Exception:
+        # A minimal/mock graph that cannot answer the revision query keeps the
+        # legacy cached-until-cleared behaviour instead of breaking resolution.
+        token = _NO_SKOS_REVISION
+
+    if entry is not None and entry[0] == token:
+        _, graph_cc, misses = entry
     else:
         try:
-            from tortoise.concept_cache import ConceptCache
-
             graph_cc = ConceptCache.load_from_graph(g)
         except Exception:
             return None
         misses = set()
-        entry = (graph_cc, misses)
+        entry = (token, graph_cc, misses)
         if use_weak:
             _SOURCE_GRAPH_CONCEPT_CACHE[g] = entry
         else:
             _SOURCE_NONWEAK_CONCEPT_CACHE[id(g)] = entry
-        cid = resolve_kind_concept_id(
-            cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
-        )
-        if cid is not None:
-            return cid
+    cid = resolve_kind_concept_id(
+        cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
+    )
+    if cid is not None:
+        misses.discard(miss_key)
+        return cid
+    if miss_key in misses:
+        return None
     misses.add(miss_key)
     return None
 

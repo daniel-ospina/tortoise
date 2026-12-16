@@ -9697,6 +9697,7 @@ class _EntityHandlers:
     def _invalidate_graph_concept_cache(self) -> None:
         self._graph_concept_cache = None
         self._merged_concept_cache = None
+        self._topic_snapshot = None
         self._unresolved_kind_misses = set()
         try:
             from tortoise.projection.edges import _clear_source_kind_concept_cache
@@ -9706,7 +9707,13 @@ class _EntityHandlers:
             pass
 
     def _active_concept_cache(self, *, refresh: bool = False):
-        """Return a merged ConceptCache covering loaded packs and graph :Concept nodes."""
+        """Return a merged ConceptCache covering loaded packs and graph :Concept nodes.
+
+        Projection-backed reads go through ``snapshot_for_projection`` so the cache
+        is keyed on the graph's ``Meta {key:'skos_revision'}.token`` and therefore
+        refreshes when another worker writes taxonomy state. ``refresh=True`` drops
+        the local snapshot first and forces a fresh load.
+        """
         reg_cc = None
         try:
             from tortoise.domain_loader import _get_registry
@@ -9716,12 +9723,24 @@ class _EntityHandlers:
                 reg_cc = reg.concept_cache
         except Exception:
             reg_cc = None
-        graph_cc = None if refresh else getattr(self, "_graph_concept_cache", None)
-        if graph_cc is None and getattr(self, "g", None) is not None:
+        graph_cc = None
+        if getattr(self, "g", None) is not None:
             try:
                 from tortoise.concept_cache import ConceptCache
 
-                graph_cc = ConceptCache.load_from_graph(self.g)
+                if refresh:
+                    self._topic_snapshot = None
+                    self._merged_concept_cache = None
+                try:
+                    graph_cc = ConceptCache.snapshot_for_projection(self)
+                except Exception:
+                    # Minimal fake graphs in unit tests may not answer the Meta
+                    # token query; preserve the direct-load fallback there.
+                    graph_cc = None if refresh else getattr(
+                        self, "_graph_concept_cache", None,
+                    )
+                    if graph_cc is None:
+                        graph_cc = ConceptCache.load_from_graph(self.g)
                 self._graph_concept_cache = graph_cc
             except Exception:
                 graph_cc = None

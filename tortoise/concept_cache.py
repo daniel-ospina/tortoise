@@ -169,6 +169,19 @@ class ConceptCache:
         self._invalidation_hooks: list[Callable[[int], Any]] = []
 
     @classmethod
+    def graph_revision(cls, graph: Any) -> Any:
+        """Return the graph's current SKOS taxonomy revision token (``None`` if unset).
+
+        Taxonomy writers bump ``Meta {key:'skos_revision'}.token`` in the same
+        statement as the taxonomy change, so comparing this value detects
+        writes made by other workers without relying on an in-memory bump.
+        """
+        rows = _ro_query(graph)(
+            "MATCH (m:Meta {key:'skos_revision'}) RETURN m.token"
+        ).result_set
+        return rows[0][0] if rows else None
+
+    @classmethod
     def snapshot_for_projection(cls, projection: Any) -> ConceptCache:
         """Read the projection's last committed taxonomy, including other writers' changes.
 
@@ -178,19 +191,13 @@ class ConceptCache:
         """
         graph = projection.g
 
-        def revision():
-            rows = _ro_query(graph)(
-                "MATCH (m:Meta {key:'skos_revision'}) RETURN m.token"
-            ).result_set
-            return rows[0][0] if rows else None
-
-        token = revision()
+        token = cls.graph_revision(graph)
         previous = getattr(projection, "_topic_snapshot", None)
         if previous is not None and previous[0] is graph and previous[1] == token:
             return previous[2]
         for _ in range(3):
             cache = cls.load_from_graph(graph)
-            after = revision()
+            after = cls.graph_revision(graph)
             if token == after:
                 projection._topic_snapshot = (graph, token, cache)
                 return cache
@@ -219,7 +226,13 @@ class ConceptCache:
         self._invalidation_hooks.append(callback)
 
     def invalidate(self) -> int:
-        """Bump cache generation version and notify registered invalidation hooks."""
+        """Bump in-memory generation and notify registered invalidation hooks.
+
+        This covers standalone caches built from events or mutated in place.
+        Projection-backed reads use :meth:`snapshot_for_projection`, whose cache
+        is keyed on the graph's ``Meta {key:'skos_revision'}.token`` and refreshes
+        automatically after another worker writes taxonomy state.
+        """
         self._version += 1
         for cb in list(self._invalidation_hooks):
             cb(self._version)
