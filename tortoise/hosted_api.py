@@ -8555,6 +8555,13 @@ _TRANSPORT_WAIT_BOUND_EXEMPT_PREFIX = "/v1/internal/"
 #: "which routes breach" answerable.
 _TRANSPORT_WAIT_BOUND_EVENT = "transport_wait_bound_exceeded"
 
+#: Analytics event name for an ABANDONED dispatch's terminal outcome (#13173).
+#: Emitted when the refused/yet-running dispatch later lands, fails, or is
+#: cancelled, carrying the SAME org_id / path / tool_name /
+#: idempotency_fingerprint as the breach row so the two can be joined. ``status``
+#: carries the outcome (all props are already in ``_ALLOWED_ANALYTICS_PROPS``).
+_TRANSPORT_WAIT_BOUND_OUTCOME_EVENT = "transport_wait_bound_abandoned_outcome"
+
 #: Handlers abandoned past the bound, held only so their late exception is
 #: retrieved (never "exception was never retrieved"). Entries remove themselves
 #: on completion — the set self-drains. (This is the BREACH path only; a
@@ -9087,7 +9094,8 @@ async def _send_wait_bound_refusal(send, scope, route_path: str,
 
 def _emit_wait_bound_breach(org_id: str, route_path: str, method: str,
                             latency_ms: int, *, tool_name: str | None = None,
-                            stages: dict | None = None) -> None:
+                            stages: dict | None = None,
+                            idempotency_fingerprint: str = "") -> None:
     """Fire-and-forget breach telemetry — OFF the request path.
 
     ``_track_analytics_event`` does a BLOCKING ``httpx`` POST (5 s timeout), so
@@ -9101,7 +9109,8 @@ def _emit_wait_bound_breach(org_id: str, route_path: str, method: str,
     so a breach on the MCP surface is attributable to the tool, not just to
     ``/mcp``. Both prop keys are registered in ``_ALLOWED_ANALYTICS_PROPS``.
     """
-    props = {"path": route_path, "method": method, "latency_ms": latency_ms}
+    props = {"path": route_path, "method": method, "latency_ms": latency_ms,
+             "idempotency_fingerprint": idempotency_fingerprint}
     if tool_name is not None:
         props["tool_name"] = tool_name
     if stages:
@@ -9159,7 +9168,55 @@ def _emit_wait_bound_breach(org_id: str, route_path: str, method: str,
     fut.add_done_callback(_telemetry_done)
 
 
-def _track_wait_bound_request(task) -> None:
+def _emit_wait_bound_outcome(org_id: str, route_path: str, method: str,
+                             outcome: str, *, tool_name: str | None = None,
+                             idempotency_fingerprint: str = "") -> None:
+    """Fire-and-forget terminal-outcome telemetry for an abandoned dispatch.
+
+    #13173 step 1 (observability only): the breach row records that a request
+    was refused while its dispatch kept running; this row records what that
+    dispatch eventually did — ``landed`` / ``failed`` / ``cancelled`` — keyed
+    by the same org, path/tool and server-computed idempotency fingerprint.
+    Best-effort on the telemetry pool like its breach sibling; never blocks and
+    never raises.
+    """
+    props = {"path": route_path, "method": method, "status": outcome,
+             "idempotency_fingerprint": idempotency_fingerprint}
+    if tool_name is not None:
+        props["tool_name"] = tool_name
+
+    def _write() -> None:
+        try:
+            _track_analytics_event(org_id, _TRANSPORT_WAIT_BOUND_OUTCOME_EVENT,
+                                   props)
+        except Exception:
+            _logger.debug("wait-bound outcome telemetry write failed",
+                          exc_info=True)
+
+    try:
+        from tortoise.monitoring import control_plane_worker
+        fut = control_plane_worker("telemetry").submit(_write)
+    except Exception:
+        _logger.debug("wait-bound outcome telemetry schedule failed",
+                      exc_info=True)
+        return
+    _pending_wait_bound_telemetry.add(fut)
+
+    def _telemetry_done(f) -> None:
+        _pending_wait_bound_telemetry.discard(f)
+        if not f.cancelled() and f.exception() is not None:
+            _logger.debug("wait-bound outcome telemetry dropped: %r",
+                          f.exception())
+
+    fut.add_done_callback(_telemetry_done)
+
+
+def _track_wait_bound_request(task, *, surface: str | None = None,
+                              org_id: str | None = None,
+                              tool_name: str | None = None,
+                              route_path: str | None = None,
+                              method: str | None = None,
+                              idempotency_fingerprint: str | None = None) -> None:
     """Register an abandoned dispatch so its late exception is retrieved.
 
     Called on the BREACH path only. Deliberately NOT ``task.cancel()`` there:
@@ -9174,12 +9231,51 @@ def _track_wait_bound_request(task) -> None:
     NOT used on the CANCELLATION path, where the opposite is required: see the
     ``except asyncio.CancelledError`` branch in ``WaitBoundMiddleware.__call__``.
     """
+    if any(v is not None for v in (surface, org_id, tool_name, route_path,
+                                   method, idempotency_fingerprint)):
+        prev = _mcp_auth.wait_bound_outcome_meta(task)
+        _mcp_auth.attach_wait_bound_outcome_meta(
+            task,
+            surface=surface if surface is not None else prev.get(
+                "surface", _monitoring.WAIT_BOUND_SURFACE_REST),
+            org_id=org_id if org_id is not None else prev.get("org_id", ""),
+            tool_name=(tool_name if tool_name is not None
+                       else prev.get("tool_name", "")),
+            route_path=(route_path if route_path is not None
+                        else prev.get("route_path", "")),
+            method=method if method is not None else prev.get("method", ""),
+            idempotency_fingerprint=(
+                idempotency_fingerprint if idempotency_fingerprint is not None
+                else prev.get("idempotency_fingerprint", "")))
     _pending_wait_bound_requests.add(task)
 
     def _done(t) -> None:
         _pending_wait_bound_requests.discard(t)
-        if not t.cancelled():
-            t.exception()  # retrieve, so it is never reported as un-retrieved
+        outcome = _mcp_auth.abandoned_task_outcome(t)
+        meta = _mcp_auth.wait_bound_outcome_meta(t)
+        surface_name = meta.get("surface") or _monitoring.WAIT_BOUND_SURFACE_REST
+        org = meta.get("org_id") or ""
+        tool = meta.get("tool_name") or ""
+        route = meta.get("route_path") or ""
+        meth = meta.get("method") or ""
+        fp = meta.get("idempotency_fingerprint") or ""
+        try:
+            _monitoring.record_wait_bound_outcome(
+                surface_name, outcome, tool=tool or route)
+        except Exception:
+            _logger.warning("wait-bound outcome count failed", exc_info=True)
+        with contextlib.suppress(Exception):
+            _logger.info(
+                "wait-bound abandoned dispatch outcome: surface=%s outcome=%s "
+                "tool=%s route=%s org_id=%s idempotency_fingerprint=%s",
+                surface_name, outcome, tool, route, org, fp)
+        try:
+            _emit_wait_bound_outcome(
+                org, route, meth, outcome, tool_name=tool or None,
+                idempotency_fingerprint=fp)
+        except Exception:
+            _logger.debug("wait-bound outcome telemetry emit failed",
+                          exc_info=True)
 
     task.add_done_callback(_done)
 
@@ -9728,10 +9824,14 @@ class WaitBoundMiddleware:
         # cancellation never reach this line.
         if refusal_signal is not None:
             refusal_signal.publish()
+        idem_key = _mcp_auth.idempotency_key_from_scope(scope)
+        idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
+            org_id or "", safe_route_path, idem_key)
         _emit_wait_bound_breach(org_id or "", safe_route_path,
                                 scope.get("method", ""),
                                 int((time.monotonic() - t0) * 1000),
-                                stages=stages_view)
+                                stages=stages_view,
+                                idempotency_fingerprint=idem_fp)
         # A refused request is demand that reached the plane — it belongs in the
         # denominator of the share it is also the numerator of, or the ratio
         # divides by a population that excludes its own failures.
@@ -9757,6 +9857,11 @@ class WaitBoundMiddleware:
         # already gone makes uvicorn raise (ConnectionResetError /
         # ClientDisconnected); if that raise skipped this call the still-running
         # handler would never be drained. The send is then best-effort.
+        _mcp_auth.attach_wait_bound_outcome_meta(
+            task, surface=surface, org_id=org_id or "", tool_name="",
+            route_path=safe_route_path,
+            method=str(scope.get("method", "")),
+            idempotency_fingerprint=idem_fp)
         _track_wait_bound_request(task)
         try:
             await _send_wait_bound_refusal(send, scope, route_path,
@@ -12097,6 +12202,16 @@ async def health():
     except Exception as exc:  # a monitoring read must never 5xx
         starved = {"total": None, "by_surface": None,
                    "error": f"wait_bound_starved unreadable: {type(exc).__name__}"}
+    # #13173: what happened to a dispatch abandoned past the bound — landed /
+    # failed / cancelled, by surface, outcome and tool/route. Additive; never
+    # folded into `status` for the same reason as the siblings above.
+    try:
+        outcomes = _monitoring.wait_bound_outcome_counts()
+    except Exception as exc:  # a monitoring read must never 5xx
+        outcomes = {"total": None, "by_surface": None, "by_outcome": None,
+                    "by_surface_outcome": None, "by_tool": None,
+                    "error": f"wait_bound_outcomes unreadable: "
+                             f"{type(exc).__name__}"}
     # ── #12477: a REFUSED request is a failure observable NOW ─────────────
     # The cumulative counter above is deliberately not folded into `status`
     # (#10185/#10620: a total that never resets would pin a deployment degraded
@@ -12160,6 +12275,7 @@ async def health():
             # its sibling rather than inside it: `total` means "refused", which
             # the runbook's §4.1.1 states, and an answer is the opposite outcome.
             "wait_bound_starved": starved,
+            "wait_bound_outcomes": outcomes,
             # #10749: the POSITIVE pair beside that count. The clamp publishes this counter on
             # `monitoring.metrics()`, which reaches the standalone `/health` — JSON — and, as the
             # Prometheus family `tortoise_health_setup_clamped_total`, `/metrics` (which is the

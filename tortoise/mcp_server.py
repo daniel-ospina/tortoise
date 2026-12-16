@@ -530,7 +530,12 @@ _pending_mcp_wait_bound_telemetry: set = set()
 _WAIT_BOUND_META_KEY = "tortoise_wait_bound"
 
 
-def _hold_mcp_dispatch_after_request(task) -> None:
+def _hold_mcp_dispatch_after_request(task, *, surface: str | None = None,
+                                    org_id: str | None = None,
+                                    tool_name: str | None = None,
+                                    route_path: str | None = None,
+                                    method: str | None = None,
+                                    idempotency_fingerprint: str | None = None) -> None:
     """Keep an abandoned MCP dispatch tracked, and hold the #2850 gauge for it.
 
     The round-1 fix moved ``InFlightMiddleware`` inside ``WaitBoundMiddleware``
@@ -545,15 +550,61 @@ def _hold_mcp_dispatch_after_request(task) -> None:
     (the cancellation is propagated into the dispatch); see the ``except
     asyncio.CancelledError`` branch in ``_await_under_mcp_wait_bound``. The gauge
     exits in a ``finally`` so a raising abandoned dispatch cannot leak a slot.
+
+    #13173: when the abandoned dispatch finally settles, its terminal outcome
+    (landed / failed / cancelled) is recorded in the monitoring counter, a
+    structured log line, and outcome telemetry — carrying org_id, tool name,
+    and the server-computed idempotency fingerprint (empty when unkeyed).
     """
+    if any(v is not None for v in (surface, org_id, tool_name, route_path,
+                                   method, idempotency_fingerprint)):
+        prev = _mcp_auth.wait_bound_outcome_meta(task)
+        _mcp_auth.attach_wait_bound_outcome_meta(
+            task,
+            surface=surface if surface is not None else prev.get(
+                "surface", monitoring.WAIT_BOUND_SURFACE_MCP),
+            org_id=org_id if org_id is not None else prev.get("org_id", ""),
+            tool_name=(tool_name if tool_name is not None
+                       else prev.get("tool_name", "")),
+            route_path=(route_path if route_path is not None
+                        else prev.get("route_path", "")),
+            method=method if method is not None else prev.get("method", ""),
+            idempotency_fingerprint=(
+                idempotency_fingerprint if idempotency_fingerprint is not None
+                else prev.get("idempotency_fingerprint", "")))
     monitoring.workload_enter()
     _pending_mcp_wait_bound.add(task)
 
     def _done(t) -> None:
         _pending_mcp_wait_bound.discard(t)
         try:
-            if not t.cancelled():
-                t.exception()  # retrieve, so it is never un-retrieved
+            outcome = _mcp_auth.abandoned_task_outcome(t)
+            meta = _mcp_auth.wait_bound_outcome_meta(t)
+            surface_name = (meta.get("surface")
+                            or monitoring.WAIT_BOUND_SURFACE_MCP)
+            org = meta.get("org_id") or ""
+            tool = meta.get("tool_name") or ""
+            route = meta.get("route_path") or "/mcp"
+            meth = meta.get("method") or "POST"
+            fp = meta.get("idempotency_fingerprint") or ""
+            try:
+                monitoring.record_wait_bound_outcome(
+                    surface_name, outcome, tool=tool or route)
+            except Exception:
+                _log.warning("mcp wait-bound outcome count failed", exc_info=True)
+            with contextlib.suppress(Exception):
+                _log.info(
+                    "wait-bound abandoned dispatch outcome: surface=%s "
+                    "outcome=%s tool=%s route=%s org_id=%s "
+                    "idempotency_fingerprint=%s",
+                    surface_name, outcome, tool, route, org, fp)
+            try:
+                _emit_mcp_wait_bound_outcome_off_loop(
+                    org, tool, outcome, idempotency_fingerprint=fp,
+                    route_path=route, method=meth)
+            except Exception:
+                _log.debug("mcp wait-bound outcome telemetry emit failed",
+                           exc_info=True)
         finally:
             monitoring.workload_exit()
 
@@ -562,7 +613,8 @@ def _hold_mcp_dispatch_after_request(task) -> None:
 
 def _emit_mcp_wait_bound_breach_off_loop(org_id: str, latency_ms: int,
                                          name: str,
-                                         stages: dict | None = None) -> None:
+                                         stages: dict | None = None,
+                                         idempotency_fingerprint: str = "") -> None:
     """Schedule the shared breach writer OFF the event loop (#3834 G1).
 
     The writer is ``hosted_api._emit_wait_bound_breach`` — the SAME single emit
@@ -622,7 +674,8 @@ def _emit_mcp_wait_bound_breach_off_loop(org_id: str, latency_ms: int,
             from tortoise import hosted_api as _ha
             _ha._emit_wait_bound_breach(
                 org_id, "/mcp", "POST", latency_ms, tool_name=safe_name,
-                stages=stages)
+                stages=stages,
+                idempotency_fingerprint=idempotency_fingerprint)
         except Exception:  # telemetry must never turn a refusal into an error
             _log.debug("mcp wait-bound telemetry emit failed", exc_info=True)
 
@@ -642,6 +695,50 @@ def _emit_mcp_wait_bound_breach_off_loop(org_id: str, latency_ms: int,
         if not f.cancelled() and f.exception() is not None:
             _log.debug(
                 "mcp wait-bound telemetry schedule dropped: %r", f.exception())
+
+    fut.add_done_callback(_done)
+
+
+def _emit_mcp_wait_bound_outcome_off_loop(org_id: str, tool_name: str,
+                                          outcome: str, *,
+                                          idempotency_fingerprint: str = "",
+                                          route_path: str = "/mcp",
+                                          method: str = "POST") -> None:
+    """Schedule the shared abandoned-outcome writer OFF the event loop (#13173).
+
+    Mirrors ``_emit_mcp_wait_bound_breach_off_loop``: the lazy import of
+    ``hosted_api`` lives inside the telemetry-worker closure so the completion
+    callback never imports the hosted app on the loop. Outcome counting and the
+    structured log already happened synchronously; this is best-effort telemetry.
+    """
+    safe_name = _mcp_auth._sanitize_for_log(tool_name or "")
+    safe_route = _mcp_auth._sanitize_for_log(route_path or "/mcp")
+
+    def _emit() -> None:
+        try:
+            from tortoise import hosted_api as _ha
+            _ha._emit_wait_bound_outcome(
+                org_id, safe_route, method or "POST", outcome,
+                tool_name=safe_name or None,
+                idempotency_fingerprint=idempotency_fingerprint)
+        except Exception:
+            _log.debug("mcp wait-bound outcome telemetry emit failed",
+                       exc_info=True)
+
+    try:
+        fut = monitoring.control_plane_worker("telemetry").submit(_emit)
+    except Exception:
+        _log.debug("mcp wait-bound outcome telemetry schedule failed",
+                   exc_info=True)
+        return
+    _pending_mcp_wait_bound_telemetry.add(fut)
+
+    def _done(f) -> None:
+        _pending_mcp_wait_bound_telemetry.discard(f)
+        if not f.cancelled() and f.exception() is not None:
+            _log.debug(
+                "mcp wait-bound outcome telemetry schedule dropped: %r",
+                f.exception())
 
     fut.add_done_callback(_done)
 
@@ -678,6 +775,26 @@ _QUERY_REFUSAL_TOOLS = frozenset({
 })
 
 
+def _wait_bound_http_scope() -> dict | None:
+    """The HTTP ASGI scope for this tool call, or None off-HTTP."""
+    candidates: list = []
+    try:
+        from fastmcp.server.dependencies import get_http_request
+        candidates.append(get_http_request())
+    except Exception:
+        pass
+    try:
+        from fastmcp.server.http import _current_http_request
+        candidates.append(_current_http_request.get())
+    except Exception:
+        pass
+    for request in candidates:
+        scope = getattr(request, "scope", None)
+        if isinstance(scope, dict):
+            return scope
+    return None
+
+
 def _wait_bound_state() -> dict | None:
     """The shared ASGI ``scope["state"]`` dict, or None off-HTTP.
 
@@ -712,6 +829,14 @@ def _wait_bound_state() -> dict | None:
         if isinstance(state, dict):
             return state
     return None
+
+
+def _wait_bound_idempotency_key() -> str:
+    """Optional ``X-Idempotency-Key`` from this HTTP request, else ``""``."""
+    scope = _wait_bound_http_scope()
+    if scope is None:
+        return ""
+    return _mcp_auth.idempotency_key_from_scope(scope)
 
 
 def _wait_bound_arrival() -> float | None:
@@ -1945,6 +2070,14 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # abandons it on purpose.
         pass
 
+    safe_name = _mcp_auth._sanitize_for_log(name)
+    org_id_for_outcome = _current_org_id.get() or ""
+    idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
+        org_id_for_outcome, safe_name, _wait_bound_idempotency_key())
+    _mcp_auth.attach_wait_bound_outcome_meta(
+        task, surface=monitoring.WAIT_BOUND_SURFACE_MCP,
+        org_id=org_id_for_outcome, tool_name=safe_name, route_path="/mcp",
+        method="POST", idempotency_fingerprint=idem_fp)
     _hold_mcp_dispatch_after_request(task)
     # #3834 F-1: report the interval the bound actually governs — the
     # CALLER-VISIBLE wait, the SAME interval the REST arm's breach event reports
@@ -1965,7 +2098,6 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     # so it is untrusted in the same class of sink the REST arm already sanitizes
     # its route path for. Escape it for the log line (the analytics sink
     # sanitizes its own copy).
-    safe_name = _mcp_auth._sanitize_for_log(name)
     # #10893: WHICH read stage the budget went to — read from the timeline the
     # REST middleware bound around this request (this dispatch task inherits it),
     # so the MCP refusal and the REST refusal of the SAME request cannot describe
@@ -2004,7 +2136,8 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # a ``hosted_api`` import, and neither must the breach path, where that
         # import froze the loop and delivered the refusal seconds late.
         _emit_mcp_wait_bound_breach_off_loop(
-            _current_org_id.get() or "", latency_ms, name, stages=stages_view)
+            _current_org_id.get() or "", latency_ms, name,
+            stages=stages_view, idempotency_fingerprint=idem_fp)
         from tortoise.read_stages import log_suffix as _stage_log_suffix
         _log.warning(
             "transport wait bound (%.0fs) exceeded: MCP tools/call %s — "

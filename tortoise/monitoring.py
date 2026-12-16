@@ -1693,6 +1693,35 @@ for _surface in _WAIT_BOUND_SURFACES:      # bounded by construction
     WAIT_BOUND_STARVED_COUNT.labels(surface=_surface)
 
 
+# ── #13173: what happened to the ABANDONED dispatch after a wait-bound refusal ──
+# A refusal at the wait bound leaves the dispatch running (#3834's ABANDON
+# doctrine). Until now nothing recorded whether that work later landed, failed,
+# or was cancelled, so "how often does a refused write land?" was unmeasurable
+# from the product's own data. These are the three terminal outcomes the
+# abandonment callback can observe. The label set is closed, so both children
+# can be initialised at import (same absent-vs-zero rule as the sibling
+# wait-bound counters above).
+WAIT_BOUND_OUTCOMES = ("landed", "failed", "cancelled")
+WAIT_BOUND_OUTCOME_COUNT = Counter(
+    "tortoise_wait_bound_abandoned_outcomes_total",
+    "Terminal outcomes of dispatches abandoned past the transport wait bound "
+    "(#13173)",
+    ["surface", "outcome"],
+)
+for _surface in _WAIT_BOUND_SURFACES:      # bounded by construction
+    for _outcome in WAIT_BOUND_OUTCOMES:
+        WAIT_BOUND_OUTCOME_COUNT.labels(surface=_surface, outcome=_outcome)
+
+#: Per-tool/route observation beside the labelled counter. Tool and route names
+#: are caller-influenced, so this is a CAPPED in-process map rather than a
+#: third Prometheus label: admission stops at the cap and overflow folds into
+#: ``<other>`` without dropping the count (the #12822 capped-map rule).
+_WAIT_BOUND_OUTCOME_TOOL_CAP = 64
+_WAIT_BOUND_OUTCOME_TOOL_OTHER = "<other>"
+_WAIT_BOUND_OUTCOME_BY_TOOL: dict[str, dict[str, int]] = {}
+_WAIT_BOUND_OUTCOME_LOCK = threading.Lock()
+
+
 # ── #12477: the SAME channel, read as a WINDOW instead of a lifetime total ──
 # The counter above is cumulative since process start, and `status` deliberately
 # does not derive from it: a total that never resets would pin a deployment
@@ -3373,6 +3402,82 @@ def wait_bound_starved_counts() -> dict:
                          f"{type(exc).__name__}"}
     return {"total": sum(by_surface.values()), "by_surface": by_surface,
             "error": None}
+
+
+def record_wait_bound_outcome(surface: str, outcome: str, *,
+                              tool: str = "") -> None:
+    """Count ONE abandoned wait-bound dispatch's terminal outcome (#13173).
+
+    Called from the abandonment callback on both surfaces (MCP seam and REST
+    middleware) AFTER the task has settled. ``outcome`` is one of
+    :data:`WAIT_BOUND_OUTCOMES`; an unknown value or surface raises
+    ``ValueError`` (a programming error, bounded label set). Callers wrap this
+    in try/except because measurement must never become a new failure mode of
+    the work it measures.
+
+    ``tool`` is the MCP tool name or REST route path, sanitized by the caller.
+    It feeds the capped per-tool map, never a Prometheus label.
+    """
+    _require_wait_bound_surface(surface, "wait-bound outcome count")
+    if outcome not in WAIT_BOUND_OUTCOMES:
+        raise ValueError(
+            f"#13173: unknown wait-bound outcome {outcome!r}; expected one "
+            f"of {WAIT_BOUND_OUTCOMES}")
+    WAIT_BOUND_OUTCOME_COUNT.labels(surface=surface, outcome=outcome).inc()
+    label = (tool or "<unknown>").strip()[:120] or "<unknown>"
+    with _WAIT_BOUND_OUTCOME_LOCK:
+        if (label not in _WAIT_BOUND_OUTCOME_BY_TOOL
+                and len(_WAIT_BOUND_OUTCOME_BY_TOOL)
+                >= _WAIT_BOUND_OUTCOME_TOOL_CAP):
+            label = _WAIT_BOUND_OUTCOME_TOOL_OTHER
+        row = _WAIT_BOUND_OUTCOME_BY_TOOL.setdefault(
+            label, dict.fromkeys(WAIT_BOUND_OUTCOMES, 0))
+        row[outcome] += 1
+
+
+def wait_bound_outcome_counts() -> dict:
+    """In-process snapshot of the abandoned-dispatch outcome channel (#13173).
+
+    Success shape:
+
+    ``{"total": N, "by_surface": {"mcp": n, "rest": n},
+       "by_outcome": {"landed": n, "failed": n, "cancelled": n},
+       "by_surface_outcome": {surface: {outcome: n}},
+       "by_tool": {tool_or_route: {outcome: n}}, "error": None}``
+
+    Never raises (same ``/health`` contract as ``wait_bound_breach_counts``): on
+    a failed read every mapping is ``None`` and ``error`` names the failure —
+    never a zeroed failure (an unread counter and a measured zero are different
+    facts).
+    """
+    try:
+        by_surface = dict.fromkeys(_WAIT_BOUND_SURFACES, 0)
+        by_outcome = dict.fromkeys(WAIT_BOUND_OUTCOMES, 0)
+        matrix = {s: dict.fromkeys(WAIT_BOUND_OUTCOMES, 0)
+                  for s in _WAIT_BOUND_SURFACES}
+        for family in WAIT_BOUND_OUTCOME_COUNT.collect():
+            for sample in family.samples:
+                if not sample.name.endswith("_total"):
+                    continue
+                s = sample.labels.get("surface")
+                o = sample.labels.get("outcome")
+                if s in by_surface and o in by_outcome:
+                    value = int(sample.value)
+                    by_surface[s] += value
+                    by_outcome[o] += value
+                    matrix[s][o] += value
+        with _WAIT_BOUND_OUTCOME_LOCK:
+            by_tool = {k: dict(v) for k, v in
+                       _WAIT_BOUND_OUTCOME_BY_TOOL.items()}
+    except Exception as exc:
+        logger.warning("wait-bound outcome counts unreadable: %r", exc)
+        return {"total": None, "by_surface": None, "by_outcome": None,
+                "by_surface_outcome": None, "by_tool": None,
+                "error": f"wait_bound_outcomes unreadable: "
+                         f"{type(exc).__name__}"}
+    return {"total": sum(by_surface.values()), "by_surface": by_surface,
+            "by_outcome": by_outcome, "by_surface_outcome": matrix,
+            "by_tool": by_tool, "error": None}
 
 
 def record_health_setup_clamp() -> None:
@@ -10171,6 +10276,11 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
         # with `wait_bound_breaches` flat. Additive only, and NOT part of the
         # #12477 window/verdict (see `record_wait_bound_starved`).
         "wait_bound_starved": wait_bound_starved_counts(),
+        # #13173: what the ABANDONED dispatch did after a wait-bound refusal —
+        # landed / failed / cancelled, by surface, outcome and tool/route. This
+        # answers "how often does a refused write land?" from the product's own
+        # data. Additive only; never folded into `status` or the #12477 window.
+        "wait_bound_outcomes": wait_bound_outcome_counts(),
         # #10749: the counts above go FLAT when the clamp does its job (a clamped probe no longer
         # breaches the bound), so the refusal channel cannot report "health is degraded to
         # unknown". This is that channel's positive pair: how many health probes came back

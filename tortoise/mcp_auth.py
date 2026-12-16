@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import hashlib
 import hmac
 import inspect
 import ipaddress
@@ -1058,6 +1059,95 @@ REFUSAL_PROSE_MESSAGES = (
 REFUSAL_PROSE_PHRASES = (
     *_REFUSAL_GRAPH_RESOLVER_PHRASES,
 )
+
+
+def idempotency_key_from_scope(scope) -> str:
+    """Read the optional ``X-Idempotency-Key`` header from an ASGI scope.
+
+    Returns ``""`` when absent or when the scope is not an HTTP mapping. The
+    raw value is never logged or published; callers pass it only to
+    :func:`wait_bound_idempotency_fingerprint` (or the demand route's own
+    server-built key) and publish the resulting fingerprint.
+    """
+    if not isinstance(scope, dict):
+        return ""
+    for key, value in scope.get("headers") or ():
+        try:
+            key_b = (key.encode("latin-1") if isinstance(key, str)
+                     else bytes(key))
+            if key_b.lower() != b"x-idempotency-key":
+                continue
+            val_b = (value.encode("latin-1") if isinstance(value, str)
+                     else bytes(value))
+            return val_b.decode("latin-1").strip()
+        except Exception:
+            continue
+    return ""
+
+
+def wait_bound_idempotency_fingerprint(org_id: str, target: str,
+                                       idem_key: str | None) -> str:
+    """Server-computed idempotency fingerprint for wait-bound telemetry (#13173).
+
+    ``""`` when unkeyed. When a client supplied ``X-Idempotency-Key``, the
+    claim identity is built server-side from org + target + header and hashed,
+    matching the demand route's contract: the raw client string never reaches
+    analytics, a log line, or an in-process label.
+    """
+    key = (idem_key or "").strip()
+    if not key:
+        return ""
+    raw = f"{org_id or ''}:{target or ''}:{key}".encode()
+    return hashlib.sha256(b"tortoise:wait_bound:idem:v1:" + raw).hexdigest()[:32]
+
+
+#: Task attribute used to carry the wait-bound outcome context from the
+#: detector (which knows org/tool/route/fingerprint) to the abandonment
+#: callback (which runs later, when the dispatch finally settles). Keeping it
+#: on the task preserves the existing single-argument tracker signatures that
+#: tests monkeypatch.
+_WAIT_BOUND_TASK_META_ATTR = "_tortoise_wait_bound_outcome_meta"
+
+
+def attach_wait_bound_outcome_meta(task, *, surface: str, org_id: str = "",
+                                   tool_name: str = "", route_path: str = "",
+                                   method: str = "",
+                                   idempotency_fingerprint: str = "") -> None:
+    """Attach the outcome context a late abandonment callback must report."""
+    with contextlib.suppress(Exception):
+        setattr(task, _WAIT_BOUND_TASK_META_ATTR, {
+            "surface": surface,
+            "org_id": org_id or "",
+            "tool_name": tool_name or "",
+            "route_path": route_path or "",
+            "method": method or "",
+            "idempotency_fingerprint": idempotency_fingerprint or "",
+        })
+
+
+def wait_bound_outcome_meta(task) -> dict:
+    """Read the outcome context attached to an abandoned task (or ``{}``)."""
+    meta = getattr(task, _WAIT_BOUND_TASK_META_ATTR, None)
+    return dict(meta) if isinstance(meta, dict) else {}
+
+
+def abandoned_task_outcome(task) -> str:
+    """Classify a settled abandoned task as landed / failed / cancelled.
+
+    Retrieves the task's exception (so it is never reported as un-retrieved)
+    and classifies: cancelled tasks are ``cancelled``, a raised exception is
+    ``failed``, and a completed dispatch without an exception is ``landed`` —
+    the write (if any) was allowed to finish and returned normally.
+    """
+    try:
+        if task.cancelled():
+            return "cancelled"
+        return "failed" if task.exception() is not None else "landed"
+    except BaseException:
+        try:
+            return "cancelled" if task.cancelled() else "failed"
+        except BaseException:
+            return "failed"
 
 
 def _sanitize_for_log(value: str) -> str:
