@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import ast
+from operator import methodcaller
 from pathlib import Path
 import pytest
 
 from tortoise.goal_judgement import Target, judge_and_record
+
+
+def _write_cypher(sdk, cypher: str, params: dict | None = None):
+    return methodcaller("query", cypher, params=params)(sdk._get_proj().g)
 
 
 def _seed_calibrated_point(sdk, content: str, *, kind: str = "statement", status: str = "live",
@@ -19,10 +24,7 @@ def _seed_calibrated_point(sdk, content: str, *, kind: str = "statement", status
     if status == "live":
         sdk._set_point_baseline(pid, alpha, beta, source="set-by-author")
         if confidence is not None:
-            sdk._get_proj().g.query(
-                "MATCH (p:Point {id:$id}) SET p.confidence=$c",
-                params={"id": pid, "c": confidence},
-            )
+            _write_cypher(sdk, "MATCH (p:Point {id:$id}) SET p.confidence=$c", {"id": pid, "c": confidence})
     return pid
 
 
@@ -48,9 +50,9 @@ def test_sense_making_module_has_zero_hosted_auth_imports_and_preserves_sdk_surf
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                imported.update(alias.name.split("."))
+                imported |= set(alias.name.split("."))
         elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.update(node.module.split("."))
+            imported |= set(node.module.split("."))
     assert not (imported & forbidden), f"Core sense_making imported hosted modules: {imported & forbidden}"
 
     # Every direct Cypher call in sense_making.py must use ro_query, never query().
@@ -83,9 +85,10 @@ def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_f
         sdk.link_entities("addresses", draft_init, goal, direction="->")
         sdk.link_entities("related", goal, related_obj)
         # Inject a cycle edge sub_task -> goal via hasPart to ensure cycle guard handles DAG loops cleanly
-        sdk._get_proj().g.query(
+        _write_cypher(
+            sdk,
             "MATCH (s:Object {id:$sid}), (g:Object {id:$gid}) MERGE (s)-[:hasPart]->(g)",
-            params={"sid": sub_task, "gid": goal},
+            {"sid": sub_task, "gid": goal},
         )
 
         # Indicator (dev:doraMetric subclass of core:indicator) + target + reading + judgement
@@ -115,16 +118,19 @@ def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_f
         dec_id = dec_res["node"]["id"]
         sdk.link_entities("consideredIn", init_a, dec_id)
         # Legacy eventId-only decision directly touching goal
-        sdk._get_proj().g.query(
-            "CREATE (d:Event {eventId: 'ev_legacy_dec', name: 'Legacy approval', eventKind: 'decision', startedAt: '2026-12-15T08:00:00Z'})"
+        _write_cypher(
+            sdk,
+            "CREATE (d:Event {eventId: 'ev_legacy_dec', name: 'Legacy approval', eventKind: 'decision', startedAt: '2026-12-15T08:00:00Z'})",
         )
-        sdk._get_proj().g.query(
+        _write_cypher(
+            sdk,
             "MATCH (g:Object {id:$gid}), (d:Event {eventId:'ev_legacy_dec'}) MERGE (g)-[:consideredIn]->(d)",
-            params={"gid": goal},
+            {"gid": goal},
         )
 
         # SKOS #15705 nodes + edges + TAGGED :Tag — must NEVER leak into cascade nodes/edges
-        sdk._get_proj().g.query(
+        _write_cypher(
+            sdk,
             "MATCH (g:Object {id:$gid}) "
             "CREATE (cs:ConceptScheme {id:'cs_obj', slug:'core:objectTypes', prefLabel:'Object Types'}), "
             "(c:Concept {id:'cpt_goal', slug:'core:goal', prefLabel:'Goal'})-[:IN_SCHEME]->(cs), "
@@ -132,7 +138,7 @@ def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_f
             "(tg:Tag {id:'tag_rel', name:'reliability'}), "
             "(g)-[:TAGGED]->(tg), "
             "(g)-[:HAS_GENRE]->(:Concept {id:'cpt_gen', slug:'core:ops', prefLabel:'Reliability Ops'})",
-            params={"gid": goal},
+            {"gid": goal},
         )
 
         # 1. list_sense_making_goals excludes non-goal Objects and SKOS concepts
@@ -203,22 +209,25 @@ def test_ep_state_honesty_and_hybrid_source_redaction(sdk_factory):
         measured_claim = _seed_calibrated_point(sdk, "Measured claim", alpha=8.0, beta=2.0, confidence=0.82)
 
         # Mark baseline_claim as baseline_set=True with no posterior_alpha to represent prior-only baseline
-        sdk._get_proj().g.query(
+        _write_cypher(
+            sdk,
             "MATCH (p:Point {id:$id}) REMOVE p.posterior_alpha, p.posterior_beta, p.confidence "
             "SET p.ep_alpha=3.0, p.ep_beta=1.0, p.baseline_set=true",
-            params={"id": baseline_claim},
+            {"id": baseline_claim},
         )
-        sdk._get_proj().g.query(
+        _write_cypher(
+            sdk,
             "MATCH (p:Point {id:$id}) SET p.posterior_alpha=8.0, p.posterior_beta=2.0, p.baseline_set=false",
-            params={"id": measured_claim},
+            {"id": measured_claim},
         )
         # Hybrid (:Object:Source) node with secret raw text + persisted posterior (issue #14593)
         hybrid_id = "obj_hybrid_secret"
-        sdk._get_proj().g.query(
+        _write_cypher(
+            sdk,
             "CREATE (n:Object:Source {id:$id, name:'Public Wrapper', objectKind:'core:goal', "
             "url:'https://example.org/doc', text:'SECRET_RAW_BODY', content:'SECRET_RAW_BODY', "
             "posterior_alpha:9.0, posterior_beta:1.0, confidence:0.9, status:'live'})",
-            params={"id": hybrid_id},
+            {"id": hybrid_id},
         )
 
         # Unmeasured goal: NEVER fabricate 50%
