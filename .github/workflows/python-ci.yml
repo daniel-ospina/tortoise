@@ -2241,17 +2241,17 @@ jobs:
       #
       # #6744: bounded like the fast matrix, and for the same derivation — read
       # the `test` job's `max-parallel` comment for the measurement and the two
-      # inequalities. `3` here costs ONE extra wave (ceil(5/3) = 2 instead of 1),
-      # the one wave THIS matrix adds: measured leg wall p50 8.9m → the band goes
-      # ~9m → ~18m (1 wave → 2), still narrower than the fast band under the same cap
-      # (4 waves × 10.5m ≈ 42.0m), so it does not become the run's widest matrix.
-      # It is NOT the whole regression — the fast matrix is pinned at its 4-wave
-      # ceiling too, and the run-level cost is the simulation's matrix-band end
-      # delta (+17.9m p50 / +23.2m max), which is the figure a rollback decision
-      # must use. Capping at 5 instead (keeping its single wave) would put a PR's
-      # maximum MATRIX hold at 3 + 5 + 3 = 11 of the 12 measured runners —
-      # failing inequality (b) and reinstating exactly the monopolisation this
-      # exists to remove.
+      # inequalities. At #16443's 6 legs, `3` here costs ONE extra wave (ceil(6/3)
+      # = 2 instead of 1): measured leg wall p50 8.9m, projected 7.24m + 2.0m setup
+      # = 9.24m/leg → the 2-wave band is 18.47m, still narrower than the fast band
+      # at 16 shards / cap 4 (4 waves × ~15.46m ≈ 61.8m), so it does not become
+      # the run's widest matrix. It is NOT the whole regression — the fast matrix
+      # is pinned at its 4-wave ceiling too, and the run-level cost is the
+      # simulation's matrix-band end delta (+17.9m p50 / +23.2m max), which is the
+      # figure a rollback decision must use. Capping at 6 instead (keeping its
+      # single wave) would put a PR's maximum MATRIX hold at 4 + 6 + 2 = 12 of
+      # the 12 measured runners — failing inequality (b) and reinstating exactly
+      # the monopolisation this exists to remove.
       max-parallel: 3
       matrix: ${{ fromJSON(needs.changes.outputs.slow_matrix) }}
     name: test-slow (${{ matrix.half }})

@@ -247,10 +247,10 @@ SUM. `test` cleared it with room to spare until the 2026-11-09 refresh — the r
 map took it over, and #11602 bought the room back by raising `fast_shards` 9 → 10; #11576 then
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
 parenthetical). At **`fast_shards: 16`** — the shipped shape at #16443, re-packed from
-12 after the 2026-12-14 sweep grew the map (~927.5 s per shard, the emitted watchdog
-stays **31 m**) — the row reads: 5 m
+12 after the 2026-12-14 sweep grew the map (the 12-shard shape emitted **42 m**; the 16-shard
+re-pack packs ~927.5 s per shard and emits **31 m**) — the row reads: 5 m
 last-failed pre-phase + the emitted **31 m** per-shard
-watchdog (`origin/main` at `69dcc57e1fa` — the base this branch was rebased onto — reading; at `#15840`'s head it emitted **30 m**, and at `#16443`'s head the 16-shard emission is **31 m** — see below) + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
+watchdog (`origin/main` at `69dcc57e1fa` — #15840's head, the tree these readings were taken on — reading; at `#15840`'s head it emitted **30 m**, and at `#16443`'s head the 16-shard emission is **31 m** — see below) + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
 whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions/jobs/127165076497`)
@@ -258,7 +258,7 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** on
-`origin/main` at `69dcc57e1fa`, worst shard **907.5 s** against the 930.0 s boundary. ⚠️ **UNGRADED since `#14948`**: the arm that compared this restated figure to `--emit-push-matrix` was retired with the documentation-measuring pin family, so re-read the emission before quoting the number — nothing reds when it rots. ⛔ **AT `#15840`'S HEAD THE TERM MOVED — `31 m` → `30 m`, worst shard `907.5 s` → `895.3 s`, 12 shards either way** (re-derived with `--emit-push-matrix` on each tree; against that base the pools differ by exactly the two retired suites); at `#16443`'s head the re-packed 16-shard emission is **31 m** / worst shard **927.5 s**. ⛔ **EVERY FIGURE IN THIS PARAGRAPH IS PINNED TO THE SHA IT WAS MEASURED ON, NEVER TO THE MOVING REF `origin/main`** — `main` takes pool members most days, so a count stated against the ref is false a merge later; `69dcc57e1fa` is the base this branch was rebased onto and the tree these numbers name. ⛔ **SO THE TRIO, THE x 1.5 AND THE HEADROOM ABOVE ARE THAT BASE'S READING AND ARE DELIBERATELY NOT RE-CUT HERE**: this section's own rule is that they are hand re-added per re-cut, so a reader who wants them at THIS head's term re-derives them with the verb rather than reading a figure restated twice. At `#15840`'s head **THE MERGE DID NOT MOVE
+`origin/main` at `69dcc57e1fa`, worst shard **907.5 s** against the 930.0 s boundary. ⚠️ **UNGRADED since `#14948`**: the arm that compared this restated figure to `--emit-push-matrix` was retired with the documentation-measuring pin family, so re-read the emission before quoting the number — nothing reds when it rots. ⛔ **AT `#15840`'S HEAD THE TERM MOVED — `31 m` → `30 m`, worst shard `907.5 s` → `895.3 s`, 12 shards either way** (re-derived with `--emit-push-matrix` on each tree; against that base the pools differ by exactly the two retired suites); at `#16443`'s head the re-packed 16-shard emission is **31 m** / worst shard **927.5 s**. ⛔ **EVERY FIGURE IN THIS PARAGRAPH IS PINNED TO THE SHA IT WAS MEASURED ON, NEVER TO THE MOVING REF `origin/main`** — `main` takes pool members most days, so a count stated against the ref is false a merge later; `69dcc57e1fa` is #15840's head and the tree these numbers name (this branch's base emits **42 m** at 12 shards). ⛔ **SO THE TRIO, THE x 1.5 AND THE HEADROOM ABOVE ARE THAT BASE'S READING AND ARE DELIBERATELY NOT RE-CUT HERE**: this section's own rule is that they are hand re-added per re-cut, so a reader who wants them at THIS head's term re-derives them with the verb rather than reading a figure restated twice. At `#15840`'s head **THE MERGE DID NOT MOVE
 THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.** Measured by packing
 each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
 the control is the same call on that tree, which returned 12 shards / 907.3 s / every row 31 m —
@@ -736,7 +736,8 @@ same step with the same tail is the investigation.
 ## 7. Matrix fan-out: how many slots one run may hold (`max-parallel`)
 
 No matrix in this repo declared `strategy.max-parallel` before #6744, so a single PR's whole shard
-set — up to 17 matrix jobs (9 fast + 5 slow + 3 carve-out) — was free to **start** at the same
+set — up to 17 matrix jobs (9 fast + 5 slow + 3 carve-out) at the measured #6744 shape; #16443's
+shipped shape is 25 (16 fast + 6 slow + 3 carve-out) — was free to **start** at the same
 instant, on top of the **8** non-matrix jobs that are co-eligible with them. The fan-out was in
 simultaneous RUNNING slots, not in enqueueing: GitHub creates every matrix cell either way (see
 "The re-derivation cannot use per-job queue wait", below), so the cap changes only how many of
@@ -783,7 +784,8 @@ one run owns the pool, so every other PR waits for that run's shard set to drain
 
 1. **Do not invent waves the pool already creates.** `ceil(fast_shards / C) <= 4` — the measured
    stagger (4.0–23.9 m against a p50 10.5 m wall) says the pool already runs these shards in 2–4
-   waves, so a cap needing more than 4 is strictly added wall. `C >= 3`.
+   waves, so a cap needing more than 4 is strictly added wall. `C >= 4` at 16 shards (`C >= 3`
+   at #6744's 10-shard shape).
 2. **No single PR may hold the pool.** The three matrices start after `changes` and overlap, so a
    PR's maximum **matrix** hold is `C_fast + C_slow + C_carve`; keeping 3 of the 12 measured
    runners outside any one PR's matrix bound gives `sum <= 12 - 3 = 9`, i.e. `C <= 3` with equal
@@ -813,33 +815,33 @@ the queue the PR no longer waits behind — gives per-PR peak / matrix-band delt
 waves exceeds the `max_waves = 4` ceiling of invariant 1, so a re-derivation from a fresh measurement
 that picks the row with the most pool headroom (`8 / 9`) is rejected by invariant 1 — and by the arm
 that holds it, `::test_every_matrix_bearing_job_declares_a_fan_out_cap`: measured, `max-parallel: 2`
-reds it with `test: cap 2 over 12 shards needs 6 waves, past the measured 4-wave ceiling`. The two
+reds it with `test: cap 2 over 10 shards needs 5 waves, past the measured 4-wave ceiling` (10
+shards is #6744's shape; at 16 shards cap 2 would read 8 waves). The two
 rows that fail the other side are the
-mirror case: `4 / 4 / 3` and `5 / 3 / 3` each hold 11 matrix slots, past `12 - 3 = 9`, so they fail
-invariant 2.
+mirror case: `4 / 4 / 3` and `5 / 3 / 3` each hold 11 matrix slots, past `12 - 3 = 9`, so they
+fail invariant 2.
 
 **The accepted regression has two components, and only the run-level number judges it.** The slow
-matrix gained its second wave at #6744 (`ceil(5/3)` = 2; at #16443's 6 legs `ceil(6/3)` = 2): one wave of the slow-leg wall is ~8.6 m on the
-committed map's PROJECTION (`slow_wall_projection()`'s 8.59 m per leg, recomputed below — ⛔ not the
+matrix gained its second wave at #6744 (`ceil(5/3)` = 2); at #16443's 6 legs it is `ceil(6/3)` = 2:
+one wave of the slow-leg wall is 9.24 m on the
+committed map's PROJECTION (`slow_wall_projection()`'s 7.24 m max leg + 2.0 m setup — ⛔ not the
 measured p50, which the row above puts at 8.9 m; a projection is not a measurement and this file does
-not conflate them), so its band goes ~8.6 m → ~17.2 m (1 wave → 2), still narrower than
-the fast band under the same cap (~42 m), so it does not become the run's widest leg. **The wall
+not conflate them), so its capped band is 2 × 9.24 m = 18.47 m, still narrower than
+the fast band at 16 shards (4 waves × ~15.46 m ≈ 61.8 m), so it does not become the run's widest leg. **The wall
 guard measures that band, not the per-leg share**: `slow_wall_projection()` takes the job's
-`max-parallel` and reports `waves x (max leg + setup)` — `8.59 m` per leg → **`17.19 m`** from the
-committed `durations` map (re-derived from the map, not restated: registering
-`test_10371_nonpoint_lifecycle_guard.py` in `slow_files` moved this projection from the `8.64 m` →
-`17.28 m` it read before that entry — the `slow_files` membership takes the file out of the fast pool
-and onto the slow pool, which is the whole of the change: the `durations` weight it was given was the
-flat `DEFAULT_FAST_WEIGHT`, so the row then packed identically to no row at all (measured; the 2026-11-16 sweep has since given it a real reading). Since then the 2026-11-23 sweep re-packed the
-slow pool **up** to `8.59 m` → `17.19 m` (it read `8.18 m` → `16.36 m` at the 2026-11-16 head). The
-`slow_wall_projection` instrument recomputes it) — and `SLOW_LEG_CAPPED_WALL_TARGET_MIN` (20 m)
-holds it. That constant is a documented departure from the 10 m
+`max-parallel` and reports `waves x (max leg + setup)` — `7.24 m` max leg + `2.0 m` setup →
+**`18.47 m`** at cap 3 over 6 legs from the committed `durations` map (at #16443's 5-leg
+predecessor it read `8.59 m` per leg → `17.19 m`; the 2026-11-23 sweep had packed that 5-leg
+shape up to `8.59 m` from `8.18 m` at the 2026-11-16 head, and the 6-leg re-pack spreads the same
+43.31 m pool to `7.20–7.24 m` per leg; the `slow_wall_projection` instrument recomputes it) — and
+`SLOW_LEG_CAPPED_WALL_TARGET_MIN` (20 m) holds it. That constant is a documented departure from the 10 m
 per-leg guideline: a guard that stopped at the per-leg share stayed GREEN while the job's wall was
 double it, which is the false PASS a per-leg-share guard would let through — so the cap is a
 committed number that `tests/test_ci_selection.py::test_slow_shards_are_duration_packed_and_meet_the_wall_target`
 compares the projection against, not a number any test gets to opine. The fast
 matrix's band is pinned at `ceil(16/4)` = **4** waves at `fast_shards: 16`, cap 4 (at #11576's 12 shards / cap 3 it was `ceil(12/3)` = 4; `ceil(10/3)` = 4 at 10 shards and `ceil(9/3)` = 3 at 9) — exactly the 2–4 wave band invariant 1
-protects, so the pin stays GREEN while the accounted regression grows by a wave. That matters for
+protects, so the pin stays GREEN; the accounted regression's one extra wave was relative to the earlier
+9-shard shape (`ceil(9/3)` = 3), not added by the 16-shard re-pack (still `ceil(16/4)` = 4). That matters for
 the arithmetic below: the `+17.9 m p50 / +23.2 m max` band delta was simulated on the 3-wave shape,
 so it is a LOWER bound on the shipped 4-wave one, not a measurement of it — re-derive before
 quoting it as the current figure. No saving is claimed on the runs where it took the full 4. The pair is what the simulation's **matrix-band end delta
@@ -944,16 +946,14 @@ suite's comments beside that input quote no figure on purpose, so they cannot go
 add one, correct it in the same change — nothing reads THESE comments, so nothing would red
 (a `path:line` citation in a comment IS read: `tests/test_ci_selection.py` grades one). If
 a shard's wall grows, the accepted regression grows with it, because each added wave costs one
-shard wall: recompute `waves × wall` for each capped matrix (at cap 3: fast `4 × 10.5 m ≈ 42.0 m`
-(`ceil(12/3)` = 4 waves at `fast_shards: 12` — read it off the band pin below, not the 3-wave
-reading `ceil(9/3)` an earlier 9-shard shape gave), slow `2 × 8.5933 m ≈ 17.19 m` (the `8.59`
-above is that per-leg figure — `6.5933 m` plus the `2.0 m` setup allowance, printed as `8.59`,
-so take the product on the HIGHER-PRECISION leg, not the 2-dp one: `2 × 8.59` reads 17.18 and is
-the same ROUNDED-SUM trap the
+shard wall: recompute `waves × wall` for each capped matrix (at the shipped 16 / 6 / 3 × 4 / 3 / 2:
+fast `4 × 15.46 m ≈ 61.8 m` (`ceil(16/4)` = 4 waves at `fast_shards: 16`, worst shard ~927.5 s —
+read it off the band pin below, not the 3-wave reading `ceil(9/3)` an earlier 9-shard shape gave),
+slow `2 × 9.24 m ≈ 18.47 m` (the `7.24 m` max leg + `2.0 m` setup allowance; take the product on
+the HIGHER-PRECISION leg, not a 2-dp one — the same ROUNDED-SUM trap the
 trio clause above forbids; the pin
-recomputes both halves from the map, and both moved on
-the 2026-11-23 sweep, which re-packed the slow pool — they read `8.18 m`/`16.36 m` at the
-2026-11-16 head), carve-out `1 × 9.54 m ≈ 9.54 m`) and compare each against that same
+recomputes both halves from the map),
+carve-out `2 × 9.73 m ≈ 19.46 m` (`ceil(3/2)` = 2 waves)) and compare each against that same
 matrix's uncapped band before trusting the +17.9 m figure above.
 
 ⛔ **Re-measuring the pool is a cap decision, and the suite GRADES the decision you make.** The arm
