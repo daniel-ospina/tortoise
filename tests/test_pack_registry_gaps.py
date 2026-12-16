@@ -2469,9 +2469,10 @@ class TestCoreHierarchy:
         sentence could go stale in exactly the way this PR exists to remove. This
         pin holds the mechanisms the docstring above names:
 
-        * the BARE structural arm matches the kind **exactly**: driven with a
-          recording graph and NO expansion, so the assertion is on the Cypher it
-          really issues (`n.objectKind = $kind`, not a set).
+        * the BARE structural arm matches only the kind it was handed: driven
+          with a recording graph and NO expansion, the string values its emitted
+          query references as `$`-params are exactly `{"Object"}` (whether it
+          spells the match `= $kind` or a one-member set is not pinned).
         * the SDK's kind-only object read does NOT take that bare arm: since
           #16187 (`96bda62d74`) it hands the structural leg the same
           `read_filter_kinds(kind)` expansion as the text-query form (via the
@@ -2499,10 +2500,11 @@ class TestCoreHierarchy:
         the stub recognises the read's queries by the shape of their params (an
         id list vs an integer limit) rather than a parameter name, so a reflow,
         a hoisted condition, a renamed local and the Cypher→Python move are all
-        green. The bare structural arm (no SDK) is the one place that asserts
-        the issued Cypher, because the `= $kind` vs set match is the mechanism
-        it exists to pin.
-        ⚠️ The `strategies` assertion is what carries the "kind-only is a full
+        green. The bare structural arm (no SDK) asserts the kind scope the
+        emitted query references (the string values of the params its
+        `$placeholders` name) and the SDK arms assert the result IDs; no Cypher
+        spelling is pinned.
+        ⚠️ The `strategies` check is what carries the "kind-only is a full
         scan" half: `classify_query` runs no FTS or vector leg when there is no
         text query, so the structural leg is the only retrieval leg on that read
         — and it receives the expansion, so that read widens.
@@ -2523,20 +2525,30 @@ class TestCoreHierarchy:
                 self.calls.append((cypher, params))
                 return _Result()
 
+        def _referenced_strings(cypher: str, params: dict | None) -> set[str]:
+            """The string values a query can match on: only the params the
+            emitted Cypher actually references by `$placeholder`."""
+            referenced = set(re.findall(r"\$(\w+)", cypher))
+            out: set[str] = set()
+            for key, value in (params or {}).items():
+                if key not in referenced:
+                    continue
+                if isinstance(value, str):
+                    out.add(value)
+                elif isinstance(value, (list, tuple, set, frozenset)):
+                    out.update(part for part in value
+                               if isinstance(part, str))
+            return out
+
         # ── the BARE structural arm: exact match only with NO expansion ────
         graph = _RecordingGraph()
         assert run_structural_query(
             graph, "Object", entity_type="object", limit=5) == []
         (cypher, params), = graph.calls
-        # Scoped to the KIND clause, not to `" IN ["` anywhere in the Cypher: an
-        # unrelated set predicate (`_exclude_status_clause` growing an `IN [...]`
-        # form) would otherwise red HERE with a message accusing the kind leg.
-        assert "n.objectKind IN" not in cypher, (
-            "the bare structural arm (no kinds supplied) now carries a kind "
-            f"SET: {cypher}")
-        assert "n.objectKind = $kind" in cypher, cypher
-        assert params["kind"] == "Object", (
-            f"the bare structural arm must carry the plain kind: {params!r}")
+        matched = _referenced_strings(cypher, params)
+        assert matched == {"Object"}, (
+            "the bare structural arm (no expansion supplied) can match kinds "
+            f"beyond the one it was handed: {sorted(matched)}")
 
         original_chain = search_engine.degradation_chain
         sdk = None
@@ -2574,10 +2586,11 @@ class TestCoreHierarchy:
                 """A tiny stand-in for the two queries the object read issues.
 
                 * the structural query (`limit` in the params) applies the kind
-                  predicate it carries BY VALUE — any string carrier in the
-                  params, scalar or collection — to the stub rows, so the
-                  returned IDs show whether the read widened without anchoring
-                  on a Cypher spelling or a param name;
+                  predicate the emitted query actually references: only params
+                  named by a `$placeholder` in the query contribute their
+                  string values to the match set, so a predicate that stops
+                  referencing a parameter stops matching on it — without
+                  anchoring on a Cypher spelling or a parameter name;
                 * the resident lookup (`ids` in the params) answers with the
                   property list the query actually projects, so reordering or
                   adding a projected column is not a red on a semantics-
@@ -2615,15 +2628,7 @@ class TestCoreHierarchy:
                     if any(isinstance(value, int)
                            and not isinstance(value, bool)
                            for value in params.values()):
-                        carriers: set[str] = set()
-                        for value in params.values():
-                            if isinstance(value, str):
-                                carriers.add(value)
-                            elif isinstance(value, (list, tuple, set,
-                                                    frozenset)):
-                                carriers.update(
-                                    part for part in value
-                                    if isinstance(part, str))
+                        carriers = _referenced_strings(cypher, params)
                         rows = [[pid] for pid, kind in row_kinds.items()
                                 if kind in carriers]
                         return _Result(rows)
@@ -2663,10 +2668,12 @@ class TestCoreHierarchy:
             if sdk is not None:
                 sdk.close()
 
-        assert len(seen) == 1, seen
-        assert seen[0]["query"] is None, seen
-        assert seen[0]["strategies"] == {
-            "fts": False, "vector": False, "structural": True}, seen
+        assert seen, "the kind-only object read did not reach degradation_chain"
+        for entry in seen:
+            assert entry["query"] is None, entry
+            assert entry["strategies"].get("structural"), entry
+            assert not entry["strategies"].get("fts"), entry
+            assert not entry["strategies"].get("vector"), entry
 
         for label, returned in (("kind-only", kind_only_results),
                                 ("text-query", text_results)):
