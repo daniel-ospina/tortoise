@@ -966,9 +966,13 @@ def serialize_export(
     counts: dict[str, int] = {}
     kept_nodes: list[dict] = []
     kept_ids: set[Any] = set()
-    excluded_episodic_refs = (
-        _collect_episodic_session_refs(raw_nodes) if exclude_episodic else set()
-    )
+    excluded_episodic_refs: set[str] = set()
+    kept_episodic_session_refs: set[str] = set()
+    if exclude_episodic:
+        (
+            excluded_episodic_refs,
+            kept_episodic_session_refs,
+        ) = _collect_episodic_session_refs(raw_nodes)
     for n in raw_nodes:
         labels = [str(l) for l in (n.get("labels") or ())]  # noqa: E741
         props = dict(n.get("props") or {})
@@ -980,7 +984,11 @@ def serialize_export(
             continue
         clean_props = _redact_obj(props, counts)
         if exclude_episodic:
-            _strip_episodic_session_provenance(clean_props, excluded_episodic_refs)
+            _strip_episodic_session_provenance(
+                clean_props,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
+            )
         did = n.get("dump_id")
         kept_ids.add(did)
         kept_nodes.append({"dump_id": did, "labels": labels, "props": clean_props})
@@ -991,7 +999,11 @@ def serialize_export(
             continue
         clean_eprops = _redact_obj(dict(e.get("props") or {}), counts)
         if exclude_episodic:
-            _strip_episodic_session_provenance(clean_eprops, excluded_episodic_refs)
+            _strip_episodic_session_provenance(
+                clean_eprops,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
+            )
         kept_edges.append({
             "src": e.get("src"),
             "dst": e.get("dst"),

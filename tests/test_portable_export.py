@@ -1189,6 +1189,50 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                     ],
                 },
             },
+            {
+                # An excluded episodic Source can be an external document: its
+                # URL must NOT be mistaken for a session id and strip a durable
+                # Point's citation of the same URL.
+                "dump_id": 3,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-episodic-doc",
+                    "url": citation,
+                    "sourceKind": "document",
+                    "is_episodic": True,
+                },
+            },
+            {
+                # A surviving document's ``sessionId`` is a document coordinate,
+                # not episodic provenance; it must survive exclude_episodic.
+                "dump_id": 4,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-durable-doc",
+                    "url": "https://example.org/durable-doc",
+                    "sourceKind": "document",
+                    "status": "live",
+                    "sessionId": "sess-doc-coord",
+                },
+            },
+            {
+                # A non-episodic Session survives, so references to it survive too.
+                "dump_id": 5,
+                "labels": ["Session"],
+                "props": {"id": "sess-durable-1"},
+            },
+            {
+                "dump_id": 6,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-durable-ref",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "content": "Durable claim referencing a kept session",
+                    "sessionId": "sess-durable-1",
+                    "extractedFrom": "session:sess-durable-1",
+                },
+            },
         ],
         "edges": [],
     }
@@ -1200,11 +1244,15 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
         text = serializer(snap, exclude_episodic=True)
         assert session_id not in text, fmt
         assert citation in text, fmt
+        assert "sess-doc-coord" in text, fmt
+        assert "session:sess-durable-1" in text, fmt
 
     jld_all = serialize_jsonld(snap, exclude_episodic=False, redact=False)
     assert session_id in jld_all
     assert f"agent-session://{session_id}" in jld_all
     assert citation in jld_all
+    assert "sess-doc-coord" in jld_all
+    assert "session:sess-durable-1" in jld_all
 
 
 def test_the_heal_watermark_skip_uses_the_canonical_constant():

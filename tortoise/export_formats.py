@@ -499,6 +499,37 @@ _EPISODIC_SESSION_REF_PROPS = (
 )
 
 
+def _iter_strings(value: Any) -> Iterable[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _iter_strings(item)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from _iter_strings(item)
+
+
+def _is_session_uri_like(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and value.strip().startswith(_EPISODIC_SESSION_URI_PREFIXES)
+    )
+
+
+def _session_ref_identities(value: str) -> set[str]:
+    """Return a session ref plus its bare-id spelling."""
+    v = value.strip()
+    out = {v}
+    for prefix in _EPISODIC_SESSION_URI_PREFIXES:
+        if v.startswith(prefix):
+            rest = v[len(prefix):].lstrip("/")
+            if rest:
+                out.add(rest)
+            break
+    return out
+
+
 def _add_episodic_session_ref(refs: set[str], value: Any) -> None:
     """Record a session id/URL and its bare-id spelling for exact matching."""
     if not isinstance(value, str):
@@ -506,117 +537,173 @@ def _add_episodic_session_ref(refs: set[str], value: Any) -> None:
     v = value.strip()
     if not v:
         return
-    refs.add(v)
-    for prefix in _EPISODIC_SESSION_URI_PREFIXES:
-        if v.startswith(prefix):
-            rest = v[len(prefix):].lstrip("/")
-            if rest:
-                refs.add(rest)
-            break
+    refs.update(_session_ref_identities(v))
 
 
 def _collect_episodic_session_refs(
     raw_nodes: Iterable[Mapping[str, Any]],
-) -> set[str]:
-    """Collect session IDs/URLs named by excluded episodic nodes.
+) -> tuple[set[str], set[str]]:
+    """Collect ``(excluded, kept)`` session reference identities.
 
-    Also records the ``sessionId``/``source_session`` values of every node:
-    those properties NAME a capture session, so a bare id referenced in a
-    surviving node's ``extractedFrom``/``sourceVersionTransit`` can be matched
-    even when the excluded Session node itself is absent from the snapshot.
+    Excluded refs come from excluded episodic nodes and from session-scheme
+    references on surviving nodes whose session is not a kept non-episodic
+    Session/Source. Ordinary document URLs are never collected: an excluded
+    episodic ``:Source`` may be an external document, and a durable Point's
+    citation of that URL must survive (``cache_projection`` notes
+    ``is_episodic=True`` is stamped on document Sources too).
     """
-    refs: set[str] = set()
+    excluded: set[str] = set()
+    kept: set[str] = set()
+    records: list[tuple[set[str], Mapping[str, Any], bool]] = []
     for raw_node in raw_nodes:
         labels = [str(l) for l in (raw_node.get("labels") or ())]  # noqa: E741
         props = raw_node.get("props") or {}
         if not isinstance(props, Mapping):
+            props = {}
+        label_set = set(labels)
+        episodic = _is_episodic_node(labels, props)
+        records.append((label_set, props, episodic))
+        if episodic:
+            for key in _EPISODIC_SESSION_IDENTITY_PROPS:
+                _add_episodic_session_ref(excluded, props.get(key))
+            if "Session" in label_set:
+                _add_episodic_session_ref(excluded, props.get("id"))
+            for key in ("url", "canonicalUrl", "canonical_url"):
+                if _is_session_uri_like(props.get(key)):
+                    _add_episodic_session_ref(excluded, props.get(key))
+            for key in ("urlAliases", "url_aliases"):
+                aliases = props.get(key)
+                if isinstance(aliases, (list, tuple, set)):
+                    for item in aliases:
+                        if _is_session_uri_like(item):
+                            _add_episodic_session_ref(excluded, item)
             continue
-        for key in _EPISODIC_SESSION_IDENTITY_PROPS:
-            _add_episodic_session_ref(refs, props.get(key))
-        if not _is_episodic_node(labels, props):
-            continue
-        if "Session" in set(labels):
-            _add_episodic_session_ref(refs, props.get("id"))
+        if "Session" in label_set:
+            _add_episodic_session_ref(kept, props.get("id"))
+        if "Source" in label_set:
+            # A surviving Source's ``sessionId`` is a legitimate DOCUMENT
+            # coordinate, not episodic provenance — keep it and any ref to it.
+            for key in _EPISODIC_SESSION_IDENTITY_PROPS:
+                _add_episodic_session_ref(kept, props.get(key))
         for key in ("url", "canonicalUrl", "canonical_url"):
-            _add_episodic_session_ref(refs, props.get(key))
+            if _is_session_uri_like(props.get(key)):
+                _add_episodic_session_ref(kept, props.get(key))
         for key in ("urlAliases", "url_aliases"):
             aliases = props.get(key)
             if isinstance(aliases, (list, tuple, set)):
                 for item in aliases:
-                    _add_episodic_session_ref(refs, item)
-    return refs
+                    if _is_session_uri_like(item):
+                        _add_episodic_session_ref(kept, item)
+
+    # Second pass: session-scheme refs on surviving nodes identify episodic
+    # sessions unless a kept Session/Source owns that identity.
+    for _label_set, props, episodic in records:
+        if episodic:
+            continue
+        for key in (
+            *_EPISODIC_SESSION_IDENTITY_PROPS,
+            *_EPISODIC_SESSION_REF_PROPS,
+        ):
+            for s in _iter_strings(props.get(key)):
+                if not _is_session_uri_like(s):
+                    continue
+                ids = _session_ref_identities(s)
+                if ids & kept:
+                    continue
+                excluded.update(ids)
+    return excluded, kept
 
 
-def _is_episodic_session_ref(value: Any, excluded_refs: set[str]) -> bool:
+def _is_episodic_session_ref(
+    value: Any, excluded_refs: set[str], kept_refs: set[str]
+) -> bool:
     if not isinstance(value, str):
         return False
     v = value.strip()
     if not v:
         return False
-    if v in excluded_refs:
+    ids = _session_ref_identities(v)
+    if ids & kept_refs:
+        return False
+    if ids & excluded_refs:
         return True
-    return v.startswith(_EPISODIC_SESSION_URI_PREFIXES)
+    return _is_session_uri_like(v)
 
 
 def _transit_entry_is_episodic_session(
-    entry: Any, excluded_refs: set[str]
+    entry: Any, excluded_refs: set[str], kept_refs: set[str]
 ) -> bool:
     if isinstance(entry, str):
-        return _is_episodic_session_ref(entry, excluded_refs)
+        return _is_episodic_session_ref(entry, excluded_refs, kept_refs)
     if isinstance(entry, Mapping):
         for key in (
             "url", "uri", "source", "sourceKey", "source_key",
             "id", "ref", "sessionId", "session_id",
         ):
-            if key in entry and _is_episodic_session_ref(entry[key], excluded_refs):
+            if key in entry and _is_episodic_session_ref(
+                entry[key], excluded_refs, kept_refs
+            ):
                 return True
         return any(
-            _is_episodic_session_ref(v, excluded_refs)
+            _is_episodic_session_ref(v, excluded_refs, kept_refs)
             for v in entry.values()
         )
     if isinstance(entry, (list, tuple)):
         if not entry:
             return False
-        return _transit_entry_is_episodic_session(entry[0], excluded_refs)
+        return _transit_entry_is_episodic_session(
+            entry[0], excluded_refs, kept_refs
+        )
     return False
 
 
 def _strip_episodic_session_provenance(
-    props: dict[str, Any], excluded_refs: set[str]
+    props: dict[str, Any],
+    excluded_refs: set[str],
+    kept_refs: set[str],
 ) -> None:
     """Remove episodic-session provenance from a surviving node/edge's props.
 
-    ``sessionId``/``source_session`` always name a capture session, so they
-    are dropped outright. List-valued ref properties (``extractedFrom``,
-    ``extractedFromAll``, ``sourceVersionTransit``) are FILTERED rather than
-    dropped wholesale so ordinary non-session citations survive; the key is
-    removed only when nothing remains.
+    Identity props (``sessionId``/``source_session``) are dropped when they
+    name an excluded episodic session. List-valued ref properties
+    (``extractedFrom``, ``extractedFromAll``, ``sourceVersionTransit``) are
+    FILTERED rather than dropped wholesale so ordinary non-session citations
+    survive; the key is removed only when nothing remains.
     """
     for key in _EPISODIC_SESSION_IDENTITY_PROPS:
-        props.pop(key, None)
+        if key not in props:
+            continue
+        if _is_episodic_session_ref(props[key], excluded_refs, kept_refs):
+            props.pop(key, None)
     for key in _EPISODIC_SESSION_REF_PROPS:
         if key not in props:
             continue
         val = props[key]
         if isinstance(val, list):
-            kept = [
+            filtered = [
                 entry for entry in val
-                if not _transit_entry_is_episodic_session(entry, excluded_refs)
+                if not _transit_entry_is_episodic_session(
+                    entry, excluded_refs, kept_refs
+                )
             ]
-            if kept:
-                props[key] = kept
+            if filtered:
+                props[key] = filtered
             else:
                 props.pop(key, None)
         elif isinstance(val, tuple):
-            kept_tuple = tuple(
+            filtered_tuple = tuple(
                 entry for entry in val
-                if not _transit_entry_is_episodic_session(entry, excluded_refs)
+                if not _transit_entry_is_episodic_session(
+                    entry, excluded_refs, kept_refs
+                )
             )
-            if kept_tuple:
-                props[key] = kept_tuple
+            if filtered_tuple:
+                props[key] = filtered_tuple
             else:
                 props.pop(key, None)
-        elif _transit_entry_is_episodic_session(val, excluded_refs):
+        elif _transit_entry_is_episodic_session(
+            val, excluded_refs, kept_refs
+        ):
             props.pop(key, None)
 
 
@@ -646,8 +733,12 @@ def normalize_snapshot(
     key_to_iri: dict[tuple[str, str], str] = {}
 
     excluded_episodic_refs: set[str] = set()
+    kept_episodic_session_refs: set[str] = set()
     if exclude_episodic:
-        excluded_episodic_refs = _collect_episodic_session_refs(raw_nodes)
+        (
+            excluded_episodic_refs,
+            kept_episodic_session_refs,
+        ) = _collect_episodic_session_refs(raw_nodes)
 
     for raw_node in raw_nodes:
         labels = [str(l) for l in (raw_node.get("labels") or ())]  # noqa: E741
@@ -673,7 +764,9 @@ def normalize_snapshot(
         cleaned_props = _normalize_props_for_node(cleaned_props)
         if exclude_episodic:
             _strip_episodic_session_provenance(
-                cleaned_props, excluded_episodic_refs
+                cleaned_props,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
             )
         primary = _primary_label(labels)
         dump_id = raw_node.get("dump_id")
@@ -714,7 +807,9 @@ def normalize_snapshot(
                 cleaned_e_props[ks] = val
         if exclude_episodic:
             _strip_episodic_session_provenance(
-                cleaned_e_props, excluded_episodic_refs
+                cleaned_e_props,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
             )
         idx = cleaned_e_props.get("idx", 0)
         surviving_edges.append({
