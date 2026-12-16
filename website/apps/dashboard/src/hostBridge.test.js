@@ -22,6 +22,28 @@ test('extractToolResultPayload parses valid ui/notifications/tool-result JSON-RP
   const parsed = extractToolResultPayload(msg)
   assert.equal(parsed.decision.id, 'dec-1')
   assert.equal(parsed.workspaceUrl, 'https://tortoise.premiselabs.co/team#/map/decision/dec-1')
+
+  const metaFirstMsg = {
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      _meta: {
+        ui: {
+          kind: 'decision_ranking',
+          decision: { id: 'dec-rich', title: 'Rich UI Title' },
+          options: [{ id: 'opt-1', title: 'Canary' }],
+          workspaceUrl: 'https://app.premiselabs.co/#/map/decision/dec-rich',
+        },
+      },
+      structuredContent: {
+        decision_id: 'dec-rich',
+        workspace_url: 'https://app.premiselabs.co/#/map/decision/dec-rich',
+      },
+    },
+  }
+  const metaParsed = extractToolResultPayload(metaFirstMsg)
+  assert.equal(metaParsed.decision.title, 'Rich UI Title')
+  assert.equal(metaParsed.workspaceUrl, 'https://app.premiselabs.co/#/map/decision/dec-rich')
 })
 
 test('subscribeHostToolResults enforces event.source === parentWindow and notifies parent when ready', () => {
@@ -69,6 +91,10 @@ test('safeWorkspaceUrl accepts allowlisted https origins or localhost test origi
   assert.equal(
     safeWorkspaceUrl('https://tortoise.premiselabs.co/team#/map/goal/g%201'),
     'https://tortoise.premiselabs.co/team#/map/goal/g%201',
+  )
+  assert.equal(
+    safeWorkspaceUrl('https://app.premiselabs.co/#/map/decision/d1'),
+    'https://app.premiselabs.co/#/map/decision/d1',
   )
   assert.equal(
     safeWorkspaceUrl('http://127.0.0.1:4173/team#/map/decision/d1'),

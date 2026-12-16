@@ -14,6 +14,11 @@ const CANONICAL_PREDICATE_LABELS = {
   mutuallySupportive: 'Mutually supportive',
   mutuallyExclusive: 'Mutually exclusive',
   related: 'Related',
+  IMPL: 'Supports',
+  Impl: 'Supports',
+  NAND: 'Refutes',
+  Nand: 'Refutes',
+  coherence: 'Necessary condition',
 }
 
 const BANNED_UI_LABEL_TOKENS = new Set([

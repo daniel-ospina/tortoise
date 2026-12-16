@@ -1,22 +1,33 @@
 const ALLOWED_HOSTNAMES = new Set([
   'tortoise.premiselabs.co',
+  'app.premiselabs.co',
   'dash.premiselabs.co',
   '127.0.0.1',
   'localhost',
 ])
 
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val)
+}
+
 export function extractToolResultPayload(data) {
-  if (!data || typeof data !== 'object') return null
+  if (!isPlainObject(data)) return null
   if (data.jsonrpc !== '2.0' || data.method !== 'ui/notifications/tool-result') return null
   const params = data.params
-  if (!params || typeof params !== 'object') return null
-  if (params.structuredContent && typeof params.structuredContent === 'object') {
+  if (!isPlainObject(params)) return null
+  // Prefer MCP Apps _meta.ui (rich payload excluded from model-context tokens)
+  // before slim structuredContent / result fallbacks.
+  if (isPlainObject(params._meta?.ui)) return params._meta.ui
+  if (isPlainObject(params.meta?.ui)) return params.meta.ui
+  if (isPlainObject(params.result?._meta?.ui)) return params.result._meta.ui
+  if (isPlainObject(params.result?.meta?.ui)) return params.result.meta.ui
+  if (isPlainObject(params.structuredContent)) {
     return params.structuredContent
   }
-  if (params.structured_content && typeof params.structured_content === 'object') {
+  if (isPlainObject(params.structured_content)) {
     return params.structured_content
   }
-  if (params.result?.structuredContent && typeof params.result.structuredContent === 'object') {
+  if (isPlainObject(params.result?.structuredContent)) {
     return params.result.structuredContent
   }
   return params

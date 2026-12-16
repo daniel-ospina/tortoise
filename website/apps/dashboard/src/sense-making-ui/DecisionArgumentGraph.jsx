@@ -86,7 +86,7 @@ export function DecisionArgumentGraph({
               <span className="sm-pill warn">{mit.action_label || 'Mitigates relevance'}</span>
               {mit.magnitude && <span className="sm-dim">{mit.magnitude}</span>}
             </div>
-            <div>{mit.reason}</div>
+            <div>{mit.content || mit.reason}</div>
           </div>
         ))}
         {canWrite && (

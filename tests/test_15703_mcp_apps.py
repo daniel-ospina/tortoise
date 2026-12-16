@@ -241,3 +241,54 @@ async def test_mcp_dispatch_enrichment_deep_links_polymorphism_and_errors(tmp_pa
         mcp_server.sdk = orig_sdk
         mcp_server._sdk = orig_cached
         sdk.close()
+
+
+@pytest.mark.anyio
+async def test_mcp_selfhost_org_and_fail_closed_visibility(tmp_path, monkeypatch):
+    from tortoise import sense_making_routes
+
+    db_file = tmp_path / "mcp_ui_sec.db"
+    sdk = TortoiseSDK(db_path=str(db_file), namespace="team_mcp_sec")
+
+    monkeypatch.setattr(mcp_server, "sdk", sdk)
+    monkeypatch.setattr(mcp_server, "_sdk", sdk)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    monkeypatch.setattr(mcp_auth, "_get_org_sdk", lambda: sdk)
+    monkeypatch.delenv("TORTOISE_DASHBOARD_URL", raising=False)
+    tok_mode = mcp_auth._transport_mode.set("http")
+    tok_gid = mcp_auth._current_graph_id.set(None)
+    tok_gns = mcp_auth._current_graph_namespace.set(None)
+    tok_org = mcp_auth._current_org_id.set(mcp_auth.SELFHOST_ORG_ID)
+
+    try:
+        dec_id = sdk.create_entity("event", "Selfhost decision", eventKind="decision")["node"]["id"]
+        opt_id = sdk.create_entity("object", "Option One", objectKind="core:Project")["node"]["id"]
+        claim_id = _seed_calibrated_point(sdk, "Evidence claim")
+        sdk.link_entities("consideredIn", opt_id, dec_id)
+        sdk.link_entities("supports", claim_id, opt_id, operator=True, direction="->")
+
+        # 1. SELFHOST_ORG_ID must NOT emit hosted app.premiselabs.co links when unconfigured
+        sh_res = await mcp_server._wrapped_call_tool("tortoise_rank_options", {"decision": dec_id})
+        assert not getattr(sh_res, "is_error", False)
+        assert "workspace_url" not in (sh_res.structured_content or {})
+        assert sh_res.meta["ui"]["workspaceUrl"] is None
+
+        # 2. Hosted org + failing visibility resolver must FAIL CLOSED (omit _meta.ui and workspace_url)
+        def _boom(_org):
+            raise RuntimeError("visibility service unavailable")
+
+        monkeypatch.setattr(sense_making_routes, "_resolve_read_visibility", _boom)
+        t_hosted = mcp_auth._current_org_id.set("team_hosted_fail")
+        try:
+            fail_res = await mcp_server._wrapped_call_tool("tortoise_rank_options", {"decision": dec_id})
+            assert not getattr(fail_res, "is_error", False)
+            assert "ui" not in (fail_res.meta or {})
+            assert "workspace_url" not in (fail_res.structured_content or {})
+        finally:
+            mcp_auth._current_org_id.reset(t_hosted)
+    finally:
+        mcp_auth._current_org_id.reset(tok_org)
+        mcp_auth._current_graph_id.reset(tok_gid)
+        mcp_auth._current_graph_namespace.reset(tok_gns)
+        mcp_auth._transport_mode.reset(tok_mode)
+        sdk.close()

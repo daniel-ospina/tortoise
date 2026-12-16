@@ -14078,14 +14078,11 @@ _register_mcp_app_resources()
 
 
 def _resolve_ui_visibility(org_id: str | None, graph_id: str | None):
-    if not org_id:
+    if not org_id or org_id == SELFHOST_ORG_ID:
         return None
-    try:
-        from tortoise.sense_making_routes import _resolve_read_visibility
+    from tortoise.sense_making_routes import _resolve_read_visibility
 
-        return _resolve_read_visibility({"org_id": org_id, "graph_id": graph_id})
-    except Exception:
-        return None
+    return _resolve_read_visibility({"org_id": org_id, "graph_id": graph_id})
 
 
 def _build_ui_enrichment_sync(
@@ -14098,7 +14095,7 @@ def _build_ui_enrichment_sync(
 
     graph_id = _current_graph_id.get()
     org_id = _current_org_id.get()
-    hosted = bool(org_id)
+    hosted = bool(org_id and org_id != SELFHOST_ORG_ID)
     visibility = _resolve_ui_visibility(org_id, graph_id)
 
     if name == "tortoise_rank_options":
