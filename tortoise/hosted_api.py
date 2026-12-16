@@ -46696,18 +46696,40 @@ async def volunteer_context(
     try:
         # #1676 offload: the canonical pipeline is CPU/DB-blocking (hybrid
         # search + why-block assembly) — never on the event loop.
-        result = await asyncio.wait_for(
-            asyncio.to_thread(
-                sdk._volunteer_context,
+        # #16416: a DEDICATED bounded daemon pool, not the loop's shared
+        # default executor (`asyncio.to_thread`). That pool is 8 threads shared
+        # with the whole process; 25 s in-process `embed_seam` encodes parked
+        # there starved unrelated control-plane work (MCP setup's graph lookup
+        # was clamped to a 0 s budget). The daemon workers also never delay
+        # interpreter exit on a wedged read, and the bounded backlog fails
+        # fast instead of queueing without bound.
+        _volunteer_worker = _monitoring.daemon_worker(
+            "tortoise-volunteer", workers=8, max_backlog=32)
+
+        def _run_volunteer():
+            return sdk._volunteer_context(
                 window,
                 body.session_id, body.prior_context,
                 body.min_confidence, body.max_pointers, body.why,
                 body.delivered_ids, body.turn_index,
                 body.session_start_injected, body.turn_policy,
-            ),
+            )
+
+        result = await asyncio.wait_for(
+            asyncio.wrap_future(
+                _volunteer_worker.submit(
+                    _monitoring.confine_context(_run_volunteer))),
             timeout=SLO_MS * 8 / 1000.0,
         )
         completed = True
+    except _monitoring._WorkerBacklogFull:
+        # The bounded pool refused the submission (saturated backlog): the
+        # callable never ran, so close the SDK this request opened and answer
+        # the same fail-open degraded timeout as a breached ceiling.
+        logging.getLogger("tortoise.api").warning(
+            "volunteer_context worker pool saturated → degraded timeout")
+        sdk.close()
+        return degraded_response(DEGRADED_TIMEOUT)
     except TimeoutError:
         # Hard ceiling breached → fail-open degraded timeout (never 503). The
         # worker thread may still be running (wait_for cancels the await, not
