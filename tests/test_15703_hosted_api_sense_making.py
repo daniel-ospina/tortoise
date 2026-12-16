@@ -703,3 +703,28 @@ def test_draft_source_and_diary_layers_create_through_link_endpoint(sense_making
         assert diary_rows[0][1].get("pointKind") == "diary" and diary_rows[0][1].get("status") == "draft"
     finally:
         sdk_chk.close()
+
+
+def test_operator_mediated_relations_refuse_explicit_operator_false(sense_making_client):
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Op false goal", objectKind="core:goal")["node"]["id"]
+        opt = sdk.create_entity("object", "Op false option", objectKind="core:Project")["node"]["id"]
+        claim = sdk.create_entity("point", "Op false claim", status="live")["node"]["id"]
+    finally:
+        sdk.close()
+
+    for predicate, (src, dst) in (
+        ("supports", (claim, opt)),
+        ("refutes", (claim, opt)),
+        ("mutuallySupportive", (goal, opt)),
+        ("mutuallyExclusive", (goal, opt)),
+        ("coherence", (goal, opt)),
+    ):
+        resp = client.post(
+            "/v1/relations/link",
+            json={"from_id": src, "to_id": dst, "predicate": predicate, "operator": False},
+        )
+        assert resp.status_code == 422, (predicate, resp.text)

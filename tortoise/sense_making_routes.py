@@ -662,23 +662,27 @@ async def get_indicator_feeds(
             op="sense_making.feeds.connectors",
         ) or []
 
-    manifest_connectors: dict[str, Any] = {}
-    try:
-        import yaml
+    def _build_catalog() -> list[dict[str, Any]]:
+        manifest_connectors: dict[str, Any] = {}
+        try:
+            import yaml
 
-        parsed = yaml.safe_load(_MANIFEST_PATH.read_text()) or {}
-        manifest_connectors = dict(parsed.get("connectors") or {})
-    except Exception:
-        manifest_connectors = {}
+            parsed = yaml.safe_load(_MANIFEST_PATH.read_text()) or {}
+            manifest_connectors = dict(parsed.get("connectors") or {})
+        except Exception:
+            manifest_connectors = {}
 
-    catalog: list[dict[str, Any]] = []
-    for key in sorted(demand_tile_inventory()):
-        meta = manifest_connectors.get(key) if isinstance(manifest_connectors.get(key), dict) else {}
-        catalog.append({
-            "key": key,
-            "name": str(meta.get("name") or key.replace("_", " ").title()),
-            "active": bool(meta.get("active", False)),
-        })
+        out: list[dict[str, Any]] = []
+        for key in sorted(demand_tile_inventory()):
+            meta = manifest_connectors.get(key) if isinstance(manifest_connectors.get(key), dict) else {}
+            out.append({
+                "key": key,
+                "name": str(meta.get("name") or key.replace("_", " ").title()),
+                "active": bool(meta.get("active", False)),
+            })
+        return out
+
+    catalog = await ha._cp_offload(_build_catalog, op="sense_making.feeds.catalog") or []
 
     return {"connected": connected, "catalog": catalog}
 
@@ -793,7 +797,16 @@ async def post_relations_link(
             declared_direction=declared_direction,
         )
 
-    # Never accept parameters the selected writer cannot record.
+    # Never accept parameters the selected writer cannot record. These predicates
+    # are always operator-mediated, so an explicit operator=False is refused
+    # rather than silently overruled by the writer.
+    if req.operator is False and pred in (
+        "coherence", "mutuallySupportive", "mutuallyExclusive", "supports", "refutes"
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Relation {pred!r} is operator-mediated; operator=False is not supported.",
+        )
     if pred == "coherence":
         if req.confidence is not None or req.weight is not None:
             raise HTTPException(status_code=422, detail="Coherence relations do not accept confidence or weight.")
@@ -1240,7 +1253,7 @@ async def post_promote_entity(
             None,
         )
 
-    return await _run_write(request, scoped_org, _do, op="sense_making.entity_promote")
+    return await _run_write(request, scoped_org, _do, op="sense_making.entity_promote", check_limit=True)
 
 
 @router.post("/sense-making/entities/{entity_id}/retract")
