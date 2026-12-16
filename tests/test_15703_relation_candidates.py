@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+
 import pytest
 
 
@@ -15,8 +16,8 @@ class _DenySetPolicy:
 
 
 def test_relation_candidates_module_auth_free_and_ro_query_only():
-    from tortoise.__all__ import __all__ as sdk_all
     from tortoise import relation_candidates
+    from tortoise.__all__ import __all__ as sdk_all
 
     src = Path(relation_candidates.__file__).read_text()
     tree = ast.parse(src)
@@ -31,9 +32,14 @@ def test_relation_candidates_module_auth_free_and_ro_query_only():
     assert not (imported & forbidden)
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr == "query" and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "g":
-                pytest.fail("relation_candidates.py must use .g.ro_query(...), never .g.query(...)")
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "query"
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == "g"
+        ):
+            pytest.fail("relation_candidates.py must use .g.ro_query(...), never .g.query(...)")
 
     assert len(sdk_all) == 40
 
@@ -144,7 +150,7 @@ def test_claim_to_claim_meanings_three_mechanism_and_serves_depends_on_suppressi
 def test_edge_mitigation_mode_uses_weights_ladder_and_visibility_fails_closed(sdk_factory):
     sdk = sdk_factory()
     try:
-        from tortoise.relation_candidates import legal_relation_candidates, suggest_relation
+        from tortoise.relation_candidates import legal_relation_candidates
         from tortoise.sense_making import SenseMakingNotFoundError
         from tortoise.weights import MITIGATION_MODULATOR_LADDER
 

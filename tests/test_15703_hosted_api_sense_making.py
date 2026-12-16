@@ -1,23 +1,21 @@
 """Task 3 tests (#15703): hosted sense-making router, auth seam, async offload, & write lifecycle."""
 from __future__ import annotations
 
+import contextlib
 import os
-from pathlib import Path
-import time
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
-from tortoise.goal_judgement import Target, judge_and_record
+import tortoise.hosted_api as ha
 from tortoise.hosted_api import (
     TortoiseSDK,
     app,
     get_current_org_session_ungated,
 )
-import tortoise.hosted_api as ha
 
 
 def _base_org(
@@ -91,10 +89,8 @@ def sense_making_client(tmp_path, monkeypatch):
         for ns in list(ha._FALLBACK_KEEPALIVE):
             anchor = ha._FALLBACK_KEEPALIVE.pop(ns, None)
             if anchor is not None:
-                try:
+                with contextlib.suppress(Exception):
                     anchor.close()
-                except Exception:
-                    pass
 
 
 def test_role_scope_graph_lock_visibility_and_feeds(sense_making_client, monkeypatch):
@@ -424,6 +420,7 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
 @pytest.mark.anyio
 async def test_session_user_org_stamps_membership_role_in_place(monkeypatch):
     from starlette.requests import Request
+
     from tortoise import supabase_control
 
     class _FakeCP:
