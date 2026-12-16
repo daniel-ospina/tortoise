@@ -71,6 +71,26 @@ class _AliasKey(str):
         return str.__str__(self)
 
 
+class _HiddenDict(dict):
+    """A dict subclass that hides its entries from `iter`/`keys`/`items`.
+
+    The underlying table still holds the keys, and `json.dumps`/the fold still
+    read them; a guard that iterates the mapping via its overrides misses them.
+    """
+
+    def __iter__(self):
+        return iter(())
+
+    def keys(self):
+        return []
+
+    def items(self):
+        return []
+
+    def get(self, key, default=None):
+        return default
+
+
 def _indexer(transport: MockGitHubTransport) -> GitHubIndexer:
     return GitHubIndexer("fake-token", httpx_client=httpx.AsyncClient(transport=transport))
 
@@ -141,6 +161,16 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
         {_AliasKey("harmless", "event"): {
             _AliasKey("safe", "sourceObjectId"):
                 "github-issue-acme/repo1-7"}})
+    with pytest.raises(ValueError, match="sourceObjectId"):
+        _sanitize_props(_HiddenDict({"sourceObjectId":
+                                     "github-issue-acme/repo1-7"}))
+    with pytest.raises(ValueError, match="sourceObjectId"):
+        _sanitize_props({"event": _HiddenDict({
+            "sourceObjectId": "github-issue-acme/repo1-7"})})
+    assert _reject_server_managed_props(
+        _HiddenDict({"sourceObjectId": "github-issue-acme/repo1-7"}))
+    assert _reject_server_managed_props({"event": _HiddenDict({
+        "sourceObjectId": "github-issue-acme/repo1-7"})})
 
     from tortoise import mcp_server as mcp
     for result in (
@@ -158,6 +188,10 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             props={_AliasKey("harmless", "event"): {
                 _AliasKey("safe", "sourceObjectId"):
                     "github-issue-x-1"}}),
+        mcp.tortoise_create_event(
+            "probe", "github.issue.closed",
+            props={"event": _HiddenDict({
+                "sourceObjectId": "github-issue-x-1"})}),
         mcp.tortoise_create_object(
             "probe", "pm:issue", props={"sourceObjectId": "github-issue-x-1"}),
         mcp.tortoise_create_subject(
@@ -216,6 +250,13 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                  "sourceKind": "github_issue",
                  "sourceUrl": "https://github.com/acme/repo1/issues/99",
                  "sourceObjectId": victim}},
+            {"eventKind": "github.issue.closed",
+             "event": _HiddenDict({
+                 "id": "forge-sdk-event-hidden",
+                 "eventKind": "github.issue.closed",
+                 "sourceKind": "github_issue",
+                 "sourceUrl": "https://github.com/acme/repo1/issues/99",
+                 "sourceObjectId": victim})},
         )
         for i, attack in enumerate(attack_events):
             with pytest.raises(ValueError, match="sourceObjectId"):
@@ -272,6 +313,12 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                     "id": "e",
                     _AliasKey("safe", "sourceObjectId"): victim},
             }]})
+        with pytest.raises(BundleValidationError, match="sourceObjectId"):
+            sdk._ingest({"entities": [{
+                "type": "event", "name": "E", "eventKind": "x",
+                "event": _HiddenDict({
+                    "id": "e", "sourceObjectId": victim}),
+            }]})
 
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
         api = EventAPI(
@@ -297,6 +344,23 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                     "eventKind": "github.issue.closed",
                     "subject": "issue:x#1", "object": "decoy#1",
                     "sourceObjectId": victim})
+        with pytest.raises(ValueError, match="sourceObjectId"):
+            api.add_event(
+                "ev-forge-source-hidden", "github.issue.closed",
+                subject="issue:repo#1", object_name="repo#1",
+                event=_HiddenDict({
+                    "id": "ev-forge-source-hidden",
+                    "eventKind": "github.issue.closed",
+                    "sourceKind": "github_issue",
+                    "sourceUrl": "https://github.com/acme/repo1/issues/99",
+                    "sourceObjectId": victim}))
+        with pytest.raises(ValueError, match="sourceObjectId"):
+            api.emit_belief(
+                "EventRecorded", event=_HiddenDict({
+                    "id": "ev-forge-source-hidden-belief",
+                    "eventKind": "github.issue.closed",
+                    "subject": "issue:x#1", "object": "decoy#1",
+                    "sourceObjectId": victim}))
 
         # None of the refused caller attempts produced a forged reference edge.
         assert proj.g.query(

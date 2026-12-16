@@ -5079,8 +5079,15 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
     # ⛔ Use the UNDERLYING string of a `str` subclass: a subclass can
     # override `__hash__`/`__eq__` so set membership misses while JSON
     # serializes the plain key the fold then reads.
+    # Iterate the underlying table (`dict.items`) so a dict subclass hiding
+    # entries from __iter__/keys cannot slip them past this boundary while
+    # JSON still serializes them (#16527 review round 5).
+    def _items(mapping):
+        return (dict.items(mapping) if isinstance(mapping, dict)
+                else getattr(mapping, "items", lambda: ())())
+
     bad = set()
-    for k in (props or {}):
+    for k, _ in _items(props or {}):
         if not isinstance(k, str):
             continue
         text = str.__str__(k)
@@ -5100,7 +5107,7 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
     # coordinates stay refused there (only those two, not every entity-agnostic
     # managed name, to avoid over-blocking a legitimate nested event `id`).
     # Scan every key that can be read as `event` — including eq/hash aliases.
-    for event_key, nested_event in (props or {}).items():
+    for event_key, nested_event in _items(props or {}):
         if not _key_matches(event_key, "event"):
             continue
         if type(event_key) is not str:
@@ -5108,7 +5115,7 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
         if not isinstance(nested_event, dict):
             continue
         for coord in ("targetObjectId", "sourceObjectId"):
-            if any(_key_matches(k, coord) for k in nested_event):
+            if any(_key_matches(k, coord) for k, _ in _items(nested_event)):
                 bad.add(coord)
     if not bad:
         return None

@@ -9869,6 +9869,18 @@ def _is_real_number(value) -> bool:
     return True
 
 
+def _raw_items(mapping):
+    """Items of a mapping, bypassing a `dict` subclass's `__iter__`/`keys`.
+
+    A `dict` subclass can override `__iter__`/`keys`/`items` to hide entries
+    that its underlying table still holds and that `json.dumps`/the fold still
+    read (#16527 review round 5). `dict.items(obj)` reads the underlying table.
+    """
+    if isinstance(mapping, dict):
+        return dict.items(mapping)
+    return mapping.items()
+
+
 def _key_matches(key, name: str) -> bool:
     """True when a dict key can be *read as* `name` by the fold's dict lookup.
 
@@ -9909,13 +9921,14 @@ def _refuse_connector_coords_in_event_maps(props: dict) -> None:
     """
     if not isinstance(props, dict):
         return
-    for _event_key, _nested in props.items():
+    for _event_key, _nested in _raw_items(props):
         if not _key_matches(_event_key, "event"):
             continue
         if not isinstance(_nested, dict):
             continue
         for _coord in ("targetObjectId", "sourceObjectId"):
-            if any(_key_matches(_k, _coord) for _k in _nested):
+            if any(_key_matches(_k, _coord)
+                   for _k, _ in _raw_items(_nested)):
                 raise ValueError(
                     f"'{_coord}' is a server-managed connector replay "
                     "coordinate and cannot be set via props."
@@ -10041,7 +10054,11 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     absent ``status`` is the ordinary LIVE birth state and an absent
     ``goalState`` is no claim. See `_refuse_inconsistent_goal_ending`.
     """
-    props = dict(props)
+    # Materialise through the underlying table so a `dict` subclass that hides
+    # entries from `__iter__`/`keys` cannot present an empty bag to the guards
+    # while `json.dumps` still writes the hidden keys (#16527 review round 5).
+    props = ({k: v for k, v in dict.items(props)}
+             if isinstance(props, dict) else dict(props))
     _normalize_type_ids(props)
     # #2600: reserved actor keys are STRIP-AND-IGNORE (never a 4xx — the
     # server owns the actor). Pop BEFORE the reject checks below — the
@@ -11315,7 +11332,7 @@ def _item_prop_at_depth(item: dict, key: str, depth: int) -> tuple[bool, object]
         declares, value = _item_rendered_prop(cur, key)
         if declares:
             return True, value
-        cur = cur.get("props")
+        cur = dict.get(cur, "props")
     if not isinstance(cur, dict):
         return False, None
     return _item_rendered_prop(cur, key)
@@ -11339,7 +11356,7 @@ def _item_rendered_prop(scope: dict, key: str) -> tuple[bool, object]:
     from .live import _event_state_key_names
 
     found, value = False, None
-    for raw, candidate in scope.items():
+    for raw, candidate in _raw_items(scope):
         # ⛔ BOTH renderings, the same union the write door asks
         # (`_event_state_key_names`): Phase 1 reading one renderer while the door
         # reads two is how a rendered-alias `outdated` key was refused mid-write

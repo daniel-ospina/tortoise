@@ -841,7 +841,10 @@ def _refuse_non_str_keys(fields, channel: str) -> None:
             if id(node) in _seen:  # a self-referential payload cannot loop us
                 return
             _seen.add(id(node))
-            for key in node:
+            # `dict.items` reads the underlying table, so a `dict` subclass
+            # that hides entries from `__iter__`/`keys` is still walked and
+            # refused (#16527 review round 5).
+            for key, value in dict.items(node):
                 if type(key) is not str:
                     raise ValueError(
                         f"{channel} carries a key that is not an exact `str` "
@@ -855,7 +858,7 @@ def _refuse_non_str_keys(fields, channel: str) -> None:
                         f"reports ANY non-`str` key as one of its own (measured: "
                         f"`myCustomProp` called a RECORD-SHAPED journal payload), "
                         f"misnaming the problem (#11948). Pass plain `str` keys.")
-                _walk(node[key])
+                _walk(value)
         elif isinstance(node, (list, tuple)):
             for item in node:
                 _walk(item)
@@ -886,7 +889,9 @@ def _named_from_caller(keys, forbidden) -> list[str]:
     is refused by the value the encoder will write — the same rule this file
     already applies to the declared width ("exact type AND value").
     """
-    return sorted({str(k) for k in keys
+    _items = (dict.items(keys) if isinstance(keys, dict)
+              else ((k, None) for k in keys))
+    return sorted({str(k) for k, _ in _items
                    if type(k) is not str or k in forbidden})
 
 
@@ -943,7 +948,8 @@ def _refuse_uncallerable_record_keys(fields: dict, type_: str, channel: str) -> 
     # live channel for the SAME server-managed keys. One top-level-only check
     # was bypassable through `event={...}` (measured: a forged
     # `targetObjectId` inside `event` closed a victim Object).
-    _inner = fields.get("event") if isinstance(fields, dict) else None
+    _inner = (dict.get(fields, "event")
+              if isinstance(fields, dict) else None)
     if isinstance(_inner, dict):
         for _nested in _named_from_caller(_inner, _UNCALLERABLE_RECORD_KEYS):
             if _nested not in forged:
