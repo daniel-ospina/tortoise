@@ -336,7 +336,8 @@ def test_ambiguous_declared_plan_is_not_offered_as_writable(sdk_factory, monkeyp
     sdk = sdk_factory()
     try:
         import tortoise.relation_candidates as rc
-        from tortoise.relation_guards import PLAN_AMBIGUOUS, declared_write_plan as real_plan
+        from tortoise.relation_guards import PLAN_AMBIGUOUS
+        from tortoise.relation_guards import declared_write_plan as real_plan
 
         tranche = sdk.create_entity("object", "Ambiguous tranche", objectKind="venture:tranche")["node"]["id"]
         cond = sdk.create_entity("object", "Ambiguous condition", objectKind="venture:condition")["node"]["id"]
