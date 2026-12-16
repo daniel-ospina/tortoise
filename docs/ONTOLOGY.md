@@ -1,17 +1,17 @@
 ---
-title: "Tortoise — Canonical Ontology v3.45"
+title: "Tortoise — Canonical Ontology v3.47"
 type: data
 domain: data
 status: live
 created: 2026-08-05
-updated: 2026-12-12
+updated: 2026-12-16
 ownedBy: epistemic-team
 aboutSubjects: epistemic-team
 aboutObjects: tortoise
 doc_status: live
 ---
 
-# Tortoise — Canonical Ontology v3.46
+# Tortoise — Canonical Ontology v3.47
 
 > **Status:** LIVE — canonical. Co-located with the code it governs (tortoise repo).
 > **Supersedes:** ONTOLOGY_v2.5.md (eldato repo, deprecated).
@@ -59,7 +59,7 @@ Each layer answers a different question. All four are live mechanisms.
 | Layer | Question | Entity | How it works |
 |-------|----------|--------|--------------|
 | **Semantic** | Who/what exists? | Subject, Object, Source (**incl. documents**) | Nouns. Standing structural relations (ownedBy, memberOf, hasPart) via plain edges. |
-| **Epistemic** | What do we believe and why? | Point, Operator (IMPL/NAND + label + EP confidence), and the epistemic targets `:Subject`/`:Object`/`:Event` | Operators connect epistemic targets (`:Point`, `:Subject`, `:Object`, `:Event`); the write path admits all four and EP propagates across them (§8 OVERRIDES). Belief strength = EP confidence. **`MITIGATES` is not an operator kind**: a mitigation is a Point attached to the operator bridge whose bearing it modulates (§3.9) — a modulation of relevance, not a peer operator. |
+| **Epistemic** | What do we believe and why? | Point, Operator (IMPL/NAND/coherence + label + EP confidence), and the epistemic targets `:Subject`/`:Object`/`:Event` | Operators connect epistemic targets (`:Point`, `:Subject`, `:Object`, `:Event`); the write path admits all four and EP propagates across them (§8). Belief strength = EP confidence. A **relevance modifier** is not a peer operator kind: it is a Point attached to an operator bridge whose bearing it raises or lowers (§3.9). |
 | **Episodic** | What happened when? | Event | Verbs. Append-only, timestamped. Reified middle node: (Subject)-[performs]->(Event)-[produces]->(Object). |
 | **Procedural** | What is the current state of work? | Event + folded Object status | **`Object.status` is a write-through cache of lifecycle events** — the event stream is the reconstruction source and the property is a performance cache, folded keep-first per Object. A kind that declares a lifecycle OWNS its state: the built-in connector fold does not apply to it (namespace dispatch on `ns:kind`). |
 
@@ -68,10 +68,10 @@ Each layer answers a different question. All four are live mechanisms.
 The record is three layers, and confidence is derived, never stored on the state:
 
 - **State** — Objects/options carry their lifecycle (promoted/deprecated/superseded; the episodic events are the truth, status is a fold cache over them) and their **confidence**, derived at read time from the attached Points' EP confidence (§11).
-- **Points** — the logic: `statement` is the only extraction point kind. Points connect to the state they argue about (`aboutObject`); the IMPL/NAND **operators** among them move the object's confidence. **A mitigation is not a third operator kind**: it is a Point attached to the operator bridge whose **bearing** it modulates — `(op {is_operator:true})-[:mitigated_by]->(m)` — so effective weight is `w_eff = w × m`, `m` a signed modulator whose neutral is exactly `1.0` (§3.9).
+- **Points** — the logic: `statement` is the only extraction point kind. Points connect to the state they argue about (`aboutObject`); the `IMPL`/`NAND`/`coherence` **operators** among them move the object's confidence. A **relevance modifier** is not a peer operator kind: it is a Point attached to an operator bridge whose **bearing** it raises or lowers — so effective weight is `w_eff = w × m`, where `m` is a signed modifier whose neutral is exact `1.0` (§3.9).
 - **Events** — what happened, for context: occurrences AND the **decision-as-event** (`eventKind: decision`). The graph says *"this state is based on these reasons"* — never *"this decision was made because of these reasons"*. Decisions stay a timeline, never first-class Points.
 
-⛔ **`m` reads the mitigation's own confidence, and that is not the same thing as the mitigation contributing confidence.** The mitigation sends no EP message and never enters the operator's potential; it READS its own EP confidence as an **attenuation scale** on its declared effect (`ε = clamp(2 × confidence, 0, 1)`, so an untouched 0.5 gives the full effect, a doubted premise pulls it toward neutral, and a refuted one to exactly 1.0). The mitigation's Beta prior says how much the REASON is believed; `m` says how much of the declared modulation that belief licenses. Neither is fused into the other, and a boost can never be manufactured out of the reason's confidence alone.
+**`m` reads the relevance modifier's own confidence to raise or lower the link's weight, rather than pushing confidence onto the linked claims directly.** A relevance modifier Point only raises (`> 1.0`) or lowers (`< 1.0`) the link's weight and does not count as one of the link's claim endpoints; its own confidence scales how much of its declared modification applies across `[0, 1]` (`0.0` disproven ⇒ exact neutral `1.0`; `0.5` unargued ⇒ partial effect; higher confidence ⇒ stronger effect up to the declared grade). The modifier Point's prior expresses belief in the reason itself; `m` expresses how much relevance adjustment that belief licenses.
 
 **What the extractor emits is an inventory of LAYERS, not point kinds:** `statement` Points, `:Event` nodes, `:Object` nodes, `:Subject` nodes and `:Source` nodes (a document is a `:Source`, §4.4), plus the lifecycle writes on Objects.
 
@@ -235,16 +235,19 @@ wasDerivedFrom, consideredIn, selectedIn
 
 **It carries no epistemic weight, by decision (#5025, owner ruling).** Nothing that computes confidence may read it: it must not be traversed when support is propagated, and it must not be traversed when the system weighs source trust. Its symmetry, non-transitivity and hierarchy-disjointness follow the SKOS Reference, and they are **declared, not machine-enforced** — `create_edge` applies no logic for `related`. On supersession and replay, `related` is neither transferred nor resurrected (absent from both `DERIVABLE_STRUCTURAL_RELS` and `SUPERSEDE_STRUCTURAL_RELS`). Where relevance is expressed, it is on the **operator** (an IMPL/NAND attached to the operator's node), matching the AIF `RA-node` shape — illustrative, not authoritative. Plain support or contradiction between two claims may also be an operator-less direct `IMPL`/`NAND` edge (§8).
 
-**`mitigated_by`** is written only by `mitigate_operator`: `(op:Point {is_operator:true})-[:mitigated_by]->(m:Point)`, with the mitigation Point back-linking `-[:IMPL]->` the operator. A mitigation edge from a non-operator violates the ontology — no EP factor reads it, so such an edge is dead structure, and generic `create_edge` cannot write the predicate (its allowlist is the set above).
+**Relevance modifiers** attach only to operators (`(op:Point {is_operator:true})-[:mitigated_by]->(m:Point)`): attaching a relevance modifier to a non-operator violates the ontology, and generic `create_edge` cannot write it.
 
-**Modulator semantics — a mitigation is a signed modulator of the operator's relevance:** `w_eff = w × m`, with baseline **`m = 1.0` EXACTLY neutral**, `m < 1` lowering the link's relevance and `m > 1` raising it.
+**Relevance modifier semantics — a signed modifier of an operator's bearing:** `w_eff = w × m`, with baseline **`m = 1.0` exact neutral**, `m < 1` lowering the link's relevance and `m > 1` raising it.
 
 ```text
 charge='decrease'   slight ×0.80 · moderate ×0.625 · strong ×0.50 · decisive ×0.10
 charge='increase'   slight ×1.25 · moderate ×1.60  · strong ×2.00 · decisive — REFUSED
 ```
 
-The declared pair is stored as `mitigation_charge` / `mitigation_magnitude`; the ladder is GEOMETRIC, so equal grades are equal and opposite in log space (±0.223 / ±0.470 / ±0.693). The extremes are asymmetric on purpose: relevance has a floor (zero bearing) and no ceiling above "fully bearing", so `increase × decisive` has **no valid cell** and the write doors refuse it. The effect is applied AFTER the structural derivation and its clamp, then re-clamped to the band-expanded ceiling. Several mitigations on one operator never stack: the strongest DISPLACEMENT (`max |ln m|`) governs, and on a tie the down side wins. An undeclared `mitigate` write defaults to `decrease × moderate` (`×0.625`). A new write declaring a `charge` + `magnitude` pair also stores `mitigation_strength` as its derived down-only projection so a strength-only reader never mistakes a boost for a dampening. Legacy `mitigation_strength` rows read as `decrease` at the nearest ladder step (`s ≤ 0.293 ⇒ slight`, `≤ 0.441 ⇒ moderate`, else `strong`, never `decisive`), keep the raw number as `legacy_strength`, and receive the same confidence-attenuation scale `ε = clamp(2 × confidence, 0, 1)` as declared pairs (§2). The declaration is not how true the reason is and is never fused into the mitigation Point's own Beta prior.
+- **Geometric symmetry & extremes:** Equal grades are reciprocals in log space (`±0.223 / ±0.470 / ±0.693`). Relevance has a floor (zero bearing) and no ceiling above fully bearing, so `increase × decisive` has no valid cell and is refused at write doors. Undeclared writes default to `decrease × moderate`.
+- **Multiplicity & symmetric cancellation:** An operator may carry multiple distinct live relevance modifiers (both increasing and decreasing relevance). Opposing relevance modifiers combine symmetrically in log space so equally strong "more relevant" and "less relevant" arguments cancel cleanly to neutral (`1.0`). Stacking in the same direction is smoothly bounded within `[0.10, 2.00]`.
+- **Confidence scaling:** Each relevance modifier's effective adjustment scales smoothly with its own EP confidence across `[0, 1]` (§2). A fresh unsourced relevance modifier Point starts at the universal `50%` neutral default (§5); its declared grade adjusts the operator's weight and is never fused into the modifier Point's own prior.
+- **Ordering:** The combined modifier is applied after structural weight derivation and its clamp, then bounded by the modifier-expanded range.
 
 ---
 
@@ -692,6 +695,8 @@ T0 (meta-analysis), T1 (peer-reviewed), T2 (expert), T3 (anecdotal), T4 (unverif
 ```
 
 > `sourceKind` is the extensible source TYPE vocabulary — pack-declared kinds resolve to a tier ONLY via explicit registration or an explicit `credibilityTier` assignment; **unknown kinds stay neutral** (no inheritance). Connector kinds register explicitly neutral, so connector Source materialization never alters EP inheritance. The Beta-prior mapping (T0=(10,1), T1=(5,1), T2=(3,1), T3=(2,1), T4=(1.1,1)) is the validated model. **Expansion-pack kinds live in the packs, not here.** The meeting-capture kinds (`meeting_transcript` raw/first-hand, `meeting_minutes` structured/mediated) are registered source kinds, both **NEUTRAL** — operational captures sit outside the research-evidence ladder, so they inherit no tier; pack manifests may declare both in `extraction.sourceTypes` (the validator unions the registry). `sourceKind: agentSession` is a registered source-type VALUE (the four-node capture model's session Source carries it). Credibility-tier inheritance is keyed on **sourceKind**.
+>
+> **Universal unsourced default (`50%`):** Every claim, entity, decision option, or relevance modifier Point with no `:Source` and no arguments starts at exact `50%` (`Beta(1, 1)`), with no kind-specific baseline exceptions. The `T0`–`T4` source credibility ladder (`52%`–`91%`) applies strictly to claims backed by real `:Source` nodes, with diminishing returns across multiple sources so quality outweighs quantity.
 
 ### Response-Contract Vocabulary (why-layer)
 
@@ -798,37 +803,29 @@ A relationship operates on **three layers** — **mechanism + direction** (how i
 
 ### The three epistemic mechanisms — support, attack, coherence
 
-Every epistemic relation between two beliefs is exactly one of three mechanisms. The set is **closed**, and a pair carries **at most one**.
+Every epistemic relation between two beliefs uses one of three closed mechanisms: **support** (`IMPL`), **attack** (`NAND`), and **dependency / coherence** (`coherence`).
 
-| mechanism | asserts | behaviour | one-way | two-way |
+| Mechanism | Asserts | Belief behaviour | One-way (`->` / `<-`) | Two-way (`<->`) |
 |---|---|---|---|---|
-| **support** | this is evidence for that | raises the other where it sits above it, and **lowers it where it sits below** (difference coupling) | A is evidence for B | each is evidence for the other |
-| **attack** | this counts against that | lowers the other, **never raises it** | A counts against B | mutually exclusive |
-| **coherence** | A is a necessary condition for B | an unmet condition propagates **loss** to the dependent; a met one never raises either side | A is necessary for B (A falls ⇒ B falls) | both directions of necessity, priced in the stated order |
+| **support** (`IMPL`) | this is evidence for that | **Lifts only.** Any supporter above `0%` lifts its target (stronger supporters lift more); weakening or disproving a supporter only removes its lift and **never lowers** the target below its baseline. | A supports B | A and B independently reinforce each other |
+| **attack** (`NAND`) | this counts against that | **Lowers only.** Exact symmetric dual of support: any attacker above `0%` lowers its target (stronger attackers lower more); disproving an attacker removes its penalty and **never lifts** the target. Equal support and attack cancel cleanly. | A refutes B | Mutually exclusive (choice sets) |
+| **coherence** (dependency) | this relies on / shares a fate with that | **Neutral at default `50%`** (no penalty for un-attacked dependencies). One-way prerequisite/part pulls the dependent **down** when weakened below `50%` and does not inflate at `≥50%`. Two-way mutual dependency converges neutrally from `50% ↔ 50%` (higher lifts, lower dampens). | Requirement → dependent (`dependsOn`, `hasPart`) | Mutually dependent (shared fate) |
 
-`IMPL` and `NAND` are the first two. **Coherence is the third**, and it is what a necessity meaning (`dependsOn`, `hasPart`) is asking for. Both are still written as `IMPL` on the operator-less direct-edge leg, because a bare edge carries its mechanism as its EDGE TYPE and there are two (`IMPL`, `NAND`); coherence is reachable there as an **operator** (`create_operator(op_type="coherence")`).
+**Direction is the sole flow axis:** `->` flows from source to target, `<-` from target to source, `<->` both ways, and `-` carries no belief transfer. For one-way `coherence`, direction selects which end is the requirement (`->` = first input required for second; `<-` = second input required for first — the direction of `A dependsOn B` and `Whole hasPart Part`).
 
-⛔ **Coherence is not "they move together".** On `phi_coherence` the dependent never rises because of this factor — only a necessary condition failing drags it down, which is the directed asymmetry that makes the third mechanism worth having.
+**Pair coexistence:** Support (`IMPL`) and Attack (`NAND`) on the exact same pair are mutually contradictory and **refused**. Support and Dependency (`coherence`) are orthogonal dimensions and **may coexist on the same pair**, each independently carrying its own relevance modifiers (for example, a key deal can both support a revenue goal and act as a dependency whose downside risk is modified separately).
 
-⛔ **Support can lower, and that is not a bug.** `phi_impl` couples the two beliefs by their difference, so a source sitting BELOW its target pulls the target down. The direction flag decides WHO receives a message, never the sign of the transfer.
-
-**Direction is the only flag:** it says how far an assertion reaches, not what it means. Two-way attack *is* mutual exclusivity; for coherence it selects which input is the necessary condition (`->` = first, `<-` = second).
-
-**Why closed.** Support and coherence agree while everything rises and diverge elsewhere: mutual support inflates a well-evidenced pair (two reports of ONE fact are not two pieces of evidence), coherence does not. Both on one pair silently over-states confidence, and the over-statement is invisible because it looks like strong support. The set is closed so that state is unwritable: `create_operator` and `create_direct_edge` each refuse a MIXED pair — an operator beside a bare edge of the other mechanism, in either write order — over live AND draft operators.
-
-**The residual, stated rather than implied:** two BARE edges of different types on one pair (`:IMPL` beside `:NAND`) are still writable. They do not share a message slot (a slot is keyed to an actual edge), and the cost of leaving them writable is the same one the refusal exists to prevent: two factors pricing one pair with different functional forms. They are retained only because refusing them changes a shape the engine has always allowed. That shape needs the operator-less `relation` route: a connection that carries `operator` writes an OPERATOR on every route, and an operator that shares a **PRICED PAIR** with any existing mechanism — bare or operator — is refused, including through ingest, whose Phase 1 reports the refusal as a `violations` entry instead of raising mid-bundle. "Priced pair" is the unit the FACTOR prices, not the endpoint set: `IMPL` is a STAR (`inputs[0]` → every other input), so its TARGETS never price each other; a `NAND` or `coherence` whose direction flows both ways prices a clique. Not covered here: `EventAPI.add_operator` (IMPL/NAND only, so the third mechanism is unreachable there) and the projection's own edge fold.
+**Mutual exclusion at scale:** A `mutuallyExclusive` choice set reduces to mutual `NAND` for two options and scales fairly across larger sets so adding unargued filler options cannot crush a clearly supported winner below `50%`, while disproven (`0%`) options exert zero drag.
 
 ### Reification rule — when an edge gets an operator
 
-**An edge carries an operator iff it needs mitigation, or is an epistemic support/contradict between epistemic nodes (any of `:Point`, `:Subject`, `:Object`, `:Event`).** The operator node itself is always a `:Point {is_operator:true}`; its children/targets may carry any of the four labels. All other edges stay plain and carry confidence as an edge attribute.
-
-> **OVERRIDES:** the pre-#7813 "Point→Event operators are write-only, no EP propagation" rule — confidence propagates across `:Point`/`:Subject`/`:Object`/`:Event`, so an Event target is epistemic and propagates.
+**An edge carries an operator iff it needs a relevance modifier, or is an epistemic relation (`IMPL`/`NAND`/`coherence`) between epistemic nodes (any of `:Point`, `:Subject`, `:Object`, `:Event`).** The operator node itself is always a `:Point {is_operator:true}`; its children/targets may carry any of the four labels. All other edges stay plain and carry confidence as an edge attribute.
 
 | Edge | Operator? | Confidence |
 |---|---|---|
-| Support / contradict (IMPL/NAND) between epistemic nodes | **Yes** | EP over the IMPL/NAND edge |
-| Any edge needing mitigation (+/− relevance) | **Yes** — mitigations attach to the operator | EP over IMPL/NAND |
-| Structural edge without mitigation (about\*, performs/produces/access, memberOf/ownedBy, provenance) | **No** — plain edge | confidence edge attribute |
+| Support / attack / dependency (`IMPL`/`NAND`/`coherence`) between epistemic nodes | **Yes** | EP over the operator edge |
+| Any edge carrying a relevance modifier (+/− bearing) | **Yes** — relevance modifiers attach to the operator | EP over the operator edge |
+| Structural edge without relevance modifier (about\*, performs/produces/access, memberOf/ownedBy, provenance) | **No** — plain edge | confidence edge attribute |
 | `related` — the neutral association edge (§3.9) | **No** — plain edge | **none** — evidence-free by construction; no belief path may read it |
 | SKOS taxonomy edges (`HAS_KIND`, `HAS_GENRE`, `TAGGED`, `BROADER`, `RELATED`, `EXACT_MATCH`) | **No** — taxonomy edge | **none** — strictly EP-inert; classification and topic topology never emit or absorb belief confidence |
 
@@ -837,14 +834,14 @@ Every epistemic relation between two beliefs is exactly one of three mechanisms.
 - **Operator-less propagation:** an IMPL/NAND edge may be direct between any two plain epistemic nodes (no operator); EP propagates over it the same way.
 - **Direction:** four values, **recorded on the write** — `->`, `<-`, `<->`, `-` — on the operator node when present, else on the edge. EP reads the operator first, falling back to the edge.
 - **Direction comes from semantics.** Each semantics value carries a direction and the authoring path resolves and records it; a caller supplies the meaning and need not state a direction. The recorded direction is authoritative, with the basis recorded on the operator (`explicit` / `semantics` / `default`).
-- **Lazy promotion:** a plain edge gains an operator only when mitigation becomes needed.
+- **Lazy promotion:** a plain edge gains an operator only when a relevance modifier becomes needed.
 
-Operator-mediated case (support/contradict, with mitigation anchor):
+Operator-mediated case (support/attack/dependency, with relevance modifier anchor):
 
 ```text
 Semantic:   (Feature) ──[addresses]──→ (CustomerNeed)    ← operator.label
 Epistemic:        ↑ IMPL, confidence: 0.85               ← EP propagation
-Operator:      (op-123)                                   ← mitigation anchor
+Operator:      (op-123)                                   ← relevance modifier anchor
 ```
 
 | Layer | Where | What |
@@ -852,8 +849,8 @@ Operator:      (op-123)                                   ← mitigation anchor
 | **Mechanism + direction** | operator (`IMPL`/`NAND`/`coherence`) + the recorded direction | How it acts, and which way it runs: `->` `<-` `<->` `-` |
 | **Semantics** | `semantics` field | The meaning: `addresses`, `supports`, `mutuallySupportive`, `mutuallyExclusive`, `refutes`, `causes`, `produces`, `hasPart`, `dependsOn`, `transacts`, `related`, `ownedBy`, `managedBy`, `realises`, `serves`, `access` |
 | **Predicate + tags** | `operator.label` | The specific verb: `fixes`, `implements`, `deploysTo`, `bearsOn`… plus an optional free tag/note |
-| Epistemic | IMPL/NAND edges | Confidence via EP (0-1 continuum) |
-| Operator | Point (`is_operator:true`) | Mitigation target |
+| Epistemic | operator / epistemic edges | Confidence via EP (0-1 continuum) |
+| Operator | Point (`is_operator:true`) | Relevance modifier target |
 
 ### The semantics vocabulary (Layer 2)
 
@@ -866,10 +863,10 @@ Operator:      (op-123)                                   ← mitigation anchor
 | `refutes` | NAND | `->` | Negative evidence, one way — the directed attack: the attacker's truth penalizes the target, with no back-pressure. |
 | `mutuallySupportive` | IMPL | `<->` | Each end reinforces the other. |
 | `mutuallyExclusive` | NAND | `<->` | They rule each other out — a mutual restatement. |
-| `hasPart` | IMPL | `<->` | Composition — the whole REQUIRES its parts, so a part failing should lower the whole and a part being present must not inflate it. The mechanism column declares `IMPL` because that is what the bare-edge leg writes, and a bare edge carries its mechanism as its edge TYPE; the mechanism that prices necessity is `coherence`, which exists as an OPERATOR. ⚠️ Do not pair `semantics="hasPart"` with a `coherence` operator and expect silence: the validation disclosure compares the write against THIS map and will (correctly, about the map) report the mismatch. |
+| `hasPart` | `coherence` | `<-` | Composition — the whole requires its parts (`Whole hasPart Part`). Neutral when parts sit at default `50%` or above (never inflates the whole); pulls the whole down when a part is weakened below `50%`. |
 | `causes` | IMPL | `->` | *A brought B about* — **untyped, any kind to any kind**. ⛔ Not the same assertion as `produces`: W3C PROV states that generation does **not** assert a general causal relation. `causes` is the Layer-3-preferred spelling for a happening → the artifact it created, aligned to `schema:result` / `prov:wasGeneratedBy` (§3.8's structural Event→Object `produces` is a separate layer and does not conflict). |
 | `produces` | IMPL | `<-` | **Production, entity → entity** — *the TARGET brought the source into existence.* Direction `<-` because the declared edge is `asset → program` while production runs producer → product. ⛔ Not a rename of `causes`: a produced thing may be unrelated to the producer causally, and a cause need not produce anything. |
-| `dependsOn` | IMPL | `->` | **PREREQUISITE** — *the target must EXIST, or must have HAPPENED, for this to work.* ⛔ Not a generic "needs": provision is `serves` and use is `access`, and this one is requirement. One way: the dependent falls when the prerequisite is absent and is **not** raised by its presence, which is what `coherence` prices. This map declares `IMPL` for bare-edge carriage, and the same caveat as `hasPart` applies when pairing `semantics="dependsOn"` with a `coherence` operator. |
+| `dependsOn` | `coherence` | `<-` | **Prerequisite** — *the target must exist, or must have happened, for this to work* (`A dependsOn B`). Not a generic "needs": provision is `serves` and use is `access`, and this one is requirement. Neutral when the prerequisite sits at default `50%` or above; pulls the dependent down when the prerequisite is weakened below `50%`. |
 | `transacts` | — | `-` | A trade or exchange — association only; no confidence either way. |
 | `related` | — | `-` | The deliberately ambiguous generic association, kept rare. **OVERRIDES:** the common practice of typing every association — a deliberate owner ruling; no belief path reads it. |
 | `ownedBy` / `managedBy` | — | `->` | The core structural rows (§3.6) a pack may name as a relation's meaning. ⚠️ `ownedBy`'s `->` is only the DEFAULT: with its target left open a declaration carries the sense per edge. |
@@ -1043,7 +1040,7 @@ supersede_point / invalidate_point          (§3.1: mark old outdated:true,
 |----------|----------|
 | Ontology concept vs implementation detail? | **Derived behavior**, documented here; no new stored entity |
 | Dedicated edge type (DEPENDS_ON)? | **No** — reverse traversal of IMPL/NAND operators is sufficient; a stored DEPENDS_ON edge would duplicate structure and drift |
-| Representation of "potentially invalidated"? | **Elevated posterior variance** (v > 0.04 → contested), not a stored status — `outdated` is set only by an explicit terminalizing write, never auto-inferred, and does not identify a supersession (§4.7) |
+| Representation of "contested / potentially invalidated"? | **Active opposing conflict** — distinguishing fresh ignorance (unargued `50%`) from active debate (strong opposing arguments) — surfaced explicitly on retrieval and explanation (`why`) responses rather than firing false alarms on unargued claims. `outdated` is set only by an explicit terminalizing write (§4.7). |
 | Terminal claims' posterior after terminalization? | **Decay to vacuity** (0.5, posterior (1,1)) at the terminalizing write + rebuild fold — never a frozen pre-terminal posterior |
 | Interaction with CORRECTS? | CORRECTS is the *structural* replacement; cascading invalidation is the *belief-level* consequence — both fire from the same write |
 

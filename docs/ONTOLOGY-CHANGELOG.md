@@ -33,6 +33,17 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.47 (2026-12-16 — Holistic Epistemic Properties P1–P16: symmetric support/attack, neutral-at-50% dependency, cancelling relevance modifiers, universal 50% unsourced default, and retrieval conflict visibility — #16507, #16525, #15638, #12067, #15195):**
+>
+> **Owner approval of the exact changes:** Properties `P1`–`P16` (including `P13a–d`), the canonical terminology rename from "mitigation" to **relevance modifier**, and the exact `docs/ONTOLOGY.md` + `docs/ONTOLOGY-CHANGELOG.md` text were approved by Daniel Ospina on **2026-12-16** and relayed onto `#16507` (`comment-7778781489`), `#16525` (`comment-7778782147`), `#15638` (`comment-7778782815`), `#15195` (`comment-7778783476`), and `#12067` (`comment-7778784302`), pinned by the black-box behavioral test suite `tests/test_epistemic_properties.py`.
+>
+> **What changed in `ONTOLOGY.md` (and what it overrides):**
+> - **§8 Support & Attack (`#16507`, `#12067`):** **OVERRIDES** `#855` (`NAND_BASE_WEIGHT = 8.0`, `IMPL`-only fading boost, difference coupling) and the earlier `#12067` prose (*"Support can lower, and that is not a bug"*). Support (`IMPL`) now only lifts (disproven support removes its lift and never lowers below baseline) and is the exact symmetric dual of Attack (`NAND`) so equal pro and con cancel cleanly.
+> - **§8 Dependency / Coherence, `hasPart`, `dependsOn`, and Pair Coexistence (`#12067`, `#15195`):** **OVERRIDES** the `50%`-penalising coherence rule, the `IMPL` carriage on `hasPart`/`dependsOn`, the inverted `->` direction on `dependsOn`, and the blanket refusal of Support + Dependency on one pair. Default `50%` dependencies are neutral (no documentation penalty); one-way `hasPart`/`dependsOn` flow requirement → dependent (`<-`) and only drag down below `50%`; two-way `coherence` (`<->`) models mutual dependency converging from `50% ↔ 50%`; Support and Dependency may coexist on a pair with independent relevance modifiers (Support + Attack stays refused).
+> - **§2 & §3.9 Relevance Modifiers (`#15638`, `#14936`):** Adopts **relevance modifier** as the canonical bidirectional term (replacing downward-biased "mitigation" in ontology prose while retaining `mitigated_by` as storage carrier). **OVERRIDES** the 2026-12-09 non-cancelling `max |ln m|` down-tie-break stacking rule and the `0.5` confidence cap (`ε = clamp(2 × confidence, 0, 1)`). Operators allow multiple distinct relevance modifiers; equal opposing relevance modifiers cancel cleanly to `1.0×` with bounded same-side stacking; confidence scales smoothly across `[0, 1]`.
+> - **§5 Universal `50%` Default (`#16525`, `#16505`):** **OVERRIDES** `#2199` (`DECIDE_PART_KINDS` and `mitigate_operator` 75% defaults) and `#398` (2026-10-12 `AUTHOR_ASSERTION_WEAK_PC = 0.1` 52.4% unsourced-author bump). All unsourced claims, entities, decision options, and relevance modifiers start at exact `50%`; `T0–T4` stays strictly for real `:Source` nodes.
+> - **§10.5 Retrieval Visibility (`#16507`):** Contestedness distinguishes fresh `50%` ignorance from active opposing debate and is surfaced explicitly on retrieval / `why` outputs.
+
 > **Changelog v3.46 (2026-12-13 — DRAFT awaiting owner approval — Unified SKOS Taxonomy: `ConceptScheme`, `Concept`, Topic Concepts, Six Core Type Schemes, Pack Manifest Migration — #15705 / #15781 / #15782 / #15783 / #15784):**
 >
 > **Draft status:** Pending Daniel Ospina's explicit line-by-line approval of the exact `docs/ONTOLOGY.md` diff before un-drafting/merging.
