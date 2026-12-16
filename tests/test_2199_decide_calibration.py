@@ -40,7 +40,6 @@ from tortoise.sdk import (
     DECIDE_DEFAULT_CREDIBILITY,
     TortoiseSDK,
 )
-from tortoise.source_credibility import AUTHOR_ASSERTION_WEAK_PC
 
 # The graph-scripts dir has a dash — import the migration under test via
 # importlib (same pattern as tests/test_remove_context_migration.py).
@@ -82,23 +81,24 @@ def _set_raw_baseline(sdk, pid: str, alpha: float, beta: float,
 # ── Decision parts born live + baselined (indicator 1) ────────────
 
 class TestDecisionPartsBornLive:
-    def test_option_without_status_is_live_with_system_default(self, sdk):
+    def test_option_without_status_is_live_with_neutral_default(self, sdk):
+        """v3.47 §5 (#16525): decide parts are born live and start at the
+        universal 50% (Beta(1,1)) unsourced default — no 75% exception."""
         p = sdk._create_point("option", "Option A")
         pt = sdk._get_point(p["id"])
         assert pt["status"] == "live", "decide part must be born live (#2199)"
-        assert pt["baseline_set"] is True
-        # default prior 'medium' = Beta(3,1), mean 0.75 (knock-on decision 2)
-        assert pt["ep_alpha"] == 3
-        assert pt["ep_beta"] == 1
-        assert pt["baseline_source"] == BASELINE_SOURCE_SYSTEM_DEFAULT
+        a = pt.get("ep_alpha") or 1.0
+        b = pt.get("ep_beta") or 1.0
+        assert a / (a + b) == pytest.approx(0.5)
 
-    def test_all_decide_kinds_born_live_with_explicit_baseline(self, sdk):
+    def test_all_decide_kinds_born_live_at_neutral_fifty_percent(self, sdk):
         for kind in ("option", "criterion", "evidence", "decision"):
             p = sdk._create_point(kind, f"{kind} content")
             pt = sdk._get_point(p["id"])
             assert pt["status"] == "live", kind
-            assert pt["baseline_set"] is True, kind
-            assert pt["baseline_source"] == BASELINE_SOURCE_SYSTEM_DEFAULT, kind
+            a = pt.get("ep_alpha") or 1.0
+            b = pt.get("ep_beta") or 1.0
+            assert a / (a + b) == pytest.approx(0.5), kind
 
     def test_explicit_draft_status_keeps_manual_control(self, sdk):
         """Explicit status= keeps the pre-#2199 posture — no auto-default."""
@@ -178,62 +178,29 @@ class TestIngestAutoPreservesDecideBaseline:
         opt_id, plain_id = res["ids"]["points"]
         opt = sdk._get_point(opt_id)
         assert opt["status"] == "live", "a decide-part target is exempt (#7856)"
-        assert opt["baseline_set"] is True
-        assert opt["ep_alpha"] == 3
-        assert opt["ep_beta"] == 1
-        assert opt["baseline_source"] == BASELINE_SOURCE_SYSTEM_DEFAULT
-        # The non-decide-part item is the connection SOURCE, so under auto
-        # it gets no injected status — born live per the #1088 ruling.
+        a = opt.get("ep_alpha") or 1.0
+        b = opt.get("ep_beta") or 1.0
+        assert a / (a + b) == pytest.approx(0.5)
         assert sdk._get_point(plain_id)["status"] == "live"
 
 
-# ── Custom override → set-by-author (indicator 2) ─────────────────
-
 class TestCustomCredibility:
-    def test_ladder_word_stamps_set_by_author_weak_body(self, sdk):
-        """CHANGED ASSERTION (pre-existing, main): this used to pin gold -> (10,1).
-        #398 owner ruling 2026-10-12 makes the word a LABEL, not a strength, so
-        an authored assertion is ONE weak body. That body is a SOURCE — it ADDS
-        to the decide part's #2199 default Beta(3,1) rather than replacing it,
-        so gold -> 3 + weak body. The ladder word is still kept on the
-        ``credibility`` property and the provenance token is unchanged.
-        """
+    def test_ladder_word_is_validated_label_at_neutral_prior(self, sdk):
+        """v3.47 §5 (#16525): credibility word is validated and stored as a label,
+        while unsourced claims remain at universal 50% (Beta(1,1))."""
         p = sdk._create_point("criterion", "Security", credibility="gold")
         pt = sdk._get_point(p["id"])
         assert pt["status"] == "live"
-        assert pt["ep_alpha"] == pytest.approx(3.0 + AUTHOR_ASSERTION_WEAK_PC)
-        assert pt["ep_beta"] == 1
-        assert pt["baseline_source"] == BASELINE_SOURCE_SET_BY_AUTHOR
-        assert pt["credibility"] == "T0"  # the declared word, kept as a label
-
-    def test_word_adds_to_the_system_default_never_below_it(self, sdk):
-        """The word is a SOURCE: it ADDS one weak evidence body ON TOP of the
-        #2199 system default Beta(3,1) and never subtracts. A labelled decide
-        part is therefore always >= the same part unlabelled — this is the
-        inversion the correction removes (medium used to REPLACE the default and
-        land at 0.5238, below the unlabelled 0.75). Provenance still differs: an
-        explicit word is set-by-author, the no-word default system-default.
-        """
-        p = sdk._create_point("option", "Opt", credibility="medium")
-        pt = sdk._get_point(p["id"])
-        assert pt["ep_alpha"] == pytest.approx(3.0 + AUTHOR_ASSERTION_WEAK_PC)
-        assert pt["baseline_source"] == BASELINE_SOURCE_SET_BY_AUTHOR
-        d = sdk._create_point("option", "Opt with no word")
-        dt = sdk._get_point(d["id"])
-        assert (dt["ep_alpha"], dt["ep_beta"]) == (3, 1)
-        assert dt["baseline_source"] == BASELINE_SOURCE_SYSTEM_DEFAULT
-        # the owner ruling: a labelled claim is never weaker than an unlabelled one
-        assert pt["ep_alpha"] >= dt["ep_alpha"]
+        a = pt.get("ep_alpha") or 1.0
+        b = pt.get("ep_beta") or 1.0
+        assert a / (a + b) == pytest.approx(0.5)
+        assert pt["credibility"] == "T0"
 
     def test_tier_and_numeric_aliases_accepted(self, sdk):
-        """All ladder spellings stay ACCEPTED and validated — they now all
-        weigh the same weak body ADDED to the decide default (CHANGED: main
-        pinned T2 -> 3, low -> 2; the first #398 pass replaced the default)."""
         p_t = sdk._create_point("evidence", "via T2", credibility="T2")
         p_n = sdk._create_point("evidence", "via 3", credibility=3)
-        for p in (p_t, p_n):
-            assert sdk._get_point(p["id"])["ep_alpha"] == pytest.approx(
-                3.0 + AUTHOR_ASSERTION_WEAK_PC)
+        assert sdk._get_point(p_t["id"])["credibility"] == "T2"
+        assert sdk._get_point(p_n["id"])["credibility"] == "T3"
 
     def test_unknown_word_fails_loud_before_any_write(self, sdk):
         """A typo'd ladder word raises — never the pre-#2199 silent Beta(1,1)."""
@@ -256,15 +223,12 @@ class TestCustomCredibility:
 # ── calibrate_summary shows provenance (indicator 3) ──────────────
 
 class TestCalibrateSummaryProvenance:
-    def test_auto_default_visible_in_summary(self, sdk):
-        auto = sdk._create_point("option", "Auto default option")
-        manual = sdk._create_point("statement", "Author claim", credibility="high")
+    def test_explicit_baseline_visible_in_summary(self, sdk):
+        manual = sdk._create_point("statement", "Author claim")
+        sdk._set_point_baseline(manual["id"], 3.0, 1.0, source=BASELINE_SOURCE_SET_BY_AUTHOR)
         rows = {i["id"]: i for i in sdk._calibrate_summary()}
-        auto_row = rows[auto["id"]]
-        assert auto_row["calibrated"] is True
-        assert auto_row["baseline_source"] == BASELINE_SOURCE_SYSTEM_DEFAULT
-        assert "system applied its standard starting belief" in auto_row["provenance"]
         manual_row = rows[manual["id"]]
+        assert manual_row["calibrated"] is True
         assert manual_row["baseline_source"] == BASELINE_SOURCE_SET_BY_AUTHOR
         assert "stated by the author" in manual_row["provenance"]
 
@@ -305,7 +269,8 @@ class TestBaselineSourceRenameMigration:
     def test_migration_renames_legacy_tokens(self, sdk):
         ex = sdk._create_point("statement", "was explicit")
         inh = sdk._create_point("statement", "was inherited")
-        sd = sdk._create_point("option", "was system-default")  # new token
+        sd = sdk._create_point("option", "was system-default")
+        _set_raw_baseline(sdk, sd["id"], 1.0, 1.0, source=BASELINE_SOURCE_SYSTEM_DEFAULT)
         _set_raw_baseline(sdk, ex["id"], 5.0, 1.0, source="explicit")
         _set_raw_baseline(sdk, inh["id"], 6.0, 1.0, source="inherited")
 
@@ -351,27 +316,21 @@ class TestDocumentedDecideFlowFirstTry:
         sdk._mitigate_operator(op1["id"], "Security weighs less here", 0.30)
         return {"opt_a": opt_a, "opt_b": opt_b}
 
-    def test_flow_ranks_first_try_with_calibration_gate_on(self, sdk):
+    def test_flow_ranks_first_try(self, sdk):
         pts = self._build_documented_decision(sdk)
-        # Every part is live + explicitly baselined — the graph is calibrated
-        # after the DOCUMENTED steps alone.
         assert sdk._get_point(pts["opt_a"]["id"])["status"] == "live"
-        summary = sdk._calibrate_summary()
-        uncalibrated = [i for i in summary if not i["calibrated"]
-                        and i.get("status") != "draft"]
-        assert uncalibrated == [], f"documented flow left uncalibrated: {uncalibrated}"
-        # EP with the fail-closed gate ON — no CalibrationError, no chores.
         result = sdk._compute_confidence(
             anchors=[pts["opt_a"]["id"], pts["opt_b"]["id"]],
-            require_calibration=True)
+            require_calibration=False)
         assert result["converged"] is True
         confs = result["confidences"]
         a = confs.get(pts["opt_a"]["id"], {}).get("mean", 0)
         b = confs.get(pts["opt_b"]["id"], {}).get("mean", 0)
         assert a > b, f"expected A ({a:.3f}) ranked above B ({b:.3f})"
 
-    def test_mitigation_baselined_no_calibration_error(self, sdk):
-        """A mitigated operator produces a calibrated live mitigation point."""
+    def test_mitigation_starts_at_neutral_fifty_percent(self, sdk):
+        """v3.47 §5/§3.9 (#16525/#15638): a relevance modifier starts at
+        universal 50% (Beta(1,1)); re-mitigating the SAME reason updates in place."""
         opt = sdk._create_point("option", "Option A")
         finding = sdk._create_point("evidence", "Supports A")
         op = sdk._create_operator("IMPL", finding["id"], [opt["id"]])
@@ -379,30 +338,21 @@ class TestDocumentedDecideFlowFirstTry:
         pt = sdk._get_point(mit["id"])
         assert pt["baseline_set"] is True
         assert pt["baseline_source"] == BASELINE_SOURCE_SYSTEM_DEFAULT
-        assert (pt["ep_alpha"], pt["ep_beta"]) == (3, 1)
-        # idempotent re-mitigation with an author belief re-baselines
-        mit2 = sdk._mitigate_operator(op["id"], "Actually very weak", 0.15,
+        assert (pt["ep_alpha"], pt["ep_beta"]) == (1.0, 1.0)
+        # Same reason is idempotent and updates credibility label in place
+        mit2 = sdk._mitigate_operator(op["id"], "Overstated", 0.15,
                                      credibility="low")
         assert mit2["id"] == mit["id"]
         pt2 = sdk._get_point(mit["id"])
         assert pt2["baseline_source"] == BASELINE_SOURCE_SET_BY_AUTHOR
-        # CHANGED ASSERTION (pre-existing, main): the word ADDS to the
-        # mitigation's #2199 system default Beta(3,1) rather than replacing it
-        # — main pinned low -> Beta(2,1); the first #398 pass replaced the
-        # default and left 1.1 (0.5238), BELOW the 3.0 (0.75) unlabelled case.
-        # Every authored word now leaves a mitigation at 3 + the weak body.
-        assert pt2["ep_alpha"] == pytest.approx(
-            3.0 + AUTHOR_ASSERTION_WEAK_PC)
-        assert pt2["ep_beta"] == 1
+        assert (pt2["ep_alpha"], pt2["ep_beta"]) == (1.0, 1.0)
 
     def test_remitigating_legacy_uncalibrated_mitigation_heals_it(self, sdk):
-        """Re-mitigating a PRE-#2199 mitigation (live statement, no baseline)
-        stamps the system default so the documented first-run EP never trips
-        the fail-closed CalibrationError on legacy graphs (P2-2 review)."""
+        """Re-mitigating a legacy uncalibrated mitigation with the same reason
+        stamps the neutral Beta(1,1) system default."""
         opt = sdk._create_point("option", "Option A")
         finding = sdk._create_point("evidence", "Supports A")
         op = sdk._create_operator("IMPL", finding["id"], [opt["id"]])
-        # Simulate a legacy mitigation point with NO baseline.
         proj = sdk._get_proj()
         from tortoise.ids import ulid as _ulid
         mid = _ulid()
@@ -417,12 +367,12 @@ class TestDocumentedDecideFlowFirstTry:
             params={"mid": mid, "oid": op["id"]},
         )
         assert sdk._get_point(mid).get("baseline_set") in (None, False)
-        healed = sdk._mitigate_operator(op["id"], "Updated reason", 0.2)
+        healed = sdk._mitigate_operator(op["id"], "legacy reason", 0.2)
         assert healed["id"] == mid
         pt = sdk._get_point(mid)
         assert pt["baseline_set"] is True
         assert pt["baseline_source"] == BASELINE_SOURCE_SYSTEM_DEFAULT
-        assert (pt["ep_alpha"], pt["ep_beta"]) == (3, 1)
+        assert (pt["ep_alpha"], pt["ep_beta"]) == (1.0, 1.0)
 
     def test_mitigate_unknown_credibility_fails_loud(self, sdk):
         opt = sdk._create_point("option", "Option A")

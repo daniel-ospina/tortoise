@@ -128,12 +128,11 @@ class TestNANDCalibrationAtRealWeights:
         from tortoise.weights import compute_operator_weight
         sdk, claim_a_id, claim_b_id, op_id = ep_graph
 
-        # Pin the base weight (#855): a plain NAND must carry NAND_BASE_WEIGHT
-        # (8.0), not the generic 1.0 — this is the root-cause fix and must
-        # not regress.
+        # Unified base weight (#16507, ONTOLOGY v3.47): plain NAND carries
+        # OPERATOR_BASE_WEIGHT (4.0), matching IMPL for exact cancellation.
         proj = sdk._get_proj()
         w = compute_operator_weight(proj, op_id)
-        assert w == 8.0, f"Expected w=8.0 for plain NAND, got {w}"
+        assert w == 4.0, f"Expected w=4.0 for plain NAND, got {w}"
 
         result = sdk._compute_confidence(factors=[op_id])
         assert result["converged"], (
@@ -197,11 +196,10 @@ class TestNANDCalibrationAtRealWeights:
             params={"oid": op_id, "did": dummy["id"]},
         )
 
-        # Verify the weight: NAND base (8.0, #855) × 2.0 mitigation = 16,
-        # clamped to the [0.1, 10.0] range → 10.0.
+        # Verify the weight: unified base (4.0) × 2.0 nested-op factor = 8.0.
         from tortoise.weights import compute_operator_weight
         w = compute_operator_weight(proj, op_id)
-        assert w == 10.0, f"Expected w=10.0 for mitigated NAND, got {w}"
+        assert w == 8.0, f"Expected w=8.0 for operator-targeting NAND, got {w}"
 
         result = sdk._compute_confidence(factors=[op_id])
         assert result["converged"], (

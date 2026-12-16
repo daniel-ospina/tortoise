@@ -52,7 +52,6 @@ own tests and is deliberately untouched by this change.
 """
 
 import itertools
-import math
 import os
 import types
 import uuid
@@ -63,7 +62,6 @@ from tortoise.weights import (
     ANNOTATION_FACTOR_MAX,
     ANNOTATION_FACTOR_MIN,
     ANNOTATION_TERM_NEUTRAL,
-    NAND_BASE_WEIGHT,
     annotation_factor,
     compute_operator_weight,
 )
@@ -237,70 +235,30 @@ def _weight(op_type, rating, *, op_targets=1, mitigations=()):
 
 
 def test_the_documented_ceiling_absorbs_the_band_by_magnitude_not_direction():
-    """Pin the bounds the onboarding document states, on the real weight path.
+    """Unified base weight (4.0, #16507/v3.47) keeps the full [0.5x, 2.0x]
+    annotation band unclipped on ordinary IMPL and NAND ([2.0, 8.0] < 10.0),
+    while an operator-targeting operator (base 8.0) still hits the 10.0
+    structural ceiling on top ratings and respects the [0.1, 10.0] clamp."""
+    # Ordinary IMPL and NAND (unified base 4.0) both get the full [0.5x, 2.0x]
+    # annotation band unclipped: [2.0, 8.0].
+    for op_type in ("IMPL", "NAND"):
+        assert _weight(op_type, _rating(0.5), op_targets=0) == pytest.approx(4.0)
+        assert _weight(op_type, _rating(1.0), op_targets=0) == pytest.approx(8.0)
+        assert _weight(op_type, _rating(0.0), op_targets=0) == pytest.approx(2.0)
 
-    Failing state: the document's numbers and the engine disagree — someone
-    "fixes" either one alone. The prose claims, verbatim: full band on an
-    ordinary IMPL (base 1.0); on a plain NAND the gain is capped at 1.25×
-    while the dampening is exact; on an operator-targeting NAND the gain is
-    absorbed ENTIRELY and the dampening is compressed too, with 0.625 as the
-    factor threshold (16.0 × 0.625 = 10.0) and 8.0 the worst reachable weight.
+    # Operator-targeting operator (4.0 × 2.0 = 8.0): gain above 1.25× hits the
+    # 10.0 ceiling while dampening stays exact (8.0 × 0.5 = 4.0).
+    assert _weight("NAND", _rating(0.5), op_targets=1) == pytest.approx(8.0)
+    assert _weight("NAND", _rating(1.0), op_targets=1) == pytest.approx(CEILING)
+    assert _weight("NAND", _rating(0.0), op_targets=1) == pytest.approx(4.0)
 
-    Reachable: the real `compute_operator_weight`, fed the same row shape the
-    graph returns. Mutation (RED): move `w *= annotation_factor(...)` after the
-    clamp, drop the ×2 operator-targeting step, or change `NAND_BASE_WEIGHT`.
-    """
-    assert NAND_BASE_WEIGHT == 8.0, (
-        "the document's 8.0 → 16.0 → 10.0 arithmetic is derived from this base")
+    # Relevance modifier applies AFTER the structural clamp, scaled by ε(0.5)=0.5
+    # on unargued confidence: legacy 0.50 -> strong decrease 0.5^0.5.
+    assert _weight("NAND", _rating(1.0), op_targets=1, mitigations=(0.50,)) == pytest.approx(
+        CEILING * (0.5 ** 0.5)
+    )
 
-    # An ordinary IMPL (base 1.0, target NOT an operator) gets the band in
-    # FULL — both edges, unclipped.
-    assert _weight("IMPL", _rating(0.5), op_targets=0) == pytest.approx(1.0)
-    assert _weight("IMPL", _rating(1.0), op_targets=0) == pytest.approx(2.0)
-    assert _weight("IMPL", _rating(0.0), op_targets=0) == pytest.approx(0.5)
-
-    # A plain NAND (8.0): the GAIN is capped at 1.25× (16.0 → 10.0) while the
-    # dampening stays exact (4.0, no clamp).
-    assert _weight("NAND", _rating(1.0), op_targets=0) == pytest.approx(CEILING)
-    assert _weight("NAND", _rating(0.0), op_targets=0) == pytest.approx(4.0)
-
-    # An operator-targeting NAND: 8.0 × 2.0 = 16.0 at neutral — on the ceiling.
-    assert _weight("NAND", _rating(0.5)) == pytest.approx(CEILING)
-    assert _weight("NAND", _rating(1.0)) == pytest.approx(CEILING), (
-        "a BEST rating raised an operator-targeting NAND off the ceiling; the "
-        "document says the gain there is absorbed entirely")
-    # A mild down-rating (q = 0.4 → factor ≈ 0.871, unclamped 13.9) is FULLY
-    # absorbed: pinned as NO movement, not as an inequality — the revision that
-    # said "a worse one still reduces it" was false exactly here.
-    assert _weight("NAND", _rating(0.4)) == pytest.approx(CEILING), (
-        "a mild down-rating moved an operator-targeting NAND; the ceiling "
-        "absorbs it (16.0 × 0.871 ≈ 13.9 still clamps to 10.0)")
-
-    # The absorption threshold is in the FACTOR: 10.0 / 16.0 = 0.625.
-    q_edge = 0.5 + math.log2(0.625) / 2
-    assert annotation_factor(*_rating(q_edge)) == pytest.approx(0.625)
-    assert _weight("NAND", _rating(q_edge + 0.02)) == pytest.approx(CEILING), (
-        "a factor just ABOVE 0.625 should still be clamped to the ceiling")
-    assert _weight("NAND", _rating(q_edge - 0.02)) < CEILING, (
-        "a factor just BELOW 0.625 must clear the ceiling, or the dampening "
-        "is not merely compressed but dead")
-    # The worst rating is the only place the half lands, and it still lands 20%
-    # below the ceiling rather than 50%.
-    assert _weight("NAND", _rating(0.0)) == pytest.approx(8.0)
-
-    # ⚠️ RE-KEYED at #14936, and the change is the point. The modulator is now
-    # applied AFTER the structural clamp, so a mitigation no longer competes
-    # with a rating for the same headroom: the structural weight clamps to the
-    # ceiling (neutral 16.0 → 10.0; best 32.0 → 10.0) and `strong` (legacy 0.50)
-    # then halves BOTH, exactly, to 5.0. The old reading here — "a mitigation
-    # below the annotation RESTORES headroom (10.0 vs 8.0)" — was the arithmetic
-    # of a mitigation that was itself being clamped away, i.e. the defect #14936
-    # removed. A minimum (5.0) is asserted, not just a difference, so a
-    # re-introduced clamp cannot pass by landing either side of 10.0.
-    assert _weight("NAND", _rating(0.5), mitigations=(0.50,)) == pytest.approx(5.0)
-    assert _weight("NAND", _rating(1.0), mitigations=(0.50,)) == pytest.approx(5.0)
-
-    # Nothing escapes the documented [0.1, 10.0] range on any reading.
+    # Nothing escapes the documented [0.1, 10.0] structural range on any reading.
     for op_type in ("IMPL", "NAND"):
         for op_targets in (0, 1):
             for q in (0.0, 0.25, 0.5, 0.75, 1.0):

@@ -124,6 +124,11 @@ from .security import (  # #11928 r8: the ONE entity_type -> label map
 
 logger = logging.getLogger(__name__)
 
+# #16507 / ONTOLOGY v3.47 §10.5: active opposing conflict threshold separating
+# genuine debate (min(pos_tilt, neg_tilt) >= 0.5) from fresh unargued 50%
+# ignorance (ep_conflict == 0.0).
+CONTESTED_CONFLICT_THRESHOLD: float = 0.5
+
 # ── W4 flag ────────────────────────────────────────────────────────────────
 # Default OFF (production exposure gated by the epic's user-exposure gate —
 # both conditions must hold before the flip). Tests / dev / the A11 pilot set
@@ -650,23 +655,20 @@ def _assemble_ep_rows(rows: list, by_id: dict[str, dict]) -> None:
                                          ep_beta=row[12]))
         if not pair_stored:
             variance = 0.0
-        by_id[pid]["ep"] = {
-            # #11702: `None` when nothing YIELDS a mean AND no readable
-            # mirror supplies one (nothing persisted, a half pair, a 0/0
-            # pair, a negative operand, an unreadable operand) — never the
-            # Beta(1,1) mean. This is the block a caller reads to decide
-            # whether to surface/notify, so a fabricated 0.5 here admitted a
-            # never-measured claim through every `min_confidence <= 0.5`
-            # floor (volunteer.py, why_snapshot.py) as if it carried neutral
-            # evidence.
-            #
-            # The VALUE follows the same precedence every other read uses —
-            # the `n.confidence` mirror first (index 10, the served belief),
-            # the coerced α/β mean as the fallback for a node the flush never
-            # reached. α/β-only here made a mirror-only node (what
-            # `compute_confidence` / `dream` write, and what a pre-#852 node
-            # carries) report 0.5 on this one surface while annotate, all
-            # three rankers and the subgraph read its real 0.95.
+        ep_conflict = (
+            float(row[15]) if (len(row) > 15 and row[15] is not None) else None
+        )
+        if ep_conflict is not None:
+            is_contested = (
+                measured and state != EP_STATE_ABSENT
+                and ep_conflict >= CONTESTED_CONFLICT_THRESHOLD
+            )
+        else:
+            is_contested = (
+                measured and state != EP_STATE_ABSENT
+                and variance > CONTESTED_VARIANCE_THRESHOLD
+            )
+        ep_dict = {
             "confidence_mean": (
                 None if state == EP_STATE_ABSENT
                 else round(belief_mirror(mirror), 4)
@@ -674,26 +676,15 @@ def _assemble_ep_rows(rows: list, by_id: dict[str, dict]) -> None:
                 else round(_beta_mean(a, b), 4)),
             "ep_state": state,
             "variance": round(variance, 6),
-            # #11702: an ABSENT state is never contested — there is no
-            # posterior width to be wide (see the `pair_stored` guard above;
-            # this is the belt to that brace, so a future row shape cannot
-            # reintroduce "no belief, but maximally uncertain").
-            "contested": (measured and state != EP_STATE_ABSENT
-                          and variance > CONTESTED_VARIANCE_THRESHOLD),
+            "contested": is_contested,
             "has_ep": measured,
             "measured": measured,
-            # #11702 cycle 30: the flag follows the RESOLVED state, not
-            # `baseline_set` alone — the same rule `annotate_ep_batch` applies.
-            # A DECLARED but DEGENERATE prior (`set_point_baseline(claim, 0, 0)`)
-            # has no mean (0/0) and reads `absent` here, so claiming prior-only
-            # would contradict `ep_state` beside it AND disagree with the `ep`
-            # block for the same claim. `baseline` is documented as
-            # "confidence_mean IS the declared prior mean — or the readable
-            # `n.confidence` mirror's value, which LEADS it"; a consumer
-            # branching on the unqualified form got `None`.
             "baseline": (baseline_set and not measured and not terminal
                          and state == EP_STATE_BASELINE),
         }
+        if ep_conflict is not None:
+            ep_dict["conflict"] = round(ep_conflict, 4)
+        by_id[pid]["ep"] = ep_dict
 
 
 def _materialize_conflicts(by_id: dict[str, dict]) -> None:
@@ -1018,7 +1009,7 @@ _EP_CYPHER = (
     # claim as current is wrong*. Appended, never inserted, so the 0..12 index
     # map documented in `_assemble_ep_rows` keeps its meaning under the len
     # guards that tolerate the pre-#14796 row shape.
-    "  coalesce(n.isClosed, false), n.pipelineSlot"
+    "  coalesce(n.isClosed, false), n.pipelineSlot, n.ep_conflict"
 )
 # Tradeoffs (decision points): the point is the operator SOURCE (INPUT idx 0)
 # and the alternatives are the operator's IMPL TARGETS at idx > 0 (the
@@ -1478,6 +1469,11 @@ def _contested_from_item(item: dict, block: dict | None) -> bool:
     if isinstance(ep, dict):
         if ep.get("contested"):
             return True
+        if ep.get("conflict") is not None:
+            try:
+                return float(ep.get("conflict") or 0.0) >= CONTESTED_CONFLICT_THRESHOLD
+            except (TypeError, ValueError):
+                pass
         if ep.get("has_ep"):
             try:
                 variance = float(ep.get("variance") or 0.0)

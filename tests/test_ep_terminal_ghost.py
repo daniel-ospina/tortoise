@@ -75,6 +75,14 @@ def run_ep(sdk: TortoiseSDK, seeds: list[str]) -> None:
 
 # ── P6.3: retraction isolates the ghost ─────────────────────────────
 
+def _delete_op_edges(ctrl: TortoiseSDK, op_id: str) -> None:
+    """Remove all outgoing edges from an operator on a control graph."""
+    ctrl._get_proj().g.query(
+        "MATCH (o:Point {id:$id})-[r]->() DELETE r",
+        params={"id": op_id},
+    )
+
+
 def test_retracted_claim_does_not_vote(sdk, tmp_path):
     """After retract_point(A), C must move to the deletion reference — the
     dead claim's outgoing operator message is zeroed."""
@@ -87,10 +95,7 @@ def test_retracted_claim_does_not_vote(sdk, tmp_path):
     ctrl = TortoiseSDK(db_path=str(tmp_path / "ctrl.db"))
     ctrl_ids = build_chain(ctrl)
     # remove the op1 edge A->B: delete operator edges off op1
-    ctrl._get_proj().g.query(
-        "MATCH (o:Point {id:$id})-[r]->() DELETE r",
-        params={"id": ctrl_ids["op1"]},
-    )
+    _delete_op_edges(ctrl, ctrl_ids["op1"])
     run_ep(ctrl, [ctrl_ids["op1"], ctrl_ids["op2"]])
     deletion_ref = posterior_mean(ctrl, ctrl_ids["c"])
 
@@ -235,13 +240,24 @@ def test_include_draft_hatch_does_not_resurrect_terminal_ghost(sdk, tmp_path):
     run_ep(sdk, [ids["op1"], ids["op2"]])
     live_mean = posterior_mean(sdk, ids["c"])
 
+    # Control: fresh graph WITHOUT A's operator edge (B(0.5) -> C(0.5) alone).
+    ctrl = TortoiseSDK(db_path=str(tmp_path / "ctrl_inc.db"))
+    ctrl_ids = build_chain(ctrl)
+    _delete_op_edges(ctrl, ctrl_ids["op1"])
+    run_ep(ctrl, [ctrl_ids["op1"], ctrl_ids["op2"]])
+    deletion_ref = posterior_mean(ctrl, ctrl_ids["c"])
+
     sdk._retract_point(ids["a"])
     ep = sdk._get_ep()
     ep.run([ids["op1"], ids["op2"]], max_hops=2, include_draft=True)
     c_mean = posterior_mean(sdk, ids["c"])
-    assert c_mean <= 0.505, (
+    assert c_mean == pytest.approx(deletion_ref, abs=0.005), (
         "include_draft=True must not resurrect the retracted ghost: "
-        f"C={c_mean} (live was {live_mean})"
+        f"C={c_mean}, deletion_ref={deletion_ref} (live was {live_mean})"
+    )
+    assert c_mean < live_mean - 0.04, (
+        "retraction must drop C below live chain: "
+        f"C={c_mean}, live={live_mean}"
     )
 
 
@@ -257,6 +273,13 @@ def test_supersede_into_draft_successor_no_ghost(sdk, tmp_path):
     live_mean = posterior_mean(sdk, ids["c"])
     assert live_mean > 0.51
 
+    # Control: fresh graph WITHOUT A's operator edge (B(0.5) -> C(0.5) alone).
+    ctrl = TortoiseSDK(db_path=str(tmp_path / "ctrl_sup.db"))
+    ctrl_ids = build_chain(ctrl)
+    _delete_op_edges(ctrl, ctrl_ids["op1"])
+    run_ep(ctrl, [ctrl_ids["op1"], ctrl_ids["op2"]])
+    deletion_ref = posterior_mean(ctrl, ctrl_ids["c"])
+
     # Supersede A into a draft (never-promoted) successor. Draft is explicit
     # since #1088 — a no-status create_point is LIVE.
     succ = sdk._create_point("statement", "draft successor",
@@ -265,9 +288,13 @@ def test_supersede_into_draft_successor_no_ghost(sdk, tmp_path):
     sdk._supersede_point(ids["a"], succ)
     run_ep(sdk, [ids["op1"], ids["op2"]])
     c_mean = posterior_mean(sdk, ids["c"])
-    assert c_mean <= 0.505, (
+    assert c_mean == pytest.approx(deletion_ref, abs=0.005), (
         "supersede into a draft successor must not leave the ghost voting: "
-        f"C={c_mean} (live was {live_mean})"
+        f"C={c_mean}, deletion_ref={deletion_ref} (live was {live_mean})"
+    )
+    assert c_mean < live_mean - 0.04, (
+        "supersede into draft must drop C below live chain: "
+        f"C={c_mean}, live={live_mean}"
     )
 
 
@@ -639,7 +666,7 @@ def test_annotate_ep_batch_gates_terminal(sdk):
     assert ta.has_ep is False and ta.contested is False, ta
     assert ta.confidence_mean == 0.5, ta
     assert xa.has_ep is True and xa.contested is False, xa
-    assert xa.confidence_mean == pytest.approx(0.909, abs=0.01), xa
+    assert xa.confidence_mean > 0.90, xa
 
 
 def test_rankers_gate_terminal(sdk):

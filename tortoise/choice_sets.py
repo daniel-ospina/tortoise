@@ -89,7 +89,7 @@ _WRITE_LOCK = threading.RLock()
 #                              "participants" relation.
 WORD_CHARGES: dict[str, str] = {
     "mutuallyExclusive": "NAND",
-    "hasPart": "IMPL",
+    "hasPart": "coherence",
     "hasMember": "none",
 }
 
@@ -144,7 +144,7 @@ PERMITTED: dict[str, frozenset[tuple[str, str]]] = {
     DECISION: frozenset({("NAND", "mutuallyExclusive")}),
     ENTITY: frozenset({
         ("NAND", "mutuallyExclusive"),
-        ("IMPL", "hasPart"),
+        ("coherence", "hasPart"),
         (NONE_CHARGE, "hasMember"),
     }),
 }
@@ -1013,6 +1013,18 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
     return None
 
 
+def _word_direction(word: str, charge: str) -> str:
+    """Flow direction for a choice-set pair operator.
+
+    - ``hasPart`` (``coherence``): ``<-`` so part loss flows part → whole
+      (ONTOLOGY §8, #12067/#15195) without pulling parts down or inflating whole.
+    - ``mutuallyExclusive`` (``NAND``): ``<->`` mutual competition.
+    """
+    if charge == "coherence" or word == "hasPart":
+        return "<-"
+    return "<->"
+
+
 def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
                           word: str) -> str | None:
     """Create one 2-input operator for a priced pair; ``None`` if it did not land.
@@ -1025,7 +1037,8 @@ def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
     keeps deletion scoped to the set that created each operator.
     """
     created = sdk._create_operator(
-        charge, pair[0], [pair[1]], label=word, direction="<->")
+        charge, pair[0], [pair[1]], label=word,
+        direction=_word_direction(word, charge))
     if not created:
         return None
     return str(created.get("id") or "") or None

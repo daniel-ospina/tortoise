@@ -17,7 +17,7 @@ import time
 from .exceptions import UnaddressableClaimError
 from .projection import _declares_apply_first_write_lane
 from .quadrature import (
-    tilted_moments,
+    tilted_beta_moments,
     moments_to_beta,
     phi_nand,
     phi_impl,
@@ -462,7 +462,7 @@ class TortoiseEP:
     """
 
     def __init__(self, projection, *, damping=0.5, n_quad=8,
-                 max_iter=50, tol=1e-4, evidence=None, emit=None):
+                 max_iter=50, tol=1e-6, evidence=None, emit=None):
         self.proj = projection
         self.g = projection.g
         # #2884 D3: the durability-journal seam. A plain callable (the SDK
@@ -584,6 +584,10 @@ class TortoiseEP:
         # of a direct edge lives ON the edge (r.back_msg_alpha/beta) so each
         # edge has its own slot (fan-out sources don't collide).
         self._back_cache: dict[tuple[str, str, str], tuple[float, float]] = {}
+        self._prior_cache: dict[str, tuple[float, float]] = {}
+        self._tilt_cache: dict[str, tuple[float, float]] = {}
+        self._conflict_cache: dict[str, tuple[float, float, float]] = {}
+        self._clamped_boundary: set[str] = set()
 
         self._immutable_priors: set[str] = set()
         if affected_claims:
@@ -609,6 +613,7 @@ class TortoiseEP:
                 # prior → confidence erodes monotonically).
                 if is_baseline:
                     self._immutable_priors.add(cid)
+                    self._prior_cache[cid] = (float(a), float(b))
             overlay = getattr(self, "_scenario_overlay", None)
             if isinstance(overlay, dict):
                 ov_nodes = overlay.get("nodes") or {}
@@ -628,6 +633,7 @@ class TortoiseEP:
                     self._node_cache[cid] = (float(_a), float(_b))
                     if _immutable:
                         self._immutable_priors.add(cid)
+                        self._prior_cache[cid] = (float(_a), float(_b))
 
         for rel in ("IMPL", "NAND"):
             rows = []
@@ -714,6 +720,24 @@ class TortoiseEP:
                             (_src, _tgt, _rel), (0.0, 0.0))
                         self._back_cache.setdefault(
                             (_src, _tgt, _rel), (0.0, 0.0))
+        # Seed running tilt totals from any loaded persisted messages so
+        # iteration-0 cavity subtraction matches the stored graph state.
+        for (_oid, _cid, _rel), (_ma, _mb) in self._msg_cache.items():
+            _lam = float(_ma) - float(_mb)
+            if _lam != 0.0:
+                _p, _n = self._tilt_cache.get(_cid, (0.0, 0.0))
+                if _lam >= 0.0:
+                    self._tilt_cache[_cid] = (_p + _lam, _n)
+                else:
+                    self._tilt_cache[_cid] = (_p, _n - _lam)
+        for (_src, _tgt, _rel), (_ma, _mb) in self._back_cache.items():
+            _lam = float(_ma) - float(_mb)
+            if _lam != 0.0:
+                _p, _n = self._tilt_cache.get(_src, (0.0, 0.0))
+                if _lam >= 0.0:
+                    self._tilt_cache[_src] = (_p + _lam, _n)
+                else:
+                    self._tilt_cache[_src] = (_p, _n - _lam)
 
     def _flush_cache(self) -> bool:
         """Write all cached data back to FalkorDB in batch.
@@ -744,10 +768,14 @@ class TortoiseEP:
         self._flush_skipped = False
         if getattr(self, "_node_cache", None):
             immutable = getattr(self, "_immutable_priors", set())
+            conflicts = getattr(self, "_conflict_cache", {})
             params_list = [
                 {"id": cid, "a": a, "b": b,
                  "c": round(a/(a+b), 4) if (a + b) > 0 else 0.5,
-                 "keep_prior": cid in immutable}
+                 "keep_prior": cid in immutable,
+                 "conflict": round(conflicts[cid][0], 6) if cid in conflicts else 0.0,
+                 "pos_tilt": round(conflicts[cid][1], 6) if cid in conflicts else 0.0,
+                 "neg_tilt": round(conflicts[cid][2], 6) if cid in conflicts else 0.0}
                 for cid, (a, b) in self._node_cache.items()
             ]
             result = None
@@ -765,6 +793,9 @@ class TortoiseEP:
                 # claims (re-run stability), posteriors for others (back-compat).
                 "SET n.confidence = p.c, "
                 "    n.posterior_alpha = p.a, n.posterior_beta = p.b, "
+                "    n.ep_conflict = p.conflict, "
+                "    n.ep_support_pressure = p.pos_tilt, "
+                "    n.ep_attack_pressure = p.neg_tilt, "
                 "    n.ep_alpha = CASE WHEN p.keep_prior THEN n.ep_alpha ELSE p.a END, "
                 "    n.ep_beta  = CASE WHEN p.keep_prior THEN n.ep_beta  ELSE p.b END "
                 "RETURN n.id"
@@ -854,7 +885,9 @@ class TortoiseEP:
 
     def _clear_caches(self) -> None:
         """Remove the batch caches so post-run reads hit the graph (#330)."""
-        for _attr in ("_node_cache", "_msg_cache", "_back_cache"):
+        for _attr in ("_node_cache", "_msg_cache", "_back_cache",
+                      "_prior_cache", "_tilt_cache", "_conflict_cache",
+                      "_clamped_boundary", "_active_evidence"):
             if hasattr(self, _attr):
                 delattr(self, _attr)
 
@@ -1245,6 +1278,152 @@ class TortoiseEP:
         # #330: guard degenerate (0,0) params (cache path already guards)
         return a / (a + b) >= threshold if (a + b) > 0 else False
 
+    @staticmethod
+    def _tilt_to_msg(lam: float) -> tuple[float, float]:
+        """Encode signed log-tilt into non-negative (msg_alpha, msg_beta) slots."""
+        clamped = max(min(float(lam), 1000.0), -1000.0)
+        return (clamped, 0.0) if clamped >= 0.0 else (0.0, -clamped)
+
+    def _claim_prior(self, claim_id: str,
+                     run_evidence: dict | None = None) -> tuple[float, float]:
+        """Return the (alpha_0, beta_0) source/baseline prior for *claim_id*."""
+        ev_map = run_evidence if run_evidence is not None else getattr(
+            self, "_active_evidence", None) or self._evidence
+        ev = ev_map.get(claim_id)
+        if ev:
+            return (float(ev[0]), float(ev[1]))
+        pc = getattr(self, "_prior_cache", None)
+        if pc is not None and claim_id in pc:
+            return pc[claim_id]
+        return (1.0, 1.0)
+
+    def _claim_incoming_tilts(self, claim_id: str) -> tuple[float, float]:
+        """Return (pos_tilt, neg_tilt) summed over all active edges into *claim_id*."""
+        tc = getattr(self, "_tilt_cache", None)
+        if tc is not None and claim_id in tc:
+            return tc[claim_id]
+        pos_tilt = 0.0
+        neg_tilt = 0.0
+        if hasattr(self, "_msg_cache"):
+            for (_oid, cid, _rel), (ma, mb) in self._msg_cache.items():
+                if cid == claim_id:
+                    lam_e = float(ma) - float(mb)
+                    if lam_e >= 0.0:
+                        pos_tilt += lam_e
+                    else:
+                        neg_tilt += -lam_e
+            if hasattr(self, "_back_cache"):
+                for (src, _tgt, _rel), (ma, mb) in self._back_cache.items():
+                    if src == claim_id:
+                        lam_e = float(ma) - float(mb)
+                        if lam_e >= 0.0:
+                            pos_tilt += lam_e
+                        else:
+                            neg_tilt += -lam_e
+        return (pos_tilt, neg_tilt)
+
+    def _cavity_mean(self, claim_id: str, own_msg: tuple[float, float],
+                     run_evidence: dict | None = None) -> float:
+        """Exact Tilted-Beta cavity mean E[c_{claim \\ factor}] on [0, 1]."""
+        clamped = getattr(self, "_clamped_boundary", None)
+        nc = getattr(self, "_node_cache", None)
+        if clamped and claim_id in clamped and nc is not None and claim_id in nc:
+            a, b = nc[claim_id]
+            return a / (a + b) if (a + b) > 0 else 0.5
+        pos_tot, neg_tot = self._claim_incoming_tilts(claim_id)
+        own_lam = float(own_msg[0]) - float(own_msg[1])
+        # Untouched node with pinned committed belief (e.g. scenario fallback)
+        # or direct graph-mode read when no tilt cache is hydrated:
+        if pos_tot == 0.0 and neg_tot == 0.0 and own_lam == 0.0:
+            if nc is not None and claim_id in nc:
+                a, b = nc[claim_id]
+                return a / (a + b) if (a + b) > 0 else 0.5
+            a, b = self._read_node(claim_id)
+            return a / (a + b) if (a + b) > 0 else 0.5
+        cav_lam = (pos_tot - neg_tot) - own_lam
+        a0, b0 = self._claim_prior(claim_id, run_evidence)
+        m1, _m2 = tilted_beta_moments(
+            a0, b0, cav_lam, n_quad=max(self.n_quad, 12))
+        return m1
+
+    @staticmethod
+    def _is_me_clique_factor(factor: tuple) -> bool:
+        """True for a pairwise bidirectional mutuallyExclusive NAND factor."""
+        _op_id, op_type, input_ids, _weight, label, direction = factor
+        if op_type != "NAND" or label != "mutuallyExclusive" or len(input_ids) != 2:
+            return False
+        fwd, bwd = direction_flows(direction)
+        return fwd and bwd
+
+    def _update_mutually_exclusive_factors(
+        self, me_factors: list[tuple],
+        run_evidence: dict | None = None,
+    ) -> None:
+        """Scale-safe O(N) Noisy-OR rival competition for mutuallyExclusive sets.
+
+        For each option i with rival edges {(op_m, rival_m, w_m)}:
+          W_i = max_m w_m
+          P_rival(i) = 1 - prod_m (1 - clamp((w_m / W_i) * mu_{rival_m \\ op_m}, 0, 1))
+          total_neg(i) = W_i * P_rival(i)  in [0, W_i]
+
+        Reduces identically to binary NAND (-w * mu_rival) for N=2, scales
+        monotonically for unargued ties (10-way tie < 2-way tie), and stays
+        strictly bounded by W_i so any number of unargued filler options can
+        never crush a genuinely supported winner.
+        """
+        if not me_factors:
+            return
+        by_target: dict[str, list[tuple[str, str, float]]] = {}
+        for op_id, _op_type, input_ids, weight, _label, _direction in me_factors:
+            id_a, id_b = input_ids
+            by_target.setdefault(id_a, []).append((op_id, id_b, float(weight)))
+            by_target.setdefault(id_b, []).append((op_id, id_a, float(weight)))
+        d = self.damping
+        for claim_id, rivals in by_target.items():
+            w_max = max((w for _oid, _rid, w in rivals), default=0.0)
+            if w_max <= 0.0:
+                continue
+            rival_entries: list[tuple[str, str, float, float]] = []
+            surv = 1.0
+            for op_id, rival_id, w in rivals:
+                direct = (op_id == rival_id)
+                old_to_rival = (
+                    self._read_back_message(rival_id, claim_id, "NAND")
+                    if direct
+                    else self._read_message(op_id, rival_id, "NAND")
+                )
+                mu_r = self._cavity_mean(rival_id, old_to_rival, run_evidence)
+                p_eff = min(max((w / w_max) * mu_r, 0.0), 1.0)
+                surv *= (1.0 - p_eff)
+                rival_entries.append((op_id, rival_id, w, mu_r))
+            total_neg = w_max * (1.0 - surv)
+            shares = [w * mu_r for _oid, _rid, w, mu_r in rival_entries]
+            total_share = sum(shares)
+            n_r = len(rival_entries)
+            for (op_id, rival_id, _w, _mu_r), share in zip(
+                    rival_entries, shares, strict=True):
+                frac = (share / total_share) if total_share > 1e-12 else (1.0 / n_r)
+                raw_lam = -total_neg * frac
+                raw_msg = self._tilt_to_msg(raw_lam)
+                direct = (op_id == claim_id)
+                old_msg = (
+                    self._read_back_message(claim_id, rival_id, "NAND")
+                    if direct
+                    else self._read_message(op_id, claim_id, "NAND")
+                )
+                old_lam = float(old_msg[0]) - float(old_msg[1])
+                damped_lam = d * raw_lam + (1.0 - d) * old_lam
+                damped_msg = self._tilt_to_msg(damped_lam)
+                scale = max(abs(raw_lam), abs(old_lam), 1.0)
+                if direct:
+                    self._write_back_message(
+                        claim_id, rival_id, *damped_msg, "NAND",
+                        raw=raw_msg, scale=scale)
+                else:
+                    self._write_message(
+                        op_id, claim_id, *damped_msg, "NAND",
+                        raw=raw_msg, scale=scale)
+
     def _update_factor(self, op_id: str, op_type: str,
                        input_ids: list[str], weight: float = 1.0,
                        label: str | None = None,
@@ -1254,348 +1433,191 @@ class TortoiseEP:
         if len(input_ids) > 2:
             return self._update_nary_factor(op_id, op_type, input_ids, weight, label, direction)
 
-        id_a, id_b = input_ids
-
-        # Operator-less direct edge (#888 W5): the factor's "op" endpoint is
-        # the source point itself (op_id == id_a). The forward message stays
-        # on the edge (r.msg_alpha/r.msg_beta, key (src, tgt, rel)); the
-        # back-message gets its OWN per-edge slot (r.back_msg_*), so fan-out
-        # sources with several bidirectional direct edges do not collide.
-        direct = (op_id == id_a)
-
-        # The cavity is the posterior MINUS this factor's own message, so it
-        # reads the same SLOT the write below targets — the storage rel type, not
-        # the mechanism (#12067 review P0; a `coherence` cavity read nothing and
-        # the factor then re-applied evidence that was never stored).
-        _slot = mechanism_rel_type(op_type)
-        if direct:
-            post_eta_a = self._posterior_natural(id_a)
-            back_a = self._read_back_message(id_a, id_b, _slot)
-            cav_eta_a = (post_eta_a[0] - back_a[0], post_eta_a[1] - back_a[1])
-        else:
-            cav_eta_a = self._cavity_natural(id_a, op_id, _slot)
-        cav_eta_b = self._cavity_natural(id_b, op_id, _slot)
-        alpha_a, beta_a = self._beta_from_natural(*cav_eta_a)
-        alpha_b, beta_b = self._beta_from_natural(*cav_eta_b)
-
-        # NAND uses the standard symmetric contradiction potential for the
-        # target message. DIRECTION is enforced structurally by the
-        # back-message guard below: for a forward-only direction (`->` /
-        # `unidirectional`) the source/attacker receives NO factor message (the
-        # Dung-style directed attack an agent opts into), and for `-` neither
-        # endpoint does. Default is bidirectional
-        # (mutual contradiction) per product owner (#753).
-        # The THREE mechanisms (#12067) each carry their own potential, and the
-        # mechanism is the operator's `op_type` — the ONE dispatch point for it.
-        # The set is CLOSED (ONTOLOGY §8): support = `IMPL` (evidence transfer,
-        # difference coupling), attack = `NAND` (contradiction, product coupling),
-        # coherence = `coherence` (necessary condition, one-corner product
-        # coupling — see `quadrature.phi_coherence`). An unrecognised op_type
-        # keeps the historical IMPL fallback: a part/whole operator never reaches
-        # a factor (its rel type is `hasPart` and no factor is built from it), so
-        # the fallback is only ever reached by a legacy/unknown spelling, where
-        # support is the safe reading.
-        # ⛔ ONE of the three potentials is ASYMMETRIC in its slots, and this
-        # is where the direction flag is read for it. ``phi_impl`` and
-        # ``phi_nand`` are symmetric (swapping the endpoints changes nothing but
-        # which message each one receives, which `direction` already decides).
-        # ``phi_coherence(ca, cb) = exp(-w*(1-ca)*cb)`` is NOT: slot 0 is the
-        # NECESSARY CONDITION and slot 1 the DEPENDENT, so the loss only flows
-        # one way. Reading `<-` as "write the slot-0 message instead" — which is
-        # all the symmetric potentials need — would publish the contrapositive
-        # (raise the condition) and never propagate the loss the mechanism
-        # exists for (#12067 review, P1: measured +0.00591 on the source, 0.0 on
-        # the target). So for a coherence factor the slots swap with the
-        # direction: `->` = "the FIRST input is necessary for the second",
-        # `<-` = "the SECOND is necessary for the first", `-` flows nothing.
-        #
-        # ⛔ AND `<->` IS NOT "THE `->` MESSAGE SENT BOTH WAYS" (#12067 review
-        # round 4, P1 — the one case the first fix missed). For a symmetric
-        # potential, sending the same message both ways IS the mutual reading.
-        # For an ASYMMETRIC one it is not: the slot-0 message of
-        # `phi(ca, cb)` is the CONTRAPOSITIVE ("the dependent is present, so
-        # raise its necessary condition"), which no reading of the mechanism
-        # licenses — `docs/ONTOLOGY.md` states "a met one never raises either
-        # side" for BOTH the one-way and the two-way row. Measured before the
-        # fix (condition Beta(0.5,9.5) = 0.05, dependent Beta(10,1) = 0.909):
-        # `->` left the condition at 0.050000, `<->` RAISED it to 0.054178
-        # (+8.4 %), and on the live run loop 0.0500 → 0.0551. So a mutual
-        # coherence factor is priced TWICE over the same marginals, once with
-        # the potential and once with its mirror image, and each message comes
-        # from the direction it actually describes.
-        fwd_early, bwd_early = direction_flows(direction)
-        _phi = _MECHANISM_POTENTIALS.get(op_type, phi_impl)
-        _asymmetric = op_type == "coherence"
-
-        def _mirrored(ca, cb, w=1.0, _p=_phi):
-            """``_phi`` with its two slots swapped — the potential read from the
-            OTHER end. Only a slot-asymmetric potential answers differently."""
-            return _p(cb, ca, w)
-
-        phi = _mirrored if (_asymmetric and bwd_early and not fwd_early) else _phi
-        mom_a, mom_b = tilted_moments(
-            alpha_a, beta_a, alpha_b, beta_b, weight, phi, self.n_quad
-        )
-        if _asymmetric and fwd_early and bwd_early:
-            # The BACK message (to slot 0) is the mirrored potential's, while
-            # the forward one (to slot 1) stays the stated order's.
-            mom_a, _ = tilted_moments(
-                alpha_a, beta_a, alpha_b, beta_b, weight, _mirrored,
-                self.n_quad)
-
-        new_alpha_a, new_beta_a = moments_to_beta(*mom_a)
-        new_alpha_b, new_beta_b = moments_to_beta(*mom_b)
-        new_eta_a = self._natural_from_beta(new_alpha_a, new_beta_a)
-        new_eta_b = self._natural_from_beta(new_alpha_b, new_beta_b)
-
-        raw_eta_a = (new_eta_a[0] - cav_eta_a[0], new_eta_a[1] - cav_eta_a[1])
-        raw_eta_b = (new_eta_b[0] - cav_eta_b[0], new_eta_b[1] - cav_eta_b[1])
-
-        # Determine how this operator flows (#7852). DIRECTION is the Layer-1
-        # four-value vocabulary with the two legacy aliases: `->` /
-        # `unidirectional` (source→target), `<-` (target→source), `<->` /
-        # `bidirectional` (both), `-` (neither — the connection exists and NO
-        # confidence transfers). `direction_flows` is the ONE normalizer, so
-        # the four model values cannot be misread as their opposite here.
         fwd, bwd = direction_flows(direction)
+        if not (fwd or bwd):
+            return
 
-        # Proportional boost: breaks EP fixed-point symmetry that forces
-        # messages to near-zero for unevidenced targets. Fades as evidence
-        # accumulates: Beta(1,1)=3×, Beta(4,4)≈1.29×, Beta(10,10)≈1.1× (1+2/max(α+β−1,1)).
-        # Applied to the SUPPORT mechanism ONLY (op_type `IMPL`): boosting a
-        # NAND (contradiction) message to a weakly-evidenced claim would crush it
-        # to ~0 (T4 claim hit by a T0 NAND at w=8 collapses 0.52→0.15 raw,
-        # →0.001 boosted), cratering the whole downstream chain (#855). Coherence
-        # is excluded for the same reason NAND is: its message is a LOSS, and
-        # amplifying a loss is the #855 failure with a new name.
-        alpha_a, beta_a = self._beta_from_natural(*cav_eta_a)
-        alpha_b, beta_b = self._beta_from_natural(*cav_eta_b)
-        boost_a = 1.0 + 2.0 / max(alpha_a + beta_a - 1.0, 1.0)
-        boost_b = 1.0 + 2.0 / max(alpha_b + beta_b - 1.0, 1.0)
-        if op_type != "IMPL":
-            boost_a, boost_b = 1.0, 1.0
-        raw_eta_a = (raw_eta_a[0] * boost_a, raw_eta_a[1] * boost_a)
-        raw_eta_b = (raw_eta_b[0] * boost_b, raw_eta_b[1] * boost_b)
+        id_a, id_b = input_ids
+        direct = (op_id == id_a)
+        _slot = mechanism_rel_type(op_type)
 
-        # The scale of the two subtractions above, computed from the operands
-        # they actually used. Handed to the scenario arm's delivery test so it
-        # cannot be read off a magnitude that has since changed (#15151 r6).
-        scale_a = max(abs(new_eta_a[0]), abs(new_eta_a[1]),
-                      abs(cav_eta_a[0]), abs(cav_eta_a[1]), 1.0)
-        scale_b = max(abs(new_eta_b[0]), abs(new_eta_b[1]),
-                      abs(cav_eta_b[0]), abs(cav_eta_b[1]), 1.0)
-        # A n-ary factor calls this per PAIR and then writes the SUMMED message
-        # once, so the sum's own magnitude is not the scale of any subtraction
-        # it performed. Record the per-claim operand scale (max over the pairs
-        # in this pass) for `_update_nary_factor` to classify with (#15151 r6).
-        _pass_scales = getattr(self, '_pass_scales', None)
+        old_a = (
+            self._read_back_message(id_a, id_b, _slot)
+            if direct
+            else self._read_message(op_id, id_a, _slot)
+        )
+        old_b = self._read_message(op_id, id_b, _slot)
+
+        # Tilted-Beta EP message update (#16507, #12067, ONTOLOGY v3.47 §8):
+        #   - IMPL (support):   +w * mu_{source \ factor}  (lifts only; disproven -> 0)
+        #   - NAND (attack):    -w * mu_{source \ factor}  (exact symmetric dual)
+        #   - coherence (1-way): -w * max(0, 1 - 2*mu_{req \ factor})  (neutral >= 50%)
+        #   - coherence (<->):  +w * (mu_{partner \ factor} - 0.5)     (neutral at 50%)
+        mu_a = self._cavity_mean(id_a, old_a) if fwd else 0.5
+        mu_b = self._cavity_mean(id_b, old_b) if bwd else 0.5
+
+        w = float(weight)
+        if op_type == "NAND":
+            raw_lam_b = -w * mu_a
+            raw_lam_a = -w * mu_b
+        elif op_type == "coherence":
+            if fwd and bwd:
+                raw_lam_b = w * (mu_a - 0.5)
+                raw_lam_a = w * (mu_b - 0.5)
+            else:
+                raw_lam_b = -w * max(0.0, 1.0 - 2.0 * mu_a)
+                raw_lam_a = -w * max(0.0, 1.0 - 2.0 * mu_b)
+        else:
+            # IMPL (support)
+            raw_lam_b = w * mu_a
+            raw_lam_a = w * mu_b
+
+        raw_a = self._tilt_to_msg(raw_lam_a)
+        raw_b = self._tilt_to_msg(raw_lam_b)
+
+        old_lam_a = float(old_a[0]) - float(old_a[1])
+        old_lam_b = float(old_b[0]) - float(old_b[1])
+        d = self.damping
+        damped_a = self._tilt_to_msg(d * raw_lam_a + (1.0 - d) * old_lam_a)
+        damped_b = self._tilt_to_msg(d * raw_lam_b + (1.0 - d) * old_lam_b)
+
+        scale_a = max(abs(raw_lam_a), abs(old_lam_a), 1.0)
+        scale_b = max(abs(raw_lam_b), abs(old_lam_b), 1.0)
+        _pass_scales = getattr(self, "_pass_scales", None)
         if _pass_scales is not None:
-            # Keyed by (operator, claim): the register is reset per PASS, so a
-            # claim-only key would let an EARLIER operator in the same pass
-            # contribute the scale an n-ary write for a different operator then
-            # classifies with (#15199).
             for _cid, _sc in ((id_a, scale_a), (id_b, scale_b)):
                 _sc_key = (op_id, _cid)
                 _pass_scales[_sc_key] = max(_pass_scales.get(_sc_key, 1.0), _sc)
 
-        d = self.damping
-        if direct:
-            old_eta_a = self._read_back_message(id_a, id_b, _slot)
-        else:
-            old_eta_a = self._read_message(op_id, id_a, _slot)
-        old_eta_b = self._read_message(op_id, id_b, _slot)
-
-        damped_a = (d * raw_eta_a[0] + (1 - d) * old_eta_a[0],
-                    d * raw_eta_a[1] + (1 - d) * old_eta_a[1])
-        damped_b = (d * raw_eta_b[0] + (1 - d) * old_eta_b[0],
-                    d * raw_eta_b[1] + (1 - d) * old_eta_b[1])
-
-        damped_a = (max(min(damped_a[0], 1000), -1000),
-                    max(min(damped_a[1], 1000), -1000))
-        damped_b = (max(min(damped_b[0], 1000), -1000),
-                    max(min(damped_b[1], 1000), -1000))
-
-        # Persist the message(s) the direction actually flows. The factor math
-        # above is direction-agnostic (the potential is symmetric); direction
-        # selects WHICH endpoint receives. `->` writes the target message;
-        # `<-` writes the SOURCE message (the reverse of the legacy default);
-        # `<->` both; `-` neither.
-        # #12067: the message SLOT is the storage edge, so every read/write in
-        # this factor addresses `mechanism_rel_type(op_type)` — ``coherence``
-        # persists on the `:IMPL` edge its operator wrote. The cache key carries
-        # the same rel type, because it keys the SAME slot (the closed set is
-        # what makes one slot per pair sound).
-        _rel = _slot
         if fwd:
-            self._write_message(op_id, id_b, *damped_b, _rel,
-                                raw=raw_eta_b, scale=scale_b)
+            self._write_message(op_id, id_b, *damped_b, _slot,
+                                raw=raw_b, scale=scale_b)
         if bwd:
             if direct:
-                self._write_back_message(id_a, id_b, *damped_a, _rel,
-                                         raw=raw_eta_a, scale=scale_a)
+                self._write_back_message(id_a, id_b, *damped_a, _slot,
+                                         raw=raw_a, scale=scale_a)
             else:
-                self._write_message(op_id, id_a, *damped_a, _rel,
-                                    raw=raw_eta_a, scale=scale_a)
+                self._write_message(op_id, id_a, *damped_a, _slot,
+                                    raw=raw_a, scale=scale_a)
 
     def _update_nary_factor(self, op_id: str, op_type: str,
                             input_ids: list[str], weight: float = 1.0,
                             label: str | None = None,
                             direction: str = "bidirectional") -> None:
-        # input_ids are sorted by idx (source=0, targets=1..N).
-        # IMPL: source→target pairs only (skip target↔target).
-        # NAND mutual (default): all pairwise combinations (mutual
-        # contradiction — at-most-one-true over all members).
-        # NAND one-way (agent-chosen directed attack): source→each-target
-        # attacks ONLY — target↔target pairwise edges would otherwise create
-        # arbitrary directed attacks between targets (review P2, #795).
-        #
-        # #7852 — direction is the Layer-1 four-value vocabulary (with the two
-        # legacy aliases): `->`/`unidirectional` flows source→target, `<-`
-        # target→source, `<->`/`bidirectional` both, `-` NEITHER. `direction_flows`
-        # is the ONE normalizer; a `-` factor contributes nothing (never a
-        # silent mutual default).
         n = len(input_ids)
         if n < 2:
             return
         fwd, bwd = direction_flows(direction)
         mutual = fwd and bwd
         if not (fwd or bwd):
-            # `-`: the connection exists and NO confidence transfers.
             return
-        pairs = self._factor_pairs(op_type, input_ids, mutual)
-        if not pairs:
-            return
-
-        # Accumulate-then-scale (#326). The operator carries ONE weight w:
-        # the factor's TOTAL pull must equal the isolated 2-input factor's
-        # pull at the same weight, and the decomposition must be
-        # input-order-invariant (design decision recorded in #326; the
-        # #420/#536 falsification suite pins it).
-        #
-        # Every pairwise application is computed from a CLEAN cavity state
-        # (the pre-factor messages for THIS operator are restored between
-        # pairs, and damping is temporarily disabled so raw messages are
-        # captured), so each pair contributes identically regardless of
-        # input order. Per-claim contributions are summed (accumulate) and
-        # the factor is scaled once (scale) to conserve total pull.
-        cache = getattr(self, "_msg_cache", None)
-        saved = dict(cache) if cache is not None else {}
-        # Overlay cache: only THIS operator's (op, claim, rel) keys matter
-        # to the pairwise computations, so copying just those keys between
-        # pairs is O(arity) instead of O(|cache|).
-        overlay_base = {k: v for k, v in saved.items()
-                        if k[0] == op_id
-                        and k[2] == mechanism_rel_type(op_type)}
-        orig_damping = self.damping
-        acc: dict[str, tuple[float, float]] = {c: (0.0, 0.0) for c in input_ids}
-        touched: set[str] = set()
-        try:
-            self.damping = 1.0  # capture raw (undamped) pair messages
-            for a, b in pairs:
-                self._msg_cache = dict(overlay_base)  # clean per-pair state
-                self._update_factor(op_id, op_type, [a, b], weight, label, direction)
-                # _update_factor persists the messages this direction flows:
-                # `a` (the pair's source slot) for backward flow, `b` (the
-                # target slot) for forward flow, both for mutual, neither for
-                # `-`. Accumulate ONLY freshly written claims — never the
-                # pre-factor state (a stale message must not be re-accumulated
-                # as if fresh, #326 directed-path corruption).
-                for c in (a, b):
-                    if c == a and not bwd:
-                        continue
-                    if c == b and not fwd:
-                        continue
-                    msg = self._msg_cache.get(
-                        (op_id, c, mechanism_rel_type(op_type)))
-                    if msg is not None:
-                        ea, eb = acc[c]
-                        acc[c] = (ea + msg[0], eb + msg[1])
-                        touched.add(c)
-        finally:
-            if cache is None:
-                # Cache-less entry: the attribute did not pre-exist — remove
-                # it again so graph-mode callers (which use hasattr(_msg_cache)
-                # to select graph I/O) keep working.
-                if hasattr(self, "_msg_cache"):
-                    delattr(self, "_msg_cache")
-            else:
-                self._msg_cache = cache
-            self.damping = orig_damping
-
-        # Conservation scale: the FULL pairwise (clique) topology — NAND
-        # bidirectional — has C(n,2) pair applications with each claim touched
-        # by (n-1) of them -> scale 2/(n(n-1)) makes the total
-        # n*(n-1)*pair*scale = 2*pair = the binary factor's total. The STAR
-        # topology (IMPL source→targets, and directed NAND attacks) has (n-1)
-        # pairs -> scale 1/(n-1) makes the total pair_tgt (directed: targets
-        # only) or pair_src + pair_tgt (bidirectional IMPL: source back-message
-        # + each target), matching the binary factor's total at the same
-        # weight. Star targets are diluted 1/(n-1) (evidence dilution across
-        # siblings).
-        is_star = (op_type == "IMPL") or not mutual
-        scale = (1.0 / (n - 1)) if is_star else (2.0 / (n * (n - 1)))
+        _slot = mechanism_rel_type(op_type)
         d = self.damping
-        for c in input_ids:
-            if c not in touched:
-                # An endpoint this direction does NOT reach gets no message by
-                # design — clear any stale persisted message so the direction
-                # holds. For a star, the non-receiving end is the source for
-                # `->` and every target for `<-`; for `-` nothing receives.
-                # Cache mode: only when a stale entry exists (don't create a
-                # zero entry for a never-messaged endpoint). Graph mode: the
-                # MATCH…SET is a no-op when no edge exists, so write always.
-                receives = bwd if c == input_ids[0] else fwd
-                if not receives:  # noqa: SIM102
-                    if cache is None or saved.get(
-                            (op_id, c, mechanism_rel_type(op_type))) is not None:
-                        self._write_message(
-                            op_id, c, 0.0, 0.0, mechanism_rel_type(op_type))
-                continue
-            ea, eb = acc[c]
-            new_eta = (ea * scale, eb * scale)
-            new_eta = (max(min(new_eta[0], 1000), -1000),
-                       max(min(new_eta[1], 1000), -1000))
-            _rel_c = mechanism_rel_type(op_type)
-            if cache is not None:
-                old_eta = saved.get((op_id, c, _rel_c), (0.0, 0.0))
-                damped = (d * new_eta[0] + (1 - d) * old_eta[0],
-                          d * new_eta[1] + (1 - d) * old_eta[1])
+        w = float(weight)
+        _pass_scales = getattr(self, "_pass_scales", None)
+
+        # N-ary mutual NAND (mutuallyExclusive choice set): O(N) Noisy-OR rival
+        # competition — exact binary NAND for N=2, bounded in [-w, 0] for any N.
+        if op_type == "NAND" and mutual:
+            cav_mu = {}
+            old_msgs = {}
+            for c in input_ids:
+                old_c = self._read_message(op_id, c, _slot)
+                old_msgs[c] = old_c
+                cav_mu[c] = self._cavity_mean(c, old_c)
+            for c in input_ids:
+                surv = 1.0
+                for other in input_ids:
+                    if other == c:
+                        continue
+                    surv *= (1.0 - min(max(cav_mu[other], 0.0), 1.0))
+                raw_lam = -w * (1.0 - surv)
+                raw_msg = self._tilt_to_msg(raw_lam)
+                old_lam = float(old_msgs[c][0]) - float(old_msgs[c][1])
+                damped_msg = self._tilt_to_msg(d * raw_lam + (1.0 - d) * old_lam)
+                scale = max(abs(raw_lam), abs(old_lam), 1.0)
+                if _pass_scales is not None:
+                    _pass_scales[(op_id, c)] = max(_pass_scales.get((op_id, c), 1.0), scale)
+                self._write_message(op_id, c, *damped_msg, _slot,
+                                    raw=raw_msg, scale=scale)
+            return
+
+        # Star topology (IMPL, coherence, or directed NAND): source=input_ids[0],
+        # targets=input_ids[1:]. Each pair evaluated cleanly from current cavity
+        # means; scale 1/(n-1) conserves total factor pull across star leaves.
+        src = input_ids[0]
+        targets = input_ids[1:]
+        star_scale = 1.0 / (n - 1)
+        old_src = self._read_message(op_id, src, _slot)
+        mu_src = self._cavity_mean(src, old_src) if fwd else 0.5
+        acc_src = 0.0
+        for tgt in targets:
+            old_tgt = self._read_message(op_id, tgt, _slot)
+            mu_tgt = self._cavity_mean(tgt, old_tgt) if bwd else 0.5
+            if op_type == "NAND":
+                lam_tgt = -w * mu_src * star_scale
+                lam_src = -w * mu_tgt * star_scale
+            elif op_type == "coherence":
+                if mutual:
+                    lam_tgt = w * (mu_src - 0.5) * star_scale
+                    lam_src = w * (mu_tgt - 0.5) * star_scale
+                else:
+                    lam_tgt = -w * max(0.0, 1.0 - 2.0 * mu_src) * star_scale
+                    lam_src = -w * max(0.0, 1.0 - 2.0 * mu_tgt) * star_scale
             else:
-                damped = new_eta  # graph mode: no damping base available
-            # Same operand-scale discipline as `_update_factor`. ⛔ NOT the
-            # accumulated message's own magnitude: `acc` is a SUM of pair
-            # messages, so `max(|ea|, |eb|, 1.0)` would degenerate to an absolute
-            # floor for any arity whose sum is below 1 — the exact failure an
-            # absolute floor caused (#15151 r6). `_update_factor` records the
-            # scale of each subtraction it actually performed; use that.
-            _scales = getattr(self, '_pass_scales', None) or {}
-            self._write_message(
-                op_id, c, *damped, _rel_c, raw=new_eta,
-                scale=_scales.get((op_id, c), max(abs(ea), abs(eb), 1.0)))
+                lam_tgt = w * mu_src * star_scale
+                lam_src = w * mu_tgt * star_scale
+            if fwd:
+                old_lam_t = float(old_tgt[0]) - float(old_tgt[1])
+                damped_t = self._tilt_to_msg(d * lam_tgt + (1.0 - d) * old_lam_t)
+                scale_t = max(abs(lam_tgt), abs(old_lam_t), 1.0)
+                if _pass_scales is not None:
+                    _pass_scales[(op_id, tgt)] = max(_pass_scales.get((op_id, tgt), 1.0), scale_t)
+                self._write_message(op_id, tgt, *damped_t, _slot,
+                                    raw=self._tilt_to_msg(lam_tgt),
+                                    scale=scale_t)
+            elif old_tgt != (0.0, 0.0):
+                self._write_message(op_id, tgt, 0.0, 0.0, _slot)
+            if bwd:
+                acc_src += lam_src
+        if bwd:
+            old_lam_s = float(old_src[0]) - float(old_src[1])
+            damped_s = self._tilt_to_msg(d * acc_src + (1.0 - d) * old_lam_s)
+            scale_s = max(abs(acc_src), abs(old_lam_s), 1.0)
+            if _pass_scales is not None:
+                _pass_scales[(op_id, src)] = max(_pass_scales.get((op_id, src), 1.0), scale_s)
+            self._write_message(op_id, src, *damped_s, _slot,
+                                raw=self._tilt_to_msg(acc_src),
+                                scale=scale_s)
+        elif old_src != (0.0, 0.0):
+            self._write_message(op_id, src, 0.0, 0.0, _slot)
 
     def _update_claim_posterior(self, claim_id: str,
                                  run_evidence: dict | None = None) -> None:
-        # Start from evidence prior in natural parameter space.
-        # #330: consume the run-scoped evidence (constructor + run-level),
-        # never the instance dict directly.
-        ev = (run_evidence or self._evidence).get(claim_id)
-        if ev:
-            total_eta1, total_eta2 = ev[0] - 1.0, ev[1] - 1.0
-        else:
-            total_eta1, total_eta2 = 0.0, 0.0
-        if hasattr(self, '_msg_cache'):
-            for (oid, cid, rel), (ma, mb) in self._msg_cache.items():  # noqa: B007
+        # Tilted-Beta posterior (#16507, ONTOLOGY v3.47):
+        #   p(c) ∝ Beta(c; alpha_0, beta_0) * exp((pos_tilt - neg_tilt) * c)
+        # Positive and negative incoming tilts are accumulated separately so
+        # exact cancellation (net_tilt == 0) preserves the prior mean identically
+        # while conflict = min(pos_tilt, neg_tilt) separates debate from ignorance.
+        a0, b0 = self._claim_prior(claim_id, run_evidence)
+        pos_tilt = 0.0
+        neg_tilt = 0.0
+        if hasattr(self, "_msg_cache"):
+            for (_oid, cid, _rel), (ma, mb) in self._msg_cache.items():
                 if cid == claim_id:
-                    total_eta1 += ma
-                    total_eta2 += mb
-            # Operator-less direct edges (#888 W5): the back-message of the
-            # claim's OWN outgoing direct edges also bears on its posterior
-            # (it is the factor's message to the source endpoint).
-            if hasattr(self, '_back_cache'):
-                for (src, tgt, rel), (ma, mb) in self._back_cache.items():  # noqa: B007
+                    lam_e = float(ma) - float(mb)
+                    if lam_e >= 0.0:
+                        pos_tilt += lam_e
+                    else:
+                        neg_tilt += -lam_e
+            if hasattr(self, "_back_cache"):
+                for (src, _tgt, _rel), (ma, mb) in self._back_cache.items():
                     if src == claim_id:
-                        total_eta1 += ma
-                        total_eta2 += mb
+                        lam_e = float(ma) - float(mb)
+                        if lam_e >= 0.0:
+                            pos_tilt += lam_e
+                        else:
+                            neg_tilt += -lam_e
         else:
             for rel in ("IMPL", "NAND"):
                 rows = self.g.ro_query(
@@ -1605,8 +1627,11 @@ class TortoiseEP:
                     params={"cid": claim_id},
                 ).result_set
                 for ma, mb in rows:
-                    total_eta1 += float(ma)
-                    total_eta2 += float(mb)
+                    lam_e = float(ma) - float(mb)
+                    if lam_e >= 0.0:
+                        pos_tilt += lam_e
+                    else:
+                        neg_tilt += -lam_e
                 rows = self.g.ro_query(
                     f"MATCH (a:Point)-[r:{rel}]->(b) "
                     "WHERE a.id = $cid "
@@ -1617,9 +1642,21 @@ class TortoiseEP:
                     params={"cid": claim_id},
                 ).result_set
                 for ma, mb in rows:
-                    total_eta1 += float(ma)
-                    total_eta2 += float(mb)
-        alpha, beta = self._beta_from_natural(total_eta1, total_eta2)
+                    lam_e = float(ma) - float(mb)
+                    if lam_e >= 0.0:
+                        pos_tilt += lam_e
+                    else:
+                        neg_tilt += -lam_e
+
+        net_lam = pos_tilt - neg_tilt
+        conflict = min(pos_tilt, neg_tilt)
+        if hasattr(self, "_tilt_cache"):
+            self._tilt_cache[claim_id] = (pos_tilt, neg_tilt)
+        if hasattr(self, "_conflict_cache"):
+            self._conflict_cache[claim_id] = (conflict, pos_tilt, neg_tilt)
+        m1, m2 = tilted_beta_moments(
+            a0, b0, net_lam, n_quad=max(self.n_quad, 12))
+        alpha, beta = moments_to_beta(m1, m2)
         self._write_node(claim_id, alpha, beta)
 
     # ── Affected subgraph extraction ──────────────────────────────
@@ -2300,7 +2337,7 @@ class TortoiseEP:
         from .weights import (  # noqa: I001
             compute_operator_weights_batch,
             compute_operator_weight_from_props,
-            NAND_BASE_WEIGHT,
+            OPERATOR_BASE_WEIGHT,
         )
         overlay = getattr(self, "_scenario_overlay", None)
         if not isinstance(overlay, dict):
@@ -2530,7 +2567,7 @@ class TortoiseEP:
              src_status, tgt_status, src_cls, tgt_cls,
              src_labels, tgt_labels) in dir_rows:
             if weight is None:
-                weight = (NAND_BASE_WEIGHT if rel == "NAND" else 1.0)
+                weight = OPERATOR_BASE_WEIGHT
             # #2351: the ASSERTED-vs-DERIVED override guard, at the LOAD side.
             # This is the BACKSTOP, not the gate: the write path refuses to
             # create such a factor at all, so this arm exists for edges that
@@ -3711,6 +3748,7 @@ class TortoiseEP:
             # preference `_read_node`/`compute_confidence` use.
             if boundary:
                 committed = self._read_committed_beliefs(boundary)
+                self._clamped_boundary = set(boundary)
                 for _nid, (_a, _b) in committed.items():
                     self._node_cache[_nid] = (_a, _b)
             # Explicit baselines are IMMUTABLE evidence priors (the SDK
@@ -3794,17 +3832,23 @@ class TortoiseEP:
             # — the same question answered two ways, differing by 0.173.
             for cid, _ab in fallback.items():
                 self._node_cache[cid] = _ab
+            self._active_evidence = prior_evidence
             if live_interior:
+                me_factors = [f for f in factors if self._is_me_clique_factor(f)]
+                regular_factors = [f for f in factors if not self._is_me_clique_factor(f)]
                 for _iteration in range(self.max_iter):
                     prev = {cid: self._node_cache.get(cid, (1.0, 1.0))
                             for cid in live_interior}
-                    rng.shuffle(factors)
+                    rng.shuffle(regular_factors)
                     # Per-pass operand-scale register for the n-ary delivery
                     # test; `_update_factor` fills it as it does the arithmetic.
                     self._pass_scales = {}
-                    for op_id, op_type, input_ids, weight, label, direction in factors:
+                    for op_id, op_type, input_ids, weight, label, direction in regular_factors:
                         self._update_factor(op_id, op_type, input_ids, weight,
                                             label, direction)
+                    if me_factors:
+                        self._update_mutually_exclusive_factors(
+                            me_factors, prior_evidence)
                     # ONLY the interior is recomputed — that IS the clamp: a
                     # boundary node never enters this loop, so its cache entry
                     # stays the committed marginal loaded above.
@@ -3819,6 +3863,7 @@ class TortoiseEP:
                     for cid, _ab in fallback.items():
                         if cid not in self._scenario_touched:
                             self._node_cache[cid] = _ab
+                            self._tilt_cache[cid] = (0.0, 0.0)
                     max_change = 0.0
                     for cid in live_interior:
                         new_a, new_b = self._node_cache.get(cid, (1.0, 1.0))
@@ -4415,6 +4460,7 @@ class TortoiseEP:
         # Load once from graph, then run entirely in memory.
         # Only flush final results at the end — eliminates per-iteration I/O.
         self._load_cache(affected)
+        self._active_evidence = run_evidence
 
         # Epic 903-C4 (#1242) — warm-start censoring state: per-factor
         # last-seen input-claim snapshot. Keyed by factor identity (stable
@@ -4422,6 +4468,8 @@ class TortoiseEP:
         warm_snapshot: dict[tuple, dict[str, tuple[float, float]]] | None = (
             {} if warm_start else None
         )
+        me_factors = [f for f in factors if self._is_me_clique_factor(f)]
+        regular_factors = [f for f in factors if not self._is_me_clique_factor(f)]
 
         for iteration in range(self.max_iter):
             # Re-load only on iteration 0 (already loaded above)
@@ -4430,8 +4478,8 @@ class TortoiseEP:
             prev = {cid: self._node_cache.get(cid, (1.0, 1.0))
                     for cid in affected}
 
-            random.shuffle(factors)
-            for op_id, op_type, input_ids, weight, label, direction in factors:
+            random.shuffle(regular_factors)
+            for op_id, op_type, input_ids, weight, label, direction in regular_factors:
                 if warm_snapshot is not None:
                     # #9275: `key=str` — a hand-written graph can carry an id
                     # that is not a string (a numeric id is addressable and
@@ -4466,6 +4514,8 @@ class TortoiseEP:
                 else:
                     self._update_factor(op_id, op_type, input_ids, weight,
                                         label, direction)
+            if me_factors:
+                self._update_mutually_exclusive_factors(me_factors, run_evidence)
 
             for cid in affected:
                 self._update_claim_posterior(cid, run_evidence)

@@ -110,7 +110,6 @@ def _prior_mean(sdk: TortoiseSDK, pid: str) -> float:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P1 (#16525): remove 75% DECIDE_PART_KINDS/modifier default and 52.4% unsourced author bump")
 def test_p1_neutral_unsourced_default(sdk):
     """P1: Any claim, entity, decision part, authored claim, or relevance
     modifier with no real :Source starts at exact 50% (no 75% or 52.4%
@@ -220,7 +219,6 @@ def test_p3_strong_prior_resists_weak_argument(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P4 (#16507): symmetric IMPL/NAND cancellation across 1-10+ balanced pairs")
 def test_p4_exact_symmetric_cancellation(sdk):
     """P4: Equal pro and con arguments cancel cleanly back to the starting
     confidence — for 1 pair, 10 pairs, at 50% prior and at a non-neutral prior."""
@@ -261,7 +259,6 @@ def test_p4_exact_symmetric_cancellation(sdk):
     assert abs(confs[o75] - 0.75) < 0.01, f"P4 violated (1 pair @ 75%): got {confs[o75]:.6f}"
 
 
-@pytest.mark.xfail(strict=True, reason="P5 (#16507): support only lifts and disproven support never attacks")
 def test_p5_support_only_lifts_and_disproven_removes_lift(sdk):
     """P5: Any supporter > 0% (including 50%) lifts a 50% target > 50%; stronger
     supporters lift more; a disproven (~0%) supporter contributes ~0 and never
@@ -338,7 +335,6 @@ def test_p6_attack_only_lowers_and_disproven_removes_penalty(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P7 (#16507): diminishing returns with no artificial cap at supporter level")
 def test_p7_diminishing_returns_no_artificial_ceiling(sdk):
     """P7: Stacking 1, 3, 5, 10 unargued 50% supporters climbs well above 50%
     with diminishing marginal returns and stays strictly inside (0, 1)."""
@@ -367,7 +363,6 @@ def test_p7_diminishing_returns_no_artificial_ceiling(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P8 (#16507): unargued 50% supporter produces noticeable lift")
 def test_p8_qualitative_single_argument_magnitude(sdk):
     """P8: Noticeable single-argument movement, stronger argument moves further,
     and gold-vs-gold contradiction lowers meaningfully without collapsing."""
@@ -404,7 +399,6 @@ def test_p8_qualitative_single_argument_magnitude(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P9 (#16507): defeated supporter removes lift without inverting into an attack")
 def test_p9_attack_on_supporter_removes_lift_never_attacks(sdk):
     """P9: In B attacks A, A supports O (with independent C supporting O),
     disproving A removes A's lift cleanly and leaves O at or above C-only
@@ -466,7 +460,6 @@ def test_p10_dung_reinstatement(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P11 (#16507): bidirectional support moves both neutral claims without runaway")
 def test_p11_direction_and_neutral_edges(sdk):
     """P11: One-way links move only the receiving end; neutral/structural edges
     move neither; two-way links move both without blowing up to 1.0."""
@@ -516,7 +509,6 @@ def test_p11_direction_and_neutral_edges(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P12 (#16507): 3-node support and attack cycles converge cleanly to bounded, symmetric outcomes")
 def test_p12_cycle_and_heavy_debate_stability(sdk):
     """P12: 3-node support cycle and 3-node opposing (attack) cycle converge
     cleanly to bounded, symmetric outcomes."""
@@ -549,7 +541,6 @@ def test_p12_cycle_and_heavy_debate_stability(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P13a (#12067): default 50% dependency must stay neutral with no documentation penalty")
 def test_p13a_default_dependency_is_neutral(sdk):
     """P13a: Wiring a default 50% dependency (dependsOn or hasPart) does NOT
     penalize or inflate the target — no documentation penalty."""
@@ -579,7 +570,6 @@ def test_p13a_default_dependency_is_neutral(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P13b (#12067, #15195): dependsOn/hasPart route to coherence (<-) and pull down only below 50%")
 def test_p13b_one_way_prerequisite_and_part_downside(sdk):
     """P13b: For `A dependsOn B` and `Whole hasPart Part`:
       - Attacking/weakening B (or Part) below 50% pulls A (or Whole) down
@@ -630,7 +620,6 @@ def test_p13b_one_way_prerequisite_and_part_downside(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P13c (#12067): mutual dependency (coherence <->) converges neutrally from 50% <-> 50%")
 def test_p13c_mutual_dependency_converges_from_neutral(sdk):
     """P13c: Mutual dependency (`coherence <->`) stays neutral at 50% <-> 50%,
     pulls UP when one rises above the other, and pulls DOWN when one drops."""
@@ -668,7 +657,6 @@ def test_p13c_mutual_dependency_converges_from_neutral(sdk):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="P13d (#12067): Support and Dependency coexist on one pair with independent relevance modifiers")
 def test_p13d_support_and_dependency_coexist_and_mitigate_separately(sdk):
     """P13d: Support and Dependency can coexist on one pair and be mitigated
     independently, while Support + Attack on the exact same pair is refused."""
@@ -734,7 +722,6 @@ def test_p13d_support_and_dependency_coexist_and_mitigate_separately(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P14 (#15638): multiple relevance modifiers per operator, exact cancellation, and [0,1] confidence scaling")
 def test_p14_relevance_modulators_cancel_and_scale(sdk):
     """P14: Multiple relevance arguments attach without overwriting; equal
     pro/con cancel to neutral (1.0x); proven (90%) beats unargued (50%);
@@ -825,7 +812,6 @@ def test_p14_relevance_modulators_cancel_and_scale(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P15 (#15195, #16506): scale-safe N-option mutuallyExclusive competition and draft ranking")
 def test_p15_choice_sets_fair_scaling_and_draft_ranking(sdk):
     """P15:
       - 10-option mutuallyExclusive set with 9 unargued fillers never crushes
@@ -898,7 +884,6 @@ def test_p15_choice_sets_fair_scaling_and_draft_ranking(sdk):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.xfail(strict=True, reason="P16 (#16507): active opposing debate at 50% surfaced as contested on retrieval without flagging fresh 50% claims")
 def test_p16_conflict_vs_ignorance_surfaced_on_retrieval(sdk, monkeypatch):
     """P16: An unargued 50% claim is NOT flagged contested on retrieval, while
     a heavily debated 50% claim (5 strong pro + 5 strong con) IS explicitly

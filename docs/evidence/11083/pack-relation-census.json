@@ -87,7 +87,7 @@
           ],
           "write_path": "operator",
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "decomposesInto",
@@ -95,7 +95,7 @@
           "structural_writer_accepts": null,
           "path_disagreement": false,
           "written": "mediated",
-          "written_direction": "<->"
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -113,7 +113,7 @@
           ],
           "write_path": "structural",
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "hasPart",
@@ -470,7 +470,7 @@
           "written_edge_type": "hasPart",
           "structural_writer_accepts": true,
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "restates_relation": true,
           "declaration_only": false,
           "declaration_only_reason": null,
@@ -496,7 +496,7 @@
           "written_edge_type": "hasPart",
           "structural_writer_accepts": true,
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "restates_relation": true,
           "declaration_only": false,
           "declaration_only_reason": null,
@@ -524,7 +524,7 @@
           ],
           "write_path": "operator",
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "contains",
@@ -532,7 +532,7 @@
           "structural_writer_accepts": null,
           "path_disagreement": false,
           "written": "mediated",
-          "written_direction": "<->"
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -629,7 +629,7 @@
           "written_edge_type": "hasPart",
           "structural_writer_accepts": true,
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "restates_relation": true,
           "declaration_only": false,
           "declaration_only_reason": null,
@@ -682,7 +682,7 @@
           ],
           "write_path": "operator",
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "partOfSprint",
@@ -690,7 +690,7 @@
           "structural_writer_accepts": null,
           "path_disagreement": false,
           "written": "mediated",
-          "written_direction": "<->"
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -761,7 +761,7 @@
           ],
           "write_path": "operator",
           "declared_direction": null,
-          "effective_direction": "->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "constrainedBy",
@@ -769,7 +769,7 @@
           "structural_writer_accepts": null,
           "path_disagreement": false,
           "written": "mediated",
-          "written_direction": "->"
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -786,7 +786,7 @@
           ],
           "write_path": "operator",
           "declared_direction": null,
-          "effective_direction": "->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "boundedBy",
@@ -794,7 +794,7 @@
           "structural_writer_accepts": null,
           "path_disagreement": false,
           "written": "mediated",
-          "written_direction": "->"
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -842,7 +842,7 @@
           ],
           "write_path": "operator",
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "contains",
@@ -850,7 +850,7 @@
           "structural_writer_accepts": null,
           "path_disagreement": false,
           "written": "mediated",
-          "written_direction": "<->"
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -920,7 +920,7 @@
           ],
           "write_path": "structural",
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "hasPart",
@@ -1123,7 +1123,7 @@
           "written_edge_type": "hasPart",
           "structural_writer_accepts": true,
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "restates_relation": true,
           "declaration_only": false,
           "declaration_only_reason": null,
@@ -1176,7 +1176,7 @@
           ],
           "write_path": "operator",
           "declared_direction": null,
-          "effective_direction": "->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "gatedBy",
@@ -1184,7 +1184,7 @@
           "structural_writer_accepts": null,
           "path_disagreement": false,
           "written": "mediated",
-          "written_direction": "->"
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -1276,7 +1276,7 @@
           ],
           "write_path": "operator",
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "partOf",
@@ -1284,7 +1284,7 @@
           "structural_writer_accepts": null,
           "path_disagreement": false,
           "written": "mediated",
-          "written_direction": "<->"
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -1331,7 +1331,7 @@
           "written_edge_type": "hasPart",
           "structural_writer_accepts": true,
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "restates_relation": false,
           "declaration_only": false,
           "declaration_only_reason": null,
@@ -1357,7 +1357,7 @@
           "written_edge_type": "hasPart",
           "structural_writer_accepts": true,
           "declared_direction": null,
-          "effective_direction": "<->",
+          "effective_direction": "<-",
           "restates_relation": false,
           "declaration_only": false,
           "declaration_only_reason": null,

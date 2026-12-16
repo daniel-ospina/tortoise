@@ -87,98 +87,62 @@ def moments_to_beta(m1, m2):
     return (alpha, beta)
 
 
-def phi_nand(ca, cb, w=8.0):
+def tilted_beta_moments(alpha_0: float, beta_0: float, lam: float, n_quad: int = 12):
+    """Compute (E[c], E[c²]) under the 1D Tilted-Beta distribution on [0, 1].
+
+        p(c) ∝ c^(alpha_0 - 1) * (1 - c)^(beta_0 - 1) * exp(lam * c)
+
+    Uses log-sum-exp shifted 1D Gauss-Jacobi quadrature so large |lam| never
+    overflows. At lam == 0 returns exact analytical Beta moments with zero
+    quadrature error (exact 0.500000 for symmetric priors).
+    """
+    a0 = max(float(alpha_0), 0.01)
+    b0 = max(float(beta_0), 0.01)
+    lam_f = float(lam)
+    if abs(lam_f) < 1e-12:
+        total = a0 + b0
+        m1 = a0 / total
+        m2 = m1 * (a0 + 1.0) / (total + 1.0)
+        return (m1, m2)
+    x, w = gauss_jacobi_01(max(int(n_quad), 8), a0, b0)
+    ex = lam_f * x
+    ex = ex - np.max(ex)
+    wt = w * np.exp(ex)
+    Z = float(np.sum(wt))
+    if Z < 1e-300:
+        total = a0 + b0
+        m1 = a0 / total
+        m2 = m1 * (a0 + 1.0) / (total + 1.0)
+        return (m1, m2)
+    m1 = float(np.sum(wt * x) / Z)
+    m2 = float(np.sum(wt * x * x) / Z)
+    return (m1, m2)
+
+
+def phi_nand(ca, cb, w=4.0):
     """NAND contradiction factor: penalizes both claims being simultaneously true.
 
-    Uses product coupling in the exponent:
-    exp(-w * ca * cb)
-
-    Interpreted as a probabilistic NAND potential: configurations where
-    BOTH claims have high confidence are heavily penalized (φ → 0),
-    while configurations where at least one claim has low confidence
-    are compatible with the contradiction relation (φ → 1).
-    Symmetric in (ca, cb) — result is independent of argument order.
-
-    In production, callers override w via compute_operator_weight
-    (tortoise/weights.py). Since #855, NAND carries a dedicated base weight:
-    w=8.0 for a plain NAND, w=10.0 (clamped) for a mitigated NAND.
-
-    At production NAND weights:
-    - w=8.0, both T0 (0.91, 0.91): phi = exp(-6.6248) ≈ 0.0013
-    - w=10.0, both T0 (0.91, 0.91): phi = exp(-8.281) ≈ 0.00025
-    - Contradiction satisfied (1, 0) or (0, 1): phi = 1.0 — compatible
-    - Both false (0, 0): phi = 1.0 — compatible with NAND
-
-    At w=8.0 the contradiction is strong (φ≈0.0013 at T0): a T0 claim
-    contradicted by a T0 NAND settles ~0.82 (meaningful drop from 0.91,
-    well above collapse); a T4 claim hit by a T0 NAND drops to ~0.15.
-    Legacy w=1.0/2.0 (φ≈0.437/0.191 at T0; mitigated w=2.0 converged to
-    ~0.90) are the pre-#855 reference regime and no longer occur in
-    production.
-    The historical overshoot failure mode (91% → 12%) is definitively
-    eliminated. Calibration validated in test_ep_calibration.py.
+    Symmetric product coupling exp(-w * ca * cb): exact dual of phi_impl under
+    cb -> 1 - cb, so equal support and attack cancel cleanly to neutral.
     """
     return np.exp(-w * ca * cb)
 
 
-def phi_impl(ca, cb, w=1.0):
-    """IMPL coupling factor: promotes agreement between connected claims.
+def phi_impl(ca, cb, w=4.0):
+    """IMPL support factor: lifts target proportional to supporter confidence.
 
-    Difference coupling exp(-w * (ca - cb)^2): the target is pulled toward
-    the source's LEVEL. Transmits the source's confidence state — when a
-    strong source weakens, the target's pull weakens with it, so damage
-    cascades through IMPL chains (E019 directional semantics). Matches the
-    canonical SVBP reference (impl_term = -w * (c_a - c_b)^2) and the
-    original E019-era implementation the directional tests were calibrated
-    against.
-
-    The previous product coupling exp(w * ca * cb) boosted weak targets up
-    but was nearly INSENSITIVE to source strength (message eta varied
-    ~0.18-0.15 for source mean 0.909-0.667 at w=1.0), so a contradicted
-    source produced essentially zero cascade downstream (#855).
+    Asymmetric 3-corner dual exp(-w * ca * (1 - cb)): exact dual of phi_nand
+    under cb -> 1 - cb. Support only lifts; a disproven supporter (ca -> 0)
+    gives phi -> 1 (boost removed, never inverted into an attack).
     """
-    return np.exp(-w * (ca - cb) ** 2)
+    return np.exp(-w * ca * (1.0 - cb))
 
 
-def phi_coherence(ca, cb, w=1.0):
-    """Coherence potential: "a is necessary for b" — loss flows, gain does not.
+def phi_coherence(ca, cb, w=4.0):
+    """Coherence (necessary-condition) factor: neutral at ca >= 0.5, loss below.
 
-    Product coupling on ONE corner:
-
-        exp(-w * (1 - ca) * cb)
-
-    The penalty is charged only when **b is asserted while a is absent**, which
-    is the truth condition of "a is necessary for b" (`Acc(b) => Acc(a)`). The
-    three behaviours of the mechanism (#12067, ONTOLOGY §8) therefore fall out
-    of the potential rather than out of a convention:
-
-    * **a falls ⇒ b falls.** As `ca → 0` the penalty grows, pushing `cb` down.
-      Measured at w=1.0 against a `(10,1)` b: a=0.909 → Δb = −0.00059,
-      a=0.30 → −0.00492, a=0.05 → −0.00692. Monotone in a's absence.
-    * **a rises ⇒ b does NOT rise.** Raising `ca` only *removes* a downward
-      force; it never adds an upward one. At a fully present (0.909) the
-      residual is −0.00059, i.e. b stays at its own baseline (0.06 % of the
-      belief) instead of being inflated. This is the property that support
-      (difference coupling, `phi_impl`) cannot express — it charges BOTH
-      corners, so a weak supporter drags its target down and a strong one
-      inflates it.
-    * **weighted by how much evidence each side carries.** The charge is
-      `(1 - ca) * cb`: the missing supporter's absence scales it, and the
-      supported claim's own assertion scales it. No new constant is introduced.
-
-    WHY THIS SHAPE, and not a difference coupling: bipolar argumentation theory
-    states necessary support as `Acc(b) => Acc(a)` — *"a is a necessary
-    condition, but not necessarily a sufficient reason"* — i.e. the SAME edge
-    `a → b` carries the dependence in the opposite direction from deductive
-    support. A difference coupling cannot express one direction of entailment:
-    it is symmetric by construction. See ONTOLOGY §8 and #12067's research
-    comment for the sources.
-
-    RESIDUAL, stated rather than hidden: at `ca == cb` fully present the
-    potential still charges a tiny penalty (−0.00059 at 0.909), because a
-    product coupling cannot be exactly flat at the corner's far edge. It is
-    bounded, monotone, and 0.06 % of the belief; driving it to zero would need
-    a different functional form (a reopen of the "product vs difference" ruling
-    recorded on #855/#11935), not a constant.
+    exp(-w * max(0, 1 - 2*ca) * cb): an un-attacked default (50%) prerequisite
+    imposes zero penalty (no documentation penalty); only when the prerequisite
+    falls below 50% does downside flow smoothly to the dependent.
     """
-    return np.exp(-w * (1.0 - ca) * cb)
+    return np.exp(-w * np.maximum(0.0, 1.0 - 2.0 * ca) * cb)

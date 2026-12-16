@@ -1619,22 +1619,21 @@ connection):
    `tortoise_update_knowledge(annotation={...})` (bias, precision, consistency,
    directness — all four are required arguments).
 
-   **Mitigation semantics (single source: tortoise/weights.py module
-   docstring, #2315 as amended by #14936):** a mitigation is a signed
+   **Relevance-modifier semantics (single source: `tortoise/weights.py`):**
+   a relevance modifier (written with `action='mitigate'`) is a signed
    MODULATOR of the operator's RELEVANCE — neutral exactly 1.0, going down
    (`charge='decrease'`: slight ×0.80, moderate ×0.625, strong ×0.50,
    decisive ×0.10) or up (`charge='increase'`: slight ×1.25, moderate
    ×1.60, strong ×2.00; `decisive` is refused there because relevance has
-   no ceiling above "fully bearing"). Formula `w_eff = w * m`, attenuating
-   the declared factor by how strong the reason itself is (its own EP
-   confidence: untouched 0.5 → full effect, doubt → toward neutral,
-   refuted → exactly neutral) — so a counter-argument against the reason
-   does not erase the mitigation, it makes it matter less. `decrease` is
-   neither a refutation nor a contradiction: that is still NAND's job.
-   The declaration is NOT how true the reason is and is NOT fused into the
-   mitigation's belief: the mitigation POINT itself is calibrated like any
-   other decision part (omit `credibility` → system starting belief medium;
-   pass it → set-by-author). EP reads the declared
+   no ceiling above "fully bearing"). Formula `w_eff = w * m`, smoothly
+   scaling each modifier's log-effect by its own EP confidence (`[0, 1]`:
+   1.0 → full effect, 0.5 → half log-effect, 0.0 → neutral 1.0) and
+   combining multiple modifiers multiplicatively (log-additively) so equal
+   boost and reduction cancel cleanly to neutral 1.0. `decrease` is neither
+   a refutation nor a contradiction: that is still NAND's job. The
+   declaration is NOT how true the reason is and is NOT fused into the
+   modifier's belief: the modifier POINT itself starts at the universal 50%
+   default unless backed by a source. EP reads the declared
    `mitigation_charge`/`mitigation_magnitude` via
    `compute_operator_weight`, and the legacy `mitigation_strength` number
    maps onto the `decrease` ladder.
@@ -1648,25 +1647,16 @@ connection):
    less. Unset is exactly neutral (factor 1.0) and is the default; the worst
    rating is 0.5 and the best is 2.0. So *"this connection is sound and
    should count more"* is expressed by RATING the operator — the counterpart
-   to `mitigate_operator`'s dampening, and it needs no source. `bias` is
-   INVERTED (a one-sided source counts for less). Two bounds: the factor
-   multiplies the base weight and the result is then clamped to [0.1, 10.0],
-   so it applies in full to an ordinary IMPL (base 1.0), but only partly to a
-   NAND when RAISING the weight (base 8.0 → 16.0 clamps to 10.0, a 1.25× gain
-   at best) and gains nothing on a NAND whose target is itself an operator —
-   its neutral 16.0 already sits on the ceiling, so a better rating cannot
-   raise it. The band keeps its symmetry, but its EFFECT compresses as the
-   base approaches the ceiling, in BOTH directions: with no mitigation on that
-   16.0 base the clamp absorbs every factor at or above 0.625 (16.0 × 0.625 =
-   10.0), so a mild downgrade moves nothing, and even the worst rating only
-   reaches 16.0 × 0.5 = 8.0 — a ~20% cut, not the nominal 50%. And never use a
-   rating to disagree with a connection — that is NAND's job. Nor does a rating
-   absorb a mitigation: since #14936 the mitigating modulator is applied AFTER
-   the structural clamp, so the two are independent axes (the rating says how
-   SOUND the connection is, the modulator how much of it BEARS on the matter),
-   and neither can squeeze the other off the ceiling. The `never >0.50`
-   dampener band this paragraph used to defer to was #2315's, and #14936
-   replaced it with that modulator — it was never this multiplier's rule.
+   to dampening, and it needs no source. `bias` is INVERTED (a one-sided
+   source counts for less). All three epistemic mechanisms (`IMPL`, `NAND`,
+   `coherence`) share the unified base weight 4.0 and clamp to [0.1, 10.0],
+   so the full [0.5, 2.0] rating band lands cleanly in [2.0, 8.0] on ordinary
+   claim-to-claim operators (an operator targeting another operator gets a
+   2× base = 8.0, where raising above 1.25× clamps at 10.0). Never use a
+   rating to disagree with a connection — that is NAND's job. Relevance
+   modifiers are applied AFTER the structural clamp, so the two axes remain
+   independent (rating = how SOUND the connection is, modifier = how much it
+   BEARS on the matter).
 6. **Options can IMPL/NAND each other** — two go well together (IMPL), three
    are mutually exclusive (NAND).
 7. **Rank, sanity-check, and close.** Run `tortoise_rank_options(decision=<decision_id>)`

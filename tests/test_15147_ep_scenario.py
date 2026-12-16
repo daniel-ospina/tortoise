@@ -454,7 +454,10 @@ def test_moving_the_boundary_belief_moves_the_interior_result(sdk_factory):
         weak_mid = weak["nodes"][ids["mid"]]["confidence"]
         weak_dft = weak["nodes"][ids["dft"]]["confidence"]
 
-        assert strong_mid > 0.5 > weak_mid, (
+        # Under v3.47 P5 (support only lifts; weakening a supporter removes lift
+        # rather than dragging below 50%), moving BND from 0.90 to 0.10 lowers
+        # MID while keeping MID >= its baseline (never inverting support into attack).
+        assert strong_mid > weak_mid >= 0.5, (
             f"interior did not follow the boundary: strong={strong_mid}, "
             f"weak={weak_mid}"
         )
@@ -1066,7 +1069,7 @@ def test_the_basis_states_what_the_epoch_does_NOT_invalidate(sdk_factory):
         # or that loses the narrower one, reds here.
         before = ep.scenario([ids["mid"]])
         epoch_before = sdk._ep_epoch()
-        sdk.update_knowledge(ids["op1"], direction="->")
+        sdk.update_knowledge(ids["op1"], direction="<-")
         after = ep.scenario([ids["mid"]])
         assert after["basis"]["ep_version"] > epoch_before, (
             "#15691: a props-door model-shape write on a record a factor reads "
