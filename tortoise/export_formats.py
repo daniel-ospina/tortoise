@@ -496,6 +496,10 @@ _EPISODIC_SESSION_REF_PROPS = (
     "extractedFrom",
     "extractedFromAll",
     "sourceVersionTransit",
+    # The OTHER provenance pointer: `graph_census.PROVENANCE_POINTER_PROPS`
+    # names exactly `("provenanceSource", "extractedFrom")`, and capture stamps
+    # it with `source_id = f"session:{session_id}"` (sdk.py / entities.py).
+    "provenanceSource",
 )
 
 
@@ -679,9 +683,10 @@ def _strip_episodic_session_provenance(
 
     Identity props (``sessionId``/``source_session``) are dropped when they
     name an excluded episodic session. List-valued ref properties
-    (``extractedFrom``, ``extractedFromAll``, ``sourceVersionTransit``) are
-    FILTERED rather than dropped wholesale so ordinary non-session citations
-    survive; the key is removed only when nothing remains.
+    (``extractedFrom``, ``extractedFromAll``, ``sourceVersionTransit``) and
+    the scalar ``provenanceSource`` pointer are FILTERED rather than dropped
+    wholesale so ordinary non-session citations survive; the key is removed
+    only when nothing remains.
     """
     for key in _EPISODIC_SESSION_IDENTITY_PROPS:
         if key not in props:

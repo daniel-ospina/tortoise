@@ -42457,7 +42457,13 @@ def _filter_tortoise_export_snapshot(
     live_only: bool = False,
     exclude_episodic: bool = False,
 ) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, int]]:
-    from tortoise.export_formats import _is_episodic_node, _is_non_live_node, _is_type_pin
+    from tortoise.export_formats import (
+        _collect_episodic_session_refs,
+        _is_episodic_node,
+        _is_non_live_node,
+        _is_type_pin,
+        _strip_episodic_session_provenance,
+    )
 
     #: One accumulator for the whole export, so the count the caller is told is the
     #: number of credential spans this response actually rewrote (see
@@ -42538,6 +42544,33 @@ def _filter_tortoise_export_snapshot(
         kept_edges = [
             _redact_export_value(edge, counts=redaction_counts) for edge in edges
         ]
+
+    if exclude_episodic:
+        # ⛔ THE SAME SCRUB AS THE jsonld/turtle ARM (#16201). This `format=tortoise`
+        # response is the raw graph dump with flat props (edges nest theirs under
+        # `properties`; an event carries a nested `payload`): excluding episodic
+        # nodes alone left every surviving Point/Entity/Event/Edge carrying the
+        # EXCLUDED session's `sessionId`/`source_session`/`extractedFrom`/
+        # `sourceVersionTransit`/`provenanceSource`. One flag, one answer, every
+        # format of the endpoint.
+        raw_for_refs = (
+            [{"labels": ["Point"], "props": p} for p in points]
+            + [{"labels": list(e.get("labels") or []), "props": e} for e in entities]
+            + [{"labels": ["Event"], "props": ev} for ev in events]
+        )
+        excluded_refs, kept_refs = _collect_episodic_session_refs(raw_for_refs)
+        for d in (*kept_points, *kept_entities, *kept_events):
+            _strip_episodic_session_provenance(d, excluded_refs, kept_refs)
+            payload = d.get("payload")
+            if isinstance(payload, dict):
+                _strip_episodic_session_provenance(payload, excluded_refs, kept_refs)
+        for edge in kept_edges:
+            _strip_episodic_session_provenance(edge, excluded_refs, kept_refs)
+            edge_props = edge.get("properties")
+            if isinstance(edge_props, dict):
+                _strip_episodic_session_provenance(
+                    edge_props, excluded_refs, kept_refs
+                )
 
     summary = {
         "nodes": len(kept_points) + len(kept_entities) + len(kept_events),

@@ -1159,6 +1159,8 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
     """
     session_id = "sess-regress-1"
     citation = "https://example.org/spec"
+    from tortoise.export import serialize_export
+
     snap = {
         "format": "tortoise-logical-dump-v1",
         "dump_revision": 2,
@@ -1179,6 +1181,7 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                     "content": "Extracted durable claim",
                     "sessionId": session_id,
                     "source_session": session_id,
+                    "provenanceSource": f"session:{session_id}",
                     "extractedFrom": [
                         f"agent-session://{session_id}",
                         citation,
@@ -1258,7 +1261,17 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
                 },
             },
         ],
-        "edges": [],
+        "edges": [
+            {
+                "src": 2,
+                "dst": 4,
+                "type": "TAGGED",
+                "props": {
+                    "idx": 0,
+                    "extractedFrom": [f"session:{session_id}", citation],
+                },
+            },
+        ],
     }
 
     for fmt, serializer in (
@@ -1272,9 +1285,51 @@ def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations
         assert "session:sess-durable-1" in text, fmt
         assert "session:sess-durable-1#turn-2" in text, fmt
 
+    # The `format=tortoise` dump arm carries raw props — same scrub, same answer.
+    dump_bytes, _stats = serialize_export(snap, fmt="tortoise", exclude_episodic=True)
+    dump = json.loads(dump_bytes)
+    point = next(
+        n for n in dump["nodes"] if n["props"].get("id") == "pt-extracted"
+    )["props"]
+    assert "sessionId" not in point
+    assert "source_session" not in point
+    assert "provenanceSource" not in point
+    assert point["extractedFrom"] == [citation]
+    assert point["sourceVersionTransit"] == [[citation, "sha256-spec"]]
+    assert dump["edges"][0]["props"]["extractedFrom"] == [citation]
+
+    # The hosted `format=tortoise` filter is the same flag on the same endpoint.
+    h_pts, _h_ents, _h_evs, h_edges, _h_summary = ha_mod._filter_tortoise_export_snapshot(
+        [{
+            "id": "pt-hosted",
+            "content": "Extracted durable claim",
+            "sessionId": session_id,
+            "source_session": session_id,
+            "provenanceSource": f"session:{session_id}",
+            "extractedFrom": [f"session:{session_id}", citation],
+        }],
+        [{
+            "labels": ["Session"],
+            "id": session_id,
+            "is_episodic": True,
+        }],
+        [],
+        [{
+            "source": "pt-hosted",
+            "target": "pt-hosted",
+            "type": "TAGGED",
+            "properties": {"extractedFrom": [f"session:{session_id}", citation]},
+        }],
+        exclude_episodic=True,
+    )
+    assert session_id not in json.dumps([h_pts, h_edges])
+    assert h_pts[0]["extractedFrom"] == [citation]
+    assert h_edges[0]["properties"]["extractedFrom"] == [citation]
+
     jld_all = serialize_jsonld(snap, exclude_episodic=False, redact=False)
     assert session_id in jld_all
     assert f"agent-session://{session_id}" in jld_all
+    assert f"session:{session_id}" in jld_all
     assert citation in jld_all
     assert "sess-doc-coord" in jld_all
     assert "session:sess-durable-1" in jld_all
