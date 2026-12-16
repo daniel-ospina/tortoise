@@ -58722,6 +58722,15 @@ class TortoiseSDK:
             _cached_vec is not None and strategies.get("vector")
             and query and query.strip())
         if _reuse_cached_vec:
+            # #16154: a published final refusal aborts the read at the encode
+            # seam's own admission check. Reusing a vector bypasses that call,
+            # so honour the SAME bound read signal here — a refusal published
+            # after the decision leg's encode (but before this leg) must still
+            # end the already-refused read instead of continuing to retrieval.
+            from .query_refusal import current_read_signal as _current_read_signal
+            _read_refusal = _current_read_signal()
+            if _read_refusal is not None and _read_refusal.refused():
+                raise _QueryOmitted()
             query_vec = _cached_vec
         # ── #14186: WHICH BACKING ENCODES THIS QUERY ────────────────────────
         # The acquire ladder below is a bound on a LOCAL model LOAD (`#13528`):
