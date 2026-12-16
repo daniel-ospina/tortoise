@@ -2101,7 +2101,7 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
 
         # 8b. Protective case: record_decision with a `:Source` artifact fails
         #     closed BEFORE emitting an orphaned humanApproval Event (because
-        #     `(Event)-[:uses]->(Source)` is not record-addressable).
+        #     `(Event)-[:access]->(Source)` is not record-addressable).
         doc_src = sdk.register_source(
             "https://example.test/rfc-16385",
             "document",
@@ -2361,7 +2361,7 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
             params={"eid": rd["event_id"]},
         ).result_set == [["humanApproval"]]
         assert rebuilt.g.ro_query(
-            "MATCH (s:Subject {id:$sid})-[:performs]->(e:Event {id:$eid})-[:uses]->(a:Object {id:$aid}) "
+            "MATCH (s:Subject {id:$sid})-[:performs]->(e:Event {id:$eid})-[:access]->(a:Object {id:$aid}) "
             "RETURN count(*)",
             params={"sid": approver, "eid": rd["event_id"], "aid": artifact},
         ).result_set[0][0] == 1

@@ -39589,6 +39589,10 @@ class TortoiseSDK:
                         })
         else:
             rel = conn["relation"]
+            if isinstance(rel, str) and rel == "uses":
+                # #15674: `uses` is an alias of `access(read)`, accepted here
+                # and normalised to `access` on write (no separate :uses edge).
+                rel = "access"
             from .projection.edges import _VALID_EDGE_PREDICATES
             if rel != "extractedFrom" and rel not in _VALID_EDGE_PREDICATES:
                 violations.append({
@@ -43657,6 +43661,9 @@ class TortoiseSDK:
                 ids["connections"].append(oid)
             else:
                 rel = conn["relation"]
+                if rel == "uses":
+                    # #15674: alias of `access(read)` — stored as `access`.
+                    rel = "access"
                 if rel == "extractedFrom":
                     # (Point)-[:extractedFrom]->(Source) — MERGE-based, so
                     # re-ingest is safe. Source side resolves by url/ref.
@@ -45404,7 +45411,7 @@ class TortoiseSDK:
                 f"Cannot file human approval: Points {missing} do not exist or are operators"
             )
 
-        # #16385 fail-closed: `(Event)-[:uses]->(Source)` is not record-addressable
+        # #16385 fail-closed: `(Event)-[:access]->(Source)` (alias of `uses`) is not record-addressable
         # on `DirectEdgeCreated`, so a `:Source` artifact cannot commit its `uses`
         # provenance link into the truth store alone. Refuse BEFORE step 4 so no
         # orphaned `humanApproval` Event lands in the record.
@@ -45425,7 +45432,7 @@ class TortoiseSDK:
         if _cache_denial is not None:
             _prov_edges: list[tuple[str, str, str, str, str]] = [
                 ("performs", approver_id, "Subject", event_id, "Event"),
-                ("uses", event_id, "Event", artifact_id, "Object"),
+                ("access", event_id, "Event", artifact_id, "Object"),
             ]
             for pid in point_ids:
                 _prov_edges.append(
@@ -45448,7 +45455,7 @@ class TortoiseSDK:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
         else:
             proj.create_edge(approver_id, event_id, "performs")
-            proj.create_edge(event_id, artifact_id, "uses")
+            proj.create_edge(event_id, artifact_id, "access")
             for pid in point_ids:
                 proj.create_about_edge(event_id, pid, "aboutPoint")
 
@@ -75715,10 +75722,11 @@ class TortoiseSDK:
         it is not an SDK method.)
 
         ``relation`` must be one of the typed structural relations:
-        performs, produces, uses, authoredBy, ownedBy, managedBy, hasMember,
-        holdsRole, memberOf, reportsTo, participatesIn, consideredIn, hasPart,
-        related, dependsOn, references, wasDerivedFrom, aboutSubject,
-        aboutObject, aboutEvent, aboutDocument, aboutSource, aboutAction
+        performs, produces, access (alias: uses), authoredBy, ownedBy,
+        managedBy, hasMember, holdsRole, memberOf, reportsTo, participatesIn,
+        consideredIn, hasPart, related, dependsOn, references, wasDerivedFrom,
+        aboutSubject, aboutObject, aboutEvent, aboutDocument, aboutSource,
+        aboutAction
         (``from``/``to`` are Python keywords — mapped to from_id/to_id).
 
         ``consideredIn`` (#15147 S4) is the decision menu —
@@ -75799,6 +75807,10 @@ class TortoiseSDK:
         _canonical = self._canonical_relation_spelling(relation)
         if _canonical:
             relation = _canonical
+        # #15674 (owner decision 2026-12-10): `uses` is an alias of
+        # `access(read)`, never a second edge type.
+        if relation == "uses":
+            relation = "access"
         if relation == "hasMember":
             # ⛔ #15195: MEMBERSHIP HAS ONE WRITER. A bare `hasMember` edge here
             # is invisible to the set fold — it would produce a set that HAS edges,

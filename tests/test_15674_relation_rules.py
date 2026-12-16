@@ -50,7 +50,20 @@ def test_uses_aliases_to_access_read_and_folds_without_double_counting():
     assert len(kept) == 1
     assert kept[0]["predicate"] == "access"
     assert kept[0]["qualifier"] == "read"
+    assert kept[0]["stated_predicate"] == "uses"
     assert not any("not a declared relation verb" in w for w in warnings), warnings
+
+    # The extractor carries the story's own verb, so the receipt at the other
+    # door still names `uses` as the stated predicate.
+    extractor_index = {
+        "Worker": [("id-worker", "product-strategy:component")],
+        "Cache": [("id-cache", "dev:database")],
+    }
+    edges_x, drops_x = plan_relation_edges(kept, extractor_index)
+    assert not drops_x
+    assert len(edges_x) == 1
+    assert edges_x[0].predicate == "access"
+    assert edges_x[0].stated_predicate == "uses"
 
     # A standalone `uses` is KEPT (normalised) at the extractor door, not
     # dropped as an invented verb — the regression the alias ordering closes.
@@ -63,6 +76,14 @@ def test_uses_aliases_to_access_read_and_folds_without_double_counting():
     assert len(kept_solo) == 1
     assert kept_solo[0]["predicate"] == "access"
     assert kept_solo[0]["qualifier"] == "read"
+    assert kept_solo[0]["stated_predicate"] == "uses"
+
+    # Generic structural doors no longer expose `uses` as a second edge type:
+    # the writer's allow-list has only the canonical `access`, and `create_edge`
+    # normalises the alias (#15674 review P2).
+    from tortoise.projection.edges import _VALID_EDGE_PREDICATES
+    assert "uses" not in _VALID_EDGE_PREDICATES
+    assert "access" in _VALID_EDGE_PREDICATES
 
     entity_index = {
         "Worker": [("id-worker", "product-strategy:component")],

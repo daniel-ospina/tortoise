@@ -905,7 +905,10 @@ def _refuse_ambiguous_target(label: str, key: str, rows, rel: str):
 # Hoisted from create_edge so SDK surfaces (e.g. TortoiseSDK.ingest, epic #888
 # W4) can validate relation names WITHOUT string-duplicating the set.
 _VALID_EDGE_PREDICATES = frozenset({
-    'performs', 'produces', 'uses', 'authoredBy', 'ownedBy', 'managedBy',
+    # #15674 (owner decision 2026-12-10): `uses` is an ALIAS of
+    # `access(read)`, not a second edge type — `create_edge` normalises it to
+    # `access`, so no new `:uses` edge is minted beside an `:access` one.
+    'performs', 'produces', 'authoredBy', 'ownedBy', 'managedBy',
     'hasMember', 'holdsRole', 'memberOf', 'reportsTo',
     'participatesIn', 'hasPart', 'related', 'dependsOn', 'references',
     'wasDerivedFrom',
@@ -1534,7 +1537,7 @@ EPISTEMIC_LABEL_ORDER = ("Point", "Subject", "Object", "Event")
 #: is not its `id`), warning once per relation. Which predicates that hits most
 #: is named in :data:`SOURCE_ENDPOINT_CANONICAL_RELS`.
 RECORD_CARRIED_STRUCTURAL_RELS = frozenset({
-    "performs", "produces", "uses", "authoredBy", "ownedBy", "managedBy",
+    "performs", "produces", "authoredBy", "ownedBy", "managedBy",
     "hasMember", "holdsRole", "memberOf", "reportsTo", "participatesIn",
     "hasPart", "related", "dependsOn", "references", "wasDerivedFrom",
     "aboutSubject", "aboutObject", "aboutEvent", "aboutPoint", "aboutAction",
@@ -3639,6 +3642,13 @@ class _EdgeHandlers:
         edge is emitted one level up, by the SDK door, which resolves the
         endpoints and writes ``DirectEdgeCreated`` (#9553, R5 class 4).
         """
+        # #15674 (owner decision 2026-12-10): `uses` is a synonym/alias of
+        # `access(read)`, never a separate competing edge type. Every
+        # structural door funnels through this mint, so mapping it here is what
+        # stops `(a)-[:uses]->(b)` and `(a)-[:access]->(b)` both landing for
+        # one fact (the double count #15674 item 2 names).
+        if predicate == "uses":
+            predicate = "access"
         valid_predicates = _VALID_EDGE_PREDICATES
         if predicate not in valid_predicates:
             # ── AX Rule 2 (#14263): a refusal carries its CORRECTIVE THIRD PART ─

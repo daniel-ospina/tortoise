@@ -13633,6 +13633,7 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         _raw_semantics = item.get("semantics")
         _sem_uses = (isinstance(_raw_semantics, str)
                      and _raw_semantics.strip().casefold() == "uses")
+        _stated_predicate = predicate
         _uses_alias = predicate.casefold() == "uses" or _sem_uses
         if _uses_alias:
             predicate = "access"
@@ -13862,6 +13863,11 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                     "endpoint is ambiguous until the write leg carries kind"
                 )
         rel = {"src": r_src, "dst": r_dst, "predicate": predicate}
+        if _uses_alias:
+            # Carry the story's own verb to the planner, so the receipt's
+            # `stated_predicate` is `uses` rather than the normalised `access`
+            # (#15674 review P3).
+            rel["stated_predicate"] = _stated_predicate
         if _qual_value is not None:
             rel["qualifier"] = _qual_value
         semantics = _raw_semantics

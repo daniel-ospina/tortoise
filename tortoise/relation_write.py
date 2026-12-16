@@ -1422,7 +1422,11 @@ def plan_relation_edges(
         predicate = str(rel.get("predicate") or "").strip()
         if not src or not dst or not predicate:
             continue
-        stated_predicate = predicate
+        _carried_stated = rel.get("stated_predicate")
+        stated_predicate = (
+            _carried_stated.strip()
+            if isinstance(_carried_stated, str) and _carried_stated.strip()
+            else predicate)
         semantics = rel.get("semantics")
         semantics = semantics if isinstance(semantics, str) else None
         raw_qualifier = rel.get("qualifier")
@@ -1431,7 +1435,11 @@ def plan_relation_edges(
         # preserves `stated_predicate="uses"` on the receipt and lets `uses` and
         # an explicit `access` on the same pair fold onto ONE edge instead of
         # double-counting in retrieval and belief propagation.
-        if predicate == "uses" or (semantics and semantics.strip() == "uses"):
+        _pred_fold = predicate.strip().casefold()
+        _sem_fold = (semantics.strip().casefold()
+                     if isinstance(semantics, str) and semantics.strip()
+                     else "")
+        if _pred_fold == "uses" or _sem_fold == "uses":
             predicate = "access"
             semantics = "access"
             if raw_qualifier is None or (
