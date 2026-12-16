@@ -11966,7 +11966,7 @@ def _embedder_health() -> dict:
 _EMBED_SEAM_HEALTH_KEYS = (
     "backing", "max_wait_ms", "max_batch", "timeout_s", "last_decline",
     "last_decline_age_s", "injected", "backing_state", "latency",
-    "latency_stale", "backings",
+    "latency_stale", "backings", "write_lane",
 )
 
 

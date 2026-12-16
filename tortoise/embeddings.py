@@ -2141,7 +2141,7 @@ def compute_embeddings(
     # posture moved. A worker or external backing carries its OWN encoder, so
     # demanding a local one would make the seam unable to move the embedder out
     # of this process at all — the whole point of the issue.
-    if (embed_seam.resolve_backing() == embed_seam.BACKING_INPROCESS
+    if (embed_seam.resolve_write_backing() == embed_seam.BACKING_INPROCESS
             and EmbeddingModel.get() is None):
         _note_embed_skip(len(texts))
         return [None] * len(texts)
@@ -2176,11 +2176,11 @@ def compute_embeddings(
         # The in-process backing is deliberately unchanged: its absence exit
         # already reaches ``_unavailable`` through ``get()`` above, so routing a
         # plain encode failure through it would move behaviour no finding covers.
-        if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+        if embed_seam.resolve_write_backing() != embed_seam.BACKING_INPROCESS:
             EmbeddingModel._unavailable(
                 context=(
                     f"write: the embed seam declined on the "
-                    f"{embed_seam.resolve_backing()} backing "
+                    f"{embed_seam.resolve_write_backing()} write backing "
                     f"({type(exc).__name__}: {exc})")[:400],
                 kind=EmbeddingModel.absent_reason())
         return [None] * len(texts)

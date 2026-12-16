@@ -902,7 +902,7 @@ class TestTheDistributionsAreExported:
         assert set(block) == {
             "backing", "max_wait_ms", "max_batch", "timeout_s",
             "last_decline", "last_decline_age_s", "injected", "backing_state",
-            "latency", "latency_stale", "backings",
+            "latency", "latency_stale", "backings", "write_lane",
         }, sorted(block)
         assert set(embed_seam.seam_status()) >= set(
             hosted_api._EMBED_SEAM_HEALTH_KEYS), (
