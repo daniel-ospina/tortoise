@@ -477,7 +477,7 @@ class _FakeGraph:
     # predicate" (an earlier draft did) matches no row and makes the rerank
     # structurally inert on the ``source`` surface, which is a caller-facing MCP
     # entity_type; the exclusion is asserted in
-    # test_the_SOURCE_branch_of_step_7_carries_no_documentKind_predicate.
+    # test_search_and_rerank_keep_same_url_sources_and_documents_separate.
     ("source", "Source", "url", ["MATCH (n:Source)", "n.url IN $ids",
                                  "NOT documentKind IS NOT NULL"]),
     ("operator", "Point", "id", ["MATCH (n:Point {is_operator: true})"]),
@@ -499,22 +499,20 @@ def test_pool_text_read_predicates(entity_type, label, id_field, fragments):
     assert len(g.calls) == 1
 
 
-def test_the_SOURCE_branch_of_step_7_carries_no_documentKind_predicate():
-    """``source`` and ``document`` are opposite partitions; step 7's source branch
-    reads ``:Source`` with no ``documentKind`` clause at all.
-
-    The "restated predicates" test asserts a string is present in step 7's SOURCE
-    TEXT, which the DOCUMENT branch satisfies — so it could not tell the two apart.
-    This one reads the source branch itself.
-    """
-    step7 = inspect.getsource(sdk_mod.TortoiseSDK._tortoise_fts_query)
-    branch = step7.split('elif entity_type == "source":', 1)[1]
-    branch = branch.split("elif entity_type ==", 1)[0]
-    assert "MATCH (n:Source) WHERE n.url IN $ids RETURN n.url" in branch, branch
-    assert "documentKind" not in branch, (
-        "step 7's source branch gained a documentKind predicate — document and "
-        "source are opposite partitions (#5026), so a shared predicate makes one "
-        "of them match nothing")
+def test_search_and_rerank_keep_same_url_sources_and_documents_separate(sdk, monkeypatch):
+    graph = sdk._get_proj().g
+    graph._query(
+        "CREATE (:Source {id:'guide', url:'shared', title:'guide', sourceKind:'conversation', "
+        "_searchText:'quokka'}), (:Source {id:'paper', url:'shared', title:'paper', "
+        "documentKind:'research', _searchText:'quokka'})")
+    scorer = _Positional()
+    _inject(scorer, monkeypatch)
+    monkeypatch.setenv(rerank.FUSED_RERANK_ENV, "1")
+    for family, title in (("source", "guide"), ("document", "paper")):
+        scorer.texts.clear()
+        hits = sdk._tortoise_fts_query("quokka", entity_type=family, _lexical_only=True)
+        assert ([(hit["id"], hit["content"]) for hit in hits], scorer.texts) == (
+            [("shared", title)], [title])
 
 
 def test_the_two_restated_predicates_are_pinned_against_step_7():

@@ -242,6 +242,19 @@ def deterministic_source_id(url: str) -> str:
     return f"{SOURCE_ID_PREFIX}{digest[:_DETERMINISTIC_ID_HEX]}"
 
 
+def _trust_source_stub(seed: dict) -> dict:
+    """Only the creation fields of a provenance stub, for both replay stores."""
+    url = seed["url"]
+    props = {"url": url, "canonicalUrl": normalize_source_url(url), "urlAliases": [url],
+             "title": url, "contentHash": ""}
+    if url.startswith("session:"):
+        props["is_episodic"] = True
+    for key in ("sourceKind", "kindConceptId", "ingestedAt"):
+        if seed.get(key) is not None:
+            props[key] = seed[key]
+    return props
+
+
 def mint_source_id() -> str:
     """A fresh OPAQUE canonical `:Source` id -- ``src_<ulid>``.
 
