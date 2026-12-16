@@ -400,8 +400,10 @@ PROTECTED = {
 #:
 #: What the split bought while it held rows is worth keeping stated: it turned the
 #: registry's prose enumeration into a checked POPULATION
-#: (`len(PROTECTED) + len(NO_CONTAINER_YET) == 1` then 0), so a live door dropped from
-#: either table redd here instead of surviving as a comment.
+#: (`len(PROTECTED) + len(NO_CONTAINER_YET) == 1` then 0). At this head the tables are
+#: EMPTY and their assertions run first, so a live door ENTERING either reds there,
+#: while a row REMOVED from either is not caught — the tables are read for their state,
+#: never as a removal detector.
 NO_CONTAINER_YET = {
     # ⛔ `tortoise_delete_point` / `tortoise_delete_entity` USED to sit here (held by
     # ``delete_knowledge not live``) and left in #11609 lane P6: the owner's #9660 ruling

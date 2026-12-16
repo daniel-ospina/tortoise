@@ -165,9 +165,10 @@
 # destination was BUILT (`POST /v1/graphs/{graph_id}/ingest`) and its only product caller
 # MOVED onto it — see `TestTheDroppedDoorsDestinationIsMeasured`. Every other name left in
 # the batch that resolved its reason: FORWARD where a container served it — P1/P2 built the
-# missing arms, P6 acted on lane P4's measurement that the `rest_spec` coupling was false
-# and retired its delete pair on the owner's #9660 ruling (keep one entry, widen it — P7
-# later gave it the target's spelling), P7 registered the five destinations, P11 applied
+# missing arms, P6 retired its `rest_spec` pair (`issue_insight`, `session_context`) on
+# lane P4's measurement that the coupling was false and its delete pair on the owner's
+# #9660 ruling (keep one entry, widen it — P7 later gave it the target's spelling), P7
+# registered the four destinations and retired five doors forward, P11 applied
 # `_row_section_envelope` — and the last two held names in lane P12, both by ARCHIVE:
 # `tortoise_query` (its role moved to `tortoise_search_knowledge`'s `mode=` arms in the same
 # batch) and `tortoise_org_create` (no MCP destination at all) — so a lane that restores one
