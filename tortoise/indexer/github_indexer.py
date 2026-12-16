@@ -2336,10 +2336,16 @@ class GitHubIndexer:
                 projected_by_lower.setdefault(oid.lower(), []).append(oid)
             for key in projected_by_lower:
                 projected_by_lower[key] = sorted(set(projected_by_lower[key]))
+            # Scope the scan to Events that actually name one of THIS walk's
+            # projected ids — an unscoped `closingIssueIds IS NOT NULL` returns
+            # every historical PR Event on every poll (O(all PR links)).
             rows = proj.g.ro_query(
                 "MATCH (e:Event) WHERE e.sourceKind = 'github_pr' "
                 "AND e.closingIssueIds IS NOT NULL "
-                "RETURN e.eventId, e.closingIssueIds").result_set
+                "AND ANY(cid IN e.closingIssueIds "
+                "        WHERE toLower(cid) IN $lids) "
+                "RETURN e.eventId, e.closingIssueIds",
+                params={"lids": sorted(projected_by_lower)}).result_set
             for event_id, cids in rows:
                 if not isinstance(event_id, str) or not isinstance(
                         cids, (list, tuple)):

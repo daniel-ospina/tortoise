@@ -2155,6 +2155,15 @@ def test_entity_linked_unlink_deletes_the_relation_row():
         "o", "g", "github-issue-acme/repo1-100",
     )
     assert params[6:] == ("o", "g", "aboutObject", "Event", "Object", 0)
+    # F2: an unknown `op` is a malformed no-op, never a fall-through to upsert.
+    bogus = rp.mutations_for(
+        {"type": "EntityLinked", "ts": "T", "id": "github-pr-acme/repo1-7",
+         "source_label": "Event", "source_id": "github-pr-acme/repo1-7",
+         "target_label": "Object", "target_id": "github-issue-acme/repo1-100",
+         "edge_type": "aboutObject", "op": "bogus"},
+        org_id="o", graph_id="g",
+    )
+    assert bogus == []
 
 
 # ════════════════════════════════════════════════════════════════════════════
