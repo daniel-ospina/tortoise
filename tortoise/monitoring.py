@@ -8064,6 +8064,9 @@ def _capacity_block(raw: dict, previous: dict | None) -> dict:
 def _on_running_event_loop() -> bool:
     """True when this thread is currently running an asyncio loop.
 
+    Mirrors ``tortoise/code_freshness.py::_on_running_event_loop`` (#16419) —
+    the shared "am I on the loop that must not block?" predicate.
+
     ``refresh_capacity()`` rides ``_health_probe_loop()``, which is one event
     loop; sampling the host there blocks every other coroutine (measured: up to
     5.99 s on the MainThread, #16474). A ``get_running_loop()`` that does not
@@ -8137,6 +8140,10 @@ def _bg_capacity_refresh(gen: int, proc_cgroup: str, cgroup_root: str,
 def _trigger_capacity_refresh(proc_cgroup: str, cgroup_root: str,
                               proc_stat: str, pressure_root: str) -> None:
     """Kick the single-flight background sample, unless one is already running.
+
+    Same shape as ``tortoise/code_freshness.py::_trigger_background_refresh``
+    (#16419): one worker, a gate armed before ``start()``, and a start-failure
+    rollback so a thread that never runs cannot strand the gate.
 
     The in-flight gate always applies: one worker is enough no matter how many
     callers ask. A worker that fails to START must not strand the gate —
