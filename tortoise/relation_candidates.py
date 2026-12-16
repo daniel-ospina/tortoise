@@ -461,7 +461,16 @@ def legal_relation_candidates(
             raise SenseMakingNotFoundError(f"Entity not found: {to_id!r}")
         to_proj = _project_node(to_props, to_labels, registry=registry)
     elif draft_target is not None:
-        layer = str(draft_target.get("layer") or "Object")
+        raw_layer = str(draft_target.get("layer") or "Object").strip()
+        layer = {
+            "object": "Object",
+            "subject": "Subject",
+            "event": "Event",
+            "point": "Point",
+            "source": "Source",
+            "document": "Source",
+            "diary": "Point",
+        }.get(raw_layer.lower(), raw_layer)
         kind = draft_target.get("kind")
         title = str(draft_target.get("title") or kind or "New item")
         to_proj = {

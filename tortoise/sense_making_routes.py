@@ -248,6 +248,33 @@ def _judgement_nodes_written(result: Any) -> int:
     return 2 if result.get("operator_id") else 1
 
 
+def _existing_mitigation_terms(sdk: Any, operator_id: str) -> dict[str, Any]:
+    try:
+        rows = sdk._probe_existing_mitigation(sdk._get_proj(), operator_id)
+    except Exception:
+        return {}
+    if not rows:
+        return {}
+    first = rows[0]
+    mid = first[0] if isinstance(first, (list, tuple)) and first else None
+    if not isinstance(mid, str) or not mid:
+        return {}
+    try:
+        point = sdk._get_point(mid) or {}
+    except Exception:
+        return {}
+    if not isinstance(point, Mapping):
+        return {}
+    if point.get("mitigation_charge") and point.get("mitigation_magnitude"):
+        return {
+            "charge": point["mitigation_charge"],
+            "magnitude": point["mitigation_magnitude"],
+        }
+    if point.get("mitigation_strength") is not None:
+        return {"strength": point["mitigation_strength"]}
+    return {}
+
+
 def _create_object_or_conflict(sdk: Any, name: str, *, conflict_label: str, **kw: Any) -> str:
     pre_id, pre_created = sdk._entity_identity_decision_for("Object", name)
     if not pre_created:
@@ -837,10 +864,13 @@ async def post_relations_link(
                 status_code=422,
                 detail="Structural relations do not accept label, confidence, or weight.",
             )
-        if req.direction not in (None, "->", resolved_direction):
+        if req.direction is not None and req.direction != resolved_direction:
             raise HTTPException(
                 status_code=422,
-                detail=f"Structural relation {pred!r} has a fixed direction; {req.direction!r} is not supported.",
+                detail=(
+                    f"Structural relation {pred!r} has direction {resolved_direction!r}; "
+                    f"{req.direction!r} is not supported."
+                ),
             )
     elif pred in ("mutuallySupportive", "mutuallyExclusive"):
         if req.confidence is not None or req.weight is not None:
@@ -1050,8 +1080,26 @@ async def post_goal_target(
         created_nodes = 0
         created_ids: list[str] = []
         ind_id: str | None = None
+        tgt_id: str | None = None
         ind_snapshot: dict[str, Any] = {}
+        created_measured_edge = False
+        created_has_target_edge = False
         try:
+            # Create/validate the target first: a duplicate-name refusal must not
+            # leave a measuredBy edge or indicator behind.
+            tgt_name = (req.target_name or "").strip() or f"Target {comp} {req.threshold}"
+            tgt_id = _create_object_or_conflict(
+                sdk,
+                tgt_name,
+                conflict_label="Target",
+                objectKind="core:target",
+                comparator=comp,
+                threshold=req.threshold,
+                dwell=req.dwell,
+            )
+            created_ids.append(tgt_id)
+            created_nodes += 1
+
             if req.indicator_id:
                 ind_id, ind_res = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
                 ind_props: dict[str, Any] = {}
@@ -1075,21 +1123,10 @@ async def post_goal_target(
                 created_ids.append(ind_id)
                 created_nodes += 1
 
-            sdk.link_entities("measuredBy", goal_cid, ind_id, direction="->")
-
-            tgt_name = (req.target_name or "").strip() or f"Target {comp} {req.threshold}"
-            tgt_id = _create_object_or_conflict(
-                sdk,
-                tgt_name,
-                conflict_label="Target",
-                objectKind="core:target",
-                comparator=comp,
-                threshold=req.threshold,
-                dwell=req.dwell,
-            )
-            created_ids.append(tgt_id)
-            created_nodes += 1
-            sdk.link_entities("hasTarget", ind_id, tgt_id, direction="->")
+            res_measured = sdk.link_entities("measuredBy", goal_cid, ind_id, direction="->")
+            created_measured_edge = bool(isinstance(res_measured, Mapping) and res_measured.get("created"))
+            res_has_target = sdk.link_entities("hasTarget", ind_id, tgt_id, direction="->")
+            created_has_target_edge = bool(isinstance(res_has_target, Mapping) and res_has_target.get("created"))
 
             derived_invalidation.invalidate_stale(sdk, goal_id=goal_cid, indicator_id=ind_id, target_id=tgt_id)
             readings = goal_judgement.latest_readings(sdk, ind_id, limit=1)
@@ -1108,6 +1145,16 @@ async def post_goal_target(
                 )
             goal_view = goal_cascade_projection(sdk, goal_cid, visibility=visibility)
         except Exception:
+            if created_has_target_edge and ind_id and tgt_id:
+                try:
+                    sdk.link_entities("hasTarget", ind_id, tgt_id, direction="-")
+                except Exception:
+                    logger.warning("failed to neutralize hasTarget edge %s->%s", ind_id, tgt_id)
+            if created_measured_edge and ind_id:
+                try:
+                    sdk.link_entities("measuredBy", goal_cid, ind_id, direction="-")
+                except Exception:
+                    logger.warning("failed to neutralize measuredBy edge %s->%s", goal_cid, ind_id)
             for cid in reversed(created_ids):
                 try:
                     sdk.delete_knowledge(cid)
@@ -1429,12 +1476,21 @@ async def post_operator_adjust(
         nodes_written = 0
         if has_mit:
             had_mitigation = bool(sdk._probe_existing_mitigation(sdk._get_proj(), operator_id))
+            existing_terms: dict[str, Any] = {}
+            if req.charge is None or req.magnitude is None:
+                existing_terms = _existing_mitigation_terms(sdk, operator_id)
+            eff_charge = req.charge if req.charge is not None else existing_terms.get("charge")
+            eff_magnitude = req.magnitude if req.magnitude is not None else existing_terms.get("magnitude")
+            mit_kw: dict[str, Any] = {"credibility": req.credibility}
+            if eff_charge is not None or eff_magnitude is not None:
+                mit_kw["charge"] = eff_charge
+                mit_kw["magnitude"] = eff_magnitude
+            elif existing_terms.get("strength") is not None:
+                mit_kw["strength"] = existing_terms["strength"]
             res = sdk._mitigate_operator(
                 operator_id,
                 str(req.reason).strip(),
-                charge=req.charge,
-                magnitude=req.magnitude,
-                credibility=req.credibility,
+                **mit_kw,
             )
             nodes_written = 0 if had_mitigation else 1
         else:
@@ -1565,6 +1621,14 @@ async def post_relations_mitigate(
             mit_kw["credibility"] = req.credibility
         if req.strength is not None:
             mit_kw["strength"] = req.strength
+        if req.charge is None and req.magnitude is None and req.strength is None:
+            mit_kw.update(_existing_mitigation_terms(sdk, op_id))
+        elif req.strength is None and (req.charge is None or req.magnitude is None):
+            existing_terms = _existing_mitigation_terms(sdk, op_id)
+            if req.charge is None and existing_terms.get("charge"):
+                mit_kw["charge"] = existing_terms["charge"]
+            if req.magnitude is None and existing_terms.get("magnitude"):
+                mit_kw["magnitude"] = existing_terms["magnitude"]
         had_mitigation = bool(sdk._probe_existing_mitigation(sdk._get_proj(), op_id))
         new_node_ids: list[str] = []
         if not reused:
@@ -1700,6 +1764,7 @@ async def post_promote_decision_option(
         created_initiative_id: str | None = None
         original_status: str | None = None
         original_name: str | None = opt_props.get("name")
+        created_goal_edge = False
         try:
             if "Object" in opt_lbls:
                 initiative_id = option_id
@@ -1709,7 +1774,8 @@ async def post_promote_decision_option(
                     upd["name"] = req.title.strip()
                 sdk.update_knowledge(initiative_id, **upd)
                 if goal_id:
-                    sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
+                    goal_res = sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
+                    created_goal_edge = bool(isinstance(goal_res, Mapping) and goal_res.get("created"))
                 link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
             else:
                 init_title = (req.title or opt_props.get("content") or opt_props.get("name") or "Initiative").strip()
@@ -1720,9 +1786,15 @@ async def post_promote_decision_option(
                 created_nodes += 1
                 sdk.link_entities("related", initiative_id, option_id)
                 if goal_id:
-                    sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
+                    goal_res = sdk.link_entities("addresses", initiative_id, goal_id, direction="->")
+                    created_goal_edge = bool(isinstance(goal_res, Mapping) and goal_res.get("created"))
                 link_res = sdk.link_entities(decide_wiring.SELECTION_PREDICATE, initiative_id, resolved_did)
         except Exception:
+            if created_goal_edge and goal_id:
+                try:
+                    sdk.link_entities("addresses", initiative_id, goal_id, direction="-")
+                except Exception:
+                    logger.warning("failed to neutralize addresses edge %s->%s", initiative_id, goal_id)
             if created_initiative_id:
                 try:
                     sdk.delete_knowledge(created_initiative_id)

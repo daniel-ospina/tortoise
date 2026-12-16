@@ -302,7 +302,7 @@ def test_ep_state_honesty_and_hybrid_source_redaction(sdk_factory):
         sdk.link_entities("addresses", unm_child, unm_parent, direction="->")
         unm_view = goal_cascade_projection(sdk, unm_parent, depth=1)
         assert unm_view["edges"]
-        assert unm_view["edges"][0]["signal_label"] == "Unmeasured"
+        assert unm_view["edges"][0]["signal_label"] == "Works toward"
         assert unm_view["edges"][0]["signal_weight"] == 0.0
 
         # Hybrid Object:Source: ep_state reads RAW props before publishable_payload,

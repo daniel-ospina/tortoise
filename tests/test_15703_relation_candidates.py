@@ -276,3 +276,16 @@ def test_s2_decision_seam_relation_choose_and_suggest_relation_fallbacks(sdk_fac
         assert sug_timeout["degraded_reason"]
     finally:
         sdk.close()
+
+
+def test_draft_target_lowercase_layers_normalize_to_canonical_layers(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.relation_candidates import legal_relation_candidates
+
+        c1 = sdk.create_entity("point", "Draft layer claim", status="live")["node"]["id"]
+        res = legal_relation_candidates(sdk, c1, draft_target={"layer": "point", "title": "New claim"})
+        assert "supports" in res["legal_ids"]
+        assert "refutes" in res["legal_ids"]
+    finally:
+        sdk.close()
