@@ -7477,7 +7477,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    41, "697cc7f29b0c398ecd61b3953eab180723dae1377acc5b8e7c436b4fb15d91e4")
+    41, "35221d01dff451bfce197317ca8d8301b46834ca5c840674c5220f1073ba7973")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7840,11 +7840,12 @@ _GENERATION_DIGESTS = {
     # keep witness. Behaviour moved on shipped bytes; the READ half carries the
     # same generation number.
     40: "0ea9aa3d4bd4877a13f86efde09244b75f938a4d0177a18c0ba3f6d5a3e5bbeb",
-    # Generation 41 (#14359 shape 2): saturation and prune count each distinct
-    # session log once, so a duplicate meta naming one session_id no longer
-    # credits that session's bytes once per meta. Behaviour moved on shipped
+    # Generation 41 (#14359 shape 2): a meta whose file stem disagrees with its
+    # own `session_id` is a corrupt/unusable entry — counted through the
+    # unreadable class against both ceilings and repaired by the drain scan —
+    # never a duplicate entry for that session. Behaviour moved on shipped
     # bytes; the READ half carries the same generation number.
-    41: "697cc7f29b0c398ecd61b3953eab180723dae1377acc5b8e7c436b4fb15d91e4",
+    41: "35221d01dff451bfce197317ca8d8301b46834ca5c840674c5220f1073ba7973",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

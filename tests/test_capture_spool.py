@@ -5535,6 +5535,8 @@ def test_a_duplicate_meta_counts_each_session_log_once_in_saturation_and_prune(t
     assert not dup_meta.exists(), (
         "the repairing scan must treat the disagreeing meta as unusable and remove it")
     assert read_spool_meta(unfiled_root, sid) is not None
+    assert entry_key("a\ud800b") == "45e334b6c74ca5db8d8f8fcd1157fb31", (
+        "entry_key must encode a lone surrogate like the Pi leg (cross-leg stem parity)")
 
     # (2) prune with the disagreeing meta still present must not evict a FILED
     # entry to pay for bytes the duplicate meta does not own.

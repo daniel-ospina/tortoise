@@ -2164,9 +2164,37 @@ export function captureKey(sessionId: string, turns: Turn[]): string {
     .digest("hex");
 }
 
+/** UTF-8 bytes with AN UNPAIRED SURROGATE encoded as its 3-byte sequence
+ *  (WTF-8), matching Python's ``str.encode("utf-8", "surrogatepass")`` in
+ *  ``capture_spool._utf8``. For every well-formed string this is identical to
+ *  Node's `"utf8"` encoding; it differs only for a lone surrogate, which Node
+ *  otherwise replaces with U+FFFD and the two legs would derive different entry
+ *  stems from the same `session_id` (#14359 shape 2 — the stem validation must
+ *  never misread the other leg's canonical meta as corrupt). */
+function wtf8(s: string): Buffer {
+  const bytes: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const cp = s.codePointAt(i)!;
+    if (cp > 0xffff) i++;
+    if (cp < 0x80) bytes.push(cp);
+    else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    else if (cp < 0x10000) {
+      bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    }
+  }
+  return Buffer.from(bytes);
+}
+
 /** Filesystem-safe, collision-resistant stem for a session id. */
 export function entryKey(sessionId: string): string {
-  return createHash("sha256").update(sessionId, "utf8").digest("hex").slice(0, 32);
+  return createHash("sha256").update(wtf8(sessionId)).digest("hex").slice(0, 32);
 }
 
 function entriesDir(dir: string): string {

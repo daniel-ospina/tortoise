@@ -11038,6 +11038,11 @@ test("#14359 shape 2: a disagreeing meta is unusable, not a second entry", async
     "the repairing scan must treat the disagreeing meta as unusable and remove it",
   );
   assert.ok(readSpoolEntry(saturatedSpool, unfiled));
+  assert.equal(
+    entryKey("a\ud800b"),
+    "45e334b6c74ca5db8d8f8fcd1157fb31",
+    "entryKey must encode a lone surrogate like Python's surrogatepass (cross-leg stem parity)",
+  );
 
   // (2) prune with the disagreeing meta still present must not evict a FILED
   // entry to pay for bytes the duplicate meta does not own.
