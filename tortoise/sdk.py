@@ -1012,9 +1012,10 @@ def _kind_invisible_char(kind: str) -> str | None:
 def _embedder_engine_kick_allowed() -> bool:
     """Whether ENGINE INIT should kick the in-process encoder warm-up (#14186 F5).
 
-    ``False`` when the seam's backing is ``worker`` / ``external``: this process
-    runs no forward pass on those, so an eager load is a 432 MB copy nothing
-    consults — the RSS the ``worker`` backing exists to remove (#13674).
+    ``False`` when NEITHER lane runs a forward pass in this process: the query
+    backing ``worker`` / ``external`` AND no independent ``inprocess`` write
+    backing (#16528) — an eager load is then a 432 MB copy nothing consults —
+    the RSS the ``worker`` backing exists to remove (#13674).
 
     ⛔ FAILS SAFE, in the opposite direction from a skip: a seam that cannot be
     imported answers ``True`` (warm), mirroring ``hosted_api._lifespan``'s
@@ -1026,9 +1027,9 @@ def _embedder_engine_kick_allowed() -> bool:
     inprocess ⇒ yes, unreadable seam ⇒ yes) are pinnable without building a graph.
     """
     try:
-        from .embed_seam import encodes_in_process
+        from .embed_seam import encodes_in_process, write_encodes_in_process
 
-        return encodes_in_process()
+        return encodes_in_process() or write_encodes_in_process()
     except Exception:  # noqa: BLE001, RUF100 — an unreadable seam warms
         return True
 

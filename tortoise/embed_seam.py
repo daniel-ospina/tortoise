@@ -122,6 +122,7 @@ import urllib.request
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from .env_truthy import env_flag
 from .query_refusal import QueryOmitted, RefusalChoice
 from .query_refusal import current_read_signal as _current_read_signal
 from .read_stages import current_encode_operation as _current_encode_operation
@@ -183,6 +184,17 @@ ENV_WORKER_STARTUP_S = "TORTOISE_EMBED_WORKER_STARTUP_S"
 ENV_EXTERNAL_URL = "TORTOISE_EMBED_EXTERNAL_URL"
 ENV_EXTERNAL_TOKEN = "TORTOISE_EMBED_EXTERNAL_TOKEN"
 ENV_EXTERNAL_MODEL = "TORTOISE_EMBED_EXTERNAL_MODEL"
+#: #16528 — the write lane's independent backpressure/backing levers. Every
+#: lever is read per call, and every one is listed in SEAM_ENV_LEVERS so tests
+#: clear it (the census row in tests/test_14186_embedder_seam_batching.py pins
+#: this).
+ENV_WRITE_BACKING = "TORTOISE_EMBED_WRITE_BACKING"
+ENV_WRITE_EXTERNAL_URL = "TORTOISE_EMBED_WRITE_EXTERNAL_URL"
+ENV_WRITE_EXTERNAL_TOKEN = "TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN"
+ENV_WRITE_EXTERNAL_MODEL = "TORTOISE_EMBED_WRITE_EXTERNAL_MODEL"
+ENV_WRITE_CHUNK_SIZE = "TORTOISE_EMBED_WRITE_CHUNK_SIZE"
+ENV_WRITE_HOST_BACKPRESSURE = "TORTOISE_EMBED_WRITE_HOST_BACKPRESSURE"
+ENV_WRITE_YIELD_MS = "TORTOISE_EMBED_WRITE_YIELD_MS"
 
 #: EVERY lever this module reads, in one place. ``tests/conftest.py`` clears this
 #: tuple between tests, so a lever that is added without being listed here leaks
@@ -203,6 +215,13 @@ SEAM_ENV_LEVERS: tuple[str, ...] = (
     ENV_EXTERNAL_URL,
     ENV_EXTERNAL_TOKEN,
     ENV_EXTERNAL_MODEL,
+    ENV_WRITE_BACKING,
+    ENV_WRITE_EXTERNAL_URL,
+    ENV_WRITE_EXTERNAL_TOKEN,
+    ENV_WRITE_EXTERNAL_MODEL,
+    ENV_WRITE_CHUNK_SIZE,
+    ENV_WRITE_HOST_BACKPRESSURE,
+    ENV_WRITE_YIELD_MS,
     # Read by the WORKER process, not by this module
     # (``tortoise.embed_worker.ENV_WORKER_REQUIRE_PEER``), and listed here because
     # this tuple is the env-lever CENSUS the test fixture clears — a lever the
@@ -234,6 +253,22 @@ DEFAULT_MAX_WAIT_MS_FOR_BACKING: dict[str, float] = {
 #: issue quotes (0.36 s/item). A larger batch raises per-item tail latency
 #: without improving the per-item cost, so this is a ceiling, not a target.
 DEFAULT_MAX_BATCH = 32
+
+#: #16528 — write chunks sent through the low-priority lane. Small enough that
+#: an arriving query waits at most ONE chunk's encode before preempting, large
+#: enough to amortize the encoder's per-call overhead. Clamped to 1..max_batch.
+DEFAULT_WRITE_CHUNK_SIZE = 8
+
+#: #16528 — how long a write chunk yields to the host when the capacity snapshot
+#: reports CPU starvation (``cpu-steal`` / ``cgroup-throttled`` /
+#: ``load-above-cpus``). Bounded so a sustained overload cannot starve writes;
+#: the wait is on ``_wakeup`` so an arriving query wakes it immediately.
+DEFAULT_WRITE_YIELD_MS = 250.0
+
+#: The exact host-starvation reasons #16516 gates background capture intake on.
+#: Reused verbatim so the two backpressure paths cannot drift apart.
+WRITE_HOST_OVERLOAD_REASONS: frozenset[str] = frozenset({
+    "cpu-steal", "cgroup-throttled", "load-above-cpus"})
 
 #: How long a query embed may take ONCE THE BATCH HAS FIRED. Bounds the worker
 #: and external backings, which can otherwise hang on a dead socket or a stalled
@@ -397,6 +432,28 @@ def resolve_backing() -> str:
     return value
 
 
+def resolve_write_backing() -> str:
+    """The write lane's backing — ``TORTOISE_EMBED_WRITE_BACKING`` or the query one.
+
+    Unset/blank inherits :func:`resolve_backing`. An unknown value is REFUSED
+    with a warning and inherits the query backing, never silently coerced to a
+    different encoder (#7795's no-silent-fallback contract). ``external`` is the
+    one asymmetric case: writes run over HTTP without queueing behind the local
+    query ONNX pass, and the write-specific URL/token/model levers fall back to
+    the query external ones per field.
+    """
+    raw = os.environ.get(ENV_WRITE_BACKING)
+    if raw is None or not raw.strip():
+        return resolve_backing()
+    value = raw.strip().lower()
+    if value not in BACKINGS:
+        _logger.warning(
+            "%s=%r is not one of %s — refusing it and inheriting %s (#16528)",
+            ENV_WRITE_BACKING, raw, "/".join(BACKINGS), resolve_backing())
+        return resolve_backing()
+    return value
+
+
 def encodes_in_process() -> bool:
     """Does the seam run its forward pass in THIS process? (#14186 review F5)
 
@@ -438,6 +495,16 @@ def encodes_in_process() -> bool:
     return resolve_backing() == BACKING_INPROCESS
 
 
+def write_encodes_in_process() -> bool:
+    """Does the WRITE lane run its forward pass in THIS process? (#16528)
+
+    Mirrors :func:`encodes_in_process` on the write-lane backing lever so an
+    independent ``external`` write backing does not get gated on a missing local
+    model, and an independent ``inprocess`` write backing is still bounded.
+    """
+    return resolve_write_backing() == BACKING_INPROCESS
+
+
 def resolve_max_wait_ms(backing: str | None = None) -> float:
     """The collection window in ms — the operator's lever, else the backing default."""
     name = backing if backing is not None else resolve_backing()
@@ -449,6 +516,56 @@ def resolve_max_wait_ms(backing: str | None = None) -> float:
 def resolve_max_batch() -> int:
     """The ceiling on one encode's batch length."""
     return _env_int(ENV_MAX_BATCH, DEFAULT_MAX_BATCH, minimum=1)
+
+
+def resolve_write_chunk_size() -> int:
+    """The maximum texts per write chunk — ``TORTOISE_EMBED_WRITE_CHUNK_SIZE``.
+
+    Default 8, clamped to ``1..resolve_max_batch()``. A value below 1 becomes 1
+    and a value above max_batch becomes max_batch (an explicit clamp, not a
+    fallback to the default: the lever is a BOUND, so the safe direction is
+    always the tighter one). A non-integer is refused with the usual warning.
+    """
+    max_batch = resolve_max_batch()
+    raw = os.environ.get(ENV_WRITE_CHUNK_SIZE)
+    if raw is None or not raw.strip():
+        return max(1, min(DEFAULT_WRITE_CHUNK_SIZE, max_batch))
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        _warn_refusal(
+            ENV_WRITE_CHUNK_SIZE, raw,
+            "%s=%r is not an integer — using the default %s",
+            ENV_WRITE_CHUNK_SIZE, raw, DEFAULT_WRITE_CHUNK_SIZE)
+        value = DEFAULT_WRITE_CHUNK_SIZE
+    return max(1, min(value, max_batch))
+
+
+def resolve_write_host_backpressure() -> bool:
+    """Whether the write lane yields under host CPU starvation (#16528)."""
+    return env_flag(ENV_WRITE_HOST_BACKPRESSURE, True)
+
+
+def resolve_write_yield_ms() -> float:
+    """The bounded host-overload yield for a write chunk (#16528)."""
+    return _env_float(
+        ENV_WRITE_YIELD_MS, DEFAULT_WRITE_YIELD_MS, minimum=0.0,
+        maximum=MAX_WAIT_MS_CEILING)
+
+
+def _write_host_overloaded() -> bool:
+    """True when #16516's capacity snapshot names host CPU starvation.
+
+    Fail-open on any monitoring error: an unreadable snapshot names no reason,
+    exactly like ``hosted_api._capture_intake_host_overloaded``.
+    """
+    try:
+        from . import monitoring
+
+        reasons = monitoring.capacity_snapshot().get("reasons") or []
+        return any(reason in WRITE_HOST_OVERLOAD_REASONS for reason in reasons)
+    except Exception:  # noqa: BLE001, RUF100 — fail-open, never block writes
+        return False
 
 
 def resolve_timeout_s() -> float:
@@ -477,7 +594,8 @@ _TICKET_WAIT_SLACK_S = 1.0
 
 
 def resolve_ticket_wait_s(timeout_s: float,
-                          backing: EmbeddingBacking | None = None) -> float:
+                          backing: EmbeddingBacking | None = None, *,
+                          write_lane: bool = False) -> float:
     """How long ONE ticket may wait for its batch to FIRE — sized per PHASE.
 
     ⛔ SAME LESSON AS :data:`ENV_WORKER_STARTUP_S`, ONE LAYER OUT. ``submit``
@@ -505,9 +623,30 @@ def resolve_ticket_wait_s(timeout_s: float,
     ``submit`` retired the very collector holding the ticket, which then declined
     a perfectly healthy query. Sizing a bound is a READ, so it reads.
     """
-    window_s = max(resolve_max_wait_ms(), 0.0) / 1000.0
-    budget_s = (resolve_worker_startup_s() if backing_booting(backing)
-                else timeout_s)
+    if write_lane:
+        window_s = max(resolve_max_wait_ms(resolve_write_backing()), 0.0) / 1000.0
+        try:
+            booting = (backing_booting(backing) if backing is not None
+                       else write_backing_booting())
+        except Exception:
+            # A phase-probe error is not a boot; it must not fail the bound
+            # calculation before a ticket is even queued (#16528 review P3).
+            _logger.warning(
+                "embed seam: write backing boot probe failed while sizing a "
+                "ticket valve — using the request budget (#16528)",
+                exc_info=True)
+            booting = False
+    else:
+        window_s = max(resolve_max_wait_ms(), 0.0) / 1000.0
+        try:
+            booting = backing_booting(backing)
+        except Exception:
+            _logger.warning(
+                "embed seam: query backing boot probe failed while sizing a "
+                "ticket valve — using the request budget (#16528)",
+                exc_info=True)
+            booting = False
+    budget_s = resolve_worker_startup_s() if booting else timeout_s
     return window_s + budget_s + _TICKET_WAIT_SLACK_S
 
 
@@ -569,6 +708,88 @@ def backing_booting(backing: EmbeddingBacking | None = None) -> bool:
     # sizing asked the OLD backing).
     return (configured == BACKING_WORKER
             and getattr(candidate, "name", None) != BACKING_WORKER)
+
+
+def write_backing_booting() -> bool:
+    """Whether the NEXT WRITE encode would pay a backing BOOT (#16528).
+
+    The write-axis twin of :func:`backing_booting`, used by the write ticket
+    valve and :meth:`EmbeddingModel.await_write_ready_reason`. An independent
+    worker write backing must get the START-UP budget, not the 30 s request
+    budget, or its first write declines on a healthy cold boot.
+    """
+    name = resolve_write_backing()
+    if _injected is not None or name == resolve_backing():
+        # Same backing as the query lane (or an injected test backing): reuse
+        # the one existing readiness answer so both lanes agree and existing
+        # monkeypatches of `backing_booting` cover the write gate too.
+        return backing_booting()
+    if name == BACKING_EXTERNAL or name != BACKING_WORKER:
+        # External is a round trip (no boot); a distinct inprocess backing is
+        # already local. Only an independent worker can pay a boot.
+        return False
+    with _lock:
+        write_candidate = _write_backing
+        write_candidate_name = _write_backing_name
+    if write_candidate is not None and write_candidate_name == name:
+        pending = getattr(write_candidate, "startup_pending", None)
+        return bool(pending is not None and pending())
+    return True
+
+
+_write_boot_kick_lock = threading.Lock()
+_write_boot_kick_running = False
+
+
+def kick_write_backing_boot() -> None:
+    """Start an INDEPENDENT worker write backing's boot in the background (#16528).
+
+    A bounded write declines rather than paying a worker boot (#4055/#13224),
+    so without a kick an independent ``worker`` write backing would never be
+    constructed and would answer ``backing_cold`` for ever. One daemon thread;
+    idempotent because ``WorkerBacking._ensure_started`` serialises under its
+    own lock.
+
+    ⛔ ONLY an independent worker: a shared/inherited worker backing is booted
+    by the query lane (a bounded write must pay nothing, and must not Popen a
+    worker the query seam owns). The kick is also registered as a direct write
+    so a retire/reset defers its ``close()`` instead of blocking on the worker
+    lock the boot holds.
+    """
+    global _write_boot_kick_running
+    name = resolve_write_backing()
+    if (_injected is not None or name != BACKING_WORKER
+            or name == resolve_backing()):
+        return
+    with _write_boot_kick_lock:
+        if _write_boot_kick_running:
+            return
+        _write_boot_kick_running = True
+
+    def _boot() -> None:
+        global _write_boot_kick_running
+        _begin_direct_write()
+        backing = None
+        bound = False
+        try:
+            backing = active_write_backing()
+            _direct_write_resolved(backing)
+            bound = True
+            ensure = getattr(backing, "_ensure_started", None)
+            if callable(ensure):
+                ensure(resolve_worker_startup_s())
+        except BaseException as exc:  # a kick must never escape the thread
+            _logger.warning(
+                "embed seam: write backing boot kick failed (%s: %s) — bounded "
+                "writes stay declined until a later attempt (#16528)",
+                type(exc).__name__, exc)
+        finally:
+            _end_direct_write(backing if bound else None)
+            with _write_boot_kick_lock:
+                _write_boot_kick_running = False
+
+    threading.Thread(
+        target=_boot, name="embed-seam-write-boot", daemon=True).start()
 
 
 # ── vector normalisation ─────────────────────────────────────────────────────
@@ -1254,25 +1475,47 @@ class ExternalBacking:
 
     name = BACKING_EXTERNAL
 
+    def __init__(self, *, url_env: str = ENV_EXTERNAL_URL,
+                 token_env: str = ENV_EXTERNAL_TOKEN,
+                 model_env: str = ENV_EXTERNAL_MODEL,
+                 fallback_url_env: str | None = None,
+                 fallback_token_env: str | None = None,
+                 fallback_model_env: str | None = None) -> None:
+        # #16528: parameterised so the write-lane external backing reuses this
+        # exact HTTP contract/vendor-neutral parser instead of forking one.
+        self._url_env = url_env
+        self._token_env = token_env
+        self._model_env = model_env
+        self._fallback_url_env = fallback_url_env
+        self._fallback_token_env = fallback_token_env
+        self._fallback_model_env = fallback_model_env
+
+    @staticmethod
+    def _value(env_name: str, fallback_env: str | None) -> str:
+        value = (os.environ.get(env_name) or "").strip()
+        if not value and fallback_env:
+            value = (os.environ.get(fallback_env) or "").strip()
+        return value
+
     def url(self) -> str:
-        return (os.environ.get(ENV_EXTERNAL_URL) or "").strip()
+        return self._value(self._url_env, self._fallback_url_env)
 
     def encode(self, texts: Sequence[str], *,
                timeout_s: float | None = None) -> list[list[float]]:
         url = self.url()
         if not url:
             raise RuntimeError(
-                f"{ENV_EXTERNAL_URL} is unset — the external embedding backing "
+                f"{self._url_env} is unset — the external embedding backing "
                 f"has nowhere to send work (#14186)")
         budget = resolve_timeout_s() if timeout_s is None else timeout_s
-        model = (os.environ.get(ENV_EXTERNAL_MODEL) or "").strip()
+        model = self._value(self._model_env, self._fallback_model_env)
         if not model:
             from .embeddings import EMBEDDING_MODEL
 
             model = EMBEDDING_MODEL
         body = json.dumps({"model": model, "texts": list(texts)}).encode("utf-8")
         headers = {"content-type": "application/json"}
-        token = (os.environ.get(ENV_EXTERNAL_TOKEN) or "").strip()
+        token = self._value(self._token_env, self._fallback_token_env)
         if token:
             headers["authorization"] = f"Bearer {token}"
         request = urllib.request.Request(
@@ -1302,9 +1545,9 @@ class ExternalBacking:
         return {
             "backing": self.name,
             "url": self.url() or None,
-            "model": (os.environ.get(ENV_EXTERNAL_MODEL) or None),
+            "model": self._value(
+                self._model_env, self._fallback_model_env) or None,
         }
-
 
 def _external_vector(row: Any, index: int, shape: str) -> list[float]:
     """One answer row as floats — refusing a WIDTH of zero.
@@ -1413,6 +1656,31 @@ class _Ticket:
         self.future = 0.0
 
 
+class _WriteTicket:
+    """One chunk of a low-priority write batch queued through the collector.
+
+    Kept separate from :class:`_Ticket` on purpose: write chunks never carry a
+    query's request-timing/refusal signal, never coalesce into a query batch,
+    and return a whole row list rather than one row.
+    """
+
+    __slots__ = ("done", "error", "fired", "rows", "submitted_at", "texts",
+                 "timeout_s")
+
+    def __init__(self, texts: Sequence[str],
+                 timeout_s: float | None = None) -> None:
+        self.texts = list(texts)
+        self.timeout_s = timeout_s
+        self.submitted_at = time.monotonic()
+        self.done = threading.Event()
+        #: Set when this write chunk FIRES (starts encoding), before ``done`` is
+        #: set after the encode returns; lets the submitter bound the pre-fire
+        #: phase and the encode budget separately.
+        self.fired = threading.Event()
+        self.rows: list[list[float]] | None = None
+        self.error: BaseException | None = None
+
+
 class _Latency:
     """A bounded reservoir with ``p50``/``p95`` — one per measured quantity.
 
@@ -1476,6 +1744,69 @@ def _percentile(sorted_samples: list[float], quantile: float) -> float:
     return sorted_samples[min(max(index, 0), len(sorted_samples) - 1)]
 
 
+class _WriteStats:
+    """Additive write-lane telemetry (#16528) — query ``latency`` is untouched.
+
+    Counters live on a module-owned object rather than on ``_Collector`` so a
+    direct-external write (which deliberately bypasses the collector) is counted
+    in the same place as a queued local write, and a backing swap does not erase
+    the write lane's last distribution.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.submissions = 0
+        self.chunks = 0
+        self.declines = 0
+        self.overload_yields = 0
+        self.queue_ms = _Latency()
+        self.encode_ms = _Latency()
+        self.yield_wait_ms = _Latency()
+        self.chunk_sizes = _Latency()
+
+    def note_submission(self) -> None:
+        with self._lock:
+            self.submissions += 1
+
+    def note_chunk(self, *, size: int, queue_ms: float,
+                   encode_ms: float) -> None:
+        with self._lock:
+            self.chunks += 1
+        self.chunk_sizes.note(float(size))
+        self.queue_ms.note(max(0.0, queue_ms))
+        self.encode_ms.note(max(0.0, encode_ms))
+
+    def note_decline(self) -> None:
+        with self._lock:
+            self.declines += 1
+
+    def note_overload_yield(self, waited_ms: float) -> None:
+        with self._lock:
+            self.overload_yields += 1
+        self.yield_wait_ms.note(max(0.0, waited_ms))
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            submissions = self.submissions
+            chunks = self.chunks
+            declines = self.declines
+            overload_yields = self.overload_yields
+        return {
+            "submissions": submissions,
+            "chunks": chunks,
+            "declines": declines,
+            "overload_yields": overload_yields,
+            "queue_ms": self.queue_ms.snapshot(),
+            "encode_ms": self.encode_ms.snapshot(),
+            "yield_wait_ms": self.yield_wait_ms.snapshot(),
+            "chunk_sizes": self.chunk_sizes.snapshot(),
+        }
+
+
+#: #16528 — the process-wide write-lane telemetry, reset by :func:`reset_seam`.
+_write_stats = _WriteStats()
+
+
 #: How long ``_Collector.stop`` waits for an in-flight encode before returning.
 #: A run-time bound on the JOIN, never a licence to close the backing early —
 #: see :func:`_retire`.
@@ -1529,11 +1860,49 @@ class _Collector:
     issue asks for. It also gives the pin one place to be asserted.
     """
 
-    def __init__(self, backing_factory) -> None:
+    def __init__(self, backing_factory, write_backing_factory=None,
+                 write_stats: _WriteStats | None = None) -> None:
         self._backing_factory = backing_factory
+        #: #16528 — local write batches use the same single collector thread so
+        #: the intra-op pin (#10296) and one-forward-pass-at-a-time ceiling stay
+        #: intact; ``_write_backing_factory`` lets an independent local write
+        #: backing resolve without touching the query backing.
+        self._write_backing_factory = (
+            write_backing_factory if write_backing_factory is not None
+            else backing_factory)
+        self._write_stats = (
+            write_stats if write_stats is not None else _WriteStats())
         self._lock = threading.Lock()
-        self._queue: collections.deque[_Ticket] = collections.deque()
+        self._query_queue: collections.deque[_Ticket] = collections.deque()
+        #: Back-compat alias for existing callers/tests that inspect the pending
+        #: query queue as ``collector._queue``.
+        self._queue = self._query_queue
+        #: Low-priority write chunks. The scheduler NEVER starts a write chunk
+        #: while any query waits, so an arriving query preempts between chunks.
+        self._write_queue: collections.deque[_WriteTicket] = collections.deque()
         self._wakeup = threading.Condition(self._lock)
+        #: True while a write chunk's backing call is executing on the collector
+        #: thread; lets a write-lever swap close the OLD backing once idle
+        #: without joining a live collector forever.
+        self._write_in_flight = False
+        self._write_boot_in_flight = False
+        #: Counter incremented each time a booting write chunk is popped; a
+        #: waiting query observes a new value and sizes its valve for that boot.
+        self._write_boot_seq = 0
+        #: True while a query batch's backing call is paying a worker boot on the
+        #: collector thread; lets a queued write chunk's ticket valve size for
+        #: that phase instead of reporting a false TimeoutError (#16528).
+        self._query_boot_in_flight = False
+        #: True while a query batch is collected/fired on the collector thread;
+        #: lets a queued write chunk's ticket valve account for the batch ahead,
+        #: booting or warm (#16528 review P2).
+        self._query_in_flight = False
+        #: Counter incremented each time a query batch is popped; a waiting write
+        #: chunk observes a new value and extends its valve for that batch.
+        self._query_batch_seq = 0
+        #: Counter incremented each time a booting query batch is popped; a
+        #: waiting write chunk observes a new value and extends its valve.
+        self._query_boot_seq = 0
         self._thread: threading.Thread | None = None
         self._stop = False
         #: Set by :meth:`stop` and NEVER cleared. A stopped collector must not be
@@ -1576,7 +1945,7 @@ class _Collector:
                     # the existing `wait_ms` origin) — only when accepted.
                     _observe_timing(timing.on_submitted if timing else None,
                                     ticket.submitted_at)
-                    self._queue.append(ticket)
+                    self._query_queue.append(ticket)
                     self.submissions += 1
                     started = self._ensure_thread_unlocked()
                     self._wakeup.notify()
@@ -1602,19 +1971,40 @@ class _Collector:
             # indefinite park: a wedged collector must not be able to hang a read
             # lane worker, which is the #13528 shape this seam sits under.
             fired_by = resolve_ticket_wait_s(timeout_s)
+            with self._lock:
+                write_booting = self._write_boot_in_flight
+                write_busy = write_booting or self._write_in_flight
+            if write_busy:
+                # A query may be queued behind a write chunk on the shared
+                # collector thread — booting or already encoding. Size the valve
+                # for the chunk ahead (its boot if any + its own call budget) AND
+                # this query's own wait (window + its own call budget): the wait
+                # below is on `done`, set only after its encode returns (#16528
+                # review P2).
+                ahead = resolve_timeout_s()
+                if write_booting:
+                    ahead += resolve_worker_startup_s()
+                own = (max(resolve_max_wait_ms(), 0.0) / 1000.0
+                       + resolve_timeout_s()
+                       + _TICKET_WAIT_SLACK_S)
+                same_backing = resolve_write_backing() == resolve_backing()
+                if self._query_boot_phase() and not (
+                        write_booting and same_backing):
+                    own += resolve_worker_startup_s()
+                fired_by = max(fired_by, ahead + own)
             if not ticket.done.wait(fired_by):
                 # #16154: decide the ordered choice BEFORE removing/declining.
                 # A prior final refusal wins over local waiter expiry, even
                 # when the best-effort queue removal loses its race.
                 if ticket.choice.local_exit():
                     with self._lock, _swallow_value_error():
-                        self._queue.remove(ticket)
+                        self._query_queue.remove(ticket)
                     self._deliver_omission(ticket)
                     raise QueryOmitted()
                 # Drop it so the collector does not encode a text nobody is waiting
                 # for (the caller has already declined).
                 with self._lock, _swallow_value_error():
-                    self._queue.remove(ticket)
+                    self._query_queue.remove(ticket)
                 # ⛔ RECORD it. This raise happens OUTSIDE ``_fire``, so without this
                 # the decline left no trace at all: ``last_decline`` stayed null and
                 # the runbook told an operator to read that absence as "it was only
@@ -1641,6 +2031,152 @@ class _Collector:
                 _observe_timing(timing.on_submission_finished,
                                 time.monotonic())
 
+    #: How often a waiting write chunk re-reads the query lane's boot phase.
+    #: Bounded polling keeps a LATE-arriving preempting boot visible — the query
+    #: batch is popped after this write was queued, so an up-front sample alone
+    #: misses it — while a fired chunk wakes on its own event immediately.
+    _PHASE_POLL_S = 0.05
+
+    @staticmethod
+    def _write_yield_budget_s() -> float:
+        """Worst-case host-overload yield a queued write chunk may pay."""
+        try:
+            if not resolve_write_host_backpressure():
+                return 0.0
+            return max(0.0, resolve_write_yield_ms() / 1000.0)
+        except Exception:
+            return 0.0
+
+    @staticmethod
+    def _write_boot_phase() -> bool:
+        """``write_backing_booting()`` that cannot kill the collector.
+
+        A probe error is not a boot — the backing call itself will raise or
+        answer — and it must never leave the collector thread dead or the
+        shared ``_write_boot_in_flight`` flag stuck True (#16528 review).
+        """
+        try:
+            return write_backing_booting()
+        except Exception:
+            _logger.warning(
+                "embed seam: write backing boot probe failed — treating as "
+                "not booting (#16528)", exc_info=True)
+            return False
+
+    @staticmethod
+    def _query_boot_phase() -> bool:
+        """``backing_booting()`` that cannot kill the collector."""
+        try:
+            return backing_booting()
+        except Exception:
+            _logger.warning(
+                "embed seam: query backing boot probe failed — treating as "
+                "not booting (#16528)", exc_info=True)
+            return False
+
+    def _query_ahead_bound(self) -> tuple[float, int | None]:
+        """Pre-fire bound a queued write chunk owes the query batch ahead.
+
+        The query batch on the shared collector may be booting and/or encoding;
+        the write chunk must not time out a healthy batch ahead of it (#16528
+        review P2). Returns the bound and the batch sequence it covers.
+        """
+        with self._lock:
+            query_busy = self._query_in_flight or self._query_boot_in_flight
+            query_boot = self._query_boot_in_flight
+            seq = self._query_batch_seq
+        if not query_busy:
+            return 0.0, None
+        ahead = max(resolve_max_wait_ms(), 0.0) / 1000.0
+        if query_boot:
+            ahead += resolve_worker_startup_s()
+        ahead += resolve_timeout_s() + _TICKET_WAIT_SLACK_S
+        return ahead, seq
+
+    def _write_fire_bound(self, timeout_s: float) -> tuple[float, int | None]:
+        """Bound for one write chunk to FIRE, plus the query-batch seq it covers.
+
+        ``resolve_ticket_wait_s(..., write_lane=True)`` sizes the write's OWN
+        phase. A query batch ahead of it on the shared collector may be booting
+        and/or encoding, so that case takes the larger of the write valve and the
+        query-ahead bound. The host-overload yield is added because that is a
+        legitimate pre-fire wait the chunk is configured to pay (#16528 review P1).
+        """
+        bound = resolve_ticket_wait_s(timeout_s, write_lane=True)
+        ahead, seq = self._query_ahead_bound()
+        if seq is not None:
+            bound = max(bound, ahead)
+        return bound + self._write_yield_budget_s(), seq
+
+    def submit_write(self, texts: Sequence[str], *,
+                     timeout_s: float) -> list[list[float]] | None:
+        """Queue one low-priority write chunk and block until it is answered.
+
+        Unlike :meth:`submit`, a write chunk carries no query timing/refusal
+        signal and is never coalesced into a query batch. Its PRE-FIRE wait is
+        bounded by the ticket valve (sized for the configured yield and any
+        booting phase ahead of it) so a wedged collector cannot park a writer.
+        Once FIRED, the backing call owns its own budget: worker/external enforce
+        ``timeout_s`` inside ``encode``, and the in-process forward pass is
+        uninterruptible and deliberately NOT abandoned by a client timer (#5004).
+        """
+        ticket = _WriteTicket(texts, timeout_s=timeout_s)
+        with self._wakeup:
+            if self._closed:
+                raise RuntimeError(_COLLECTOR_CLOSED)
+            self._write_queue.append(ticket)
+            started = self._ensure_thread_unlocked()
+            self._wakeup.notify()
+        if not started:
+            raise RuntimeError(_COLLECTOR_CLOSED)
+        fired_by, seen_seq = self._write_fire_bound(timeout_s)
+        deadline = time.monotonic() + fired_by
+        # A write chunk may be extended for at most ONE query batch that was not
+        # already counted at submit. The priority scheduler may legitimately
+        # starve a write behind sustained query traffic, but the valve is a
+        # WEDGE backstop and must still fire — renewing on every batch would
+        # park a write caller indefinitely (#16528 review P2).
+        extended_once = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            if ticket.fired.wait(min(remaining, self._PHASE_POLL_S)):
+                break
+            ahead, seq = self._query_ahead_bound()
+            if seq is not None and seq != seen_seq and not extended_once:
+                # A query batch that arrived AFTER this write was queued popped
+                # ahead of it (booting or warm): extend once so a healthy batch
+                # ahead is not timed out.
+                extended_once = True
+                seen_seq = seq
+                extended = ahead + self._write_yield_budget_s()
+                fired_by = max(fired_by, extended)
+                deadline = max(deadline, time.monotonic() + extended)
+        if not ticket.fired.is_set():
+            with self._lock, _swallow_value_error():
+                self._write_queue.remove(ticket)
+            timed_out = TimeoutError(
+                "embed seam: no batch fired for this write chunk within "
+                f"{fired_by:.2f}s — the collector is wedged or the backing "
+                "never answered")
+            self._write_stats.note_decline()
+            _note_decline(timed_out)
+            raise timed_out
+        # Fired: the chunk is inside its backing call. Do NOT put a second
+        # client timer around it. Worker/external backings already enforce
+        # ``timeout_s`` on their own round trip (the worker's boot is bounded by
+        # the start-up lever inside ``encode``), while the in-process forward
+        # pass cannot be interrupted and abandoning it at ~30 s would silently
+        # drop a vector it was about to deliver — the #5004 class
+        # ``DEFAULT_TIMEOUT_S`` forbids (#16528 review P1). The collector always
+        # sets ``done`` (``_run``'s finally declines a chunk that faulted before
+        # the encode could run).
+        ticket.done.wait()
+        if ticket.error is not None:
+            raise ticket.error
+        return ticket.rows
+
     # ── the collector thread ────────────────────────────────────────────
 
     def _ensure_thread_unlocked(self) -> bool:
@@ -1657,34 +2193,71 @@ class _Collector:
 
     def _run(self) -> None:
         while True:
-            batch = self._collect()
-            if batch is None:
+            work = self._collect()
+            if work is None:
                 return
-            if self._stop:
-                # ⛔ ``stop()`` landed between the DEQUEUE and the fire. Encoding
-                # this batch would (a) make a stopped collector do work the
-                # deployment has already torn down, and (b) re-resolve a backing
-                # through :func:`active_backing` — constructing a fresh worker
-                # (432 MB) that nothing will close, which is the opposite of what
-                # ``reset_seam`` promises. Decline instead (review F5).
-                for ticket in batch:
-                    self._decline(ticket, _STOPPED_BEFORE_ENCODE)
-                return
-            # ⛔ THE COLLECTOR MUST NOT DIE. If it did, every later submission
-            # would sit until its own bound expired and then raise, which
-            # presents as "the embedder got slow" rather than "the scheduler
-            # stopped". `_fire` already hands any backing failure to every
-            # waiter; this is the belt for a fault in the bookkeeping between
-            # that and the ticket loop, so one bad batch cannot take the seam
-            # down for the rest of the process.
-            try:
-                self._fire(batch)
-            except Exception:
-                _logger.warning(
-                    "embed seam: a batch faulted outside the backing call — the "
-                    "collector continues (#14186)", exc_info=True)
-                for ticket in batch:
-                    self._decline(ticket, _BATCH_FAULTED)
+            lane, payload = work
+            if lane == "query":
+                batch = payload
+                if self._stop:
+                    # ⛔ ``stop()`` landed between the DEQUEUE and the fire. Encoding
+                    # this batch would (a) make a stopped collector do work the
+                    # deployment has already torn down, and (b) re-resolve a backing
+                    # through :func:`active_backing` — constructing a fresh worker
+                    # (432 MB) that nothing will close, which is the opposite of what
+                    # ``reset_seam`` promises. Decline instead (review F5).
+                    with self._wakeup:
+                        self._query_boot_in_flight = False
+                        self._query_in_flight = False
+                    for ticket in batch:
+                        self._decline(ticket, _STOPPED_BEFORE_ENCODE)
+                    return
+                # ⛔ THE COLLECTOR MUST NOT DIE. If it did, every later submission
+                # would sit until its own bound expired and then raise, which
+                # presents as "the embedder got slow" rather than "the scheduler
+                # stopped". `_fire` already hands any backing failure to every
+                # waiter; this is the belt for a fault in the bookkeeping between
+                # that and the ticket loop, so one bad batch cannot take the seam
+                # down for the rest of the process.
+                try:
+                    self._fire(batch)
+                except Exception:
+                    _logger.warning(
+                        "embed seam: a batch faulted outside the backing call — the "
+                        "collector continues (#14186)", exc_info=True)
+                    for ticket in batch:
+                        self._decline(ticket, _BATCH_FAULTED)
+                finally:
+                    with self._wakeup:
+                        self._query_boot_in_flight = False
+                        self._query_in_flight = False
+            else:
+                # #16528 — low-priority write chunk.
+                ticket = payload
+                if self._stop:
+                    with self._wakeup:
+                        self._write_in_flight = False
+                        self._write_boot_in_flight = False
+                        self._wakeup.notify_all()
+                    self._decline_write(ticket, _STOPPED_BEFORE_ENCODE)
+                    return
+                try:
+                    self._fire_write(ticket)
+                except Exception:
+                    _logger.warning(
+                        "embed seam: a write chunk faulted outside the backing "
+                        "call — the collector continues (#16528)",
+                        exc_info=True)
+                finally:
+                    # Clear the phase flags here too: a fault raised before
+                    # ``_fire_write``'s own try/finally must not leave
+                    # ``_write_boot_in_flight`` pinned True forever (#16528 P3).
+                    with self._wakeup:
+                        self._write_in_flight = False
+                        self._write_boot_in_flight = False
+                        self._wakeup.notify_all()
+                    if not ticket.done.is_set():
+                        self._decline_write(ticket, _BATCH_FAULTED)
 
     @staticmethod
     def _deliver_omission(ticket: _Ticket) -> None:
@@ -1710,6 +2283,15 @@ class _Collector:
         ticket.error = RuntimeError(message)
         ticket.done.set()
 
+    @staticmethod
+    def _decline_write(ticket: _WriteTicket, message: str) -> None:
+        """Hand one write chunk a named error instead of rows. Idempotent."""
+        if ticket.done.is_set():
+            return
+        ticket.error = RuntimeError(message)
+        ticket.fired.set()
+        ticket.done.set()
+
     def _record_batch_metrics(self, tickets: list[_Ticket]) -> None:
         """Record batch count/size/coalescing for ACTUAL model participants."""
         self.batches += 1
@@ -1731,61 +2313,118 @@ class _Collector:
         self.encode_ms.note(
             max(0.0, (time.monotonic() - started) * 1000.0 - bootstrap_ms))
 
-    def _collect(self) -> list[_Ticket] | None:
-        """Take the next batch, honouring the hard window. ``None`` ⇒ stop."""
-        with self._wakeup:
-            while not self._queue and not self._stop:
-                self._wakeup.wait()
-            if self._stop:
-                # ⛔ ``stop()`` is a STOP, not a drained queue: nothing is
-                # dequeued (and therefore nothing can fire) once it is set. The
-                # tickets still in the queue were already declined by ``stop()``.
-                return None
-            batch = [self._queue.popleft()]
-            # ⛔ THE WINDOW OPENS HERE, not at the first ticket's submission: a
-            # ticket that arrived while the previous batch was being encoded sat
-            # in the QUEUE, and that wait is not the window's doing. Anchoring
-            # here is what makes ``collect_ms`` a quantity ``max_wait_ms``
-            # actually bounds — anchoring at submission made the two incomparable
-            # and had an operator reading a broken bound on a healthy process
-            # (review F5).
-            self._window_opened_at = time.monotonic()
-        window_s = resolve_max_wait_ms() / 1000.0
-        limit = resolve_max_batch()
-        if window_s > 0.0:
-            # ⛔ ANCHOR AT THE DEQUEUE (recorded just above), NOT at the ticket's
-            # submission. `batch[0].submitted_at` is up to one whole encode in
-            # the past whenever this collector was busy, so anchoring there made
-            # `remaining` already <= 0 on the first iteration and fired a
-            # ONE-ticket batch — every batch, under exactly the sustained load
-            # batching exists for. `max()` makes the intent explicit: the window
-            # can never open earlier than the moment we took the batch.
-            opened_at = self._window_opened_at
-            if opened_at is None:  # pragma: no cover — defensive, always set above
-                opened_at = time.monotonic()
-            deadline = max(batch[0].submitted_at, opened_at) + window_s
-            while len(batch) < limit:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    break
+    def _collect(self) -> tuple[str, Any] | None:
+        """Take the next query batch or write chunk. ``None`` ⇒ stop.
+
+        #16528 — two-priority scheduling. The high-priority query queue is
+        drained/coalesced STRICTLY ahead of the low-priority write queue: if any
+        query is waiting, a write chunk is never started. A write chunk is only
+        taken when the query queue is empty, and under host overload the write
+        lane yields on the condition variable (where an arriving query wakes it
+        immediately) before taking that chunk.
+        """
+        while True:
+            with self._wakeup:
+                while (not self._query_queue and not self._write_queue
+                       and not self._stop):
+                    self._wakeup.wait()
+                if self._stop:
+                    # ⛔ ``stop()`` is a STOP, not a drained queue: nothing is
+                    # dequeued (and therefore nothing can fire) once it is set. The
+                    # tickets still in the queue were already declined by ``stop()``.
+                    return None
+                if self._query_queue:
+                    batch = [self._query_queue.popleft()]
+                    # ⛔ RECORD THE BOOT PHASE AT THE POP, under this lock: a write
+                    # chunk submitted while this batch is collecting/firing queues
+                    # behind a worker boot (up to the startup budget) and must size
+                    # its valve for that phase — see `submit_write`.
+                    if self._query_boot_phase():
+                        self._query_boot_in_flight = True
+                        self._query_boot_seq += 1
+                    self._query_in_flight = True
+                    self._query_batch_seq += 1
+                    # ⛔ THE WINDOW OPENS HERE, not at the first ticket's submission: a
+                    # ticket that arrived while the previous batch was being encoded sat
+                    # in the QUEUE, and that wait is not the window's doing. Anchoring
+                    # here is what makes ``collect_ms`` a quantity ``max_wait_ms``
+                    # actually bounds — anchoring at submission made the two incomparable
+                    # and had an operator reading a broken bound on a healthy process
+                    # (review F5).
+                    self._window_opened_at = time.monotonic()
+                else:
+                    # Write-lane-only host-overload yield. NEVER applied to
+                    # encode_query: queries are the high-priority lane and their
+                    # bound/window semantics are untouched (#14186).
+                    if resolve_write_host_backpressure():
+                        yield_s = resolve_write_yield_ms() / 1000.0
+                        if yield_s > 0.0 and _write_host_overloaded():
+                            started_wait = time.perf_counter()
+                            deadline = started_wait + yield_s
+                            while not self._query_queue and not self._stop:
+                                remaining = deadline - time.perf_counter()
+                                if remaining <= 0.0:
+                                    break
+                                self._wakeup.wait(remaining)
+                            self._write_stats.note_overload_yield(
+                                (time.perf_counter() - started_wait) * 1000.0)
+                            if self._stop:
+                                return None
+                            if self._query_queue:
+                                continue
+                            if not self._write_queue:
+                                continue
+                    ticket = self._write_queue.popleft()
+                    # ⛔ MARK THE CHUNK IN FLIGHT AT THE POP, under this lock: a
+                    # query submitted in the gap between the pop and
+                    # ``_fire_write`` would otherwise see both flags False and
+                    # skip the ahead bound, timing out a healthy chunk + query
+                    # (#16528 review P3). ``_fire_write``'s finally clears it.
+                    self._write_in_flight = True
+                    # ⛔ RECORD THE BOOT PHASE AT THE POP TOO, under this lock, not
+                    # only in ``_fire_write``: a query submitted in the gap reads
+                    # ``False`` and sized its valve for the request budget while
+                    # the chunk it queues behind pays a worker boot.
+                    if self._write_boot_phase():
+                        self._write_boot_in_flight = True
+                        self._write_boot_seq += 1
+                    return ("write", ticket)
+            window_s = resolve_max_wait_ms() / 1000.0
+            limit = resolve_max_batch()
+            if window_s > 0.0:
+                # ⛔ ANCHOR AT THE DEQUEUE (recorded just above), NOT at the ticket's
+                # submission. `batch[0].submitted_at` is up to one whole encode in
+                # the past whenever this collector was busy, so anchoring there made
+                # `remaining` already <= 0 on the first iteration and fired a
+                # ONE-ticket batch — every batch, under exactly the sustained load
+                # batching exists for. `max()` makes the intent explicit: the window
+                # can never open earlier than the moment we took the batch.
+                opened_at = self._window_opened_at
+                if opened_at is None:  # pragma: no cover — defensive, always set above
+                    opened_at = time.monotonic()
+                deadline = max(batch[0].submitted_at, opened_at) + window_s
+                while len(batch) < limit:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
+                        break
+                    with self._lock:
+                        if not self._query_queue:
+                            # Nothing to take yet, but the window is still open:
+                            # sleep on the condition, never on a poll, so an
+                            # arrival wakes us immediately and a spurious wakeup
+                            # costs one loop iteration.
+                            self._wakeup.wait(min(remaining, 0.005))
+                            continue
+                        while self._query_queue and len(batch) < limit:
+                            batch.append(self._query_queue.popleft())
+            else:
+                # Window of 0: take whatever ALREADY arrived while the previous
+                # encode ran, then fire. Opportunistic coalescing with no added
+                # latency — see DEFAULT_MAX_WAIT_MS_FOR_BACKING.
                 with self._lock:
-                    if not self._queue:
-                        # Nothing to take yet, but the window is still open:
-                        # sleep on the condition, never on a poll, so an
-                        # arrival wakes us immediately and a spurious wakeup
-                        # costs one loop iteration.
-                        self._wakeup.wait(min(remaining, 0.005))
-                        continue
-                    while self._queue and len(batch) < limit:
-                        batch.append(self._queue.popleft())
-        else:
-            # Window of 0: take whatever ALREADY arrived while the previous
-            # encode ran, then fire. Opportunistic coalescing with no added
-            # latency — see DEFAULT_MAX_WAIT_MS_FOR_BACKING.
-            with self._lock:
-                while self._queue and len(batch) < limit:
-                    batch.append(self._queue.popleft())
-        return batch
+                    while self._query_queue and len(batch) < limit:
+                        batch.append(self._query_queue.popleft())
+            return ("query", batch)
 
     def _fire(self, batch: list[_Ticket]) -> None:
         """Encode ``batch`` in ONE call and hand each ticket its row."""
@@ -1912,6 +2551,60 @@ class _Collector:
                 ticket.error = error
             ticket.done.set()
 
+    def _fire_write(self, ticket: _WriteTicket) -> None:
+        """Encode ONE write chunk on the collector thread and hand it rows."""
+        fired_at = time.monotonic()
+        ticket.fired.set()
+        queue_ms = (fired_at - ticket.submitted_at) * 1000.0
+        started = time.monotonic()
+        backing: EmbeddingBacking | None = None
+        rows: list[list[float]] | None = None
+        try:
+            try:
+                if self._write_boot_phase():
+                    with self._wakeup:
+                        self._write_boot_in_flight = True
+                with self._wakeup:
+                    self._write_in_flight = True
+                backing = self._write_backing_factory()
+                budget = (resolve_timeout_s() if ticket.timeout_s is None
+                          else ticket.timeout_s)
+                rows = backing.encode(ticket.texts, timeout_s=budget)
+                if rows is not None and len(rows) != len(ticket.texts):
+                    raise ValueError(
+                        f"backing returned {len(rows)} row(s) for "
+                        f"{len(ticket.texts)} text(s)")
+            except BaseException as exc:
+                self._note_write_chunk(
+                    backing, started, ticket, queue_ms)
+                self._write_stats.note_decline()
+                _note_decline(exc)
+                ticket.error = exc
+                ticket.done.set()
+                return
+            self._note_write_chunk(backing, started, ticket, queue_ms)
+            ticket.rows = rows
+            ticket.done.set()
+        finally:
+            with self._wakeup:
+                self._write_in_flight = False
+                self._write_boot_in_flight = False
+                self._wakeup.notify_all()
+
+    def _note_write_chunk(self, backing: EmbeddingBacking | None,
+                          started: float, ticket: _WriteTicket,
+                          queue_ms: float) -> None:
+        """Record one write chunk's queue/encode timing in the write lane."""
+        bootstrap_ms = 0.0
+        startup_probe = getattr(backing, "last_startup_ms", None)
+        if callable(startup_probe):
+            with _swallow_base_exception():
+                bootstrap_ms = float(startup_probe())
+        encode_ms = max(
+            0.0, (time.monotonic() - started) * 1000.0 - bootstrap_ms)
+        self._write_stats.note_chunk(
+            size=len(ticket.texts), queue_ms=queue_ms, encode_ms=encode_ms)
+
     def stop(self, timeout_s: float | None = None) -> None:
         """Stop the collector: decline what is queued, fire nothing new.
 
@@ -1939,15 +2632,33 @@ class _Collector:
             # ⛔ TERMINAL. See :attr:`_closed`: a stopped collector that could
             # restart was the hole in "nothing fires afterwards".
             self._closed = True
-            queued = list(self._queue)
-            self._queue.clear()
+            queued = list(self._query_queue)
+            self._query_queue.clear()
+            queued_writes = list(self._write_queue)
+            self._write_queue.clear()
             self._wakeup.notify_all()
         for ticket in queued:
             self._decline(ticket, _STOPPED_BEFORE_ENCODE)
+        for ticket in queued_writes:
+            self._decline_write(ticket, _STOPPED_BEFORE_ENCODE)
         thread = self._thread
         if thread is not None and thread.is_alive() and \
                 thread is not threading.current_thread():
             thread.join(timeout=bound_s)
+
+    def wait_write_idle(self, timeout_s: float | None = None) -> bool:
+        """Wait until no write chunk is inside its backing call (#16528)."""
+        started = time.perf_counter()
+        with self._wakeup:
+            while self._write_in_flight:
+                if timeout_s is not None:
+                    remaining = timeout_s - (time.perf_counter() - started)
+                    if remaining <= 0.0:
+                        return False
+                    self._wakeup.wait(remaining)
+                else:
+                    self._wakeup.wait()
+            return True
 
     def alive(self) -> bool:
         """Whether the collector thread is still running (an encode is in flight)."""
@@ -2001,6 +2712,10 @@ _lock = threading.Lock()
 #: one (its worker is closed) rather than leaving two alive.
 _backing: EmbeddingBacking | None = None
 _backing_name: str | None = None
+#: #16528 — an independent write-lane backing (only distinct when the write
+#: lever points at external or at a different local backing than the query one).
+_write_backing: EmbeddingBacking | None = None
+_write_backing_name: str | None = None
 _collector: _Collector | None = None
 #: A test-installed backing. Never set by production code; :func:`reset_seam`
 #: clears it. Declared here (rather than in the tests) because the seam must be
@@ -2010,6 +2725,109 @@ _injected: EmbeddingBacking | None = None
 #: The most recent decline, so an operator can read WHY without a log search.
 _last_decline: str | None = None
 _last_decline_at: float | None = None
+
+# ── direct write in-flight tracking (#16528 review P2) ────────────────
+#: An independent ``external`` / ``worker`` write runs on the CALLER's thread,
+#: not the collector's, so ``collector.wait_write_idle()`` cannot see it. A
+#: backing swap or reset that closed the retired backing immediately would
+#: terminate a worker (or drop an HTTP response) out from under that forward
+#: pass. These calls register here and close paths wait boundedly for them.
+_direct_writes_lock = threading.Condition()
+#: Direct writes whose backing is not resolved yet — they may target ANY
+#: backing, so a close must wait for the (brief) resolution to land.
+_direct_write_resolving = 0
+#: id(backing) -> number of direct writes inside that backing. Keyed per
+#: backing so closing an unrelated backing is never deferred by a slow boot or
+#: encode on another one (#16528 review P3).
+_direct_write_targets: dict[int, int] = {}
+
+
+def _begin_direct_write() -> None:
+    global _direct_write_resolving
+    with _direct_writes_lock:
+        _direct_write_resolving += 1
+
+
+def _direct_write_resolved(backing: EmbeddingBacking) -> None:
+    """Bind this direct write to the backing it resolved."""
+    global _direct_write_resolving
+    key = id(backing)
+    with _direct_writes_lock:
+        _direct_write_resolving -= 1
+        _direct_write_targets[key] = _direct_write_targets.get(key, 0) + 1
+        _direct_writes_lock.notify_all()
+
+
+def _end_direct_write(backing: EmbeddingBacking | None) -> None:
+    global _direct_write_resolving
+    with _direct_writes_lock:
+        if backing is None:
+            _direct_write_resolving -= 1
+        else:
+            key = id(backing)
+            count = _direct_write_targets.get(key, 0) - 1
+            if count > 0:
+                _direct_write_targets[key] = count
+            else:
+                _direct_write_targets.pop(key, None)
+        _direct_writes_lock.notify_all()
+
+
+def _direct_writes_busy(
+        backings: Sequence[EmbeddingBacking] | None = None) -> bool:
+    with _direct_writes_lock:
+        if _direct_write_resolving > 0:
+            return True
+        if not _direct_write_targets:
+            return False
+        if backings is None:
+            return True
+        return any(_direct_write_targets.get(id(item), 0) > 0
+                   for item in backings)
+
+
+def _wait_direct_writes_idle(backings: Sequence[EmbeddingBacking],
+                             timeout_s: float) -> bool:
+    keys = [id(item) for item in backings]
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    with _direct_writes_lock:
+        while _direct_write_resolving > 0 or any(
+                _direct_write_targets.get(key, 0) > 0 for key in keys):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return False
+            _direct_writes_lock.wait(remaining)
+        return True
+
+
+def _direct_write_wait_s() -> float:
+    """How long a retiring backing waits for an in-flight direct write.
+
+    An independent ``worker`` direct write pays a full start-up boot plus its
+    request budget inside ``encode``; ``_RETIRE_JOIN_S`` alone (65 s) is shorter
+    than that legitimate call, so sizing the wait by it would kill a cold worker
+    mid-boot (#16528 review P3).
+    """
+    try:
+        return max(_RETIRE_JOIN_S,
+                   resolve_worker_startup_s() + resolve_timeout_s())
+    except Exception:  # a lever read must not fail a teardown
+        return _RETIRE_JOIN_S
+
+
+def _close_backings_when_direct_idle(
+        backings: Sequence[EmbeddingBacking]) -> None:
+    """Close retired ``backings`` once no direct write is inside one of them."""
+    wait_s = _direct_write_wait_s()
+    if not _wait_direct_writes_idle(backings, wait_s):
+        _logger.warning(
+            "embed seam: closing retired %r backing after %.1fs — a direct "
+            "write is STILL inside its backing call, so that write fails and "
+            "this teardown's close is recorded as a decline (#16528)",
+            [getattr(item, "name", item) for item in backings], wait_s)
+    for item in backings:
+        with _swallow_base_exception():
+            item.close()
 
 #: The last published distribution of a backing that RAN and was then replaced.
 #: ⛔ Kept so ``backings[*].latency`` can answer the question its own docstring
@@ -2048,6 +2866,20 @@ def _construct(name: str) -> EmbeddingBacking:
     return InProcessBacking()
 
 
+def _construct_write(name: str) -> EmbeddingBacking:
+    """Construct the write lane's backing, with write-specific external levers."""
+    if name == BACKING_EXTERNAL:
+        return ExternalBacking(
+            url_env=ENV_WRITE_EXTERNAL_URL,
+            token_env=ENV_WRITE_EXTERNAL_TOKEN,
+            model_env=ENV_WRITE_EXTERNAL_MODEL,
+            fallback_url_env=ENV_EXTERNAL_URL,
+            fallback_token_env=ENV_EXTERNAL_TOKEN,
+            fallback_model_env=ENV_EXTERNAL_MODEL,
+        )
+    return _construct(name)
+
+
 def _retire(retired: _Retired) -> None:
     """Stop a replaced collector and close a replaced backing — OUTSIDE the lock.
 
@@ -2075,17 +2907,32 @@ def _retire(retired: _Retired) -> None:
     """
     if retired.collector is not None:
         retired.collector.stop()
-    if retired.backing is None:
+    backings = [
+        backing for backing in (retired.backing, retired.write_backing)
+        if backing is not None
+    ]
+    if not backings:
         return
     if retired.collector is not None and retired.collector.alive():
-        _close_when_idle(retired.collector, retired.backing)
+        _close_when_idle(retired.collector, backings)
         return
-    with _swallow_base_exception():
-        retired.backing.close()
+    if _direct_writes_busy(backings):
+        # A direct (external / independent worker) write runs on its caller's
+        # thread; close only after it finishes rather than under its forward
+        # pass (#16528 review P2).
+        threading.Thread(
+            target=_close_backings_when_direct_idle, args=(backings,),
+            name="embed-seam-retire", daemon=True).start()
+        return
+    for backing in backings:
+        with _swallow_base_exception():
+            backing.close()
 
 
-def _close_when_idle(collector: _Collector, backing: EmbeddingBacking) -> None:
-    """Close ``backing`` once ``collector`` has finished its in-flight encode.
+def _close_when_idle(collector: _Collector,
+                     backing: EmbeddingBacking | Sequence[EmbeddingBacking]
+                     ) -> None:
+    """Close ``backing`` (or backings) once ``collector``'s encode has finished.
 
     Daemon on purpose: the remaining work is at most one encode, and a retire
     thread must never be able to keep the process alive.
@@ -2100,6 +2947,8 @@ def _close_when_idle(collector: _Collector, backing: EmbeddingBacking) -> None:
     valve, and the honest choice is to free the resource and NAME the overrun
     rather than hold it forever in silence.
     """
+    backings = list(backing) if isinstance(backing, (list, tuple)) else [backing]
+
     def _wait_then_close() -> None:
         collector.join(timeout_s=_RETIRE_JOIN_S)
         if collector.alive():
@@ -2108,9 +2957,9 @@ def _close_when_idle(collector: _Collector, backing: EmbeddingBacking) -> None:
                 "collector is STILL inside an encode (a forward pass that never "
                 "returned), so that encode fails and this teardown's close is "
                 "recorded as a decline (#14186)",
-                getattr(backing, "name", backing), _RETIRE_JOIN_S)
-        with _swallow_base_exception():
-            backing.close()
+                [getattr(item, "name", item) for item in backings],
+                _RETIRE_JOIN_S)
+        _close_backings_when_direct_idle(backings)
 
     threading.Thread(
         target=_wait_then_close, name="embed-seam-retire", daemon=True).start()
@@ -2119,11 +2968,12 @@ def _close_when_idle(collector: _Collector, backing: EmbeddingBacking) -> None:
 class _Retired:
     """What a backing change put out of work (see :func:`_retire`)."""
 
-    __slots__ = ("backing", "collector")
+    __slots__ = ("backing", "collector", "write_backing")
 
-    def __init__(self, backing=None, collector=None) -> None:
+    def __init__(self, backing=None, collector=None, write_backing=None) -> None:
         self.backing = backing
         self.collector = collector
+        self.write_backing = write_backing
 
 
 def _peek_backing() -> EmbeddingBacking | None:
@@ -2175,6 +3025,80 @@ def active_backing() -> EmbeddingBacking:
     return fresh
 
 
+def _close_replaced_write_backing(backing: EmbeddingBacking | None,
+                                  collector: _Collector | None) -> None:
+    """Close a replaced distinct write backing once no write chunk uses it.
+
+    A live collector is NOT stopped here (it also serves queries), so
+    ``_close_when_idle`` — which joins the collector to termination — would wait
+    its full 65 s timeout and log a false overrun on an idle collector. Wait on
+    the collector's own write-in-flight flag instead.
+    """
+    if backing is None:
+        return
+    if collector is None or not collector.alive():
+        if _direct_writes_busy([backing]):
+            threading.Thread(
+                target=_close_backings_when_direct_idle, args=([backing],),
+                name="embed-seam-write-retire", daemon=True).start()
+            return
+        with _swallow_base_exception():
+            backing.close()
+        return
+
+    def _wait_then_close() -> None:
+        if not collector.wait_write_idle(timeout_s=_RETIRE_JOIN_S):
+            _logger.warning(
+                "embed seam: closing a replaced write backing %r after %.1fs — "
+                "a write chunk is still inside its backing call (#16528)",
+                getattr(backing, "name", backing), _RETIRE_JOIN_S)
+        _close_backings_when_direct_idle([backing])
+
+    threading.Thread(
+        target=_wait_then_close, name="embed-seam-write-retire",
+        daemon=True).start()
+
+
+def active_write_backing() -> EmbeddingBacking:
+    """The backing the write lane uses, constructing it on first use (#16528).
+
+    - An injected test backing is the seam's universal backing.
+    - A write lever equal to the query backing reuses that instance (one
+      worker/model per process, and the one-forward-pass ceiling holds).
+    - ``external`` (or a different local backing) gets its own instance,
+      constructed with the write-specific external env levers (which fall back
+      to the query external levers per field). Changing the write lever retires
+      the previous distinct write backing so a worker child is not leaked.
+    """
+    global _write_backing, _write_backing_name
+    with _lock:
+        if _injected is not None:
+            return _injected
+    name = resolve_write_backing()
+    query_name = resolve_backing()
+    if name != BACKING_EXTERNAL and name == query_name:
+        retired_write = None
+        collector = None
+        with _lock:
+            if _write_backing is not None:
+                retired_write, _write_backing = _write_backing, None
+                _write_backing_name = None
+            collector = _collector
+        _close_replaced_write_backing(retired_write, collector)
+        return active_backing()
+    retired_write = None
+    collector = None
+    with _lock:
+        if _write_backing is not None and _write_backing_name == name:
+            return _write_backing
+        retired_write, _write_backing = _write_backing, _construct_write(name)
+        _write_backing_name = name
+        fresh = _write_backing
+        collector = _collector
+    _close_replaced_write_backing(retired_write, collector)
+    return fresh
+
+
 def install_backing(backing: EmbeddingBacking | None) -> None:
     """Install a backing for tests (``None`` restores the configured one).
 
@@ -2216,7 +3140,11 @@ def _collector_for() -> _Collector:
     global _collector
     with _lock:
         if _collector is None:
-            _collector = _Collector(lambda: active_backing())
+            _collector = _Collector(
+                lambda: active_backing(),
+                write_backing_factory=lambda: active_write_backing(),
+                write_stats=_write_stats,
+            )
         return _collector
 
 
@@ -2283,22 +3211,89 @@ def encode_query(text: str) -> list[float] | None:
     return rows[0]
 
 
+def _encode_texts_direct_write(
+        incoming: list[str], timeout_s: float | None
+) -> list[list[float]] | None:
+    """#16528 — independent write backing served off the shared query collector.
+
+    Covers an ``external`` write backing (HTTP, off the local ONNX queue) and an
+    independent ``worker`` write backing (a separate process): neither shares
+    the local query collector's forward pass, so running them there only let a
+    cold boot block live queries (#16528 review P2). Still honours
+    ``TORTOISE_EMBED_WRITE_CHUNK_SIZE`` (bounded sequential chunks) and records
+    one decline + one chunk sample per failed chunk, the same accounting the
+    collector's write lane uses (#16528 review P3).
+    """
+    budget = resolve_timeout_s() if timeout_s is None else timeout_s
+    chunk_size = resolve_write_chunk_size()
+    out: list[list[float]] = []
+    # ⛔ REGISTER BEFORE RESOLVING: a concurrent lever swap or reset must see
+    # this write in flight even in the window between `active_write_backing()`
+    # returning the (about-to-be-retired) backing and the first `encode`, or a
+    # retire could close a worker/socket out from under it (#16528 review P2).
+    _begin_direct_write()
+    backing = None
+    bound = False
+    try:
+        try:
+            backing = active_write_backing()
+            _direct_write_resolved(backing)
+            bound = True
+        except BaseException as exc:
+            _write_stats.note_chunk(
+                size=min(chunk_size, len(incoming)), queue_ms=0.0, encode_ms=0.0)
+            _write_stats.note_decline()
+            _note_decline(exc)
+            raise
+        for offset in range(0, len(incoming), chunk_size):
+            chunk = incoming[offset:offset + chunk_size]
+            started = time.perf_counter()
+            try:
+                rows = backing.encode(chunk, timeout_s=budget)
+                if rows is not None and len(rows) != len(chunk):
+                    raise ValueError(
+                        f"backing returned {len(rows)} row(s) for "
+                        f"{len(chunk)} text(s)")
+            except BaseException as exc:
+                _write_stats.note_chunk(
+                    size=len(chunk), queue_ms=0.0,
+                    encode_ms=(time.perf_counter() - started) * 1000.0)
+                _write_stats.note_decline()
+                _note_decline(exc)
+                raise
+            _write_stats.note_chunk(
+                size=len(chunk), queue_ms=0.0,
+                encode_ms=(time.perf_counter() - started) * 1000.0)
+            if rows is None:
+                return None
+            out.extend(rows)
+        return out
+    finally:
+        _end_direct_write(backing if bound else None)
+
+
 def encode_texts(texts: Sequence[str], *,
                  timeout_s: float | None = None) -> list[list[float]] | None:
-    """Encode a batch DIRECTLY — no coalescing, no added wait.
+    """Encode a write batch on the LOW-PRIORITY lane (#16528).
 
     The entry point for work that is ALREADY batched (the store/write funnel,
-    the turn window, a backfill). Routing a batch through the collector would
-    add a window to a call that has nothing left to coalesce, so the batch
-    bypasses the queue entirely and the backing is called on the caller's
-    thread. Returns ``None`` when the encoder is unavailable; raises on a
-    backing failure, so the caller keeps its own decline bookkeeping.
+    the turn window, a backfill). A local batch is split into bounded chunks
+    (``TORTOISE_EMBED_WRITE_CHUNK_SIZE``, default 8, clamped ``1..max_batch``)
+    and queued through :class:`_Collector`'s ``_write_queue`` so an arriving
+    query is served between chunks and never waits behind a long write batch.
+    An independent ``external`` write backing runs over HTTP on the caller's
+    thread without queueing behind the local query ONNX pass, and an independent
+    ``worker`` write backing (a separate process) also runs directly so its cold
+    boot cannot block the shared collector that serves live queries.
+
+    Returns ``None`` when the encoder is unavailable; raises on a backing
+    failure, so the caller keeps its own decline bookkeeping.
 
     ⛔ ZERO TEXTS IS NOT A BATCH: ``[]`` answers ``[]`` WITHOUT consulting a
     backing. This is a CONTRACT statement, not a fix for a wasteful live path —
     the only in-repo caller, ``compute_embeddings``, already returns early on an
-    empty fold (``tortoise/embeddings.py:2135``) and never reaches here with
-    ``[]``. It matters because ``encode_texts`` is a PUBLIC seam entry point, and
+    empty fold (``tortoise/embeddings.py``) and never reaches here with ``[]``.
+    It matters because ``encode_texts`` is a PUBLIC seam entry point, and
     without the guard the same empty input got a DIFFERENT answer per backing:
     ``None`` from an unloaded in-process backing, ``RuntimeError`` from an
     ``external`` one with no url, ``[]`` from a live one — three answers to a
@@ -2315,13 +3310,56 @@ def encode_texts(texts: Sequence[str], *,
     incoming = list(texts)
     if not incoming:
         return []
-    backing = active_backing()
+    _write_stats.note_submission()
+    write_name = resolve_write_backing()
+    query_name = resolve_backing()
+    # Injected test backing is the seam's universal backing (see
+    # active_write_backing), so only route an independent write when nothing is
+    # injected. An external write (HTTP) and an independent worker write (a
+    # separate process) do not share the local query collector's forward pass,
+    # so they run directly instead of blocking live queries behind a boot.
+    if _injected is None and (
+            write_name == BACKING_EXTERNAL
+            or (write_name == BACKING_WORKER
+                and query_name != BACKING_WORKER)):
+        return _encode_texts_direct_write(incoming, timeout_s)
+    # Resolve BEFORE taking the collector, mirroring encode_query's F3 ordering:
+    # a first resolution deliberately retires the collector it replaced, and
+    # doing that from inside the collector's own fire would stop itself.
+    active_backing()
+    active_write_backing()
+    collector = _collector_for()
+    chunk_size = resolve_write_chunk_size()
     budget = resolve_timeout_s() if timeout_s is None else timeout_s
-    try:
-        return backing.encode(incoming, timeout_s=budget)
-    except BaseException as exc:
-        _note_decline(exc)
-        raise
+    rows: list[list[float]] = []
+    for offset in range(0, len(incoming), chunk_size):
+        chunk = incoming[offset:offset + chunk_size]
+        chunk_rows = collector.submit_write(chunk, timeout_s=budget)
+        if chunk_rows is None:
+            return None
+        rows.extend(chunk_rows)
+    return rows
+
+def _write_lane_status(query_backing: str) -> dict:
+    """#16528 additive write-lane telemetry for ``seam_status()`` / ``/health``."""
+    write_backing = resolve_write_backing()
+    collector = _collector
+    queued = 0
+    if collector is not None:
+        with collector._wakeup:
+            queued = len(collector._write_queue)
+    return {
+        "backing": write_backing,
+        # `external` always serves writes off the shared query path, even when
+        # the write lever inherits it (#16528 review P3).
+        "independent": (write_backing != query_backing
+                        or write_backing == BACKING_EXTERNAL),
+        "chunk_size": resolve_write_chunk_size(),
+        "host_backpressure": resolve_write_host_backpressure(),
+        "yield_ms": resolve_write_yield_ms(),
+        "queued": queued,
+        **_write_stats.snapshot(),
+    }
 
 
 def seam_status() -> dict:
@@ -2348,7 +3386,8 @@ def seam_status() -> dict:
              "worker":    {"max_wait_ms": 20.0, "selected": false,
                            "latency": null, "latency_stale": false},
              "external":  {"max_wait_ms": 20.0, "selected": false,
-                           "latency": null, "latency_stale": false}}}
+                           "latency": null, "latency_stale": false}},
+         "write_lane": {...}}   # #16528 additive write-lane telemetry
 
     ⛔ EVERY ``backings[*]`` ENTRY CARRIES ALL FOUR KEYS — ``max_wait_ms``,
     ``selected``, ``latency``, ``latency_stale`` — whichever backing is
@@ -2468,6 +3507,7 @@ def seam_status() -> dict:
             #: and the next encode pays the switch (a boot, for ``worker``).
             "latency_stale": not live_is_configured,
             "backings": per_backing,
+            "write_lane": _write_lane_status(name),
         }
         return view
     except Exception as exc:
@@ -2485,6 +3525,7 @@ def seam_status() -> dict:
             "timeout_s": None, "last_decline": None, "last_decline_age_s": None,
             "injected": _injected is not None, "backing_state": None,
             "latency": None, "latency_stale": None, "backings": None,
+            "write_lane": None,
             "error": f"{type(exc).__name__}: {exc}"[:200],
         }
 
@@ -2497,19 +3538,25 @@ def reset_seam() -> None:
     Called from ``conftest`` where it matters and by the seam's own rows.
     """
     global _backing, _backing_name, _collector, _injected
-    global _last_decline, _last_decline_at
+    global _write_backing, _write_backing_name, _write_stats
+    global _last_decline, _last_decline_at, _write_boot_kick_running
     _REFUSAL_WARNED.clear()
+    with _write_boot_kick_lock:
+        _write_boot_kick_running = False
     with _lock:
         collector, _collector = _collector, None
         backing, _backing = _backing, None
         _backing_name = None
+        write_backing, _write_backing = _write_backing, None
+        _write_backing_name = None
         _injected = None
         _last_decline = None
         _last_decline_at = None
         _backing_snapshots.clear()
+        _write_stats = _WriteStats()
     # ⛔ ONE teardown path, shared with a backing change: stop before close, and
     # defer the close while an encode is still running on this backing
     # (:func:`_retire`). Two hand-rolled copies is how the reset grew a close
     # that could land under an in-flight forward pass while the swap path did not
     # (review F5).
-    _retire(_Retired(backing, collector))
+    _retire(_Retired(backing, collector, write_backing))

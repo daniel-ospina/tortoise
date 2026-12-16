@@ -106,6 +106,21 @@ def test_a_remote_backing_skips_the_hosted_prewarm(monkeypatch, embedder_get_spy
     )
 
 
+def test_an_inprocess_write_backing_still_warms_when_the_query_lane_is_remote(
+        monkeypatch, embedder_get_spy):
+    """A remote QUERY lane with an inprocess WRITE lane still pre-warms locally."""
+    _calls, called = embedder_get_spy
+    monkeypatch.delenv("TORTOISE_EMBEDDER_WARMUP", raising=False)
+    monkeypatch.setenv("TORTOISE_EMBED_BACKING", "worker")
+    monkeypatch.setenv("TORTOISE_EMBED_WRITE_BACKING", "inprocess")
+
+    with TestClient(ha.app):
+        assert called.wait(timeout=10.0), (
+            "the hosted lifespan skipped the local pre-warm although the "
+            "inprocess write backing runs the forward pass in this process"
+        )
+
+
 def test_default_warms_the_embedder(monkeypatch, embedder_get_spy):
     """An unset flag (the fail-safe default) still pre-warms the embedder."""
     calls, called = embedder_get_spy

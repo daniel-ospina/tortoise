@@ -1471,8 +1471,12 @@ class EmbeddingModel:
         # (documented retargeting without a restart), and
         # `entity_resolver`/`cross_lens` reach `EmbeddingModel.get()` directly,
         # which loads the local model even under `worker`.
-        if not embed_seam.encodes_in_process():
-            if embed_seam.backing_booting():
+        if not embed_seam.write_encodes_in_process():
+            if embed_seam.write_backing_booting():
+                # Kick a background boot so an independent write worker is
+                # actually constructed and started; a bounded write still
+                # declines rather than waiting on it (#16528 review P3).
+                embed_seam.kick_write_backing_boot()
                 return _WRITE_DECLINE_BACKING_COLD
             return None
         inst = cls._instance
@@ -2141,7 +2145,7 @@ def compute_embeddings(
     # posture moved. A worker or external backing carries its OWN encoder, so
     # demanding a local one would make the seam unable to move the embedder out
     # of this process at all — the whole point of the issue.
-    if (embed_seam.resolve_backing() == embed_seam.BACKING_INPROCESS
+    if (embed_seam.resolve_write_backing() == embed_seam.BACKING_INPROCESS
             and EmbeddingModel.get() is None):
         _note_embed_skip(len(texts))
         return [None] * len(texts)
@@ -2176,11 +2180,11 @@ def compute_embeddings(
         # The in-process backing is deliberately unchanged: its absence exit
         # already reaches ``_unavailable`` through ``get()`` above, so routing a
         # plain encode failure through it would move behaviour no finding covers.
-        if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+        if embed_seam.resolve_write_backing() != embed_seam.BACKING_INPROCESS:
             EmbeddingModel._unavailable(
                 context=(
                     f"write: the embed seam declined on the "
-                    f"{embed_seam.resolve_backing()} backing "
+                    f"{embed_seam.resolve_write_backing()} write backing "
                     f"({type(exc).__name__}: {exc})")[:400],
                 kind=EmbeddingModel.absent_reason())
         return [None] * len(texts)
@@ -2689,7 +2693,7 @@ def _note_cold_write(budget: float, *, reason: str) -> None:
             "`graph-scripts/backfill_embeddings.py` once the backing answers. "
             "Further occurrences are counted on embed metering's `skipped` "
             "term, not logged.",
-            _seam.resolve_backing(),
+            _seam.resolve_write_backing(),
         )
         return
     logger.warning(
