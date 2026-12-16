@@ -468,7 +468,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # so `rebuild_from_record` preserves TAGGED edges for pre-SKOS Points.
     # Contributes no new column or refusal; listed in the registry tuple so
     # `pyproject.toml`'s `*_record_*.sql` glob and `test_9231` stay closed.
-    "20261216140000_record_skos_topics_backfill.sql",
+    "20261216235959_record_skos_topics_backfill.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

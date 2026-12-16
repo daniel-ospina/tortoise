@@ -994,7 +994,7 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tmp_path: Pat
 
     from tortoise.ids import deterministic_tag_id
 
-    mig_name = "20261216140000_record_skos_topics_backfill.sql"
+    mig_name = "20261216235959_record_skos_topics_backfill.sql"
     assert mig_name in rp.RECORD_MIGRATIONS
 
     expected_ai = deterministic_tag_id("  AI\u00a0Safety\t")
@@ -1004,6 +1004,13 @@ def test_16497_record_skos_topics_backfill_and_rebuild_from_record(tmp_path: Pat
     existing_det = deterministic_tag_id("Existing-Topic")
     sup_live = "cpt_sup_live"
     sup_old = "cpt_sup_old"
+    greek_runtime = "cpt_greek_runtime"
+    expected_istanbul = deterministic_tag_id("İstanbul")
+    expected_odos = deterministic_tag_id("ΟΔΟΣ")
+    expected_istanbul_sigma = deterministic_tag_id("İΣ")
+    expected_cjk_sigma = deterministic_tag_id("中Σ")
+    expected_circled_a = deterministic_tag_id("Ⓐ")
+    expected_multi_ignorable = deterministic_tag_id("A\u0301\u0302\u03A3")
 
     pglite_mod = REPO_ROOT / "supabase" / "tests" / "pglite" / "node_modules" / "@electric-sql" / "pglite"
     node_bin = shutil.which("node")
@@ -1030,7 +1037,7 @@ await db.exec(`
     name text NOT NULL, namespace text, UNIQUE (org_id, id)
   );
 `);
-const backfillName = '20261216140000_record_skos_topics_backfill.sql';
+const backfillName = '20261216235959_record_skos_topics_backfill.sql';
 for (const name of files) {
   if (name === backfillName) break;
   const sql = readFileSync(join(migDir, name), 'utf8');
@@ -1048,14 +1055,17 @@ await db.exec(`
     ('o1', 'g1', 'Concept', 'cpt_18f0a1b2c3-ulidruntime1'),
     ('o1', 'g1', 'Concept', 'cpt_sup_live'),
     ('o1', 'g1', 'Concept', 'cpt_sup_old'),
+    ('o1', 'g1', 'Concept', 'cpt_greek_runtime'),
     ('o1', 'g1', 'Point', 'pt-ws'),
     ('o1', 'g1', 'Point', 'pt-dirty'),
     ('o1', 'g1', 'Point', 'pt-nonarray'),
-    ('o1', 'g1', 'Point', 'pt-reuse');
+    ('o1', 'g1', 'Point', 'pt-reuse'),
+    ('o1', 'g1', 'Point', 'pt-unicode');
   INSERT INTO public.concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, status, origin, superseded_by) VALUES
     ('o1', 'g1', 'cpt_18f0a1b2c3-ulidruntime1', 'cpt_18f0a1b2c3-ulidruntime1', 'cs_core:topics', 'existing-topic', 'Existing Topic', 'live', 'runtime', NULL),
     ('o1', 'g1', 'cpt_sup_live', 'cpt_sup_live', 'cs_core:topics', 'machine learning', 'Machine Learning', 'live', 'runtime', NULL),
-    ('o1', 'g1', 'cpt_sup_old', 'cpt_sup_old', 'cs_core:topics', 'legacy-ml', 'Legacy ML', 'superseded', 'runtime', 'cpt_sup_live');
+    ('o1', 'g1', 'cpt_sup_old', 'cpt_sup_old', 'cs_core:topics', 'legacy-ml', 'Legacy ML', 'superseded', 'runtime', 'cpt_sup_live'),
+    ('o1', 'g1', 'cpt_greek_runtime', 'cpt_greek_runtime', 'cs_core:topics', 'greek-topic', 'ΟΣ', 'live', 'runtime', NULL);
   INSERT INTO public.point (org_id, graph_id, node_key, id, content, point_kind, status, is_operator, cache_tier, tags) VALUES
     ('o1', 'g1', 'pt-ws', 'pt-ws', 'Whitespace point', 'statement', 'live', false, 'graph',
      jsonb_build_array(E'  AI\u00a0Safety\t', E'\u3000ai   safety\n', E'\u2003Data\u202fOps\u205f')),
@@ -1064,7 +1074,9 @@ await db.exec(`
     ('o1', 'g1', 'pt-nonarray', 'pt-nonarray', 'Non-array tags', 'statement', 'live', false, 'graph',
      '{"not":"an-array"}'::jsonb),
     ('o1', 'g1', 'pt-reuse', 'pt-reuse', 'Reuse point', 'statement', 'live', false, 'graph',
-     '["Existing-Topic", "LEGACY-ML"]'::jsonb);
+     '["Existing-Topic", "LEGACY-ML"]'::jsonb),
+    ('o1', 'g1', 'pt-unicode', 'pt-unicode', 'Unicode point', 'statement', 'live', false, 'graph',
+     '["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ", "A\u0301\u0302\u03A3"]'::jsonb);
 `);
 const backfillSql = readFileSync(join(migDir, backfillName), 'utf8');
 const runBackfill = async () => {
@@ -1109,13 +1121,30 @@ await db.close();
         concept_ids = {c["id"] for c in first["concepts"]}
         assert set(first["identities"]) == concept_ids
         assert existing_det not in concept_ids
-        assert {expected_ai, expected_ops, expected_clean, existing_ulid, sup_live, sup_old} == concept_ids
+        assert deterministic_tag_id("ΟΣ") not in concept_ids
+        assert {expected_ai, expected_ops, expected_clean, existing_ulid, sup_live, sup_old,
+                greek_runtime, expected_istanbul, expected_odos, expected_istanbul_sigma,
+                expected_cjk_sigma, expected_circled_a, expected_multi_ignorable} == concept_ids
+        slug_by_id = {c["id"]: c["slug"] for c in first["concepts"]}
+        assert slug_by_id[expected_istanbul] == "i\u0307stanbul"
+        assert slug_by_id[expected_odos] == "οδος"
+        assert slug_by_id[expected_istanbul_sigma] == "i\u0307ς"
+        assert slug_by_id[expected_cjk_sigma] == "中σ"
+        assert slug_by_id[expected_circled_a] == "ⓐ"
+        assert slug_by_id[expected_multi_ignorable] == "a\u0301\u0302ς"
 
         tagged_pairs = [(r["src_key"], r["tgt_key"]) for r in first["relations"]]
         assert tagged_pairs == sorted([
             ("pt-dirty", expected_clean),
             ("pt-reuse", existing_ulid),
             ("pt-reuse", sup_live),
+            ("pt-unicode", greek_runtime),
+            ("pt-unicode", expected_istanbul),
+            ("pt-unicode", expected_odos),
+            ("pt-unicode", expected_istanbul_sigma),
+            ("pt-unicode", expected_cjk_sigma),
+            ("pt-unicode", expected_circled_a),
+            ("pt-unicode", expected_multi_ignorable),
             ("pt-ws", expected_ai),
             ("pt-ws", expected_ops),
         ])
@@ -1150,6 +1179,13 @@ await db.close();
             ["pt-dirty", expected_clean, "clean tag"],
             ["pt-reuse", existing_ulid, "existing-topic"],
             ["pt-reuse", sup_live, "machine learning"],
+            ["pt-unicode", greek_runtime, "greek-topic"],
+            ["pt-unicode", expected_istanbul, "i\u0307stanbul"],
+            ["pt-unicode", expected_odos, "οδος"],
+            ["pt-unicode", expected_istanbul_sigma, "i\u0307ς"],
+            ["pt-unicode", expected_cjk_sigma, "中σ"],
+            ["pt-unicode", expected_circled_a, "ⓐ"],
+            ["pt-unicode", expected_multi_ignorable, "a\u0301\u0302ς"],
             ["pt-ws", expected_ai, "ai safety"],
             ["pt-ws", expected_ops, "data ops"],
         ])
