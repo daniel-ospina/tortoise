@@ -984,6 +984,64 @@ def test_a_neutral_pass_does_not_reset_the_stalled_evidence():
     assert report.passes == 4, report.as_dict()
 
 
+def test_a_plateau_at_the_measured_low_end_still_fires_within_the_pass_bound():
+    """⛔ #16406 measured 186–232 nodes/pass on `live-v4`; at the low end (186)
+    four passes remove 744 nodes ≈ 1.02 MiB, so the plateau must still be
+    diagnosed inside `DEFAULT_PASSES=4` rather than falling through to the
+    generic pass-bound message.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(1000)]
+    graph = _FakeGraph({"Point": nodes})
+
+    def _floor() -> GraphStorageReading:
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=100.0, indices_mb=95.0, samples=1,
+            repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_floor, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=186, max_passes=4, dry_run=False)
+
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" in (report.reason or ""), report.as_dict()
+    assert report.passes == 4, report.as_dict()
+    assert report.removed == 744, report.as_dict()
+
+
+def test_a_shrinking_pass_resets_the_stalled_evidence():
+    """⛔ A pass that removed nodes AND measured smaller clears the stalled
+    streak: a prior plateau's evidence must not carry across real reclamation
+    and fire early on the next flat pass.
+    """
+    from tortoise.projection_eviction import make_room
+
+    nodes = [f"k{i}" for i in range(2000)]
+    graph = _FakeGraph({"Point": nodes})
+    readings = iter([100.0, 100.0, 100.0, 90.0, 90.0, 90.0])
+
+    def _meter() -> GraphStorageReading:
+        value = next(readings)
+        return GraphStorageReading(
+            graph_name=graph.name, total_mb=value, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(value,), min_mb=value, max_mb=value,
+            spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
+
+    report = make_room(
+        graph, target_mb=10.0, measure=_meter, record_probe=lambda c: True,
+        folded=_fold_of(*nodes), batch=300, max_passes=5, dry_run=False)
+
+    # Passes 1–2 stall (600 nodes), pass 3 shrinks and resets, passes 4–5 stall
+    # (600 nodes, below the threshold): WITHOUT the reset the pre-shrink
+    # evidence would trip the plateau on pass 4.
+    assert report.ok is False, report.as_dict()
+    assert "reclamation plateau" not in (report.reason or ""), report.as_dict()
+    assert report.passes == 5, report.as_dict()
+    assert report.removed == 1500, report.as_dict()
+
+
 def test_a_genuine_plateau_still_stops_and_never_empties_the_graph():
     """⛔ An index floor (total never shrinks) must still trip the guard.
 

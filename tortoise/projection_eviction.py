@@ -725,12 +725,13 @@ PLATEAU_STALL_PASSES = 2
 #: The whole-MB resolution of `GRAPH.MEMORY USAGE`'s `total_graph_sz_mb` field.
 PLATEAU_QUANTIZATION_MB = 1.0
 #: Estimated bytes reclaimed per evicted `Point`, measured on `live-v4` in
-#: #16406: ~87 MB of Point attributes over 63,647 Points ≈ 1.37 KB/node (passes
-#: deleted 186–232 nodes ≈ 0.26–0.33 MB — well under the 1 MB step, which is why
-#: a fixed 2-pass window (~0.5–0.65 MB) still aborted falsely). At this estimate
-#: a 200-node pass needs 4 stalled passes to cover the step, and a 250-node
-#: (`DEFAULT_BATCH`) pass needs 3.
-PLATEAU_BYTES_PER_NODE = 1400
+#: #16406: ~87 MiB of Point attributes over 63,647 Points ≈ 1433 B/node (passes
+#: deleted 186–232 nodes ≈ 0.26–0.33 MiB — well under the 1 MB step, which is
+#: why a fixed 2-pass window (~0.5–0.65 MiB) still aborted falsely). At this
+#: estimate the threshold is 732 nodes, so even the measured 186-node low end
+#: reaches it by pass 4 (744 nodes) within `DEFAULT_PASSES`; a 200-node pass
+#: needs 4 stalled passes, and a 250-node (`DEFAULT_BATCH`) pass needs 3.
+PLATEAU_BYTES_PER_NODE = 1433
 
 
 def make_room(
