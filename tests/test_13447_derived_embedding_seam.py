@@ -409,6 +409,19 @@ def test_object_name_and_title_parity_across_record_graph_and_restore(
          "title": ""}).text == "X"
 
 
+def test_compose_for_row_object_collapses_same_title_to_name():
+    """#1843 Slice 1b: the ROW-side spelling collapses a same-title to name.
+
+    `compose_for_row` is the rebuild caller's rule (`derive_row` →
+    `fill_missing_row_vectors`), and it must share `_object_embedding_parts`'
+    distinct-title test with `compose` (the live caller) — an Object whose
+    ``title`` equals its ``name`` (same case) embeds ONE text, never the name
+    twice, and the row/record legs stay in agreement.
+    """
+    assert de.compose_for_row(
+        "Object", {"name": "X", "title": "X"}).text == "X"
+
+
 def test_the_rebuild_does_not_ask_the_write_bound(monkeypatch, model_calls):
     """`bounded=False` on the rebuild path is load-bearing, and this is the witness."""
     consulted: list[float] = []

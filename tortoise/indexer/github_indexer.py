@@ -139,7 +139,7 @@ from typing import Any
 
 import httpx
 
-from tortoise import github_map
+from tortoise import github_map, session_link
 from tortoise.commit_ops import OBJECT_TERMINAL_STATUSES
 from tortoise.live import (
     TERMINAL_EXCLUDED_STATUSES,
@@ -1883,6 +1883,17 @@ class GitHubIndexer:
         # an existing PR Event must not grow the journal on every poll.
         minted = 0 if self._event_exists(proj, ev["eventId"]) else 1
         sdk._apply_and_journal(proj, ev, journal=bool(minted))
+        # #1843 (Slice 1b): link the PR's closing-keyword targets as
+        # ``(Event)-[:aboutObject]->(Object)`` edges. Runs on new AND re-polled
+        # (edited) PRs — `link_entity` is an idempotent MERGE that fails soft
+        # when a target issue Object is absent (unindexed) and journals an
+        # ``EntityLinked`` record per CREATED edge so ``rebuild_all`` reproduces
+        # the link. ZERO new Cypher query sites: the only queries are
+        # ``session_link.link_entity``'s own probe + MERGE.
+        for oid in github_map.pr_closing_issue_ids(pr, repo):
+            session_link.link_entity(
+                proj, "Event", ev["eventId"], oid, edge_type="aboutObject",
+                target_label="Object", sdk=sdk)
         return {"events_minted": minted}
 
     # ── Backfill (T1-P1 + T2-P3) ────────────────────────────────────

@@ -40,6 +40,7 @@ P2-6 prop contract).
 from __future__ import annotations
 
 import hashlib
+import re
 
 # ── Vocabulary ─────────────────────────────────────────────────────
 EVENT_SUFFIX_CREATED = "created"
@@ -377,6 +378,62 @@ def pr_to_event(pr: dict, repo: str) -> dict | None:
         "sourceKind": "github_pr",
         "participants": [],
     }
+
+
+# #1843 (Slice 1b): GitHub closing-keyword syntax — a case-insensitive
+# word-bounded keyword, an optional `:`, then a target reference. The target
+# is one of: same-repo `#N` (never preceded by an alnum or `/`, so a
+# `owner/repo#N` cross-repo form is not double-matched by the same-repo arm),
+# cross-repo `owner/repo#N`, or a `github.com/owner/repo/issues/N` URL.
+_CLOSING_KEYWORD = (
+    r"(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
+)
+_PR_CLOSING_ISSUE_RE = re.compile(
+    r"\b" + _CLOSING_KEYWORD + r"\s*:?\s*"
+    r"(?:"
+    r"(?<![A-Za-z0-9/])#(\d+)"                             # same-repo #N
+    r"|([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)"             # owner/repo#N
+    r"|https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)(?![0-9])"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def pr_closing_issue_ids(pr: dict, repo: str) -> list[str]:
+    """#1843 (Slice 1b): the issue Objects a PR's body CLOSES/FIXES/RESOLVES.
+
+    Parses the PR body's closing-keyword references (GitHub's ``Closes #N``,
+    ``Fixes owner/repo#N``, ``Resolves https://github.com/owner/repo/issues/N``)
+    into the stable ``github-issue-{target_repo}-{number}`` Object ids those
+    keywords link. Fenced (```) and inline (`) code spans are stripped FIRST,
+    so a keyword that appears in a code sample never links.
+
+    #3998/D30: the body is read and then DISCARDED — this returns ids only,
+    never a copy of the body text (the graph stores windows and hashes, never
+    content copies). Deterministic, pure, and deduplicating (first-seen
+    order). A same-repo reference uses ``repo`` as its target repo; a
+    cross-repo/URL reference names its own.
+    """
+    body = str((pr or {}).get("body") or "")
+    # Strip code spans first — a keyword inside code is documentation, not a
+    # link. Fenced blocks first (so inline spans inside a fence cannot leak a
+    # half-stripped keyword), then the remaining inline spans.
+    body = re.sub(r"```.*?```", " ", body, flags=re.DOTALL)
+    body = re.sub(r"`[^`]*`", " ", body)
+    ids: list[str] = []
+    seen: set[str] = set()
+    for m in _PR_CLOSING_ISSUE_RE.finditer(body):
+        if m.group(1) is not None:
+            target_repo, num = repo, m.group(1)
+        elif m.group(2) is not None:
+            target_repo, num = m.group(2), m.group(3)
+        else:
+            target_repo, num = m.group(4), m.group(5)
+        oid = f"github-issue-{target_repo}-{int(num)}"
+        if oid not in seen:
+            seen.add(oid)
+            ids.append(oid)
+    return ids
 
 
 # ── Subjects ───────────────────────────────────────────────────────
