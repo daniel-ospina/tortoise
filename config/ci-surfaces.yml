@@ -10526,6 +10526,16 @@ surfaces:
   # DUAL-REGISTERED with `api` (above) for the hosted /v1/search field.
   - test_residency_marker.py
   - test_reconciliation.py
+  # #15905 (Slice 2): kind-by-kind rebuild diffing (`compare_by_kind` /
+  # `label_digest` over `tortoise/reconciliation.py` + `record_reconcile.py`)
+  # and actionable query-cap errors (`format_cap_error` /
+  # `QueryCapExceededError` + the SDK limit refusal in `tortoise/search_engine.py`
+  # / `tortoise/sdk.py`). `core` is the arm: reconciliation.py,
+  # record_reconcile.py and search_engine.py match no SOURCE_PATTERN and fall
+  # through to `core`; the SDK half needs no second row because `tortoise/sdk.py`
+  # is a SHARED_MODULES entry (selects the FULL matrix), and the `--by-kind` CLI
+  # wiring is pinned in `test_record_reconcile_trigger.py` (already `api`+`core`).
+  - test_15905_compare_and_query_caps.py
   # #8447: the TRUNCATION marker's ONE home. `core` is the primary arm:
   # neither tortoise/truncation.py nor tortoise/sdk.py's marker seam matches an
   # `api` SOURCE_PATTERN, so a change to `truncation.py` alone falls through to
@@ -17662,6 +17672,7 @@ durations:
   test_rebuild_config_preservation.py: 18.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 16.8
   test_rebuild_team_meta_marker_5353.py: 8.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.6
   test_reconciliation.py: 0.4  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.2
+  test_15905_compare_and_query_caps.py: 2.0  # new in #15905 (Slice 2, PR #16483); flat DEFAULT_FAST_WEIGHT until `tools/ci_timing.py --refresh-durations` records a push-to-main junit reading — a file this PR ADDS cannot carry a CI reading yet (#3400/#4348), and a local wall clock is not a shard-layout input (#2818/#3419). Registered on `core` above and listed in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. What the weight covers, hermetic (no DB, no graph, no network, no model call): compare_by_kind parity + exact drift coordinates, vacuous-map refusal, frozen/JSON-safe result, digest order independence, cap-error formatting + QueryCapExceededError raising from the SDK limit doors, and the corpus-cap/timeout warning text via caplog.
   test_record_projection.py: 10.8  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 3.7
   test_record_runner.py: 1.2  # #7879: an unregistered new test file reds `integrity_problems` on the DURATIONS map too. DB-free. ⛔ No local timing and no CASE COUNT are quoted on purpose — the same rule the rows below state: any figure beside a weight re-stales against the run it came from — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.4
   test_7879_record_chain.py: 5.9  # new in #7879 (the epic's acceptance-line guard); The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above is what puts the file in `fast_pool()`. ⚠️ MEASURED LOCALLY as context, NOT as the weight: the armed run (`TEST_RECORD_DB_URI` on `pgvector/pgvector:pg16`) measured **8 passed in 129.55 s**, and the unarmed fast-matrix run measures **1 passed, 7 skipped** in ~2 s (the DB-free `ast` import-graph leg runs; the 7 DB-gated legs skip on `TEST_RECORD_DB_URI` before any work), so 2.0 is right for the shard it is packed in and the armed cost belongs to `test-record-postgres`, not here. ⛔ No local figure is quoted as the weight and no CASE COUNT is quoted on purpose — the same rule the rows above state. `tools/ci_selection.py --integrity` is the authority — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 3.5

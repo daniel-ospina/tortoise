@@ -826,3 +826,160 @@ def test_ep_never_traverses_skos_edges() -> None:
     engine.run(["p1"])
     p4_row = proj.g.ro_query("MATCH (p:Point {id:'p4'}) RETURN p.ep_alpha, p.ep_beta").result_set
     assert p4_row and p4_row[0][0] > 1.0
+
+
+# ── 10. Cross-worker skos_revision cache coherence (#16039 Item 4) ──────────
+
+def test_active_concept_cache_refreshes_across_workers_on_skos_revision(
+    tmp_path: Path,
+) -> None:
+    """Two workers on one graph see each other's taxonomy writes via skos_revision."""
+    from tortoise.ids import deterministic_concept_id, deterministic_scheme_id
+    from tortoise.projection import FalkorProjection
+
+    db_path = str(tmp_path / "shared_active_cache.db")
+    scheme_id = deterministic_scheme_id("shared-workers")
+    concept_id = deterministic_concept_id("shared-workers", "alpha")
+    worker_a = FalkorProjection(db_path, graph_name="test")
+    worker_b = FalkorProjection(db_path, graph_name="test")
+    try:
+        worker_a.apply({
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "shared-workers",
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Shared Workers",
+        })
+        worker_a.apply({
+            "type": "ConceptCreated",
+            "id": concept_id,
+            "scheme_id": scheme_id,
+            "scheme_role": "topic",
+            "scheme_slug": "shared-workers",
+            "slug": "alpha",
+            "pref_label": "Alpha",
+            "origin": "runtime",
+            "status": "live",
+        })
+
+        first = worker_a._active_concept_cache()
+        assert first.get_scheme(scheme_id).governance_mode == "open"
+        assert first.get_concept(concept_id).pref_label == "Alpha"
+        token_before = ConceptCache.graph_revision(worker_a.g)
+
+        # Worker B (separate FalkorProjection on the same graph) mutates the
+        # scheme governance mode and renames the concept, bumping skos_revision.
+        worker_b.apply({
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "shared-workers",
+            "role": "topic",
+            "governance_mode": "governed",
+            "title": "Shared Workers",
+        })
+        worker_b.apply({
+            "type": "ConceptUpdated",
+            "id": concept_id,
+            "pref_label": "Alpha Renamed",
+        })
+        assert ConceptCache.graph_revision(worker_a.g) != token_before
+
+        # Worker A must see the update without refresh=True or a process restart.
+        second = worker_a._active_concept_cache()
+        assert second is not first
+        assert second.get_scheme(scheme_id).governance_mode == "governed"
+        assert second.get_concept(concept_id).pref_label == "Alpha Renamed"
+    finally:
+        worker_a.close()
+        worker_b.close()
+
+
+def test_source_kind_graph_cache_refreshes_across_workers_on_skos_revision(
+    tmp_path: Path,
+) -> None:
+    """Source-kind negative misses invalidate when another worker bumps skos_revision."""
+    from tortoise.ids import deterministic_concept_id, deterministic_scheme_id
+    from tortoise.projection import FalkorProjection
+    from tortoise.projection.edges import _resolve_source_kind_concept_id
+
+    db_path = str(tmp_path / "shared_source_cache.db")
+    scheme_id = deterministic_scheme_id("core:sourceTypes")
+    concept_id = deterministic_concept_id("core:sourceTypes", "custom:unknown_src")
+    worker_a = FalkorProjection(db_path, graph_name="test")
+    worker_b = FalkorProjection(db_path, graph_name="test")
+    try:
+        worker_a.apply({
+            "type": "ConceptSchemeUpserted",
+            "id": scheme_id,
+            "slug": "core:sourceTypes",
+            "role": "kind",
+            "governance_mode": "open",
+            "title": "Source Types",
+        })
+        # Warm Worker A's per-graph cache and memoize a negative miss.
+        assert _resolve_source_kind_concept_id(worker_a.g, "custom_unknown_src") is None
+        assert _resolve_source_kind_concept_id(worker_a.g, "custom_unknown_src") is None
+        token_before = ConceptCache.graph_revision(worker_a.g)
+
+        # Worker B adds the missing source kind -> skos_revision token advances.
+        worker_b.apply({
+            "type": "ConceptCreated",
+            "id": concept_id,
+            "scheme_id": scheme_id,
+            "scheme_role": "kind",
+            "scheme_slug": "core:sourceTypes",
+            "slug": "custom_unknown_src",
+            "pref_label": "Custom Unknown Src",
+            "origin": "runtime",
+            "status": "live",
+        })
+        assert ConceptCache.graph_revision(worker_a.g) != token_before
+
+        # Worker A's cached miss must be discarded and the new concept resolve.
+        assert _resolve_source_kind_concept_id(worker_a.g, "custom_unknown_src") == concept_id
+    finally:
+        worker_a.close()
+        worker_b.close()
+
+
+def test_dream_topic_consolidation_does_not_poison_shared_snapshot_on_fold_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#16039 Item 4: dream merges must stage on a copy so a failed fold leaves `_topic_snapshot` intact."""
+    from contextlib import closing
+
+    from tortoise.dream import Dreamer
+    from tortoise.sdk import TortoiseSDK
+
+    db_path = str(tmp_path / "dream_snapshot_isolation.db")
+    with closing(TortoiseSDK(db_path, event_log_path=str(tmp_path / "events.jsonl"), _skip_embed_warmup=True)) as sdk:
+        proj = sdk._get_proj()
+        # Seed two distinct runtime Topic Concepts via the sanctioned SDK write door.
+        sdk._create_point("statement", "alpha billing alert", tags=["alpha-billing"])
+        sdk._create_point("statement", "beta invoice alert", tags=["beta-invoicing"])
+
+        # Warm the shared projection snapshot before dream runs.
+        warmed = ConceptCache.snapshot_for_projection(proj)
+        topic_ids = sorted(
+            rec.id for rec in warmed._concepts.values()
+            if rec.scheme_role == "topic" and rec.origin == "runtime" and rec.status == "live"
+        )
+        assert len(topic_ids) == 2
+
+        # Present identical embeddings to dream + force _fold_concept_superseded to fail mid-merge.
+        sdk._concept_vectors = {cid: [1.0, 0.0] for cid in topic_ids}
+
+        def _boom(*_a, **_kw):
+            raise RuntimeError("simulated FalkorDB write fault")
+
+        monkeypatch.setattr(proj, "_fold_concept_superseded", _boom)
+        engine = Dreamer(sdk)
+        with pytest.raises(RuntimeError, match="simulated FalkorDB write fault"):
+            engine.consolidate_topics()
+
+        # Shared snapshot must remain unpoisoned under the unchanged skos_revision token.
+        after = ConceptCache.snapshot_for_projection(proj)
+        for cid in topic_ids:
+            assert after.get_concept(cid).status == "live"
+            assert after.get_concept(cid).superseded_by is None
