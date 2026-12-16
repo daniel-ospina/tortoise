@@ -754,10 +754,12 @@ def test_hosted_upload_pack_manifest_and_import_bind_record_tenant(
         sdk.close()
 
 
-def test_custom_manifest_link_to_another_installed_tenant_pack_is_emitted() -> None:
+def test_custom_manifest_link_to_another_installed_tenant_pack_lands(
+        tmp_path) -> None:
     """A custom manifest may link to a concept declared by ANOTHER installed
-    tenant pack (validation already admits it via the sibling set); the seed
-    event builder resolves that target instead of silently dropping the link."""
+    tenant pack (validation admits it via the sibling set). The target concept
+    is created in the same seed batch BEFORE the link, and the link lands in
+    FalkorDB even when the sibling itself was not seeded first."""
     sibling_yaml = MANIFEST.replace("tenant-ops", "tenant-hr")
     linking_yaml = MANIFEST.replace(
         "exactMatch: [tenant-ops:masterAgreement]",
@@ -771,15 +773,32 @@ def test_custom_manifest_link_to_another_installed_tenant_pack_is_emitted() -> N
         "core:objectTypes", "tenant-ops:contract")
     sibling_id = deterministic_concept_id(
         "core:objectTypes", "tenant-hr:contract")
-    links = {
-        (e["src_id"], e["tgt_id"], e["rel_type"])
-        for e in events if e["type"] == "ConceptLinked"
-    }
-    assert (contract_id, sibling_id, "EXACT_MATCH") in links
-    emitted_slugs = {
-        e["slug"] for e in events if e["type"] == "ConceptCreated"
-    }
-    assert "tenant-hr:contract" not in emitted_slugs, (
-        "the other installed pack's concept must only be a link target, "
-        "not re-emitted by this manifest's seed"
+    created_idx = next(
+        i for i, e in enumerate(events)
+        if e["type"] == "ConceptCreated" and e["slug"] == "tenant-hr:contract"
     )
+    link_idx = next(
+        i for i, e in enumerate(events)
+        if e["type"] == "ConceptLinked" and (e["src_id"], e["tgt_id"], e["rel_type"])
+        == (contract_id, sibling_id, "EXACT_MATCH")
+    )
+    assert created_idx < link_idx, (
+        "the sibling pack's target concept must be created before the link "
+        "that references it, or the link is silently dropped")
+
+    sdk = TortoiseSDK(
+        str(tmp_path / "graph.db"),
+        event_log_path=str(tmp_path / "journal.jsonl"),
+    )
+    try:
+        upsert_tenant_manifest(
+            sdk, linking_yaml, extra_manifests={"tenant-hr": sibling_yaml},
+        )
+        rows = sdk._get_proj().g.query(
+            "MATCH (a:Concept {id: $a})-[:EXACT_MATCH]->(b:Concept {id: $b}) "
+            "RETURN b.id",
+            params={"a": contract_id, "b": sibling_id},
+        ).result_set
+        assert rows == [[sibling_id]]
+    finally:
+        sdk.close()

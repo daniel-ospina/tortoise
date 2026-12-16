@@ -3638,9 +3638,14 @@ def provision_graph_record(*, org_id: str, graph_id: str,
        reader may treat as legacy: `docs/plans/2026-11-15-issue-12894-storage-shape.md`
        §A8.3.13 carries the `OVERRIDES:` line for it (and #14582 the marker), so
        read that before "restoring" the one-transaction RPC or the hard failure.
-    3. ⛔ **IT COMMITS, ONCE, AND ONLY ON SUCCESS.** The seed and the arm are one
+    3. ⛔ **IT COMMITS THE CURSOR TRANSACTION ONLY ON SUCCESS, THEN A SEPARATE
+       POST-COMMIT QUIET-SKOS TRANSACTION.** The seed and the arm are one
        transaction (`record_allocator.provision_graph_record` does not commit),
-       so a graph is never left in the state that allocates nothing.
+       so a graph is never left in the state that allocates nothing. After that
+       commit lands, the best-effort quiet-graph SKOS seed opens its own
+       transaction (with the statement bound re-applied, because COMMIT clears
+       a transaction-local GUC) and commits separately; a failure there rolls
+       back only that second leg and never undoes the cut-over.
 
     The floor is DERIVED unless the caller passes one: `record_allocator`
     reads `JOURNAL_COUNT_SQL` for this graph in the same tenant-scoped

@@ -1164,6 +1164,8 @@ def build_custom_manifest_seed_events(
     if not ns or not isinstance(ont, Mapping):
         return []
     base_specs = _specs_from_pack_manifests()
+    shipped_keys = set(base_specs)
+    installed_keys: set[tuple[str, str]] = set()
     for other_ns, yaml_text in sorted((available_manifests or {}).items()):
         if other_ns == ns or not isinstance(yaml_text, str):
             continue
@@ -1172,9 +1174,11 @@ def build_custom_manifest_seed_events(
         except Exception:  # noqa: BLE001, RUF100
             continue
         if isinstance(other_data, Mapping):
+            before_keys = set(base_specs)
             compile_manifest_ontology(
                 other_data, specs=base_specs, apply_shipped_rulings=False,
             )
+            installed_keys |= set(base_specs) - before_keys
     specs = {key: copy.deepcopy(spec) for key, spec in base_specs.items()}
     compile_manifest_ontology(
         manifest_data, specs=specs, apply_shipped_rulings=False,
@@ -1185,6 +1189,24 @@ def build_custom_manifest_seed_events(
     }
     if not custom_specs:
         return []
+    # Another installed tenant pack's concept may be only a LINK TARGET. Seed
+    # it too (with its own links) so the link cannot be silently dropped when
+    # that sibling is not seeded yet (e.g. a later entry in the import's
+    # pack_config) or a pre-existing custom pack was never seeded. Shipped-pack
+    # targets are already seeded by the core pass and stay un-re-emitted.
+    changed = True
+    while changed:
+        changed = False
+        for spec in list(custom_specs.values()):
+            for attr in ("broader", "related", "exact_match"):
+                for tgt_scheme, tgt_slug in getattr(spec, attr):
+                    key = (tgt_scheme, tgt_slug)
+                    if (key in installed_keys and key not in shipped_keys
+                            and key not in custom_specs):
+                        tgt_spec = base_specs.get(key)
+                        if tgt_spec is not None:
+                            custom_specs[key] = tgt_spec
+                            changed = True
 
     # Schemes referenced by the manifest's own concepts and by the targets of
     # the links those concepts declare (core schemes + any custom topic schemes).

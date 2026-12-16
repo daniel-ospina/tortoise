@@ -480,7 +480,7 @@ def _seed_tenant_manifest_skos(
         except Exception as exc:  # noqa: BLE001, RUF100
             log.warning(
                 "pack manifest %s: FalkorDB SKOS seeding did not run (%s: %s) "
-                "— the manifest is installed and seeding retries on the next restore/pass",
+                "— the manifest is installed; re-upload or restore the pack to retry",
                 manifest_data.get("namespace"), type(exc).__name__, exc,
             )
 
@@ -583,7 +583,7 @@ def _seed_tenant_manifest_skos(
         except Exception as exc:  # noqa: BLE001, RUF100
             log.warning(
                 "pack manifest %s: Postgres SKOS seeding did not run (%s: %s) "
-                "— the manifest is installed; the tenant retries seeding on write",
+                "— the manifest is installed; re-upload or restore the pack to retry",
                 manifest_data.get("namespace"), type(exc).__name__, exc,
             )
         return
@@ -596,7 +596,7 @@ def _seed_tenant_manifest_skos(
     except Exception as exc:  # noqa: BLE001, RUF100
         log.warning(
             "pack manifest %s: Postgres SKOS seeding did not run (%s: %s) "
-            "— the manifest is installed; the tenant retries seeding on write",
+            "— the manifest is installed; re-upload or restore the pack to retry",
             manifest_data.get("namespace"), type(exc).__name__, exc,
         )
 
