@@ -45,8 +45,18 @@ from tortoise.pack_registry import CORE_SUBCLASSES as _CORE_SUBCLASSES
 
 def _compile_vocab(packs_dir: _Path) -> dict:
     """Compile {namespace: {kind: {description, nearMisses, examples}}} from
-    the installed packs (criteria v1 §2 — semantics-first entity typing)."""
-    from tortoise.pack_registry import PackRegistry
+    the installed packs (criteria v1 §2 — semantics-first entity typing).
+
+    #15784: the shipped manifests declare the unified SKOS
+    ``ontology.concepts`` — ``normalize_concepts_ontology`` projects that onto
+    the legacy ``kindDefs`` view (a legacy ``kindDefs:`` manifest passes through
+    untouched), so the #15784 cutover cannot silently empty this vocabulary.
+    ``status: deprecated`` concepts and #15715 point-only kinds
+    (``storeAs: claim``, e.g. ``dev:technicalDebt``) are NOT entity kinds and
+    are dropped here."""
+    from tortoise.pack_registry import PackRegistry, normalize_concepts_ontology
+    from tortoise.value_extractor import _collect_deprecated_concept_slugs
+
     reg = PackRegistry(packs_dir)
     reg.load_all()
     # namespace → manifest file (pack dir names may differ from namespaces)
@@ -56,15 +66,32 @@ def _compile_vocab(packs_dir: _Path) -> dict:
         if d.get("namespace"):
             ns_to_file[d["namespace"]] = mf
     vocab: dict[str, dict] = {}
-    for ns, pack in sorted(reg.packs.items()):  # noqa: B007
+    for ns, pack in sorted(reg.packs.items()):
         ont = {}
         raw = yaml.safe_load(ns_to_file[ns].read_text()) or {}
-        kind_defs = (raw.get("ontology") or {}).get("kindDefs") or {}
+        raw_onto = raw.get("ontology") or {}
+        onto = normalize_concepts_ontology(raw_onto, ns) if isinstance(raw_onto, dict) else {}
+        kind_defs = onto.get("kindDefs") or {}
+        deprecated = _collect_deprecated_concept_slugs(
+            raw_onto.get("concepts") if isinstance(raw_onto, dict) else None
+        )
+        # #15715 (FIX A): a kind declared on `pointKinds` and nowhere else is
+        # not classifiable as an entity — `dev:technicalDebt` is stored as a
+        # claim and gets no entity label here (dev:api is kindDefs-less under
+        # `product-strategy:interface`, so it is already absent).
+        point_only = set(pack.point_kinds or ()) - (
+            set(pack.object_kinds or ()) | set(pack.event_kinds or ())
+            | set(pack.subject_kinds or ()) | set(pack.document_kinds or ())
+            | set(pack.source_kinds or ()) | set(pack.action_kinds or ())
+        )
         for kind, spec in kind_defs.items():
+            if kind in deprecated or kind in point_only:
+                continue
+            spec = spec if isinstance(spec, dict) else {}
             ont[kind] = {
                 "description": spec.get("description", ""),
                 "nearMisses": spec.get("nearMisses", []),
-                "examples": spec.get("examples", [])[:1],
+                "examples": (spec.get("examples") or [])[:1],
             }
         vocab[ns] = ont
     return vocab

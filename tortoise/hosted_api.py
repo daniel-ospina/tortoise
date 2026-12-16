@@ -8679,6 +8679,13 @@ _TRANSPORT_WAIT_BOUND_EXEMPT_PREFIX = "/v1/internal/"
 #: "which routes breach" answerable.
 _TRANSPORT_WAIT_BOUND_EVENT = "transport_wait_bound_exceeded"
 
+#: Analytics event name for an ABANDONED dispatch's terminal outcome (#13173).
+#: Emitted when the refused/yet-running dispatch later lands, fails, or is
+#: cancelled, carrying the SAME org_id / path / tool_name /
+#: idempotency_fingerprint as the breach row so the two can be joined. ``status``
+#: carries the outcome (all props are already in ``_ALLOWED_ANALYTICS_PROPS``).
+_TRANSPORT_WAIT_BOUND_OUTCOME_EVENT = "transport_wait_bound_abandoned_outcome"
+
 #: Handlers abandoned past the bound, held only so their late exception is
 #: retrieved (never "exception was never retrieved"). Entries remove themselves
 #: on completion — the set self-drains. (This is the BREACH path only; a
@@ -9211,7 +9218,8 @@ async def _send_wait_bound_refusal(send, scope, route_path: str,
 
 def _emit_wait_bound_breach(org_id: str, route_path: str, method: str,
                             latency_ms: int, *, tool_name: str | None = None,
-                            stages: dict | None = None) -> None:
+                            stages: dict | None = None,
+                            idempotency_fingerprint: str = "") -> None:
     """Fire-and-forget breach telemetry — OFF the request path.
 
     ``_track_analytics_event`` does a BLOCKING ``httpx`` POST (5 s timeout), so
@@ -9225,7 +9233,8 @@ def _emit_wait_bound_breach(org_id: str, route_path: str, method: str,
     so a breach on the MCP surface is attributable to the tool, not just to
     ``/mcp``. Both prop keys are registered in ``_ALLOWED_ANALYTICS_PROPS``.
     """
-    props = {"path": route_path, "method": method, "latency_ms": latency_ms}
+    props = {"path": route_path, "method": method, "latency_ms": latency_ms,
+             "idempotency_fingerprint": idempotency_fingerprint}
     if tool_name is not None:
         props["tool_name"] = tool_name
     if stages:
@@ -9283,7 +9292,55 @@ def _emit_wait_bound_breach(org_id: str, route_path: str, method: str,
     fut.add_done_callback(_telemetry_done)
 
 
-def _track_wait_bound_request(task) -> None:
+def _emit_wait_bound_outcome(org_id: str, route_path: str, method: str,
+                             outcome: str, *, tool_name: str | None = None,
+                             idempotency_fingerprint: str = "") -> None:
+    """Fire-and-forget terminal-outcome telemetry for an abandoned dispatch.
+
+    #13173 step 1 (observability only): the breach row records that a request
+    was refused while its dispatch kept running; this row records what that
+    dispatch eventually did — ``landed`` / ``failed`` / ``cancelled`` — keyed
+    by the same org, path/tool and server-computed idempotency fingerprint.
+    Best-effort on the telemetry pool like its breach sibling; never blocks and
+    never raises.
+    """
+    props = {"path": route_path, "method": method, "status": outcome,
+             "idempotency_fingerprint": idempotency_fingerprint}
+    if tool_name is not None:
+        props["tool_name"] = tool_name
+
+    def _write_outcome() -> None:
+        try:
+            _track_analytics_event(org_id, _TRANSPORT_WAIT_BOUND_OUTCOME_EVENT,
+                                   props)
+        except Exception:
+            _logger.debug("wait-bound outcome telemetry write failed",
+                          exc_info=True)
+
+    try:
+        from tortoise.monitoring import control_plane_worker
+        fut = control_plane_worker("telemetry").submit(_write_outcome)
+    except Exception:
+        _logger.debug("wait-bound outcome telemetry schedule failed",
+                      exc_info=True)
+        return
+    _pending_wait_bound_telemetry.add(fut)
+
+    def _telemetry_done(f) -> None:
+        _pending_wait_bound_telemetry.discard(f)
+        if not f.cancelled() and f.exception() is not None:
+            _logger.debug("wait-bound outcome telemetry dropped: %r",
+                          f.exception())
+
+    fut.add_done_callback(_telemetry_done)
+
+
+def _track_wait_bound_request(task, *, surface: str | None = None,
+                              org_id: str | None = None,
+                              tool_name: str | None = None,
+                              route_path: str | None = None,
+                              method: str | None = None,
+                              idempotency_fingerprint: str | None = None) -> None:
     """Register an abandoned dispatch so its late exception is retrieved.
 
     Called on the BREACH path only. Deliberately NOT ``task.cancel()`` there:
@@ -9298,12 +9355,71 @@ def _track_wait_bound_request(task) -> None:
     NOT used on the CANCELLATION path, where the opposite is required: see the
     ``except asyncio.CancelledError`` branch in ``WaitBoundMiddleware.__call__``.
     """
+    if any(v is not None for v in (surface, org_id, tool_name, route_path,
+                                   method, idempotency_fingerprint)):
+        prev = _mcp_auth.wait_bound_outcome_meta(task)
+        _mcp_auth.attach_wait_bound_outcome_meta(
+            task,
+            surface=surface if surface is not None else prev.get(
+                "surface", _monitoring.WAIT_BOUND_SURFACE_REST),
+            org_id=org_id if org_id is not None else prev.get("org_id", ""),
+            tool_name=(tool_name if tool_name is not None
+                       else prev.get("tool_name", "")),
+            route_path=(route_path if route_path is not None
+                        else prev.get("route_path", "")),
+            method=method if method is not None else prev.get("method", ""),
+            idempotency_fingerprint=(
+                idempotency_fingerprint if idempotency_fingerprint is not None
+                else prev.get("idempotency_fingerprint", "")))
     _pending_wait_bound_requests.add(task)
 
     def _done(t) -> None:
         _pending_wait_bound_requests.discard(t)
-        if not t.cancelled():
-            t.exception()  # retrieve, so it is never reported as un-retrieved
+        probe = getattr(t, "_tortoise_wait_bound_status_probe", None)
+
+        def _abandoned_failed(_result) -> bool:
+            if isinstance(probe, dict):
+                status = probe.get("status")
+                if isinstance(status, int) and not (200 <= status < 400):
+                    return True
+            return False
+
+        outcome = _mcp_auth.abandoned_task_outcome(
+            t, result_is_failure=_abandoned_failed)
+        meta = _mcp_auth.wait_bound_outcome_meta(t)
+        surface_name = meta.get("surface") or _monitoring.WAIT_BOUND_SURFACE_REST
+        # ⛔ The middleware's task on `/mcp` is the OUTER ASGI app task, not the
+        # MCP tool dispatch. A pre-SSE refusal can leave it completing normally
+        # after the MCP seam returned `dispatched=False` (no dispatch ever
+        # existed) — recording that as `landed` would fabricate the exact
+        # "refused write landed" signal this channel measures. The MCP seam's
+        # `_hold_mcp_dispatch_after_request` owns outcome recording for real
+        # MCP dispatches; skip here so one refused request cannot yield two
+        # outcomes either.
+        if surface_name == _monitoring.WAIT_BOUND_SURFACE_MCP:
+            return
+        org = meta.get("org_id") or ""
+        tool = meta.get("tool_name") or ""
+        route = meta.get("route_path") or ""
+        meth = meta.get("method") or ""
+        fp = meta.get("idempotency_fingerprint") or ""
+        try:
+            _monitoring.record_wait_bound_outcome(
+                surface_name, outcome, tool=tool or route)
+        except Exception:
+            _logger.warning("wait-bound outcome count failed", exc_info=True)
+        with contextlib.suppress(Exception):
+            _logger.info(
+                "wait-bound abandoned dispatch outcome: surface=%s outcome=%s "
+                "tool=%s route=%s org_id=%s idempotency_fingerprint=%s",
+                surface_name, outcome, tool, route, org, fp)
+        try:
+            _emit_wait_bound_outcome(
+                org, route, meth, outcome, tool_name=tool or None,
+                idempotency_fingerprint=fp)
+        except Exception:
+            _logger.debug("wait-bound outcome telemetry emit failed",
+                          exc_info=True)
 
     task.add_done_callback(_done)
 
@@ -9395,6 +9511,10 @@ class WaitBoundMiddleware:
             return
 
         response_started = False
+        #: Status the abandoned handler eventually produced (captured even when
+        #: its late response is dropped after refusal) so a handled HTTP error
+        #: (429/503/...) is classified `failed`, not `landed` (#13173 review).
+        outcome_status_probe: dict = {"status": None}
         #: Mono-clock instant the response HEAD went out, or ``None``. The wait
         #: bound's promise is about when the CALLER LEARNS something, so an
         #: exchange whose head reached it inside the bound is not a breach
@@ -9431,6 +9551,8 @@ class WaitBoundMiddleware:
 
         async def _guarded_send(message):
             nonlocal response_started, response_started_at, status_seen
+            if message.get("type") == "http.response.start":
+                outcome_status_probe["status"] = message.get("status")
             if refused:
                 # The caller already has the refusal. An ASGI send after
                 # response.end is a protocol violation, so the abandoned
@@ -9852,10 +9974,29 @@ class WaitBoundMiddleware:
         # cancellation never reach this line.
         if refusal_signal is not None:
             refusal_signal.publish()
-        _emit_wait_bound_breach(org_id or "", safe_route_path,
-                                scope.get("method", ""),
-                                int((time.monotonic() - t0) * 1000),
-                                stages=stages_view)
+        # Bounded, template-normalised route class for outcome labels and the
+        # fingerprint target — never the raw caller-controlled concrete path
+        # (which can carry ids and would flood the public by_tool map).
+        route_label, _route_derived = _egress_route_class(scope, route_path)
+        safe_route_label = _mcp_auth._sanitize_for_log(route_label)
+        identity = (state.get(_mcp_auth.WAIT_BOUND_IDENTITY_STATE_KEY)
+                    if isinstance(state, dict) else None)
+        outcome_tool_name = ""
+        if isinstance(identity, dict):
+            org_id = identity.get("org_id") or org_id
+            outcome_tool_name = identity.get("tool_name") or ""
+            idem_fp = identity.get("idempotency_fingerprint") or ""
+        else:
+            idem_fp = ""
+        if not idem_fp:
+            idem_key = _mcp_auth.idempotency_key_from_scope(scope)
+            idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
+                org_id or "", safe_route_label, idem_key)
+        _emit_wait_bound_breach(
+            org_id or "", safe_route_label, scope.get("method", ""),
+            int((time.monotonic() - t0) * 1000), stages=stages_view,
+            tool_name=outcome_tool_name or None,
+            idempotency_fingerprint=idem_fp)
         # A refused request is demand that reached the plane — it belongs in the
         # denominator of the share it is also the numerator of, or the ratio
         # divides by a population that excludes its own failures.
@@ -9873,14 +10014,22 @@ class WaitBoundMiddleware:
         # between "the plane is wedged" and "the encode is wedged".
         from tortoise.read_stages import log_suffix as _stage_log_suffix
         _logger.warning(
-            "transport wait bound (%.0fs) exceeded: %s %s — refusing legibly%s",
+            "transport wait bound (%.0fs) exceeded: %s %s — refusing "
+            "legibly%s idempotency_fingerprint=%s",
             _mcp_auth._TRANSPORT_WAIT_BOUND_S, scope.get("method"), safe_route_path,
-            _stage_log_suffix(stages_view))
+            _stage_log_suffix(stages_view), idem_fp)
         # The task has already outlived the refusal decision, so register it
         # BEFORE the send: the send happens 10 s in, where a client that has
         # already gone makes uvicorn raise (ConnectionResetError /
         # ClientDisconnected); if that raise skipped this call the still-running
         # handler would never be drained. The send is then best-effort.
+        with contextlib.suppress(Exception):
+            task._tortoise_wait_bound_status_probe = outcome_status_probe
+        _mcp_auth.attach_wait_bound_outcome_meta(
+            task, surface=surface, org_id=org_id or "",
+            tool_name=outcome_tool_name, route_path=safe_route_label,
+            method=str(scope.get("method", "")),
+            idempotency_fingerprint=idem_fp)
         _track_wait_bound_request(task)
         try:
             await _send_wait_bound_refusal(send, scope, route_path,
@@ -12221,6 +12370,16 @@ async def health():
     except Exception as exc:  # a monitoring read must never 5xx
         starved = {"total": None, "by_surface": None,
                    "error": f"wait_bound_starved unreadable: {type(exc).__name__}"}
+    # #13173: what happened to a dispatch abandoned past the bound — landed /
+    # failed / cancelled, by surface, outcome and tool/route. Additive; never
+    # folded into `status` for the same reason as the siblings above.
+    try:
+        outcomes = _monitoring.wait_bound_outcome_counts()
+    except Exception as exc:  # a monitoring read must never 5xx
+        outcomes = {"total": None, "by_surface": None, "by_outcome": None,
+                    "by_surface_outcome": None, "by_tool": None,
+                    "error": f"wait_bound_outcomes unreadable: "
+                             f"{type(exc).__name__}"}
     # ── #12477: a REFUSED request is a failure observable NOW ─────────────
     # The cumulative counter above is deliberately not folded into `status`
     # (#10185/#10620: a total that never resets would pin a deployment degraded
@@ -12284,6 +12443,7 @@ async def health():
             # its sibling rather than inside it: `total` means "refused", which
             # the runbook's §4.1.1 states, and an answer is the opposite outcome.
             "wait_bound_starved": starved,
+            "wait_bound_outcomes": outcomes,
             # #10749: the POSITIVE pair beside that count. The clamp publishes this counter on
             # `monitoring.metrics()`, which reaches the standalone `/health` — JSON — and, as the
             # Prometheus family `tortoise_health_setup_clamped_total`, `/metrics` (which is the
@@ -15737,6 +15897,10 @@ class CreatePointRequest(BaseModel):
     # the Field description above is the class: **a value the store can hold
     # must never be a 200 with the value missing.**
     goalState: str | None = None
+    # #13173 Step 2 (owner-approved 2026-12-16): optional client idempotency
+    # key. Also accepted via the X-Idempotency-Key header; scoped per
+    # (org, graph, operation) and stored only as a server fingerprint.
+    idempotency_key: str | None = Field(default=None, max_length=255)
 
     @field_validator("goalState")
     @classmethod
@@ -18308,10 +18472,64 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     return node
 
 
+def _point_response_payload(result: dict) -> dict:
+    """The POST /v1/points response shape, derived from an SDK write result.
+
+    Shared by the fresh-write and idempotent-replay arms so a replay returns
+    the same response fields without re-running quota/metering/audit side effects.
+    """
+    return {
+        "id": result["id"],
+        "content": result["content"],
+        "kind": result.get("pointKind", result.get("kind", "")),
+        "created_at": result.get("createdAt", result.get("created_at", "")),
+    }
+
+
+def _idempotent_point_result(result: dict) -> dict:
+    """The compact result persisted for keyed /v1/points replay.
+
+    Drops bulky derived fields (the SDK result carries a 384-float embedding)
+    while keeping every field the response projection and pending-edge
+    completion need.
+    """
+    return {
+        "id": result["id"],
+        "content": result.get("content", ""),
+        "pointKind": result.get("pointKind", result.get("kind", "")),
+        "createdAt": result.get("createdAt", result.get("created_at", "")),
+    }
+
+
 @app.post("/v1/points", response_model=PointResponse)
 async def create_point(body: CreatePointRequest, request: Request, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Create a Point in the org's graph."""
     _require_scope(org, "graphs:write", "create_point")
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+    from tortoise.write_idempotency import (
+        IdempotencyAmbiguous,
+        IdempotencyInFlight,
+        IdempotencyStoreUnavailable,
+        fingerprint_for_write,
+        graph_identity_for_sdk,
+        normalize_idempotency_key,
+    )
+    from tortoise.write_idempotency import (
+        open_store as _open_write_idem_store,
+    )
+
+    # #13173 Step 2: replay safety only when the caller supplies an explicit
+    # idempotency key (body field or X-Idempotency-Key header). An unkeyed
+    # request takes the exact pre-existing path below with no ledger touch.
+    try:
+        _idem_key = normalize_idempotency_key(body.idempotency_key)
+        if not _idem_key:
+            _idem_key = normalize_idempotency_key(
+                request.headers.get("X-Idempotency-Key"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
     # #3773: the SDK open and the quota count are SYNC FalkorDB work too — they
     # go through the #3498 offload seam (graph pool) instead of running on the
     # loop before the off-loaded write below. #9567 review round 12: the
@@ -18323,14 +18541,121 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `used=25000` read from the org's default graph). ONE gate only: the
     # off-loop twin takes the same `sdk=` and forwards it to the count.
     sdk = await _data_sdk_offloaded(org)
+    _idem_fp = ""
+    _idem_store = None
+    if _idem_key:
+        _idem_fp = fingerprint_for_write(
+            org_id=org["org_id"],
+            graph_id=graph_identity_for_sdk(
+                sdk,
+                graph_ref=str(org.get("graph_id")
+                              or _data_graph_name(org) or "default")),
+            operation="rest.create_point",
+            idempotency_key=_idem_key)
+        try:
+            _idem_store = await asyncio.to_thread(_open_write_idem_store)
+            # Fast replay only AFTER _data_sdk_offloaded has validated graph
+            # admission/ownership (a revoked/missing graph must still 403, never
+            # serve a cached 200). Clean RESOLVED replays skip quota/metering/audit.
+            _replayed, _stored = await asyncio.to_thread(
+                _idem_store.lookup_resolved, _idem_fp)
+        except IdempotencyStoreUnavailable:
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "idempotency_store_unavailable",
+                        "message": "idempotency ledger unavailable — retry shortly"},
+            ) from None
+        if _replayed:
+            return _point_response_payload(_stored)
+    _idem_pending = None
+    _idem_owner = ""
+    _event_loop = asyncio.get_running_loop()
+
+    def _schedule_release(owner: str) -> None:
+        """Off-loop a best-effort ledger release (never block the event loop)."""
+        try:
+            fut = _event_loop.run_in_executor(
+                None, _idem_store.release, _idem_fp, owner)
+        except RuntimeError:
+            return
+
+        def _consume(f):
+            with contextlib.suppress(Exception):
+                f.result()
+
+        fut.add_done_callback(_consume)
+
+    if _idem_key:
+        # Acquire the claim BEFORE the quota gate so a resolved/pending key is
+        # never refused by a full org, and a fresh write holds its claim across
+        # the gate. Shield the offloaded acquire so a cancelled request releases
+        # a claim that lands after cancellation instead of stranding it.
+        _acquire_task = asyncio.ensure_future(
+            asyncio.to_thread(_idem_store.acquire, _idem_fp))
+        try:
+            _idem_state, _idem_payload = await asyncio.shield(_acquire_task)
+        except asyncio.CancelledError:
+            def _release_late(t):
+                if t.cancelled():
+                    return
+                try:
+                    state, payload = t.result()
+                except Exception:
+                    return
+                if state == "acquired":
+                    _schedule_release(str(payload))
+                elif state == "acquired_pending":
+                    own, _res, _pend = payload
+                    _schedule_release(str(own))
+            _acquire_task.add_done_callback(_release_late)
+            raise
+        except IdempotencyAmbiguous as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "idempotency_key_ambiguous",
+                        "message": str(exc)},
+            ) from None
+        except IdempotencyInFlight:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "idempotency_key_in_flight",
+                        "message": ("another request with this idempotency_key "
+                                    "is still in flight — retry shortly")},
+            ) from None
+        except IdempotencyStoreUnavailable:
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "idempotency_store_unavailable",
+                        "message": "idempotency ledger unavailable — retry shortly"},
+            ) from None
+        if _idem_state == "resolved":
+            return _point_response_payload(_idem_payload)
+        if _idem_state == "acquired_pending":
+            _idem_pending = _idem_payload
+        else:
+            _idem_owner = str(_idem_payload)
     # #16385: plain POST /v1/points is record-first (`PointAdded`); when
     # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
     # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
     _point_truth_carried = not bool(body.about_object)
-    cache_fold = await _check_org_limit_off_loop(
-        org, "points", sdk=sdk, truth_carried=_point_truth_carried)
-    from tortoise.allowance_gate import cache_fold_denial_scope
-    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+
+    # #3773/#9567: the quota gate stays on its substrate-pool off-loop twin at
+    # the door's own scope for the unkeyed path (byte-identical pre-existing
+    # behaviour) and for a fresh keyed write; a pending-completion replay
+    # bypasses the gate. A refusal releases the fresh claim.
+    try:
+        if not _idem_key or _idem_owner:
+            cache_fold = await _check_org_limit_off_loop(
+                org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+        else:
+            cache_fold = None
+    except BaseException as exc:
+        if _idem_owner:
+            if isinstance(exc, asyncio.CancelledError):
+                _schedule_release(_idem_owner)
+            else:
+                await asyncio.to_thread(_idem_store.release, _idem_fp, _idem_owner)
+        raise
 
     try:
         # #3718: sdk.create_point + the about edge are SYNC FalkorDB socket
@@ -18339,7 +18664,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         # pinned call cannot freeze the event loop while it runs.
         # `_get_proj()` is inside the worker because its FIRST call opens the
         # projection.
-        def _write_point() -> dict:
+        def _create_point_only(_cache_fold) -> dict:
             # #4032: forward the caller's confidence/authoredBy as props —
             # only when SUPPLIED (passing None would stamp a null property
             # onto a point that never asked for one). `sdk.create_point`
@@ -18360,28 +18685,143 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # not clear; `update_knowledge` does.
             if body.goalState is not None:
                 _author_props["goalState"] = body.goalState
-            with cache_fold_denial_scope(cache_fold):
-                out = sdk._create_point(
+            with cache_fold_denial_scope(_cache_fold):
+                return sdk._create_point(
                     content=body.content,
                     kind=body.kind,
                     tags=body.tags,
                     dedup=body.dedup,
                     **_author_props,
                 )
-            if body.about_object:
-                # #1643: ID-based edge (never the name-resolution path, which
-                # mints Subject stubs on miss — #334 class).
-                # #3586: `about_object` is an Object handle, so scope the
-                # resolution to the Object label — the label-agnostic union
-                # (id OR eventId across EVERY label) let a client-supplied
-                # value that is a Subject/Event id silently produce
-                # ``(Point)-[:aboutObject]->(Subject)`` (a wrong-label steal).
-                sdk._get_proj().create_about_edge(
-                    out["id"], body.about_object, "aboutObject",
-                    target_label="Object")
+
+        def _create_about_edge(out: dict) -> None:
+            if not body.about_object:
+                return
+            # #1643: ID-based edge (never the name-resolution path, which
+            # mints Subject stubs on miss — #334 class).
+            # #3586: `about_object` is an Object handle, so scope the
+            # resolution to the Object label — the label-agnostic union
+            # (id OR eventId across EVERY label) let a client-supplied
+            # value that is a Subject/Event id silently produce
+            # ``(Point)-[:aboutObject]->(Subject)`` (a wrong-label steal).
+            sdk._get_proj().create_about_edge(
+                out["id"], body.about_object, "aboutObject",
+                target_label="Object")
+
+        def _finish_pending_edge(out: dict, pending: dict) -> dict:
+            pending_target = (pending or {}).get("about_object")
+            if not pending_target:
+                raise ValueError("pending idempotency record has no about_object")
+            sdk._get_proj().create_about_edge(
+                out["id"], pending_target, "aboutObject",
+                target_label="Object")
             return out
 
-        result = await asyncio.to_thread(_write_point)
+        _write_gate = threading.Lock()
+        _write_state = {"v": "scheduled"}
+
+        def _write_with_idem() -> tuple[dict, object, list] | None:
+            # Handshake with the cancellation path: if the request was
+            # cancelled before this worker actually started, the claim has
+            # already been released and this worker must NOT write.
+            with _write_gate:
+                if _write_state["v"] == "cancelled":
+                    return None
+                _write_state["v"] = "started"
+            # The write + confirm/release sequence runs in ONE worker thread,
+            # so cancelling the HTTP coroutine cannot strand the claim while
+            # the thread may still commit the write. Ownership of any claim was
+            # transferred to this worker before the await.
+            if not _idem_key:
+                out = _create_point_only(cache_fold)
+                _create_about_edge(out)
+                return out, cache_fold, list(sdk._dirty_roots)
+            if _idem_pending is not None:
+                owner, partial_result, pending = _idem_pending
+                owner = str(owner)
+                try:
+                    out = _finish_pending_edge(partial_result, pending)
+                except BaseException:
+                    _idem_store.release(_idem_fp, owner)
+                    raise
+                _idem_store.confirm(_idem_fp, out, owner=owner)
+                # The completing retry runs the once-only post-write bookkeeping;
+                # the point id is the dirty root for the dream enqueue.
+                return out, None, [out["id"]]
+            owner = _idem_owner
+            try:
+                out = _create_point_only(cache_fold)
+            except BaseException:
+                _idem_store.release(_idem_fp, owner)
+                raise
+            stored = _idempotent_point_result(out)
+            if body.about_object:
+                try:
+                    _create_about_edge(out)
+                except BaseException:
+                    # Point is committed; record PARTIAL with the pending edge
+                    # metadata so exactly one retry finishes the edge, confirms,
+                    # and runs the once-only post-write bookkeeping.
+                    try:
+                        _idem_store.mark_pending(
+                            _idem_fp, stored,
+                            {"about_object": body.about_object},
+                            owner=owner)
+                    except Exception as exc:
+                        # Fail-closed but loud: the Point is committed, so the
+                        # claim stays CLAIMED (a later retry refuses rather than
+                        # re-writes); never swallow this silently.
+                        _logger.error(
+                            "write-idempotency PARTIAL record could not be "
+                            "recorded for %s: %s", _idem_fp[:12], exc)
+                    raise
+            _idem_store.confirm(_idem_fp, stored, owner=owner)
+            return stored, cache_fold, list(sdk._dirty_roots)
+
+        _write_task = asyncio.ensure_future(
+            asyncio.to_thread(_write_with_idem))
+        try:
+            result, _cache_fold, _dream_roots = await asyncio.shield(_write_task)
+        except asyncio.CancelledError:
+            # If the worker had NOT started yet (e.g. executor saturation),
+            # release the claim now and cancel the task; if it already started,
+            # let it finish and settle the claim itself.
+            with _write_gate:
+                _not_started = _write_state["v"] == "scheduled"
+                if _not_started:
+                    _write_state["v"] = "cancelled"
+            if _not_started:
+                if _idem_pending is not None:
+                    _schedule_release(str(_idem_pending[0]))
+                elif _idem_owner:
+                    _schedule_release(_idem_owner)
+                _write_task.cancel()
+            else:
+                def _consume_write_error(t):
+                    if not t.cancelled():
+                        with contextlib.suppress(Exception):
+                            t.exception()
+                _write_task.add_done_callback(_consume_write_error)
+            raise
+    except IdempotencyAmbiguous as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "idempotency_key_ambiguous",
+                    "message": str(exc)},
+        ) from None
+    except IdempotencyInFlight:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "idempotency_key_in_flight",
+                    "message": ("another request with this idempotency_key "
+                                "is still in flight — retry shortly")},
+        ) from None
+    except IdempotencyStoreUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "idempotency_store_unavailable",
+                    "message": "idempotency ledger unavailable — retry shortly"},
+        ) from None
     except HTTPException:
         raise
     except QuotaExceededError as e:
@@ -18417,9 +18857,9 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `_DREAM_DRAIN_GRAPHS`.)
     # (`_data_sdk` refuses the falsy-namespace org first with 403
     # GRAPH_NOT_FOUND, so that shape is latent rather than live.)
-    if cache_fold is None:
+    if _cache_fold is None:
         _dream_ns = (org.get("graph_namespace") if org.get("graph_id") else None)
-        _enqueue_dream(org["org_id"], list(sdk._dirty_roots),
+        _enqueue_dream(org["org_id"], list(_dream_roots),
                        # graph-bound key → ITS custom graph; org-wide/session →
                        # the org-keyed drain, which opens the org's DEFAULT graph
                        # — i.e. the same graph THIS request used, historical or
@@ -18463,12 +18903,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # #308 (R1, delta 8): one Point created → one point_create event.
     await _abuse_record_points(request, org, 1)
 
-    return {
-        "id": result["id"],
-        "content": result["content"],
-        "kind": result.get("pointKind", result.get("kind", "")),
-        "created_at": result.get("createdAt", result.get("created_at", "")),
-    }
+    return _point_response_payload(result)
 
 
 @app.get("/v1/events")
@@ -18533,14 +18968,14 @@ async def list_points(
         if kind not in allowed:
             raise HTTPException(status_code=400, detail=f"kind must be one of {sorted(allowed)}")
     _require_scope(org, "graphs:read", "list_points")
-    # #3718 (construction half of #4660): the per-request SDK is BUILT off the
-    # loop, not just used off it. In embedded mode `_make_sdk` probes the
-    # keepalive anchor (`_anchor_usable`) and may eagerly connect with the
-    # socket held, so an inline construction froze the loop on this handler's
-    # first statement even though the query below was already off-loaded. Same
-    # `_data_sdk_offloaded` twin the write lane uses (#3773) — it returns the
-    # identical SDK (`_data_sdk`), so only WHERE the call runs changes.
-    sdk = await _data_sdk_offloaded(org, attach_projection=True)
+
+    from tortoise import record_serve
+    from tortoise.cache_projection import CacheProjectionError
+    from tortoise.concept_cache import ConceptCache, expand_filter_kind_concept_ids
+    from tortoise.record_projection import RecordProjectionError, scope_connection
+
+    mode = record_serve.serve_mode()
+
     conditions = ["n.is_operator = false"]
     # #432 Task 2 / #689 / #13034: ended Points are EXCLUDED from the default
     # listing surface — tombstone contract: retrievable by id via
@@ -18568,59 +19003,212 @@ async def list_points(
     # governs what is delivered, so the route's ``le=1000`` stays the caller's
     # ceiling and no cap VALUE changes here (only its marking).
     params: dict = {"limit": limit + 1}
-    def _fetch_rows() -> list:
-        proj = sdk._get_proj()
-        q_conditions = list(conditions)
-        q_params = dict(params)
-        if kind:
-            _expanded = sdk._read_filter_kinds(kind)
-            _kcids = sdk._resolve_filter_kind_concept_ids(
-                proj, kind, entity_type="point",
-            )
-            if len(_expanded) == 1:
-                if _kcids:
-                    q_conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
-                    q_params["kcids"] = _kcids
-                else:
-                    q_conditions.append("n.pointKind = $kind")
-                q_params["kind"] = _expanded[0]
-            else:
-                if _kcids:
-                    q_conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
-                    q_params["kcids"] = _kcids
-                else:
-                    q_conditions.append("n.pointKind IN $kinds")
-                q_params["kinds"] = _expanded
-        if tag:
-            # Query via TAGGED edges to SKOS Topic :Concepts with downward
-            # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
-            _cids = sdk._resolve_filter_concept_ids(proj, tag)
-            _norm_tag = str(tag).strip().lower()
-            q_params["norm_tag"] = _norm_tag
-            if _cids:
-                tag_clause = "-[:TAGGED]->(tgt)"
-                q_conditions.append(
-                    "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
-                    "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
-                )
-                q_params["cids"] = _cids
-            else:
-                tag_clause = "-[:TAGGED]->(t:Tag)"
-                q_conditions.append("toLower(toString(t.name)) = $norm_tag")
-        else:
-            tag_clause = ""
-        query = (
-            f"MATCH (n:Point){tag_clause} WHERE "
-            + " AND ".join(q_conditions)
-            + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
-        )
-        return proj.g.query(query, params=q_params).result_set
 
-    # #3718 residual 2: the projection is SYNCHRONOUS FalkorDB (a blocking
-    # socket client) — `_get_proj()` opens/attaches it and `g.query` is the
-    # round trip — so BOTH ride one worker hand-off. #10602: on the dedicated,
-    # BOUNDED read lane rather than the shared default executor.
-    rows = await _read_offload(_fetch_rows, op="list_points")
+    raw_rows: list[dict] | None = None
+    fallback_reason: str | None = None
+
+    if mode != record_serve.MODE_OFF:
+        tenant = _resolve_record_tenant(org)
+        if tenant is None:
+            if mode == record_serve.MODE_RECORD:
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "this credential resolves no record tenant, so the "
+                        "read cannot be served from the record — absence "
+                        "is NOT established"
+                    ),
+                )
+            fallback_reason = record_serve.FALLBACK_RECORD_TENANT_UNRESOLVED
+        else:
+            def _record_refusal(exc=None):
+                if mode == record_serve.MODE_PREFER:
+                    never_ran = getattr(exc, "refused", False) is True
+                    return record_serve.CacheAnswerRequired(
+                        record_serve.FALLBACK_RECORD_LANE_REFUSED
+                        if never_ran
+                        else record_serve.FALLBACK_RECORD_BOUND_MISS
+                    )
+                return _record_read_unavailable()
+
+            def _fetch_record_rows() -> list[dict]:
+                from tortoise.sdk import _get_kind_expander
+
+                org_id, graph_id = tenant
+                expanded_kinds = None
+                reg_cache = None
+                if kind:
+                    expander = _get_kind_expander()
+                    expanded_kinds = expander.read_filter_kinds(kind)
+                    reg_cache = getattr(expander, "concept_cache", None)
+                conn = record_serve.open_record()
+                try:
+                    cur = scope_connection(conn, org_id)
+                    try:
+                        rec_cache = None
+                        kcids = None
+                        if kind or tag:
+                            rec_cache = record_serve.read_concept_cache(
+                                conn, org_id=org_id, graph_id=graph_id, cur=cur,
+                            )
+                        if kind:
+                            kcids = expand_filter_kind_concept_ids(
+                                kind,
+                                primary_cache=(
+                                    rec_cache
+                                    if getattr(rec_cache, "_concepts", None)
+                                    else None
+                                ),
+                                fallback_cache=reg_cache,
+                                entity_type="point",
+                            )
+                        return record_serve.read_points_filtered(
+                            conn,
+                            org_id=org_id,
+                            graph_id=graph_id,
+                            kind=kind,
+                            tag=tag,
+                            kind_concept_ids=kcids,
+                            expanded_kinds=expanded_kinds,
+                            limit=limit,
+                            cur=cur,
+                            concept_cache=rec_cache,
+                        )
+                    finally:
+                        with contextlib.suppress(Exception):
+                            cur.close()
+                except (
+                    record_serve.AnchorDidNotBind,
+                    CacheProjectionError,
+                    RecordProjectionError,
+                    record_serve.RecordServeError,
+                ):
+                    raise
+                except Exception as exc:
+                    raise record_serve.RecordUnavailable(
+                        f"list_points record read failed ({type(exc).__name__})"
+                    ) from exc
+                finally:
+                    with contextlib.suppress(Exception):
+                        conn.close()
+
+            try:
+                raw_rows = await _read_offload(
+                    _fetch_record_rows,
+                    op="list_points.record",
+                    unavailable=_record_refusal,
+                    timeout=record_read_timeout_s(),
+                )
+            except record_serve.CacheAnswerRequired as needed:
+                fallback_reason = needed.reason
+            except (record_serve.RecordUnavailable, record_serve.RecordReadBoundMiss) as e:
+                if mode == record_serve.MODE_RECORD:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=(
+                            f"the record could not answer this read "
+                            f"({e}) — absence is NOT established"
+                        ),
+                    ) from e
+                fallback_reason = (
+                    record_serve.FALLBACK_RECORD_BOUND_MISS
+                    if isinstance(e, record_serve.RecordReadBoundMiss)
+                    else record_serve.FALLBACK_RECORD_UNAVAILABLE
+                )
+            except (record_serve.RecordServeError, CacheProjectionError, RecordProjectionError) as e:
+                raise HTTPException(status_code=500, detail=str(e)) from e
+
+    if raw_rows is None:
+        # #3718 (construction half of #4660): the per-request SDK is BUILT off the
+        # loop, not just used off it. In embedded mode `_make_sdk` probes the
+        # keepalive anchor (`_anchor_usable`) and may eagerly connect with the
+        # socket held, so an inline construction froze the loop on this handler's
+        # first statement even though the query below was already off-loaded. Same
+        # `_data_sdk_offloaded` twin the write lane uses (#3773) — it returns the
+        # identical SDK (`_data_sdk`), so only WHERE the call runs changes.
+        sdk = await _data_sdk_offloaded(org, attach_projection=True)
+
+        def _fetch_rows() -> list:
+            from tortoise.sdk import _get_kind_expander
+
+            proj = sdk._get_proj()
+            q_conditions = list(conditions)
+            q_params = dict(params)
+            if kind:
+                _expanded = sdk._read_filter_kinds(kind)
+                if fallback_reason is not None:
+                    proj_cache = None
+                    if getattr(proj, "g", None) is not None:
+                        with contextlib.suppress(Exception):
+                            loaded = ConceptCache.snapshot_for_projection(proj)
+                            if getattr(loaded, "_concepts", None):
+                                proj_cache = loaded
+                    reg_cache = None
+                    with contextlib.suppress(Exception):
+                        reg_cache = _get_kind_expander().concept_cache
+                    _kcids = expand_filter_kind_concept_ids(
+                        kind,
+                        primary_cache=proj_cache,
+                        fallback_cache=reg_cache,
+                        entity_type="point",
+                    )
+                else:
+                    _kcids = sdk._resolve_filter_kind_concept_ids(
+                        proj, kind, entity_type="point",
+                    )
+                if len(_expanded) == 1:
+                    if _kcids:
+                        q_conditions.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                        q_params["kcids"] = _kcids
+                    else:
+                        q_conditions.append("n.pointKind = $kind")
+                    q_params["kind"] = _expanded[0]
+                else:
+                    if _kcids:
+                        q_conditions.append("(n.pointKind IN $kinds OR n.kindConceptId IN $kcids)")
+                        q_params["kcids"] = _kcids
+                    else:
+                        q_conditions.append("n.pointKind IN $kinds")
+                    q_params["kinds"] = _expanded
+            if tag:
+                # Query via TAGGED edges to SKOS Topic :Concepts with downward
+                # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
+                if fallback_reason is not None:
+                    _cids = sorted(
+                        ConceptCache.snapshot_for_projection(proj).resolve_filter_concepts_for_label(tag)
+                    )
+                else:
+                    _cids = sdk._resolve_filter_concept_ids(proj, tag)
+                _norm_tag = str(tag).strip().lower()
+                q_params["norm_tag"] = _norm_tag
+                if _cids:
+                    tag_clause = "-[:TAGGED]->(tgt)"
+                    q_conditions.append(
+                        "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
+                        "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
+                    )
+                    q_params["cids"] = _cids
+                else:
+                    tag_clause = "-[:TAGGED]->(t:Tag)"
+                    q_conditions.append("toLower(toString(t.name)) = $norm_tag")
+            else:
+                tag_clause = ""
+            query = (
+                f"MATCH (n:Point){tag_clause} WHERE "
+                + " AND ".join(q_conditions)
+                + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+            )
+            return proj.g.query(query, params=q_params).result_set
+
+        # #3718 residual 2: the projection is SYNCHRONOUS FalkorDB (a blocking
+        # socket client) — `_get_proj()` opens/attaches it and `g.query` is the
+        # round trip — so BOTH ride one worker hand-off. #10602: on the dedicated,
+        # BOUNDED read lane rather than the shared default executor.
+        rows = await _read_offload(_fetch_rows, op="list_points")
+        if fallback_reason is not None:
+            record_serve.note_fallback(fallback_reason)
+        raw_rows = [r[0] for r in rows]
+
     # The candidate set AS THE PROBE CAN SEE IT — capped at ``limit+1``, so the
     # population is BOUNDED, while the VERDICT (``candidates > returned``) is
     # decided rather than estimated: it is true iff the store held more rows
@@ -18628,14 +19216,14 @@ async def list_points(
     # That boundedness is why ``exact=False`` below and why ``total_available``
     # is withheld — publishing ``limit+1`` as a total is a lower bound wearing a
     # total's clothes (``truncation.py``). Do NOT pass ``exact=True`` here.
-    candidates = len(rows)
+    candidates = len(raw_rows)
     results = []
-    for r in rows[:limit]:
+    for raw in raw_rows[:limit]:
         # #15444: `properties(n)` is the STORAGE shape, not the wire shape —
         # a :Point row carries its stored vector whenever the embedder was
         # armed. Project through the same rule as the search door (#15429)
         # so an embedding (and its bookkeeping) never leaves this list route.
-        d = _drop_vector_props(r[0])
+        d = _drop_vector_props(raw)
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
         results.append(d)
@@ -42342,142 +42930,257 @@ def _org_graph_name(org_node: dict, org_id: str) -> str:
         ) from exc
 
 
-def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
+def _tortoise_export_from_record_snapshot(
+    snap: dict,
+) -> tuple[dict, list[dict], list[dict], list[dict]]:
+    """Convert a Postgres record snapshot into the ``format=tortoise`` lists.
+
+    ⛔ THE RECORD IS THE AUTHORITY ON A RECORD-READING RUNG (#16501). The
+    ``format=tortoise`` export used to scan FalkorDB for nodes/edges while taking
+    only ``events`` from ``public.graph_event``, so an evicted / ``record_only``
+    node and every SKOS ``ConceptScheme``/``Concept``/edge the cache did not hold
+    silently vanished from the artifact while ``format=jsonld``/``turtle``
+    (``export_snapshot_from_record``) carried them.
+
+    Emits the SAME shape the FalkorDB scan does: ``(summary, points, entities,
+    edges)``. Bookkeeping/pin nodes from the snapshot (``Meta`` type pins and
+    source-edit bindings the projection materializes for native restores) are
+    excluded, ``Point.pointKind`` is renamed to ``kind`` for the export contract,
+    ``skos_schemes`` rows become ``:ConceptScheme`` entities via the ONE
+    normalizer restore uses (``hosted_backup._extract_extra_skos_schemes``), and
+    record edges are mapped back to the same
+    ``(source, source_labels, type, target, target_labels, properties)`` shape the
+    Cypher edge query produced.
+    """
+    from tortoise.export_formats import _is_type_pin
+    from tortoise.hosted_backup import _extract_extra_skos_schemes
+
+    summary = {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": 0}
+    points: list[dict] = []
+    entities: list[dict] = []
+    edges: list[dict] = []
+    node_coords: dict[int, tuple[list[str], str | None]] = {}
+    existing_entries: list[tuple[list[str], dict]] = []
+    for node in snap.get("nodes") or ():
+        labels = list(node.get("labels") or [])
+        props = dict(node.get("props") or {})
+        identity = None
+        for key in ("id", "eventId", "url", "name"):
+            val = props.get(key)
+            if val:
+                identity = str(val)
+                break
+        if node.get("dump_id") is not None:
+            node_coords[node["dump_id"]] = (labels, identity)
+        if _is_export_skip_node(labels, props):
+            # #1625 bookkeeping — excluded from BOTH the entity list and the
+            # node count, exactly as on the graph rung.
+            continue
+        if _is_type_pin(labels, props) or (
+            "Meta" in labels and str(props.get("key") or "").startswith("skos:")
+        ):
+            # The snapshot's Meta pin nodes (`skos:Point:`/`skos:SourceEdit:`/…)
+            # are restore-time state for full native restores; scoped exports omit
+            # them (and they must not leak into `entities` as user content).
+            continue
+        summary["nodes"] += 1
+        if "Point" in labels:
+            d = props
+            if "pointKind" in d:
+                d["kind"] = d.pop("pointKind")
+            points.append(d)
+            summary["points"] += 1
+        else:
+            entities.append({"labels": labels, **props})
+            summary["entities"] += 1
+        existing_entries.append((labels, props))
+    for scheme in _extract_extra_skos_schemes(snap, existing_entries):
+        entities.append({"labels": ["ConceptScheme"], **scheme})
+        summary["nodes"] += 1
+        summary["entities"] += 1
+    for edge in snap.get("edges") or ():
+        src = node_coords.get(edge.get("src"))
+        dst = node_coords.get(edge.get("dst"))
+        if src is None or dst is None:
+            continue
+        edges.append({
+            "source": src[1],
+            "source_labels": src[0],
+            "type": edge.get("type"),
+            "target": dst[1],
+            "target_labels": dst[0],
+            "properties": dict(edge.get("props") or {}),
+        })
+        summary["edges"] += 1
+    return summary, points, entities, edges
+
+
+def _export_graph_snapshot(
+    graph_name: str,
+    org_id: str | None = None,
+    *,
+    record_graph_id: str | None = None,
+):
     """Sync full-graph dump for export (run via asyncio.to_thread — heavy
     read that must not block the event loop, #310 webhook precedent).
 
     Returns (summary, points, entities, events, edges). Events are kept in
     seq order; the caller truncates to the newest window.
 
+    ⛔ ON A RECORD-READING RUNG THE WHOLE SNAPSHOT COMES FROM POSTGRES (#16501).
+    ``format=tortoise`` used to take only ``events`` from ``public.graph_event``
+    and scan FalkorDB for every Point/entity/edge — silently dropping evicted /
+    ``record_only`` rows and every SKOS ConceptScheme/Concept/edge the cache did
+    not hold, while ``format=jsonld``/``turtle`` (the same record) carried them.
+    Now the record answers nodes, SKOS schemes, edges AND events, and ZERO
+    FalkorDB ``MATCH`` scans run on that rung.
+
     ``org_id`` exists for ONE reason (#13094 PR 1): on a record-reading rung the
-    events come from `public.graph_event`, whose table is tenant-scoped, and this
-    function builds its SDK from a graph NAME and therefore binds no record
-    tenant. Without it, `resolve_tenant_for_proj` answers ``None`` on a
-    multi-tenant box, the record arm never runs, and the export falls back to the
-    graph — which on ``record_only``/post-strip ships ``events: []`` with no
-    error. For a portability/DR endpoint that is the worst possible silent
-    answer, so it is bound here and REFUSED below rather than emptied.
+    rows come from tenant-scoped record tables, and this function builds its SDK
+    from a graph NAME and therefore binds no record tenant. Without it,
+    `resolve_tenant_for_proj` answers ``None`` on a multi-tenant box, the record
+    arm never runs, and the export falls back to the graph — which on
+    ``record_only``/post-strip ships ``events: []`` with no error. For a
+    portability/DR endpoint that is the worst possible silent answer, so it is
+    bound here and REFUSED below rather than emptied.
+
+    ``record_graph_id`` is the caller's RESOLVED record graph id (#16501): both
+    export routes know whether the request named a graph (``export_graph`` with a
+    custom graph) or resolved the org's current default (``export_org`` /
+    ``export_graph("default")``), and supplying it here is what keeps a named
+    graph's export from exporting the default graph's rows by accident.
     """
     sdk = _make_sdk(graph_name=graph_name)
-    proj = sdk._get_proj()
-    g = proj.g
-    summary = {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": 0}
-    points: list[dict] = []
-    entities: list[dict] = []
-    events: list[dict] = []
-    edges: list[dict] = []
-    # #13094 PR 1 — on a record-reading rung the feed lives in
-    # `public.graph_event`, so the export's events come from there. `record_events`
-    # stays None when the rung is GRAPH-reading (the graph scan below then answers
-    # exactly as before), and on a record rung with no resolvable tenant this
-    # RAISES rather than emptying the feed — see the refusal below.
-    record_events: list[dict] | None = None
-    record_total = 0
-    from tortoise import event_record as _event_record
+    try:
+        proj = sdk._get_proj()
+        summary = {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": 0}
+        points: list[dict] = []
+        entities: list[dict] = []
+        events: list[dict] = []
+        edges: list[dict] = []
+        from tortoise import event_record as _event_record
 
-    if _event_record.reads_from_record():
-        _tenant = _event_record.resolve_tenant_for_proj(proj)
-        if _tenant is None and org_id:
-            # The SDK was built from a graph NAME, so it carried no tenant. Bind
-            # the org's own pair the way every other default-graph lane does, then
-            # re-resolve — the binding is what puts it on the projection.
-            _bind_default_graph_record_tenant(sdk, org_id)
-            _tenant = _event_record.resolve_tenant_for_proj(proj)
-        if _tenant is None:
-            # ⛔ REFUSED, NOT EMPTIED. `record_only`/post-strip has no graph rows
-            # to fall back to, so the graph scan below would ship a confident
-            # `events: []` — the one serving reader in this change that would
-            # answer "unknown" as "none". `export_org` maps a raise to a 500.
-            raise RuntimeError(
-                "this deployment reads the change feed from the RECORD "
-                f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) "
-                "and no (org_id, graph_id) tenant is resolvable for the export — "
-                "an empty event list would be indistinguishable from an empty "
-                "feed (#13094)")
-        if org_id is not None and _tenant[0] != org_id:
-            # ⛔ CROSS-TENANT REFUSAL (#16189), the `format=tortoise` twin of the
-            # portable arm's guard (#15704). The resolved tenant can be the
-            # process-AMBIENT `TORTOISE_RECORD_ORG_ID` pair; on a box that set it
-            # and also serves a second org that is a WRONG tenant which fails
-            # silently, and the export would carry org X's change feed under org
-            # A's authenticated body and audit row.
-            raise RuntimeError(
-                "the resolved record tenant "
-                f"({_tenant[0]!r}, {_tenant[1]!r}) is NOT the authenticated "
-                f"org {org_id!r} — refusing to export another tenant's graph "
-                "(#16189)"
-            )
-        if _tenant is not None:
+        if _event_record.reads_from_record():
+            if record_graph_id is not None:
+                tenant = (org_id, record_graph_id) if org_id else None
+            else:
+                try:
+                    tenant = _event_record.resolve_tenant_for_proj(proj)
+                    if tenant is None and org_id:
+                        # The SDK was built from a graph NAME, so it carried no
+                        # tenant. Bind the org's own pair the way every other
+                        # default-graph lane does, then re-resolve — the binding is
+                        # what puts it on the projection.
+                        _bind_default_graph_record_tenant(sdk, org_id)
+                        tenant = _event_record.resolve_tenant_for_proj(proj)
+                except Exception as exc:
+                    _raise_503_if_cp_outage(exc)
+                    raise
+            if tenant is None:
+                # ⛔ REFUSED, NOT EMPTIED. `record_only`/post-strip has no graph
+                # rows to fall back to, so a graph scan would ship a confident
+                # empty artifact — the one serving reader in this change that
+                # would answer "unknown" as "none". The routes map a raise to a
+                # classified 500.
+                raise RuntimeError(
+                    "this deployment reads the record as its System of Record "
+                    f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) "
+                    "and no (org_id, graph_id) tenant is resolvable for the export — "
+                    "an empty artifact would be indistinguishable from an empty "
+                    "graph (#13094)")
+            if org_id is not None and tenant[0] != org_id:
+                # ⛔ CROSS-TENANT REFUSAL (#16189), the `format=tortoise` twin of
+                # the portable arm's guard (#15704). The resolved tenant can be
+                # the process-AMBIENT `TORTOISE_RECORD_ORG_ID` pair; on a box that
+                # set it and also serves a second org that is a WRONG tenant which
+                # fails silently, and the export would carry org X's rows under org
+                # A's authenticated body and audit row.
+                raise RuntimeError(
+                    "the resolved record tenant "
+                    f"({tenant[0]!r}, {tenant[1]!r}) is NOT the authenticated "
+                    f"org {org_id!r} — refusing to export another tenant's graph "
+                    "(#16189)"
+                )
+            tenant_org, tenant_graph = tenant
             # ⛔ THE COVERAGE GATE (`#15857`). An export is a DR/portability
-            # artefact: an `events` list read from an uncovered record is not a
+            # artefact: an artifact read from an uncovered record is not a
             # degraded export, it is a WRONG one that a restore would copy. The
             # gate runs on the export's own projection, so it measures the same
             # tenant the rows come from.
-            _event_record.require_record_coverage(proj, tenant=_tenant)
+            _event_record.require_record_coverage(
+                proj, tenant=(tenant_org, tenant_graph)
+            )
+            from tortoise.export import export_snapshot_from_record
+
             _conn = _event_record.open_record_for_read()
             try:
                 record_events, record_total = _event_record.record_recent_events(
-                    _conn, org_id=_tenant[0], graph_id=_tenant[1],
+                    _conn, org_id=tenant_org, graph_id=tenant_graph,
                     limit=_EXPORT_MAX_EVENTS)
+                snap = export_snapshot_from_record(
+                    _conn, tenant_org, tenant_graph,
+                    graph_name=graph_name, allow_empty=True)
             finally:
                 with suppress(Exception):
                     _conn.close()
-    for labels, props in g.query(
-        "MATCH (n) RETURN labels(n), properties(n)"
-    ).result_set:
-        labels = list(labels or [])
-        props_dict = dict(props or {})
-        if _is_export_skip_node(labels, props_dict):
-            # internal bookkeeping (GraphEventMeta/TeamMeta/EpMeta + the R2/R3
-            # FTS-migration Meta markers) — excluded from BOTH the entity list
-            # and the node count (#1625)
-            continue
-        if record_events is not None and "GraphEvent" in labels:
-            # #13094 PR 1: the RECORD answered the events, so a residual graph
-            # node is NOT a second copy to report — counting it would double-count
-            # the feed (`events`) and inflate `nodes` with a label the cutover
-            # retired. Filtered here rather than in `_is_export_skip_node` because
-            # that predicate is about bookkeeping nodes on BOTH rungs.
-            continue
-        summary["nodes"] += 1
-        if "Point" in labels:
-            d = props_dict
-            if "pointKind" in d:
-                d["kind"] = d.pop("pointKind")
-            points.append(d)
-            summary["points"] += 1
-        elif "GraphEvent" in labels:
-            d = dict(props or {})
-            payload = d.get("payload")
-            if isinstance(payload, str):
-                try:  # noqa: SIM105
-                    d["payload"] = _json.loads(payload)
-                except Exception:
-                    pass
-            events.append(d)
-            summary["events"] += 1
-        else:
-            entities.append({"labels": labels, **dict(props or {})})
-            summary["entities"] += 1
-    for src_labels, src_id, rel_type, tgt_labels, tgt_id, rel_props in g.query(
-        "MATCH (a)-[r]->(b) RETURN labels(a), coalesce(a.id, a.name), "
-        "type(r), labels(b), coalesce(b.id, b.name), properties(r)"
-    ).result_set:
-        edges.append({
-            "source": src_id, "source_labels": list(src_labels or []),
-            "type": rel_type, "target": tgt_id,
-            "target_labels": list(tgt_labels or []),
-            "properties": dict(rel_props or {}),
-        })
-        summary["edges"] += 1
-    if record_events is not None:
-        events = record_events
-        summary["events"] = len(events)
-        if record_total > len(events):
-            # Only when the window actually truncated: the untruncated summary
-            # then stays byte-identical to the graph path's.
-            summary["events_total"] = record_total
-    return summary, points, entities, events, edges
+            summary, points, entities, edges = _tortoise_export_from_record_snapshot(
+                snap
+            )
+            events = record_events
+            summary["events"] = len(events)
+            if record_total > len(events):
+                # Only when the window actually truncated: the untruncated summary
+                # then stays byte-identical to the graph path's.
+                summary["events_total"] = record_total
+            return summary, points, entities, events, edges
+
+        g = proj.g
+        for labels, props in g.query(
+            "MATCH (n) RETURN labels(n), properties(n)"
+        ).result_set:
+            labels = list(labels or [])
+            props_dict = dict(props or {})
+            if _is_export_skip_node(labels, props_dict):
+                # internal bookkeeping (GraphEventMeta/TeamMeta/EpMeta + the R2/R3
+                # FTS-migration Meta markers) — excluded from BOTH the entity list
+                # and the node count (#1625)
+                continue
+            summary["nodes"] += 1
+            if "Point" in labels:
+                d = props_dict
+                if "pointKind" in d:
+                    d["kind"] = d.pop("pointKind")
+                points.append(d)
+                summary["points"] += 1
+            elif "GraphEvent" in labels:
+                d = dict(props or {})
+                payload = d.get("payload")
+                if isinstance(payload, str):
+                    try:  # noqa: SIM105
+                        d["payload"] = _json.loads(payload)
+                    except Exception:
+                        pass
+                events.append(d)
+                summary["events"] += 1
+            else:
+                entities.append({"labels": labels, **dict(props or {})})
+                summary["entities"] += 1
+        for src_labels, src_id, rel_type, tgt_labels, tgt_id, rel_props in g.query(
+            "MATCH (a)-[r]->(b) RETURN labels(a), coalesce(a.id, a.name), "
+            "type(r), labels(b), coalesce(b.id, b.name), properties(r)"
+        ).result_set:
+            edges.append({
+                "source": src_id, "source_labels": list(src_labels or []),
+                "type": rel_type, "target": tgt_id,
+                "target_labels": list(tgt_labels or []),
+                "properties": dict(rel_props or {}),
+            })
+            summary["edges"] += 1
+        return summary, points, entities, events, edges
+    finally:
+        if sdk is not None:
+            with suppress(Exception):
+                sdk.close()
 
 
 def _safe_export_filename_part(value: str) -> str:
@@ -42980,8 +43683,22 @@ async def export_org(
         )
 
     try:
+        # #16501 — the `format=tortoise` arm resolves the record graph id the same
+        # way the portable arm above does, so the record-rung snapshot reads the
+        # org's CURRENT default graph rather than falling back to the tenant
+        # resolver (or the graph cache).
+        from tortoise import event_record as _event_record
+
+        record_graph_id: str | None = None
+        if _event_record.reads_from_record():
+            record_graph_id = await asyncio.to_thread(
+                _resolve_default_record_graph_id_sync, org_id
+            )
+        snapshot_kwargs = (
+            {"record_graph_id": record_graph_id} if record_graph_id else {}
+        )
         summary, points, entities, events, edges = await asyncio.to_thread(
-            _export_graph_snapshot, live, org_id
+            _export_graph_snapshot, live, org_id, **snapshot_kwargs
         )
     except HTTPException:
         raise
@@ -43153,8 +43870,25 @@ async def export_graph(
         )
 
     try:
+        # #16501 — on a record-reading rung pass the RESOLVED graph id: a named
+        # custom graph must export ITS OWN rows (never the default graph's), and
+        # the literal `default` resolves the org's current default graph id the
+        # same way the portable arm above does.
+        from tortoise import event_record as _event_record
+
+        record_graph_id: str | None = None
+        if _event_record.reads_from_record():
+            if graph_id == "default":
+                record_graph_id = await asyncio.to_thread(
+                    _resolve_default_record_graph_id_sync, org_id
+                )
+            else:
+                record_graph_id = graph_id
+        snapshot_kwargs = (
+            {"record_graph_id": record_graph_id} if record_graph_id else {}
+        )
         summary, points, entities, events, edges = await asyncio.to_thread(
-            _export_graph_snapshot, namespace, org_id
+            _export_graph_snapshot, namespace, org_id, **snapshot_kwargs
         )
     except HTTPException:
         raise

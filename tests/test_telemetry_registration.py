@@ -911,7 +911,11 @@ def test_every_emitted_prop_key_is_allowlisted():
     # ``_demand_record_write``: passed as a parameter it would resolve to
     # ``keys=None`` and fall out of the subset check below, which is exactly the
     # silent hole this pin exists to expose. 14 + 1 = 15.
-    assert len(calls) == 15, (
+    # #13173 added the 16th: the abandoned-dispatch outcome row
+    # (`transport_wait_bound_abandoned_outcome`), whose props
+    # (path/method/status/idempotency_fingerprint) are all already registered,
+    # so it is recorded rather than falling outside the guard. 15 + 1 = 16.
+    assert len(calls) == 16, (
         f"emit-site inventory changed — {len(calls)} calls found: {calls}")
     resolved = [c for c in calls if c.keys]
     assert len(resolved) >= 10, (
