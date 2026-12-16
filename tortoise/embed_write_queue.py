@@ -62,10 +62,11 @@ _FORK_LOCK = threading.Lock()
 
 def _reset_locks_after_fork() -> None:
     """Replace inherited module locks in a forked child (may be held elsewhere)."""
-    global _REPAIR_HINT_LOCK, _FORK_LOCK, _WRITE_GEN_LOCK
+    global _REPAIR_HINT_LOCK, _FORK_LOCK, _WRITE_GEN_LOCK, _KEY_LOCKS
     _REPAIR_HINT_LOCK = threading.Lock()
     _FORK_LOCK = threading.Lock()
     _WRITE_GEN_LOCK = threading.Lock()
+    _KEY_LOCKS = {}
     _WRITE_GEN.clear()
 
 
@@ -73,10 +74,21 @@ if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
     os.register_at_fork(after_in_child=_reset_locks_after_fork)
 
 #: Per-(label, key) generation for the deferred-write freshness guard: a
-#: synchronous write bumps the generation, so an older deferred callback that
-#: started before it skips the overwrite.
+#: queue-declined synchronous fallback write bumps the generation, so an older
+#: deferred callback that started before it skips the overwrite. The lock is
+#: PER KEY so a slow worker query for one node never stalls folds of another.
 _WRITE_GEN_LOCK = threading.Lock()
 _WRITE_GEN: dict[tuple[str, str], int] = {}
+_KEY_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _key_lock(key: tuple[str, str]) -> threading.Lock:
+    with _WRITE_GEN_LOCK:
+        lock = _KEY_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _KEY_LOCKS[key] = lock
+        return lock
 
 
 def deferred_generation(label: str, key_value: str) -> int:
@@ -273,7 +285,7 @@ class WriteEmbedQueue:
         for item in abandoned:
             self._record_decline(
                 item, "queue_stopped_before_encode", error=True,
-                hint_key="queue_stopped_before_encode")
+                hint_key="queue_stopped_before_encode", count_declines=True)
         # A live consumer must keep its reference: a replacement would be a
         # second consumer on the same deque.
         return gone
@@ -343,14 +355,24 @@ class WriteEmbedQueue:
                 error=True, hint_key="encode_declined",
                 count_declines=True)
             return
-        if len(rows) != len(item.texts):
+        try:
+            row_count = len(rows)
+            normalised = [list(row) for row in rows]
+        except BaseException as exc:
             self._record_decline(
                 item,
-                f"encode returned {len(rows)} row(s) for "
+                f"encode result could not be normalised: "
+                f"{type(exc).__name__}: {exc}",
+                error=True, hint_key="encode_result_fault",
+                count_declines=True)
+            return
+        if row_count != len(item.texts):
+            self._record_decline(
+                item,
+                f"encode returned {row_count} row(s) for "
                 f"{len(item.texts)} text(s)", error=True,
                 hint_key="encode_row_count", count_declines=True)
             return
-        normalised = [list(row) for row in rows]
         if any(not row for row in normalised):
             self._record_decline(
                 item, "encode returned an EMPTY vector row", error=True,
@@ -471,10 +493,14 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
     declares its own lane rather than arriving unauthorized at ``proj.g``.
 
     FRESHNESS: ``generation`` is the value :func:`deferred_generation` returned
-    when the item was submitted. A synchronous write for the same node bumps the
-    generation (``bump_generation=True``), so an older deferred callback that
-    runs afterwards sees the mismatch and SKIPS the overwrite (returns False)
-    instead of clobbering a newer vector. Returns True when the write ran.
+    when the item was submitted. A queue-declined synchronous FALLBACK write
+    bumps the generation (``bump_generation=True``), so an older deferred
+    callback that runs afterwards sees the mismatch and SKIPS the overwrite
+    (returns False) instead of clobbering that newer vector. Other writers
+    (another process, or an in-process synchronous fold outside the deferred
+    path) do not bump this process-local counter — the guard covers the
+    deferred-vs-fallback ordering, not cross-process writes. Returns True when
+    the write ran.
     """
     if not vector or not list(vector):
         raise ValueError(
@@ -498,12 +524,14 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
             f"apply_deferred_embedding refuses label {label!r}: only "
             f"Subject/Object are declared (#16529)")
     params: dict[str, Any] = {"key": key_value, "emb": emb}
-    with _WRITE_GEN_LOCK:
-        current = _WRITE_GEN.get(key, 0)
+    with _key_lock(key):
+        with _WRITE_GEN_LOCK:
+            current = _WRITE_GEN.get(key, 0)
         if generation is not None and not bump_generation and generation != current:
             return False
         with _live_write_scope(scope_reason or "embed-write-queue"):
             store.query(cypher, params=params)
         if bump_generation:
-            _WRITE_GEN[key] = current + 1
+            with _WRITE_GEN_LOCK:
+                _WRITE_GEN[key] = current + 1
         return True

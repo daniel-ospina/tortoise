@@ -1420,13 +1420,16 @@ default (`enabled: false`, the synchronous write path is byte-for-byte untouched
 to one daemon consumer draining through `encode_texts` (so queries still preempt, chunks
 stay bounded, the host-overload yield still applies, and `TORTOISE_EMBED_WRITE_BACKING=external`
 still serves writes off the shared query collector). The deferred submission happens AFTER the
-derived fold's `MERGE`, so the deferred write finds its node, and the write is guarded on the
-node's current text so an older deferred vector cannot overwrite a newer one. The queue is
+derived fold's `MERGE`, so the deferred write finds its node; a process-local per-node write
+generation lets a synchronous fallback bump the counter so an older deferred vector skips the
+overwrite rather than clobbering it (cross-process writes are not covered by that guard). The queue is
 in-memory coordination and is NOT a store: a full queue increments `dropped_full`, a failed
 encode/callback (or a pending item declined by a stopped/timed-out shutdown) increments `failed`
 and sets `last_error`, both call the caller's `on_decline`, and a latched warning names the
 recovery tools — `tools/record_vector_backfill.py` (record rows) and
-`graph-scripts/backfill_embeddings.py` (graph nodes). `oldest_pending_s` is the queue-lag
+`graph-scripts/backfill_embeddings.py` (graph nodes). A queue decline that the fold answers with a
+synchronous fallback does not emit that warning (the row is embedded); a pending item dropped by a
+stopped/timed-out shutdown does, because the row genuinely remains vectorless. `oldest_pending_s` is the queue-lag
 telemetry (null when nothing is pending); `hosted_api`'s lifespan teardown drains the queue
 bounded, and `embed_seam.reset_seam()` drains and clears it.
 
