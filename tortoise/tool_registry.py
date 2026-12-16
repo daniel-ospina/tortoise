@@ -3311,9 +3311,8 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # last name once its destination (the REST ingest route) was BUILT and its only product
     # caller MOVED onto it. `tortoise_query` / `tortoise_org_create` left earlier in #11609
     # lane P12, each by ARCHIVE (`archive/mcp-tools/b12-last-three/`).
-    # ⛔ The two tables in `tests/test_11609_door_retirement.py` are what pin that population
-    # (`PROTECTED` and `NO_CONTAINER_YET` are BOTH EMPTY at this head, as a measured result —
-    # #14919). If you
+    # ⛔ The two tables in `tests/test_11609_door_retirement.py` are what pin that population:
+    # read the graded tables themselves, never this prose (#15154). If you
     # find a live name that is not on the target and not in those tables, the tables are
     # incomplete and that name is NOT safe to retire. (The earlier form of this sentence read
     # "the names above PLUS these seven are 17 of the 17 live names" — it printed 17, but it

@@ -146,16 +146,16 @@
 # protected by a RECORDED decision, and the LIST is a checked table in
 # `tests/test_11609_door_retirement.py` so the next lane does not re-derive it.
 # ⛔ THE POPULATION IS READ FROM THOSE TWO TABLES AND FROM NOWHERE ELSE (#15154). No member
-# list and no `it is N now` is typed here; the tables' own assertions are the population:
-# here said 17 (= 10 + 7), was already false when #15154 read it (the tables held ONE), and
-# was further off after #14919 (they hold NONE) — each reading telling a lane that doors were
-# pinned by a checked table when they were not, while the tables themselves stayed graded and
-# correct. `TestProtectedDoorsStayLive`'s
+# list and no `it is N now` is typed here; the tables' own graded assertions are the
+# population. The restatement that stood here said 17 (= 10 + 7), was already false when
+# #15154 read it (the tables held ONE), and was further off after #14919 (they held NONE) —
+# each reading telling a lane that doors were pinned by a checked table when they were not,
+# while the tables themselves stayed graded and correct. `TestProtectedDoorsStayLive`'s
 # `test_the_two_tables_cover_the_enumerated_population_and_do_not_overlap` is the authority:
-# it asserts both tables land EMPTY at this head, that a name in either would have to be
+# it asserts what the two tables hold at the head, that a name in either would have to be
 # LIVE, carry no retirement pointer (`RETIRED_USE_INSTEAD`), and sit in only ONE of them — so
 # a live door dropped from either table reds there instead of surviving as a comment.
-# ⛔ EMPTY IS A MEASURED RESULT, not a table that lost rows: the last name,
+# ⛔ AN EMPTY TABLE IS A MEASURED RESULT, not a table that lost rows: the last name,
 # `tortoise_ingest`, left in #14919 by ARCHIVE (`archive/mcp-tools/b13-last-door/`), after its
 # destination was BUILT (`POST /v1/graphs/{graph_id}/ingest`) and its only product caller
 # MOVED onto it — see `TestTheDroppedDoorsDestinationIsMeasured`. Every earlier name left in
