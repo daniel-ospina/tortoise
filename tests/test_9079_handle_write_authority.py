@@ -985,7 +985,7 @@ def test_schema_ddl_survives_the_armed_guard(armed_sdk, enforced):
 
     # Force the full sweep on the ARMED projection (the fast path would skip
     # it), which is the state in which the guard meets the DDL.
-    proj._schema_is_current = lambda: False
+    proj._schema_is_current = lambda *a, **k: False
     proj._ensure_indexes()
 
     rows = proj.g.ro_query("CALL db.indexes()").result_set
@@ -1017,7 +1017,7 @@ def test_the_schema_declaration_does_not_authorize_a_data_write(armed_sdk, enfor
     `test_the_schema_lane_also_authorizes_the_documented_corpus_fixup`.
     """
     proj = armed_sdk._get_proj()
-    proj._schema_is_current = lambda: False
+    proj._schema_is_current = lambda *a, **k: False
     proj._ensure_indexes()
     with pytest.raises(DirectCacheWriteRefused):
         proj.g.query("CREATE (n:Point {id:'handle-after-sweep'})")
@@ -1072,7 +1072,7 @@ def test_the_schema_lane_also_authorizes_the_documented_corpus_fixup(
         "this test would pass vacuously"
     )
 
-    proj._schema_is_current = lambda: False
+    proj._schema_is_current = lambda *a, **k: False
     proj._ensure_indexes()  # must NOT raise: the lane authorizes the flatten
 
     flat = proj.g.ro_query(

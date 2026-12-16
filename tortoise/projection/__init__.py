@@ -105,6 +105,14 @@ from tortoise.projection.nonfolded import (  # #3585 — R8/R9 fail-closed set
 
 logger = logging.getLogger(__name__)
 
+#: #16416: sentinels for the single-catalogue-read reuse between
+#: `_retire_fulltext_indexes` and `_schema_is_current`.
+#: `_UNSET_CATALOGUE_ROWS` means "no rows supplied — issue the read";
+#: `_CATALOGUE_INVALIDATED` means the retirement issued a DROP, so its
+#: pre-drop rows describe a catalogue that no longer exists.
+_UNSET_CATALOGUE_ROWS = object()
+_CATALOGUE_INVALIDATED = object()
+
 # ── #2969: bounded graph socket reads (env-tunable) ─────────────────────────
 # The server/Docker FalkorDB client MUST carry a bounded socket READ timeout:
 # a server-side stall (FalkorDB active-defrag loop / MERGE lock — #2969,
@@ -13390,7 +13398,15 @@ class FalkorProjection(
         self._type_schemes_seeded = False
         # #1371: route the atexit seam through the fast-close wrapper — see
         # FalkorDB._atexit_close. close()/__exit__ are unchanged.
-        register_atexit_close(self)
+        #
+        # ⛔ #16416: NOT for a SHARED client either — the process-wide
+        # `atexit.register(_disconnect_all_shared)` hook owns the shared pool,
+        # and this projection's own `close()` is already a no-op on it. A
+        # per-projection registration leaked one `atexit` callback per hosted
+        # per-request open (the callback holds only a weakref, but the
+        # registry grew without bound). Matching `register_gc_close` below.
+        if not getattr(self, "_db_shared", False):
+            register_atexit_close(self)
         # #1475: close-on-GC for leaked projections. Embedded clients only —
         # host-mode (docker/URI) clients deref to None and the finalizer
         # no-ops. The finalizer reuses the #1371 seam (ephemeral fast-close
@@ -23171,9 +23187,15 @@ class FalkorProjection(
         ("Source", "_searchText", "FULLTEXT"),
     )
 
-    def _schema_is_current(self) -> bool:
+    def _schema_is_current(self, catalogue_rows=_UNSET_CATALOGUE_ROWS) -> bool:
         """#4465: is this graph already indexed?
 
+        ``catalogue_rows`` (#16416) lets ``_ensure_indexes_declared`` hand over
+        the ``CALL db.indexes()`` rows ``_retire_fulltext_indexes`` just read
+        when that pass issued no DROP, so the steady-state setup pays ONE
+        catalogue read instead of two. It is one-shot within a single setup —
+        never cached across opens (#4465's rule). ``None`` means the retirement's
+        probe could not answer: fail closed without a second doomed read.
         ``_ensure_indexes`` is idempotent but pays ~26 round-trips of
         already-satisfied DDL on every construction, and one hosted capture
         constructs ~12 projections (7 of them on the event-loop thread).
@@ -23272,11 +23294,19 @@ class FalkorProjection(
         Event two-field index WITHOUT setting that marker — only the
         "already indexed" path sets it.
         """
-        try:
-            rows = self.g.query("CALL db.indexes()").result_set
-        except Exception:  # a probe that cannot run is not a pass
+        if catalogue_rows is _UNSET_CATALOGUE_ROWS:
+            try:
+                rows = self.g.query("CALL db.indexes()").result_set
+            except Exception:  # a probe that cannot run is not a pass
+                self._index_catalogue_rows = None
+                return False
+        elif catalogue_rows is None:
+            # The caller's own catalogue probe could not answer — fail closed
+            # without issuing the same doomed read a second time.
             self._index_catalogue_rows = None
             return False
+        else:
+            rows = catalogue_rows
         # #4997/#5434: Publish the rows just read so a caller that runs LATER in
         # the same sweep can reuse them instead of issuing a second
         # `CALL db.indexes()`. The fast path in `_ensure_indexes` reads this
@@ -23716,8 +23746,10 @@ class FalkorProjection(
         """
         self.g.query("MATCH (m:Meta {key:$k}) DELETE m", params={"k": key})
 
-    def _graph_fulltext_labels(self) -> set[str] | None:
-        """Which labels carry a graph FULLTEXT index — or ``None`` if unanswerable.
+    def _graph_fulltext_labels(
+            self, catalogue_rows=_UNSET_CATALOGUE_ROWS
+    ) -> tuple[set[str] | None, list | None]:
+        """``(labels, catalogue_rows)`` for the graph's FULLTEXT indexes.
 
         The probe :meth:`_retire_fulltext_indexes` uses to RE-VALIDATE its own
         one-shot marker instead of trusting a past state: a marker is stale the
@@ -23725,28 +23757,38 @@ class FalkorProjection(
         armed setup skip the drop forever while `describe()` reported the index
         DISABLED (`#15597` review round 2).
 
-        ``None`` is "this engine cannot answer", which is NOT "nothing is there":
-        the caller honours the marker in that case rather than turning an
-        unanswerable probe into five WARNINGs on every setup.
+        ``labels is None`` is "this engine cannot answer", which is NOT "nothing
+        is there": the caller honours the marker in that case rather than
+        turning an unanswerable probe into five WARNINGs on every setup. The rows
+        are returned beside the labels (#16416) so the same single
+        ``CALL db.indexes()`` read also feeds :meth:`_schema_is_current`.
+
+        ``catalogue_rows`` (#16416) accepts rows the caller already read so the
+        retirement pass does not probe twice in one setup.
         """
-        try:
-            rows = self.g.query("CALL db.indexes()").result_set
-        except Exception:  # noqa: BLE001, RUF100 — unanswerable, see above
-            return None
+        if catalogue_rows is _UNSET_CATALOGUE_ROWS:
+            try:
+                rows = self.g.query("CALL db.indexes()").result_set
+            except Exception:  # noqa: BLE001, RUF100 — unanswerable, see above
+                return None, None
+        elif catalogue_rows is None:
+            return None, None
+        else:
+            rows = catalogue_rows
         labels: set[str] = set()
         for row in rows or ():
             try:
                 label, types = row[0], row[2]
             except (IndexError, TypeError):
-                return None
+                return None, rows
             if not isinstance(types, dict):
-                return None
+                return None, rows
             if any(str(kind).upper() == "FULLTEXT"
                    for kinds in types.values()
                    for kind in (kinds if isinstance(kinds, (list, tuple))
                                 else (kinds,))):
                 labels.add(str(label))
-        return labels
+        return labels, rows
 
     def _drop_fulltext_index_verdict(self, label: str) -> str:
         """Drop ``label``'s fulltext index: ``"dropped"`` | ``"absent"`` | ``"refused"``.
@@ -23786,8 +23828,15 @@ class FalkorProjection(
         """
         return self._drop_fulltext_index_verdict(label) == "dropped"
 
-    def _retire_fulltext_indexes(self) -> None:
+    def _retire_fulltext_indexes(self):
         """Drop this store's graph fulltext indexes, once (#15597).
+
+        Returns the ``CALL db.indexes()`` rows the entry probe read, so the
+        caller's schema probe can reuse ONE catalogue read for the whole setup
+        (#16416). The three outcomes are: the rows (still describing the
+        catalogue); ``None`` (the probe could not answer — fail closed without
+        re-reading); or ``_CATALOGUE_INVALIDATED`` (a DROP issued — the caller
+        must re-read).
 
         WHY A DROP AND NOT MERELY "STOP CREATING THEM". An existing graph keeps
         the index it already built, and a graph-key restore re-emits the indexes
@@ -23834,7 +23883,11 @@ class FalkorProjection(
         # OTHER label an operator indexed, and counting one of those as "the
         # marker is stale" would re-run this pass on every setup forever.
         declared = {label for label, _fields in _FULLTEXT_INDEX_LABEL_FIELDS}
-        present = self._graph_fulltext_labels()
+        # #16416: ONE catalogue read for the whole setup. The rows are handed
+        # back to `_ensure_indexes_declared` → `_schema_is_current` when nothing
+        # was dropped; a DROP invalidates them (and a failed read answers None,
+        # so the schema probe fails closed without re-reading a broken engine).
+        present, catalogue_rows = self._graph_fulltext_labels()
         ours = None if present is None else (present & declared)
 
         def _flag(key: str) -> bool:
@@ -23871,7 +23924,7 @@ class FalkorProjection(
                 if marked_retired:
                     with contextlib.suppress(Exception):
                         self._clear_fts_flag(RETIRED_MARKER_KEY)
-                return
+                return catalogue_rows
             # The indexes ARE gone (the probe answered, and answered empty), so
             # the refusal no longer describes the store: retract it and let the
             # retired bookkeeping below take over.
@@ -23885,13 +23938,13 @@ class FalkorProjection(
             if not marked_retired:
                 with contextlib.suppress(Exception):
                     self._set_fts_flag(RETIRED_MARKER_KEY)
-            return
+            return catalogue_rows
         if marked_retired:
             if ours is None:
                 # The engine cannot answer `CALL db.indexes()`; honour the marker
                 # rather than turn an unanswerable probe into five WARNINGs on
                 # every setup.
-                return
+                return catalogue_rows
             logger.info(
                 "the retirement marker says this store's fulltext indexes are "
                 "gone but it still carries %s — retiring again (#15597)",
@@ -23939,6 +23992,9 @@ class FalkorProjection(
             # both — and `retired` would be asserted about a store that is not.
             with contextlib.suppress(Exception):
                 self._clear_fts_flag(RETIRED_MARKER_KEY)
+        # #16416: a DROP changed the catalogue, so the caller must re-read;
+        # otherwise the rows read at entry still describe this store.
+        return _CATALOGUE_INVALIDATED if dropped_any else catalogue_rows
 
     def _create_fulltext_index(self, label: str, fields: list[str]) -> None:
         """Create a FULLTEXT index over ``fields`` on ``label``.
@@ -24339,8 +24395,16 @@ class FalkorProjection(
         # a single probe on every later setup.
         from tortoise.graph_text_index import enabled as _fts_placement
         if not _fts_placement():
-            self._retire_fulltext_indexes()
-        if self._schema_is_current():
+            _retired = self._retire_fulltext_indexes()
+            if _retired is _CATALOGUE_INVALIDATED:
+                # A DROP changed the catalogue: re-read for the schema probe.
+                _is_current = self._schema_is_current()
+            else:
+                _is_current = self._schema_is_current(
+                    catalogue_rows=_retired)
+        else:
+            _is_current = self._schema_is_current()
+        if _is_current:
             # #4465 fast path. Everything the sweep would do is already true
             # of this graph; only the vector-index API handle has to be
             # re-derived, because it is a property of the ENGINE's index API
