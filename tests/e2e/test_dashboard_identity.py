@@ -769,6 +769,10 @@ def test_no_horizontal_scroll_320px_settings(page: Page):
     page.set_viewport_size({"width": 320, "height": 844})
     page.goto(f"{DASHBOARD_URL.rstrip('/')}/#settings-memory-heading")
     expect(page.locator("#settings-memory-heading")).to_be_visible(timeout=15_000)
+    expect(
+        page.get_by_role("button", name=re.compile(r"Account menu"))
+    ).to_contain_text("Premise Labs Engineering", timeout=15_000)
+    expect(page.locator("header.dash-header .setup-header")).to_be_visible()
 
     metrics = page.evaluate(
         """() => {
@@ -779,24 +783,29 @@ def test_no_horizontal_scroll_320px_settings(page: Page):
                 'header.dash-header .header-cluster',
                 'header.dash-header .account-blob',
             ];
-            const rights = {};
+            const bounds = {};
             for (const sel of selectors) {
                 const el = document.querySelector(sel);
-                rights[sel] = el ? el.getBoundingClientRect().right : null;
+                if (!el) {
+                    bounds[sel] = null;
+                } else {
+                    const r = el.getBoundingClientRect();
+                    bounds[sel] = { left: r.left, right: r.right };
+                }
             }
             return {
                 scrollWidth: doc.scrollWidth,
                 clientWidth: doc.clientWidth,
-                rights,
+                bounds,
             };
         }"""
     )
     assert metrics["scrollWidth"] <= metrics["clientWidth"], (
         f"#16381: horizontal overflow at 320px on Settings: {metrics}"
     )
-    for sel, right in metrics["rights"].items():
-        assert right is not None and right <= metrics["clientWidth"] + 0.5, (
-            f"#16381: {sel} extends past {metrics['clientWidth']}px: {metrics}"
+    for sel, b in metrics["bounds"].items():
+        assert b is not None and b["left"] >= -0.5 and b["right"] <= metrics["clientWidth"] + 0.5, (
+            f"#16381: {sel} extends outside [0, {metrics['clientWidth']}px]: {metrics}"
         )
 
     _open_account_menu(page)
