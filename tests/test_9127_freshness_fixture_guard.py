@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 import warnings
 from pathlib import Path
 
@@ -49,12 +50,6 @@ POSITIONAL_MEASURED_AT_INDEX = {
     "MeterReading": 1,       # (used, measured_at, estimated, …)
     "_failed_reading": 3,    # (graph_name, samples, repeats, measured_at, error)
 }
-CONTAINER_MEASURED_AT_KEYS = frozenset({
-    "measured_at",
-    "gauge_measured_at",
-    "graph_storage_measured_at",
-})
-
 #: Fields a freshness bound reads. A literal here ages out of the bound.
 FRESHNESS_KEYWORDS = frozenset({
     "measured_at",
@@ -175,7 +170,8 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
                         f"{filename}:{call.lineno}: `{fn.name}` renders the "
                         f"COMMITTED durations map at a literal stamp ({stamp!r}); "
                         "it can collide with a sweep's real basis date (#11602). "
-                        "Derive it from the committed map (newest basis year + 1).")
+                        "Derive it from the committed map (newest basis date + 1 "
+                        "day, e.g. `_next_sweep_date` in tests/test_ci_timing.py).")
             if reads_committed_map:
                 for kw in call.keywords:
                     if kw.arg != "sample_label":
@@ -192,15 +188,18 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
 
 
 def _test_files() -> list[Path]:
-    """Candidate test modules: only files that can carry a violation.
+    """Candidate modules under `tests/`: only files that can carry a violation.
 
-    The prefilter is textual and cheap; without it the guard parsed every large
-    module that merely MENTIONS `measured_at` in prose (~28 s).
+    Scans every module in the tree, not only `test_*.py`: a shared fixture/helper
+    module can carry the same literal, and skipping it left the "repo-wide guard"
+    with a selection hole (#9127 review P3-4). The prefilter is textual and
+    cheap; without it the guard parsed every large module that merely MENTIONS
+    `measured_at` in prose (~28 s).
     """
     me = Path(__file__).resolve()
     candidates: list[Path] = []
     for path in sorted(TESTS_ROOT.rglob("*.py")):
-        if not path.name.startswith("test_") or path.resolve() == me:
+        if path.resolve() == me:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if (
@@ -239,9 +238,11 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
         "def test_d():\n"
         "    return {'measured_at': '2026-12-17T00:00:00Z'}\n"
     )
-    bad_positional = (
+    bad_positional_failed_reading = (
         "def test_p():\n"
         "    return _failed_reading('g', 100, 1, '2026-12-17T00:00:00Z', 'err')\n"
+    )
+    bad_positional_meterreading = (
         "def test_q():\n"
         "    return MeterReading(1.0, '2026-12-17T00:00:00Z')\n"
     )
@@ -285,10 +286,49 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
 
     assert violations_in_source(bad_freshness)
     assert violations_in_source(bad_dict)
-    assert violations_in_source(bad_positional)
+    # Each positional arm independently: deleting one entry in
+    # POSITIONAL_MEASURED_AT_INDEX must redden its own assertion.
+    assert violations_in_source(bad_positional_failed_reading)
+    assert violations_in_source(bad_positional_meterreading)
     assert violations_in_source(bad_integrity)
     # Each committed-map arm independently: a stamp-only and a label-only shape.
     assert violations_in_source(bad_committed_stamp_only)
     assert violations_in_source(bad_committed_label_only)
     assert violations_in_source(good) == []
     assert violations_in_source(synthetic_parse_input) == []
+
+
+def test_the_guard_selects_files_by_its_prefilter(monkeypatch, tmp_path) -> None:
+    """Non-vacuity for the prefilter and file selection (fail-open guard).
+
+    Every other self-check bypasses `_test_files`; a regression in
+    `_PREFILTER_RE` or the positional clause would silently stop the guard from
+    OPENING a file whose only banned shape is a keyword, dict-key, or positional
+    literal. Also pins that non-`test_` helper modules under `tests/` are scanned.
+    """
+    keyword_only = (
+        "def test_k():\n"
+        "    record_graph_storage_reading(org, measured_at='2026-12-17T00:00:00Z')\n"
+    )
+    dict_only = (
+        "def test_d():\n"
+        "    return {'measured_at': '2026-12-17T00:00:00Z'}\n"
+    )
+    positional_only = (
+        "def test_p():\n"
+        "    return _failed_reading('g', 100, 1, '2026-12-17T00:00:00Z', 'err')\n"
+    )
+    for text in (keyword_only, dict_only):
+        assert _PREFILTER_RE.search(text)
+    (tmp_path / "test_keyword.py").write_text(keyword_only)
+    (tmp_path / "test_dict.py").write_text(dict_only)
+    (tmp_path / "test_positional.py").write_text(positional_only)
+    (tmp_path / "helper_fixture.py").write_text(dict_only)
+    (tmp_path / "prose_only.py").write_text("x = 1\n")
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "TESTS_ROOT", tmp_path)
+    selected = [p.name for p in _test_files()]
+    assert selected == [
+        "helper_fixture.py", "test_dict.py", "test_keyword.py",
+        "test_positional.py",
+    ], selected
