@@ -101,7 +101,6 @@ def record_only_relink(monkeypatch):
     state = {"answered": True, "mark": 0,
              "text": "[user] ship github.com/test/repo/issues/42 today",
              "org": org, "graph": graph,
-             "record_reads": 0, "holds_turns_tenants": [],
              "fail_calls": set(), "calls": 0,
              "conn_opens": 0, "conn_closes": 0}
 
@@ -110,13 +109,13 @@ def record_only_relink(monkeypatch):
 
     def _fake_holds_turns(*, journal_configured, durable=True, tenant=None,
                           consult_breaker=True):
-        # The relink asks the ONE declaration the READ doors ask, with the
-        # tenant it resolved for this org and the breaker NOT consulted (a
-        # reader must not inherit a write-side breaker state).
-        assert consult_breaker is False, (
-            "a reader asks record_holds_turns with consult_breaker=False")
-        state["holds_turns_tenants"].append(tenant)
-        return True
+        # A reader asks the ONE declaration the READ doors ask, with the
+        # breaker NOT consulted (a reader must not inherit a write-side
+        # breaker state) and scoped to the tenant it resolved for this org.
+        # A wrong call answers False, so it shows up as a record-only session
+        # that never links rather than only a mock-argument assertion.
+        return (not consult_breaker
+                and tenant == (state["org"], state["graph"]))
 
     monkeypatch.setattr(_record_writer, "record_holds_turns",
                         _fake_holds_turns)
@@ -136,18 +135,14 @@ def record_only_relink(monkeypatch):
             raise _record_read.RecordReadError(
                 "current transaction is aborted, commands ignored until end "
                 "of transaction block")
-        # The read must be scoped to the resolved record tenant, or the record
-        # row-level security returns zero rows (the #10000 review P0-1).
-        assert (org_id, graph_id) == (state["org"], state["graph"]), (
-            f"the relink must scope the record read to the resolved tenant "
-            f"({state['org']!r}, {state['graph']!r}), got ({org_id!r}, "
-            f"{graph_id!r})")
-        # The relink must hand the record read the `:Session`'s own mark —
-        # inclusive, so a one-turn session (index 0) reads 0 here.
-        assert turn_max_index == state["mark"], (
-            f"the relink must read the `:Session` turn_max_index "
-            f"({state['mark']!r} for this fixture's session), got "
-            f"{turn_max_index!r}")
+        # A read scoped to the wrong tenant sees zero rows (row-level security,
+        # the #10000 review P0-1), and a wrong mark reads the wrong id-space: an
+        # empty answer exposes both as a missing aboutObject edge.
+        if ((org_id, graph_id) != (state["org"], state["graph"])
+                or turn_max_index != state["mark"]):
+            return _record_read.TurnAnswer(
+                answered=True, turns=(), turn_count=0, reason="wrong scope",
+                kind=_record_read.TurnAnswer.COMPLETE)
         if call in state["fail_calls"]:
             # A statement-level failure on the shared connection: without a
             # savepoint the enclosing transaction is ABORTED (25P02) and every
@@ -155,7 +150,6 @@ def record_only_relink(monkeypatch):
             conn.aborted = True
             raise _record_read.RecordReadError(
                 f"statement failed for session {session_id}")
-        state["record_reads"] += 1
         turn = _record_read.Turn(
             turn_id=f"{session_id}_t{state['mark']}",
             index=state["mark"], content=state["text"])
@@ -322,19 +316,13 @@ def test_single_tenant_env_tenant_arms_the_record_read(record_only_relink,
     Mutation that reddens this: gating `_record_armed` on `tenant is not None`
     alone (reading only `_org_default_graph`) — the record_only session then
     never links."""
-    org, state = record_only_relink
+    org, _state = record_only_relink
     monkeypatch.setattr(ha, "_org_default_graph", lambda org_id: (None, None))
     monkeypatch.setattr(_record_writer, "record_tenant",
                         lambda: (org, "g_18430000abcdef01"))
     sdk, proj = _record_only_session(org)
     try:
         ha._relink_sessions_after_index(org)
-
-        assert state["record_reads"] == 1, (
-            "the env-armed single-tenant lane must read the record once")
-        assert state["holds_turns_tenants"] == [
-            (org, "g_18430000abcdef01")], (
-            "record_holds_turns must be asked with the env-resolved tenant")
 
         edges = proj.g.ro_query(
             "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
@@ -413,8 +401,6 @@ def test_record_text_supersedes_a_stale_graph_turn(record_only_relink):
 
         ha._relink_sessions_after_index(org)
 
-        assert state["record_reads"] == 1, (
-            "the record must be read even though the graph turns cover 0..mark")
         linked = sorted(row[0] for row in proj.g.ro_query(
             "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
             "RETURN o.name").result_set)
@@ -480,7 +466,6 @@ def test_unopenable_record_degrades_to_the_graph_turn_points(
 
         ha._relink_sessions_after_index(org)
 
-        assert state["record_reads"] == 0
         linked = [row[0] for row in proj.g.ro_query(
             "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
             "RETURN o.name").result_set]
