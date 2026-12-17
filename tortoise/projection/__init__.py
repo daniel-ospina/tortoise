@@ -15705,6 +15705,44 @@ class FalkorProjection(
         # without folding a link that already matched a second time.
         deferred_concept_links: list[tuple[int, str, dict]] = []
         pending_skos_entities: set[tuple] = set()
+        _pending_fold_names = {
+            "ConceptLinked": "_fold_concept_linked",
+            "EntityTagged": "_fold_entity_tagged",
+            "EntityUntagged": "_fold_entity_untagged",
+        }
+
+        def _pending_skos_key(_ev: dict):
+            _elbl = _ev.get("entity_label") or _ev.get("entityLabel")
+            _eid = _ev.get("entity_id") or _ev.get("entityId")
+            return (_elbl, _eid)
+
+        def _flush_pending_skos(entity_key: tuple) -> None:
+            if not deferred_concept_links:
+                return
+            _keep: list[tuple[int, str, dict]] = []
+            for _dseq, _dkind, _dev in deferred_concept_links:
+                _devn = self._norm(_dev)
+                if _pending_skos_key(_devn) != entity_key:
+                    _keep.append((_dseq, _dkind, _dev))
+                    continue
+                _dfold = getattr(self, _pending_fold_names[_dkind], None)
+                if not callable(_dfold):
+                    _keep.append((_dseq, _dkind, _dev))
+                    continue
+                try:
+                    _dm, _dr = _dfold(_devn)
+                except Exception:
+                    logger.exception(
+                        "rebuild: pending %s fold failed", _dkind)
+                    continue
+                if (_dm == 0 and _dr == "absent"
+                        and _dkind != "EntityUntagged"):
+                    _keep.append((_dseq, _dkind, _dev))
+            deferred_concept_links[:] = _keep
+            if not any(_pending_skos_key(self._norm(_dev)) == entity_key
+                       for _dseq, _dkind, _dev in deferred_concept_links):
+                pending_skos_entities.discard(entity_key)
+
         # #3585 re-review (cycle 2, FIX A): the whole-journal surviving Object
         # keys + the ids it hard-deletes, so ``apply()`` can refuse a supersede
         # whose target the journal never leaves in place while NOT refusing a
@@ -15822,6 +15860,28 @@ class FalkorProjection(
                     # record must be replayed through its inner dict, or the sweep
                     # reads a shape with no ``aboutLinks`` and drops the link.
                     about_link_events.append((seq, _norm(ev)))
+                _nev = self._norm(ev)
+                if (isinstance(_nev, dict) and _nev.get("type") in (
+                        "PointAdded", "PointRevised", "PointPromoted",
+                        "OperatorAdded", "OperatorPromoted")):
+                    _np = (_nev.get("point")
+                           if isinstance(_nev.get("point"), dict) else _nev)
+                    _npid = _np.get("id") or _nev.get("id")
+                    if (isinstance(_npid, str) and _npid
+                            and ("Point", _npid) in pending_skos_entities):
+                        _flush_pending_skos(("Point", _npid))
+                        _npayload = _np if "tags" in _np else _nev
+                        _nwrote, _nstated = _stated_tags(_npayload)
+                        _nsync = None
+                        if _nwrote and isinstance(_nstated, (list, tuple)):
+                            _nsync = list(_nstated)
+                        elif (_nev.get("type") == "PointRevised"
+                                and "tags" in _npayload
+                                and not _npayload["tags"]):
+                            _nsync = []
+                        if _nsync is not None:
+                            with _replay_write_scope():
+                                self._sync_tags(_npid, _nsync)
         finally:
             self._in_replay_log = False
         if deferred_corrects:
@@ -20797,6 +20857,8 @@ class FalkorProjection(
                     # tag that mints the placeholder later must not be marked or
                     # repointed by an earlier supersede.
                     _sup_cid = _tev.get("id")
+                    if not isinstance(_sup_cid, str) or not _sup_cid:
+                        continue
                     if (_concept_present_from.get(_sup_cid, _CONCEPT_ABSENT_AT)
                             > _seq):
                         continue

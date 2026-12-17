@@ -2382,3 +2382,94 @@ def test_consistency_skos_malformed_tag_records_drop_not_crash_or_false_green(tm
         assert consistency.check_consistency(log_path, proj)["ok"] is True
     finally:
         proj.close()
+
+
+def test_consistency_skos_malformed_supersede_id_drops_not_crashes(tmp_path):
+    """#16580 re-review round 8: a malformed ConceptSuperseded with an
+    unhashable id must drop cleanly in rebuild_all's supersede-miss sweep
+    instead of raising TypeError after the wipe."""
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "malformed-supersede-id")
+
+    events = [
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement", "status": "live"}},
+        {"type": "ConceptSuperseded", "id": {"bad": 1},
+         "merged_into": "whatever"},
+    ]
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        assert consistency.check_consistency(log_path, proj)["ok"] is True
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'}) RETURN count(*)"
+        ).result_set == [[1]]
+        assert consistency.check_consistency(log_path, proj)["ok"] is True
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'}) RETURN count(*)"
+        ).result_set == [[1]]
+        assert consistency.check_consistency(log_path, proj)["ok"] is True
+    finally:
+        proj.close()
+
+
+def test_consistency_skos_deferred_entity_tag_applies_before_snapshot_clear(tmp_path):
+    """#16580 re-review round 8: an EntityTagged whose entity is created later
+    applies before that Point snapshot's tag state, so a later empty-tags
+    snapshot clears it in every engine (no deferred tag resurrection)."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "deferred-tag-before-snapshot-clear")
+
+    cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "known")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "ConceptCreated", "id": cid, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "known",
+         "pref_label": "Known", "origin": "runtime", "status": "live"},
+        {"type": "EntityTagged", "entity_label": "Point", "entity_id": "p1",
+         "concept_id": cid},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement",
+            "status": "live", "tags": []}},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'})-[r:TAGGED]->(:Concept) RETURN count(r)"
+        ).result_set == [[0]], label
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()

@@ -5717,6 +5717,64 @@ def recover_from_log(events_dir: str, projection) -> dict:
         # the early edge and the retry re-creates it on the superseded node).
         deferred_concept_links: list[tuple[int, str, dict]] = []
         pending_skos_entities: set[tuple] = set()
+        _skos_fold_names = {
+            "ConceptLinked": "_fold_concept_linked",
+            "EntityTagged": "_fold_entity_tagged",
+            "EntityUntagged": "_fold_entity_untagged",
+        }
+
+        def _pending_skos_key(_dev: dict):
+            _devn = _norm(_dev)
+            return (
+                _devn.get("entity_label") or _devn.get("entityLabel"),
+                _devn.get("entity_id") or _devn.get("entityId"),
+            )
+
+        def _flush_pending_skos(entity_key: tuple) -> None:
+            nonlocal applied, malformed_skipped, torn
+            if not deferred_concept_links:
+                return
+            _keep: list[tuple[int, str, dict]] = []
+            for _dseq, _dkind, _dev in deferred_concept_links:
+                if _pending_skos_key(_dev) != entity_key:
+                    _keep.append((_dseq, _dkind, _dev))
+                    continue
+                _dfold = getattr(projection, _skos_fold_names[_dkind], None)
+                if not callable(_dfold):
+                    _keep.append((_dseq, _dkind, _dev))
+                    continue
+                try:
+                    with _replay_write_scope():
+                        _dm, _dr = _dfold(_norm(_dev))
+                except Exception:
+                    logger.exception(
+                        "recover_from_log: pending %s fold failed", _dkind)
+                    torn += 1
+                    continue
+                if _dr == "malformed":
+                    malformed_skipped += 1
+                    record_malformed_envelope(
+                        _dkind,
+                        "SKOS edge fold reported a malformed envelope",
+                        event_id=(
+                            _dev.get("event_id")
+                            if isinstance(_dev, dict)
+                            and isinstance(_dev.get("event_id"), str)
+                            else None
+                        ),
+                    )
+                elif (_dm == 0 and _dr == "absent"
+                        and _dkind != "EntityUntagged"):
+                    _keep.append((_dseq, _dkind, _dev))
+                else:
+                    applied += 1
+            deferred_concept_links[:] = _keep
+            if not any(
+                _pending_skos_key(_dev) == entity_key
+                for _dseq, _dkind, _dev in deferred_concept_links
+            ):
+                pending_skos_entities.discard(entity_key)
+
         _fold_concept_linked_callable = callable(getattr(projection, "_fold_concept_linked", None))
         if _has_concept_events and _needs_shipped and _fold_concept_linked_callable:
             from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
@@ -5901,6 +5959,34 @@ def recover_from_log(events_dir: str, projection) -> dict:
                     identity_skipped += 1
                 else:
                     applied += 1
+                _nev = _norm(ev)
+                if (isinstance(_nev, dict) and _nev.get("type") in (
+                        "PointAdded", "PointRevised", "PointPromoted",
+                        "OperatorAdded", "OperatorPromoted")):
+                    _np = (_nev.get("point")
+                           if isinstance(_nev.get("point"), dict) else _nev)
+                    _npid = _np.get("id") or _nev.get("id")
+                    if (isinstance(_npid, str) and _npid
+                            and ("Point", _npid) in pending_skos_entities):
+                        _flush_pending_skos(("Point", _npid))
+                        _npayload = _np if "tags" in _np else _nev
+                        _nwrote, _nstated = entities._stated_tags(_npayload)
+                        _nsync = None
+                        if _nwrote and isinstance(_nstated, (list, tuple)):
+                            _nsync = list(_nstated)
+                        elif (_nev.get("type") == "PointRevised"
+                                and "tags" in _npayload
+                                and not _npayload["tags"]):
+                            _nsync = []
+                        if (_nsync is not None
+                                and callable(getattr(projection, "_sync_tags", None))):
+                            _prev_seq = getattr(projection, "_replay_seq", -1)
+                            projection._replay_seq = seq
+                            try:
+                                with _replay_write_scope():
+                                    projection._sync_tags(_npid, _nsync)
+                            finally:
+                                projection._replay_seq = _prev_seq
         if deferred_corrects:
             try:
                 projection.fold_deferred_corrects_edges(
@@ -5916,11 +6002,6 @@ def recover_from_log(events_dir: str, projection) -> dict:
             except Exception:
                 torn += len(entity_link_events)
         if deferred_concept_links:
-            _skos_fold_names = {
-                "ConceptLinked": "_fold_concept_linked",
-                "EntityTagged": "_fold_entity_tagged",
-                "EntityUntagged": "_fold_entity_untagged",
-            }
             with _replay_write_scope():
                 for _dseq, _dkind, _dev in sorted(
                         deferred_concept_links, key=lambda item: item[0]):
