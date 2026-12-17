@@ -1411,6 +1411,13 @@ surfaces:
   # the endpoint. Dual with `core` below, which covers the sampler half in
   # `tortoise/monitoring.py` (a `monitoring.py`-only diff selects `core`).
   - test_13722_health_capacity.py
+  # #16501: the hosted `format=tortoise` export reads nodes/SKOS/edges from the
+  # Postgres record on a record-reading rung. The pins' subject is
+  # `tortoise/hosted_api.py`, an EXACT `api` SOURCE_PATTERNS match that REPLACES
+  # the `core` fallback in `select()` — so the `core` row alone leaves this
+  # suite asleep on the one diff that can revert the fix. DUAL-REGISTERED with
+  # `core` (covers the export/record modules' half).
+  - test_16501_hosted_tortoise_export_record.py
   # #10892: the served-request liveness surface. Dual-registered for the reason
   # the hosted_api.py guards above are — `GET /liveness` and its counter live in
   # `tortoise/hosted_api.py`, an EXACT `api` SOURCE_PATTERNS match that REPLACES
