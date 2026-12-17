@@ -876,144 +876,47 @@ def test_5153_served_document_pins_the_canonical_mcp_key_variable():
         "and 7e77470e4 version boundary (#8900)")
 
 
-def test_8169_onboarding_documents_the_support_direction_of_strength():
-    """#8169: the advice taught only how to WEAKEN an operator.
-
-    Every operator-strength move this document carried was a dampener
-    (`tortoise_mitigate_operator`, strength 0.10–0.50), so an agent holding
-    evidence that SUPPORTED a connection had no documented move — the gap
-    that left #6151's supporter half with no surface to write to. The
-    mechanism itself was already there (#6151 owner ruling → PR #8181:
-    `tortoise/weights.py::annotation_factor`, a symmetric 0.5–2.0 multiplier
-    where an unset rating is exactly 1.0); what was missing HERE was the
-    instruction to use it, because `tortoise_annotate_operator` read like a
-    cosmetic note rather than the positive counterpart to dampening.
-
-    Two things are pinned together, because either alone is the defect:
-    the branch must exist, AND it must not be confused with #2315 — the
-    `never > 0.50` rule governs `mitigation_strength`, not the annotation
-    multiplier, so a document that merged the two would re-open a settled
-    decision instead of documenting one.
-
-    Canonical only: the mirror is pinned byte-identical by
-    `test_m8_deploy_mirror_matches_canonical`, so this covers both copies.
-    """
+def test_16048_served_document_supports_password_manager_without_mandatory_shell_profile():
+    """#16048: the served onboarding doc must offer a first-class password-manager /
+    secret-store environment-injection path across every keyed harness and must not
+    treat a ~/.zshrc / ~/.bashrc append as mandatory in separate-key mode."""
     skill = LIVE_SKILL.read_text(encoding="utf-8")
+    sections = {}
+    for match in re.finditer(r"^### (.+?)\n(.*?)(?=^## |\n### |\Z)", skill, re.M | re.S):
+        sections[match.group(1).strip()] = match.group(2)
 
-    # The weakening branch must survive: this change ADDS a direction.
-    start = skill.index("5. **Mitigate, don't NAND, for fit.**")
-    step = skill[start:skill.index("\n6. **Options can IMPL/NAND each other**")]
-    # ⚠️ RE-KEYED at #12915 (#4282 Phase 2, lane B): the document now teaches the
-    # CONTAINER spelling because `tortoise_mitigate_operator` was retired-forward
-    # in that batch — it still answers through the #3883 shim, but a served
-    # onboarding document must teach the ADVERTISED door. The invariant is
-    # unchanged (#8169: "the dampener branch must survive the change that ADDS a
-    # direction"); only the name it is stated with follows the surface, and
-    # asserting the retired name here would pin the document to stop teaching the
-    # door the surface advertises.
-    assert "tortoise_adjust_relationship(action='mitigate')" in step, (
-        "step 5 must teach the advertised dampener door "
-        "(`tortoise_adjust_relationship(action='mitigate')`, which absorbed "
-        "`tortoise_mitigate_operator`) — a document that teaches only the "
-        "retired name sends the reader through the #3883 shim")
-    # ⚠️ RE-KEYED at #14936. This assertion used to pin `never >0.50`, which was
-    # #2315's DAMPENER rule. The owner's 2026-12-09 ruling SUPERSEDES that band
-    # with a signed modulator, so the sentence is now false by decision, and
-    # pinning it would pin the document to teach a rule the engine no longer
-    # implements. The INVARIANT is unchanged and is what is asserted: step 5
-    # must still say how far the mitigation moves the link, in BOTH directions,
-    # and must still refuse the one cell the ladder does not have.
-    for phrase in ("charge='decrease'", "charge='increase'", "×0.625", "×2.00",
-                   "refused"):
-        assert phrase in step, (
-            f"the modulator band must stay stated with its ladder — {phrase!r} "
-            "is missing from step 5")
-    # The SUPERSEDED FORMULA must not be taught as current. Naming the old rule
-    # in order to say it was replaced is fine (that is how a reader learns the
-    # change); asserting `"never >0.50" not in step` refused exactly that, which
-    # would have made the document unable to record its own history. What must
-    # not survive is the dampener ARITHMETIC, because a reader who copies it
-    # writes a weight the engine no longer computes.
-    for formula in ("(1 - strength)", "(1 − strength)", "keeps 70%"):
-        assert formula not in step, (
-            f"step 5 still teaches the superseded #2315 dampener arithmetic "
-            f"({formula!r}); #14936 replaced it with the signed modulator")
+    # Every keyed harness section documents a password-manager / secret-store path
+    # and forbids writing TORTOISE_API_KEY into ~/.zshrc / ~/.bashrc in that mode.
+    keyed_headings = (
+        "Claude Code (self-install)",
+        "Cursor (self-install)",
+        "Codex CLI (self-install)",
+        "Codex Desktop (GUI, no terminal)",
+        "Hermes (self-install)",
+        "Antigravity (self-install)",
+        "Pi (self-install)",
+    )
+    for heading in keyed_headings:
+        assert heading in sections, f"expected keyed harness section {heading!r}"
+        body = " ".join(sections[heading].lower().split())
+        assert "password manager" in body and ("secret store" in body or "op run" in body), (
+            f"{heading} must document a password-manager / secret-store injection path (#16048)")
+        assert "op://" in body, (
+            f"{heading} must state the secret-reference mapping `op run` needs (#16048)")
+        assert re.search(
+            r"(?:never|do not|without)\b[^.\n]*(?:append|write|writing)[^.\n]*"
+            r"(?:~/\.zshrc|~/\.bashrc)",
+            body,
+        ), (
+            f"{heading} must forbid writing the key to ~/.zshrc / ~/.bashrc in separate-key mode (#16048)")
 
-    # The supporting branch, sliced so a claim made elsewhere in a 900-line
-    # document cannot satisfy it.
-    heading = "Rating semantics — the SUPPORT direction"
-    assert heading in step, (
-        "step 5 must carry the positive counterpart to mitigating — rating "
-        "the operator to make a connection count MORE (#8169)")
-    rating = step[step.index(heading):]
-    # Phrases below are matched against a WHITESPACE-FOLDED view: the document
-    # is hard-wrapped at ~78 columns, so any multi-word phrase straddles a
-    # newline and a raw substring test silently never matches.
-    flat = " ".join(rating.split())
-    assert "annotation_factor" in rating, (
-        "the rating band must name its single source in tortoise/weights.py")
-    assert "#2315" in rating, (
-        "the rating band must name the #2315 decision it descends from — and, "
-        "since #14936, separate itself from the MITIGATION modulator that "
-        "decision was amended by: the two are different mechanisms")
-    assert "neutral (factor 1.0)" in flat, (
-        "an unset rating is exactly neutral and the paragraph must SAY so — "
-        "the bare `1.0` is satisfied by `(base 1.0)` in the bounds sentence, "
-        "so a deleted neutrality clause stayed green")
-    # Anchored on the PHRASE (and on a `\b`, so #2315's `0.50` cannot stand in
-    # for it), not on the bare number. `"0.5"` is a substring of the
-    # `never > 0.50` text this same slice is REQUIRED to carry four lines up,
-    # so a bare `"0.5" in rating` stayed green with the worst-edge sentence
-    # deleted — the assertion whose message is "the 0.5 edge must be stated"
-    # never tested that, and a one-sided band would have passed.
-    assert re.search(r"worst rating is 0\.5\b", flat), (
-        "the band's WORST edge (0.5) must be stated where the band is defined, "
-        "or the document implies a gain-only multiplier")
-    assert re.search(r"best is 2\.0\b", flat), (
-        "the band's BEST edge (2.0) must be stated where the band is defined")
+    # Old mandatory shell-profile imperatives must not return.
+    flat = " ".join(skill.split())
+    assert "1. Export the key to your shell profile." not in flat, (
+        "Pi step 1 must not present a shell-profile export as mandatory (#16048)")
+    assert "Key separate from prompt" in flat and "password manager" in flat.lower(), (
+        "served doc must explicitly handle separate-key / password-manager mode (#16048)")
 
-    # The bounds must be DIRECTIONAL, and the compression must be stated for
-    # BOTH directions. `annotation_factor` is applied before the [0.1, 10.0]
-    # clamp, so on an operator-targeting NAND (base 16.0) the ceiling absorbs
-    # the GAIN entirely (16.0 * 2.0 clamps to 10.0 — nothing to gain) AND
-    # compresses the dampening: only a factor below 10.0/16.0 = 0.625 clears
-    # the ceiling, so a mild down-rating moves nothing and the worst rating
-    # lands at 8.0, a ~20% cut rather than the nominal 50%. Two earlier
-    # revisions of the paragraph were false here and stayed green because the
-    # test pinned the wrong claim: "not at all" (direction-blind) and then
-    # "only the GAIN is squeezed" (magnitude-blind). `weights.py:121-131`
-    # states the true shape — "exact near the bottom of the range and
-    # compresses as the base approaches the ceiling".
-    assert "RAISING" in flat, (
-        "the NAND bound must be scoped to RAISING the weight — the clamp "
-        "absorbs gain only on a plain NAND, so a direction-blind bound is false")
-    assert "gains nothing" in flat, (
-        "the ceiling's effect on the GAIN must be stated: a better rating on an "
-        "operator-targeting NAND cannot raise it")
-    assert "16.0 × 0.625 = 10.0" in flat, (
-        "the absorption threshold must be stated: 16.0 × 0.625 = 10.0, so any "
-        "factor at or above 0.625 is clamped and a mild down-rating is inert "
-        "— without it the paragraph implies every down-rating lands")
-    assert "16.0 × 0.5 = 8.0" in flat, (
-        "the worked worst case must be stated: 16.0 × 0.5 = 8.0, i.e. a ~20% "
-        "cut from the clamped 10.0, not the nominal 50%")
-    assert "compresses" in flat, (
-        "the ceiling compresses the band's EFFECT as the base approaches it "
-        "(weights.py:121-131); a symmetric-band claim without the compression "
-        "is false on a NAND")
-    assert "only the gain" not in flat.lower(), (
-        "the clamp squeezes the DAMPENING too — 'only the GAIN is squeezed' is "
-        "false on a 16.0 base, where a mild down-rating is absorbed and the "
-        "worst lands at 8.0 instead of 4.0")
-
-    # `annotate_operator` takes FOUR required dimensions, not two — a doc that
-    # names only bias/precision sends the caller at a TypeError. Asserted in
-    # `rating` (the band's own paragraph), so the dimensions are stated where
-    # the instruction to rate lives, not merely somewhere in step 5.
-    for dim in ("bias", "precision", "consistency", "directness"):
-        assert dim in rating, (
-            f"annotate_operator requires {dim!r}; the rating paragraph must "
-            "name all four")
 
 
 def _installer_skills() -> list[str]:

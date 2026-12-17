@@ -721,6 +721,35 @@ class TestReplayParity:
         rows = _edge(sdk, pid)
         assert rows and abs(float(rows[0][1]) - 0.9) < 1e-9
 
+    def test_unknown_entity_linked_op_is_malformed_noop(self, sdk):
+        """F2: the graph fold treats an unknown op as malformed and writes no edge."""
+        proj = sdk._get_proj()
+        assert proj._fold_entity_linked_reason({
+            "type": "EntityLinked", "id": "p-missing",
+            "source_label": "Point", "source_id": "p-missing",
+            "target_label": "Object", "target_id": "o-missing",
+            "edge_type": "aboutObject", "op": "bogus",
+        }) == (0, "malformed")
+        rows = proj.g.ro_query(
+            "MATCH ()-[r:aboutObject]->() RETURN count(r)").result_set
+        assert rows[0][0] == 0
+
+    def test_unlink_entity_validates_and_noops_without_journal(
+            self, journal_sdk):
+        """unlink_entity rejects bad vocab and a 0-row unlink journals nothing."""
+        from tortoise import session_link
+        sdk, jpath = journal_sdk
+        proj = sdk._get_proj()
+        with pytest.raises(ValueError):
+            session_link.unlink_entity(
+                proj, "Point", "p-missing", "o-missing",
+                edge_type="bogus", sdk=sdk)
+        before = len(_journal(jpath))
+        assert session_link.unlink_entity(
+            proj, "Point", "p-missing", "o-missing",
+            edge_type="aboutObject", target_label="Object", sdk=sdk) == 0
+        assert len(_journal(jpath)) == before
+
     def test_fold_ignores_a_no_confidence_record_against_a_confidenced_edge(
             self, sdk):
         """(1) Fails if ``_fold_entity_linked_reason`` unconditionally SETs

@@ -707,9 +707,9 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
         "MATCH (e)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
         "RETURN e.id, type(r), c.id, properties(r) ORDER BY e.id"
     ).result_set == [
-        ["pt-1", "HAS_KIND", "kind-1", {"idx": 4, "weight": 2, "confidence": 0.5,
+        ["pt-1", "HAS_KIND", "kind-1", {"weight": 2, "confidence": 0.5,
                                        "label": "primary", "sourceVersion": "v1", "extra": "kept"}],
-        ["src-1", "HAS_GENRE", "genre-1", {"idx": 0, "weight": 3}],
+        ["src-1", "HAS_GENRE", "genre-1", {"weight": 3}],
     ]
     restored_tags = p_restore.g.ro_query(
         "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) RETURN labels(e), c.scopeNote, keys(c), properties(r)",
@@ -735,8 +735,8 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
             with pytest.raises(cp.UnknownRecordColumn, match=column):
                 p_restore.rebuild_from_record(bad, confirm_destructive=True)
             assert p_restore.g.ro_query(
-                "MATCH (:Point {id:'pt-1'})-[r:HAS_KIND]->(:Concept {id:'kind-1'}) RETURN r.idx"
-            ).result_set == [[4]]
+                "MATCH (:Point {id:'pt-1'})-[r:HAS_KIND]->(:Concept {id:'kind-1'}) RETURN r.weight"
+            ).result_set == [[2]]
 
     # A caller can supply typed records directly, without a SQL row mapper.
     # Neither a JSON index nor a private writer hint belongs in the result.

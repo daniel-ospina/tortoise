@@ -298,8 +298,9 @@ def _is_type_pin(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
     """
     key = props.get("key")
     return "Meta" in labels and isinstance(key, str) and key.startswith((
-        "skos:Point:", "skos:Source:", "skos:Subject:",
+        "skos:Point:", "skos:Source:", "skos:SourceEdit:", "skos:Subject:",
         "skos:Object:", "skos:Event:", "skos:Document:",
+        "skos:SessionState:", "skos:SessionDelivery:",
     ))
 
 
@@ -371,7 +372,13 @@ def _is_episodic_node(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
     if "Source" in label_set:
         sk = props.get("sourceKind") or props.get("source_kind")
         url = str(props.get("url") or "")
-        if sk == "agentSession" or url.startswith("session://"):
+        # `session:` IS the canonical capture spelling (`sdk.py` 
+        # `url = f"session:{session_id}"`; `cache_projection` names
+        # `_EPISODIC_SOURCE_URL_PREFIX = "session:"`); `session://` is the older
+        # spelling that `session:` already covers. A session-stub Source left with
+        # a legacy `document` sourceKind must still be excluded, or its `url`
+        # leaks the excluded session id into every export arm.
+        if sk == "agentSession" or url.startswith("session:"):
             return True
     return False
 
@@ -471,6 +478,7 @@ def _normalize_props_for_node(props: Mapping[str, Any]) -> dict[str, Any]:
         ("scheme_id", "schemeId"),
         ("pref_label", "prefLabel"),
         ("alt_labels", "altLabels"),
+        ("scope_note", "scopeNote"),
         ("pack_id", "packId"),
         ("governance_mode", "governanceMode"),
     )
@@ -483,6 +491,306 @@ def _normalize_props_for_node(props: Mapping[str, Any]) -> dict[str, Any]:
 
 
 # ── Snapshot Normalization ───────────────────────────────────────────────────
+
+
+# ── Episodic-session reference scrubbing (--exclude-episodic) ────────────────
+
+_EPISODIC_SESSION_URI_PREFIXES = ("session:", "agent-session://")
+
+_EPISODIC_SESSION_IDENTITY_PROPS = ("sessionId", "session_id", "source_session")
+
+_EPISODIC_SESSION_REF_PROPS = (
+    "extractedFrom",
+    "extractedFromAll",
+    "sourceVersionTransit",
+    # The OTHER provenance pointer: `graph_census.PROVENANCE_POINTER_PROPS`
+    # names exactly `("provenanceSource", "extractedFrom")`, and capture stamps
+    # it with `source_id = f"session:{session_id}"` (sdk.py / entities.py).
+    "provenanceSource",
+)
+
+
+def _iter_strings(value: Any) -> Iterable[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _iter_strings(item)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from _iter_strings(item)
+
+
+def _is_session_uri_like(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and value.strip().startswith(_EPISODIC_SESSION_URI_PREFIXES)
+    )
+
+
+def _session_ref_identities(value: str) -> set[str]:
+    """Return a session ref plus its bare-id spelling (fragments stripped)."""
+    v = value.strip()
+    out = {v}
+    base = v.split("#", 1)[0]
+    if base and base != v:
+        out.add(base)
+    for prefix in _EPISODIC_SESSION_URI_PREFIXES:
+        if v.startswith(prefix):
+            rest = v[len(prefix):].lstrip("/")
+            if rest:
+                out.add(rest)
+                rest_base = rest.split("#", 1)[0]
+                if rest_base:
+                    out.add(rest_base)
+            break
+    return out
+
+
+def _add_episodic_session_ref(refs: set[str], value: Any) -> None:
+    """Record a session id/URL and its bare-id spelling for exact matching."""
+    if not isinstance(value, str):
+        return
+    v = value.strip()
+    if not v:
+        return
+    refs.update(_session_ref_identities(v))
+
+
+def _add_session_uri_fields(
+    refs: set[str], props: Mapping[str, Any]
+) -> None:
+    """Record only session-scheme URLs (never ordinary document citations)."""
+    for key in ("url", "canonicalUrl", "canonical_url"):
+        if _is_session_uri_like(props.get(key)):
+            _add_episodic_session_ref(refs, props.get(key))
+    for key in ("urlAliases", "url_aliases"):
+        aliases = props.get(key)
+        if isinstance(aliases, (list, tuple, set)):
+            for item in aliases:
+                if _is_session_uri_like(item):
+                    _add_episodic_session_ref(refs, item)
+
+
+def _nested_session_refs(value: Any) -> Iterable[str]:
+    """Session refs carried NESTED under an event ``payload`` etc.
+
+    Hosted feed events store `source_session`/`sessionId` inside their nested
+    `payload` (`sdk.py` `PointRevised`), so a top-level-only read misses them.
+    Identity props yield their values directly; ref props yield only
+    session-scheme strings (ordinary citations are not sessions).
+    """
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            if k in _EPISODIC_SESSION_IDENTITY_PROPS:
+                yield from _iter_strings(v)
+            elif k in _EPISODIC_SESSION_REF_PROPS:
+                for s in _iter_strings(v):
+                    if _is_session_uri_like(s):
+                        yield s
+            yield from _nested_session_refs(v)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from _nested_session_refs(item)
+
+
+def _collect_episodic_session_refs(
+    raw_nodes: Iterable[Mapping[str, Any]],
+) -> tuple[set[str], set[str]]:
+    """Collect ``(excluded, kept)`` session reference identities.
+
+    Excluded refs come from excluded episodic nodes and from session-scheme
+    references on surviving nodes whose session is not a kept non-episodic
+    Session/Source. Ordinary document URLs are never collected: an excluded
+    episodic ``:Source`` may be an external document, and a durable Point's
+    citation of that URL must survive (``cache_projection`` notes
+    ``is_episodic=True`` is stamped on document Sources too).
+
+    An excluded **Session's own** identity outranks a surviving Source that
+    happens to share the id; a *reference* an excluded Point/Event merely
+    carries does NOT delete a kept Session/Source's own identity.
+    """
+    excluded: set[str] = set()
+    excluded_session_owned: set[str] = set()
+    kept: set[str] = set()
+    records: list[tuple[set[str], Mapping[str, Any], bool]] = []
+    for raw_node in raw_nodes:
+        labels = [str(l) for l in (raw_node.get("labels") or ())]  # noqa: E741
+        props = raw_node.get("props") or {}
+        if not isinstance(props, Mapping):
+            props = {}
+        records.append((set(labels), props, _is_episodic_node(labels, props)))
+
+    # Pass 1: identities named by excluded episodic nodes. A Session node's
+    # own id/urls are SESSION-OWNED (they outrank a surviving collision); the
+    # same props on an excluded Point/Event are only references.
+    for label_set, props, episodic in records:
+        if not episodic:
+            continue
+        is_session = "Session" in label_set
+        target = excluded_session_owned if is_session else excluded
+        for key in _EPISODIC_SESSION_IDENTITY_PROPS:
+            _add_episodic_session_ref(target, props.get(key))
+        for key in _EPISODIC_SESSION_REF_PROPS:
+            for s in _iter_strings(props.get(key)):
+                if _is_session_uri_like(s):
+                    _add_episodic_session_ref(target, s)
+        for nested in _nested_session_refs(props):
+            _add_episodic_session_ref(target, nested)
+        if is_session:
+            _add_episodic_session_ref(target, props.get("id"))
+        _add_session_uri_fields(target, props)
+
+    # Pass 2: identities owned by surviving non-episodic Sessions/Sources.
+    for label_set, props, episodic in records:
+        if episodic or not (label_set & {"Session", "Source"}):
+            continue
+        if "Session" in label_set:
+            _add_episodic_session_ref(kept, props.get("id"))
+        if "Source" in label_set:
+            # A surviving Source's ``sessionId`` is a legitimate DOCUMENT
+            # coordinate, not episodic provenance.
+            for key in _EPISODIC_SESSION_IDENTITY_PROPS:
+                _add_episodic_session_ref(kept, props.get(key))
+        _add_session_uri_fields(kept, props)
+    # An excluded SESSION's own identity wins over a surviving Source that
+    # shares the id (compare by IDENTITY, not exact string — a surviving
+    # `url: session:<id>` would otherwise keep the prefixed spelling and shield
+    # the refs). A bare reference carried by an excluded non-Session node does
+    # NOT erase a kept Session/Source's identity.
+    kept = {
+        k for k in kept
+        if not (_session_ref_identities(k) & excluded_session_owned)
+    }
+    kept_ids = {i for k in kept for i in _session_ref_identities(k)}
+    if kept_ids:
+        excluded = {
+            k for k in excluded
+            if not (_session_ref_identities(k) & kept_ids)
+        }
+    excluded |= excluded_session_owned
+
+    # Pass 3: session-scheme refs on surviving nodes identify episodic sessions
+    # unless a kept Session/Source owns that identity.
+    for _label_set, props, episodic in records:
+        if episodic:
+            continue
+        for key in (
+            *_EPISODIC_SESSION_IDENTITY_PROPS,
+            *_EPISODIC_SESSION_REF_PROPS,
+        ):
+            for s in _iter_strings(props.get(key)):
+                if not _is_session_uri_like(s):
+                    continue
+                ids = _session_ref_identities(s)
+                if ids & kept:
+                    continue
+                excluded.update(ids)
+    return excluded, kept
+
+
+def _is_episodic_session_ref(
+    value: Any, excluded_refs: set[str], kept_refs: set[str]
+) -> bool:
+    if not isinstance(value, str):
+        return False
+    v = value.strip()
+    if not v:
+        return False
+    ids = _session_ref_identities(v)
+    if ids & kept_refs:
+        return False
+    if ids & excluded_refs:
+        return True
+    return _is_session_uri_like(v)
+
+
+def _transit_entry_is_episodic_session(
+    entry: Any, excluded_refs: set[str], kept_refs: set[str]
+) -> bool:
+    if isinstance(entry, str):
+        return _is_episodic_session_ref(entry, excluded_refs, kept_refs)
+    if isinstance(entry, Mapping):
+        for key in (
+            "url", "uri", "source", "sourceKey", "source_key",
+            "id", "ref", "sessionId", "session_id",
+        ):
+            if key in entry and _is_episodic_session_ref(
+                entry[key], excluded_refs, kept_refs
+            ):
+                return True
+        return any(
+            _is_episodic_session_ref(v, excluded_refs, kept_refs)
+            for v in entry.values()
+        )
+    if isinstance(entry, (list, tuple)):
+        if not entry:
+            return False
+        return _transit_entry_is_episodic_session(
+            entry[0], excluded_refs, kept_refs
+        )
+    return False
+
+
+def _strip_episodic_session_provenance(
+    props: dict[str, Any],
+    excluded_refs: set[str],
+    kept_refs: set[str],
+) -> None:
+    """Remove episodic-session provenance from a surviving node/edge's props.
+
+    Identity props (``sessionId``/``source_session``) are dropped when they
+    name an excluded episodic session. List-valued ref properties
+    (``extractedFrom``, ``extractedFromAll``, ``sourceVersionTransit``) and
+    the scalar ``provenanceSource`` pointer are FILTERED rather than dropped
+    wholesale so ordinary non-session citations survive; the key is removed
+    only when nothing remains.
+    """
+    for key in list(props.keys()):
+        if key in _EPISODIC_SESSION_IDENTITY_PROPS:
+            if _is_episodic_session_ref(props[key], excluded_refs, kept_refs):
+                props.pop(key, None)
+            continue
+        if key in _EPISODIC_SESSION_REF_PROPS:
+            val = props[key]
+            if isinstance(val, list):
+                filtered = [
+                    entry for entry in val
+                    if not _transit_entry_is_episodic_session(
+                        entry, excluded_refs, kept_refs
+                    )
+                ]
+                if filtered:
+                    props[key] = filtered
+                else:
+                    props.pop(key, None)
+            elif isinstance(val, tuple):
+                filtered_tuple = tuple(
+                    entry for entry in val
+                    if not _transit_entry_is_episodic_session(
+                        entry, excluded_refs, kept_refs
+                    )
+                )
+                if filtered_tuple:
+                    props[key] = filtered_tuple
+                else:
+                    props.pop(key, None)
+            elif _transit_entry_is_episodic_session(
+                val, excluded_refs, kept_refs
+            ):
+                props.pop(key, None)
+            continue
+        # Depth-independent: a nested mapping (an event `payload`) or a list of
+        # mappings carries the same identity props.
+        val = props[key]
+        if isinstance(val, dict):
+            _strip_episodic_session_provenance(val, excluded_refs, kept_refs)
+        elif isinstance(val, list) and any(isinstance(x, dict) for x in val):
+            for item in val:
+                if isinstance(item, dict):
+                    _strip_episodic_session_provenance(
+                        item, excluded_refs, kept_refs
+                    )
 
 
 def normalize_snapshot(
@@ -510,6 +818,14 @@ def normalize_snapshot(
     dump_id_to_node: dict[Any, dict[str, Any]] = {}
     key_to_iri: dict[tuple[str, str], str] = {}
 
+    excluded_episodic_refs: set[str] = set()
+    kept_episodic_session_refs: set[str] = set()
+    if exclude_episodic:
+        (
+            excluded_episodic_refs,
+            kept_episodic_session_refs,
+        ) = _collect_episodic_session_refs(raw_nodes)
+
     for raw_node in raw_nodes:
         labels = [str(l) for l in (raw_node.get("labels") or ())]  # noqa: E741
         raw_props = dict(raw_node.get("props") or {})
@@ -532,6 +848,12 @@ def normalize_snapshot(
                 cleaned_props[ks] = val
 
         cleaned_props = _normalize_props_for_node(cleaned_props)
+        if exclude_episodic:
+            _strip_episodic_session_provenance(
+                cleaned_props,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
+            )
         primary = _primary_label(labels)
         dump_id = raw_node.get("dump_id")
         c_key = _canonical_node_key(primary, cleaned_props, dump_id)
@@ -569,6 +891,12 @@ def normalize_snapshot(
             )
             if val is not None:
                 cleaned_e_props[ks] = val
+        if exclude_episodic:
+            _strip_episodic_session_provenance(
+                cleaned_e_props,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
+            )
         idx = cleaned_e_props.get("idx", 0)
         surviving_edges.append({
             "src_iri": src_node["iri"],
@@ -676,10 +1004,16 @@ _EDGE_PREDICATES: dict[str, tuple[str, ...]] = {
     "selectedIn": ("tortoise:selectedIn",),
     "realises": ("tortoise:realises",),
     "serves": ("tortoise:serves",),
-    "access": ("tortoise:access",),
+    # #15674: `uses` is an alias of `access(read)` and stored as `access`,
+    # so the PROV-O alignment `uses` carried (`prov:used` / `schema:instrument`)
+    # rides the canonical spelling too.
+    "access": ("prov:used", "schema:instrument", "tortoise:access"),
     "BROADER": ("skos:broader",),
+    "CONCEPT_BROADER": ("skos:broader",),
     "RELATED": ("skos:related",),
+    "CONCEPT_RELATED": ("skos:related",),
     "EXACT_MATCH": ("skos:exactMatch",),
+    "CONCEPT_EXACT_MATCH": ("skos:exactMatch",),
     "HAS_KIND": ("tortoise:hasKind",),
     "HAS_GENRE": ("tortoise:hasGenre",),
     "TAGGED": ("tortoise:tagged", "dcterms:subject"),
@@ -825,9 +1159,12 @@ def _jsonld_context() -> dict[str, Any]:
         "mitigationStrength": "tortoise:mitigationStrength",
         "mitigatedBy": {"@id": "tortoise:mitigatedBy", "@type": "@id"},
         "inScheme": {"@id": "skos:inScheme", "@type": "@id"},
+        "hasTopConcept": {"@id": "skos:hasTopConcept", "@type": "@id"},
+        "topConceptOf": {"@id": "skos:topConceptOf", "@type": "@id"},
         "prefLabel": "skos:prefLabel",
         "altLabel": "skos:altLabel",
         "definition": "skos:definition",
+        "scopeNote": "skos:scopeNote",
         "notation": "skos:notation",
         "broader": {"@id": "skos:broader", "@type": "@id"},
         "exactMatch": {"@id": "skos:exactMatch", "@type": "@id"},
@@ -947,6 +1284,7 @@ _PROP_CURIE_MAP: dict[str, tuple[str, ...]] = {
     "prefLabel": ("skos:prefLabel", "rdfs:label"),
     "altLabels": ("skos:altLabel",),
     "definition": ("skos:definition",),
+    "scopeNote": ("skos:scopeNote",),
     "slug": ("skos:notation", "tortoise:slug"),
     "role": ("tortoise:schemeRole",),
     "governanceMode": ("tortoise:governanceMode",),
@@ -987,6 +1325,11 @@ def _build_pack_resources(pack_config: Mapping[str, Any] | None) -> list[dict[st
                 parsed = None
             if isinstance(parsed, Mapping):
                 ont = parsed.get("ontology") if isinstance(parsed.get("ontology"), Mapping) else {}
+                if "concepts" in ont:
+                    from tortoise.pack_registry import normalize_concepts_ontology
+
+                    ont = normalize_concepts_ontology(dict(ont), ns)
+                kind_defs = ont.get("kindDefs") if isinstance(ont.get("kindDefs"), Mapping) else {}
                 kind_buckets = (
                     ("objectKinds", "tortoise:Object"),
                     ("pointKinds", "tortoise:Point"),
@@ -1003,13 +1346,19 @@ def _build_pack_resources(pack_config: Mapping[str, Any] | None) -> list[dict[st
                         if isinstance(item, str) and item:
                             k_name = item if ":" in item else f"{ns}:{item}"
                             k_iri = f"{TORTOISE_NS}kind/{quote(k_name, safe='A-Za-z0-9._~-')}"
+                            lits_str: list[tuple[str, Any, str | None]] = [
+                                ("rdfs:label", k_name, None),
+                                ("dcterms:identifier", k_name, None),
+                            ]
+                            kd_entry = kind_defs.get(item) or kind_defs.get(k_name)
+                            if isinstance(kd_entry, Mapping):
+                                kd_desc = kd_entry.get("description")
+                                if isinstance(kd_desc, str) and kd_desc:
+                                    lits_str.append(("dcterms:description", kd_desc, None))
                             resources.append({
                                 "iri": k_iri,
                                 "types": ["rdfs:Class", "owl:Class"],
-                                "literals": [
-                                    ("rdfs:label", k_name, None),
-                                    ("dcterms:identifier", k_name, None),
-                                ],
+                                "literals": lits_str,
                                 "links": [
                                     ("rdfs:subClassOf", parent_curie),
                                     ("rdfs:isDefinedBy", pack_res["iri"]),
@@ -1070,6 +1419,42 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
         "links": [],
     })
 
+    # Identify SKOS root concepts (no intra-scheme BROADER parent) so both
+    # ConceptScheme (skos:hasTopConcept) and root Concept (skos:topConceptOf)
+    # carry explicit top-concept links usable without RDFS reasoners.
+    concept_scheme_by_iri: dict[str, str] = {}
+    for node in normalized["nodes"]:
+        if node["primary_label"] == "Concept":
+            sid = node["props"].get("schemeId")
+            if isinstance(sid, str) and sid:
+                concept_scheme_by_iri[node["iri"]] = sid
+
+    concepts_with_broader: set[str] = set()
+    for edge in normalized["edges"]:
+        if edge["type"] in ("BROADER", "CONCEPT_BROADER"):
+            s_iri = edge["src_iri"]
+            d_iri = edge["dst_iri"]
+            s_scheme = concept_scheme_by_iri.get(s_iri)
+            d_scheme = concept_scheme_by_iri.get(d_iri)
+            if s_scheme is None or d_scheme is None or s_scheme == d_scheme:
+                concepts_with_broader.add(s_iri)
+
+    scheme_top_concepts: dict[str, list[str]] = {}
+    top_concept_iris: set[str] = set()
+    for node in normalized["nodes"]:
+        if node["primary_label"] == "Concept":
+            sid = node["props"].get("schemeId")
+            status = str(node["props"].get("status") or "live").lower()
+            if (
+                isinstance(sid, str)
+                and sid
+                and status == "live"
+                and node["iri"] not in concepts_with_broader
+            ):
+                sch_iri = _scheme_iri(sid)
+                scheme_top_concepts.setdefault(sch_iri, []).append(node["iri"])
+                top_concept_iris.add(node["iri"])
+
     # SKOS ConceptScheme records from snapshot["skos_schemes"] (deduped against node list)
     existing_node_iris = {n["iri"] for n in normalized["nodes"]}
     for sch in normalized.get("skos_schemes") or ():
@@ -1085,11 +1470,14 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
                 for curie in _PROP_CURIE_MAP.get(prop_k, (f"tortoise:{prop_k}",)):
                     v, dt = _typed_literal_spec(prop_k, sch[prop_k])
                     lits.append((curie, v, dt))
+        sch_links: list[tuple[str, str]] = [("dcterms:isPartOf", dataset_iri)]
+        for top_c_iri in sorted(set(scheme_top_concepts.get(sch_iri, ()))):
+            sch_links.append(("skos:hasTopConcept", top_c_iri))
         resources.append({
             "iri": sch_iri,
             "types": ["skos:ConceptScheme", "tortoise:ConceptScheme"],
             "literals": lits,
-            "links": [("dcterms:isPartOf", dataset_iri)],
+            "links": sch_links,
         })
 
     # All entity nodes
@@ -1117,9 +1505,63 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
             else:
                 lits.append(("dcterms:source", str(props["url"]), None))
 
-        # SKOS Concept -> ConceptScheme membership hook (#15784 ready)
+        # SKOS ConceptScheme -> top concepts hook
+        if primary == "ConceptScheme":
+            for top_c_iri in sorted(set(scheme_top_concepts.get(iri, ()))):
+                links.append(("skos:hasTopConcept", top_c_iri))
+
+        # SKOS Concept -> ConceptScheme membership + root topConceptOf hook
         if primary == "Concept" and isinstance(props.get("schemeId"), str) and props["schemeId"]:
-            links.append(("skos:inScheme", _scheme_iri(props["schemeId"])))
+            sch_iri = _scheme_iri(props["schemeId"])
+            links.append(("skos:inScheme", sch_iri))
+            if iri in top_concept_iris:
+                links.append(("skos:topConceptOf", sch_iri))
+
+        # W3C SKOS lexical & documentation properties (strict @en, <=1 prefLabel,
+        # S13/S14 disjoint prefLabel vs altLabel)
+        skos_handled_props: frozenset[str] = frozenset()
+        if primary == "Concept":
+            skos_handled_props = frozenset({"prefLabel", "altLabels", "definition", "scopeNote"})
+            raw_pref = props.get("prefLabel")
+            pref_candidates = (
+                raw_pref if isinstance(raw_pref, list | tuple) else [raw_pref]
+            )
+            pref_str = ""
+            for cand in pref_candidates:
+                if isinstance(cand, str) and cand.strip():
+                    pref_str = cand.strip()
+                    break
+            pref_norm = " ".join(pref_str.lower().split()) if pref_str else ""
+            if pref_str:
+                lits.append(("skos:prefLabel", pref_str, "@en"))
+                lits.append(("rdfs:label", pref_str, None))
+
+            raw_alts = props.get("altLabels")
+            alt_candidates = (
+                raw_alts if isinstance(raw_alts, list | tuple) else [raw_alts]
+            )
+            seen_alt_norms: set[str] = set()
+            for alt_cand in alt_candidates:
+                if not isinstance(alt_cand, str) or not alt_cand.strip():
+                    continue
+                alt_str = alt_cand.strip()
+                alt_norm = " ".join(alt_str.lower().split())
+                if alt_norm == pref_norm or alt_norm in seen_alt_norms:
+                    continue
+                seen_alt_norms.add(alt_norm)
+                lits.append(("skos:altLabel", alt_str, "@en"))
+
+            defn = props.get("definition")
+            if isinstance(defn, str) and defn.strip():
+                lits.append(("skos:definition", defn.strip(), "@en"))
+
+            scope_note = props.get("scopeNote")
+            if isinstance(scope_note, str) and scope_note.strip():
+                lits.append(("skos:scopeNote", scope_note.strip(), "@en"))
+            elif isinstance(scope_note, list | tuple):
+                for sn in scope_note:
+                    if isinstance(sn, str) and sn.strip():
+                        lits.append(("skos:scopeNote", sn.strip(), "@en"))
 
         # SKOS kindConceptId / genreConceptId hooks (#15783 / #15784 ready)
         kind_cid = props.get("kindConceptId")
@@ -1135,6 +1577,8 @@ def _build_rdf_model(normalized: Mapping[str, Any]) -> dict[str, Any]:
 
         # Deterministic property mapping
         for prop_k in sorted(props.keys()):
+            if prop_k in skos_handled_props:
+                continue
             val = props[prop_k]
             if val is None:
                 continue
@@ -1343,8 +1787,10 @@ def _jsonld_from_normalized(normalized: Mapping[str, Any]) -> str:
         # is a real `Source` property. Append, never reassign.
         value_map: dict[str, list[Any]] = {}
         for pred, val, dt in res["literals"]:
-            if dt in ("xsd:dateTime", "xsd:date"):
-                lit_val: Any = {"@value": val, "@type": dt}
+            if isinstance(dt, str) and dt.startswith("@") and len(dt) > 1:
+                lit_val: Any = {"@value": str(val), "@language": dt[1:]}
+            elif dt in ("xsd:dateTime", "xsd:date"):
+                lit_val = {"@value": val, "@type": dt}
             elif dt == "xsd:double":
                 # ⛔ A malformed value must not abort the WHOLE export (review P2):
                 # the property tail is free-form, so an uncoercible number is kept
@@ -1433,6 +1879,8 @@ def _turtle_term(term: str) -> str:
         return f"<{_expand_curie_or_iri(term)}>"
     return f"<{TORTOISE_NS}{quote(term, safe='A-Za-z0-9._~-')}>"
 def _turtle_literal(val: Any, dt: str | None) -> str:
+    if isinstance(dt, str) and dt.startswith("@") and len(dt) > 1:
+        return f"{_turtle_escape_str(str(val))}{dt}"
     if dt == "xsd:boolean":
         return "true" if val else "false"
     if dt == "xsd:integer":

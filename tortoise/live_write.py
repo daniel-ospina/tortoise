@@ -159,6 +159,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any
 
@@ -271,11 +272,33 @@ def _record_armed() -> bool:
         return False
 
 
+def _with_source_receipt(project: Project, tenant: tuple[str, str] | None,
+                         completed: Future) -> Project:
+    """Collect the committed capture on the worker thread, using its own event snapshot."""
+    from .source_identity import _source_delivery, _SourceDelivery, source_edit_identity
+
+    def submit(record, seq, *, journal_skipped):
+        registration = record.get("type") in ("SourceCreated", "SourceVersioned")
+        identity = source_edit_identity(record, registration=registration)
+        receipt = _SourceDelivery(tenant, identity.digest)
+        token = _source_delivery.set(receipt)
+        try:
+            result = project(record, seq, journal_skipped=journal_skipped)
+        finally:
+            _source_delivery.reset(token)
+        if (receipt.capture is not None and type(seq) is int and receipt.position == seq - 1
+                and getattr(result, "applied", False)):
+            completed.set_result((receipt, identity, bool(record.get("event_id"))))
+        return result
+
+    return submit
+
+
 def _submitted_to_worker(*, event: Mapping[str, Any], seq: int | None,
                          project: Any, durable: bool,
                          journal_skipped: bool,
                          tenant: tuple[str, str] | None,
-                         record_sink: list | None) -> bool:
+                         record_sink: list | None, capture: Future | None = None) -> bool:
     """Hand this record's fold to the projection worker (#14185). Never raises.
 
     ``True`` ⇒ the fold is QUEUED and this write must not wait for it. ``False``
@@ -346,6 +369,10 @@ def _submitted_to_worker(*, event: Mapping[str, Any], seq: int | None,
     """
     if journal_skipped or record_sink is not None or not durable:
         return False
+    if isinstance(event, Mapping) and event.get("type") in ("SessionRecorded", "SessionDeleted"):
+        # Session retry durability needs the record's delivery decision before
+        # the cache fold, so these records always fold inline.
+        return False
     if tenant is None:
         return False
     try:
@@ -366,6 +393,8 @@ def _submitted_to_worker(*, event: Mapping[str, Any], seq: int | None,
     if not _record_armed():
         return False
     try:
+        if capture is not None:
+            project = _with_source_receipt(project, tenant, capture)
         return projection_worker.submit(
             record=event, seq=seq, tenant=tenant,
             journal_skipped=journal_skipped, project=project)
@@ -659,6 +688,9 @@ def write(event: Mapping[str, Any], *,
 
     # ── 2. THE RECORD, on ONE transaction, after the append. ───────────────
     deferred = False
+    capture: Future | None = None
+    delivery = None
+    session_delivery = None
     try:
         # ⛔ THE SEAM IS IMPORTED *INSIDE* THIS TRY, not above it (#13345 review
         # P2). A door that passes no `project=` reaches the real
@@ -692,13 +724,43 @@ def write(event: Mapping[str, Any], *,
         # reader that compares the journal with the record (#2952's rule):
         # `journal_coverage`, `record-reconcile --journal`, `record_runner
         # status`.
+        from .source_identity import _is_session_delivery, _is_source_delivery
+
+        if (fold and projection is not None and tenant is not None and not journal_skipped
+                and not event.get("ts") and _is_source_delivery(event)):
+            capture = Future()
+        if projection is not None and _is_session_delivery(event):
+            from .source_identity import _SessionDelivery, session_edit_identity
+
+            kind = "recorded" if event.get("type") == "SessionRecorded" else "deleted"
+            digest = session_edit_identity(event).digest
+            session_delivery = _SessionDelivery(
+                tenant, digest, session_id=event.get("id"), kind=kind,
+            )
         if _submitted_to_worker(
                 event=event, seq=seq, project=project, durable=durable,
                 journal_skipped=journal_skipped, tenant=tenant,
-                record_sink=record_sink):
+                record_sink=record_sink, capture=capture):
             deferred = True
         else:
-            outcome = project(event, seq, journal_skipped=journal_skipped)
+            from .source_identity import (
+                _session_delivery,
+                _source_delivery,
+                _SourceDelivery,
+                source_edit_identity,
+            )
+
+            if projection is not None and _is_source_delivery(event):
+                registration = event.get("type") in ("SourceCreated", "SourceVersioned")
+                digest = source_edit_identity(event, registration=registration).digest
+                delivery = _SourceDelivery(tenant, digest)
+            token = _source_delivery.set(delivery)
+            session_token = _session_delivery.set(session_delivery)
+            try:
+                outcome = project(event, seq, journal_skipped=journal_skipped)
+            finally:
+                _session_delivery.reset(session_token)
+                _source_delivery.reset(token)
     except Exception as exc:
         # ⛔ NEVER RAISE AFTER THE APPEND. The line is committed; a raise would
         # hand the producer an exception for a write that persisted, and would
@@ -833,10 +895,71 @@ def write(event: Mapping[str, Any], *,
                 "are served from the record.",
                 getattr(denial, "detail", denial), holder)
         else:
-            from .projection import _live_write_scope
+            from .projection import FalkorProjection, _live_write_scope
+
+            # Both a committed append and a single-record allocation
+            # supply the ordinal needed on anonymous journal read-back.
+            # The graph enumerates from zero. Never take the payload's seq.
+            issued = seq
+            if journal_skipped and getattr(outcome, "applied", False) and getattr(outcome, "events", 0) == 1:
+                first = getattr(outcome, "first_seq", None)
+                if first == getattr(outcome, "last_seq", None):
+                    issued = first
+            from .source_identity import (
+                _is_session_delivery,
+                _is_source_delivery,
+                _session_delivery,
+                _source_delivery,
+            )
 
             with _live_write_scope(scope_label):
-                projection.apply(event)
+                # Only positioned Source deliveries need an ordinal and receipt.
+                # All writers share the same single, journal-first cache fold.
+                fold_args: dict[str, int] = {}
+                source_token = None
+                session_token = None
+                if (isinstance(projection, FalkorProjection) and type(issued) is int and issued > 0
+                        and _is_source_delivery(event)):
+                    fold_args["journal_seq"] = issued - 1
+                    # Only a successful projection of this exact position
+                    # can supply its owner and DB-generated capture time.
+                    if delivery is not None and getattr(outcome, "applied", False):
+                        delivery.projection = projection
+                    source_token = _source_delivery.set(delivery)
+                if session_delivery is not None and isinstance(projection, FalkorProjection):
+                    if type(issued) is int and issued > 0:
+                        fold_args["journal_seq"] = issued - 1
+                    if outcome is not None:
+                        if _is_durable_decline(outcome):
+                            # The record declined by design (no durable journal);
+                            # the cache is the only store, so do not turn the
+                            # healthy decline into a refusal that skips the fold.
+                            session_delivery.applied = None
+                            session_delivery.persisted = False
+                        elif not getattr(outcome, "applied", False):
+                            # A record write failure left no persisted decision.
+                            session_delivery.applied = False
+                            session_delivery.persisted = False
+                        # Otherwise keep replay()'s read-back decision and
+                        # whether that decision was persisted; a None verdict is
+                        # checked against the graph markers, not assumed applied.
+                        session_delivery.projection = projection
+                    session_token = _session_delivery.set(session_delivery)
+                try:
+                    projection.apply(event, **fold_args)
+                finally:
+                    if session_token is not None:
+                        _session_delivery.reset(session_token)
+                    if source_token is not None:
+                        _source_delivery.reset(source_token)
+                if source_token is not None and deferred and capture is not None:
+                    # Either side can finish first. Only attach metadata
+                    # after BOTH succeeded, without waiting for the queue.
+                    def attach_capture(done):
+                        with _live_write_scope(scope_label):
+                            projection._attach_source_capture(*done.result())
+
+                    capture.add_done_callback(attach_capture)
             folded = True
 
     return LiveWrite(event=event, seq=seq, appended=not journal_skipped,

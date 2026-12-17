@@ -190,6 +190,19 @@ _DOORS: dict[tuple[str, str], tuple[str, int]] = {
     # `journal` is supplied, or runs idempotently under `_replay_write_scope`).
     ("tortoise/skos_type_seeder.py", "seed_type_schemes_to_store"):
         ("exempt:replay", 1),
+    # Custom-tenant pack manifest seeder (#16502), the custom-manifest sibling
+    # of `seed_type_schemes_to_store`: journals first when a `journal` is
+    # supplied, and otherwise folds the deterministic idempotent SKOS seed
+    # batch under `_live_write_scope("custom_pack_seed")`. Its callers in
+    # `pack_manifest_store._seed_tenant_manifest_skos` pass no journal — they
+    # fold the projection and/or write the Postgres record (`record_conn`).
+    ("tortoise/skos_type_seeder.py", "seed_custom_manifest_to_store"):
+        ("exempt:replay", 1),
+    # #16537: rebuild-time re-seed of uploaded tenant-pack SKOS from the
+    # restored :PackManifest nodes; runs only inside the replay/rebuild lane,
+    # folding the same deterministic idempotent seed batch (no journal source).
+    ("tortoise/skos_type_seeder.py", "seed_tenant_manifest_type_schemes"):
+        ("exempt:replay", 1),
 
     # ── NOT A PROJECTION — an in-memory fold over a read stream ───────────
     # `usage_signal._consume` folds serve events out of the usage LEDGER (a

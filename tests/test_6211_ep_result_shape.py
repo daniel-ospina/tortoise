@@ -272,6 +272,12 @@ class _FaultyGraph:
             raise _re.ResponseError(self._message)
         return self._real.query(cypher, *args, **kwargs)
 
+    def ro_query(self, cypher, *args, **kwargs):
+        self.seen.append(cypher)
+        if self._fragment in cypher:
+            raise _re.ResponseError(self._message)
+        return self._real.ro_query(cypher, *args, **kwargs)
+
 
 def _ep_over(faulty: _FaultyGraph) -> TortoiseEP:
     return TortoiseEP(types.SimpleNamespace(g=faulty))

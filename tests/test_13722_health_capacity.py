@@ -35,6 +35,9 @@ threshold cannot tell "the threshold moved" from "the mechanism broke".
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -314,3 +317,174 @@ def test_health_reports_capacity_without_sampling_and_without_folding_it_in(
     assert loud["status"] == "ok", (
         "a capacity reading must not move `status`: a starved box is still UP, and folding "
         "it in makes Fly restart a healthy process forever (#10185)")
+
+
+# ── 6: the on-loop refresher offloads the host sample off the event loop ──
+
+
+def test_health_probe_loop_offloads_refresh_capacity_off_event_loop(
+        tmp_path, monkeypatch):
+    """#16474: `refresh_capacity()` must never sample the host on the loop.
+
+    Four properties, one coarse test:
+
+    1. ``_health_probe_loop`` with a blocked host read keeps the loop ticking
+       (``asyncio.sleep(0.01)`` returns fast) and runs the read on the worker
+       thread, publishing once it is released;
+    2. two on-loop ``refresh_capacity()`` calls are single-flight;
+    3. a worker thread that fails to START releases the gate for the next call;
+    4. ``reset_capacity()`` mid-read invalidates the stale worker, so its late
+       sample cannot overwrite the fresh state.
+    """
+    paths = _fixture_tree(tmp_path)
+    real_capacity_raw = monitoring._capacity_raw
+
+    def _wait_for_idle(timeout: float = 5.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with monitoring._CAPACITY_LOCK:
+                if not monitoring._CAPACITY_REFRESH_IN_FLIGHT:
+                    return True
+            time.sleep(0.01)
+        return False
+
+    async def _on_loop_call():
+        return monitoring.refresh_capacity(**paths)
+
+    # ── 1: `_health_probe_loop` keeps the loop fast while the read is blocked ──
+    import tortoise.hosted_api as ha_mod
+    started = threading.Event()
+    release = threading.Event()
+    ran_on: list[tuple[str, bool]] = []
+
+    def _blocked(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
+        ran_on.append((threading.current_thread().name, on_loop))
+        started.set()
+        release.wait(timeout=1.5)
+        return real_capacity_raw(*args, **kwargs)
+
+    monkeypatch.setattr(monitoring, "_capacity_raw", _blocked)
+
+    async def _noop_probe(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(ha_mod._HEALTH_PROBE, "run", _noop_probe)
+    monkeypatch.setattr(ha_mod, "_health_probe_interval", lambda: 0.01)
+
+    async def _drive():
+        t0 = time.perf_counter()
+        task = asyncio.create_task(ha_mod._health_probe_loop())
+        try:
+            deadline = time.perf_counter() + 2.0
+            while not started.is_set() and time.perf_counter() < deadline:
+                await asyncio.sleep(0.005)
+            assert started.is_set(), \
+                "the capacity worker never reached the blocked host read"
+            await asyncio.sleep(0.01)
+            elapsed = time.perf_counter() - t0
+        finally:
+            release.set()  # free the worker so it can publish
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        return elapsed
+
+    elapsed = asyncio.run(_drive())
+
+    assert elapsed < 0.2, (
+        f"the event loop stalled {elapsed:.3f}s while the capacity read was "
+        f"blocked — the sample is still running on the event loop (#16474)")
+    assert ran_on and ran_on[0][1] is False, (
+        f"`_capacity_raw` ran ON the event loop (thread={ran_on[0][0]!r}) — "
+        f"the sample must run on the worker thread, never the loop (#16474)")
+    assert ran_on[0][0] == "tortoise-capacity-refresh", (
+        f"the worker thread is named {ran_on[0][0]!r}, not "
+        f"'tortoise-capacity-refresh'")
+    assert _wait_for_idle(), "the capacity worker never finished"
+    assert monitoring._CAPACITY_BLOCK is not None, (
+        "the off-loaded sample never reached the published block — the worker "
+        "ran `_capacity_raw` off-loop but its result was never published "
+        "(#16474)")
+
+    # ── 2: two on-loop calls are single-flight ──
+    monitoring.reset_capacity()
+    started = threading.Event()
+    release = threading.Event()
+    entered: list[str] = []
+
+    def _blocked_once(*args, **kwargs):
+        entered.append(threading.current_thread().name)
+        started.set()
+        release.wait(timeout=10.0)
+        return real_capacity_raw(*args, **kwargs)
+
+    monkeypatch.setattr(monitoring, "_capacity_raw", _blocked_once)
+
+    async def _double():
+        monitoring.refresh_capacity(**paths)
+        await asyncio.sleep(0)
+        monitoring.refresh_capacity(**paths)
+
+    asyncio.run(_double())
+    assert started.wait(5.0), "the first worker never reached the host read"
+    assert len(entered) == 1, (
+        f"two on-loop `refresh_capacity()` calls spawned {len(entered)} "
+        f"worker(s) — single-flight must hand the read to ONE thread (#16474)")
+    release.set()
+    assert _wait_for_idle(), "the single worker never finished"
+
+    # ── 3: a worker that cannot start releases the gate ──
+    monitoring.reset_capacity()
+    monkeypatch.setattr(monitoring, "_capacity_raw", real_capacity_raw)
+    real_start = threading.Thread.start
+    failed = {"done": False}
+
+    def _flaky_start(self):
+        if not failed["done"] and self.name == "tortoise-capacity-refresh":
+            failed["done"] = True
+            raise RuntimeError("simulated thread start failure")
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", _flaky_start)
+
+    asyncio.run(_on_loop_call())  # start fails; the gate must be released
+    with monitoring._CAPACITY_LOCK:
+        assert monitoring._CAPACITY_REFRESH_IN_FLIGHT is False, (
+            "a worker that failed to START left the single-flight gate held — "
+            "the next caller would serve the cached block forever (#16474)")
+        assert monitoring._CAPACITY_REFRESH_THREAD is None
+    asyncio.run(_on_loop_call())  # the retry now starts a real worker
+    assert _wait_for_idle(), "the retried worker never finished"
+    assert monitoring.capacity_snapshot()["throttle"]["periods"] == 100, (
+        "the retried worker never published its sample")
+
+    # ── 4: reset_capacity mid-read blocks the stale overwrite ──
+    monitoring.reset_capacity()
+    started = threading.Event()
+    release = threading.Event()
+
+    def _blocked_stale(*args, **kwargs):
+        started.set()
+        release.wait(timeout=10.0)
+        return real_capacity_raw(*args, **kwargs)
+
+    monkeypatch.setattr(monitoring, "_capacity_raw", _blocked_stale)
+
+    asyncio.run(_on_loop_call())  # worker blocks inside the host read
+    assert started.wait(5.0), "the stale worker never reached the host read"
+    with monitoring._CAPACITY_LOCK:
+        stale_thread = monitoring._CAPACITY_REFRESH_THREAD
+    monitoring.reset_capacity()  # mid-read: bump gen, clear the block
+    assert monitoring.capacity_snapshot()["error"] == "not sampled yet"
+    release.set()
+    if stale_thread is not None:
+        stale_thread.join(timeout=5.0)
+        assert not stale_thread.is_alive(), "the stale worker never drained"
+    assert monitoring.capacity_snapshot()["error"] == "not sampled yet", (
+        "a stale worker's late sample overwrote the state reset mid-read — "
+        "the generation guard must discard it (#16474)")

@@ -84,7 +84,8 @@ __all__ = [
 #: the one the GRAPH fold already composes for the same label, so the record's
 #: vector and the node's vector are the same function of the same datum:
 #:
-#:   * `ObjectRegistered` / `SubjectAdded` — `encode_for_row(name)`
+#:   * `ObjectRegistered` — `_object_embedding_parts(name, title)` (name +
+#:     distinct title, #1843) / `SubjectAdded` — `encode_for_row(name)`
 #:     (`projection/entities.py::_upsert_object`, `::_upsert_subject`, #7845);
 #:   * `EventRecorded` — `" ".join(filter(None, [subject, eventKind, object]))`
 #:     (`projection/entities.py::_upsert_event` — the `filter(None, …)` is part of
@@ -186,8 +187,35 @@ def _source_embedding_parts(
     return (("_searchText", payload.get("_searchText")),)
 
 
+def _object_embedding_parts(
+    payload: Mapping[str, Any],
+) -> Sequence[tuple[str, Any]]:
+    """`_upsert_object`'s `name + title` composition — the #1843 title leg.
+
+    A `:Object`'s vector is a pure function of `name` + `title` (when the title
+    is a non-empty string DISTINCT from the name), else `name` only. The
+    distinct test is `casefold`, so an Object whose `name` IS its title (a
+    manual `pm:issue`, or any carrier whose two strings differ only by case)
+    embeds one text, not the same text twice.
+
+    ⛔ READS THE SAME `name`/`title` KEYS ON BOTH SIDES, deliberately: a journal
+    payload (`ObjectRegistered`) and a record ROW's props map
+    (`public.object.name` / `public.object.title`) spell those two fields the
+    same way, so `compose` (the live write) and `compose_for_row` (the rebuild)
+    share ONE rule rather than a second spelling of the distinct-title test
+    (the §12.2a "second rule set" defect).
+    """
+    name = payload.get("name")
+    title = payload.get("title")
+    if (isinstance(title, str)
+            and title.strip()
+            and title.casefold() != str(name or "").casefold()):
+        return (("name", name), ("title", title))
+    return (("name", name),)
+
+
 TEXT_PARTS_BY_RECORD_TYPE: dict[str, _TextParts] = {
-    "ObjectRegistered": lambda payload: (("name", payload.get("name")),),
+    "ObjectRegistered": _object_embedding_parts,
     "SubjectAdded": lambda payload: (("name", payload.get("name")),),
     "EventRecorded": lambda payload: (
         ("subject", payload.get("subject")),
@@ -228,7 +256,11 @@ TEXT_PARTS_BY_RECORD_TYPE: dict[str, _TextParts] = {
 #: the two legs return for `:Source`/`:Event` — a separate decision with its own
 #: evidence, not a side effect of a restore repair.
 ROW_TEXT_PARTS: dict[str, tuple[str, ...]] = {
-    "Object": ("name",),
+    # #1843 (Slice 1a): the Object rule reads BOTH columns; the distinct-title
+    # rule lives in `_object_embedding_parts`, which `compose_for_row` calls
+    # directly for this label so the row side and the payload side cannot
+    # disagree.
+    "Object": ("name", "title"),
     "Subject": ("name",),
 }
 
@@ -246,6 +278,34 @@ class ComposedText:
 
     text: str = ""
     skipped: str = ""
+
+
+def _compose_parts(parts: Iterable[tuple[str, Any]]) -> ComposedText:
+    """Join a rule's ``(key, value)`` parts into the composed text.
+
+    The falsy / non-string / blank arms are the GRAPH's own predicates
+    (`filter(None, …)` then ``" ".join``), mirrored ONCE so `compose` and
+    `compose_for_row` cannot diverge (the §12.2a "second rule set" defect).
+    See `compose` for the rationale of each arm.
+    """
+    composed: list[str] = []
+    for key, value in parts:
+        # ⛔ THE GRAPH'S OWN PREDICATE (`filter(None, …)`): a FALSY part is
+        # dropped and composition continues, whatever its type. `is None or
+        # == ""` was narrower than that and refused a falsy non-string
+        # (`0`, `False`, `[]`) the graph happily joins past — a vector on the
+        # node and none in the record, for one event.
+        if not value:
+            continue
+        if not isinstance(value, str):
+            return ComposedText(
+                skipped=f"{key} is {type(value).__name__}, which the graph's "
+                        "text composition cannot join (the fold raises there)")
+        composed.append(value)
+    text = " ".join(composed)
+    if not text.strip():
+        return ComposedText(skipped="the composed text is blank")
+    return ComposedText(text=text)
 
 
 def compose(record_type: str, payload: Mapping[str, Any]) -> ComposedText:
@@ -286,28 +346,17 @@ def compose(record_type: str, payload: Mapping[str, Any]) -> ComposedText:
     except Exception:  # noqa: BLE001, RUF100 — every failure is "this row has no vector"
         return ComposedText(
             skipped="the graph's text composition raised on this payload")
-    composed: list[str] = []
-    for key, value in parts:
-        # ⛔ THE GRAPH'S OWN PREDICATE (`filter(None, …)`): a FALSY part is
-        # dropped and composition continues, whatever its type. `is None or
-        # == ""` was narrower than that and refused a falsy non-string
-        # (`0`, `False`, `[]`) the graph happily joins past — a vector on the
-        # node and none in the record, for one event.
-        if not value:
-            continue
-        if not isinstance(value, str):
-            return ComposedText(
-                skipped=f"{key} is {type(value).__name__}, which the graph's "
-                        "text composition cannot join (the fold raises there)")
-        composed.append(value)
-    text = " ".join(composed)
-    if not text.strip():
-        return ComposedText(skipped="the composed text is blank")
-    return ComposedText(text=text)
+    return _compose_parts(parts)
 
 
 def compose_for_row(label: str, row: Mapping[str, Any]) -> ComposedText:
     """The same rule, spelled in a record ROW's column names (the rebuild caller)."""
+    if label == "Object":
+        # #1843 (Slice 1a): the Object rule is name + distinct title — a
+        # CALLABLE rule, so the row side and the payload side share
+        # `_object_embedding_parts` rather than re-deriving the distinct-title
+        # test here (the keys are the same on both sides: `name`/`title`).
+        return _compose_parts(_object_embedding_parts(row))
     keys = ROW_TEXT_PARTS.get(label) if isinstance(label, str) else None
     if keys is None:
         return ComposedText(skipped="no embedding rule for this label")

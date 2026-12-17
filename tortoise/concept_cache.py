@@ -169,6 +169,19 @@ class ConceptCache:
         self._invalidation_hooks: list[Callable[[int], Any]] = []
 
     @classmethod
+    def graph_revision(cls, graph: Any) -> Any:
+        """Return the graph's current SKOS taxonomy revision token (``None`` if unset).
+
+        Taxonomy writers bump ``Meta {key:'skos_revision'}.token`` in the same
+        statement as the taxonomy change, so comparing this value detects
+        writes made by other workers without relying on an in-memory bump.
+        """
+        rows = _ro_query(graph)(
+            "MATCH (m:Meta {key:'skos_revision'}) RETURN m.token"
+        ).result_set
+        return rows[0][0] if rows else None
+
+    @classmethod
     def snapshot_for_projection(cls, projection: Any) -> ConceptCache:
         """Read the projection's last committed taxonomy, including other writers' changes.
 
@@ -178,19 +191,13 @@ class ConceptCache:
         """
         graph = projection.g
 
-        def revision():
-            rows = _ro_query(graph)(
-                "MATCH (m:Meta {key:'skos_revision'}) RETURN m.token"
-            ).result_set
-            return rows[0][0] if rows else None
-
-        token = revision()
+        token = cls.graph_revision(graph)
         previous = getattr(projection, "_topic_snapshot", None)
         if previous is not None and previous[0] is graph and previous[1] == token:
             return previous[2]
         for _ in range(3):
             cache = cls.load_from_graph(graph)
-            after = revision()
+            after = cls.graph_revision(graph)
             if token == after:
                 projection._topic_snapshot = (graph, token, cache)
                 return cache
@@ -219,7 +226,13 @@ class ConceptCache:
         self._invalidation_hooks.append(callback)
 
     def invalidate(self) -> int:
-        """Bump cache generation version and notify registered invalidation hooks."""
+        """Bump in-memory generation and notify registered invalidation hooks.
+
+        This covers standalone caches built from events or mutated in place.
+        Projection-backed reads use :meth:`snapshot_for_projection`, whose cache
+        is keyed on the graph's ``Meta {key:'skos_revision'}.token`` and refreshes
+        automatically after another worker writes taxonomy state.
+        """
         self._version += 1
         for cb in list(self._invalidation_hooks):
             cb(self._version)
@@ -1211,6 +1224,211 @@ class ConceptCache:
             src_id, rel, tgt_id = row[:3]
             cache.link_concepts(src_id, rel, tgt_id, strict_endpoints=False)
         return cache
+
+    @classmethod
+    def load_from_record(
+        cls,
+        cur: Any,
+        *,
+        org_id: str,
+        graph_id: str,
+    ) -> ConceptCache:
+        """Hydrate a :class:`ConceptCache` from Postgres SKOS record tables (#16500).
+
+        Expects *cur* to be already tenant-scoped under RLS (via
+        :func:`tortoise.record_projection.scope_connection`). Runs three
+        parameterized queries against ``public.concept_scheme``,
+        ``public.concept`` (explicitly omitting ``embedding`` / ``embedding_vec``),
+        and ``public.relation`` (``BROADER``, ``RELATED``, ``EXACT_MATCH``).
+        """
+        from .cache_projection import _rows
+
+        cache = cls()
+
+        def _decode_json(val: Any) -> Any:
+            if isinstance(val, str):
+                text = val.strip()
+                if not text:
+                    return None
+                try:
+                    return json.loads(text)
+                except ValueError:
+                    return None
+            return val
+
+        scheme_rows = _rows(
+            cur,
+            "SELECT id, slug, role, governance_mode, title, description "
+            "FROM public.concept_scheme "
+            "WHERE org_id = %s AND graph_id = %s",
+            (org_id, graph_id),
+        )
+        for row in scheme_rows:
+            if not isinstance(row, Mapping) or not row.get("id") or not row.get("slug"):
+                _logger.warning(
+                    "ConceptCache.load_from_record skipping malformed concept_scheme row: %r",
+                    row,
+                )
+                continue
+            sid = row["id"]
+            slug = row["slug"]
+            cache.upsert_scheme(
+                scheme_id=sid,
+                slug=slug,
+                role=row.get("role") or "topic",
+                governance_mode=row.get("governance_mode") or "open",
+                title=row.get("title") or slug,
+                description=row.get("description"),
+            )
+
+        concept_rows = _rows(
+            cur,
+            "SELECT id, scheme_id, slug, pref_label, alt_labels, definition, "
+            "       status, origin, pack_id, behavior, superseded_by, props "
+            "FROM public.concept "
+            "WHERE org_id = %s AND graph_id = %s",
+            (org_id, graph_id),
+        )
+        for row in concept_rows:
+            if not isinstance(row, Mapping) or not row.get("id") or not row.get("scheme_id"):
+                _logger.warning(
+                    "ConceptCache.load_from_record skipping malformed concept row: %r",
+                    row,
+                )
+                continue
+            cid = row["id"]
+            sid = row["scheme_id"]
+            slug = row.get("slug") or ""
+            pref = row.get("pref_label") or slug
+            decoded_alts = _decode_json(row.get("alt_labels"))
+            alts = decoded_alts if isinstance(decoded_alts, (list, tuple)) else ()
+            decoded_beh = _decode_json(row.get("behavior"))
+            beh = decoded_beh if isinstance(decoded_beh, Mapping) else None
+            decoded_props = _decode_json(row.get("props"))
+            scope_note = None
+            if isinstance(decoded_props, Mapping):
+                raw_sn = decoded_props.get("scope_note", decoded_props.get("scopeNote"))
+                if isinstance(raw_sn, str):
+                    scope_note = raw_sn
+            scheme = cache.get_scheme(sid)
+            scheme_role = scheme.role if scheme is not None else "topic"
+            cache.upsert_concept(
+                concept_id=cid,
+                scheme_id=sid,
+                scheme_role=scheme_role,
+                slug=slug,
+                pref_label=pref,
+                alt_labels=alts,
+                definition=row.get("definition"),
+                scope_note=scope_note,
+                status=row.get("status") or "live",
+                origin=row.get("origin") or "runtime",
+                pack_id=row.get("pack_id"),
+                behavior=beh,
+                superseded_by=row.get("superseded_by"),
+            )
+
+        rel_rows = _rows(
+            cur,
+            "SELECT src_key, rel_type, tgt_key "
+            "FROM public.relation "
+            "WHERE org_id = %s AND graph_id = %s "
+            "  AND rel_type IN ('BROADER', 'RELATED', 'EXACT_MATCH') "
+            "  AND src_label = 'Concept' "
+            "  AND tgt_label = 'Concept'",
+            (org_id, graph_id),
+        )
+        for row in rel_rows:
+            if not isinstance(row, Mapping) or not row.get("src_key") or not row.get("tgt_key"):
+                _logger.warning(
+                    "ConceptCache.load_from_record skipping malformed concept relation row: %r",
+                    row,
+                )
+                continue
+            cache.link_concepts(
+                row["src_key"], row["rel_type"], row["tgt_key"], strict_endpoints=False,
+            )
+
+        return cache
+
+
+def expand_filter_kind_concept_ids(
+    kind_or_kinds: str | Iterable[str],
+    *,
+    primary_cache: ConceptCache | None = None,
+    fallback_cache: ConceptCache | None = None,
+    entity_type: str | None = None,
+) -> list[str]:
+    """Expand *kind_or_kinds* downward (``narrower*`` + ``EXACT_MATCH``) across caches (#15784, #16500).
+
+    Shared pure-Python implementation used by ``TortoiseSDK._resolve_filter_kind_concept_ids``,
+    ``record_serve.read_points_filtered``, and ``hosted_api.list_points`` so FalkorDB and
+    Postgres record reads agree on downward expansion and live deprecation overrides.
+    """
+    from .skos_kind_resolver import resolve_kind_concept_id
+
+    raw_list = [kind_or_kinds] if isinstance(kind_or_kinds, str) else list(kind_or_kinds)
+    cleaned = [k.strip() for k in raw_list if isinstance(k, str) and k.strip()]
+    if not cleaned:
+        return []
+
+    caches = [c for c in (primary_cache, fallback_cache) if c is not None]
+    table = (
+        entity_type
+        if entity_type in ("object", "subject", "point", "event", "source", "document")
+        else None
+    )
+    seed_cids: set[str] = set()
+    for k in cleaned:
+        cid = None
+        if caches:
+            for cache in caches:
+                cid = resolve_kind_concept_id(
+                    k,
+                    table=table,
+                    concept_cache=cache,
+                    fallback_to_other=False,
+                )
+                if cid:
+                    break
+        else:
+            cid = resolve_kind_concept_id(
+                k,
+                table=table,
+                concept_cache=None,
+                fallback_to_other=False,
+            )
+        if cid:
+            seed_cids.add(cid)
+    if not seed_cids:
+        return []
+    if not caches:
+        return sorted(seed_cids)
+
+    def _concept_readable(cid: str) -> bool:
+        if primary_cache is not None and cid in primary_cache._concepts:
+            return primary_cache._is_readable(
+                cid, include_superseded=True, include_deprecated=False,
+            )
+        if fallback_cache is not None and cid in fallback_cache._concepts:
+            return fallback_cache._is_readable(
+                cid, include_superseded=True, include_deprecated=False,
+            )
+        return True
+
+    out_cids: set[str] = set(seed_cids)
+    queue: list[str] = [cid for cid in seed_cids if _concept_readable(cid)]
+    while queue:
+        cur_cid = queue.pop(0)
+        neighbors: set[str] = set()
+        for cache in caches:
+            neighbors |= set(cache._narrower.get(cur_cid, ()))
+            neighbors |= set(cache._exact_match.get(cur_cid, ()))
+        for nxt in neighbors:
+            if nxt not in out_cids and _concept_readable(nxt):
+                out_cids.add(nxt)
+                queue.append(nxt)
+    return sorted(out_cids)
 
 
 def _check_parent_behavior_conflicts(

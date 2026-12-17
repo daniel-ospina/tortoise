@@ -31,7 +31,7 @@ dashboard** (`website/apps/dashboard/src/wizardFlow.js`, `wizardPrompts.js`,
    `Re-check connection`, plus a non-blocking advance warning with a copyable
    diagnostic prompt.
 4. **Additional data sources** — optional integrations grid (`MemorySources`
-   component shared with `Settings → Memory sources`) for GitHub issues,
+   component shared with `Settings → Data sources`) for GitHub issues,
    GitHub documents, and upcoming connectors.
 5. **You're all set** — clean success screen. It hands over a **starter prompt
    switcher** (`DECIDE_PROMPT_OPTIONS` in `wizardPrompts.js`: *Product:
@@ -44,6 +44,21 @@ dashboard** (`website/apps/dashboard/src/wizardFlow.js`, `wizardPrompts.js`,
    `Finish connecting in your app` until the server observes a write.
    (`#15763`, an owner ruling that **OVERRIDES** `#14907` DECISION 12's single
    prompt; the diagnosis prompt is DECISION 13.)
+
+## Agent-native discovery & 1-line setup (#15902)
+
+Outside the in-dashboard wizard, coding agents and users can start with a single prompt:
+
+```text
+Set up Tortoise with me: https://premiselabs.co/setup.md
+```
+
+Public discovery endpoints served from `website/` on `https://premiselabs.co`:
+
+- `https://premiselabs.co/llms.txt` — concise overview, when to use / when not to use Tortoise, and credential-safe MCP links.
+- `https://premiselabs.co/llms-full.txt` — expanded epistemic graph overview and the registered MCP tools (`config/surface-manifest.yml`): 26 served over hosted HTTP, with the 3 stdio-only tools marked.
+- `https://premiselabs.co/setup.md` — harness-by-harness setup guide (OAuth-first for Antigravity and OAuth-capable harnesses, password-manager-friendly key handling, `#3540` no-secrets-through-LLM invariant).
+- `https://premiselabs.co/.well-known/mcp.json` — machine-readable MCP endpoint (`https://api.premiselabs.co/mcp`) and OAuth 2.1 discovery metadata.
 
 ## Shipped skills vs. optional next set (#4643 / #1652 / #15762)
 

@@ -1148,7 +1148,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
         t = MockGitHubTransport(issues=[gh_issue(1)])
         _run(_indexer(t), sdk)
         proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) {mutate}")
-        assert GitHubIndexer._object_state_to_issue_state(proj, oid) is None, (
+        assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] is None, (
             f"{why}: a FROZEN row must answer 'no opinion', not a state — any "
             "state it answers is one no writer can ever change")
         # GitHub reports the issue OPEN: the direction that used to loop.
@@ -1172,7 +1172,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     proj.g.query("MATCH (e:Event) DETACH DELETE e")
     t = MockGitHubTransport(issues=[gh_issue(1)])
     _run(_indexer(t), sdk)
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "open"
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "open"
     t.issues_by_repo["acme/repo1"] = [gh_issue(
         1, state="closed", closed_at="2026-07-25T08:00:00Z",
         updated_at="2026-07-25T08:00:00Z")]
@@ -1261,7 +1261,7 @@ def test_an_outdated_row_answers_the_position_axis(sdk):
         proj.g.query(
             f"MATCH (o:Object {{id:'{oid}'}}) {mutate}"
             "o.pipelineStageId='done', o.pipelineSlot='terminal', o.isClosed=true")
-        assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "closed", (
+        assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "closed", (
             f"{why}: an ended position is the axis the fold can move, so the read "
             "must answer it — answering 'no opinion' drops the reopen below")
         t.issues_by_repo["acme/repo1"] = [gh_issue(
@@ -1334,7 +1334,7 @@ def test_a_POSITIONLESS_wide_term_row_answers_one_direction_only(sdk):
         t = MockGitHubTransport(issues=[gh_issue(1)])
         _run(_indexer(t), sdk)
         proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) {mutate}")
-        got = GitHubIndexer._object_state_to_issue_state(proj, oid)
+        got = GitHubIndexer._object_state_to_issue_state(proj, oid)[0]
         assert got == expected, (
             f"{why}: expected {expected!r} from a position-less row carrying a wide "
             f"lifecycle term, got {got!r}")
@@ -1373,7 +1373,7 @@ def test_an_EMPTY_stored_position_prop_does_not_count_as_a_position(sdk):
         t = MockGitHubTransport(issues=[gh_issue(1)])
         _run(_indexer(t), sdk)
         proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) {mutate}")
-        got = GitHubIndexer._object_state_to_issue_state(proj, oid)
+        got = GitHubIndexer._object_state_to_issue_state(proj, oid)[0]
         assert got == "closed", (
             f"{why}: an empty stored prop is not a position the fold can see, so the "
             f"word answer must stand; got {got!r} — the reopen is dropped for ever")
@@ -1407,7 +1407,7 @@ def test_a_stale_pipelineSlot_prop_does_not_outvote_the_declaration(sdk):
     proj.g.query(
         f"MATCH (o:Object {{id:'{oid}'}}) SET o.pipelineStageId='in_progress', "
         "o.pipelineSlot='terminal', o.isClosed=false")
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "open", (
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "open", (
         "the stale `pipelineSlot` prop outvoted the DECLARATION the fold uses")
     t.issues_by_repo["acme/repo1"] = [gh_issue(
         1, state="open", updated_at="2026-07-24T08:00:00Z")]
@@ -1437,7 +1437,7 @@ def test_a_FALSY_stageId_is_not_treated_as_unresolvable(sdk):
     proj.g.query(
         f"MATCH (o:Object {{id:'{oid}'}}) SET o.pipelineStageId='', "
         "o.pipelineSlot=null, o.isClosed=false")
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "open", (
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "open", (
         "an EMPTY `stageId` is skipped by the fold, not refused — answering 'no "
         "opinion' drops a transition the fold would apply")
     t.issues_by_repo["acme/repo1"] = [gh_issue(
@@ -1495,7 +1495,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
         f"MATCH (o:Object {{id:'{oid}'}}) SET o.status=['live'], "
         "o.pipelineStageId='in_progress', o.pipelineSlot='active', "
         "o.isClosed=false")
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "open", (
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "open", (
         "a stored ARRAY status was not read from the position axis")
     stats = _run(_indexer(t), sdk)
     assert not stats.get("errors"), (
@@ -1689,7 +1689,7 @@ def test_a_row_whose_position_the_fold_cannot_place_is_never_read_as_closed_eith
         proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) {mutate}")
         # The answer itself: `[0,0,0]` alone also holds for a reader that answered
         # "open", which is `main`'s pre-PR behaviour, so the PARK has to be pinned.
-        if GitHubIndexer._object_state_to_issue_state(proj, oid) is not None:
+        if GitHubIndexer._object_state_to_issue_state(proj, oid)[0] is not None:
             bad[why] = "read as a definite state"
             continue
         mints = [_run(_indexer(t), sdk)["events_minted"] for _ in range(3)]
@@ -1711,7 +1711,7 @@ def test_a_row_whose_position_the_fold_cannot_place_is_never_read_as_closed_eith
     proj.g.query(f"MATCH (o:Object {{id:'{oid}'}}) SET o.status=null, "
                  "o.outdated=null, o.pipelineStageKey=null, o.isClosed=1, "
                  "o.pipelineStageId='in_progress', o.pipelineSlot='active'")
-    assert GitHubIndexer._object_state_to_issue_state(proj, oid) == "closed", (
+    assert GitHubIndexer._object_state_to_issue_state(proj, oid)[0] == "closed", (
         "a PLACEABLE position that records an end must still read closed")
     mints = [_run(_indexer(t), sdk)["events_minted"] for _ in range(2)]
     assert mints == [1, 0], (
@@ -3068,6 +3068,311 @@ def test_7951_indexer_pr_event_reaches_the_journal(tmp_path):
         sdk.close()
 
 
+def test_github_pr_closing_keywords_link_to_issue_objects_and_survive_rebuild(
+        tmp_path):
+    """#1843 Slice 1b: PR closing keywords → ``(Event)-[:aboutObject]->(Object)``.
+
+    ONE coarse test over the whole behaviour surface: same-repo / cross-repo /
+    URL keyword matches; a keyword inside fenced (``` and ~~~), indented, or
+    inline code (single- AND multi-backtick spans) never links; a stray
+    unclosed backtick on one line does not swallow a reference on a later
+    line; a same-walk PR-newer-than-issue ordering still links (the deferred
+    post-walk pass); an unindexed issue is a no-op; a re-poll body edit adds a
+    link WITHOUT re-minting the PR Event; the links survive ``rebuild_all``;
+    and the write stays object-only (0 ``:Point``s).
+    """
+    sdk, events = _jdoor_sdk(tmp_path)
+    try:
+        proj = sdk._get_proj()
+        # Seed the target issue Objects: same-repo #1/#42/#99 and the
+        # code-ignored #777 (indexed, so "ignored" is a REAL assertion rather
+        # than an absent-target no-op), plus the cross-repo target in another
+        # repo.
+        _run(_indexer(MockGitHubTransport(
+            issues=[gh_issue(1), gh_issue(42), gh_issue(99), gh_issue(777)])),
+            sdk)
+        _run(_indexer(MockGitHubTransport(
+            issues_by_repo={"other/repo2": [gh_issue(5, repo="other/repo2")]})),
+            sdk, repo="other/repo2")
+
+        def _edge(pid, oid):
+            return _jdoor_one(
+                proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->"
+                      "(o:Object {id:$oid}) RETURN count(e)",
+                eid=pid, oid=oid)
+
+        pr = gh_pr(7)
+        pr["body"] = (
+            "Closes #1\n"
+            "Fixes other/repo2#5\n"
+            "Resolves https://github.com/acme/repo1/issues/99\n"
+            "Fixed #404\n"
+            "```\nCloses #777\n```\n"
+            "~~~\nFixes #777\n~~~\n"
+            "    Closes #777\n"
+            "\n"
+            "    Resolves #777\n"
+            "and `fixes #777` inline\n"
+            "and ``Closes #777`` multi-backtick inline\n"
+            "> ```\n> Closes #777\n> ```\n"
+            "- item\n    ```\n    Closes #777\n    ```\n"
+        )
+        stats = _run(_indexer(MockGitHubTransport(issues=[pr])), sdk)
+        assert stats["events_minted"] == 1
+        pid = "github-pr-acme/repo1-7"
+
+        assert _edge(pid, "github-issue-acme/repo1-1") == 1     # same-repo #N
+        assert _edge(pid, "github-issue-other/repo2-5") == 1    # cross-repo
+        assert _edge(pid, "github-issue-acme/repo1-99") == 1    # URL
+        assert _edge(pid, "github-issue-acme/repo1-777") == 0   # code-ignored
+        assert _edge(pid, "github-issue-acme/repo1-404") == 0   # unindexed no-op
+
+        # Same-walk ordering (#1843 P2): the stream is walked `updated_at` DESC,
+        # so a PR newer than the issue it references is projected BEFORE the
+        # issue Object exists; the deferred post-walk pass links it once the
+        # same-walk issue Object has been projected. #8 closes #88, and #88 is
+        # seeded in the SAME transport list (unindexed before this run).
+        pr_same_walk = gh_pr(8, updated_at="2026-12-02T00:00:00Z")
+        pr_same_walk["body"] = "Closes #88\n"
+        issue_88 = gh_issue(88, updated_at="2026-12-01T00:00:00Z")
+        stats_walk = _run(_indexer(MockGitHubTransport(
+            issues=[pr_same_walk, issue_88])), sdk)
+        assert stats_walk["events_minted"] == 2  # PR #8 + issue #88, ONE walk
+        pid8 = "github-pr-acme/repo1-8"
+        assert _edge(pid8, "github-issue-acme/repo1-88") == 1
+
+        # Stray unclosed backtick (#1843 P3): a lone backtick on one line must
+        # NOT swallow the reference on a later line — #1 is still linked by
+        # PR #9 even though a stray backtick sits earlier in its body.
+        pr_stray = gh_pr(9)
+        pr_stray["body"] = "it's a ` typo\nCloses #1\nsee `foo`\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_stray])), sdk)
+        assert _edge("github-pr-acme/repo1-9",
+                     "github-issue-acme/repo1-1") == 1
+
+        # CRLF body (#1843 review): a `\r` on a fenced line must neither break
+        # the closing-fence match nor be swallowed by the opener — the
+        # reference AFTER the fence still links.
+        pr_crlf = gh_pr(10)
+        pr_crlf["body"] = "```\r\ncode\r\n```\r\nCloses #1\r\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_crlf])), sdk)
+        assert _edge("github-pr-acme/repo1-10",
+                     "github-issue-acme/repo1-1") == 1
+
+        # List continuation (#1843 review): a blank-line-separated indented
+        # line inside a list item is a paragraph, NOT an indented code block —
+        # the reference still links.
+        pr_list = gh_pr(11)
+        pr_list["body"] = "- item\n\n    Closes #42\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_list])), sdk)
+        assert _edge("github-pr-acme/repo1-11",
+                     "github-issue-acme/repo1-42") == 1
+
+        # #16542: a >4300-digit reference is bounded by the regex (no
+        # ``int()`` digit-limit crash), and ``Closes #0`` is skipped — both
+        # index cleanly (cursor advances, the PR Event mints) with ZERO
+        # bogus links.
+        pr_huge = gh_pr(12)
+        pr_huge["body"] = "Closes #" + "9" * 4301 + "\nCloses #0\n"
+        stats_huge = _run(_indexer(MockGitHubTransport(issues=[pr_huge])), sdk)
+        assert stats_huge["events_minted"] == 1
+        assert stats_huge["cursor"]["number"] == 12
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid="github-pr-acme/repo1-12") == 0
+        # ``if n <= 0: continue`` and the case-insensitive ``oid.lower()``
+        # dedupe are observable only at the pure mapper: both case variants
+        # collapse to ONE Object in the graph, so no edge/state assertion can
+        # discriminate them. This ONE unit assertion reddens under reverting
+        # either behaviour — dropping the guard emits a ``#0`` id, and a
+        # case-sensitive key emits two ids.
+        assert github_map.pr_closing_issue_ids(
+            {"body": "Closes #" + "9" * 4301 + "\nCloses #0\n"
+                     "Fixes Other/Repo2#5\nFixes other/repo2#5\n"},
+            "acme/repo1",
+        ) == ["github-issue-Other/Repo2-5"]
+
+        # #16542: inline code spans strip to ``;``, so a keyword and a ref
+        # adjacent to the SAME span cannot collapse — ``Fixes `x` #777`` never
+        # links #777, while a keyword AFTER the span still links.
+        pr_inline = gh_pr(13)
+        pr_inline["body"] = "Fixes `x` #777\nSee `x` Closes #1\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_inline])), sdk)
+        assert _edge("github-pr-acme/repo1-13",
+                     "github-issue-acme/repo1-777") == 0
+        assert _edge("github-pr-acme/repo1-13",
+                     "github-issue-acme/repo1-1") == 1
+
+        # #16542: mixed-case owner/repo refs fall back to the lowercase
+        # Object id the graph holds.
+        pr_case = gh_pr(14)
+        pr_case["body"] = "Fixes Other/Repo2#5\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_case])), sdk)
+        assert _edge("github-pr-acme/repo1-14",
+                     "github-issue-other/repo2-5") == 1
+
+        # Re-poll with an EDITED body: `Fixes #42` appears WITHOUT re-minting
+        # the PR Event (minted stays 0 — the Event is frozen at first observe).
+        pr2 = gh_pr(7)
+        pr2["body"] = pr["body"] + "\nFixes #42\n"
+        stats2 = _run(_indexer(MockGitHubTransport(issues=[pr2])), sdk)
+        assert stats2["events_minted"] == 0
+        assert _jdoor_event_count(proj, pid) == 1
+        assert _edge(pid, "github-issue-acme/repo1-42") == 1
+
+        # ── #16543: cross-walk / cross-repo reconciliation ─────────────
+
+        # (a) cross-repo PR-first: a repo1 PR referencing ``Other/Repo2#25``
+        # is indexed BEFORE ``other/repo2`` ever is. The PR Event stores
+        # ``closingIssueIds`` (ids only — the raw body never reaches a node
+        # or the journal, #3998/D30) and 0 edges exist (the target Object is
+        # absent); once ``other/repo2`` is indexed the reverse pass links the
+        # Event to the freshly-projected Object (the mixed-case id resolves
+        # case-insensitively).
+        pr_cross = gh_pr(20)
+        pr_cross["body"] = "Closes Other/Repo2#25\n"
+        stats_cross = _run(_indexer(MockGitHubTransport(issues=[pr_cross])), sdk)
+        assert stats_cross["events_minted"] == 1
+        pid20 = "github-pr-acme/repo1-20"
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
+            eid=pid20) == ["github-issue-Other/Repo2-25"]
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.body",
+            eid=pid20) is None
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid=pid20) == 0
+        _run(_indexer(MockGitHubTransport(
+            issues_by_repo={"other/repo2": [gh_issue(25, repo="other/repo2")]})),
+            sdk, repo="other/repo2")
+        assert _edge(pid20, "github-issue-other/repo2-25") == 1
+
+        # (b) mixed-case reverse: ``mixed/case#8`` (lowercase in the body) is
+        # indexed before the ``Mixed/Case`` repo; the reverse pass resolves
+        # the stored id against the mixed-case Object via toLower.
+        pr_mixed = gh_pr(21)
+        pr_mixed["body"] = "Fixes mixed/case#8\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_mixed])), sdk)
+        pid21 = "github-pr-acme/repo1-21"
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid=pid21) == 0
+        _run(_indexer(MockGitHubTransport(
+            issues_by_repo={"Mixed/Case": [gh_issue(8, repo="Mixed/Case")]})),
+            sdk, repo="Mixed/Case")
+        assert _edge(pid21, "github-issue-Mixed/Case-8") == 1
+
+        # (c) capped two-walk same-repo: a PR newer than its referenced issue
+        # is projected in walk 1 (cap=1), the issue is deferred (truncated);
+        # walk 2 resumes the DRAIN, projects the issue Object, and the REVERSE
+        # pass links the PR Event (whose ``closingIssueIds`` was persisted in
+        # walk 1) to it.
+        pr_capped = gh_pr(30, updated_at="2026-12-03T00:00:00Z")
+        pr_capped["body"] = "Closes #300\n"
+        issue_300 = gh_issue(300, updated_at="2026-12-02T00:00:00Z")
+        t_capped = MockGitHubTransport(issues=[pr_capped, issue_300])
+        stats_cap1 = _run(_indexer(t_capped), sdk, cap=1)
+        assert stats_cap1["processed"] == 1
+        assert stats_cap1["events_minted"] == 1  # the PR only
+        pid30 = "github-pr-acme/repo1-30"
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid=pid30) == 0
+        stats_cap2 = _run(_indexer(t_capped), sdk, cursor=stats_cap1["cursor"],
+                          cap=1)
+        assert stats_cap2["events_minted"] == 1  # the issue Object + -created
+        assert _edge(pid30, "github-issue-acme/repo1-300") == 1
+
+        # (d) body edit #100 → #101: the edit must NOT re-mint the PR Event
+        # (minted stays 0) but MUST move the persisted ``closingIssueIds`` AND
+        # journal the change (so rebuild reproduces #101, not #100); an
+        # UNCHANGED re-poll then adds 0 journal records.
+        _run(_indexer(MockGitHubTransport(
+            issues=[gh_issue(100), gh_issue(101)])), sdk)
+        pr_edit = gh_pr(40)
+        pr_edit["body"] = "Closes #100\n"
+        _run(_indexer(MockGitHubTransport(issues=[pr_edit])), sdk)
+        pid40 = "github-pr-acme/repo1-40"
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 1
+        assert _edge(pid40, "github-issue-acme/repo1-101") == 0
+        pr_edit2 = gh_pr(40)
+        pr_edit2["body"] = "Closes #101\n"
+        stats_edit = _run(_indexer(MockGitHubTransport(issues=[pr_edit2])), sdk)
+        assert stats_edit["events_minted"] == 0
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
+            eid=pid40) == ["github-issue-acme/repo1-101"]
+        assert _edge(pid40, "github-issue-acme/repo1-101") == 1
+        # #16552 review P2: the MOVED-AWAY target's edge must be gone live too
+        # (the persisted closingIssueIds and outgoing aboutObject edges must
+        # not contradict each other), and the retraction must be journaled so
+        # rebuild_all does not resurrect it from the old EntityLinked record.
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 0
+        journal_before = len(_jdoor_journal(events))
+        stats_unchanged = _run(_indexer(MockGitHubTransport(issues=[pr_edit2])),
+                               sdk)
+        assert stats_unchanged["events_minted"] == 0
+        assert len(_jdoor_journal(events)) == journal_before
+
+        # Object-only (#1844): the whole PR path mints zero :Points.
+        assert _jdoor_one(proj, "MATCH (p:Point) RETURN count(p)") == 0
+
+        # rebuild_all reproduces the links (each CREATED edge journals an
+        # ``EntityLinked`` record, so live == rebuild).
+        proj.rebuild_all(str(events), confirm_destructive=True)
+        assert _edge(pid, "github-issue-acme/repo1-1") == 1
+        assert _edge(pid, "github-issue-other/repo2-5") == 1
+        assert _edge(pid, "github-issue-acme/repo1-99") == 1
+        assert _edge(pid, "github-issue-acme/repo1-42") == 1
+        assert _edge(pid, "github-issue-acme/repo1-777") == 0
+        assert _edge(pid, "github-issue-acme/repo1-404") == 0
+        assert _edge(pid8, "github-issue-acme/repo1-88") == 1
+        assert _edge("github-pr-acme/repo1-9",
+                     "github-issue-acme/repo1-1") == 1
+        assert _edge("github-pr-acme/repo1-10",
+                     "github-issue-acme/repo1-1") == 1
+        assert _edge("github-pr-acme/repo1-11",
+                     "github-issue-acme/repo1-42") == 1
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid})-[:aboutObject]->(o) "
+                  "RETURN count(e)", eid="github-pr-acme/repo1-12") == 0
+        assert _edge("github-pr-acme/repo1-13",
+                     "github-issue-acme/repo1-777") == 0
+        assert _edge("github-pr-acme/repo1-13",
+                     "github-issue-acme/repo1-1") == 1
+        assert _edge("github-pr-acme/repo1-14",
+                     "github-issue-other/repo2-5") == 1
+        # #16543: the cross-walk / cross-repo links survive rebuild (each
+        # CREATED edge journals an ``EntityLinked`` record), and the body-edit
+        # ``closingIssueIds`` move is reproduced (the LAST journaled
+        # EventRecorded wins — #100 is no longer a closing target).
+        assert _edge(pid20, "github-issue-other/repo2-25") == 1
+        assert _edge(pid21, "github-issue-Mixed/Case-8") == 1
+        assert _edge(pid30, "github-issue-acme/repo1-300") == 1
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
+            eid=pid40) == ["github-issue-acme/repo1-101"]
+        assert _edge(pid40, "github-issue-acme/repo1-101") == 1
+        # #16552 review P2: the stale #100 link is NOT resurrected by replay.
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 0
+        # ... and clearing every closing keyword retracts the remaining edge
+        # too (the `prev_closing and not closing_ids` clearing arm).
+        pr_cleared = gh_pr(40)
+        pr_cleared["body"] = "No closing keyword here\n"
+        stats_cleared = _run(
+            _indexer(MockGitHubTransport(issues=[pr_cleared])), sdk)
+        assert stats_cleared["events_minted"] == 0
+        assert _edge(pid40, "github-issue-acme/repo1-101") == 0
+        assert _edge(pid40, "github-issue-acme/repo1-100") == 0
+        assert _jdoor_one(
+            proj, "MATCH (e:Event {eventId:$eid}) RETURN e.closingIssueIds",
+            eid=pid40) in ([], None)
+        assert _jdoor_one(proj, "MATCH (p:Point) RETURN count(p)") == 0
+    finally:
+        sdk.close()
+
+
 def test_7951_sdk_create_entity_survives_replay(tmp_path):
     """CONTROL — the replay machinery preserves an SDK-door write, so a red
     delivery test is the DOOR and not a ``rebuild_all`` artifact."""
@@ -3357,5 +3662,393 @@ def test_7951_registration_probe_failure_fails_open(tmp_path, monkeypatch):
             "the fail-open path did not journal the Object (#7951 P2-b)")
     finally:
         sdk.close()
+
+
+def test_name_collision_import_targets_only_the_imported_object_by_stable_id(sdk):
+    """#16224: a closed-issue import folds ONLY the imported issue Object by its
+    stable id — a same-named manual `pm:issue` stays untouched in BOTH creation
+    orders, a repeat import is idempotent, a real reopen restores open state, and
+    neighboring names stay isolated.
+
+    The collision is the display name `{repo}#7`: the imported Object carries
+    `id=github-issue-{repo}-7` while a manual `pm:issue` mints an unrelated
+    opaque id. A name-keyed lifecycle fold would move BOTH (or refuse); the
+    carried `targetObjectId` pins the fold to the imported Object only.
+    """
+    proj = sdk._get_proj()
+
+    def _state(oid):
+        rows = proj.g.ro_query(
+            "MATCH (o:Object {id:$id}) "
+            "RETURN o.isClosed, o.pipelineStageId, o.pipelineSlot",
+            params={"id": oid}).result_set
+        return rows[0] if rows else None
+
+    def _is_closed(oid):
+        st = _state(oid)
+        return bool(st) and st[0] is True and st[1] == "done" \
+            and st[2] == "terminal"
+
+    def _not_closed(oid):
+        st = _state(oid)
+        if not st:
+            return True
+        return st[0] is not True and st[1] != "done" and st[2] != "terminal"
+
+    def _import(sdk, repo, issue):
+        t = MockGitHubTransport(issues_by_repo={repo: [issue]})
+        return _run(_indexer(t), sdk, repo=repo), t
+
+    _closed = gh_issue(7, state="closed",
+                       closed_at="2026-07-20T08:00:00Z",
+                       updated_at="2026-07-20T08:00:00Z")
+
+    # ── manual-first: the manual item exists BEFORE the import ──
+    repo = "example/widgets-2"
+    gh_oid = "github-issue-example/widgets-2-7"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#7", objectKind="pm:issue")["node"]["id"]
+    assert manual_id != gh_oid, "the manual item must mint a distinct id"
+    stats, _t = _import(sdk, repo, _closed)
+    assert not stats["errors"], stats["errors"]
+    assert _is_closed(gh_oid), "the imported issue was not closed"
+    assert _not_closed(manual_id), "the manual item was closed by the import"
+
+    # ── repeat import is idempotent (no duplicate close event) ──
+    stats2, _t = _import(sdk, repo, _closed)
+    assert stats2["events_minted"] == 0, stats2
+    assert not stats2["errors"], stats2["errors"]
+    assert _is_closed(gh_oid) and _not_closed(manual_id)
+
+    # ── a real reopen restores open state; the manual item stays untouched ──
+    stats3, _t = _import(sdk, repo, gh_issue(
+        7, state="open", closed_at=None,
+        updated_at="2026-07-21T08:00:00Z"))
+    assert not stats3["errors"], stats3["errors"]
+    assert _not_closed(gh_oid), "the reopen did not restore the imported issue"
+    assert _not_closed(manual_id)
+
+    # ── import-first: import, THEN create the same-named manual item (the
+    # closed imported Object is terminal, so the manual create mints a fresh
+    # live Object — the exact repro's second creation order) ──
+    repo2 = "example/widgets-2-importfirst"
+    gh_oid2 = "github-issue-example/widgets-2-importfirst-7"
+    stats4, _t = _import(sdk, repo2, _closed)
+    assert not stats4["errors"], stats4["errors"]
+    assert _is_closed(gh_oid2)
+    manual_id2 = sdk.create_entity(
+        "object", f"{repo2}#7", objectKind="pm:issue")["node"]["id"]
+    assert manual_id2 != gh_oid2, "the manual create must mint a distinct id"
+    assert _is_closed(gh_oid2), "the manual create un-closed the imported issue"
+    assert _not_closed(manual_id2), "the manual item was closed after import"
+
+    # ── neighboring names stay isolated ──
+    neighbor_repo = "example/widgets-2-7"
+    neighbor_oid = "github-issue-example/widgets-2-7-7"
+    _import(sdk, neighbor_repo, _closed)
+    assert _is_closed(neighbor_oid)
+    assert _not_closed(gh_oid), "the neighbor repo import disturbed the first"
+    feedback_oid = sdk.create_entity(
+        "object", f"{repo}#7-feedback", objectKind="pm:issue")["node"]["id"]
+    assert _not_closed(feedback_oid), "`#7-feedback` was closed by the `#7` import"
+    assert _not_closed(gh_oid)
+    # The replay coordinate must not land on the Event NODE as a property.
+    rows = proj.g.ro_query(
+        "MATCH (e:Event {eventId:$eid}) RETURN keys(e)",
+        params={"eid": f"github-issue-{repo}-7-created"}).result_set
+    assert rows, "the created event was not found"
+    assert "targetObjectId" not in rows[0][0], (
+        "the replay coordinate became an `:Event` node property")
+
+
+def test_a_stale_target_object_id_falls_back_to_name_resolution(sdk):
+    """#16224 review 5: a stale/absent id must not be trusted blindly.
+
+    `_object_id_exists` gates the carried id; a stale id falls back to the name
+    resolve. Mutating that gate to `return True` folds nothing here (the
+    MATCH by the stale id misses), so the named Object stays open and this leg
+    reddens.
+    """
+    proj = sdk._get_proj()
+    oid = sdk.create_entity(
+        "object", "acme/legacy#9", objectKind="pm:issue")["node"]["id"]
+    proj.apply({
+        "type": "EventRecorded",
+        "eventId": "github-issue-acme/legacy-9-stale-id",
+        "eventKind": "github.issue.closed",
+        "subject": "issue:acme/legacy#9",
+        "object": "acme/legacy#9",
+        "targetObjectId": "github-issue-acme/legacy-9-missing",
+        "startedAt": "2026-07-10T10:00:00Z",
+        "endedAt": "2026-07-20T08:00:00Z",
+        "source": "github:acme/legacy",
+        "sourceKind": "github_issue",
+        "participants": [],
+    })
+    rows = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId, "
+        "o.pipelineSlot", params={"id": oid}).result_set
+    assert rows and tuple(rows[0]) == (True, "done", "terminal"), (
+        f"a stale targetObjectId did not fall back to name resolution: {rows!r}")
+
+
+def test_an_unresolved_import_refusal_is_reported_in_stats_errors(sdk, monkeypatch):
+    """#16224 review 5: a refused lifecycle fold must fail the issue's stats.
+
+    Simulates a pre-fix producer (no `targetObjectId`) colliding with a
+    same-named manual Object: the projection's `ambiguous-entity-name` refusal
+    is non-exempt, and reverting the per-issue `collect_non_folded` collector
+    would silently report zero errors (the issue's headline defect).
+    """
+    original = github_map.issue_to_event
+
+    def _legacy_issue_to_event(issue, repo, previous_state=None):
+        event = original(issue, repo, previous_state=previous_state)
+        if event is not None:
+            event.pop("targetObjectId", None)
+        return event
+
+    monkeypatch.setattr(github_map, "issue_to_event", _legacy_issue_to_event)
+    repo = "example/legacy-import"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#7", objectKind="pm:issue")["node"]["id"]
+    issue = gh_issue(7, state="closed", closed_at="2026-07-20T08:00:00Z",
+                     updated_at="2026-07-20T08:00:00Z")
+    transport = MockGitHubTransport(issues_by_repo={repo: [issue]})
+    stats = _run(_indexer(transport), sdk, repo=repo)
+    assert stats["errors"], (
+        "an ambiguous-name refusal was reported as a clean 0-error run")
+    assert any("ambiguous-entity-name" in e for e in stats["errors"]), (
+        stats["errors"])
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": manual_id}).result_set
+    assert not rows or (rows[0][0] is not True
+                        and rows[0][1] != "done"), (
+        "the ambiguity refusal still closed the manual item")
+
+
+def test_backfill_carries_stable_id_and_spares_a_same_named_manual_item(sdk):
+    """#16224 review 3: `backfill_legacy_closed` must carry the stable id too.
+
+    Without `targetObjectId` the backfilled close folds by display name and
+    closes the unrelated same-named manual `pm:issue`.
+    """
+    proj = sdk._get_proj()
+    repo = "acme/backfill"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#5", objectKind="pm:issue")["node"]["id"]
+    proj.apply({
+        "type": "ObjectRegistered",
+        "id": f"github-issue-{repo}-5",
+        "name": f"{repo}#5",
+        "object_kind": "pm:issue",
+    })
+    proj.apply({
+        "type": "EventRecorded",
+        "eventId": f"github-issue-{repo}-5-created",
+        "eventKind": "github.issue.closed",
+        "subject": f"issue:{repo}#5",
+        "object": f"{repo}#5",
+        "startedAt": "2026-07-10T10:00:00Z",
+        "endedAt": "2026-07-20T08:00:00Z",
+        "source": f"github:{repo}",
+        "sourceKind": "github_issue",
+        "participants": [],
+    })
+    indexer = _indexer(MockGitHubTransport(issues=[]))
+    assert indexer.backfill_legacy_closed(proj) == 1
+    rows = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": f"github-issue-{repo}-5"}).result_set
+    assert rows and rows[0][0] is True and rows[0][1] == "done", (
+        f"the backfilled close did not fold the imported issue: {rows!r}")
+    manual = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": manual_id}).result_set
+    assert not manual or (manual[0][0] is not True
+                          and manual[0][1] != "done"), (
+        f"the backfilled close also closed the manual item: {manual!r}")
+
+
+def test_backfill_does_not_fabricate_a_stable_id_for_a_card_event(sdk):
+    """#16224 review 3: only an `issue:` subject names an imported issue id.
+
+    The legacy backfill scan also covers `pm:cardCompleted` events whose
+    `object` is an arbitrary title. Deriving `github-issue-{repo}-{n}` from
+    such a string can fabricate a `targetObjectId` that points at a real
+    unrelated imported issue.
+    """
+    proj = sdk._get_proj()
+    repo = "acme/cardbackfill"
+    manual_id = sdk.create_entity(
+        "object", f"{repo}#5", objectKind="pm:issue")["node"]["id"]
+    imported_id = f"github-issue-{repo}-5"
+    proj.apply({"type": "ObjectRegistered", "id": imported_id,
+                "name": f"{repo}#5", "object_kind": "pm:issue"})
+    proj.apply({
+        "type": "EventRecorded",
+        "eventId": "github-issue-card-legacy-created",
+        "eventKind": "pm:cardCompleted",
+        "subject": "card:Release #5",
+        "object": f"{repo}#5",
+        "startedAt": "2026-07-10T10:00:00Z",
+        "endedAt": "2026-07-20T08:00:00Z",
+        "source": f"github:{repo}",
+        "sourceKind": "github_issue",
+        "participants": [],
+    })
+    indexer = _indexer(MockGitHubTransport(issues=[]))
+    assert indexer.backfill_legacy_closed(proj) == 1
+    rows = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineStageId",
+        params={"id": imported_id}).result_set
+    assert not rows or rows[0][0] is not True, (
+        f"a card-event backfill fabricated a target id and closed the "
+        f"unrelated imported issue: {rows!r}")
+    manual = proj.g.ro_query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed",
+        params={"id": manual_id}).result_set
+    assert not manual or manual[0][0] is not True
+
+
+def test_target_object_id_is_server_managed_at_the_sdk_and_mcp_boundaries(sdk, tmp_path):
+    """#16224 review 4: the replay coordinate stays caller-unsettable.
+
+    A tenant able to set `targetObjectId` could re-point a connector lifecycle
+    fold onto another Object. The graph/record skip sets keep it off nodes and
+    the props tails; the SDK, MCP and EventAPI passthrough boundaries must
+    refuse the caller spelling as well.
+    """
+    from tortoise.api import EventAPI
+    from tortoise.log import EventLog
+    from tortoise.mcp_server import _reject_server_managed_props
+    from tortoise.sdk import _sanitize_props
+
+    with pytest.raises(ValueError, match="targetObjectId"):
+        _sanitize_props({"targetObjectId": "github-issue-repo-7"})
+
+    class _SneakyKey(str):
+        def __hash__(self):
+            return 424242
+
+    with pytest.raises(ValueError, match="targetObjectId"):
+        _sanitize_props({_SneakyKey("targetObjectId"):
+                         "github-issue-repo-7"})
+
+    class _EqKey(str):
+        def __eq__(self, other):
+            return False
+
+        def __hash__(self):
+            return str.__hash__(self)
+
+    with pytest.raises(ValueError, match="targetObjectId"):
+        _sanitize_props({_EqKey("targetObjectId"):
+                         "github-issue-repo-7"})
+    assert _reject_server_managed_props(
+        {_SneakyKey("targetObjectId"): "github-issue-repo-7"}), (
+        "MCP accepted a str-subclass targetObjectId key")
+    assert _reject_server_managed_props(
+        {_EqKey("targetObjectId"): "github-issue-repo-7"}), (
+        "MCP accepted a str-subclass targetObjectId key")
+    assert _reject_server_managed_props(
+        {"targetObjectId": "github-issue-repo-7"}), (
+        "MCP accepted a caller-supplied targetObjectId")
+    api = EventAPI(EventLog(str(tmp_path / "ev.jsonl")), initiated_by="user",
+                   projection=sdk._get_proj())
+    with pytest.raises(ValueError, match="targetObjectId"):
+        api.add_event("ev-forge-target", "github.issue.closed",
+                      subject="issue:repo#1", object_name="repo#1",
+                      targetObjectId="github-issue-repo-1")
+    # The nested `event` map is the fold's live coordinate channel too.
+    with pytest.raises(ValueError, match="targetObjectId"):
+        api.emit_belief("EventRecorded", event={
+            "id": "ev-forge-nested", "eventKind": "github.issue.closed",
+            "subject": "issue:x#1", "object": "decoy#1",
+            "targetObjectId": "github-issue-repo-1"})
+
+
+def test_github_issue_source_references_object_and_embeds_title(tmp_path):
+    """#1843 Slice 1a: the Source references the issue Object, and the title is embedded.
+
+    Object-only (0 `:Point`s). The `-created` fold wires
+    `(Source)-[:references]->(Object)` on a genuine mint; the edge survives
+    `rebuild_all` (the journal payload keeps `sourceObjectId`); a title edit
+    re-journals the `ObjectRegistered` so the record row + embedding move too,
+    not only FalkorDB; and a pre-#1843 Event (folded without `sourceObjectId`,
+    so Source references Event only) self-heals on re-poll through the SDK's
+    typed `_link_source_to_entity`. The "embeds title" leg composes the
+    Object's embedding text through the ONE rule, so a swapped title swaps the
+    embedding text.
+    """
+    from tortoise import derived_embedding
+
+    sdk, events = _jdoor_sdk(tmp_path)
+    oid = "github-issue-acme/repo1-7"
+    url = "https://github.com/acme/repo1/issues/7"
+    _refs = (
+        "MATCH (s:Source)-[:references]->(o:Object {id:$id}) RETURN count(s)")
+    try:
+        proj = sdk._get_proj()
+
+        # (1) genuine ingest wires Source -> Object and writes 0 Points.
+        _run(_indexer(MockGitHubTransport(
+            issues=[gh_issue(7, title="Fix login")])), sdk)
+        assert _jdoor_one(proj, "MATCH (n:Point) RETURN count(n)") == 0
+        assert _jdoor_one(proj, _refs, id=oid) == 1, (
+            "the -created fold did not wire (Source)-[:references]->(Object)")
+
+        # (2) embeds title: name + title, so a swapped title swaps the text
+        # (the pre-fix reader embedded `name` only and left the vector unchanged).
+        obj = github_map.issue_to_object(gh_issue(7, title="Fix login"), "acme/repo1")
+        swapped = github_map.issue_to_object(
+            {"number": 7, "title": "Ship the parser", "state": "open",
+             "created_at": "2026-07-10T10:00:00Z", "html_url": url},
+            "acme/repo1")
+        assert derived_embedding.compose("ObjectRegistered", obj).text \
+            == "acme/repo1#7 Fix login"
+        assert derived_embedding.compose("ObjectRegistered", swapped).text \
+            == "acme/repo1#7 Ship the parser"
+
+        # (3) title edit: the graph title moves AND the ObjectRegistered is
+        # re-journaled (record row + embedding move too, not only FalkorDB).
+        _run(_indexer(MockGitHubTransport(
+            issues=[gh_issue(7, title="Ship the parser")])), sdk)
+        assert _jdoor_one(
+            proj, "MATCH (o:Object {id:$id}) RETURN o.title",
+            id=oid) == "Ship the parser"
+        titles = [e.get("title") for e in _jdoor_journal(events)
+                  if e.get("type") == "ObjectRegistered" and e.get("id") == oid]
+        assert titles == ["Fix login", "Ship the parser"], titles
+
+        # (4) rebuild_all reproduces the edge + the final title (the journal
+        # payload keeps `sourceObjectId`).
+        proj.rebuild_all(str(events), confirm_destructive=True)
+        assert _jdoor_one(proj, _refs, id=oid) == 1, (
+            "the Source -> Object edge did not survive rebuild_all")
+        assert _jdoor_one(
+            proj, "MATCH (o:Object {id:$id}) RETURN o.title",
+            id=oid) == "Ship the parser"
+
+        # (5) self-heal (a separate issue): a pre-#1843 graph + journal fold the
+        # `-created` Event WITHOUT `sourceObjectId`, so Source references Event
+        # only; the next poll wires Source -> Object idempotently.
+        oid8 = "github-issue-acme/repo1-8"
+        seed8 = gh_issue(8, title="Fix parser")
+        sdk._apply_and_journal(
+            proj, github_map.issue_to_object(seed8, "acme/repo1"), journal=True)
+        legacy8 = github_map.issue_to_event(seed8, "acme/repo1")
+        legacy8.pop("sourceObjectId", None)  # the pre-#1843 envelope
+        sdk._apply_and_journal(proj, legacy8, journal=True)
+        assert _jdoor_one(proj, _refs, id=oid8) == 0, (
+            "the pre-#1843 seed wired Source -> Object; the self-heal would be a no-op")
+        _run(_indexer(MockGitHubTransport(
+            issues=[gh_issue(8, title="Fix parser")])), sdk)
+        assert _jdoor_one(proj, _refs, id=oid8) == 1, (
+            "the re-poll did not self-heal the Source -> Object references edge")
+    finally:
+        sdk.close()
+
 
 

@@ -20,6 +20,14 @@ from tortoise.hosted_api import app, _make_sdk
 from tortoise.sdk import TortoiseSDK
 
 
+def _seed_registry_team(org_id: str, state: str = "{}") -> None:
+    """Create a Team node in the registry control plane for onboarding tests."""
+    _make_sdk(namespace="registry")._get_registry().query(
+        "CREATE (t:Team {id:$id, onboarding_state:$st})",
+        params={"id": org_id, "st": state},
+    )
+
+
 def _detail_sentence(detail: object) -> str:
     """The refusal's human SENTENCE, whichever envelope it arrives in (#14700).
 
@@ -293,11 +301,8 @@ def _invoke_session_recording_tool(tmp_path, org_id: str, enabled: bool):
     TortoiseSDK.__init__ = _patched
     from tortoise.hosted_api import _FALLBACK_KEEPALIVE
     _FALLBACK_KEEPALIVE.clear()
-    from tortoise.hosted_api import _get_onboarding_state, _make_sdk
-    _make_sdk(namespace="registry")._get_registry().query(
-        "CREATE (t:Team {id:$id, onboarding_state:$st})",
-        params={"id": org_id, "st": "{}"},
-    )
+    from tortoise.hosted_api import _get_onboarding_state
+    _seed_registry_team(org_id)
     tok = _current_org_id.set(org_id)
     try:
         result = tortoise_onboarding_session_recording(enabled=enabled)
@@ -855,6 +860,11 @@ _STATE_KEY_TABLE: dict[str, tuple[str, object]] = {
     "github_docs_scope": ("github_docs_scope", [{"repo": "repo-a", "branch": "main"}]),
     # #16013: persisted Step 4 (Additional data sources) Continue marker.
     "data_sources_reviewed": ("data_sources_reviewed", True),
+    # #16076 (Slice 2a): server-owned scope-aware probe map. The sample is a
+    # dict (never the sentinel string), so the server-owned refusal test below
+    # distinguishes the refused PATCH from the sentinel write.
+    "probe_scopes": ("probe_scopes", {
+        "claude": {"global": "2026-08-25T00:00:00Z", "workspaces": {}}}),
 }
 
 
@@ -1353,6 +1363,106 @@ def test_install_probe_not_gated_by_off_switch(client):
                          {"role": "user", "content": "hello"}]})
     assert r2.status_code == 409, r2.text
     assert "disabled" in _detail_sentence(r2.json()["detail"])
+
+
+def test_install_probe_scope_lifecycle_and_backward_compat(client):
+    """#16076 (Slice 2a): one coarse behavioral pass over the scope-aware
+    install-probe transition — legacy unscoped compat, workspace/global/both
+    transitions, the conditional ``record_off_antigravity`` gate (#16054), the
+    64-workspace cap, and 422 validation."""
+    from tortoise.hosted_api import (
+        _PROBE_SCOPES_MAX_WORKSPACES,
+        _apply_install_probe_state,
+        _get_onboarding_state,
+    )
+    _seed_registry_team("test-team-1")
+    probe = lambda **kw: client.post("/v1/sessions/install-probe", json=kw)  # noqa: E731
+
+    # ── legacy unscoped compat: additive response fields, global semantics ──
+    r = probe(harness="antigravity")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["harness"] == "antigravity"
+    assert body["scope"] is None
+    assert body["installed_scopes"] == "global", body
+    assert body["workspace_count"] == 0, body
+    assert body["record_off_stamped"] is False, body
+    state = _get_onboarding_state("test-team-1")
+    assert state.get("install_probe_antigravity") == body["probe_at"]
+    assert state.get("record_off_antigravity") is None
+    entry = state["probe_scopes"]["antigravity"]
+    assert entry["global"] == body["probe_at"]
+    assert entry["workspaces"] == {}
+
+    # ── workspace on → global + workspace coexist ("both") ──
+    r = probe(harness="antigravity", active=True, scope="workspace",
+              workspace_id="ws_abc")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["scope"] == "workspace", body
+    assert body["installed_scopes"] == "both", body
+    assert body["workspace_count"] == 1, body
+    entry = _get_onboarding_state("test-team-1")["probe_scopes"]["antigravity"]
+    assert set(entry["workspaces"]) == {"ws_abc"}
+    assert entry["global"]  # still set from the legacy on
+
+    # ── off --scope global with a live workspace → repo-only, NO record_off ──
+    r = probe(harness="antigravity", active=False, scope="global")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["installed_scopes"] == "repo-only", body
+    assert body["workspace_count"] == 1, body
+    assert body["record_off_stamped"] is False, body  # #16054: repo seam alive
+    state = _get_onboarding_state("test-team-1")
+    assert state.get("record_off_antigravity") is None, \
+        "record_off must NOT stamp while a workspace seam still captures"
+    assert state["probe_scopes"]["antigravity"]["global"] is None
+
+    # ── off --scope workspace removes ONLY that wid → fully off, record_off ──
+    r = probe(harness="antigravity", active=False, scope="workspace",
+              workspace_id="ws_abc")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["installed_scopes"] == "none", body
+    assert body["workspace_count"] == 0, body
+    assert body["record_off_stamped"] is True, body
+    state = _get_onboarding_state("test-team-1")
+    assert state.get("record_off_antigravity") == body["probe_at"]
+    assert state["probe_scopes"]["antigravity"]["workspaces"] == {}
+
+    # ── unscoped active=False refuses to stamp while a workspace is live ──
+    probe(harness="antigravity", active=True, scope="workspace",
+          workspace_id="ws_x")  # re-arm: also clears record_off
+    r = probe(harness="antigravity", active=False)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["installed_scopes"] == "repo-only", body
+    assert body["record_off_stamped"] is False, body
+    assert _get_onboarding_state("test-team-1").get("record_off_antigravity") is None
+
+    # ── 64-workspace cap evicts the OLDEST timestamp (pure transition) ──
+    state: dict = {}
+    for i in range(_PROBE_SCOPES_MAX_WORKSPACES + 1):
+        _, count, _ = _apply_install_probe_state(
+            state, harness="antigravity", now=f"t{i:03d}",
+            active=True, scope="workspace", workspace_id=f"ws_{i}")
+    assert count == _PROBE_SCOPES_MAX_WORKSPACES
+    workspaces = state["probe_scopes"]["antigravity"]["workspaces"]
+    assert len(workspaces) == _PROBE_SCOPES_MAX_WORKSPACES
+    assert "ws_0" not in workspaces, "the oldest workspace was not evicted"
+    assert "ws_1" in workspaces
+    assert f"ws_{_PROBE_SCOPES_MAX_WORKSPACES}" in workspaces
+
+    # ── 422 validation ──
+    assert probe(harness="antigravity", scope="invalid").status_code == 422
+    assert probe(harness="antigravity", scope="global",
+                 workspace_id="ws_x").status_code == 422
+    assert probe(harness="antigravity", scope="workspace",
+                 workspace_id="a/b").status_code == 422
+    assert probe(harness="antigravity", scope="workspace",
+                 workspace_id="a..b").status_code == 422
+    assert probe(harness="antigravity", scope="workspace",
+                 workspace_id="x" * 65).status_code == 422
 
 
 def test_cross_surface_harness_vocab_contract():

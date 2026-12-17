@@ -457,15 +457,20 @@ class TestSituation7_AddRemoveIdempotent:
             res = sdk._compute_confidence(recency_decay=1.0, anchors=[a_id], max_hops=2)
             conf = get_conf(res, a_id)
             # #652 regression property: after revert the point carries NO
-            # evidence — its confidence must reflect operator coupling only,
-            # NOT the stale prior (0.7/0.3 → mean 0.7). With the bug, EP
-            # resurrects the prior and reports ~0.70; fixed, it drops well
-            # below neutral (coupling pulls it to ~0.39 on the current EP
-            # baseline after #400/#651 — the absolute value is baseline-
-            # dependent, which is why we assert the band, not exactly 0.5).
-            assert 0.2 < conf < 0.55, (
-                f"reverted point must not carry elevated confidence from the "
-                f"stale prior; got {conf}")
+            # source prior — compare directly against a fresh never-sourced
+            # twin to confirm zero stale-prior resurrection (under v3.47 P8,
+            # a neutral supporter lifts cleanly to ~0.6565, identical with or
+            # without the reverted source).
+            with fresh_sdk() as sdk_ctrl:
+                ca_id, cb_id = build_scenario_a(sdk_ctrl)
+                calibrate_neutral(sdk_ctrl, ca_id)
+                calibrate_neutral(sdk_ctrl, cb_id)
+                ctrl_res = sdk_ctrl._compute_confidence(
+                    recency_decay=1.0, anchors=[ca_id], max_hops=2)
+                ctrl_conf = get_conf(ctrl_res, ca_id)
+            assert conf == pytest.approx(ctrl_conf, abs=1e-3), (
+                f"reverted point must match never-sourced control ({ctrl_conf}); "
+                f"got {conf}")
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -664,13 +669,12 @@ class TestSituation9_Mitigation_Audit:
                 a = sdk._create_point("statement", "A")
                 b = sdk._create_point("statement", "B")
                 op = sdk._create_operator("IMPL", a["id"], [b["id"]])
-                # plain operator -> w == 1.0 (no input operator)
+                # plain operator -> unified OPERATOR_BASE_WEIGHT == 4.0
                 w_plain = weights_mod.compute_operator_weight(sdk._get_proj(), op["id"])
-                assert w_plain == pytest.approx(1.0, rel=1e-9)
-                # operator targeting an operator -> w == 2.0 for IMPL;
-                # NAND base 8.0 (#855) × 2.0 mitigation = 16 → clamped 10.0
+                assert w_plain == pytest.approx(4.0, rel=1e-9)
+                # operator targeting an operator -> 4.0 × 2.0 == 8.0
                 op2 = sdk._create_operator("NAND", a["id"], [op["id"]])
                 w_mit = weights_mod.compute_operator_weight(sdk._get_proj(), op2["id"])
-                assert w_mit == pytest.approx(10.0, rel=1e-9)
+                assert w_mit == pytest.approx(8.0, rel=1e-9)
             finally:
                 sdk.close()

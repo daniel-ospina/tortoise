@@ -146,7 +146,7 @@ export TORTOISE_INJECT=0
 Turning off recording (`tortoise record off --harness claude`) never disables
 automatic memory injection, and turning off memory injection never disables
 session recording or manual MCP tools. Organizations can enforce an org-wide
-or per-graph ceiling in Settings → Memory sources and the Graphs tab.
+or per-graph ceiling in Settings → Data sources and the Graphs tab.
 
 ## What this plugin does not contain
 

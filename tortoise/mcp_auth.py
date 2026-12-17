@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import hashlib
 import hmac
 import inspect
 import ipaddress
@@ -883,6 +884,14 @@ _REFUSAL_GRAPH_LOOKUP_MARGIN_MESSAGE = (
     "left, so the call was not executed. "
 )
 
+#: #16416: the auth control-plane pool REFUSED the graph lookup (saturated
+#: backlog) — the lookup was never submitted, so no time budget was exceeded.
+#: Registered below so it stays a DESIGNED retryable refusal, not a crash.
+_REFUSAL_GRAPH_LOOKUP_POOL_SATURATED_MESSAGE = (
+    "The graph lookup for this request could not be started because the "
+    "server's lookup pool is saturated, so the call was not executed. "
+)
+
 #: The LEAD of the sensitive-op rate-limit refusal (429) — the last designed
 #: refusal a tool caller can receive as prose (the per-op detail is appended by
 #: `hosted_api._sensitive_op_budget`, the producer, which writes this constant).
@@ -1037,6 +1046,7 @@ REFUSAL_PROSE_MESSAGES = (
     _TRANSPORT_WAIT_BOUND_NOT_SENT_MESSAGE,
     _TRANSPORT_WAIT_BOUND_WRITE_MESSAGE,
     _REFUSAL_GRAPH_LOOKUP_MARGIN_MESSAGE,
+    _REFUSAL_GRAPH_LOOKUP_POOL_SATURATED_MESSAGE,
     _REFUSAL_RATE_LIMIT_LEAD,
     *_REFUSAL_GRAPH_TARGET_LEADS,
     *_REFUSAL_AUTHZ_LEADS,
@@ -1049,6 +1059,118 @@ REFUSAL_PROSE_MESSAGES = (
 REFUSAL_PROSE_PHRASES = (
     *_REFUSAL_GRAPH_RESOLVER_PHRASES,
 )
+
+
+def idempotency_key_from_scope(scope) -> str:
+    """Read the optional ``X-Idempotency-Key`` header from an ASGI scope.
+
+    Returns ``""`` when absent or when the scope is not an HTTP mapping. The
+    raw value is never logged or published; callers pass it only to
+    :func:`wait_bound_idempotency_fingerprint` (or the demand route's own
+    server-built key) and publish the resulting fingerprint.
+    """
+    if not isinstance(scope, dict):
+        return ""
+    for key, value in scope.get("headers") or ():
+        try:
+            key_b = (key.encode("latin-1") if isinstance(key, str)
+                     else bytes(key))
+            if key_b.lower() != b"x-idempotency-key":
+                continue
+            val_b = (value.encode("latin-1") if isinstance(value, str)
+                     else bytes(value))
+            return val_b.decode("latin-1").strip()
+        except Exception:
+            continue
+    return ""
+
+
+def wait_bound_idempotency_fingerprint(org_id: str, target: str,
+                                       idem_key: str | None) -> str:
+    """Server-computed observation fingerprint for wait-bound telemetry (#13173).
+
+    ``""`` when unkeyed. When a client supplied ``X-Idempotency-Key``, the
+    identity is built server-side from org + target + header and hashed: the
+    raw client string never reaches analytics, a log line, or an in-process
+    label.
+
+    ⛔ This is the WAIT-BOUND OBSERVATION fingerprint (joins a breach row to
+    its abandoned-dispatch outcome row for one request). It is NOT the demand
+    store's record fingerprint (``demand.idempotency_fingerprint`` hashes
+    ``org_key:integration_key:header``): cross-reconciling to a stored demand
+    record still requires that route's own computed fingerprint.
+    """
+    key = (idem_key or "").strip()
+    if not key:
+        return ""
+    raw = f"{org_id or ''}:{target or ''}:{key}".encode()
+    return hashlib.sha256(b"tortoise:wait_bound:idem:v1:" + raw).hexdigest()[:32]
+
+
+#: Shared ASGI ``scope["state"]`` key carrying the identity the MCP seam
+#: stamps at dispatch entry (org, tool, fingerprint). WaitBoundMiddleware
+#: adopts it on a later refusal so a reverse-order breach row and the seam's
+#: outcome row share org/tool/fingerprint for joinability (#13173 review).
+WAIT_BOUND_IDENTITY_STATE_KEY = "_wait_bound_outcome_identity"
+
+#: Task attribute used to carry the wait-bound outcome context from the
+#: detector (which knows org/tool/route/fingerprint) to the abandonment
+#: callback (which runs later, when the dispatch finally settles). Keeping it
+#: on the task preserves the existing single-argument tracker signatures that
+#: tests monkeypatch.
+_WAIT_BOUND_TASK_META_ATTR = "_tortoise_wait_bound_outcome_meta"
+
+
+def attach_wait_bound_outcome_meta(task, *, surface: str, org_id: str = "",
+                                   tool_name: str = "", route_path: str = "",
+                                   method: str = "",
+                                   idempotency_fingerprint: str = "") -> None:
+    """Attach the outcome context a late abandonment callback must report."""
+    with contextlib.suppress(Exception):
+        setattr(task, _WAIT_BOUND_TASK_META_ATTR, {
+            "surface": surface,
+            "org_id": org_id or "",
+            "tool_name": tool_name or "",
+            "route_path": route_path or "",
+            "method": method or "",
+            "idempotency_fingerprint": idempotency_fingerprint or "",
+        })
+
+
+def wait_bound_outcome_meta(task) -> dict:
+    """Read the outcome context attached to an abandoned task (or ``{}``)."""
+    meta = getattr(task, _WAIT_BOUND_TASK_META_ATTR, None)
+    return dict(meta) if isinstance(meta, dict) else {}
+
+
+def abandoned_task_outcome(task, *, result_is_failure=None) -> str:
+    """Classify a settled abandoned task as landed / failed / cancelled.
+
+    Retrieves the task's exception (so it is never reported as un-retrieved)
+    and classifies: cancelled tasks are ``cancelled``, a raised exception is
+    ``failed``, and a completed dispatch without an exception is ``landed`` —
+    unless the caller supplies ``result_is_failure(result)`` and it reports a
+    handled failure (e.g. an HTTP error status or an MCP error result), in
+    which case the outcome is ``failed`` (no exception but the write did not
+    succeed).
+    """
+    try:
+        if task.cancelled():
+            return "cancelled"
+        if task.exception() is not None:
+            return "failed"
+        if result_is_failure is not None:
+            try:
+                if result_is_failure(task.result()):
+                    return "failed"
+            except BaseException:
+                return "failed"
+        return "landed"
+    except BaseException:
+        try:
+            return "cancelled" if task.cancelled() else "failed"
+        except BaseException:
+            return "failed"
 
 
 def _sanitize_for_log(value: str) -> str:

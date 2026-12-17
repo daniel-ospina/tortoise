@@ -474,6 +474,49 @@ def test_a_subclass_whose_repr_RAISES_cannot_make_the_refusal_raise():
         assert "<EvilFloat>" in got["error"], (float.__repr__(value), got["error"])
 
 
+def test_a_subclass_overriding_abs_or_float_cannot_raise_or_overflow(mitigate):
+    """Subclass overrides of `__abs__`, `__float__`, or comparisons stay bounded."""
+    class LyingInt(int):
+        def __abs__(self):
+            return 0
+
+    class RaisingAbsCompareInt(int):
+        def __abs__(self):
+            class _BadCmp:
+                def __gt__(self, other):
+                    raise RuntimeError("cmp boom")
+
+                def bit_length(self):
+                    return 1
+            return _BadCmp()
+
+    class RaisingFloat(float):
+        def __float__(self):
+            raise RuntimeError("float boom")
+
+    class NonFloatReturn(float):
+        def __float__(self):
+            return "not-a-float"
+
+    class TrickyCompareFloat(float):
+        def __float__(self):
+            return self
+
+        def __le__(self, other):
+            raise RuntimeError("le boom")
+
+    for bad in (LyingInt(10 ** 400), LyingInt(2), RaisingAbsCompareInt(10 ** 400),
+                RaisingFloat(0.5), NonFloatReturn(0.5)):
+        got = mcp_server.tortoise_adjust_relationship(
+            "op1", reason="bad subclass", strength=bad)
+        assert isinstance(got, dict) and got.get("code") == mcp_server.ERR_INVALID, got
+        assert mitigate.calls == [], mitigate.calls
+
+    mcp_server.tortoise_adjust_relationship(
+        "op1", reason="subclass ok", strength=TrickyCompareFloat(0.25))
+    assert _declared(mitigate) == ("decrease", "slight"), mitigate.calls
+
+
 # ── 7. the compat path keeps the door's OTHER rules ────────────────────────
 
 def test_strength_alone_still_requires_a_reason(mitigate):

@@ -316,6 +316,13 @@ export const onRequest: PagesFunction = async (context) => {
     "/sitemap.xml",
     "/sitemap-company.xml",
     "/sitemap-product.xml",
+    // Agent-native discovery root files (#15902): shared static assets, so the
+    // retired host must 301 them to the ONE canonical address rather than serve
+    // a second 200 copy.
+    "/llms.txt",
+    "/llms-full.txt",
+    "/setup.md",
+    "/.well-known/mcp.json",
   ]);
   // Trailing-slash-stripped pathname, the form every path set below is keyed on.
   const path = url.pathname.replace(/\/+$/, "") || "/";

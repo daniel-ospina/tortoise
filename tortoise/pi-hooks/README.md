@@ -71,7 +71,7 @@ alone, and it now shares `extensions/shared/capture-gate.ts` — an explicit
 proof that it is **real code and not a symlink**, and **every module that must
 move with the consolidation**, are in §Migration below.) The
 server can still refuse the capture POST with a
-409 while the organization has agent sessions switched off (Memory sources >
+409 while the organization has agent sessions switched off (Data sources >
 Agent sessions; that toggle is default-ON, ToS-covered, and can only refuse —
 never enable).
 

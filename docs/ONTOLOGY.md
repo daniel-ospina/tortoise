@@ -1,17 +1,17 @@
 ---
-title: "Tortoise — Canonical Ontology v3.45"
+title: "Tortoise — Canonical Ontology v3.47"
 type: data
 domain: data
 status: live
 created: 2026-08-05
-updated: 2026-12-12
+updated: 2026-12-16
 ownedBy: epistemic-team
 aboutSubjects: epistemic-team
 aboutObjects: tortoise
 doc_status: live
 ---
 
-# Tortoise — Canonical Ontology v3.45
+# Tortoise — Canonical Ontology v3.47
 
 > **Status:** LIVE — canonical. Co-located with the code it governs (tortoise repo).
 > **Supersedes:** ONTOLOGY_v2.5.md (eldato repo, deprecated).
@@ -48,7 +48,7 @@ Five core types.
 | 4 | **Event** | `prov:Activity` (instantiated) / `schema:Event` | Temporal occurrence — the verb. Reified middle node: (Subject)-[performs]->(Event)-[produces]->(Object) | What happened |
 | 5 | **Source** | `prov:Entity` (provenance) / `pav:Source` | Provenance anchor — where content was extracted from | Where it came from |
 
-**Core subclass model (§6):** Object and Subject carry core subclasses declared in §6; expansion packs declare further subclasses via `subclassOf` (§9). A **document is not an Object subclass** — it is a `:Source` (§4.4); a source's type axis is `sourceKind` and `documentKind` is its genre.
+**Core subclass & SKOS taxonomy model (§4.9, §6):** All entity kinds and document genres live as first-class SKOS `:Concept` nodes grouped into governed `:ConceptScheme`s (`schemeRole: kind`), while domain tags live in topic `:ConceptScheme`s (`schemeRole: topic`). Entities and sources carry `kindConceptId` (`genreConceptId` on documents) paired with `HAS_KIND` (`HAS_GENRE`) edges; packs extend core and pack concepts declaratively via `ontology.concepts` (§9). A **document is not an Object subclass** — it is a `:Source` (§4.4); a source's type axis is `sourceKind` and `documentKind` is its genre.
 
 ---
 
@@ -59,7 +59,7 @@ Each layer answers a different question. All four are live mechanisms.
 | Layer | Question | Entity | How it works |
 |-------|----------|--------|--------------|
 | **Semantic** | Who/what exists? | Subject, Object, Source (**incl. documents**) | Nouns. Standing structural relations (ownedBy, memberOf, hasPart) via plain edges. |
-| **Epistemic** | What do we believe and why? | Point, Operator (IMPL/NAND + label + EP confidence), and the epistemic targets `:Subject`/`:Object`/`:Event` | Operators connect epistemic targets (`:Point`, `:Subject`, `:Object`, `:Event`); the write path admits all four and EP propagates across them (§8 OVERRIDES). Belief strength = EP confidence. **`MITIGATES` is not an operator kind**: a mitigation is a Point attached to the operator bridge whose bearing it modulates (§3.9) — a modulation of relevance, not a peer operator. |
+| **Epistemic** | What do we believe and why? | Point, Operator (IMPL/NAND/coherence + label + EP confidence), and the epistemic targets `:Subject`/`:Object`/`:Event` | Operators connect epistemic targets (`:Point`, `:Subject`, `:Object`, `:Event`); the write path admits all four and EP propagates across them (§8). Belief strength = EP confidence. A **relevance modifier** is not a peer operator kind: it is a Point attached to an operator bridge whose bearing it raises or lowers (§3.9). |
 | **Episodic** | What happened when? | Event | Verbs. Append-only, timestamped. Reified middle node: (Subject)-[performs]->(Event)-[produces]->(Object). |
 | **Procedural** | What is the current state of work? | Event + folded Object status | **`Object.status` is a write-through cache of lifecycle events** — the event stream is the reconstruction source and the property is a performance cache, folded keep-first per Object. A kind that declares a lifecycle OWNS its state: the built-in connector fold does not apply to it (namespace dispatch on `ns:kind`). |
 
@@ -68,10 +68,10 @@ Each layer answers a different question. All four are live mechanisms.
 The record is three layers, and confidence is derived, never stored on the state:
 
 - **State** — Objects/options carry their lifecycle (promoted/deprecated/superseded; the episodic events are the truth, status is a fold cache over them) and their **confidence**, derived at read time from the attached Points' EP confidence (§11).
-- **Points** — the logic: `statement` is the only extraction point kind. Points connect to the state they argue about (`aboutObject`); the IMPL/NAND **operators** among them move the object's confidence. **A mitigation is not a third operator kind**: it is a Point attached to the operator bridge whose **bearing** it modulates — `(op {is_operator:true})-[:mitigated_by]->(m)` — so effective weight is `w_eff = w × m`, `m` a signed modulator whose neutral is exactly `1.0` (§3.9).
+- **Points** — the logic: `statement` is the only extraction point kind. Points connect to the state they argue about (`aboutObject`); the `IMPL`/`NAND`/`coherence` **operators** among them move the object's confidence. A **relevance modifier** is not a peer operator kind: it is a Point attached to an operator bridge whose **bearing** it raises or lowers — so effective weight is `w_eff = w × m`, where `m` is a signed modifier whose neutral is exact `1.0` (§3.9).
 - **Events** — what happened, for context: occurrences AND the **decision-as-event** (`eventKind: decision`). The graph says *"this state is based on these reasons"* — never *"this decision was made because of these reasons"*. Decisions stay a timeline, never first-class Points.
 
-⛔ **`m` reads the mitigation's own confidence, and that is not the same thing as the mitigation contributing confidence.** The mitigation sends no EP message and never enters the operator's potential; it READS its own EP confidence as an **attenuation scale** on its declared effect (`ε = clamp(2 × confidence, 0, 1)`, so an untouched 0.5 gives the full effect, a doubted premise pulls it toward neutral, and a refuted one to exactly 1.0). The mitigation's Beta prior says how much the REASON is believed; `m` says how much of the declared modulation that belief licenses. Neither is fused into the other, and a boost can never be manufactured out of the reason's confidence alone.
+**`m` reads the relevance modifier's own confidence to raise or lower the link's weight, rather than pushing confidence onto the linked claims directly.** A relevance modifier Point only raises (`> 1.0`) or lowers (`< 1.0`) the link's weight and does not count as one of the link's claim endpoints; its own confidence scales how much of its declared modification applies across `[0, 1]` (`0.0` disproven ⇒ exact neutral `1.0`; `0.5` unargued ⇒ partial effect; higher confidence ⇒ stronger effect up to the declared grade). The modifier Point's prior expresses belief in the reason itself; `m` expresses how much relevance adjustment that belief licenses.
 
 **What the extractor emits is an inventory of LAYERS, not point kinds:** `statement` Points, `:Event` nodes, `:Object` nodes, `:Subject` nodes and `:Source` nodes (a document is a `:Source`, §4.4), plus the lifecycle writes on Objects.
 
@@ -79,7 +79,7 @@ The record is three layers, and confidence is derived, never stored on the state
 
 | Edge | Type | Confidence | Example |
 |------|------|-----------|---------|
-| performs / produces / uses / authoredBy / ownedBy / memberOf / managedBy | **Structural** (plain) | None (factual) | (:Subject "Daniel")-[performs]->(:Event), (:Object "Customer Profile")-[ownedBy]->(:Subject "Daniel") |
+| performs / produces / access (alias uses) / authoredBy / ownedBy / memberOf / managedBy | **Structural** (plain) | None (factual) | (:Subject "Daniel")-[performs]->(:Event), (:Object "Customer Profile")-[ownedBy]->(:Subject "Daniel") |
 | Any of `:Point`/`:Subject`/`:Object`/`:Event` ↔ same | **Epistemic** (operator) | EP confidence | (Event:deployFailed)-[NAND]->(Point:"deploy succeeded") · (Point:"argument for X")-[IMPL]->(Event:decision-on-X) |
 
 **Principle:** operators connect epistemic targets (any of the four labels); `:Subject`/`:Object` may **also** connect via plain structural edges. Evaluations of subjects (expertise, reliability) are Statements (Points) with EP confidence — not edges; reputation is derived at query time. **`confidence` is EP's OUTPUT, not an input** — EP seeds from its own priors (`ep_alpha`/`ep_beta`) and overwrites `n.confidence` on every run; a caller who writes `confidence` asserts nothing about belief.
@@ -94,7 +94,8 @@ The record is three layers, and confidence is derived, never stored on the state
 |-----------|-----------|-----------|-------------|--------------------|---------|
 | `IMPL` | `:Point`/`:Subject`/`:Object`/`:Event` → same | recorded per write — `->`, `<-`, `<->` or `-` | N-ary | Epistemic (EP confidence) | A supports/implies B. |
 | `NAND` | `:Point`/`:Subject`/`:Object`/`:Event` → same | recorded per write — `->`, `<-`, `<->` or `-` | N-ary | Epistemic (EP confidence) | A contradicts B — "A and B can't both be true". `mutuallyExclusive` records `<->`; `refutes` records `->` (the directed attack: the attacker's truth penalises the target, no back-pressure). |
-| `hasPart` | Point → Point | `<->` (composition) | N-ary | Structural via operator label | A contains B (parts/whole cascade). |
+| `coherence` | `:Point`/`:Subject`/`:Object`/`:Event` → same | recorded per write — `->`, `<-`, `<->` or `-` | N-ary | Epistemic (EP confidence) | Necessary condition or mutual dependency (§8). `hasPart` and `dependsOn` route to `coherence` with `<-` (requirement → dependent); `coherence` with `<->` models mutual dependency. |
+| `hasPart` | Point → Point | `<-` (composition; requirement → dependent) | N-ary | Structural via `coherence` operator (`hasPart` semantics) | A contains B; routes to `coherence` with `<-` (parts/whole dependency, §8). |
 | `CORRECTS` | Point → Point | unidirectional | 1→1 | — | New point **corrects/replaces** an outdated point — the shared structural replacement marker of supersession and invalidation (§4.7 ‡). Marks the target `outdated: true`. |
 
 **Supersession and invalidation share `CORRECTS`.** `supersede_point(old, new)` marks old `outdated:true`, creates `(new)-[:CORRECTS]->(old)`, and disposes of old's edges; `invalidate_point(id, corrected_by)` does the same but transfers no edges, so the old point retains only the CORRECTS edge as provenance. Only `status='superseded'` separates the two.
@@ -131,7 +132,12 @@ Per-type edges (chosen over a single polymorphic edge — matrix-per-type archit
 | `aboutDocument` | Event → **Source** | unidirectional | many→many | `schema:about` (typed) | What document this Event is about. **A distinct predicate from `aboutSource`** — `aboutDocument` is snapshot-derivable and is rebuilt at the old point on replay; `aboutSource` is deliberately excluded and never resurrects. |
 | `aboutSource` | Point/Event → Source | unidirectional | many→many | `schema:about` (typed) | What Source this describes (e.g. an evaluation of a source). May coexist with `extractedFrom`. **Not snapshot-derivable by design.** |
 | `aboutAction` | Point → Point (legacy) | unidirectional | many→many | `schema:about` (typed) | Legacy predicate retained for historical Action edges (Action is no longer an entity type). No automatic producer. |
-| `TAGGED` | Point → Tag | unidirectional | many→many | `schema:keywords` | Free-form label on a Point. Tags are `:Tag` nodes (`objectKind: tag`) shared across Points via MERGE. **A user-authored Tag is first-class DATA, not a derived label** — durable Point content that survives rebuild. The Point's own `tags` property is the source; the `TAGGED` half is snapshot-derivable from it. A LIST of names drives the edge half; a truthy non-list is stored verbatim and gets no edges. |
+| `TAGGED` | Point / Subject / Object / Event / Source → Concept (legacy: Tag) | unidirectional | many→many | `schema:keywords` / `dcterms:subject` | Topic concept link in a `topic`-role `ConceptScheme`. Reads expand downward over `BROADER*` and symmetric `EXACT_MATCH` without traversing upward or across `RELATED`. Legacy `:Tag` nodes remain snapshot-derivable during transition. |
+| `HAS_KIND` | Point / Subject / Object / Event / Source → Concept | unidirectional | many→one | `rdf:type` / `dcterms:type` | Links an entity to its type `:Concept` inside a `kind`-role `ConceptScheme`, mirrored by `kindConceptId`. Taxonomy-only and EP-inert. |
+| `HAS_GENRE` | Source (`document`) → Concept | unidirectional | many→one | `dcterms:format` / `bibo:Document` | Links a document `:Source` to its genre `:Concept` inside `core:documentGenres`, mirrored by `genreConceptId`. Separate from `HAS_KIND` (`sourceKind`). |
+| `BROADER` | Concept → Concept | unidirectional (DAG, acyclic) | many→many | `skos:broader` | Child concept specializes parent concept. Upward inheritance for membership and `behavior` resolution; downward (`narrower*`) ONLY for read filtering. Strictly EP-inert. |
+| `RELATED` | Concept ↔ Concept | symmetric | many→many | `skos:related` | Associative semantic link between concepts (e.g., `core:rule` ↔ `core:standard`). Strictly EP-inert and expansion-inert (never widens read filters or inheritance). |
+| `EXACT_MATCH` | Concept ↔ Concept | symmetric | many→many | `skos:exactMatch` | Identity equivalence between two concepts across packs or schemes (e.g., `dev:issue` ↔ `pm:issue`). Bidirectional in read filters and membership. Strictly EP-inert. |
 
 > **`about*` endpoint rules:** a `:Source` does not carry `aboutSubject`, `aboutObject`, or `aboutEvent` — what a source's contents are about is carried by the nodes extracted from it. Events do not describe other Events (`aboutEvent` has Event as target only).
 >
@@ -175,13 +181,13 @@ Connector entities (GitHub/Linear/Slack) get Source nodes at the projection chok
 | Predicate | From → To | Direction | Cardinality | Standard alignment | Meaning |
 |-----------|-----------|-----------|-------------|--------------------|---------|
 | `performs` | Subject → Event | unidirectional | N-ary | **`schema:agent` inverse** (we go Agent→Activity) | X **did** this. |
-| `produces` | **any → Object or Point** | unidirectional | 1→many | `schema:result` / `prov:wasGeneratedBy` inverse | Output artifact the source created — an Object, or a decision Point (`humanApproval`, §3.8). Event→artifact is the encouraged pattern, not a restriction. |
-| `uses` | Event → Object | unidirectional | N-ary | **`prov:used`** (direction-identical) / `schema:instrument` | Input the event consumed — **including the mechanism** (skill/tool/workflow Object) that produced the output. The actor who performed the event is a Subject, not a mechanism Object. |
+| `produces` | **any → Object or Point** | unidirectional | 1→many | `schema:result` / `prov:wasGeneratedBy` inverse | Output artifact the source created — an Object, or a decision Point (`humanApproval`, §3.8). Event→artifact is the encouraged pattern, not a restriction. ⚠️ This STRUCTURAL Event→artifact row is a separate layer from the Layer-2 meaning `produces` (§8 records that meaning `<-`, target→source) — the two do not conflict (§8, `causes` row). |
+| `uses` (alias of `access(read)`) | Event → Object | unidirectional | N-ary | **`prov:used`** (direction-identical) / `schema:instrument` | Input the event consumed — **including the mechanism** (skill/tool/workflow Object) that produced the output. `uses` is an ALIAS of `access(read)`: writers normalise it to the `access` edge (with implicit `read`), never a separate `:uses` edge. The actor who performed the event is a Subject, not a mechanism Object. |
 | `wasDerivedFrom` | Object → Object | unidirectional | N-ary | `prov:wasDerivedFrom` | Entity derivation (distinct from Source provenance). |
 
-> **One edge, two names:** `uses` = `prov:used` (present tense in our vocabulary, past in PROV's). `produces` = `schema:result`; `prov:wasGeneratedBy` names the reverse.
+> **One edge, two names:** `uses` = `prov:used` (present tense in our vocabulary, past in PROV's); it is stored as the alias target `access(read)` (`(Event)-[:access]->(Object)`), never a second `:uses` edge. `produces` = `schema:result`; `prov:wasGeneratedBy` names the reverse.
 >
-> **Mechanism provenance ("how was it produced"):** the producing mechanism is a first-class Object linked via `uses` — `(Event)-[:uses]->(Object {objectKind: skill|tool|workflow})` — so it is searchable and shared. The **agent** that performed the event is the Subject on `performs`, the asserting identity. Mechanism *specifics* (version, model, config, pipeline hash) live in the immutable event-log record, reachable via the Event's `eventId`, and are not materialised as per-event nodes.
+> **Mechanism provenance ("how was it produced"):** the producing mechanism is a first-class Object linked via `access` (the `uses` alias maps to `access(read)`) — `(Event)-[:access]->(Object {objectKind: skill|tool|workflow})` — so it is searchable and shared. The **agent** that performed the event is the Subject on `performs`, the asserting identity. Mechanism *specifics* (version, model, config, pipeline hash) live in the immutable event-log record, reachable via the Event's `eventId`, and are not materialised as per-event nodes.
 
 ### §3.6 Subject ↔ Subject (Organisational)
 
@@ -205,24 +211,24 @@ Connector entities (GitHub/Linear/Slack) get Source nodes at the projection chok
 |-----------|-----------|-----------|-------------|--------------------|---------|
 | `performs` (in) | Subject → Event | unidirectional | N-ary | `schema:agent` inverse | Actor — who did it. |
 | `produces` | **any → Object or Point** | unidirectional | 1→many | `schema:result` | Output artifact — an Object, or a decision Point (§3.5). |
-| `uses` | Event → Object | unidirectional | N-ary | `prov:used` | Input consumed. |
+| `uses` (alias of `access(read)`) | Event → Object | unidirectional | N-ary | `prov:used` | Input consumed; stored as the `access` edge (alias), never a separate `:uses` edge. |
 | `nextEvent` | Event → Event | unidirectional | 1→1 | — | Sequencing (Graphiti NextEpisode equivalent). |
 | `IMPL`/`NAND` | `:Point`/`:Subject`/`:Object`/`:Event` → same | recorded per write | N-ary | Epistemic | Outcome influence on belief. |
 
-> **The canonical Event→Point pattern (`humanApproval`):** a human approval of a planning artifact is an Event (`eventKind: humanApproval`) plus a decision Point (`pointKind: humanApproval`). The Event carries occurrence provenance (approver `performs`, artifact `uses`, claim `aboutPoint`, decision `produces`); the decision Point seeds the grounding a-vector and receives an EP evidence prior `Beta(10,1)` so dependent claims strengthen. Fan-out is `-[:IMPL {direction: "unidirectional", label: "approvedBy"}]->` per approved claim — deliberately unidirectional so claim weakness never back-propagates into the approval. No stored `approved` status on Objects: approval is derived from the event stream at query time.
+> **The canonical Event→Point pattern (`humanApproval`):** a human approval of a planning artifact is an Event (`eventKind: humanApproval`) plus a decision Point (`pointKind: humanApproval`). The Event carries occurrence provenance (approver `performs`, artifact `access` — the `uses` alias, claim `aboutPoint`, decision `produces`); the decision Point seeds the grounding a-vector and receives an EP evidence prior `Beta(10,1)` so dependent claims strengthen. Fan-out is `-[:IMPL {direction: "unidirectional", label: "approvedBy"}]->` per approved claim — deliberately unidirectional so claim weakness never back-propagates into the approval. No stored `approved` status on Objects: approval is derived from the event stream at query time.
 
 ### §3.9 Valid Predicate Vocabulary (code)
 
 All structural edges must use one of (enforced in `_create_edge`):
 
 ```text
-performs, produces, uses, authoredBy, ownedBy, managedBy,
+performs, produces, access, authoredBy, ownedBy, managedBy,
 hasMember, holdsRole, memberOf, reportsTo,
 participatesIn, hasPart, related, dependsOn, references,
 wasDerivedFrom, consideredIn, selectedIn
 ```
 
-**Vocabulary-only edges** (valid predicates with zero producers): `reportsTo` (org hierarchy), `dependsOn` (pack-declared, used for kind expansion), and `related`. All remain valid for `create_edge()`.
+**Vocabulary-only edges** (valid predicates with zero producers): `reportsTo` (org hierarchy), `dependsOn` (pack-declared, used for kind expansion), and `related`. All remain valid for `create_edge()`. `uses` is accepted as an alias of `access(read)` and normalised to `access` on write (#15674).
 
 **`consideredIn` and `selectedIn` are the two decision predicates, and they are a PAIR.** `(entity)-[:consideredIn]->(:Event)` is the decision's MENU — one edge per option it weighed. `(entity)-[:selectedIn]->(:Event)` is its SELECTION — one edge per option it chose, so zero (concluded without choosing) and several (a pool that ratified more than one) are both ordinary. Both point AT the decision, both are plain edges with no properties, and neither carries a role: the role (`considered` / `selected` / `rejected`) is DERIVED from the two edges plus `endedAt`, never stored. A selection writes the menu edge when it is missing, and recording a selection CONCLUDES the decision, stamping `endedAt` when unset.
 
@@ -230,16 +236,19 @@ wasDerivedFrom, consideredIn, selectedIn
 
 **It carries no epistemic weight, by decision (#5025, owner ruling).** Nothing that computes confidence may read it: it must not be traversed when support is propagated, and it must not be traversed when the system weighs source trust. Its symmetry, non-transitivity and hierarchy-disjointness follow the SKOS Reference, and they are **declared, not machine-enforced** — `create_edge` applies no logic for `related`. On supersession and replay, `related` is neither transferred nor resurrected (absent from both `DERIVABLE_STRUCTURAL_RELS` and `SUPERSEDE_STRUCTURAL_RELS`). Where relevance is expressed, it is on the **operator** (an IMPL/NAND attached to the operator's node), matching the AIF `RA-node` shape — illustrative, not authoritative. Plain support or contradiction between two claims may also be an operator-less direct `IMPL`/`NAND` edge (§8).
 
-**`mitigated_by`** is written only by `mitigate_operator`: `(op:Point {is_operator:true})-[:mitigated_by]->(m:Point)`, with the mitigation Point back-linking `-[:IMPL]->` the operator. A mitigation edge from a non-operator violates the ontology — no EP factor reads it, so such an edge is dead structure, and generic `create_edge` cannot write the predicate (its allowlist is the set above).
+**Relevance modifiers** attach only to operators (`(op:Point {is_operator:true})-[:mitigated_by]->(m:Point)`): attaching a relevance modifier to a non-operator violates the ontology, and generic `create_edge` cannot write it.
 
-**Modulator semantics — a mitigation is a signed modulator of the operator's relevance:** `w_eff = w × m`, with baseline **`m = 1.0` EXACTLY neutral**, `m < 1` lowering the link's relevance and `m > 1` raising it.
+**Relevance modifier semantics — a signed modifier of an operator's bearing:** `w_eff = w × m`, with baseline **`m = 1.0` exact neutral**, `m < 1` lowering the link's relevance and `m > 1` raising it.
 
 ```text
 charge='decrease'   slight ×0.80 · moderate ×0.625 · strong ×0.50 · decisive ×0.10
 charge='increase'   slight ×1.25 · moderate ×1.60  · strong ×2.00 · decisive — REFUSED
 ```
 
-The declared pair is stored as `mitigation_charge` / `mitigation_magnitude`; the ladder is GEOMETRIC, so equal grades are equal and opposite in log space (±0.223 / ±0.470 / ±0.693). The extremes are asymmetric on purpose: relevance has a floor (zero bearing) and no ceiling above "fully bearing", so `increase × decisive` has **no valid cell** and the write doors refuse it. The effect is applied AFTER the structural derivation and its clamp, then re-clamped to the band-expanded ceiling. Several mitigations on one operator never stack: the strongest DISPLACEMENT (`max |ln m|`) governs, and on a tie the down side wins. An undeclared `mitigate` write defaults to `decrease × moderate` (`×0.625`). A new write declaring a `charge` + `magnitude` pair also stores `mitigation_strength` as its derived down-only projection so a strength-only reader never mistakes a boost for a dampening. Legacy `mitigation_strength` rows read as `decrease` at the nearest ladder step (`s ≤ 0.293 ⇒ slight`, `≤ 0.441 ⇒ moderate`, else `strong`, never `decisive`), keep the raw number as `legacy_strength`, and receive the same confidence-attenuation scale `ε = clamp(2 × confidence, 0, 1)` as declared pairs (§2). The declaration is not how true the reason is and is never fused into the mitigation Point's own Beta prior.
+- **Geometric symmetry & extremes:** Equal grades are reciprocals in log space (`±0.223 / ±0.470 / ±0.693`). Relevance has a floor (zero bearing) and no ceiling above fully bearing, so `increase × decisive` has no valid cell and is refused at write doors. Undeclared writes default to `decrease × moderate`.
+- **Multiplicity & symmetric cancellation:** An operator may carry multiple distinct live relevance modifiers (both increasing and decreasing relevance). Opposing relevance modifiers combine symmetrically in log space so equally strong "more relevant" and "less relevant" arguments cancel cleanly to neutral (`1.0`). Stacking in the same direction is smoothly bounded within `[0.10, 2.00]`.
+- **Confidence scaling:** Each relevance modifier's effective adjustment scales smoothly with its own EP confidence across `[0, 1]` (§2). A fresh unsourced relevance modifier Point starts at the universal `50%` neutral default (§5); its declared grade adjusts the operator's weight and is never fused into the modifier Point's own prior.
+- **Ordering:** The combined modifier is applied after structural weight derivation and its clamp, then bounded by the modifier-expanded range.
 
 ---
 
@@ -260,6 +269,7 @@ The slots shared across entity types, stated once here instead of repeated per t
 | `expiredAt` | Point, Subject, Object, Source *(Event declares none)* | — | ISO8601 | — | **Transaction-time end** — when our record stopped being current (termination), not why (§4.7). |
 | `supersededAt` / `supersededBy` | Object, Subject *(Point carries `status='superseded'`)* | — | ISO8601 / string | — | **Supersession** — a third, separate fact: when it was replaced, and by what successor name (§4.7). Absent on non-superseded entities. |
 | `updatedAt` | Point, Subject, Object, Source | ✅ Point | ISO8601 | `dc:modified` | Last write; on a Source, the last version transition. |
+| `kindConceptId` | Point, Subject, Object, Event, Source | — | string (`cpt_*`) | `dcterms:type` | Resolved SKOS type `:Concept` ID paired with `HAS_KIND`, stored beside the string `<entity>Kind` property for read parity and downward taxonomy expansion (§4.9, §6). |
 | `is_episodic` | Point, Event, Source | — | bool | — | Quota-exemption discriminator for episodic records. |
 | `goalState` | Point, Object | — | enum | — | A goal's **achievement** state — closed vocabulary `met`, `active`, `blocked`, `unmet`, `superseded`, `abandoned` — validated at the SDK write boundary. A **separate axis** from `status`: `status` says whether the goal is promoted for use, `goalState` says whether it is met. The two endings align with `status` (`abandoned` ↔ `deprecated`, `superseded` ↔ `superseded`); **a write whose ending disagrees with `status` is refused**. `None` clears. Only meaningful on `goal`/`target`/`strategy`/`plan`. |
 
@@ -382,7 +392,8 @@ A decision is **finished** when `endedAt` is set and **concluded** when it is fi
 | `updatedAt` | ISO8601 | — | `dc:modified` | Last version transition. Journalled: a hash transition emits a `SourceVersioned` record carrying `previousContentHash` and the recorded instant, and the fold reads that instant — never the replay clock. |
 | `validFrom` / `validTo` | ISO8601 | — | `prov:generatedAtTime` / `prov:invalidatedAtTime` | **The CURRENT version's valid-time window** — when the content held in the world (§4.7). `validFrom` is written on the create/upsert path only, through the same hash-diff gate as `version`/`updatedAt`: a create, a stub completion, or a real transition, never a no-op re-check. A version has no content-side date of its own, which is why the observation instant is definitional here. **Absent means an open/unbounded start** — the replay never stamps one. `validTo` is a JOURNAL fact, not a node property: the node holds the current version whose window is open, so the prior version's close lives on the `SourceVersioned` record as `previousValidTo`. A `:Source` removal path, which would set the node's `validTo`, does not exist yet. |
 | `expiredAt` | ISO8601 | — | — | Transaction-time expiry — when our record of this version stopped being current (§4.7). Still unwritten: no `:Source` removal path exists, and the field's meaning is exactly what that removal decision owns. A version transition does NOT set it — the window fact is `validTo`/`previousValidTo`. |
-| `documentKind` | string | — | `bibo:Document` subclasses | **Genre**, when `sourceKind: document` — the core vocabulary is in §5. Distinct from `sourceKind` (§4.4). |
+| `documentKind` | string | — | `bibo:Document` subclasses | **Genre**, when `sourceKind: document` — the core vocabulary is in §5. Distinct from `sourceKind` (§4.4). Paired with `genreConceptId` (`HAS_GENRE` → `core:documentGenres` Concept). |
+| `genreConceptId` | string (`cpt_*`) | — | — | Resolved SKOS genre `:Concept` ID inside `core:documentGenres` when `sourceKind: document` (distinct from `kindConceptId`). |
 | `format` | string | — | `dc:format` | Storage format (markdown, jsonl, yaml, cypher). |
 | `externalId` | string | — | `dc:identifier` (external) | System-of-record ID (Slack ts, GitHub issue #). |
 | `sourceDate` | ISO8601 | — | `dc:date` | Evidence-age clock for recency decay (falls back to `ingestedAt`, the pipeline-arrival proxy). |
@@ -538,16 +549,51 @@ The **`:Session`** node is the capture container: the durable record of one capt
 
 ---
 
+### §4.9 ConceptScheme and Concept (SKOS Taxonomy Carriers)
+
+First-class SKOS taxonomy metadata lives as `:ConceptScheme` and `:Concept` nodes in the graph alongside the five entity types. Taxonomy nodes and edges define classification, hierarchy, and topic organization; they carry no epistemic posterior (`ep_alpha`/`ep_beta`) and never participate in EP confidence propagation.
+
+**`:ConceptScheme`**
+
+| Field | Type | Required | Standard | Meaning |
+|-------|------|----------|----------|---------|
+| `id` | string | ✅ | `dc:identifier` | Deterministic `cs_<slug>` for core schemes, or generated ID. |
+| `slug` | string | ✅ | — | Unique scheme slug (e.g., `core:objectTypes`, `core:subjectTypes`, `core:pointTypes`, `core:eventTypes`, `core:sourceTypes`, `core:documentGenres`, or topic scheme slug). |
+| `role` | enum: `kind` \| `topic` | ✅ | — | `kind` = type/genre schemes backing `HAS_KIND`/`HAS_GENRE`; `topic` = subject/tag schemes backing `TAGGED`. |
+| `governanceMode` | enum: `open` \| `governed` \| `locked` | ✅ | — | Controls runtime Concept/link mutations: `open` (default for topic schemes — free runtime creates/links), `governed` (core type schemes — runtime may add narrower leaf Concepts under live parents with empty `behavior`, never alter core/pack Concepts or `behavior`), `locked` (admin/pack-only writes). |
+| `title` | string | ✅ | `dcterms:title` | Human-readable scheme title. |
+| `description` | string | — | `dcterms:description` | Scheme scope description. |
+
+**`:Concept`**
+
+| Field | Type | Required | Standard | Meaning |
+|-------|------|----------|----------|---------|
+| `id` | string | ✅ | `dc:identifier` | Deterministic `cpt_<sha256[:16]>` over `(schemeSlug, slug)` for `core`/`pack`/`admin` origins; ULID for `runtime` origin. |
+| `schemeId` | string | ✅ | `skos:inScheme` | Owning `:ConceptScheme.id`. |
+| `slug` | string | ✅ | — | Canonical slug (`core:<kind>` or `<namespace>:<kind>` for `kind` schemes; normalized tag slug for `topic` schemes). |
+| `prefLabel` | string | ✅ | `skos:prefLabel` | Canonical human display label (unique per scheme for live concepts). |
+| `altLabels` | list[string] | — | `skos:altLabel` | Alternative labels, classifier synonyms, and read-only legacy spelling aliases (`agent-ops:rule`, `dev:requirement`, `dev:deployment`, `product-strategy:architecture`). |
+| `definition` | string | — | `skos:definition` | Formal definition of what the concept represents (prompt material for extraction). |
+| `scopeNote` | string | — | `skos:scopeNote` | Usage boundary and disambiguation note vs sibling concepts. |
+| `status` | enum: `live` \| `deprecated` \| `superseded` | ✅ | `pav:status` | Concept lifecycle. `superseded` records `supersededBy` pointing to the replacement concept ID and resolves deterministically via `CONCEPT_SUPERSEDED` traversal. `deprecated` concepts remain readable/resolvable for historical data but are excluded from active extraction menus. |
+| `supersededBy` | string (`cpt_*`) | — | `dcterms:isReplacedBy` | Successor Concept ID when `status = 'superseded'`. |
+| `origin` | enum: `core` \| `pack` \| `admin` \| `runtime` | ✅ | — | Authority level that created the concept. |
+| `behavior` | JSON map | — | — | Pack/admin-only operational hooks (`pipeline`, `folds`, `values`, `credibilityTier`, `enforcement`, `examples`, `nearMisses`, `extractable`, `storeAs`). Empty `{}` for `runtime` concepts; effective behavior inherits along single-valued `BROADER` paths and fails closed if multi-parent behaviors conflict. |
+
+---
+
 ## §5. Core Kind Vocabulary
+
+All core entity kinds and document genres are represented as governed `:Concept` nodes in six core Type Schemes (`schemeRole: kind`, `governanceMode: governed`): `core:objectTypes` (`core:Object`), `core:subjectTypes` (`core:Subject`), `core:pointTypes` (`core:Point`), `core:eventTypes` (`core:Event`), `core:sourceTypes` (`core:Source`), and `core:documentGenres` (`core:Document`).
 
 ### Point Kind Vocabulary (core)
 
 ```text
-statement    # the LOGIC layer — THE extraction write kind (state-centric)
-decision, vision, strategy, plan, goal, target, observation, hypothesis, humanApproval, event   # LEGACY write kinds (write-compat only)
+statement    # the LOGIC layer — THE live extraction write kind (state-centric)
+decision, vision, strategy, plan, goal, target, observation, hypothesis, humanApproval, event   # LEGACY write kinds (write-compat only; deprecated in core:pointTypes)
 ```
 
-> **State-centric alignment:** Points are the LOGIC layer only, and the logic is one kind: **`statement`** — the asserted belief. `hypothesis` is folded into confidence semantics (a conjecture is a low-confidence statement); `observation` is removed. `decision`/`humanApproval` are TIMELINE kinds → Event nodes; `vision`/`strategy`/`plan`/`goal`/`target` are STATE kinds → Object kinds; `event` is removed (episodic records are Event nodes with eventKind `occurrence`/`turn`). The legacy kinds remain valid write kinds for compatibility; extraction emits `statement` only.
+> **State-centric alignment:** Points are the LOGIC layer only, and the logic has one live SKOS Concept in `core:pointTypes`: **`core:statement`** — the asserted belief. `hypothesis` is folded into confidence semantics (a conjecture is a low-confidence statement); `observation`, `vision`, `goal`, `plan`, `strategy`, `target`, and `decision` carry `status: deprecated` in `core:pointTypes` (archived from active extraction menus while remaining readable for historical graphs); `humanApproval`/`decision` are TIMELINE kinds → Event nodes; `vision`/`strategy`/`plan`/`goal`/`target` are STATE kinds → Object kinds; `event` is removed (episodic records are Event nodes with eventKind `occurrence`/`turn`).
 >
 > **The point↔object and point↔event kind overlap is CORRECT, not compatibility residue.** Four kinds sit in BOTH the point and object sets — `goal`, `plan`, `strategy`, `target` — and `decision` and `humanApproval` sit in both the point and event sets. Confidence (EP) propagates across `:Point`, `:Subject`, `:Object` and `:Event`, so a belief written as an Object or Event is genuinely epistemic and must propagate. Do NOT clean up the overlap as legacy — it is the layer split being unwound. The *operator* node itself stays `:Point {is_operator:true}`; only its children and targets may be any of the four labels.
 >
@@ -574,16 +620,26 @@ outcome                         # the REALISED end state — what actually chang
                                 # (one measurement: a number, not a change). You can move an
                                 # indicator WITHOUT an outcome, which is why business
                                 # architecture keeps the word.
+                                # Rule (#15674, owner decision 2026-12-10): an outcome may
+                                # match a goal or diverge widely from it (positive or negative).
+                                # When a pre-stated `goal` is reached, update its status
+                                # (`goalState: met`) AND record an `outcome` as the realised
+                                # result, linked to the goal or Event that brought it about when
+                                # applicable — a goal's status alone is not a substitute for an
+                                # outcome. Output is the direct thing produced (carried by the
+                                # `produces` edge), distinct from the realised outcome.
 rule                            # an atomic, durable operational directive or invariant
                                 # governing how people, teams, or systems act (distinct from
                                 # `core:standard`, which is a formalized specification or
-                                # benchmark). Encompasses principles and actionable policy
-                                # clauses.
+                                # benchmark). Direct child of `core:Object`, linked `RELATED`
+                                # to `core:standard`. Carries `agent-ops:rule` as read alias.
 ```
 
-> **Problem family:** `Problem` = a deviation between actual and desired state (anchored in a core `standard`, SLO/target, or declared need). Packs subclass it (`dev:bug` — code deviates from expected behavior; `dev:incident` — a service deviates from its SLO/standard; `product-strategy:customerProblem` — an unmet customer need) and `risk` is its potential form — a dev `risk` POINT (claim) that a problem may occur; when the problem materializes, the claim point is superseded/deprecated and the materialized `bug`/`incident` Object carries the state (Point supersession is Point→Point; Object creation is separate).
+> **Additional `core:objectTypes` SKOS concepts:** `core:budget` (`broader: core:Object` — spending envelope, cost cap, or financial allocation) lives in `core:objectTypes` alongside the canonical object kinds above. `core:tag` carries `status: deprecated` in `core:objectTypes` (superseded by Topic Concepts, §3.2 / §4.9).
 >
-> **State kinds:** `strategy`/`plan`/`goal`/`target` are STATE objects (superseded when a new commitment lands — the old strategy is deprecated, the new one promoted). The four `product-strategy` option/state kinds (`useCase`, `userJourney`, `jobToBeDone`, `valueProposition`) are pack objectKinds, declared in `packs/*/manifest.yaml` (§9), so they are not listed in this block. They carry an Object `status` and derived confidence (§11), never an `ep_alpha`/`ep_beta` of their own.
+> **Problem family:** `Problem` = a deviation between actual and desired state (anchored in a core `standard`, SLO/target, or declared need). Packs subclass it via SKOS `BROADER` (`dev:bug`, `dev:technicalDebt`, `product-strategy:customerProblem`), while `dev:incident` and `dev:risk` live directly under `core:Object` (related to defects via `causes`, not subtypes of `Problem`). `core:rule` likewise sits directly under `core:Object` (`RELATED` to `core:standard`, not `BROADER`).
+>
+> **State kinds:** `strategy`/`plan`/`goal`/`target` are STATE objects (superseded when a new commitment lands — the old strategy is deprecated, the new one promoted). The `product-strategy` option/state kinds (`useCase`, `userJourney`, `jobToBeDone`, `valueProposition`, `feature`, `requirement`, `component`, `interface`, `market`, `customerSegment`) live in `core:objectTypes` via `packs/product-strategy/manifest.yaml`, while `product-strategy:customer` and `product-strategy:competitor` live in `core:subjectTypes` under `core:Subject`. Object kinds carry an Object `status` and derived confidence (§11), never an `ep_alpha`/`ep_beta` of their own.
 >
 > **The commitment-state kinds carry two orthogonal fields.** `status` is the claim **lifecycle** (§4.0) — whether the node is promoted for use. `goalState` is the goal's **achievement** state — the closed vocabulary in §4.0. `guideline` is **not** an achievement: whether a goal is directional is a question about **priority**, which has no design yet. The two must not be conflated: a goal that reads `status='met'` is a lifecycle violation, and `goalState` is never `draft`/`live`. Because a **draft Point that is only ever a TARGET is EP-inert** while convergence is still reported, a `goal`-kind **Point** created without an explicit status is **born live** — a goal that can never influence a verdict must not be creatable by default. The canonical representation of a goal remains an **Object**; the born-live rule is the legacy-Point-leg safety net.
 >
@@ -640,6 +696,8 @@ T0 (meta-analysis), T1 (peer-reviewed), T2 (expert), T3 (anecdotal), T4 (unverif
 ```
 
 > `sourceKind` is the extensible source TYPE vocabulary — pack-declared kinds resolve to a tier ONLY via explicit registration or an explicit `credibilityTier` assignment; **unknown kinds stay neutral** (no inheritance). Connector kinds register explicitly neutral, so connector Source materialization never alters EP inheritance. The Beta-prior mapping (T0=(10,1), T1=(5,1), T2=(3,1), T3=(2,1), T4=(1.1,1)) is the validated model. **Expansion-pack kinds live in the packs, not here.** The meeting-capture kinds (`meeting_transcript` raw/first-hand, `meeting_minutes` structured/mediated) are registered source kinds, both **NEUTRAL** — operational captures sit outside the research-evidence ladder, so they inherit no tier; pack manifests may declare both in `extraction.sourceTypes` (the validator unions the registry). `sourceKind: agentSession` is a registered source-type VALUE (the four-node capture model's session Source carries it). Credibility-tier inheritance is keyed on **sourceKind**.
+>
+> **Universal unsourced default (`50%`):** Every claim, entity, decision option, or relevance modifier Point with no `:Source` and no arguments starts at exact `50%` (`Beta(1, 1)`), with no kind-specific baseline exceptions. The `T0`–`T4` source credibility ladder (`52%`–`91%`) applies strictly to claims backed by real `:Source` nodes, with diminishing returns across multiple sources so quality outweighs quantity.
 
 ### Response-Contract Vocabulary (why-layer)
 
@@ -692,18 +750,26 @@ degraded_reason    timeout | assembly_error | breaker_open      # degradations o
 
 ## §6. Subclass Model
 
-Packs declare subclasses of core kinds via manifest `subclassOf`:
+Packs and governed runtime leaves declare type hierarchies as SKOS `BROADER` edges inside `ontology.concepts` (§9):
 
 ```yaml
-objectKinds:
-  - epic
-  - issue
-subclassOf:
-  epic: Project
-  issue: WorkItem
+ontology:
+  extends: core
+  concepts:
+    - slug: dev:epic
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Epic
+      broader: [core:Project]
+    - slug: dev:issue
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Issue
+      broader: [core:WorkItem]
+      exactMatch: [pm:issue]
 ```
 
-At query time, `expand_kind("Project")` returns `["Project", "dev:epic"]`. Queries filter by `pointKind IN [...expanded...]`.
+Membership/inheritance walks `BROADER` **upward** (`expand_kind("dev:issue")` includes `core:WorkItem` and `core:Object`), while read filters expand **downward only** (`narrower*` plus symmetric `EXACT_MATCH` — a query for `dev:issue` matches `dev:issue` and `pm:issue`, never sibling `pm:card` or parent `core:WorkItem`). Top-level pack document genres remain rootless in `core:documentGenres` (`broader: []`) while subtype genres (such as `dev:deployRunbook` → `dev:runbook`, or `core:spec` / `core:research` / `core:brief` children) anchor via explicit `BROADER`.
 
 **Core subclasses (no pack needed):**
 
@@ -713,20 +779,22 @@ At query time, `expand_kind("Project")` returns `["Project", "dev:epic"]`. Queri
 | Document | **Not a subclass** — a document is a `:Source` (§4.4). Its vocabulary is the `documentKind` genre axis over `sourceKind: document` (§5) |
 | Subject | organization, team, role, legalPerson, naturalPerson, agent |
 
-> No Object subclass has its own metadata table — they inherit Object fields verbatim. A document's fields are a source's fields, and they are in **§4.6**.
+> **SKOS core scheme extensions beyond the core subclass table:** `core:objectTypes` also includes `core:budget` under `core:Object`. `core:documentGenres` defines anchored genre sub-trees (`core:research`, `core:brief`, `core:spec`) alongside standalone document genres. `core:sourceTypes` includes canonical source kinds plus credibility-tier concepts `core:T0`..`core:T4` carrying `behavior.credibilityTier`. No Object subclass has its own metadata table — they inherit Object fields verbatim; a document's fields are a source's fields (§4.6).
 
 ---
 
 ## §7. Equivalence Model
 
-Packs declare equivalences between kinds across packs via `equivalentTo`:
+Packs declare cross-pack or cross-scheme concept identity via SKOS `exactMatch` inside `ontology.concepts` (legacy spellings moved across namespaces live in `altLabels` on the successor Concept, e.g., `dev:requirement` on `product-strategy:requirement` and `product-strategy:architecture`/`architecture` on `product-strategy:component`):
 
 ```yaml
-equivalentTo:
-  issue: [pm:issue]
+- slug: dev:issue
+  scheme: core:objectTypes
+  schemeRole: kind
+  exactMatch: [pm:issue]
 ```
 
-Bidirectional: querying `dev:issue` also returns `pm:issue`, and vice versa.
+`EXACT_MATCH` is bidirectional: querying `dev:issue` also returns `pm:issue`, and vice versa. `RELATED` (e.g., `marketing:audience` ↔ `product-strategy:customerSegment`, `core:rule` ↔ `core:standard`) is purely associative and never widens read filters or inheritance.
 
 ---
 
@@ -736,52 +804,45 @@ A relationship operates on **three layers** — **mechanism + direction** (how i
 
 ### The three epistemic mechanisms — support, attack, coherence
 
-Every epistemic relation between two beliefs is exactly one of three mechanisms. The set is **closed**, and a pair carries **at most one**.
+Every epistemic relation between two beliefs uses one of three closed mechanisms: **support** (`IMPL`), **attack** (`NAND`), and **dependency / coherence** (`coherence`).
 
-| mechanism | asserts | behaviour | one-way | two-way |
+| Mechanism | Asserts | Belief behaviour | One-way (`->` / `<-`) | Two-way (`<->`) |
 |---|---|---|---|---|
-| **support** | this is evidence for that | raises the other where it sits above it, and **lowers it where it sits below** (difference coupling) | A is evidence for B | each is evidence for the other |
-| **attack** | this counts against that | lowers the other, **never raises it** | A counts against B | mutually exclusive |
-| **coherence** | A is a necessary condition for B | an unmet condition propagates **loss** to the dependent; a met one never raises either side | A is necessary for B (A falls ⇒ B falls) | both directions of necessity, priced in the stated order |
+| **support** (`IMPL`) | this is evidence for that | **Lifts only.** Any supporter above `0%` lifts its target (stronger supporters lift more); weakening or disproving a supporter only removes its lift and **never lowers** the target below its baseline. | A supports B | A and B independently reinforce each other |
+| **attack** (`NAND`) | this counts against that | **Lowers only.** Exact symmetric dual of support: any attacker above `0%` lowers its target (stronger attackers lower more); disproving an attacker removes its penalty and **never lifts** the target. Equal support and attack cancel cleanly. | A refutes B | Mutually exclusive (choice sets) |
+| **coherence** (dependency) | this relies on / shares a fate with that | **Neutral at default `50%`** (no penalty for un-attacked dependencies). One-way prerequisite/part pulls the dependent **down** when weakened below `50%` and does not inflate at `≥50%`. Two-way mutual dependency converges neutrally from `50% ↔ 50%` (higher lifts, lower dampens). | Requirement → dependent (`dependsOn`, `hasPart`) | Mutually dependent (shared fate) |
 
-`IMPL` and `NAND` are the first two. **Coherence is the third**, and it is what a necessity meaning (`dependsOn`, `hasPart`) is asking for. Both are still written as `IMPL` on the operator-less direct-edge leg, because a bare edge carries its mechanism as its EDGE TYPE and there are two (`IMPL`, `NAND`); coherence is reachable there as an **operator** (`create_operator(op_type="coherence")`).
+**Direction is the sole flow axis:** `->` flows from source to target, `<-` from target to source, `<->` both ways, and `-` carries no belief transfer. For one-way `coherence`, direction selects which end is the requirement (`->` = first input required for second; `<-` = second input required for first — the direction of `A dependsOn B` and `Whole hasPart Part`).
 
-⛔ **Coherence is not "they move together".** On `phi_coherence` the dependent never rises because of this factor — only a necessary condition failing drags it down, which is the directed asymmetry that makes the third mechanism worth having.
+**Pair coexistence:** Support (`IMPL`) and Attack (`NAND`) on the exact same pair are mutually contradictory and **refused**. Support and Dependency (`coherence`) are orthogonal dimensions and **may coexist on the same pair**, each independently carrying its own relevance modifiers (for example, a key deal can both support a revenue goal and act as a dependency whose downside risk is modified separately).
 
-⛔ **Support can lower, and that is not a bug.** `phi_impl` couples the two beliefs by their difference, so a source sitting BELOW its target pulls the target down. The direction flag decides WHO receives a message, never the sign of the transfer.
-
-**Direction is the only flag:** it says how far an assertion reaches, not what it means. Two-way attack *is* mutual exclusivity; for coherence it selects which input is the necessary condition (`->` = first, `<-` = second).
-
-**Why closed.** Support and coherence agree while everything rises and diverge elsewhere: mutual support inflates a well-evidenced pair (two reports of ONE fact are not two pieces of evidence), coherence does not. Both on one pair silently over-states confidence, and the over-statement is invisible because it looks like strong support. The set is closed so that state is unwritable: `create_operator` and `create_direct_edge` each refuse a MIXED pair — an operator beside a bare edge of the other mechanism, in either write order — over live AND draft operators.
-
-**The residual, stated rather than implied:** two BARE edges of different types on one pair (`:IMPL` beside `:NAND`) are still writable. They do not share a message slot (a slot is keyed to an actual edge), and the cost of leaving them writable is the same one the refusal exists to prevent: two factors pricing one pair with different functional forms. They are retained only because refusing them changes a shape the engine has always allowed. That shape needs the operator-less `relation` route: a connection that carries `operator` writes an OPERATOR on every route, and an operator that shares a **PRICED PAIR** with any existing mechanism — bare or operator — is refused, including through ingest, whose Phase 1 reports the refusal as a `violations` entry instead of raising mid-bundle. "Priced pair" is the unit the FACTOR prices, not the endpoint set: `IMPL` is a STAR (`inputs[0]` → every other input), so its TARGETS never price each other; a `NAND` or `coherence` whose direction flows both ways prices a clique. Not covered here: `EventAPI.add_operator` (IMPL/NAND only, so the third mechanism is unreachable there) and the projection's own edge fold.
+**Mutual exclusion at scale:** A `mutuallyExclusive` choice set reduces to mutual `NAND` for two options and scales fairly across larger sets so adding unargued filler options cannot crush a clearly supported winner below `50%`, while disproven (`0%`) options exert zero drag.
 
 ### Reification rule — when an edge gets an operator
 
-**An edge carries an operator iff it needs mitigation, or is an epistemic support/contradict between epistemic nodes (any of `:Point`, `:Subject`, `:Object`, `:Event`).** The operator node itself is always a `:Point {is_operator:true}`; its children/targets may carry any of the four labels. All other edges stay plain and carry confidence as an edge attribute.
-
-> **OVERRIDES:** the pre-#7813 "Point→Event operators are write-only, no EP propagation" rule — confidence propagates across `:Point`/`:Subject`/`:Object`/`:Event`, so an Event target is epistemic and propagates.
+**An edge carries an operator iff it needs a relevance modifier, or is an epistemic relation (`IMPL`/`NAND`/`coherence`) between epistemic nodes (any of `:Point`, `:Subject`, `:Object`, `:Event`).** The operator node itself is always a `:Point {is_operator:true}`; its children/targets may carry any of the four labels. All other edges stay plain and carry confidence as an edge attribute.
 
 | Edge | Operator? | Confidence |
 |---|---|---|
-| Support / contradict (IMPL/NAND) between epistemic nodes | **Yes** | EP over the IMPL/NAND edge |
-| Any edge needing mitigation (+/− relevance) | **Yes** — mitigations attach to the operator | EP over IMPL/NAND |
-| Structural edge without mitigation (about\*, performs/produces/uses, memberOf/ownedBy, provenance) | **No** — plain edge | confidence edge attribute |
+| Support / attack / dependency (`IMPL`/`NAND`/`coherence`) between epistemic nodes | **Yes** | EP over the operator edge |
+| Any edge carrying a relevance modifier (+/− bearing) | **Yes** — relevance modifiers attach to the operator | EP over the operator edge |
+| Structural edge without relevance modifier (about\*, performs/produces/access, memberOf/ownedBy, provenance) | **No** — plain edge | confidence edge attribute |
 | `related` — the neutral association edge (§3.9) | **No** — plain edge | **none** — evidence-free by construction; no belief path may read it |
+| SKOS taxonomy edges (`HAS_KIND`, `HAS_GENRE`, `TAGGED`, `BROADER`, `RELATED`, `EXACT_MATCH`) | **No** — taxonomy edge | **none** — strictly EP-inert; classification and topic topology never emit or absorb belief confidence |
 
 **Neutral vs structural:** the plain-structural row permits a `confidence` attribute; for `related` that attribute is **not a weight** — the property may exist, and no confidence path reads it — because its neutrality is the point. `extractedFrom` is structural and **does** carry weight, via the Beta prior set on source inheritance. A predicate is neutral only when no read path traverses it.
 
 - **Operator-less propagation:** an IMPL/NAND edge may be direct between any two plain epistemic nodes (no operator); EP propagates over it the same way.
 - **Direction:** four values, **recorded on the write** — `->`, `<-`, `<->`, `-` — on the operator node when present, else on the edge. EP reads the operator first, falling back to the edge.
 - **Direction comes from semantics.** Each semantics value carries a direction and the authoring path resolves and records it; a caller supplies the meaning and need not state a direction. The recorded direction is authoritative, with the basis recorded on the operator (`explicit` / `semantics` / `default`).
-- **Lazy promotion:** a plain edge gains an operator only when mitigation becomes needed.
+- **Lazy promotion:** a plain edge gains an operator only when a relevance modifier becomes needed.
 
-Operator-mediated case (support/contradict, with mitigation anchor):
+Operator-mediated case (support/attack/dependency, with relevance modifier anchor):
 
 ```text
 Semantic:   (Feature) ──[addresses]──→ (CustomerNeed)    ← operator.label
 Epistemic:        ↑ IMPL, confidence: 0.85               ← EP propagation
-Operator:      (op-123)                                   ← mitigation anchor
+Operator:      (op-123)                                   ← relevance modifier anchor
 ```
 
 | Layer | Where | What |
@@ -789,8 +850,8 @@ Operator:      (op-123)                                   ← mitigation anchor
 | **Mechanism + direction** | operator (`IMPL`/`NAND`/`coherence`) + the recorded direction | How it acts, and which way it runs: `->` `<-` `<->` `-` |
 | **Semantics** | `semantics` field | The meaning: `addresses`, `supports`, `mutuallySupportive`, `mutuallyExclusive`, `refutes`, `causes`, `produces`, `hasPart`, `dependsOn`, `transacts`, `related`, `ownedBy`, `managedBy`, `realises`, `serves`, `access` |
 | **Predicate + tags** | `operator.label` | The specific verb: `fixes`, `implements`, `deploysTo`, `bearsOn`… plus an optional free tag/note |
-| Epistemic | IMPL/NAND edges | Confidence via EP (0-1 continuum) |
-| Operator | Point (`is_operator:true`) | Mitigation target |
+| Epistemic | operator / epistemic edges | Confidence via EP (0-1 continuum) |
+| Operator | Point (`is_operator:true`) | Relevance modifier target |
 
 ### The semantics vocabulary (Layer 2)
 
@@ -803,10 +864,10 @@ Operator:      (op-123)                                   ← mitigation anchor
 | `refutes` | NAND | `->` | Negative evidence, one way — the directed attack: the attacker's truth penalizes the target, with no back-pressure. |
 | `mutuallySupportive` | IMPL | `<->` | Each end reinforces the other. |
 | `mutuallyExclusive` | NAND | `<->` | They rule each other out — a mutual restatement. |
-| `hasPart` | IMPL | `<->` | Composition — the whole REQUIRES its parts, so a part failing should lower the whole and a part being present must not inflate it. The mechanism column declares `IMPL` because that is what the bare-edge leg writes, and a bare edge carries its mechanism as its edge TYPE; the mechanism that prices necessity is `coherence`, which exists as an OPERATOR. ⚠️ Do not pair `semantics="hasPart"` with a `coherence` operator and expect silence: the validation disclosure compares the write against THIS map and will (correctly, about the map) report the mismatch. |
+| `hasPart` | `coherence` | `<-` | Composition — the whole requires its parts (`Whole hasPart Part`). Neutral when parts sit at default `50%` or above (never inflates the whole); pulls the whole down when a part is weakened below `50%`. |
 | `causes` | IMPL | `->` | *A brought B about* — **untyped, any kind to any kind**. ⛔ Not the same assertion as `produces`: W3C PROV states that generation does **not** assert a general causal relation. `causes` is the Layer-3-preferred spelling for a happening → the artifact it created, aligned to `schema:result` / `prov:wasGeneratedBy` (§3.8's structural Event→Object `produces` is a separate layer and does not conflict). |
 | `produces` | IMPL | `<-` | **Production, entity → entity** — *the TARGET brought the source into existence.* Direction `<-` because the declared edge is `asset → program` while production runs producer → product. ⛔ Not a rename of `causes`: a produced thing may be unrelated to the producer causally, and a cause need not produce anything. |
-| `dependsOn` | IMPL | `->` | **PREREQUISITE** — *the target must EXIST, or must have HAPPENED, for this to work.* ⛔ Not a generic "needs": provision is `serves` and use is `access`, and this one is requirement. One way: the dependent falls when the prerequisite is absent and is **not** raised by its presence, which is what `coherence` prices. This map declares `IMPL` for bare-edge carriage, and the same caveat as `hasPart` applies when pairing `semantics="dependsOn"` with a `coherence` operator. |
+| `dependsOn` | `coherence` | `<-` | **Prerequisite** — *the target must exist, or must have happened, for this to work* (`A dependsOn B`). Not a generic "needs": provision is `serves` and use is `access`, and this one is requirement. Neutral when the prerequisite sits at default `50%` or above; pulls the dependent down when the prerequisite is weakened below `50%`. |
 | `transacts` | — | `-` | A trade or exchange — association only; no confidence either way. |
 | `related` | — | `-` | The deliberately ambiguous generic association, kept rare. **OVERRIDES:** the common practice of typing every association — a deliberate owner ruling; no belief path reads it. |
 | `ownedBy` / `managedBy` | — | `->` | The core structural rows (§3.6) a pack may name as a relation's meaning. ⚠️ `ownedBy`'s `->` is only the DEFAULT: with its target left open a declaration carries the sense per edge. |
@@ -814,7 +875,7 @@ Operator:      (op-123)                                   ← mitigation anchor
 | `serves` | — | `->` | **Provision, ACTIVE → ACTIVE** — one doer PROVIDES something to another. ⛔ **DIRECTION IS PINNED: the edge is `provider -> consumer`, one edge.** The consumer's dependency is IMPLIED and never written — *"Y serves X"* and *"X dependsOn Y"* are the SAME fact, so `dependsOn` must not be used as the inverse spelling; the write planner refuses a stated `dependsOn` that is the inverse of a stated `serves` over one pair. |
 | `access` | — | `->` | **Use, ACTIVE → PASSIVE** — one doer READS or WRITES a thing, **and REQUIRES a qualifier**: `read` / `write` / `read-write`. The qualifier IS the point — it is the information `dependsOn` silently lost, and a read is a different fact from a write on the same pair. ⛔ An unqualified `access` is REFUSED, not written with a default. **Writable surfaces:** generic bare-edge doors (`link_entities`, `tortoise_create_edge`, onboarding seed surfaces) carry no qualifier slot and **refuse `access` outright**; qualified writes go through the relation record (extraction/narrative) or pack declarations. |
 
-**`realises`, `serves` and `access` are STRUCTURAL** — they say what a connection IS, not which way belief moves — so their Mechanism cell is `—` for the same reason `related`/`transacts`/`ownedBy`/`managedBy` are. That is a decision, not an omission: they describe the operating model (who does what for whom), and pricing them as evidence would make an org chart move beliefs. **The `access` qualifier vocabulary is CLOSED** — `read`, `write`, `read-write` — a second axis BESIDE the meaning, never merged into the predicate spelling; **a qualifier on a meaning that takes none is REFUSED rather than stored as decoration.** **Direction rule — one fact, one edge:** `"X dependsOn Y"` and `"Y serves X"` state the same reality from opposite ends; once both spellings exist, writing both counts the fact twice in retrieval AND in belief propagation.
+**`realises`, `serves` and `access` are STRUCTURAL** — they say what a connection IS, not which way belief moves — so their Mechanism cell is `—` for the same reason `related`/`transacts`/`ownedBy`/`managedBy` are. That is a decision, not an omission: they describe the operating model (who does what for whom), and pricing them as evidence would make an org chart move beliefs. **The `access` qualifier vocabulary is CLOSED** — `read`, `write`, `read-write` — a second axis BESIDE the meaning, never merged into the predicate spelling; **a qualifier on a meaning that takes none is REFUSED rather than stored as decoration.** **Direction rule — one fact, one edge:** `"X dependsOn Y"` and `"Y serves X"` state the same reality from opposite ends; once both spellings exist, writing both counts the fact twice in retrieval AND in belief propagation. **`realises` vs `produces` (`#15674`, owner decision 2026-12-10):** `realises` runs concrete thing → the capability it embodies (`->`), while `produces` runs target→source (`<-`, the target brought the source into existence); `"A realises B"` and `"B produces A"` are ONE fact from opposite ends, so only `realises` is written (when a stated `produces` is the inverse spelling of a planned `realises`, the planner drops it and names the reason). `uses` is an alias of `access(read)`, never a second edge on the same pair (legacy `:uses` records replay as `:access` and a re-upserted Event retires its old `:uses` edge for the pair; a stored graph never replayed or re-captured keeps its old `:uses` edges — no destructive in-place migration in this change).
 
 **Not adopted as core kinds (negative modeling boundaries):**
 
@@ -844,6 +905,8 @@ relations:
     toKind: dev:issue
     nearMisses: [related]
 ```
+
+> **`mechanism` on a pack relation is its CARRIAGE.** A pack relation with `fromKind`/`toKind` must name `IMPL` or `NAND`, because an operator-less direct edge carries its mechanism as its edge type (`IMPL`/`NAND` only). `semantics: hasPart` and `dependsOn` are priced as `coherence` when written as an operator, while the pack declaration still spells the carriable `IMPL`.
 
 #### The goal-measurement spine (`measuredBy` / `hasTarget`) — declared, never free text
 
@@ -895,15 +958,33 @@ version: "0.1.0"
 tier: free
 ontology:
   extends: core
-  objectKinds: [epic, issue, code, bug, incident]
-  subclassOf: {epic: Project, issue: WorkItem, bug: Problem, incident: Problem}
-  equivalentTo: {issue: [pm:issue]}
-  pointKinds: [technicalDebt, risk]
-  documentKinds: [architectureDoc, apiSpec]
-  kindDefs:                     # extractor prompt material
-    epic:
-      description: A large body of work decomposed into issues
-      nearMisses: [issue]
+  concepts:
+    - slug: dev:epic
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Epic
+      definition: A large body of work decomposed into issues
+      broader: [core:Project]
+      behavior:
+        nearMisses: [issue]
+    - slug: dev:issue
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Issue
+      broader: [core:WorkItem]
+      exactMatch: [pm:issue]
+    - slug: dev:technicalDebt
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Technical Debt
+      broader: [core:Problem]
+      behavior:
+        storeAs: claim
+    - slug: dev:architectureDoc
+      scheme: core:documentGenres
+      schemeRole: kind
+      prefLabel: Architecture Doc
+      broader: [core:spec]
   relations:
     - predicate: decomposesInto
       mechanism: IMPL
@@ -926,9 +1007,9 @@ extraction:                     # extraction activation + enforcement
       incident: retry
 ```
 
-> `requirement` is declared once, by `product-strategy`, as an **Object** kind (`subclassOf: requirement: WorkItem`) — it is not a dev point kind. The epistemic claim about a requirement is a separate Point linked to it.
+> `requirement` is declared once, by `product-strategy` (`product-strategy:requirement`, `broader: [core:Object]`), carrying `dev:requirement` in `altLabels` as a read-only legacy spelling alias — it is not a dev point kind. The epistemic claim about a requirement is a separate Point linked to it. Legacy pre-SKOS YAML keys (`objectKinds`, `subclassOf`, `equivalentTo`, `kindDefs`) remain parsed with a deprecation warning for backup/restore compatibility.
 
-Packs are loaded via the pack registry at startup; their kinds extend the core vocabulary and are queryable via `expand_kind` / `equivalentTo`. The manifest is **declarative only — no code executes on load**; connector/tool entrypoints are code references that are allowlisted (starter packs) and rejected on hosted tenant uploads. Authoring guidance: `docs/EXPANSION_PACKS.md` (behavior) + `packs/_template/manifest.yaml` (machine-checkable schema).
+Packs are loaded via the pack registry at startup; their `ontology.concepts` extend the core SKOS Type Schemes (or pack Topic Schemes) and compile into deterministic `:Concept` IDs (`cpt_<sha256[:16]>`) and expansion indexes. The manifest is **declarative only — no code executes on load**; connector/tool entrypoints are code references that are allowlisted (starter packs) and rejected on hosted tenant uploads. Authoring guidance: `docs/EXPANSION_PACKS.md` (behavior) + `packs/_template/manifest.yaml` (machine-checkable schema).
 
 ---
 
@@ -950,8 +1031,10 @@ supersede_point / invalidate_point          (§3.1: mark old outdated:true,
    → mark affected dirty                    (dirty roots queued)
    → EP re-propagation                      (reverse BFS through IMPL|NAND, max_hops=2)
    → re-persist confidence to affected      (EP runs on dirty roots)
-   → contested-claim detection at query     (variance from persisted α/β;
-     time                                   also surfaced as ep.contested)
+   → contested-claim detection at query     (active opposing conflict —
+     time                                   distinguishing fresh ignorance
+                                            from active debate; surfaced as
+                                            ep.contested)
 ```
 
 **Terminal posterior vacuity decay:** every terminalizing write (retract/supersede/invalidate/assess_source + the rebuild folds) decays the terminal claim to VACUITY — `confidence=0.5`, posterior `(1,1)` — atomically with the status/flag write, so an include-terminal surface never shows a frozen pre-terminal posterior. Decay is UNIFORM across restatement and correction (the old claim is terminal either way; the successor recomputes independently). `ep_alpha`/`ep_beta` are deliberately retained as prior history — there is NO unsupersede path that recovers the old claim's posterior, so the retained prior is the SOLE recovery vector. Every contested computation excludes terminal claims via the shared live predicate (`status ∈ {retracted, superseded, outdated, archived, deprecated}` OR `outdated=true`).
@@ -962,7 +1045,7 @@ supersede_point / invalidate_point          (§3.1: mark old outdated:true,
 |----------|----------|
 | Ontology concept vs implementation detail? | **Derived behavior**, documented here; no new stored entity |
 | Dedicated edge type (DEPENDS_ON)? | **No** — reverse traversal of IMPL/NAND operators is sufficient; a stored DEPENDS_ON edge would duplicate structure and drift |
-| Representation of "potentially invalidated"? | **Elevated posterior variance** (v > 0.04 → contested), not a stored status — `outdated` is set only by an explicit terminalizing write, never auto-inferred, and does not identify a supersession (§4.7) |
+| Representation of "contested / potentially invalidated"? | **Active opposing conflict** — distinguishing fresh ignorance (unargued `50%`) from active debate (strong opposing arguments) — surfaced explicitly on retrieval and explanation (`why`) responses rather than firing false alarms on unargued claims. `outdated` is set only by an explicit terminalizing write (§4.7). |
 | Terminal claims' posterior after terminalization? | **Decay to vacuity** (0.5, posterior (1,1)) at the terminalizing write + rebuild fold — never a frozen pre-terminal posterior |
 | Interaction with CORRECTS? | CORRECTS is the *structural* replacement; cascading invalidation is the *belief-level* consequence — both fire from the same write |
 
@@ -990,9 +1073,10 @@ subject -[:performs]-> events → outcome operators (Event→Point IMPL/NAND)
 
 | Standard | Alignment |
 |----------|-----------|
-| **PROV-O** | Subject→Agent, Event→Activity, Object→Entity. `uses`=prov:used (direction-identical), `produces`=prov:wasGeneratedBy inverse, `wasDerivedFrom`=prov:wasDerivedFrom, `performs`=inverse of prov:wasAssociatedWith (PROV names Activity→Agent accountability; we name the Agent→Activity doing verb). **Temporal:** the valid-time window (`validFrom`/`validTo`) ≈ `prov:generatedAtTime`/`prov:invalidatedAtTime`; transaction time (`createdAt`/`expiredAt`, Source `ingestedAt`, Event `capturedAt`) is the graph-write clock — a record-reification clock, not a PROV time property. |
+| **PROV-O** | Subject→Agent, Event→Activity, Object→Entity. `uses` (alias of `access(read)`) = prov:used (direction-identical), `produces`=prov:wasGeneratedBy inverse, `wasDerivedFrom`=prov:wasDerivedFrom, `performs`=inverse of prov:wasAssociatedWith (PROV names Activity→Agent accountability; we name the Agent→Activity doing verb). **Temporal:** the valid-time window (`validFrom`/`validTo`) ≈ `prov:generatedAtTime`/`prov:invalidatedAtTime`; transaction time (`createdAt`/`expiredAt`, Source `ingestedAt`, Event `capturedAt`) is the graph-write clock — a record-reification clock, not a PROV time property. |
 | **Schema.org** | Event with startTime/endTime. Action pattern: `performs`=schema:agent inverse, `produces`=schema:result, `uses`=schema:instrument (mechanisms) / schema:input. |
 | **BIBO** | `documentKind` genre vocabulary (an axis over `sourceKind: document`, not an Object subclass). |
 | **OWL-Time** | Event is the temporal entity (`startedAt`/`endedAt` = the valid-time alias, §4.7). Non-event validity windows (`validFrom`/`validTo`) are intervals on the same axis. Transaction time is the record clock, not an OWL-Time interval. |
 | **Bi-temporal (Graphiti/Zep)** | Two orthogonal axes — **valid time** (`validFrom`/`validTo`) and **transaction time** (`createdAt`/`expiredAt`) — plus supersession as a third, separate fact (`supersededAt` on Object and Subject; `status='superseded'` on Point). Window contiguity on supersession is the Graphiti intent, conditional: `validTo` = the successor's `validFrom` when it carries one, else its `createdAt`, else `now`; invalidation stamps `validTo = now` (no successor ⇒ no contiguity) (§4.7). |
+| **W3C SKOS** | `ConceptScheme` → `skos:ConceptScheme`, `Concept` → `skos:Concept` (`prefLabel`, `altLabels`, `definition`, `scopeNote`), `BROADER` → `skos:broader`, `RELATED` → `skos:related`, `EXACT_MATCH` → `skos:exactMatch`, `HAS_KIND`/`TAGGED` → entity-to-concept classification and subject indexing (`schemeRole`: `kind` \| `topic`), strictly EP-inert (§4.9, §6, §7). |
 | **RDF-star** | Operators are reified edges with metadata (label + confidence) — RDF-star-like reification for epistemic edges. |

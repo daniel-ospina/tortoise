@@ -770,17 +770,17 @@ def test_the_batch_read_count_is_fixed_for_a_goal_batch(sdk, monkeypatch):
 
     def _count_for(batch):
         calls = []
-        real_query = proj.g.query
+        real_query = proj.g.ro_query
 
         def _counting_query(self, cypher, params=None, timeout=None):
             calls.append(cypher)
             return real_query(cypher, params=params, timeout=timeout)
 
-        monkeypatch.setattr(_GuardedGraph, "query", _counting_query)
+        monkeypatch.setattr(_GuardedGraph, "ro_query", _counting_query)
         try:
             blocks = assemble_why_blocks(proj, batch)
         finally:
-            monkeypatch.setattr(_GuardedGraph, "query", real_query)
+            monkeypatch.setattr(_GuardedGraph, "ro_query", real_query)
         assert set(blocks) == set(batch)
         return len(calls)
 
@@ -864,18 +864,18 @@ def test_a_point_side_read_failure_does_not_suppress_the_object_dimension(
         f"fixture: the Object anchor has no {key} before any injection")
 
     poisoned = why_module._for_label(getattr(why_module, template_attr), "Point")
-    real_query = proj.g.query
+    real_query = proj.g.ro_query
 
     def _query(self, cypher, params=None, timeout=None):
         if cypher == poisoned:
             raise RuntimeError(f"injected Point-side {template_attr} failure")
         return real_query(cypher, params=params, timeout=timeout)
 
-    monkeypatch.setattr(_GuardedGraph, "query", _query)
+    monkeypatch.setattr(_GuardedGraph, "ro_query", _query)
     try:
         blocks = assemble_why_blocks(proj, batch)
     finally:
-        monkeypatch.setattr(_GuardedGraph, "query", real_query)
+        monkeypatch.setattr(_GuardedGraph, "ro_query", real_query)
 
     assert not blocks[point_id].get(key), (
         "the injection did not take effect on the Point side: "
@@ -911,18 +911,18 @@ def test_the_support_dimensions_direct_leg_still_runs_when_the_operator_leg_rais
         "the hit rate is 98%"], "fixture: the direct supporter is not in the chain"
 
     poisoned = why_module._for_label(why_module._SUPPORT_OP_CYPHER, "Point")
-    real_query = proj.g.query
+    real_query = proj.g.ro_query
 
     def _query(self, cypher, params=None, timeout=None):
         if cypher == poisoned:
             raise RuntimeError("injected operator-leg failure")
         return real_query(cypher, params=params, timeout=timeout)
 
-    monkeypatch.setattr(_GuardedGraph, "query", _query)
+    monkeypatch.setattr(_GuardedGraph, "ro_query", _query)
     try:
         blocks = assemble_why_blocks(proj, [claim["id"]])
     finally:
-        monkeypatch.setattr(_GuardedGraph, "query", real_query)
+        monkeypatch.setattr(_GuardedGraph, "ro_query", real_query)
 
     assert [e["content_snippet"] for e in blocks[claim["id"]]["support_chain"]] == [
         "the hit rate is 98%"], (
@@ -956,18 +956,18 @@ def test_a_non_first_labels_existence_probe_failure_keeps_the_other_blocks(
         "fixture: both labels must resolve before the injection")
 
     poisoned = why_module._for_label(why_module._EP_CYPHER, "Object")
-    real_query = proj.g.query
+    real_query = proj.g.ro_query
 
     def _query(self, cypher, params=None, timeout=None):
         if cypher == poisoned:
             raise RuntimeError("injected Object-side existence-probe failure")
         return real_query(cypher, params=params, timeout=timeout)
 
-    monkeypatch.setattr(_GuardedGraph, "query", _query)
+    monkeypatch.setattr(_GuardedGraph, "ro_query", _query)
     try:
         blocks = assemble_why_blocks(proj, [claim["id"], goal["id"]])
     finally:
-        monkeypatch.setattr(_GuardedGraph, "query", real_query)
+        monkeypatch.setattr(_GuardedGraph, "ro_query", real_query)
 
     assert claim["id"] in blocks, (
         "a non-first label's existence-probe failure emptied the WHOLE batch: "
@@ -991,18 +991,18 @@ def test_no_resolvable_label_still_yields_no_blocks(sdk, monkeypatch):
     claim = sdk._create_point("caching", "the cache is warm")
     poisoned = {why_module._for_label(why_module._EP_CYPHER, label)
                 for label in why_module.EPISTEMIC_LABELS}
-    real_query = proj.g.query
+    real_query = proj.g.ro_query
 
     def _query(self, cypher, params=None, timeout=None):
         if cypher in poisoned:
             raise RuntimeError("injected existence-probe failure")
         return real_query(cypher, params=params, timeout=timeout)
 
-    monkeypatch.setattr(_GuardedGraph, "query", _query)
+    monkeypatch.setattr(_GuardedGraph, "ro_query", _query)
     try:
         blocks = assemble_why_blocks(proj, [claim["id"]])
     finally:
-        monkeypatch.setattr(_GuardedGraph, "query", real_query)
+        monkeypatch.setattr(_GuardedGraph, "ro_query", real_query)
 
     assert blocks == {}, f"expected no blocks, got {sorted(blocks)}"
 

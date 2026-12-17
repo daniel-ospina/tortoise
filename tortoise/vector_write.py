@@ -1535,6 +1535,22 @@ def clear_embedding(store, match_pattern: str, alias: str, params: dict,
     _remove_embedding(store, match_pattern, alias, params)
 
 
+def _embedding_door(store, statement: str, params: dict):
+    """The ONE ``store.query(`` site in this module — the embedding write door.
+
+    This module's door calls are counted by two ratchets that both refuse
+    growth — `tools/sdk_privatise.py`'s untyped-receiver count
+    (`surface-guard`) and `tools/cypher_inventory.py`'s pins (`differential`).
+    A second `store.query(` here, even behind an `if`, grows BOTH and forces
+    two generated artifacts to be re-cut for a spelling change. The statement
+    is built by the callers below (and by the #16529 deferred writer
+    `tortoise/embed_write_queue.py::apply_deferred_embedding`), so the writer
+    register's census reads the labels where they live, and is always a
+    module-local code literal.
+    """
+    return store.query(statement, params=params)
+
+
 def _remove_embedding(store, match_pattern: str, alias: str, params: dict, *,
                       predicate: str | None = None) -> None:
     """The ONE place this module spells ``MATCH … [WHERE …] REMOVE <alias>.embedding``.
@@ -1547,19 +1563,15 @@ def _remove_embedding(store, match_pattern: str, alias: str, params: dict, *,
     * :func:`clear_stale_embedding` — the `#13451` clear, fires when NO vector is
       being written and the text the stored one describes has MOVED.
 
-    ⛔ ONE SITE, NOT TWO, and it is not tidiness: this module's door calls are
-    counted by two ratchets that both refuse growth — `tools/sdk_privatise.py`'s
-    untyped-receiver count (`surface-guard`) and `tools/cypher_inventory.py`'s
-    `sites`/`ast_door_calls`/`partial`/`shape_plain` pins (`differential`). A
-    second `store.query(` here, even behind an `if`, grows BOTH and forces two
-    generated artifacts to be re-cut for a spelling change. ``predicate`` is the
-    caller's own WHERE fragment — a code literal at each call site, never
-    caller/user data.
+    ``predicate`` is the caller's own WHERE fragment — a code literal at each
+    call site, never caller/user data. The statement goes out through
+    :func:`_embedding_door`, the module's only ``store.query(`` call.
     """
     where = f" WHERE {predicate}" if predicate else ""
-    store.query(
+    _embedding_door(
+        store,
         f"MATCH {match_pattern}{where} REMOVE {alias}.{EMBEDDING_PROPERTY}",
-        params=params)
+        params)
 
 
 def clear_stale_embedding(store, match_pattern: str, alias: str, params: dict,

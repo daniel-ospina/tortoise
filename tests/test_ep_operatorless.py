@@ -139,9 +139,8 @@ def test_direct_impl_initializes_edge_message(sdk):
     msg = edge_msg(sdk, a["id"], b["id"], "IMPL")
     assert msg is not None, "edge message must be initialized"
     ma, mb = msg
-    # Natural-param message: IMPL forward pull is η1 > 0, η2 < 0.
-    assert ma > 0.0, f"IMPL forward msg must pull up (η1>0): {msg}"
-    assert mb < 0.0, f"IMPL forward msg must be an upward push: {msg}"
+    # Tilted-Beta message: IMPL forward pull carries positive tilt (ma > 0, mb == 0).
+    assert ma > 0.0 and (ma - mb) > 0.0, f"IMPL forward msg must pull up: {msg}"
 
 
 def test_direct_impl_seeded_from_target(sdk):
@@ -204,7 +203,9 @@ def test_direct_nand_initializes_edge_message(sdk):
 
     msg = edge_msg(sdk, a["id"], b["id"], "NAND")
     assert msg is not None, "NAND edge message must be initialized"
-    assert msg[0] < 0.0, f"NAND forward msg must be a downward pull: {msg}"
+    assert (msg[0] - msg[1]) < 0.0 and msg[1] > 0.0, (
+        f"NAND forward msg must be a downward pull: {msg}"
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════

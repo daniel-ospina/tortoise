@@ -144,25 +144,35 @@
 # destination (`archive/README.md`), and a forwarded name is still served.
 # ⛔ WHY ONLY SEVEN. At that cut the other 25 live names absent from the 27-target were each
 # protected by a RECORDED decision, and the LIST is a checked table in
-# `tests/test_11609_door_retirement.py` so the next lane does not re-derive it. ⛔ IT IS 17
-# NOW — and a CHECKED POPULATION,
-# not prose: `tests/test_11609_door_retirement.py` asserts that the 10 `PROTECTED` names plus
-# the 7 `NO_CONTAINER_YET` names COVER it (10 + 7 = 17), so a live door dropped from either
-# table reds there instead of surviving as a comment. `PROTECTED` holds a retaining property:
-# six READ doors plus `check_structure` and `calibrate_summary` keep their `-> list[dict]`
-# envelope (the #8482 repair), `search` is held by that envelope and no longer by its
-# `rest_spec` (`GET /v1/search` is a hand-written route the row does not create — §1.5
-# measured the coupling false; the CELL is recorded, the ROUTE is not a retention reason),
-# and `query` is the paged destination of two already-retired pointers.
-# `NO_CONTAINER_YET` holds a destination that is not live on `main` yet: `delete`,
-# `create_edge`/`create_operator`, `events_poll`, `org_create`, `ingest`, `list_graphs`.
-# ⛔ `issue_insight`/`session_context`, `create_point`/`diary_write` and
-# `compute_confidence`/`recall` are NOT held names any more: #11609 lanes P6, P1 and P2 retired
-# each pair FORWARD in the batch that made its stated reason UNTRUE — for the P1/P2 pairs that
-# batch BUILT the missing arm; for the P6 `rest_spec` pair lane P4 MEASURED the coupling false
-# and P6 ACTED on the measurement, which the door-retirement file and the lane-E block state
-# in those words. So a lane that restores one reverses a recorded decision and reds the
-# door-retirement file it is editing.
+# `tests/test_11609_door_retirement.py` so the next lane does not re-derive it.
+# ⛔ THE POPULATION IS READ FROM THOSE TWO TABLES AND FROM NOWHERE ELSE (#15154). No member
+# list and no `it is N now` is typed here; the tables' own graded assertions are the
+# population. The restatement that stood here said 17 (= 10 + 7), was already false when
+# #15154 read it (the tables held ONE), and was further off after #14919 (they held NONE) —
+# each reading telling a lane that doors were pinned by a checked table when they were not,
+# while the tables themselves stayed graded and correct. `TestProtectedDoorsStayLive`'s
+# `test_the_two_tables_cover_the_enumerated_population_and_do_not_overlap` is the authority on
+# the tables' state: its leading asserts are emptiness checks (`assert not PROTECTED`,
+# `assert not NO_CONTAINER_YET`, `assert not both`, `assert not population`), so any name
+# entering either reds there; the liveness and no-retirement-pointer asserts after them
+# only inspect names the tables already hold and cannot observe a removal, and
+# no expected population is enumerated anywhere — so a row REMOVED from either table is
+# NOT caught there, and the tables are read for their state, never as a removal detector
+# or a member list.
+# ⛔ A TABLE THAT LOST ITS LAST NAME TO AN ARCHIVE IS A MEASURED RESULT, not a table
+# that lost rows: the last name,
+# `tortoise_ingest`, left in #14919 by ARCHIVE (`archive/mcp-tools/b13-last-door/`), after its
+# destination was BUILT (`POST /v1/graphs/{graph_id}/ingest`) and its only product caller
+# MOVED onto it — see `TestTheDroppedDoorsDestinationIsMeasured`. Every other name left in
+# the batch that resolved its reason: FORWARD where a container served it — P1/P2 built the
+# missing arms, P6 retired its `rest_spec` pair (`issue_insight`, `session_context`) on
+# lane P4's measurement that the coupling was false and its delete pair on the owner's
+# #9660 ruling (keep one entry, widen it — P7 later gave it the target's spelling), P7
+# registered the four destinations and retired five doors forward, P11 applied
+# `_row_section_envelope` — and the last two held names in lane P12, both by ARCHIVE:
+# `tortoise_query` (its role moved to `tortoise_search_knowledge`'s `mode=` arms in the same
+# batch) and `tortoise_org_create` (no MCP destination at all) — so a lane that restores one
+# reverses a recorded decision and reds the door-retirement file it is editing.
 # Lowering the pin 55 → 48 AT THAT CUT is what keeps it a growth pin: 48 was the live count
 # then, so at 55 the seven slots that wave vacated would have read green if re-filled.
 #
@@ -193,6 +203,15 @@
 # surface, so it has no row here and the parameter is declared only on its Python alias
 # (kept for in-repo callers). A note on the shard-layout input that names a retired tool is
 # the same rot this header exists to stop.
+#
+# ROW RE-STAMPED FOR #13173 STEP 2 (owner-approved 2026-12-16,
+# `daniel-ospina/tortoise#13173#issuecomment-7775963781`): `tortoise_link_entities`
+# gained an optional `idempotency_key` parameter (and `tortoise_create_point` / REST
+# `POST /v1/points` gained the matching surface parameter); the additive parameter moves
+# the row's `served_from` and `served_attributes` cells, re-stamped from the code's own
+# derivation (`tools/surface_manifest.py check`). No tool or public SDK method was added
+# or removed — `counts:`/`high_water_counts:` are unchanged. The owner approval is also
+# recorded in `docs/product/canonical-mcp-tools.md` ("Amended 2026-12-16").
 #
 # `cut_at_commit` IS a DEFAULT-BRANCH COMMIT, never a lane one (#11057 review F1). It names
 # the `main` commit this baseline was cut AGAINST, so `cut --commit <sha-in-main>` — not the
@@ -282,7 +301,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 7d22ea749f40fa5060cf9003c833c3e441dff2f6
+cut_at_commit: 07a15151322f63cd19c4de6a77e2dc2dc8d91dfa
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -2098,7 +2117,7 @@ rows:
   class: agent-reachable
   cluster_canonical: tortoise_create_entity
 - name: tortoise_adjust_relationship
-  served_from: tortoise/mcp_server.py:8b94b44ca7ef8858
+  served_from: tortoise/mcp_server.py:a448045e49784f50
   served_attributes: 416aa350fe5cccc1
   family: graph
   family_rank: 2
@@ -2110,12 +2129,12 @@ rows:
   cluster: null
   canonical: null
   job: 'Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: reason=/magnitude=/charge=/credibility=
-    → MODULATE how much the connection bears (relevance, signed: decrease x0.80/0.625/0.50/0.10, increase x1.25/1.60/2.00,
-    neutral exactly 1.0; `strength` = deprecated dampening alias: 0-1, lowers only; boosts need `charge`); bias/precision/consistency/directness
-    → annotate its four epistemic dimensions; action=mitigate|annotate keeps the legacy spelling. Annotating a link
-    is `update_knowledge` on it — this verb is the one for RELEVANCE. ⛔ Mitigation is idempotent only while CURRENT;
-    once withdrawn (retracted/superseded/outdated/archived) a re-assertion mints a NEW mitigation Point — a refused
-    retry does NOT converge by repeating the call.'
+    → add a RELEVANCE MODIFIER on how much the link bears on the matter (decrease x0.80/0.625/0.50/0.10, increase
+    x1.25/1.60/2.00, neutral 1.0; `strength` = deprecated dampening alias: 0-1, lowers only; boosts need `charge`);
+    bias/precision/consistency/directness → annotate its four dimensions; action=mitigate|annotate keeps the legacy
+    spelling. Annotating a link is `update_knowledge` — this verb is for RELEVANCE. ⛔ Idempotent only for a CURRENT
+    relevance modifier; once withdrawn (retracted/superseded/outdated/archived) re-assertion mints a NEW Point and
+    returns its id, so a refused retry does NOT converge by repeating.'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs
@@ -2129,8 +2148,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_link_entities
-  served_from: tortoise/mcp_server.py:c8c8a2edf167f073
-  served_attributes: dfc0f40718e48217
+  served_from: tortoise/mcp_server.py:c1f222821605457b
+  served_attributes: cec0dbea7d3e0037
   family: graph
   family_rank: 2
   served: http
@@ -2140,12 +2159,11 @@ rows:
   keyword_rank: 9
   cluster: null
   canonical: null
-  job: 'Connect two nodes — the relation decides HOW. One linking verb for five writers: `wasDerivedFrom` → the
-    derivation writer; `IMPL`/`NAND` without operator=true → a bare direct edge; `supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive`
-    or operator=true → a carrying operator Point; `references` + entity_label → the provenance writer (the only
-    arm with the sourceVersion anchor); anything else → a plain typed edge. A LIST of targets is the part/whole
-    fan-out — ONE operator over N targets — where `semantics` (the Layer-2 meaning that resolves direction) applies.
-    A keyword the chosen arm cannot record is refused, never dropped.'
+  job: 'Connect two nodes — the relation decides HOW: `wasDerivedFrom` -> derivation; `IMPL`/`NAND` without operator=true
+    -> bare direct edge; `supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive` or operator=true -> carrying
+    operator Point; a LIST of targets -> one operator fan-out with `semantics`; `references` + entity_label -> provenance
+    (sourceVersion anchored); else plain typed edge. Keywords an arm cannot record are refused, never dropped. Optional
+    idempotency_key (#13173) replays the original result; omitted keeps existing behavior.'
   dependency: declares TortoiseSDK.link_entities (resolves)
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs
@@ -2865,11 +2883,11 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.delete_knowledge.
-  dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling'
   lifecycle: active
   used_by: tooling, skill-docs, docs
   recommendation: review
-  reason: 'no MCP tool binds it; callers: other-tooling'
+  reason: 'no MCP tool binds it; callers: engine, other-tooling'
   recommended_family: null
   proposed: false
   exemption: false

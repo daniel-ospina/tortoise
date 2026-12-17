@@ -80,7 +80,8 @@ def _live_pair(record: dict, *, width: int | None = None) -> tuple[object, objec
     docstring: a store width is not the record's to invent).
     """
     from_record = rw.derived_embedding_columns(record)
-    from_fold = de.encode(record["name"], width, bounded=True)
+    from_fold = de.encode(
+        de.compose(record["type"], record).text, width, bounded=True)
     return from_record, from_fold
 
 
@@ -329,6 +330,83 @@ def test_a_row_that_holds_NO_vector_derives_it_through_the_LIVE_seam(
     # function of wall-clock timing, so two restores of one record could differ.
     plan = record_plan([filled], [])
     assert "vecf32($embedding)" in plan.statements[0].cypher
+
+
+def test_object_name_and_title_parity_across_record_graph_and_restore(
+        model_calls, monkeypatch):
+    """#1843 Slice 1a: one `name + title` text across record, graph and restore.
+
+    The record's column (#13220), the graph fold (`_upsert_object`) and the
+    restore (`fill_missing_row_vectors`) must all embed `name + distinct title`
+    through the ONE rule (`_object_embedding_parts`) — a second spelling of the
+    distinct-title test would let one leg embed the title twice or drop it (the
+    §12.2a drift class `#13447` removed).
+
+    The graph leg drives the REAL `_EntityHandlers._upsert_object` fold (with a
+    capturing fake graph) rather than re-spelling its encode, so a revert of
+    `_upsert_object`'s `compose(...)` call reds here instead of shipping a
+    record/graph divergence.
+    """
+    from tortoise.projection import entities as ent_mod
+
+    record = {"type": "ObjectRegistered", "id": "obj-1",
+              "name": "acme/repo1#7", "title": "Fix login"}
+    queries: list[tuple[str, dict | None]] = []
+
+    class _FakeResult:
+        def __init__(self):
+            self.result_set = []
+
+    class _FakeGraph:
+        def query(self, cypher, params=None):
+            queries.append((cypher, params))
+            return _FakeResult()
+
+    class _Fold(ent_mod._EntityHandlers):
+        def __init__(self):
+            self.g = _FakeGraph()
+            self.required_embedding_dim = None
+
+        def _sync_entity_kind_concept_edges(self, *a, **k):
+            pass
+
+        def _union_entity_aliases(self, *a, **k):
+            pass
+
+        def _persist_extra_props(self, *a, **k):
+            pass
+
+    monkeypatch.setattr(ent_mod, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    with de.write_scope("test"):
+        from_record = rw.derived_embedding_columns(record)
+        _Fold()._upsert_object({**record, "kindConceptId": "concept:x"})
+    fold_params = [p for cypher, p in queries
+                   if p and "MERGE (o:Object" in cypher]
+    assert fold_params and fold_params[-1]["embedding"] == [0.5] * _DIM, (
+        "the real `_upsert_object` fold wrote no name+title vector: "
+        f"{fold_params!r}")
+    assert from_record.columns["embedding"] == [0.5] * _DIM
+    assert model_calls == ["acme/repo1#7 Fix login"], model_calls
+
+    # The restore half derives the SAME text from the record ROW's columns.
+    node = node_from_row(
+        "Object", {"id": "obj-1", "name": "acme/repo1#7",
+                   "title": "Fix login", "embedding": None, "props": {}})
+    (filled,) = fill_missing_row_vectors((node,), width=None)
+    assert filled.props.get("embedding") == [0.5] * _DIM
+    assert model_calls[-1] == "acme/repo1#7 Fix login", model_calls
+
+    # The distinct-title rule collapses a blank or same-title (casefold) Object
+    # back to name only, so the name is never double-embedded.
+    assert de.compose(
+        "ObjectRegistered",
+        {"type": "ObjectRegistered", "id": "o", "name": "X",
+         "title": "x"}).text == "X"
+    assert de.compose(
+        "ObjectRegistered",
+        {"type": "ObjectRegistered", "id": "o", "name": "X",
+         "title": ""}).text == "X"
 
 
 def test_the_rebuild_does_not_ask_the_write_bound(monkeypatch, model_calls):

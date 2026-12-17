@@ -48,7 +48,9 @@ Get credentials and a working transport first:
   (streamable-http), and the CLI via `tortoise init --api-key tt_<key>`.
 - **Self-hosted:** follow [quickstart-selfhosted.md](quickstart-selfhosted.md).
   The daemon reads `TORTOISE_DB_URI` (e.g.
-  `docker://:falkordb@localhost:6379/tortoise`) or `TORTOISE_DB_PATH`
+  `docker://:<generated-password>@localhost:6379/tortoise` — the compose stack
+  generates the password into the `tortoise-secrets` volume; see the quickstart)
+  or `TORTOISE_DB_PATH`
   (embedded, single-writer eval only); MCP clients register a stdio or
   streamable-http server against `tortoise.mcp_server` / `tortoise serve`.
 

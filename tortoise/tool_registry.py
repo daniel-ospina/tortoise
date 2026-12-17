@@ -89,6 +89,7 @@ class ToolDefinition:
     annotations_override: Optional[ToolAnnotations] = None  # noqa: UP045
     retired_use_instead: Optional[str] = None  # noqa: UP045  # #3883: non-None ONLY
                                  # on a retired entry — the call that replaces this name.
+    app_resource_uri: Optional[str] = None  # noqa: UP045  # #15703: FastMCP ui:// app URI
 
     def __post_init__(self) -> None:
         if self.risk not in RISK_TIERS:
@@ -287,6 +288,9 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "predicate. The idempotency hint below is per OPERATION; whether a "
                     "given call converges depends on its arguments, and a refused call "
                     "reports the per-call verdict on its own error payload. "
+                    "Optional idempotency_key (#13173): a replay with the same key "
+                    "returns the original result without minting a duplicate; omitted "
+                    "keeps existing behavior. "
                     "Declaring extractedFrom materializes that :Source and links it (#8171); "
                     "a fresh write with no source and no provenance is advised (advisories: "
                     "[{code: no_source, node_id, message}] — advisory only, never a block). "
@@ -370,7 +374,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "Objects (that lane moves no edges, so a survivor there is LOST "
                     "BELIEF — #11826), a superseded Object whose supersededBy name "
                     "resolves to no node, naive-IMPL contradiction heuristic, "
-                    "low-confidence operators without mitigation, legacy 'mitigates' "
+                    "low-confidence operators without a relevance modifier, legacy 'mitigates' "
                     "edges, and inverted validity windows. Returns structured JSON: "
                     "per-check counts (uncapped) + "
                     "capped samples + summary + exit_code (0 clean, 1 issues). "
@@ -540,7 +544,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "(include_superseded=True brings them back), object-centric "
                     "(Objects + their Points ranked together), surfaces the most "
                     "important arguments (operators), high-contention NANDs and "
-                    "mitigations, and flags contested claims with counter-evidence "
+                    "relevance modifiers, and flags contested claims with counter-evidence "
                     "attached (never rank-penalized). mode='gaps' (UC2): "
                     "load-bearing but under-supported claims — graph-structure "
                     "query (score = load/(1+support); load = outgoing IMPL+NAND, "
@@ -773,17 +777,18 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_mitigate_operator",
         id="surface.mitigate_operator",
-        description="Modulate how much an operator's connection BEARS on the matter "
-                    "(relevance, not truth) — the signed modulator, neutral exactly "
-                    "1.0. charge='decrease' lowers relevance (slight x0.80, moderate "
-                    "x0.625, strong x0.50, decisive x0.10); charge='increase' raises "
-                    "it (slight x1.25, moderate x1.60, strong x2.00) — increase "
+        description="Attach a relevance modifier controlling how much an operator's "
+                    "connection BEARS on the matter (relevance, not truth) — neutral "
+                    "exactly 1.0. charge='decrease' lowers relevance (slight x0.80, "
+                    "moderate x0.625, strong x0.50, decisive x0.10); charge='increase' "
+                    "raises it (slight x1.25, moderate x1.60, strong x2.00) — increase "
                     "stops at strong, so increase+decisive is REFUSED. The declared "
-                    "effect is attenuated by the strength of the premise doing the "
-                    "mitigating. "
-                    "Idempotent for a CURRENT mitigation — a second call updates it in place; "
-                    "once it has been withdrawn (retracted/superseded/outdated/archived) a "
-                    "re-assertion mints a NEW mitigation Point and returns its id.",
+                    "effect scales smoothly with the relevance modifier Point's own EP "
+                    "confidence across [0, 1]. "
+                    "Idempotent for a CURRENT relevance modifier — a second call "
+                    "updates it in place; once it has been withdrawn "
+                    "(retracted/superseded/outdated/archived) a re-assertion mints a "
+                    "NEW relevance modifier Point and returns its id.",
         risk="destructive",
         # ⛔ NOT idempotent — its own description above says a re-assertion after
         # withdrawal MINTS A NEW Point. So convergence is conditional on the
@@ -1037,7 +1042,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     '(extraction_mode "no-provider"); '
                     "422 for an invalid harness. session_id is the idempotency key (re-filing "
                     "the same id mints zero new nodes). Only call this when the team has "
-                    "session recording enabled (the dashboard 'Memory sources > Agent sessions' "
+                    "session recording enabled (the dashboard 'Data sources > Agent sessions' "
                     "toggle); if the call fails, tell the user it wasn't filed and do NOT "
                     "retry. Consent: this tool runs server-side and cannot read the caller's "
                     "TORTOISE_CAPTURE, so calling it IS the agreement to record the session "
@@ -1394,6 +1399,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         risk="read",
         http_policy=True,
         sdk_method="get_entity",
+        app_resource_uri="ui://tortoise/goal-cascade-card.html",
     ),
     ToolDefinition(
         name="tortoise_update_entity",
@@ -1529,9 +1535,10 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_operator_action",
         id="surface.operator_action",
         description="Consolidated operator write action — action=mitigate|annotate. "
-                    "mitigate: reason + strength (0-1) — creates/updates a CURRENT mitigation "
-                    "Point; a re-assertion after withdrawal MINTS A NEW Point, so NOT "
-                    "idempotent then. annotate: bias/precision/consistency/directness (0-1).",
+                    "mitigate: reason + strength (0-1) — creates/updates a CURRENT "
+                    "relevance modifier Point; a re-assertion after withdrawal MINTS "
+                    "A NEW Point, so NOT idempotent then. annotate: "
+                    "bias/precision/consistency/directness (0-1).",
         risk="destructive",
         http_policy=True,
         sdk_method="",  # custom handler in mcp_server.py (dispatches to sdk.mitigate_operator / sdk.annotate_operator; #3904)
@@ -1540,10 +1547,11 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_create_edge",
         id="surface.create_edge",
         description="Create a typed structural edge between two entities. "
-                    "Relation: performs, produces, uses, memberOf, ownedBy, managedBy, "
-                    "about*, related, dependsOn, etc. Operator-less per the reification "
-                    "rule (v3.5 §8) — lazy promotion via operator_action when mitigation "
-                    "is needed. Returns {edge, created, nudges}, plus "
+                    "Relation: performs, produces, uses (aliased to access(read), "
+                    "stored as access), memberOf, ownedBy, managedBy, about*, related, "
+                    "dependsOn, etc. Operator-less per the reification "
+                    "rule (v3.5 §8) — lazy promotion via operator_action when a "
+                    "relevance modifier is needed. Returns {edge, created, nudges}, plus "
                     "relation_declaration and warnings[] when the packs declare no "
                     "relation FOR THAT PREDICATE between the two kinds (or only "
                     "the reverse one) — the edge still lands (#1934, "
@@ -1595,17 +1603,13 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_link_entities",
         id="surface.link_entities",
-        description="Connect two nodes — the relation decides HOW. One linking verb "
-                    "for five writers: `wasDerivedFrom` → the derivation writer; "
-                    "`IMPL`/`NAND` without operator=true → a bare direct edge; "
-                    "`supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive` "
-                    "or operator=true → a carrying operator Point; `references` + "
-                    "entity_label → the provenance writer (the only arm with the "
-                    "sourceVersion anchor); anything else → a plain typed edge. "
-                    "A LIST of targets is the part/whole fan-out — ONE operator "
-                    "over N targets — where `semantics` (the Layer-2 meaning that "
-                    "resolves direction) applies. A keyword the chosen arm cannot "
-                    "record is refused, never dropped.",
+        description="Connect two nodes — the relation decides HOW: `wasDerivedFrom` -> derivation; "
+                    "`IMPL`/`NAND` without operator=true -> bare direct edge; "
+                    "`supports`/`refutes`/`mutuallySupportive`/`mutuallyExclusive` or operator=true -> "
+                    "carrying operator Point; a LIST of targets -> one operator fan-out with `semantics`; "
+                    "`references` + entity_label -> provenance (sourceVersion anchored); else plain typed edge. "
+                    "Keywords an arm cannot record are refused, never dropped. Optional idempotency_key "
+                    "(#13173) replays the original result; omitted keeps existing behavior.",
         risk="write",
         http_policy=True,
         sdk_method="link_entities",
@@ -1874,18 +1878,18 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_adjust_relationship",
         id="surface.adjust_relationship",
         description="Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: "
-                    "reason=/magnitude=/charge=/credibility= → MODULATE how much the "
-                    "connection bears (relevance, signed: decrease "
-                    "x0.80/0.625/0.50/0.10, increase x1.25/1.60/2.00, neutral exactly "
-                    "1.0; `strength` = deprecated dampening alias: 0-1, lowers only; "
-                    "boosts need `charge`); bias/precision/consistency/"
-                    "directness → annotate its four epistemic dimensions; "
-                    "action=mitigate|annotate keeps the legacy spelling. Annotating a "
-                    "link is `update_knowledge` on it — this verb is the one for "
-                    "RELEVANCE. ⛔ Mitigation is idempotent only while CURRENT; once "
-                    "withdrawn (retracted/superseded/outdated/archived) a re-assertion "
-                    "mints a NEW mitigation Point — a refused retry does NOT converge "
-                    "by repeating the call.",
+                    "reason=/magnitude=/charge=/credibility= → add a RELEVANCE "
+                    "MODIFIER on how much the link bears on the matter (decrease "
+                    "x0.80/0.625/0.50/0.10, increase x1.25/1.60/2.00, neutral 1.0; "
+                    "`strength` = deprecated dampening alias: 0-1, lowers only; "
+                    "boosts need `charge`); bias/precision/consistency/directness → "
+                    "annotate its four dimensions; action=mitigate|annotate keeps "
+                    "the legacy spelling. Annotating a link is `update_knowledge` — "
+                    "this verb is for RELEVANCE. ⛔ Idempotent only for a CURRENT "
+                    "relevance modifier; once withdrawn "
+                    "(retracted/superseded/outdated/archived) re-assertion mints a "
+                    "NEW Point and returns its id, so a refused retry does NOT "
+                    "converge by repeating.",
         risk="destructive",
         http_policy=True,
         # #4282 Phase 2, SPLIT (disclosed): the container ships now, its SDK `def` does
@@ -1976,6 +1980,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         # shape. Adding a public `rank_options` would grow `sdk_public_methods` past
         # its 39-name pin without an approval entry that names it.
         sdk_method="_rank_options",
+        app_resource_uri="ui://tortoise/decision-card.html",
     ),
     # ⛔ `tortoise_backfill_v25` is REMOVED from the MCP surface (#11609 batch 1, owner
     # ruling comment 6831894340): it targets ONTOLOGY v2.5 against a v3.13 schema, has no
@@ -2663,11 +2668,19 @@ class FastMCPAdapter:
                 )
                 if _dup:
                     continue
+            from fastmcp.apps import AppConfig, app_config_to_meta_dict
+
+            tool_meta = (
+                {"ui": app_config_to_meta_dict(AppConfig(resource_uri=entry.app_resource_uri))}
+                if entry.app_resource_uri
+                else None
+            )
             tool = FunctionTool.from_function(
                 handler,
                 name=entry.name,
                 description=entry.description,
                 annotations=entry.annotations,
+                meta=tool_meta,
             )
             tool = _with_graph_argument(tool, entry.name)
             tool = _with_search_scope_help(tool, entry.name)
@@ -3263,7 +3276,9 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     #     #8482 sweep's shrinkage floor measures alone at this head (the second,
     #     `delete_entity`, retired in #11609 lane P6 and survives as a shim, which
     #     the sweep does not read). Retiring `query` is a re-pointing decision,
-    #     not a door removal, so it is not this wave's.
+    #     not a door removal, so it was not THIS wave's — ⛔ it LEFT in #11609 lane
+    #     P12 by ARCHIVE (`archive/mcp-tools/b12-last-three/`), with its role moved
+    #     to `tortoise_search_knowledge`'s `mode=` arms.
     #   · `create_point`, `diary_write` — RETIRED in #11609 lane P1, which BUILT
     #     the arms that made their recorded reason false (`create_entity` now
     #     dispatches `type="point"` and `type="diary"`, see the residue block
@@ -3291,23 +3306,27 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     #     every other entity -> `delete_entity`), so the kept entry carries both doors'
     #     whole capability, and both retire FORWARD into it above.
     #   · `delete`, `create_edge`/`create_operator`, `events_poll`, `org_create`,
-    #     `ingest`, `list_graphs` — their destinations (`delete_knowledge`,
-    #     `link_entities`, `poll_events`, the tenancy pair and the builder-only
-    #     `write_knowledge_batch`) are NOT live on `main` yet, so there is no container to
-    #     answer through. `delete` itself is not a door to retire but the KEPT entry the
-    #     #9660 ruling keeps: it is the container the two names above retire INTO, which is
-    #     why it stays on this side of the line.
+    #     `ingest`, `list_graphs` — their destinations were NOT live when this block was
+    #     written, so there was no container to answer through, and that is why they were
+    #     the last held names rather than an omission. ⛔ ALL SIX HAVE SINCE LEFT: `delete`
+    #     (→ `delete_knowledge`), `create_edge`/`create_operator` (→ `link_entities`),
+    #     `events_poll` (→ `poll_events`) and `list_graphs`
+    #     (→ `graph_overview(section="graphs")`) retired FORWARD in #11609 lane P7, the lane
+    #     that REGISTERED those destinations; `org_create` left in lane P12 and `ingest` in
+    #     #14919, each by ARCHIVE (`archive/mcp-tools/b12-last-three/`, `b13-last-door/`).
+    #     The KEPT entry is `tortoise_delete_knowledge` — it took the target's own spelling
+    #     in P7 and `tortoise_delete` retired onto it; it is the container
+    #     `delete_point`/`delete_entity` retire INTO.
     #
-    # The ONE below is the residue: `-> dict`, no `rest_spec`, no envelope
-    # repair, and a destination arm that exists and delegates to the very method
-    # the door calls. ⛔ IT IS A RETIRED ROW, NOT A SUM TO ADD TO THE HELD ONES: the
-    # `·` bullets above enumerate every name that STAYS live (or records that it left), and
-    # a retired name is not one of them. The name that remains HELD at this head is ONE of
-    # the live names off the 27-target — `tortoise_ingest` (no MCP destination exists) — and
-    # `tortoise_query` / `tortoise_org_create` LEFT it in #11609 lane P12, each by ARCHIVE
-    # (`archive/mcp-tools/b12-last-three/`).
-    # ⛔ The two tables in `tests/test_11609_door_retirement.py` are what pin that population
-    # (`PROTECTED` is now EMPTY; `NO_CONTAINER_YET` holds the one name above). If you
+    # ⛔ THE HELD POPULATION IS TYPED NOWHERE IN THIS BLOCK (#15154). It is the two tables in
+    # `tests/test_11609_door_retirement.py`, which are the only place it is GRADED — read the
+    # count and the members there, never from prose. Every restatement of it here has gone
+    # stale: this block said ONE name remained (`tortoise_ingest`), and #14919 ARCHIVED that
+    # last name once its destination (the REST ingest route) was BUILT and its only product
+    # caller MOVED onto it. `tortoise_query` / `tortoise_org_create` left earlier in #11609
+    # lane P12, each by ARCHIVE (`archive/mcp-tools/b12-last-three/`).
+    # ⛔ The two tables in `tests/test_11609_door_retirement.py` are what pin that population:
+    # read the graded tables themselves, never this prose (#15154). If you
     # find a live name that is not on the target and not in those tables, the tables are
     # incomplete and that name is NOT safe to retire. (The earlier form of this sentence read
     # "the names above PLUS these seven are 17 of the 17 live names" — it printed 17, but it
@@ -3320,9 +3339,9 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # unit. P7 then took FIVE, and lane P11 took the last NINE (the envelope category):
     # 17 -> 12 -> 3. ⛔ THIS BLOCK ONCE SAID 21 AND LISTED BOTH P6 PAIRS AS HELD after #13626
     # merged, which is why `tests/test_11609_door_retirement.py`'s population check
-    # (17/10/7) and this prose disagreed on `main` — #13626 review ISSUE 2. The same drift
-    # hit the held-door count at lane P11, so the number above is now stated WITH the wave
-    # that moved it.)
+    # (then 17 = 10 + 7) and this prose disagreed on `main` — #13626 review ISSUE 2. The same
+    # drift hit the held-door count at lane P11, which is why the figures in THIS parenthesis
+    # are stated WITH the wave that moved them and none is restated as current (#15154).)
     # ⛔ ONE HOP to a live name in every pointer (GitHub's own
     # `DeprecatedToolAliases` states the limit: aliases are not transitive).
     # Arguments are named where dropping one changes the operation — `type=` and

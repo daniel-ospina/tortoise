@@ -11,7 +11,7 @@ Everything under `website/` is **staged for public upload**. `deploy-pages.yml`
 builds the upload root with
 
 ```bash
-rsync -a --exclude='/apps/' --exclude='/migrations/' --exclude='node_modules/' \
+rsync -a --include='/setup.md' --exclude='/apps/' --exclude='/migrations/' --exclude='node_modules/' \
          --exclude='/.wranglerignore' --exclude='*.md' website/ "$STAGE/"
 ```
 

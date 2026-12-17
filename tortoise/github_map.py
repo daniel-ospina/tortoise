@@ -40,6 +40,7 @@ P2-6 prop contract).
 from __future__ import annotations
 
 import hashlib
+import re
 
 # ── Vocabulary ─────────────────────────────────────────────────────
 EVENT_SUFFIX_CREATED = "created"
@@ -324,6 +325,20 @@ def issue_to_event(issue: dict, repo: str,
         # `object` references the pm:issue Object by NAME — the projection's
         # produces-edge wiring matches Object.name (#1155).
         "object": f"{repo}#{n['number']}",
+        # #16224: the Object's STABLE id, so the projection folds this lifecycle
+        # onto the imported issue Object by id rather than by display name. Two
+        # same-named Objects (an imported issue and a manual `pm:issue`) share a
+        # name, and a name-keyed fold would move BOTH; the id `issue_to_object`
+        # registers is unambiguous. Older records without this key keep the
+        # name-based path (backward compat, still refusing an ambiguous name).
+        "targetObjectId": f"github-issue-{repo}-{n['number']}",
+        # #1843 (Slice 1a): the Object's stable id as the SOURCE reference
+        # target, so `_materialize_connector_source` wires
+        # `(Source)-[:references]->(Object)` for issue entities (PRs stay
+        # Event-only — `pr_to_event` emits no `sourceObjectId`). The same
+        # stable-id form as `targetObjectId`, but a distinct field: the Event
+        # folds ONTO the Object by id while the Source REFERENCES it.
+        "sourceObjectId": f"github-issue-{repo}-{n['number']}",
         # #8019: the digest's input is the canonical item-state projection, not
         # the producer-shaped event envelope — so the title/labels/assignees
         # content rides HERE and the record id / action label never do. #8010:
@@ -345,6 +360,12 @@ def pr_to_event(pr: dict, repo: str) -> dict | None:
     if not n["title"] or not n["number"]:
         return None
     kind = "github.pr.merged" if n["merged"] else f"github.pr.{n['state']}"
+    # #1843 (Slice 1b): the PR's closing-keyword issue Object ids ride the
+    # envelope as `closingIssueIds` (ids ONLY — #3998/D30: the raw body text
+    # never reaches the node; the body's digest already rides `itemState`).
+    # Omitted when empty, so an event with no closing keyword never grows a
+    # `closingIssueIds` prop.
+    closing_ids = pr_closing_issue_ids(pr, repo)
     return {
         "type": "EventRecorded",
         "eventId": f"github-pr-{repo}-{n['number']}",
@@ -362,7 +383,261 @@ def pr_to_event(pr: dict, repo: str) -> dict | None:
         "sourceUrl": n["url"],
         "sourceKind": "github_pr",
         "participants": [],
+        **(({"closingIssueIds": closing_ids}) if closing_ids else {}),
     }
+
+
+# #1843 (Slice 1b): GitHub closing-keyword syntax — a case-insensitive
+# word-bounded keyword, an optional `:`, then a target reference. The target
+# is one of: same-repo `#N` (never preceded by an alnum or `/`, so a
+# `owner/repo#N` cross-repo form is not double-matched by the same-repo arm),
+# cross-repo `owner/repo#N`, or a `github.com/owner/repo/issues/N` URL.
+_CLOSING_KEYWORD = (
+    r"(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
+)
+_PR_CLOSING_ISSUE_RE = re.compile(
+    r"\b" + _CLOSING_KEYWORD + r"\s*:?\s*"
+    r"(?:"
+    r"(?<![A-Za-z0-9/])#(\d{1,18})(?![0-9])"                # same-repo #N
+    r"|([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d{1,18})(?![0-9])"  # owner/repo#N
+    r"|https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d{1,18})(?![0-9])"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _strip_markdown_code(text: str) -> str:
+    """Strip code regions from a Markdown body (CommonMark subset, per line).
+
+    The stripper ``pr_closing_issue_ids`` runs BEFORE keyword matching so a
+    closing keyword inside a code sample never links. It removes, per line:
+
+    - fenced blocks — `` ``` `` / ``~~~`` openers (up to 3 leading spaces — or
+      3 past a list item's content column; a backtick fence's info string
+      must not itself contain a backtick), closed by the SAME char, at least
+      as long as the opening fence, with trailing spaces/tabs only;
+    - indented code blocks — a line indented 4+ columns (4+ PAST a list
+      item's content column when inside one) that is NOT a paragraph or
+      list-item continuation, plus its consecutive indented lines;
+    - blockquote markers — a leading ``> `` is revealed (stripped) so fenced
+      or indented code nested inside a blockquote is detected;
+    - inline code spans — a run of ``n`` backticks closes at the next run of
+      EXACTLY ``n`` backticks on the SAME line (never crossing a newline); the
+      span is replaced by a ``;`` (a non-whitespace, non-word separator, so a
+      keyword and a reference adjacent to the same span — ``Fixes `x` #1`` —
+      cannot collapse into a match), and a stray/unclosed backtick run stays
+      literal.
+
+    CRLF bodies are normalized to ``\n`` first, so a ``\r`` on a fenced
+    line can neither break the closing-fence match nor be swallowed by the
+    opener. Every stripped line is replaced by an empty line so the remaining
+    text's line structure is preserved (a same-line keyword and reference are
+    removed together when either sits inside code; the keyword-and-reference
+    form GitHub honors is a single line).
+    """
+    def _strip_inline(line: str) -> str:
+        out: list[str] = []
+        i = 0
+        while i < len(line):
+            if line[i] != "`":
+                out.append(line[i])
+                i += 1
+                continue
+            # Count the opening run of backticks.
+            j = i
+            while j < len(line) and line[j] == "`":
+                j += 1
+            run = j - i
+            # Find the next run of EXACTLY ``run`` backticks on this line.
+            k = j
+            close_start: int | None = None
+            while k < len(line):
+                if line[k] == "`":
+                    m = k
+                    while m < len(line) and line[m] == "`":
+                        m += 1
+                    if m - k == run:
+                        close_start = k
+                        break
+                    k = m
+                else:
+                    k += 1
+            if close_start is not None:
+                out.append(";")
+                i = close_start + run
+            else:
+                # Stray/unclosed backticks remain literal.
+                out.append(line[i:j])
+                i = j
+        return "".join(out)
+
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    def _indent_cols(line: str) -> int:
+        lead = line[:len(line) - len(line.lstrip(" \t"))]
+        return len(lead.expandtabs(4))
+
+    def _strip_blockquote(line: str) -> tuple[str, int]:
+        """Reveal every leading ``> `` blockquote marker; return (line, depth)."""
+        depth = 0
+        while re.match(r"^ {0,3}> ?", line):
+            line = re.sub(r"^ {0,3}> ?", "", line, count=1)
+            depth += 1
+        return line, depth
+
+    def _consume_fence_body(i: int, fence_char: str, fence_len: int,
+                            allow: int, bq_depth: int) -> int:
+        """Blank lines until the closing fence; return the new index."""
+        while i < n:
+            inner = lines[i]
+            for _ in range(bq_depth):
+                inner = re.sub(r"^ {0,3}> ?", "", inner, count=1)
+            close = re.match(
+                r"^ {0," + str(allow) + r"}" + re.escape(fence_char)
+                + r"{" + str(fence_len) + r",}[ \t]*$", inner)
+            out.append("")
+            i += 1
+            if close:
+                break
+        return i
+
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    # ``in_paragraph``: the previous content line was paragraph text, so an
+    # indented line is a lazy paragraph continuation, NOT an indented code
+    # block (CommonMark: an indented code block cannot interrupt a paragraph).
+    # ``list_content_col``: the content column of the current (single-level)
+    # list item — indented lines at/inside that column are list continuation,
+    # and a fence or indented code block nested in the item is measured
+    # RELATIVE to it (None = not inside a list item).
+    in_paragraph = False
+    list_content_col: int | None = None
+    while i < n:
+        line, bq_depth = _strip_blockquote(lines[i])
+        # (a) fenced block opener — the indentation allowance widens inside a
+        # list item (a fence nested at the item's content column is still a
+        # fence; CommonMark allows up to 3 spaces past the content column).
+        fence_allow = 3 + (list_content_col or 0)
+        fence = re.match(
+            r"^ {0," + str(fence_allow) + r"}(`{3,}|~{3,})(.*)$", line)
+        if fence and (fence.group(1)[0] != "`" or "`" not in fence.group(2)):
+            fence_char = fence.group(1)[0]
+            fence_len = len(fence.group(1))
+            fence_indent = len(re.match(r"^ *", line).group(0))
+            out.append("")
+            i = _consume_fence_body(i + 1, fence_char, fence_len,
+                                    fence_allow, bq_depth)
+            # A fence SHALLOWER than the item's content column is a top-level
+            # block that ends the list; a fence at/inside the content column
+            # is itself the item's content, so the item stays open.
+            in_paragraph = False
+            if list_content_col is not None and fence_indent < list_content_col:
+                list_content_col = None
+            continue
+        # (b) blank line: closes any open paragraph.
+        if line.strip() == "":
+            out.append("")
+            in_paragraph = False
+            i += 1
+            continue
+        lead_cols = _indent_cols(line)
+        # (c) indented code block — a line indented 4+ columns (4+ PAST the
+        # item's content column when inside one) that is NOT a paragraph or
+        # list-item continuation.
+        code_cols = (list_content_col + 4) if list_content_col is not None else 4
+        if lead_cols >= code_cols and not in_paragraph:
+            out.append("")
+            i += 1
+            while i < n:
+                inner = lines[i]
+                for _ in range(bq_depth):
+                    inner = re.sub(r"^ {0,3}> ?", "", inner, count=1)
+                if _indent_cols(inner) < code_cols:
+                    break
+                out.append("")
+                i += 1
+            in_paragraph = False
+            continue
+        # (d) content line: strip inline code spans on this line only, then
+        # update the block-context state for the NEXT line's classification.
+        lm = re.match(r"^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)", line)
+        if lm:
+            # list item — record its content column (marker width + up to 4
+            # spaces of marker whitespace; a bare marker counts as one).
+            ws = lm.group(3)
+            spaces = min(len(ws), 4) if ws else 1
+            list_content_col = len(lm.group(1)) + len(lm.group(2)) + spaces
+            # A fence may open ON the list-marker line (``- ``` ``): the item's
+            # content is a code block starting at the content column.
+            rest = line[len(lm.group(0)):]
+            fm = re.match(r"^(`{3,}|~{3,})(.*)$", rest)
+            if fm and (fm.group(1)[0] != "`" or "`" not in fm.group(2)):
+                out.append("")
+                i = _consume_fence_body(i + 1, fm.group(1)[0], len(fm.group(1)),
+                                        list_content_col + 3, bq_depth)
+                in_paragraph = False
+                continue
+            out.append(_strip_inline(line))
+            in_paragraph = True
+        elif re.match(r"^ {0,3}#{1,6}(?:[ \t]+|$)", line):
+            # ATX heading — a block element, not paragraph text.
+            out.append(_strip_inline(line))
+            in_paragraph = False
+            list_content_col = None
+        elif lead_cols >= 4:
+            # lazy paragraph continuation (inside a list item or a paragraph).
+            out.append(_strip_inline(line))
+            in_paragraph = True
+        else:
+            # ordinary paragraph text at the left margin.
+            out.append(_strip_inline(line))
+            in_paragraph = True
+            list_content_col = None
+        i += 1
+    return "\n".join(out)
+
+
+def pr_closing_issue_ids(pr: dict, repo: str) -> list[str]:
+    """#1843 (Slice 1b): the issue Objects a PR's body CLOSES/FIXES/RESOLVES.
+
+    Parses the PR body's closing-keyword references (GitHub's ``Closes #N``,
+    ``Fixes owner/repo#N``, ``Resolves https://github.com/owner/repo/issues/N``)
+    into the stable ``github-issue-{target_repo}-{number}`` Object ids those
+    keywords link. Code is stripped FIRST via ``_strip_markdown_code`` —
+    fenced blocks (``` and ~~~), 4-space/tab indented blocks, and per-line
+    inline code spans including multi-backtick spans (`` `` `code` `` ``) —
+    so a keyword that appears in any code form never links, and a stray
+    unclosed backtick on one line cannot swallow references on the lines that
+    follow it.
+
+    #3998/D30: the body is read and then DISCARDED — this returns ids only,
+    never a copy of the body text (the graph stores windows and hashes, never
+    content copies). Deterministic, pure, and deduplicating (first-seen
+    order). A same-repo reference uses ``repo`` as its target repo; a
+    cross-repo/URL reference names its own.
+    """
+    body = str((pr or {}).get("body") or "")
+    body = _strip_markdown_code(body)
+    ids: list[str] = []
+    seen: set[str] = set()
+    for m in _PR_CLOSING_ISSUE_RE.finditer(body):
+        if m.group(1) is not None:
+            target_repo, num = repo, m.group(1)
+        elif m.group(2) is not None:
+            target_repo, num = m.group(2), m.group(3)
+        else:
+            target_repo, num = m.group(4), m.group(5)
+        n = int(num)
+        if n <= 0:
+            continue
+        oid = f"github-issue-{target_repo}-{n}"
+        key = oid.lower()
+        if key not in seen:
+            seen.add(key)
+            ids.append(oid)
+    return ids
 
 
 # ── Subjects ───────────────────────────────────────────────────────

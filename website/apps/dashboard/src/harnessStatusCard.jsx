@@ -56,24 +56,20 @@ import {
   HARNESS_ORDER,
 } from './harnesses.js'
 import {
-  CAPTURE_ACTION_START,
-  CAPTURE_ACTION_STOP,
   CAPTURE_COPY_FAILED_LABEL,
   CAPTURE_COPY_LABEL,
   CAPTURE_COPY_OK_LABEL,
   CAPTURE_MANUAL_INSTALL_LABEL,
   CAPTURE_RECORD_LEGEND,
   captureActionForHarness,
+  captureActionLabel,
   captureCopySentence,
   captureErrorForHarness,
+  captureScopeForHarness,
+  captureScopeLabelForHarness,
   captureStatusForHarness,
   captureStatusLabelForHarness,
 } from './captureStatus.js'
-
-//: The visible action sentence for a row, derived from the SAME mode the copied
-//: sentence carries — one derivation, so the button's label and what it copies
-//: cannot disagree.
-const actionLabelForMode = (mode) => (mode === 'off' ? CAPTURE_ACTION_STOP : CAPTURE_ACTION_START)
 
 /**
  * One row's action: the sentence, and a Copy control that hands it — command and
@@ -85,7 +81,8 @@ const actionLabelForMode = (mode) => (mode === 'off' ? CAPTURE_ACTION_STOP : CAP
  * product keeps — `copyInline` in main.jsx carries the same rule, and this
  * module cannot import it because main.jsx is the application root).
  */
-function CaptureAction({ harness, mode }) {
+function CaptureAction({ harness, mode, scope = null }) {
+  const actionText = captureActionLabel(mode, scope)
   const [label, setLabel] = React.useState(CAPTURE_COPY_LABEL)
   // The announced half. The button's accessible name is deliberately CONSTANT
   // (`aria-label` below — four rows must not announce the same control), so a
@@ -122,7 +119,7 @@ function CaptureAction({ harness, mode }) {
     setAnnounce('')
     let ok = false
     try {
-      await navigator.clipboard.writeText(captureCopySentence(harness, mode))
+      await navigator.clipboard.writeText(captureCopySentence(harness, mode, scope))
       ok = true
     } catch {
       ok = false
@@ -170,7 +167,7 @@ function CaptureAction({ harness, mode }) {
   }, [])
   return (
     <div className="harness-status-action">
-      <p className="dim small">{actionLabelForMode(mode)}</p>
+      <p className="dim small">{actionText}</p>
       <button
         type="button"
         className="ghost small"
@@ -178,7 +175,7 @@ function CaptureAction({ harness, mode }) {
         // The action sentence is the control's own text above it, so the
         // accessible name is the ACTION plus which harness and which direction
         // it applies to — four rows must not announce the same control.
-        aria-label={`${CAPTURE_COPY_LABEL} — ${actionLabelForMode(mode)} (${HARNESS_NAMES[harness]})`}
+        aria-label={`${CAPTURE_COPY_LABEL} — ${actionText} (${HARNESS_NAMES[harness]})`}
       >
         {label}
       </button>
@@ -200,6 +197,8 @@ export function HarnessStatusCard({ state, surface = 'wizard' }) {
       {HARNESS_ORDER.map((h) => {
         const supported = !!HARNESS_CAPTURE_SUPPORT[h]
         const mode = actionMode(h)
+        const scope = captureScopeForHarness(state, h)
+        const scopeLabel = captureScopeLabelForHarness(state, h)
         return (
           <div key={h} className={`harness-status status-${captureStatusForHarness(state, h)}`}>
             {/* The polite live region is scoped to the HEAD — the harness name
@@ -212,13 +211,18 @@ export function HarnessStatusCard({ state, surface = 'wizard' }) {
               <span className="harness-status-name" id={`harness-note-${h}`}>
                 <strong>{HARNESS_NAMES[h]}</strong>
               </span>
-              {supported && <span className="capture-state">{statusWord(h)}</span>}
+              {supported && (
+                <span className="harness-status-badges">
+                  <span className="capture-state">{statusWord(h)}</span>
+                  {scopeLabel && <span className="capture-scope dim small">{scopeLabel}</span>}
+                </span>
+              )}
             </div>
             {!supported && <p className="dim small">{HARNESS_CAPTURE_REASON[h]}</p>}
             {/* #14907: the one real action. `mode === null` covers the `off`
                 row (the Organization switch is off — a local recorder verb
                 cannot turn that back on) and every unsupported row. */}
-            {mode && <CaptureAction harness={h} mode={mode} />}
+            {mode && <CaptureAction harness={h} mode={mode} scope={scope} />}
             {/* The Settings mount is the ONE recorded exception (epic decision
                 #2): it renders the manual recipe COLLAPSED and UNCONDITIONALLY
                 — regardless of install state and of the recording switch —

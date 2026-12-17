@@ -287,6 +287,55 @@ def _breaker_record(name: str, success: bool) -> None:
 
 logger = logging.getLogger(__name__)
 
+
+# ── #15905: actionable query-cap refusals ───────────────────────────────────
+# A bounded search/query path that hits its cap must NAME the cap, the numeric
+# limit and the narrowing action — never let a caller retry the same oversize
+# query blindly (#8447's refusal clause, one step earlier than a truncation
+# marker). :func:`format_cap_error` is the ONE spelling; :class:
+# `QueryCapExceededError` carries it for callers that want an exception.
+
+
+def format_cap_error(cap_name: str, limit_value, *,
+                     observed=None, hint: str = "") -> str:
+    """An actionable cap-refusal message: the exact cap, the limit, the hint.
+
+    ``cap_name`` names the bound (``timeout_ms``, ``limit``, ``corpus_cap``);
+    ``limit_value`` is the numeric value the path enforces; ``observed`` is the
+    measured value when one exists (an elapsed ms, a row count); ``hint`` is the
+    concrete narrowing action for the caller.
+    """
+    msg = f"query cap exceeded: {cap_name}={limit_value}"
+    if observed is not None:
+        msg += f" (observed={observed})"
+    if hint:
+        msg += f" — {hint}"
+    return msg
+
+
+class QueryCapExceededError(ValueError):
+    """A bounded search/query path hit its cap and refused to answer (#15905).
+
+    Raised by the bounded query entry points when a caller's ``limit`` is
+    outside the enforced 1-10000 cap (see :meth:`TortoiseSDK._tortoise_fts_query`,
+    ``_recall_state`` and ``_recall_gaps``), instead of silently reinterpreting
+    the ask. The post-hoc timeout and corpus-cap warnings keep their recorded
+    log-and-continue/decline contracts (#561, #8486) and format through
+    :func:`format_cap_error` too. The message always names the cap, the limit,
+    the observed value and the narrowing action. Subclasses ``ValueError`` for
+    parity with the existing limit-validation contract.
+    """
+
+    def __init__(self, cap_name: str, limit_value, *,
+                 observed=None, hint: str = ""):
+        self.cap_name = cap_name
+        self.limit_value = limit_value
+        self.observed = observed
+        self.hint = hint
+        super().__init__(format_cap_error(
+            cap_name, limit_value, observed=observed, hint=hint))
+
+
 # ── Data model ───────────────────────────────────────────────────────────────
 
 @dataclass
@@ -3163,6 +3212,17 @@ def recency_key_expr(alias: str) -> str:
     )
 
 
+_FTS_KIND_FIELDS = {
+    "point": "pointKind",
+    "event": "eventKind",
+    "subject": "subjectKind",
+    "object": "objectKind",
+    "document": "documentKind",
+    "source": "sourceKind",
+    "operator": "op_type",
+}
+
+
 def run_fts_query(
     graph, query: str, entity_type: str = "point", limit: int = 20,
     timeout_ms: int = 500, excluded_statuses: tuple | None = None,
@@ -3176,6 +3236,8 @@ def run_fts_query(
     #: catches into a `record_text_declined` trace entry — a false reason plus a
     #: silent fallback, on a store whose graph index may be retired.
     pg_text: Callable[..., list[tuple[str, float]]] | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
 ) -> list[tuple[str, float]]:
     """Run full-text search via FalkorDB FTS index.
 
@@ -3297,8 +3359,11 @@ def run_fts_query(
                 # #561: post-hoc latency warning only — a driver that ignored
                 # the timeout returned rows; keep them (real hangs are killed
                 # server-side by the driver-level timeout, surfacing as an
-                # exception → breaker failure below).
-                logger.warning("FTS query exceeded timeout: %.0fms > %dms", elapsed, timeout_ms)
+                # exception → breaker failure below). #15905: name the cap and
+                # the narrowing action.
+                logger.warning("%s", format_cap_error(
+                    "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                    hint="narrow the query/kind/scope or raise timeout_ms"))
             _breaker_record("fts", True)
             _record(ran=True, degraded=False, reason="ok", count=len(rows))
             return [(row[0], float(row[1])) for row in rows]
@@ -3502,6 +3567,7 @@ def run_fts_query(
     # sdk.list_sources() (now the private `_list_sources`, retired into
     # `list_knowledge(kind='source')`) (documentKind IS NULL). All three legs mean one
     # thing: document ⟺ documentKind non-NULL, source ⟺ documentKind NULL.
+    where_clauses: list[str] = []
     if label in _STATUS_FILTERED_LABELS:
         # #3301: the OBJECT family shares this leg's exclusion — before it,
         # a retracted/superseded/deprecated/archived Object was SEARCH-VISIBLE
@@ -3510,14 +3576,32 @@ def run_fts_query(
         # not current state). The family rule (vocabulary + whether the
         # Point ``outdated`` flag applies) lives in ``_status_vocab_for``.
         _vocab, _flag = _status_vocab_for(label)
-        status_filter = ("" if excluded_statuses == ()
-                         else f"WHERE {_exclude_status_clause('node', excluded_statuses or _vocab, include_outdated_flag=_flag)} ")
+        if excluded_statuses != ():
+            _status_clause = _exclude_status_clause(
+                "node", excluded_statuses or _vocab, include_outdated_flag=_flag,
+            )
+            if _status_clause:
+                where_clauses.append(f"({_status_clause})")
     elif entity_type == "document":
-        status_filter = "WHERE node.documentKind IS NOT NULL "
+        where_clauses.append("node.documentKind IS NOT NULL")
     elif entity_type == "source":
-        status_filter = "WHERE node.documentKind IS NULL "
-    else:
-        status_filter = ""
+        where_clauses.append("node.documentKind IS NULL")
+
+    params: dict[str, Any] = {"query": fts_query, "limit": limit}
+    kind_field = _FTS_KIND_FIELDS.get(entity_type)
+    kcid_field = "genreConceptId" if entity_type == "document" else "kindConceptId"
+    kind_list = [k for k in (kinds or ()) if k]
+    concept_list = [c for c in (kind_concept_ids or ()) if c]
+    kind_clauses: list[str] = []
+    if kind_field and kind_list:
+        kind_clauses.append(f"node.{kind_field} IN $kinds")
+        params["kinds"] = kind_list
+    if concept_list:
+        kind_clauses.append(f"node.{kcid_field} IN $kind_concept_ids")
+        params["kind_concept_ids"] = concept_list
+    if kind_clauses:
+        where_clauses.append(f"({' OR '.join(kind_clauses)})")
+    status_filter = f"WHERE {' AND '.join(where_clauses)} " if where_clauses else ""
     try:
         start = time.monotonic()
         cypher = (
@@ -3532,14 +3616,17 @@ def run_fts_query(
             "LIMIT $limit"
         )
         rows = graph.query(
-            cypher, params={"query": fts_query, "limit": limit}, timeout=timeout_ms
+            cypher, params=params, timeout=timeout_ms
         ).result_set
         # Post-hoc timeout check (see docstring for rationale) — #561: log
         # latency, return the results (the driver-level timeout is the real
         # hang-killer; results received = normal completion for the breaker).
+        # #15905: the message names the cap and the narrowing action.
         elapsed = (time.monotonic() - start) * 1000
         if elapsed > timeout_ms:
-            logger.warning("FTS query exceeded timeout: %.0fms > %dms", elapsed, timeout_ms)
+            logger.warning("%s", format_cap_error(
+                "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                hint="narrow the query/kind/scope or raise timeout_ms"))
         _breaker_record("fts", True)
         # R3 (#1542) D4: a clean zero-hit run is ``empty_results`` (the leg
         # RAN and found nothing) — distinct from ``index_missing`` below.
@@ -3969,8 +4056,9 @@ def run_bm25_query(
         ).result_set
         elapsed = (time.monotonic() - start) * 1000
         if elapsed > timeout_ms:
-            logger.warning("BM25 corpus read exceeded timeout: %.0fms > %dms",
-                           elapsed, timeout_ms)
+            logger.warning("%s", format_cap_error(
+                "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                hint="narrow the kind/query scope or raise timeout_ms"))
         # ONE row past the cap, so the leg can tell "exactly cap" (the whole
         # corpus fits — a complete ranking) from "more than cap" (a window).
         # Without the extra row the two are indistinguishable and a store whose
@@ -3991,11 +4079,11 @@ def run_bm25_query(
             # the rows are returned. The decline is a property of THIS ARM, not
             # an impairment of the memory layer (see ``DEFAULT_BM25_CORPUS_CAP``).
             logger.warning(
-                "BM25 corpus exceeds the %d-row cap — declining to replace "
-                "the shipped lexical rows with a ranking over only %d of "
-                "the label's rows; raise %s or measure on a smaller corpus "
-                "(#8486)",
-                corpus_cap, corpus_cap, "DEFAULT_BM25_CORPUS_CAP")
+                "%s", format_cap_error(
+                    "corpus_cap", corpus_cap,
+                    hint="declined (a window is not the whole-label ranking); "
+                         "narrow the kind/query scope or raise "
+                         "DEFAULT_BM25_CORPUS_CAP"))
             _breaker_record("bm25", True)
             _record(ran=True, degraded=False, reason="empty_results",
                     count=0, declined=True)
@@ -4935,8 +5023,11 @@ def run_vector_query(
                     rows = wider
             elapsed = (time.monotonic() - start) * 1000
             if elapsed > timeout_ms:
-                # #561: latency warning only — keep the rows.
-                logger.warning("Vector query exceeded timeout: %.0fms > %dms", elapsed, timeout_ms)
+                # #561: latency warning only — keep the rows. #15905: name the
+                # cap and the narrowing action.
+                logger.warning("%s", format_cap_error(
+                    "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                    hint="narrow the query/kind/scope or raise timeout_ms"))
             _breaker_record("vector", True)
             # ⏔ #8429 — A ZERO-ROW INDEX ANSWER IS NOT A VERDICT ABOUT THE LABEL.
             # The HNSW index holds ``Vectorf32`` values ONLY, so a node whose
@@ -5227,9 +5318,11 @@ def run_vector_query(
         ).result_set
         elapsed = (time.monotonic() - start) * 1000
         if elapsed > _graph_timeout_ms:
-            # #561: latency warning only — return the results.
-            logger.warning("Vector query exceeded timeout: %.0fms > %dms",
-                           elapsed, _graph_timeout_ms)
+            # #561: latency warning only — return the results. #15905: name the
+            # cap and the narrowing action.
+            logger.warning("%s", format_cap_error(
+                "timeout_ms", _graph_timeout_ms, observed=f"{elapsed:.0f}ms",
+                hint="narrow the query/kind/scope or raise timeout_ms"))
         _breaker_record("vector", True)
         if rows:
             out = [(row[0], float(row[1])) for row in rows]
@@ -5353,6 +5446,8 @@ def run_structural_query(
     excluded_statuses: tuple | None = None,
     leg_trace: list[dict] | None = None,
     context: str | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
 ) -> list[tuple[str, float]]:
     """Run structural/kind query via range indexes.
 
@@ -5443,7 +5538,22 @@ def run_structural_query(
         params = {}
         if entity_type == "operator":
             conditions.append("n.is_operator = true")
-        if kind:
+        if kinds or kind_concept_ids:
+            kcid_field = "genreConceptId" if entity_type == "document" else "kindConceptId"
+            kind_clauses: list[str] = []
+            if kinds:
+                kind_list = list(kinds)
+                if len(kind_list) == 1:
+                    kind_clauses.append(f"n.{kind_field} = $kind")
+                    params["kind"] = kind_list[0]
+                else:
+                    kind_clauses.append(f"n.{kind_field} IN $kinds")
+                    params["kinds"] = kind_list
+            if kind_concept_ids:
+                kind_clauses.append(f"n.{kcid_field} IN $kcids")
+                params["kcids"] = list(kind_concept_ids)
+            conditions.append("(" + " OR ".join(kind_clauses) + ")" if len(kind_clauses) > 1 else kind_clauses[0])
+        elif kind:
             conditions.append(f"n.{kind_field} = $kind")
             params["kind"] = kind
 
@@ -5573,10 +5683,11 @@ def expand_structural_hops(
         ).result_set
         elapsed = (time.monotonic() - start) * 1000
         if elapsed > timeout_ms:
-            # same post-hoc latency warning posture as run_fts_query (#249)
-            logger.warning(
-                "Structural hop expansion exceeded timeout: %.0fms > %dms",
-                elapsed, timeout_ms)
+            # same post-hoc latency warning posture as run_fts_query (#249).
+            # #15905: name the cap and the narrowing action.
+            logger.warning("%s", format_cap_error(
+                "timeout_ms", timeout_ms, observed=f"{elapsed:.0f}ms",
+                hint="narrow the seed set or raise timeout_ms"))
         results = [(row[0], 1.0 if int(row[1]) == 1 else 0.5) for row in rows]
         _breaker_record("structural", True)
         return results
@@ -5919,7 +6030,8 @@ def degradation_chain(
     entity_type: str = "point",
     limit: int = 20,
     is_embedded: bool = True,
-    expanded_kinds=None,  # accepted for SDK compat; kind expansion is post-retrieval (sdk.py)
+    expanded_kinds=None,  # forwarded to structural only when explicitly non-None (#15784)
+    kind_concept_ids: Sequence[str] | None = None,
     elevated_timeout_ms: int | None = None,
     vector_index_api: str | None = None,
     excluded_statuses: tuple | None = None,
@@ -6073,6 +6185,10 @@ def degradation_chain(
         # are identity when their context is unarmed.
         if strategies.get("fts") and query:
             _fts_kwargs = _runner_kwargs("fts")
+            if expanded_kinds is not None and entity_type == "event":
+                _fts_kwargs["kinds"] = tuple(expanded_kinds)
+            if kind_concept_ids is not None and entity_type == "event":
+                _fts_kwargs["kind_concept_ids"] = tuple(kind_concept_ids)
             if pg_text is not None:
                 # #13103: merged ONLY when supplied — same pinned-contract posture
                 # as the dense leg's ``pg_vector`` above, so a default caller's
@@ -6123,12 +6239,17 @@ def degradation_chain(
             )] = "vector"
 
         if strategies.get("structural"):
+            _struct_kwargs = _runner_kwargs("structural")
+            if expanded_kinds is not None:
+                _struct_kwargs["kinds"] = tuple(expanded_kinds)
+            if kind_concept_ids is not None:
+                _struct_kwargs["kind_concept_ids"] = tuple(kind_concept_ids)
             futures[executor.submit(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
                     run_structural_query)), graph, kind,
                 entity_type=entity_type, limit=limit,
                 timeout_ms=runner_timeout, excluded_statuses=excluded_statuses,
-                **_runner_kwargs("structural"),
+                **_struct_kwargs,
             )] = "structural"
 
         # Collect results with 500ms total timeout across all strategies.
@@ -6165,7 +6286,11 @@ def degradation_chain(
                     logger.info("%s strategy returned no results — degraded", strategy_name)
         except concurrent.futures.TimeoutError:
             logger.warning(
-                "Strategies timed out (500ms) — collected %d/%d, cancelling remaining",
+                "%s (collected %d/%d, cancelling remaining)",
+                format_cap_error(
+                    "timeout_ms", runner_timeout,
+                    hint="narrow the query/kind/scope, lower limit, or raise "
+                         "the read budget"),
                 len(results), len(futures),
             )
             # R3 (#1542) D4 (#6851): THE CAP BOUNDS THE WAIT, NOT THE
@@ -6278,9 +6403,12 @@ def degradation_chain(
 
 # ── EP annotation ────────────────────────────────────────────────────────────
 
-# Variance threshold above which a claim's posterior is considered contested.
-# Must match TortoiseEP.get_contested_claims (tortoise/ep.py).
+# Variance threshold above which a claim's posterior is considered contested
+# (legacy fallback when n.ep_conflict is absent). Must match TortoiseEP.get_contested_claims.
 CONTESTED_VARIANCE_THRESHOLD = 0.04
+# Opposing-evidence conflict threshold (ONTOLOGY v3.47 P16): when n.ep_conflict
+# is present from Tilted-Beta EP, contested iff ep_conflict >= 0.5.
+CONTESTED_CONFLICT_THRESHOLD = 0.5
 
 # Driver-level timeout for decoration queries (ms). The decoration runs OUTSIDE
 # the per-strategy circuit breakers (those guard degradation_chain); a server-side
@@ -7085,7 +7213,10 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
             # `is_terminal_status` every input it takes. Appended, never
             # inserted, so the documented 0..14 index map keeps its meaning
             # under the len guards that tolerate the pre-#14796 row shape.
-            "  coalesce(n.isClosed, false), n.pipelineSlot "
+            "  coalesce(n.isClosed, false), n.pipelineSlot, "
+            # ONTOLOGY v3.47 P16: opposing-evidence conflict rides the tail
+            # (index 17), appended so pre-v3.47 row shapes keep 0..16 intact.
+            "  n.ep_conflict "
         )
         cypher += _point_signal_return(columns, snapshots)
         rows = graph.query(cypher, params={"ids": point_ids}).result_set
@@ -7177,6 +7308,18 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
             variance = (_beta_variance(alpha, beta)
                         if (pair_stored and alpha_num is not None
                             and beta_num is not None) else 0.0)
+            ep_conflict = _f(row[17]) if len(row) > 17 else None
+            if ep_conflict is not None:
+                is_contested = (
+                    measured and state != EP_STATE_ABSENT
+                    and ep_conflict >= CONTESTED_CONFLICT_THRESHOLD
+                )
+            else:
+                is_contested = (
+                    measured and state != EP_STATE_ABSENT
+                    and pair_stored
+                    and variance > CONTESTED_VARIANCE_THRESHOLD
+                )
             breakdowns[pid] = EpBreakdown(
                 # #11702: `None` exactly when R1 yields no value — no READABLE
                 # mirror, and no α/β pair this process can read as a belief (both
@@ -7189,19 +7332,7 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
                 evidence=EpEvidence(impl_count=impl, nand_count=nand, total=total),
                 contention=contention,
                 variance=round(variance, 6),
-                # Contested only when EP actually ran: an uncalibrated point
-                # (no persisted α/β → defaults to 1/1 → v=1/12) is NOT
-                # contested, it's unmeasured. (#2490: terminal claims are
-                # gated above, so their decayed (1,1) posterior never reads
-                # contested either.)
-                #
-                # #11702: and never when the state is ABSENT — "no belief
-                # exists" beside "its posterior is maximally uncertain" is the
-                # contradiction this issue is about, and an α-only half pair
-                # reached `contested: True` through the coalesced 1.0 default.
-                contested=(measured and state != EP_STATE_ABSENT
-                           and pair_stored
-                           and variance > CONTESTED_VARIANCE_THRESHOLD),
+                contested=is_contested,
                 has_ep=measured,
                 measured=measured,
                 # prior-only: a declared #2199 baseline on a LIVE claim with
@@ -8610,7 +8741,7 @@ def fetch_point_epistemic_state(graph, point_ids: list[str], *,
             # side.
             "  coalesce(n.isClosed, false), n.pipelineSlot"
         )
-        rows = graph.query(
+        rows = graph.ro_query(
             match + _decoration_return(columns, snapshots),
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,

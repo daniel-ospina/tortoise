@@ -239,6 +239,16 @@ function gridOpening() {
   return grids.length === 1 ? grids[0].node : undefined
 }
 
+function catalogOpening() {
+  const grids = jsxElementsNamed(mainAst(), 'ul').filter(({ node }) => {
+    const opening = node.openingElement
+    return hasClass(node, 'integrations-catalog-grid')
+      && !overriddenAfter(node, 'className')
+      && staticAttributeValue(opening, 'aria-label') === 'Explore integrations'
+  })
+  return grids.length === 1 ? grids[0].node : undefined
+}
+
 // ⛔ THE CLASS SELECTOR IS ITSELF SPREAD-OVERRIDABLE (#14960 review P2):
 // `staticClassName()` reads the last `className` ATTRIBUTE, so
 // `<span className="sr-only" {...{ className: 'not-sr-only' }} …>` selects as
@@ -728,14 +738,17 @@ test('#16013: the tooltip tiles BIND their description and expose a real tooltip
     'no `title` duplicate of the tooltip — aria-describedby wins and the native tooltip is pure noise')
 })
 
-test('#3513: MemorySources renders the tile grid as the single source-list presentation', () => {
-  // …and located by AST, not by spelling: `<ul` + its two STATIC attributes, so
-  // a reflow, an added prop (even one whose VALUE contains `>`) or a renamed
-  // class is judged on the element rather than on its formatting (#14960 cycles
-  // 5-6: a reflow reddened the same three rows a DELETED grid does).
+test('#3513: MemorySources renders shipped and catalog grids with the catalog header outside any list', () => {
   assert.ok(gridOpening(),
-    'exactly one `<ul className="integrations-grid" aria-label="Data sources">` — the grid is the list presentation')
-  assert.match(mainCode, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
+    'exactly one `<ul className="integrations-grid" aria-label="Data sources">` — the shipped grid')
+  assert.ok(catalogOpening(),
+    'exactly one `<ul className="integrations-catalog-grid" aria-label="Explore integrations">` — the catalog grid')
+  const catalogHeadsOutsideLists = jsxElementsWhere((node, ancestors) =>
+    hasClass(node, 'integration-catalog-head')
+    && classNameIsStable(node)
+    && !ancestors.some((a) => a.type === 'JSXElement' && a.openingElement.name?.name === 'ul'))
+  assert.equal(catalogHeadsOutsideLists.length, 1,
+    'catalog controls/heading render outside both <ul> lists')
   // the SAME component is mounted at all three sites (the two live mounts plus
   // the dead ARCHIVED block); the LIVE mounts declare which surface they are
   // (#3513 §2 — the surface decides whether the manual-install recipe renders —
@@ -746,31 +759,6 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
     + ' — \\b because a camel-case SIBLING (`<MemorySourcesCard />`, the corpse shape named below)'
     + ' is a different component and must not be counted as a mount')
 })
-
-// #14907: the grid's END anchor is resolved FROM the grid's start — the moved
-// "Captured sessions are filed…" disclosure now renders on the harness step,
-// ABOVE the grid, so a bare `indexOf('integration-disclosure')` would slice
-// backwards into an empty window and every assertion below would pass over
-// nothing.
-function gridSlice(source) {
-  // called with `mainCode`: both anchors are code, so a commented-out grid cannot
-  // satisfy the slice (the cycle-3 finding — a JSX comment quoting the `<ul>`
-  // left three rows green). The start anchor is the grid element's own AST span,
-  // so a prettier reflow or an added prop cannot move it and cannot red the rows
-  // below with the grid intact (#14960 cycles 5-6, the "grades spelling" class).
-  // That span is an offset into `mainCode`, so refuse any other text rather than
-  // slicing at the wrong byte.
-  assert.ok(source === mainCode, 'gridSlice() slices `mainCode` — its start anchor is an AST span of that text')
-  const grid = gridOpening()
-  assert.ok(grid, 'the grid is the list presentation (exactly one `<ul className="integrations-grid" aria-label="Data sources">`)')
-  const start = grid.start
-  // The panel that follows the grid bounds it. (#14907 moved the old
-  // `integration-disclosure` anchor out of this component and onto the harness
-  // step, above the grid, so it can no longer terminate the slice.)
-  const end = source.indexOf('id="integration-panel-issues"', start)
-  assert.ok(end > start, 'the issues panel must follow the grid — refusing a backwards slice')
-  return source.slice(start, end)
-}
 
 // Names bound to a statically FALSY literal, ANYWHERE in the file —
 // `const LEGACY_WIZARD_ARCHIVED = false` is how this file's own dead block is
@@ -964,7 +952,7 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
   // tile is the element carrying its own `data-integration-key`, so it is selected
   // from the AST.
   const tiles = jsxElementsWhere(
-    (node) => namedAttributes(node, 'data-integration-key').length > 0, gridOpening())
+    (node) => namedAttributes(node, 'data-integration-key').length > 0)
   assert.ok(tiles.length > 0, 'the grid renders tiles — elements carrying `data-integration-key`')
   // ⛔ THE TILES ARE THE ONE PINNED ELEMENT THAT CARRIED NO SPREAD GUARD (#14960
   // review P1): every other pinned element refuses a spread that follows a pinned
@@ -1023,8 +1011,13 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
 })
 
 test('#3513: a coming-soon tile is full contrast with a badge and opens the demand dialog', () => {
-  const grid = gridSlice(mainCode)
-  assert.match(grid, /Coming soon/, 'the badge is the state signal')
+  const tileNodes = jsxElementsWhere(
+    (node) => namedAttributes(node, 'data-integration-key').length > 0)
+  assert.equal(tileNodes.length, 1, 'shared tile renderer defines the button once')
+  const tileSrc = mainCode.slice(tileNodes[0].start, tileNodes[0].end)
+  assert.match(tileSrc, /tileActionLabel\(t, tileStatusInputs\)/, 'the badge carries the one-click interest state')
+  assert.ok(!tileSrc.includes("'Coming soon'"),
+    'the badge is an interest state (Show interest / Interest recorded), not the dialog title')
   // ⛔ THE HANDLER IS READ OFF THE TILE'S OWN ATTRIBUTE (#14960 cycle 14 P2):
   // `gridSlice()` is a text window over the grid and therefore contains the tile's
   // CHILDREN, so grading the handler there let `onClick` move onto
@@ -1191,23 +1184,26 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // transition MOVES focus, and the runtime property (document.activeElement
   // while the POST is in flight) is asserted in the browser lane
   // (tests/e2e/test_dashboard_onboarding.py).
-  assert.match(mainCode, /comingSoonStatus === DEMAND_RECORDED\) comingSoonDismissRef\.current\?\.focus\(\)/,
-    'the recorded transition moves focus to Dismiss')
-  assert.match(mainCode, /comingSoonStatus === DEMAND_FAILED\) comingSoonRetryRef\.current\?\.focus\(\)/,
-    'the failed transition moves focus to Retry')
-  assert.match(mainCode, /requestAnimationFrame\(\(\) => restoreFocus\(comingSoonRestoreRef\)\)/,
+  assert.match(mainCode, /requestAnimationFrame\(\(\) => \{/,
+    'closing defers focus restoration one frame (dialogFocus.js)')
+  assert.match(mainCode, /restoreFocus\(comingSoonRestoreRef\)/,
     'closing returns focus to the invoking tile (dialogFocus.js)')
+  assert.match(mainCode, /catalogSearchRef\.current\?\.focus\(\)/,
+    'a vanished invoker falls back to the catalog search')
+  assert.doesNotMatch(mainCode, /comingSoonRetryRef|comingSoonDismissRef/,
+    'Close is the only dialog action — no retry/dismiss state controls')
 })
 
-test('#3513: the bound is enforced and the expansion resets per open', () => {
+test('#3513: the bound is enforced and closing preserves catalog context', () => {
   // #14918 review cycle 4: the call also carries the per-mount `exclude` now,
   // because THIS group (not `orderedTiles`, whose coming-soon arm the page
   // discards) is what the grid renders — the exclusion has to reach it here.
   assert.match(mainCode, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
     'the group is bounded, and carries the same per-mount exclusion as the shipped arm')
-  assert.match(mainCode, /comingSoon\.overBound && \(/, 'Show more renders only when it reveals something')
-  assert.match(mainCode, /const closeComingSoon = \(\) => \{\s*setComingSoonKey\(null\)\s*setComingSoonExpanded\(false\)/,
-    'the expanded state resets on close (per-open, never persisted)')
+  assert.match(mainCode, /comingSoon\.overBound && !catalogFilterActive && \(/,
+    'Show more renders only when it reveals something and no filter is active')
+  assert.doesNotMatch(mainCode, /setComingSoonExpanded\(false\)/,
+    'closing must not throw away the catalog expansion context')
 })
 
 test('#3513: the grid order is a prop, never the array literal', () => {

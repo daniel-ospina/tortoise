@@ -25,7 +25,7 @@
 
   "destinations": {
     "off_switch": {
-      "hosted_label": "Settings → Memory sources → Agent sessions",
+      "hosted_label": "Settings → Data sources → Agent sessions",
       "hosted_heading_id": "settings-memory-heading",
       "self_hosted_label": "the session_recording setting on your organization"
     },

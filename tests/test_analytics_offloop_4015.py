@@ -472,13 +472,13 @@ def test_track_analytics_event_is_only_called_from_the_off_loop_entry_point():
     * ``_emit_analytics_off_loop`` — the #4015 entry point, whose direct call
       must live INSIDE the callable the ``_cp_offload`` seam is handed, with
       ``best_effort=True``;
-    * ``_write`` (nested in ``_emit_wait_bound_breach``) — main's #4412
-      transport-wait-bound breach emit. It is SYNC and fire-and-forget, so it
-      cannot await the async entry point; it dispatches to the SAME telemetry
-      control-plane pool directly
-      (``control_plane_worker("telemetry").submit(_write)``), which puts it
-      off the request path by another route. The pin VERIFIES that dispatch
-      rather than trusting the lane's name.
+    * ``_write`` (nested in ``_emit_wait_bound_breach``) and
+      ``_write_outcome`` (nested in ``_emit_wait_bound_outcome``) — main's #4412
+      transport-wait-bound breach emit and #13173's abandoned-dispatch outcome
+      emit. Both are SYNC and fire-and-forget, so they cannot await the async
+      entry point; each dispatches to the SAME telemetry control-plane pool
+      directly, which puts them off the request path by another route. The pin
+      VERIFIES each lane's dispatch rather than trusting the lane's name.
     * ``_demand_record_write`` — #3514's coming-soon demand record. It cannot
       use the #4015 entry point because that seam is ``best_effort`` and returns
       ``None``, while R2 requires the write's OUTCOME (a failed record must
@@ -532,7 +532,7 @@ def test_track_analytics_event_is_only_called_from_the_off_loop_entry_point():
     # ENCLOSING function is not one of these is an undeclared emit — the
     # on-loop regression #4015 exists for.
     declared_lanes = {"_emit_analytics_off_loop", "_write",
-                      "_demand_record_write"}
+                      "_write_outcome", "_demand_record_write"}
     sites_by_lane: dict = {}
     for _node in direct:
         sites_by_lane.setdefault(
@@ -588,18 +588,20 @@ def test_track_analytics_event_is_only_called_from_the_off_loop_entry_point():
     # The second declared lane's off-loop guarantee (main's #4412): its direct
     # call must be SUBMITTED to the telemetry control-plane worker pool. Without
     # this, `declared_lanes` would be a bare name-based escape hatch.
-    if "_write" in sites_by_lane:
-        assert len(sites_by_lane["_write"]) == 1, (
-            "the `_write` telemetry lane must hold exactly one direct call: "
-            f"{[n.lineno for n in sites_by_lane['_write']]}"
+    for lane in ("_write", "_write_outcome"):
+        if lane not in sites_by_lane:
+            continue
+        assert len(sites_by_lane[lane]) == 1, (
+            f"the `{lane}` telemetry lane must hold exactly one direct call: "
+            f"{[n.lineno for n in sites_by_lane[lane]]}"
         )
-        write_fn = _nearest_func(sites_by_lane["_write"][0])
+        write_fn = _nearest_func(sites_by_lane[lane][0])
         lane_fn = parents.get(write_fn)
         while lane_fn is not None and not isinstance(
                 lane_fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             lane_fn = parents.get(lane_fn)
         assert lane_fn is not None, (
-            "the `_write` telemetry lane is not nested in a lane function "
+            f"the `{lane}` telemetry lane is not nested in a lane function "
             "(#4015)"
         )
         submit_calls = [
@@ -616,7 +618,7 @@ def test_track_analytics_event_is_only_called_from_the_off_loop_entry_point():
             and c.func.value.args[0].value == "telemetry"
             for c in submit_calls
         ), (
-            f"the `_write` analytics lane in {lane_fn.name!r} is not dispatched "
+            f"the `{lane}` analytics lane in {lane_fn.name!r} is not dispatched "
             "to the telemetry control-plane pool — the blocking POST could be "
             "back on the event loop (#4015)"
         )

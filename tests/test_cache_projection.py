@@ -825,8 +825,12 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
         # NULL) cannot decide the name — the #9572/#7936 rule this table lives
         # by. ⛔ And not a bare `or` either (cycle 9, P3-2): `""` is falsy, so
         # `value or default` would coerce an explicit EMPTY enum value.
+        # ⚠️ #16465 hoisted `inner.get("eventKind")` into the local
+        # `_event_kind = inner.get("eventKind")` (no default — the same value),
+        # so the pin matches the hoisted spelling; the SEMANTICS it guards
+        # (`_or_absent`, not `inner.get(..., "")`) are unchanged.
         ("Event", "eventKind"): (
-            r'"eventKind":\s*_or_absent\(inner\.get\("eventKind"\),\s*""\)',),
+            r'"eventKind":\s*_or_absent\(_event_kind,\s*""\)',),
     }
     declared = {
         (label, prop): value
@@ -1996,15 +2000,40 @@ def _project_journal_rows(sql: str, rows, params):
     (`payload` absent) pass through unchanged.
     """
     unwrap = _UNWRAP_MARK in sql
-    narrow = "to_jsonb(" in sql
+    narrow = "to_jsonb(" in sql or "= ANY(%s" in sql
     # #9974: the narrowing now has TWO coordinates — the connector/pack fold's
     # `target` (a NAME, binds 1-3) and the `restatus` state op's stable `id`
     # (`target_id`, the trailing bind). Post-fix the statement always binds all
     # four, so the name is read positionally rather than as `params[-1]`: the
     # trailing bind is the id now, and taking it as the name would filter out
     # every event and silently pass a reader that folds nothing.
-    name_target = params[-4] if (narrow and len(params) >= 4) else None
-    id_target = params[-1] if (narrow and len(params) >= 4) else None
+    # #16224: the id-pinned connector coordinate (`targetObjectId`). Modelled
+    # ONLY when the statement actually carries the clause and selects the
+    # column, so deleting either line reddens the door test instead of passing
+    # on a fake that pre-computed the value the SQL never asked for.
+    # Match the NARROWING clause, not the SELECT expression: the select list
+    # itself contains `->> 'targetObjectId' AS target_object_id`, so a bare
+    # substring test was always true and could not redden when the WHERE
+    # clause was deleted. The narrowing binds the value (`'targetObjectId') = …`).
+    _target_object_clause = ("'targetObjectId') = %s" in sql
+                              or "'targetObjectId') = ANY(%s" in sql)
+    _selects_target_object_id = "AS target_object_id" in sql
+    # #16472/#16224: the batched statement binds the three NAME arms then the
+    # two ID arms: (org, graph, names, names, names, ids, target-object-ids).
+    _is_keys = "= ANY(%s" in sql
+    if _is_keys:
+        keys_names = params[2] if len(params) > 2 else ()
+        keys_about_ent = params[3] if len(params) > 3 else ()
+        keys_about_camel = params[4] if len(params) > 4 else ()
+        keys_ids = params[5] if len(params) > 5 else ()
+        keys_tgt = params[6] if len(params) > 6 else ()
+        name_target = id_target = tgt_target = None
+    else:
+        keys_names = keys_about_ent = keys_about_camel = ()
+        keys_ids = keys_tgt = ()
+        name_target = params[-4] if (narrow and len(params) >= 4) else None
+        tgt_target = params[-2] if (narrow and len(params) >= 6) else None
+        id_target = params[-1] if (narrow and len(params) >= 4) else None
     # ⛔ #9974 review round 11 (P2): THE FAKE MUST EMULATE THE PREDICATE IT WAS
     # GIVEN. It used to take both coordinates from the reader's INTENDED shape,
     # which left it unable to fail in the two ways that matter:
@@ -2059,7 +2088,13 @@ def _project_journal_rows(sql: str, rows, params):
     # `test_a_born_terminal_object_rebuilds_terminal_not_live` on its Subject
     # assertion.
     _type_sets = list(_EVENT_TYPE_SET_RE.finditer(sql))
-    _narrow_at = sql.index("to_jsonb(") if "to_jsonb(" in sql else len(sql)
+    # #16224: in the batched statement `to_jsonb(` first appears in the ABOUT
+    # EXISTS clause AFTER the id narrowing, so split at the first `= ANY(%s)`
+    # instead; otherwise the narrowing's `IN (...)` would be mis-read as a BASE
+    # selection set and the id coordinate could never match.
+    _narrow_at = (sql.index("= ANY(%s") if _is_keys
+                  else sql.index("to_jsonb(") if "to_jsonb(" in sql
+                  else len(sql))
     _base_sets = [m for m in _type_sets if m.start() < _narrow_at]
     _narrow_sets = [m for m in _type_sets if m.start() >= _narrow_at]
     id_event_types = (frozenset(_QUOTED_RE.findall(_narrow_sets[-1].group(1)))
@@ -2082,6 +2117,8 @@ def _project_journal_rows(sql: str, rows, params):
             row["event_type"] = row.get("event_type") or src.get("type")
             row["event_kind"] = src.get("eventKind")
             row["object_name"] = src.get("object")
+            if _selects_target_object_id:
+                row["target_object_id"] = src.get("targetObjectId")
             row["about_entities"] = src.get("about_entities")
             row["about_entities_camel"] = src.get("aboutEntities")
             row["label"] = src.get("label")
@@ -2103,18 +2140,53 @@ def _project_journal_rows(sql: str, rows, params):
             about = row.get("about_entities") or row.get("about_entities_camel")
             names = [row.get("object_name")]
             names.extend(about if isinstance(about, list) else [about])
-            matched = (
-                (name_target is not None and name_target in names)
+            if _is_keys:
+                _etype = row.get("event_type")
+                _about_list = (about if isinstance(about, (list, tuple))
+                               else ([about] if about else []))
+                name_match = (
+                    _etype == "EventRecorded"
+                    and row.get("object_name") in (keys_names or ())
+                )
+                about_match = (
+                    _etype == "EventRecorded"
+                    and (any(w in (keys_about_ent or ()) for w in _about_list)
+                         or any(w in (keys_about_camel or ())
+                                for w in _about_list))
+                )
                 # #9974: the id coordinate now covers the CREATION records
                 # too — the reader's single-row narrowing must select them, or
                 # `read_node` answers no `status` where `rebuild_from_record`
                 # folds one (the two-door disagreement this file exists to
                 # prevent).
-                or (id_key is not None
+                id_match = (
+                    id_key is not None
+                    and ((_etype == "EntityMutated"
+                          and isinstance(row.get("restatus_status"), str))
+                         or _etype in ("ObjectRegistered", "SubjectAdded"))
+                    and row.get("node_id") in (keys_ids or ())
+                )
+                tgt_match = (
+                    _target_object_clause
+                    and _etype == "EventRecorded"
+                    and row.get("target_object_id") in (keys_tgt or ())
+                )
+                matched = name_match or about_match or id_match or tgt_match
+            else:
+                name_match = (name_target is not None
+                              and name_target in names)
+                id_match = (
+                    id_key is not None
                     and id_target is not None
                     and row.get("event_type") in id_event_types
-                    and row.get("node_id") == id_target)
-            )
+                    and row.get("node_id") == id_target
+                )
+                tgt_match = (
+                    _target_object_clause
+                    and tgt_target is not None
+                    and row.get("target_object_id") == tgt_target
+                )
+                matched = name_match or id_match or tgt_match
             if not matched:
                 continue
         # The SELECTION half: a row whose type the statement cannot select must
@@ -2149,7 +2221,11 @@ class _FakeCursor:
         m = re.search(r"FROM public\.(\w+)", sql)
         table = m.group(1) if m else None
         self._current = self._rows.get(table, []) if table else []
-        if table == "journal_event":
+        if table == "journal_event" and "public.source_edit_binding" in sql:
+            # This join returns Source deliveries and their original owners.
+            # Lifecycle fixtures may already be projected Object/Subject rows.
+            self._current = self._rows.get("source_history", [])
+        elif table == "journal_event":
             self._current = _project_journal_rows(sql, self._current, params)
 
     def fetchall(self):
@@ -2177,6 +2253,46 @@ class _FakeConn:
 
     def cursor(self):
         return _FakeCursor(self._rows, self._seen)
+
+
+class _FilteringFakeCursor(_FakeCursor):
+    """`_FakeCursor` that honours the `node_key` / `name` WHERE filters.
+
+    The base fake returns every row of the table regardless of the predicate;
+    that cannot model a two-carrier population where `read_node` requests ONE
+    key (the ambiguity case #16224 rejects). Only the two filters those doors
+    issue are emulated.
+    """
+
+    def execute(self, sql, params=None):
+        super().execute(sql, params)
+        if "FROM public.object" not in sql:
+            return
+        params = params or ()
+        if "name = ANY(%s)" in sql and "id = ANY(%s)" in sql \
+                and len(params) > 3:
+            wanted_names = set(params[2] or [])
+            wanted_ids = set(params[3] or [])
+            self._current = [
+                r for r in self._current
+                if r.get("name") in wanted_names
+                or (r.get("node_key") or r.get("id")) in wanted_ids]
+        elif "node_key = %s" in sql and len(params) > 2:
+            self._current = [r for r in self._current
+                             if (r.get("node_key") or r.get("id")) == params[2]]
+        elif "node_key = ANY(%s)" in sql and len(params) > 2:
+            wanted = set(params[2] or [])
+            self._current = [r for r in self._current
+                             if (r.get("node_key") or r.get("id")) in wanted]
+        elif "name = ANY(%s)" in sql and len(params) > 2:
+            wanted = set(params[2] or [])
+            self._current = [r for r in self._current
+                             if r.get("name") in wanted]
+
+
+class _FilteringFakeConn(_FakeConn):
+    def cursor(self):
+        return _FilteringFakeCursor(self._rows, self._seen)
 
 
 def test_read_record_view_keys_by_the_contract_key():
@@ -2927,6 +3043,353 @@ def test_the_record_folds_a_connector_lifecycle_onto_the_objects_status():
         [other], [_lifecycle("issue-1", "github.issue.closed", 1)])[0].props
 
 
+def test_a_carried_stable_id_folds_the_one_object_not_every_same_named_carrier():
+    """#16224: the record-replay coordinate `target_object_id` pins a connector
+    close to ONE Object by id — a same-named manual `pm:issue` stays untouched.
+
+    Two Objects share the display name `example/widgets-2#7`: the imported issue
+    carries the stable id `github-issue-example/widgets-2-7` while a manual
+    `pm:issue` mints an opaque id. The close event carries `target_object_id`,
+    so the replay folds ONLY the imported Object by id — never the name-matched
+    carrier (the live fold's id-address rule, replayed).
+    """
+    imported = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7", "object_kind": "pm:issue",
+                   "props": {}})
+    manual = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "example/widgets-2#7",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(
+        seq=1, event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="github-issue-example/widgets-2-7")
+    folded = cp.apply_event_stream_folds((imported, manual), (close,))
+    by_key = {n.key: n.props for n in folded}
+    _assert_folded_stage(
+        by_key["github-issue-example/widgets-2-7"], "done",
+        closed=True, outcome="completed")
+    assert "pipelineStageId" not in by_key["manual-1"], (
+        "the same-named manual `pm:issue` was folded by the imported issue's "
+        "close — `target_object_id` must pin the fold to the imported Object")
+
+
+def test_a_lone_position_terminal_carrier_is_reopened_by_a_legacy_reopen_event():
+    """#16224 review 6: live's `_reopen_targets_closed` arm is mirrored.
+
+    A single registered closed incarnation (isClosed/terminal slot, status not
+    terminal) is reopened by a legacy `github.issue.reopened` event even with no
+    live holder — the live fold explicitly makes that name reachable.
+    """
+    terminal = cp.node_from_row(
+        "Object", {"id": "github-issue-r-7", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {
+                       "isClosed": True, "pipelineSlot": "terminal",
+                       "pipelineStageId": "done",
+                       "pipelineKey": "core:workitem"}})
+    reopen = cp.LifecycleEvent(seq=1, event_kind="github.issue.reopened",
+                               object_name="repo#7")
+    folded = cp.apply_event_stream_folds((terminal,), (reopen,))
+    _assert_folded_stage(folded[0].props, "in_progress", closed=False)
+
+
+def test_replay_liveness_matches_strict_boolean_position_and_outdated_status():
+    """#16224 review 6: strict boolean `isClosed`/`outdated` and `outdated`
+    status match the live predicate (`coalesce(n.isClosed, false) = false`).
+
+    A non-boolean `1` and a terminal-excluded status word make a carrier
+    non-live, so a legacy close folds only the truly live same-named carrier.
+    """
+    not_live = cp.node_from_row(
+        "Object", {"id": "o-not-live", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {"isClosed": 1}})
+    live = cp.node_from_row(
+        "Object", {"id": "o-live", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                              object_name="repo#7")
+    folded = cp.apply_event_stream_folds((not_live, live), (close,))
+    by_key = {n.key: n.props for n in folded}
+    _assert_folded_stage(by_key["o-live"], "done", closed=True,
+                         outcome="completed")
+    assert "pipelineStageId" not in by_key["o-not-live"], (
+        "a non-boolean isClosed=1 carrier was treated as live")
+    # Falsy non-booleans (`0`, `0.0`, `""`) are ALSO not strict boolean false
+    # under the live Cypher predicate (`coalesce(n.isClosed, false) = false`).
+    for falsy in (0, 0.0, ""):
+        zero = cp.node_from_row(
+            "Object", {"id": "o-zero", "name": "solo#7",
+                       "object_kind": "pm:issue",
+                       "props": {"isClosed": falsy}})
+        solo = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                                 object_name="solo#7")
+        folded_zero = cp.apply_event_stream_folds((zero,), (solo,))
+        assert "pipelineStageId" not in folded_zero[0].props, (
+            f"isClosed={falsy!r} was treated as live")
+    # A status in TERMINAL_EXCLUDED_STATUSES but not the Object word list
+    # (`outdated`) is non-live to the resolver too.
+    outdated = cp.RecordNode(
+        label="Object", key="o-outdated",
+        props={"id": "o-outdated", "name": "solo#7",
+               "object_kind": "pm:issue", "status": "outdated"})
+    close_solo = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                                   object_name="solo#7")
+    folded_solo = cp.apply_event_stream_folds((outdated,), (close_solo,))
+    assert "pipelineStageId" not in folded_solo[0].props, (
+        "a status='outdated' carrier was folded by a legacy name event")
+
+
+def test_an_id_pinned_event_does_not_fold_a_same_named_carrier_via_repeated_about():
+    """#16224 review 6: live `_targets()` skips `about == object_name`.
+
+    An id-pinned event whose `about_entities` repeats its display name must not
+    hand a same-named live carrier to the pack-declared fold.
+    """
+    from tortoise.status_folds import StatusFoldIndex
+
+    index = StatusFoldIndex()
+    index.by_event = {"disbursement": [("venture:tranche", "released")]}
+    index.statuses_by_kind = {"venture:tranche": ("pending", "released")}
+    index.lifecycle_kinds = frozenset(index.statuses_by_kind)
+    index.kind_forms = frozenset({"venture:tranche", "tranche"})
+    target = cp.node_from_row(
+        "Object", {"id": "github-issue-r-7", "name": "repo#7",
+                   "object_kind": "tranche",
+                   "props": {"isClosed": True, "pipelineSlot": "terminal"}})
+    manual = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "repo#7",
+                   "object_kind": "tranche", "props": {}})
+    event = cp.LifecycleEvent(
+        seq=1, event_kind="disbursement", object_name="repo#7",
+        about_names=("repo#7",),
+        target_object_id="github-issue-r-7")
+    folded = cp.apply_event_stream_folds(
+        (target, manual), (event,), index=index)
+    by_key = {n.key: n.props for n in folded}
+    assert by_key["github-issue-r-7"].get("status") == "released"
+    assert "status" not in by_key["manual-1"], (
+        "a repeated about name folded the same-named manual carrier")
+
+
+def test_a_position_terminal_carrier_is_not_reopened_by_a_legacy_name_fold():
+    """#16224 review 5: terminal-by-position carriers are excluded from
+    legacy name-keyed folds and the fold is idempotent on re-fold.
+
+    A closed-by-position imported Object (`isClosed`, terminal slot, `done`)
+    and a live same-named manual Object share the name. A legacy
+    `github.issue.reopened` resolves only the live carrier, exactly as the live
+    resolver excludes terminal holders; re-folding the result must not then
+    reopen the terminal carrier.
+    """
+    imported = cp.node_from_row(
+        "Object", {"id": "github-issue-r-7", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {
+                       "isClosed": True, "pipelineSlot": "terminal",
+                       "pipelineStageId": "done",
+                       "pipelineKey": "core:workitem"}})
+    manual = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "repo#7",
+                   "object_kind": "pm:issue", "props": {}})
+    reopen = cp.LifecycleEvent(seq=1, event_kind="github.issue.reopened",
+                               object_name="repo#7")
+    once = cp.apply_event_stream_folds((imported, manual), (reopen,))
+    by_key = {n.key: n.props for n in once}
+    assert by_key["github-issue-r-7"].get("isClosed") is True
+    assert by_key["github-issue-r-7"].get("pipelineStageId") == "done", (
+        "a position-terminal carrier was reopened by a legacy name fold")
+    assert by_key["manual-1"].get("isClosed") is not True, (
+        "the live carrier was not reopened")
+    twice = cp.apply_event_stream_folds(once, (reopen,))
+    assert {n.key: dict(n.props) for n in twice} == {
+        n.key: dict(n.props) for n in once}, (
+        "the legacy name fold is not idempotent on re-fold")
+
+
+def test_a_legacy_name_with_one_terminal_and_one_live_carrier_folds_the_live_one():
+    """#16224 review 4: live/replay parity when a name has a terminal carrier.
+
+    The live resolver excludes terminal holders, so a name held by one terminal
+    and one live carrier resolves the live one. The replay's ambiguity count
+    must match that rule or the two doors disagree.
+    """
+    terminal = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7", "object_kind": "pm:issue",
+                   "superseded_by": "newer",
+                   "superseded_at": "2026-01-01T00:00:00Z", "props": {}})
+    live = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "example/widgets-2#7",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                              object_name="example/widgets-2#7")
+    folded = cp.apply_event_stream_folds((terminal, live), (close,))
+    by_key = {n.key: n.props for n in folded}
+    _assert_folded_stage(by_key["manual-1"], "done", closed=True,
+                         outcome="completed")
+    assert by_key["github-issue-example/widgets-2-7"].get("status") == \
+        "superseded", (
+        "the terminal carrier was rewritten by a legacy name fold")
+    assert "pipelineStageId" not in by_key["github-issue-example/widgets-2-7"], (
+        "the terminal carrier received the connector stage fold")
+
+
+def test_a_stale_target_object_id_falls_back_to_name_on_replay():
+    """#16224 review 3: replay mirrors the live stale-id fallback.
+
+    The live fold trusts a carried id only when the Object exists
+    (`_object_id_exists`) and otherwise falls back to name resolution. Replay
+    must do the same: a stale id folds the uniquely-named Object, and an id
+    that exists elsewhere in the population pins the fold to THAT Object (a
+    same-named carrier is not folded by name).
+    """
+    obj = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7", "object_kind": "pm:issue",
+                   "props": {}})
+    stale = cp.LifecycleEvent(
+        seq=1, event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="github-issue-example/widgets-2-999")
+    folded = cp.apply_event_stream_folds((obj,), (stale,))
+    _assert_folded_stage(folded[0].props, "done", closed=True,
+                         outcome="completed")
+    # …the id names a DIFFERENT Object in the population: it must fold that
+    # one, never the same-named one by name.
+    target = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-9",
+                   "name": "example/widgets-2#9-renamed",
+                   "object_kind": "pm:issue", "props": {}})
+    pinned = cp.LifecycleEvent(
+        seq=2, event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="github-issue-example/widgets-2-9")
+    folded2 = cp.apply_event_stream_folds((obj, target), (pinned,))
+    by_key = {n.key: n.props for n in folded2}
+    assert "pipelineStageId" not in by_key[obj.key], (
+        "an existing targetObjectId naming another Object still folded a "
+        "same-named carrier by name")
+    _assert_folded_stage(by_key[target.key], "done", closed=True,
+                         outcome="completed")
+
+
+def test_an_id_pinned_close_folds_the_object_even_when_the_display_name_differs():
+    """#16224: the stable id is the coordinate, not the display name.
+
+    An event whose `object` name no longer matches the Object's current name
+    still folds by `target_object_id` — so deleting the `matches_by_id` arm of
+    `apply_event_stream_folds` reddens this leg while name-keyed folding would
+    silently miss the rename.
+    """
+    imported = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7 (renamed)",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(
+        seq=1, event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="github-issue-example/widgets-2-7")
+    folded = cp.apply_event_stream_folds((imported,), (close,))
+    _assert_folded_stage(folded[0].props, "done", closed=True,
+                         outcome="completed")
+
+
+def test_a_legacy_name_keyed_close_refuses_an_ambiguous_name_on_replay():
+    """#16224: a pre-fix record with no `targetObjectId` must not fold every
+    same-named carrier on replay.
+
+    The live fold refuses an ambiguous name (`resolve_fold_name`); the replay
+    must match that fail-closed direction instead of closing both the imported
+    Object and the unrelated manual `pm:issue`.
+    """
+    imported = cp.node_from_row(
+        "Object", {"id": "github-issue-example/widgets-2-7",
+                   "name": "example/widgets-2#7", "object_kind": "pm:issue",
+                   "props": {}})
+    manual = cp.node_from_row(
+        "Object", {"id": "manual-1", "name": "example/widgets-2#7",
+                   "object_kind": "pm:issue", "props": {}})
+    close = cp.LifecycleEvent(seq=1, event_kind="github.issue.closed",
+                              object_name="example/widgets-2#7")
+    folded = cp.apply_event_stream_folds((imported, manual), (close,))
+    for node in folded:
+        assert "pipelineStageId" not in node.props, (
+            f"{node.key}: a legacy ambiguous name was folded on replay "
+            f"({node.props!r}) — the live fold refuses this name")
+    # …and the refusal must not depend on the caller passing BOTH carriers:
+    # every record door (single-row, batched, view) sees the same population.
+    from tortoise import record_serve as rs
+
+    imported_row = {"node_key": "github-issue-example/widgets-2-7",
+                    "id": "github-issue-example/widgets-2-7",
+                    "name": "example/widgets-2#7",
+                    "object_kind": "pm:issue", "props": {}}
+    manual_row = {"node_key": "manual-1", "id": "manual-1",
+                  "name": "example/widgets-2#7",
+                  "object_kind": "pm:issue", "props": {}}
+    conn = _FilteringFakeConn({
+        "object": [imported_row, manual_row],
+        "journal_event": [{
+            "seq": 1,
+            "payload": {"type": "EventRecorded",
+                        "eventKind": "github.issue.closed",
+                        "object": "example/widgets-2#7"},
+        }],
+    })
+    for oid in (imported_row["id"], manual_row["id"]):
+        props = rs.read_node(conn, org_id="o", graph_id="g",
+                             label="Object", key=oid)
+        assert props is not None and "pipelineStageId" not in props, (
+            f"read_node({oid}) folded a legacy ambiguous name: {props!r}")
+    # Request only ONE carrier: the batch door must still refuse the
+    # ambiguous name (its population fetch, not the requested row count,
+    # decides).
+    batch = rs.read_nodes_batch(conn, org_id="o", graph_id="g",
+                                label="Object", keys=[imported_row["id"]])
+    assert all("pipelineStageId" not in p for p in batch.values()), batch
+    view = cp.read_record_view(conn, org_id="o", graph_id="g")
+    assert all("pipelineStageId" not in n.props
+               for n in view.nodes if n.label == "Object")
+
+
+def test_a_target_object_id_event_is_read_by_the_single_row_and_batched_narrowing():
+    """#16224 review 2: both read doors admit an id-pinned event.
+
+    The event's display name (`...-old-name`) differs from the Object's current
+    name, so ONLY the `targetObjectId` coordinate can select it. The same
+    event must be returned by the UNBOUNDED statement (mapping the payload key
+    into `LifecycleEvent.target_object_id`), the single-row narrowing
+    (`read_node`), and the batched-key narrowing (`targets`/`target_ids`).
+    """
+    from tortoise import record_serve as rs
+
+    oid = "github-issue-example/widgets-2-9"
+    conn = _FakeConn({
+        "object": [{"id": oid, "name": "example/widgets-2#9",
+                    "object_kind": "pm:issue", "props": {}}],
+        "journal_event": [{
+            "seq": 1,
+            "payload": {"type": "EventRecorded",
+                        "eventKind": "github.issue.closed",
+                        "object": "example/widgets-2#9-old-name",
+                        "targetObjectId": oid},
+        }],
+    })
+    # Unbounded statement: the payload key reaches `LifecycleEvent`.
+    events = cp.read_lifecycle_events(conn, org_id="o", graph_id="g")
+    assert [e.target_object_id for e in events] == [oid]
+    # Single-row door: `read_node` narrows by the Object's CURRENT name and its
+    # key, so only the targetObjectId clause admits this row.
+    props = rs.read_node(conn, org_id="o", graph_id="g", label="Object",
+                         key=oid)
+    assert props is not None
+    _assert_folded_stage(props, "done", closed=True, outcome="completed")
+    # Batched-key door.
+    keyed = cp._lifecycle_events(conn.cursor(), org_id="o", graph_id="g",
+                                 targets=["example/widgets-2#9"],
+                                 target_ids=[oid])
+    assert [e.target_object_id for e in keyed] == [oid]
+
+
 def test_read_record_view_folds_the_event_stream_onto_the_object():
     """The fold is applied where the RECORD is read, so every door inherits it.
 
@@ -2934,7 +3397,15 @@ def test_read_record_view_folds_the_event_stream_onto_the_object():
     view, and a view whose `status` disagreed with the cache it is compared to
     would keep the permanent `field_mismatches` this issue exists to remove.
     """
+    from datetime import UTC, datetime
+
     conn = _FakeConn({
+        "source_history": [
+            {"seq": 3, "event_type": "SourceCreated",
+             "recorded_at": datetime(2026, 10, 28, tzinfo=UTC),
+             "payload": {"id": "s-1", "url": "https://example.test/article"},
+             "edit_key": "seq:3", "owner_id": "s-1"},
+        ],
         "object": [{"id": "o-1", "name": "issue-1", "object_kind": "issue",
                     "props": {}}],
         "journal_event": [
@@ -2952,6 +3423,7 @@ def test_read_record_view_folds_the_event_stream_onto_the_object():
     # The events ride the VIEW, so a caller that re-projects this view folds by
     # the same stream instead of by nothing (that is what `rebuild_from_record`
     # does — the application is idempotent).
+    assert set(view.source_edits.values()) == {"s-1"}
     assert [e.seq for e in view.lifecycle_events] == [1, 2]
     assert cp.apply_event_stream_folds(
         view.nodes, view.lifecycle_events) == view.nodes
@@ -3198,6 +3670,53 @@ def test_an_about_entities_target_is_folded_but_not_the_builtin_half():
         index=index)[0].props, (
         "the built-in connector fold was applied to an `about_entities` target "
         "the live fold never touches")
+
+
+def test_an_id_pinned_event_still_reaches_about_targets_and_skips_the_declared_name():
+    """#16224 review 5 P3: id-pinned `about_names` keep the live asymmetry.
+
+    A declared pack fold reaches an `about_entities` entry even when the event
+    is pinned to another Object by `target_object_id` (the live fold builds its
+    targets from `_targets()`: explicit id + each about name). An about entry
+    equal to the event's own `object` is skipped — the live `_targets()` drops
+    it because the explicit target already speaks — so a same-named node is
+    never folded from the mention arm.
+    """
+    from tortoise.status_folds import StatusFoldIndex
+
+    index = StatusFoldIndex()
+    index.by_event = {"disbursement": [("venture:tranche", "released")]}
+    index.statuses_by_kind = {"venture:tranche": ("pending", "released")}
+    index.lifecycle_kinds = frozenset(index.statuses_by_kind)
+    index.kind_forms = frozenset({"venture:tranche", "tranche"})
+
+    tranche = _node("Object", {"id": "t-1", "name": "tranche-a",
+                               "object_kind": "tranche"})
+    pinned = _node("Object", {"id": "p-1", "name": "elsewhere",
+                              "object_kind": "note"})
+    reached = cp.apply_event_stream_folds(
+        [tranche, pinned],
+        [cp.LifecycleEvent(seq=1, event_kind="disbursement",
+                           object_name="elsewhere",
+                           target_object_id="p-1",
+                           about_names=("tranche-a",))],
+        index=index)
+    assert {n.key: n.props for n in reached}["t-1"].get("status") == "released", (
+        "an id-pinned event's `about_names` entry stopped reaching its declared "
+        "fold target")
+
+    victim = _node("Object", {"id": "v-1", "name": "dup-a",
+                              "object_kind": "tranche"})
+    skipped = cp.apply_event_stream_folds(
+        [victim, pinned],
+        [cp.LifecycleEvent(seq=1, event_kind="disbursement",
+                           object_name="dup-a",
+                           target_object_id="p-1",
+                           about_names=("dup-a",))],
+        index=index)
+    assert "status" not in {n.key: n.props for n in skipped}["v-1"], (
+        "an about mention equal to the event's own `object` folded a "
+        "same-named node the live `_targets()` skips")
 
 
 def test_a_superseded_object_is_never_resurrected_by_a_connector_event():

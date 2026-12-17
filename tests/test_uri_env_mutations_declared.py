@@ -688,6 +688,18 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # run embedded-green), and neither the probe's `finally` nor the fixture's
     # restore lets the lane leak into a later docker-lane test.
     "test_13722_projection_open_round_trips.py": [r'os\.environ\["TORTOISE_DB_URI"]\s*=', r'os\.environ\.pop\(\s*"TORTOISE_DB_URI"'],
+    # #15138: the filing-quality measurement's live half. `test_15138_filing_quality.py`
+    # is the same 8933/12360/12184/13722 shape a fifth time — a module-level live
+    # probe (set to `_PROBE_URI`, restore the previous value in a `finally`, pop when
+    # it was unset: 3 sites) plus the `proj` fixture, which re-points the lane at
+    # THIS test's own throwaway graph and restores it (3 more). DELIBERATE_URI is the
+    # point: the subject is what a REAL FalkorDB graph's `:Point`-only shape looks
+    # like — the six classes the capture receipt reports are derived from counts a
+    # server answers, so an embedded or URI-less run would classify nothing and
+    # prove nothing. An unreachable lane degrades to `LIVE = False` (the arms
+    # `skipif`, they never run embedded-green), and neither the probe's `finally`
+    # nor the fixture's restore lets the lane leak into a later docker-lane test.
+    "test_15138_filing_quality.py": [r'os\.environ\["TORTOISE_DB_URI"]\s*=', r'os\.environ\.pop\(\s*"TORTOISE_DB_URI"'],
     # #13903: the reachable-reads module's live half. `test_13557_13558_reachable_reads.py`
     # landed with an undeclared `sdk` fixture that re-points the lane at the store
     # the module itself probed (`monkeypatch.setenv("TORTOISE_DB_URI", _uri())`),
@@ -1873,6 +1885,8 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_13337_cache_graph_declaration.py": [
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://localhost:6379"\)$',
         r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$'],
+    "test_15525_decision_reachability.py": [
+        r'^monkeypatch\.setenv\("TORTOISE_DB_URI", _base_uri\(\)\)$'],
     "test_measure_4211_session_hierarchy.py": [
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:hunter2@db\.example:6379/tortoise"\)$',
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:@db\.example:6379/tortoise"\)$',
@@ -1957,6 +1971,15 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # including a live deployment's URI (the #942 vacuity vector).
     "test_cypher_diff_harness_safety.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"docker://:pw@127\.0\.0\.1:6379"\)',
+    ],
+
+    # #13173 Step 2: hosted + selfhost REST keyed-write tests run on isolated
+    # TEMP embedded graphs (each test its own ledger/DB); `TORTOISE_DB_URI=""`
+    # is the deliberate embedded-lane switch (DELIBERATE_EMBEDDED_LANE intent),
+    # `monkeypatch`-scoped so no lane state leaks. VALUE-pinned to the empty
+    # string so a later test in this file cannot silently set a live URI.
+    "test_13173_write_idempotency_key.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*""\)',
     ],
 }
 

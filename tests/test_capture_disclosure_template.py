@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import site
 import subprocess
 import sys
@@ -289,18 +290,24 @@ class TestOffSwitchConstantMatchesTheRealSettingsPath:
         """The shared constant must name a home that actually exists.
 
         The off-switch label is a load-bearing UX fact that can drift after a
-        UI rename, so the anchor id is asserted against the dashboard source.
-        Mutation: rename `id="settings-memory-heading"` in `main.jsx`.
+        UI rename, so both the anchor id and its live heading text are asserted
+        against the dashboard source.
+        Mutation: rename `id="settings-memory-heading"` in `main.jsx`, or change
+        the live heading text at that anchor away from `hosted_label`.
         """
         jsx = MAIN_JSX.read_text(encoding="utf-8")
         off = cd.source()["destinations"]["off_switch"]
         view = cd.source()["destinations"]["view_delete"]
-        assert f'id="{off["hosted_heading_id"]}"' in jsx, (
-            f"the off-switch label {off['hosted_label']!r} names "
-            f"{off['hosted_heading_id']!r}, which is not an anchor in main.jsx")
-        assert f'id="{view["hosted_heading_id"]}"' in jsx, (
-            f"the view/delete label {view['hosted_label']!r} names "
-            f"{view['hosted_heading_id']!r}, which is not an anchor in main.jsx")
+        for home in (off, view):
+            hid = home["hosted_heading_id"]
+            m = re.search(rf'id="{re.escape(hid)}"[^>]*>([^<]+)<', jsx)
+            assert m is not None, (
+                f"the label {home['hosted_label']!r} names "
+                f"{hid!r}, which is not a heading anchor in main.jsx")
+            heading_text = m.group(1).strip()
+            assert heading_text in home["hosted_label"], (
+                f"the disclosure label {home['hosted_label']!r} drifted from "
+                f"the live #{hid} heading text {heading_text!r} in main.jsx")
         # the label's LAST segment is the section the anchor renders.
         assert off["hosted_label"].endswith("Agent sessions")
 

@@ -305,7 +305,7 @@ def test_an_impl_set_prices_n_couplings_and_never_member_against_member(lane):
 
     assert result["ok"], result
     assert _receipt(result) == (
-        "set created · 3 members · impl · hasPart · 3 couplings added")
+        "set created · 3 members · coherence · hasPart · 3 couplings added")
     ops = lane.operators(label="hasPart")
     assert len(ops) == 3
     for op_id in ops:
@@ -372,6 +372,10 @@ def test_each_word_derives_the_charge_the_ONTOLOGY_gives_it(lane):
         if charge == "none":
             # nothing is asserted, so no mechanism may be declared for it
             assert not derived, (word, derived)
+        elif word == "hasPart":
+            # v3.47 §8 (#12067/#15195): hasPart routes to coherence (<-) on
+            # operator-backed choice sets while bare-edge pack fallback remains IMPL.
+            assert charge == "coherence"
         else:
             assert derived == {charge}, (
                 f"the pack/ontology derives {derived} for {word!r}, and the set "

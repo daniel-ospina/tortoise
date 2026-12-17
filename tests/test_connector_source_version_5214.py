@@ -657,6 +657,16 @@ class _FakeGraph:
     def query(self, *args, **kwargs):
         return _FakeQueryResult()
 
+    # Mirror the real guarded projection handle the indexer reads through
+    # (`_pr_event_closing_state` / `_project_items` use `ro_query`; the
+    # unlink fold uses `_query`). Without these the stub raises AttributeError
+    # on the product's own read/write verbs rather than exercising the producer.
+    def ro_query(self, *args, **kwargs):
+        return _FakeQueryResult()
+
+    def _query(self, *args, **kwargs):
+        return _FakeQueryResult()
+
 
 class _RecordingProj:
     """Records `apply()` calls and no-ops `g.query` — enough to drive the REAL

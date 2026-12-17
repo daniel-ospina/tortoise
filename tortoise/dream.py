@@ -36,10 +36,11 @@ compute_confidence. This class is internal; the gate lives on the public
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from .live import (
     _live_only,  # #11935 L4: the ONE live predicate (draft + terminal)
@@ -47,6 +48,152 @@ from .live import (
 )
 
 _log = logging.getLogger(__name__)
+
+
+def _pg_row_cols(row, columns: tuple[str, ...]) -> tuple:
+    """Read *columns* positionally from a tuple row or by name from a mapping row."""
+    if isinstance(row, Mapping):
+        return tuple(row.get(col) for col in columns)
+    if not isinstance(row, (list, tuple)):
+        return tuple(None for _ in columns)
+    return tuple(row[i] if i < len(row) else None for i in range(len(columns)))
+
+
+def _decode_record_embedding(raw) -> list[float] | None:
+    """Decode a Postgres ``public.concept.embedding`` value into a float vector."""
+    if raw is None:
+        return None
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = raw.decode("utf-8")
+        except (UnicodeDecodeError, AttributeError):
+            return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(raw, (list, tuple)) and raw:
+        try:
+            return [float(x) for x in raw]
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _load_topic_cache_from_record(cur, *, org_id: str, graph_id: str):
+    """Hydrate a :class:`ConceptCache` from the Postgres truth store.
+
+    Delegates to ``ConceptCache.load_from_record`` when the parallel SKOS
+    loader (#16500) is present; otherwise reads ``public.concept_scheme``,
+    ``public.concept`` and SKOS ``public.relation`` rows directly with the
+    same column mapping. Kept local to ``dream.py`` so the two lanes do not
+    conflict in ``concept_cache.py``.
+    """
+    from .concept_cache import ConceptCache
+
+    loader = getattr(ConceptCache, "load_from_record", None)
+    if callable(loader):
+        return loader(cur, org_id=org_id, graph_id=graph_id)
+
+    cache = ConceptCache()
+    cur.execute(
+        "SELECT id, slug, role, governance_mode, title, description "
+        "FROM public.concept_scheme "
+        "WHERE org_id = %s AND graph_id = %s ORDER BY id",
+        (org_id, graph_id),
+    )
+    scheme_roles: dict[str, str] = {}
+    scheme_slugs: dict[str, str] = {}
+    for row in cur.fetchall() or []:
+        sid, slug, role, gov, title, desc = _pg_row_cols(
+            row, ("id", "slug", "role", "governance_mode", "title", "description")
+        )
+        if not sid or not slug:
+            continue
+        resolved_role = str(role or "topic")
+        cache.upsert_scheme(
+            scheme_id=str(sid),
+            slug=str(slug),
+            role=resolved_role,
+            governance_mode=str(gov or "open"),
+            title=str(title or slug),
+            description=desc,
+        )
+        scheme_roles[str(sid)] = resolved_role
+        scheme_slugs[str(sid)] = str(slug)
+
+    cur.execute(
+        "SELECT id, scheme_id, slug, pref_label, alt_labels, definition, "
+        "status, origin, pack_id, behavior, superseded_by, props "
+        "FROM public.concept "
+        "WHERE org_id = %s AND graph_id = %s ORDER BY id",
+        (org_id, graph_id),
+    )
+    for row in cur.fetchall() or []:
+        (
+            cid, sid, slug, pref, alts, defn, status, origin,
+            pack_id, beh, sup_by, props,
+        ) = _pg_row_cols(
+            row,
+            (
+                "id", "scheme_id", "slug", "pref_label", "alt_labels",
+                "definition", "status", "origin", "pack_id", "behavior",
+                "superseded_by", "props",
+            ),
+        )
+        if not cid or not sid or not slug or not pref:
+            continue
+        if isinstance(alts, str):
+            try:
+                alts = json.loads(alts)
+            except (TypeError, ValueError):
+                alts = []
+        if isinstance(beh, str):
+            try:
+                beh = json.loads(beh)
+            except (TypeError, ValueError):
+                beh = None
+        if isinstance(props, str):
+            try:
+                props = json.loads(props)
+            except (TypeError, ValueError):
+                props = {}
+        scope_note = props.get("scope_note") if isinstance(props, Mapping) else None
+        cache.upsert_concept(
+            concept_id=str(cid),
+            scheme_id=str(sid),
+            scheme_role=scheme_roles.get(str(sid), "topic"),
+            scheme_slug=scheme_slugs.get(str(sid), ""),
+            slug=str(slug),
+            pref_label=str(pref),
+            alt_labels=alts if isinstance(alts, (list, tuple)) else (),
+            definition=defn,
+            scope_note=scope_note if isinstance(scope_note, str) else None,
+            status=str(status or "live"),
+            origin=str(origin or "runtime"),
+            pack_id=pack_id,
+            behavior=beh if isinstance(beh, Mapping) else None,
+            superseded_by=sup_by,
+        )
+
+    cur.execute(
+        "SELECT src_key, rel_type, tgt_key FROM public.relation "
+        "WHERE org_id = %s AND graph_id = %s "
+        "AND rel_type IN ('BROADER', 'RELATED', 'EXACT_MATCH') "
+        "AND src_label = 'Concept' AND tgt_label = 'Concept'",
+        (org_id, graph_id),
+    )
+    for row in cur.fetchall() or []:
+        src_id, rel_type, tgt_id = _pg_row_cols(
+            row, ("src_key", "rel_type", "tgt_key")
+        )
+        if not src_id or not rel_type or not tgt_id:
+            continue
+        cache.link_concepts(
+            str(src_id), str(rel_type), str(tgt_id), strict_endpoints=False,
+        )
+    return cache
 
 # Default EP subgraph expansion for incremental dreaming. _mark_dirty seeds
 # 1-hop; the dream expands to max_hops for full propagation. DO NOT reduce
@@ -1018,59 +1165,154 @@ class Dreamer:
         )
         from .concept_resolver import ConceptResolver, _cosine_similarity
         from .projection import _live_write_scope
-
-        proj = self._sdk._get_proj()
-        cache = ConceptCache.load_from_graph(proj.g)
-        scheme = cache.get_scheme_by_slug(scheme_slug) or cache.get_scheme(
-            DEFAULT_TOPIC_SCHEME_ID
+        from .sdk import (
+            _published_cache_fold_denial,
+            _raise_cache_fold_quota_exceeded,
         )
-        if scheme is None:
-            return {
-                "scheme_id": None,
-                "governance_mode": None,
-                "scanned": 0,
-                "merged": [],
-                "merge_proposals": [],
-                "broader_suggestions": [],
-            }
 
-        live_concepts = [
-            rec for rec in cache._concepts.values()
-            if rec.scheme_id == scheme.id and rec.status == "live"
-        ]
-        if not live_concepts or scheme.governance_mode == "locked":
-            return {
-                "scheme_id": scheme.id,
-                "governance_mode": scheme.governance_mode,
-                "scanned": len(live_concepts),
-                "merged": [],
-                "merge_proposals": [],
-                "broader_suggestions": [],
-            }
-
-        # Read tagged entity usage counts and entity ID sets for overlap scoring.
-        rows = _ro_query(proj.g)(
-            "MATCH (c:Concept {schemeId:$sid}) "
-            "WHERE coalesce(c.status, 'live') = 'live' "
-            "OPTIONAL MATCH (e)-[:TAGGED]->(c) "
-            "RETURN c.id, count(e), collect(coalesce(e.id, e.eventId, e.url))",
-            params={"sid": scheme.id},
-        ).result_set
+        pg_scope = getattr(self._sdk, "_pg_record_scope", lambda: None)()
+        proj = None
+        persisted_vecs: dict[str, list[float]] = {}
         usage_count: dict[str, int] = {}
         entity_sets: dict[str, set[str]] = {}
-        for cid, cnt, eids in rows:
-            usage_count[cid] = int(cnt or 0)
-            entity_sets[cid] = {str(x) for x in (eids or ()) if x}
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            # Read the truth store (Postgres) on a tenant-scoped cursor BEFORE
+            # acquiring self._lock; never consult FalkorDB for consolidation inputs.
+            with self._sdk._scoped_pg_record(org_id) as (_conn, cur):
+                cache = _load_topic_cache_from_record(
+                    cur, org_id=org_id, graph_id=graph_id,
+                ).for_resolution()
+                scheme = cache.get_scheme_by_slug(scheme_slug) or cache.get_scheme(
+                    DEFAULT_TOPIC_SCHEME_ID
+                )
+                if scheme is None:
+                    return {
+                        "scheme_id": None,
+                        "governance_mode": None,
+                        "scanned": 0,
+                        "merged": [],
+                        "merge_proposals": [],
+                        "broader_suggestions": [],
+                    }
+                live_concepts = [
+                    rec for rec in cache._concepts.values()
+                    if rec.scheme_id == scheme.id and rec.status == "live"
+                ]
+                if not live_concepts or scheme.governance_mode == "locked":
+                    return {
+                        "scheme_id": scheme.id,
+                        "governance_mode": scheme.governance_mode,
+                        "scanned": len(live_concepts),
+                        "merged": [],
+                        "merge_proposals": [],
+                        "broader_suggestions": [],
+                    }
+                # Usage counts and entity-overlap sets from public.relation('TAGGED').
+                cur.execute(
+                    "SELECT c.id, r.src_label, r.src_key "
+                    "FROM public.concept c "
+                    "LEFT JOIN public.relation r "
+                    "  ON r.org_id = c.org_id AND r.graph_id = c.graph_id "
+                    " AND r.rel_type = 'TAGGED' AND r.tgt_label = 'Concept' "
+                    " AND r.tgt_key = c.node_key "
+                    "WHERE c.org_id = %s AND c.graph_id = %s "
+                    "  AND c.scheme_id = %s AND c.status = 'live'",
+                    (org_id, graph_id, scheme.id),
+                )
+                for row in cur.fetchall() or []:
+                    cid, src_label, src_key = _pg_row_cols(
+                        row, ("id", "src_label", "src_key")
+                    )
+                    if not isinstance(cid, str) or not cid:
+                        continue
+                    bucket = entity_sets.setdefault(cid, set())
+                    if src_label is not None and src_key is not None:
+                        bucket.add(f"{src_label}:{src_key}")
+                for cid, bucket in entity_sets.items():
+                    usage_count[cid] = len(bucket)
+                # Persisted vectors live only in Postgres (FalkorDB stores zero Concept embeddings).
+                cur.execute(
+                    "SELECT id, embedding FROM public.concept "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "  AND scheme_id = %s AND status = 'live' "
+                    "  AND embedding IS NOT NULL",
+                    (org_id, graph_id, scheme.id),
+                )
+                for row in cur.fetchall() or []:
+                    cid, raw_embedding = _pg_row_cols(row, ("id", "embedding"))
+                    if not isinstance(cid, str) or not cid:
+                        continue
+                    decoded = _decode_record_embedding(raw_embedding)
+                    if decoded:
+                        persisted_vecs[cid] = decoded
+        else:
+            proj = self._sdk._get_proj()
+            # Stage merges on a private copy so an in-place `merge_concept` cannot
+            # poison `proj._topic_snapshot` if the subsequent graph fold fails.
+            cache = ConceptCache.snapshot_for_projection(proj).for_resolution()
+            scheme = cache.get_scheme_by_slug(scheme_slug) or cache.get_scheme(
+                DEFAULT_TOPIC_SCHEME_ID
+            )
+            if scheme is None:
+                return {
+                    "scheme_id": None,
+                    "governance_mode": None,
+                    "scanned": 0,
+                    "merged": [],
+                    "merge_proposals": [],
+                    "broader_suggestions": [],
+                }
+
+            live_concepts = [
+                rec for rec in cache._concepts.values()
+                if rec.scheme_id == scheme.id and rec.status == "live"
+            ]
+            if not live_concepts or scheme.governance_mode == "locked":
+                return {
+                    "scheme_id": scheme.id,
+                    "governance_mode": scheme.governance_mode,
+                    "scanned": len(live_concepts),
+                    "merged": [],
+                    "merge_proposals": [],
+                    "broader_suggestions": [],
+                }
+
+            # Read tagged entity usage counts and entity ID sets for overlap scoring.
+            rows = _ro_query(proj.g)(
+                "MATCH (c:Concept {schemeId:$sid}) "
+                "WHERE coalesce(c.status, 'live') = 'live' "
+                "OPTIONAL MATCH (e)-[:TAGGED]->(c) "
+                "RETURN c.id, count(e), collect(coalesce(e.id, e.eventId, e.url))",
+                params={"sid": scheme.id},
+            ).result_set
+            for cid, cnt, eids in rows:
+                usage_count[cid] = int(cnt or 0)
+                entity_sets[cid] = {str(x) for x in (eids or ()) if x}
 
         sdk_vecs = getattr(self._sdk, "_concept_vectors", None)
         if sdk_vecs is None and hasattr(self._sdk, "__dict__"):
             sdk_vecs = {}
             self._sdk._concept_vectors = sdk_vecs
-        vec_map: dict[str, list[float]] = dict(sdk_vecs or {})
-        if vectors:
-            for cid, vec in vectors.items():
-                if vec:
-                    vec_map[cid] = [float(x) for x in vec]
+        if pg_scope is not None:
+            # Persisted public.concept.embedding is the base; explicit vectors
+            # override it; in-memory/embedder cache only fills still-missing live Concepts.
+            vec_map: dict[str, list[float]] = dict(persisted_vecs)
+            if vectors:
+                for cid, vec in vectors.items():
+                    if vec:
+                        vec_map[cid] = [float(x) for x in vec]
+            for rec in live_concepts:
+                if rec.id not in vec_map and isinstance(sdk_vecs, dict):
+                    cached_vec = sdk_vecs.get(rec.id)
+                    if cached_vec:
+                        vec_map[rec.id] = [float(x) for x in cached_vec]
+        else:
+            vec_map = dict(sdk_vecs or {})
+            if vectors:
+                for cid, vec in vectors.items():
+                    if vec:
+                        vec_map[cid] = [float(x) for x in vec]
 
         # Fill missing vectors fail-open via local embedder if available,
         # persisting them on sdk._concept_vectors so subsequent writes reuse them.
@@ -1093,6 +1335,7 @@ class Dreamer:
         broader_suggestions: list[dict] = []
 
         emit = getattr(self._sdk, "_emit_event", None)
+        pass_denial = None
 
         with self._lock:
             for i, c_a in enumerate(ordered):
@@ -1170,6 +1413,7 @@ class Dreamer:
                     absorbed_alts = list(
                         cache.preview_merge_alt_labels(victim.id, survivor.id)
                     )
+                    emitted: bool | None = None
                     if emit is not None:
                         emitted = emit(
                             "ConceptSuperseded",
@@ -1178,14 +1422,25 @@ class Dreamer:
                             merged_into=survivor.id,
                             absorbed_alt_labels=absorbed_alts,
                         )
-                        if emitted is False:
-                            _log.warning(
-                                "consolidate_topics: ConceptSuperseded append failed for %s -> %s; "
-                                "skipping cache merge and graph fold",
-                                victim.id,
-                                survivor.id,
-                            )
-                            continue
+                    # Read the cache-fold denial only when a merge is actually attempted
+                    # (a zero-merge pass must not swallow a caller's one-shot verdict),
+                    # then keep it sticky for the rest of this multi-merge pass.
+                    denial = pass_denial or _published_cache_fold_denial()
+                    if denial is not None:
+                        pass_denial = denial
+                    if denial is not None and emitted is not True:
+                        # #13829/#16385 fail-closed: without a committed truth
+                        # record the cache is the only durable home; skipping it
+                        # would drop the merge while reporting success.
+                        _raise_cache_fold_quota_exceeded(denial)
+                    if emitted is False:
+                        _log.warning(
+                            "consolidate_topics: ConceptSuperseded append failed for %s -> %s; "
+                            "skipping cache merge and graph fold",
+                            victim.id,
+                            survivor.id,
+                        )
+                        continue
 
                     cache.merge_concept(victim.id, survivor.id)
                     superseded_in_pass.add(victim.id)
@@ -1203,8 +1458,29 @@ class Dreamer:
                         "merged_into": survivor.id,
                         "absorbed_alt_labels": absorbed_alts,
                     }
-                    with _live_write_scope("dream_consolidate_topics"):
-                        proj._fold_concept_superseded(ev, repoint_edges=True)
+                    if denial is not None:
+                        # #13829: the truth store holds the merge; the derived
+                        # cache declined the fold. Mark the journal so replay
+                        # heals it, and mutate zero FalkorDB state.
+                        mark_skipped = getattr(
+                            self._sdk, "_mark_cache_skipped_write", None
+                        )
+                        if callable(mark_skipped):
+                            mark_skipped()
+                        _log.warning(
+                            "consolidate_topics: the DERIVED cache DECLINED %s (#13829) — %s. "
+                            "ConceptSuperseded %s -> %s is held by the record; "
+                            "skipping FalkorDB graph fold",
+                            victim.id,
+                            getattr(denial, "detail", denial),
+                            victim.id,
+                            survivor.id,
+                        )
+                    else:
+                        if proj is None:
+                            proj = self._sdk._get_proj()
+                        with _live_write_scope("dream_consolidate_topics"):
+                            proj._fold_concept_superseded(ev, repoint_edges=True)
                     merged.append({
                         "source_id": victim.id,
                         "target_id": survivor.id,

@@ -1,25 +1,27 @@
 """Operator weight computation for EP factors (#6742).
 
-Derives w from graph structure: mitigation status, edge density,
+Derives w from graph structure: relevance modifiers, edge density,
 context tags, and optionally post-convergence message strengths.
 
-MITIGATION CONVENTION — single source of truth (#2315 as AMENDED by the
-#14936 owner ruling of 2026-12-09: a mitigation is a signed MODULATOR of the
-link's relevance, neutral exactly 1.0 — it is not a one-way dampener):
+RELEVANCE MODIFIER CONVENTION — single source of truth (ONTOLOGY v3.47 §3.9,
+originally #2315 as amended by #14936: a relevance modifier is a signed
+modifier of the link's relevance, neutral exactly 1.0 — not a one-way
+dampener):
 
-* A mitigation is a Point attached to an OPERATOR via
+* A relevance modifier is a Point attached to an OPERATOR via
   ``(op:Point {is_operator:true})-[:mitigated_by]->(m:Point)`` (ONTOLOGY
-  §3.9/§8). The operator mediates an IMPL/NAND edge between two claims.
+  §3.9/§8). The operator mediates an IMPL/NAND/coherence edge between two
+  claims.
 * ⛔ THE RULING THAT SUPERSEDES THE OLD BAND. #2315 (2026-09-07) declared a
   GRADED DAMPENER, strength ∈ [0.10, 0.50], ``w_eff = w * (1 - strength)``: it
   could say "somewhat less relevant" and nothing else — not "irrelevant"
-  (≈0), not "especially relevant" (>1). The owner's 2026-12-09 ruling replaces
-  that band with a MODULATOR whose baseline is **exactly 1.0 = neutral**, going
-  DOWN (less relevant) or UP (more relevant). A mitigation is still never a
-  refutation and never a NAND: it moves how much the connection BEARS on the
-  matter, which is a different axis from whether the connection is true (two
-  claims can both be true and irrelevant to each other).
-* A mitigation declares a CHARGE — ``increase`` (raise relevance) or
+  (≈0), not "especially relevant" (>1). The relevance modifier replaces that
+  band with a signed modifier whose baseline is **exactly 1.0 = neutral**,
+  going DOWN (less relevant) or UP (more relevant). A relevance modifier is
+  still never a refutation and never a NAND: it moves how much the connection
+  BEARS on the matter, which is a different axis from whether the connection
+  is true (two claims can both be true and irrelevant to each other).
+* A relevance modifier declares a CHARGE — ``increase`` (raise relevance) or
   ``decrease`` (lower it) — and a MAGNITUDE. The ladder is GEOMETRIC, so up
   and down are equal and opposite in log space:
 
@@ -39,43 +41,31 @@ link's relevance, neutral exactly 1.0 — it is not a one-way dampener):
   DOWN-shift to a caller who asked for UP. The write door refuses it too.
 * ⛔ ``m = M ^ ε``, NEVER ``σ·M·ε``. The exponent is what makes ε = 0 mean
   EXACTLY NEUTRAL (any M^0 = 1); a product would make ε = 0 mean "totally
-  irrelevant", which is the opposite end. ε is the attenuation scale from the
-  mitigating PREMISE's own EP confidence:
+  irrelevant", which is the opposite end. ε is the smooth linear scale from the
+  modifier's own EP confidence (ONTOLOGY v3.47 P14):
 
-      ε = clamp(2 × confidence, 0, 1)
+      ε = clamp(confidence, 0, 1)
 
-  EP's neutral confidence is **0.5**, not 1.0 (an un-attacked point sits at its
-  prior), so reading raw confidence as ε would silently HALVE every un-argued
-  mitigation. 0.5 → 1.0 (the full declared effect); 0.4 (doubted) → 0.8
-  (shrinks toward neutral); 0.0 (refuted) → 0.0 (**exactly neutral**); ≥0.5 is
-  CAPPED at 1.0 — evidence can RESTORE a declared effect, it can never amplify
-  beyond it. Doubt about the reason therefore pulls the effect toward neutral
-  from whichever side it was on, which is the ruling: neutral IS "no
-  mitigation", so a weaker reason means less reason to modulate.
-* ⛔ THE MITIGATION SENDS NO EP MESSAGE, AND ITS OWN CONFIDENCE IS NOT ITS OWN
+  0.0 (refuted) → 0.0 (**exactly neutral**); 0.5 (unargued) → 0.5 (half
+  log-effect); 1.0 (proven) → 1.0 (full declared effect). Supporting or
+  attacking the relevance modifier smoothly increases or decreases how
+  strongly it modifies the operator's weight.
+* ⛔ THE MODIFIER SENDS NO EP MESSAGE, AND ITS OWN CONFIDENCE IS NOT ITS OWN
   BELIEF EVIDENCE (ONTOLOGY §2: "it contributes no confidence of its own").
-  Nothing in this module emits or routes a message from the mitigation Point;
-  ``m.confidence`` is read as an ATTENUATION SCALE on the operator's weight
+  Nothing in this module emits or routes a message from the modifier Point;
+  ``m.confidence`` is read as a SCALING FACTOR on the operator's weight
   (ε above), never fused into the operator's potential and never replaced by
-  it. The mitigation Point keeps its own Beta prior like any other claim; the
-  two numbers answer different questions and are not interchangeable.
-* WHERE IT APPLIES — the modulator is applied AFTER the structural
-  derivation and its clamp, then re-clamped to the band-expanded ceiling
-  (see ``compute_operator_weight``). Applied inside the structural product it
-  was a SILENT NO-OP at the top of the range: ``NAND_BASE_WEIGHT × 2.0 = 16.0``
-  already exceeds ``OPERATOR_WEIGHT_MAX`` (10.0), so every boost became
-  ``16 × 2.0 = 32 → 10`` and every dampener down to ×0.625 (``slight``:
-  ``16 × 0.80 = 12.8``; ``moderate``: ``16 × 0.625 = 10.0``) landed on 10.0
-  too — only ``strong`` (``16 × 0.50 = 8.0``) moved at all. That
-  is the defect the placement exists to close, pinned by
-  ``tests/test_14936_mitigation_modulator.py`` for EVERY ``op_type``.
-* STACKING (v1): ``max |ln m|`` — the strongest DISPLACEMENT governs and
-  modulators never multiply together, which preserves the #2315 no-stacking
-  ruling in a world where "strongest" is no longer a scalar order. On a tie —
-  meaning within :data:`MITIGATION_TIE_TOLERANCE` in log space, NOT an exact
-  ``==``, which resolved a symmetric ``slight``/``moderate`` pair UP — the DOWN
-  side governs (doubt beats enthusiasm), so the choice cannot depend on the
-  graph's row order. See ``_strongest_modulator``.
+  it. The modifier Point keeps its own Beta prior (universal 50% default) like
+  any other claim; the two numbers answer different questions and are not
+  interchangeable.
+* WHERE IT APPLIES — the combined relevance modifier is applied AFTER the
+  structural derivation and its clamp, then re-clamped to the band-expanded
+  ceiling (see ``compute_operator_weight``). All three mechanisms share
+  unified ``OPERATOR_BASE_WEIGHT = 4.0`` (ONTOLOGY v3.47).
+* COMBINATION (v3.47 P14): log-additive multiplication ``m_eff = clamp(prod m_i, 0.1, 2.0)``
+  via :func:`_combine_modulators`, so equal pro and con relevance modifiers
+  cancel cleanly to neutral ``1.0`` while same-side modifiers stack within
+  ``[0.1, 2.0]``.
 * LEGACY ROWS. ``mitigation_strength`` (the #2315 number) is still read and
   still written: :func:`legacy_strength_grade` maps it onto the ``decrease``
   ladder (``s ≤ 0.293 ⇒ slight``, ``≤ 0.441 ⇒ moderate``, else ``strong`` — and
@@ -158,10 +148,11 @@ MITIGATION_MODULATOR_LADDER: dict[str, dict[str, float]] = {
 MITIGATION_MODULATOR_MIN = MITIGATION_MODULATOR_LADDER["decisive"]["decrease"]
 MITIGATION_MODULATOR_MAX = MITIGATION_MODULATOR_LADDER["strong"]["increase"]
 
-#: ε's two declared numbers: EP's neutral confidence (an un-attacked point sits
-#: at its prior) and the scale that maps it onto the full declared effect.
+#: ε's declared numbers (#15638, v3.47): smooth linear [0, 1] confidence
+#: scaling so disproven (0%) = neutral (0), unargued (50%) = partial (0.5),
+#: and proven (~91%) > unargued (no plateau at 0.5).
 MITIGATION_CONFIDENCE_NEUTRAL = 0.5
-MITIGATION_CONFIDENCE_SCALE = 2.0
+MITIGATION_CONFIDENCE_SCALE = 1.0
 
 #: How close two ``|ln m|`` magnitudes must be to count as a TIE in the
 #: stacking rule (``_strongest_modulator``). Adjacent grades differ by ≥0.22 in
@@ -257,32 +248,24 @@ def mitigation_multiplier(charge: str, magnitude: str) -> float:
 
 
 def mitigation_confidence_scale(confidence) -> float:
-    """ε — how much of its declared effect a mitigation actually gets.
+    """ε — how much of its declared effect a relevance modifier gets (#15638).
 
-        ε = clamp(2 × confidence, 0, 1)
+        ε = clamp(confidence, 0, 1)
 
-    EP's neutral confidence is **0.5**, so an un-attacked premise maps to 1.0
-    and gets the full declared effect; a doubted one (0.4) shrinks toward
-    neutral; a refuted one (0.0) is EXACTLY neutral; and everything at or above
-    0.5 is CAPPED — evidence restores a declared effect, it never amplifies
-    beyond it. A raw-confidence reading (no ×2) would silently halve every
-    un-argued mitigation, which is the one trap this mapping exists for.
+    Smooth linear scaling across [0, 1]:
+      - 0.0 (disproven): ε = 0.0 → M^0 = 1.0 (exact neutral, zero effect)
+      - 0.5 (unargued default): ε = 0.5 → M^0.5 (partial effect)
+      - 0.91 (well-supported): ε = 0.91 → M^0.91 (strictly stronger than unargued)
 
-    An unreadable value (absent, non-numeric, NaN) reads as NEUTRAL confidence:
-    the same degradation contract ``_annotation_term`` follows, and the same
-    answer an absent property gets from the query's coalesce. It is deliberately
-    NOT 0 — "we could not read the premise's confidence" must not silently
-    erase a declared effect.
+    An unreadable value (absent, non-numeric, NaN) reads as neutral confidence
+    (0.5) so one malformed row never aborts a propagation run.
     """
     try:
         c = float(confidence)
-    # Same contract as `_annotation_term`: a bare `except Exception`, because
-    # `ep.py` calls this on the hot path and one malformed row must not abort
-    # the whole propagation run.
     except Exception:
-        return MITIGATION_MODULATOR_NEUTRAL
+        return MITIGATION_CONFIDENCE_NEUTRAL
     if c != c:  # NaN compares unequal to itself
-        return MITIGATION_MODULATOR_NEUTRAL
+        return MITIGATION_CONFIDENCE_NEUTRAL
     return min(max(MITIGATION_CONFIDENCE_SCALE * c, 0.0), 1.0)
 
 
@@ -384,7 +367,7 @@ def mitigation_factor_for_strength(strength: float | None) -> float:
     continuum let a caller express a magnitude nobody could interpret, and the
     ladder trades that resolution for a declared, shared vocabulary.
     """
-    return mitigation_modulator_for_row(strength=strength)
+    return mitigation_modulator_for_row(strength=strength, confidence=1.0)
 
 
 def legacy_mitigation_props(strength) -> dict:
@@ -448,15 +431,12 @@ def derived_legacy_strength(charge: str, magnitude: str) -> float:
     return min(max(1.0 - m, MITIGATION_STRENGTH_MIN), MITIGATION_STRENGTH_MAX)
 
 
-# NAND operators carry a dedicated base weight (#855). The generic base of
-# 1.0 leaves the contradiction potential exp(-w·ca·cb) too weak: a T0-vs-T0
-# contradiction pulls the target only ~0.006 (message η ≈ -0.6 against
-# evidence (10,1)) — essentially zero cascade through IMPL chains. The
-# legacy phi_nand default was w=8.0; at that weight a strong contradiction
-# drives the target down ~0.08 (meaningful) while Dung reinstatement
-# (#753) still holds once re-run drift is fixed (#852). IMPL keeps its
-# generic base of 1.0.
-NAND_BASE_WEIGHT = 8.0  # applied BEFORE the dynamic post-convergence multiplier (0.5-3.0): for NAND, any dyn >= 1.25 lands on the 10.0 clamp, so dynamic mode can only down-modulate NAND within [4.0, 10.0] (latent — no caller uses use_dynamic today)
+# Unified base weight across all three mechanisms (IMPL, NAND, coherence;
+# #16507, ONTOLOGY v3.47). Keeping a single symmetric base weight (4.0) puts
+# the full annotation band [0.5, 2.0] cleanly inside [2.0, 8.0] < 10.0 with
+# zero clipping and exact support/attack cancellation.
+OPERATOR_BASE_WEIGHT = 4.0
+NAND_BASE_WEIGHT = 1.0  # legacy export: unified with IMPL/coherence under OPERATOR_BASE_WEIGHT
 
 
 # ── Annotation dimensions (#6151 owner ruling, 2026-10-11 — option B) ─────────
@@ -619,6 +599,54 @@ OPERATOR_WEIGHT_MIN = 0.1
 OPERATOR_WEIGHT_MAX = 10.0
 
 
+def compute_operator_weight_from_props(op_props, *, input_ops_count: int = 0,
+                                       modulator_factors=None,
+                                       mitigation_rows=(),
+                                       dynamic_multiplier: float = 1.0) -> float:
+    """Pure-props form of :func:`compute_operator_weight` (#16404).
+
+    The ONE place the weight arithmetic is spelled, shared by the live Cypher
+    path and the record-hydrated scenario path so ``NAND_BASE_WEIGHT``, the
+    operator-target multiplier, ``annotation_factor`` and
+    ``_strongest_modulator`` cannot drift between them.
+
+    ``op_props`` carries the operator's own Point properties (``op_type`` and
+    the four ``annotator_*`` dimensions). ``mitigation_rows`` carries a
+    sequence of mitigation property dicts; only LIVE ones (not draft, not
+    ended on either axis) contribute, using the same ``mitigation_modulator_for_row``
+    resolution as the live read.
+    """
+    op_type = op_props.get("op_type")
+    bias = op_props.get("annotator_bias")
+    precision = op_props.get("annotator_precision")
+    consistency = op_props.get("annotator_consistency")
+    directness = op_props.get("annotator_directness")
+    if bias is None:
+        bias = ANNOTATION_TERM_NEUTRAL
+    if precision is None:
+        precision = ANNOTATION_TERM_NEUTRAL
+    if consistency is None:
+        consistency = ANNOTATION_TERM_NEUTRAL
+    if directness is None:
+        directness = ANNOTATION_TERM_NEUTRAL
+    w = OPERATOR_BASE_WEIGHT
+    if op_type == "NAND":
+        w *= NAND_BASE_WEIGHT
+    if input_ops_count > 0:
+        w *= 2.0
+    w *= annotation_factor(bias, precision, consistency, directness)
+    if dynamic_multiplier is not None:
+        w *= dynamic_multiplier
+    w = max(min(w, OPERATOR_WEIGHT_MAX), OPERATOR_WEIGHT_MIN)
+    if modulator_factors is None:
+        modulator_factors = modulators_from_mitigation_props(mitigation_rows)
+    modulator = _combine_modulators(list(modulator_factors))
+    if modulator is not None:
+        w = min(max(w * modulator, OPERATOR_WEIGHT_MIN * MITIGATION_MODULATOR_MIN),
+                OPERATOR_WEIGHT_MAX * MITIGATION_MODULATOR_MAX)
+    return w
+
+
 def compute_operator_weight(proj, op_id: str, use_dynamic: bool = False) -> float:
     """Compute the EP factor weight ``w`` from graph structure.
 
@@ -650,14 +678,15 @@ def compute_operator_weight(proj, op_id: str, use_dynamic: bool = False) -> floa
         params={"id": op_id, "n": ANNOTATION_TERM_NEUTRAL},
     ).result_set
     if not rows:
-        return 1.0
+        return OPERATOR_BASE_WEIGHT
     op_type, bias, precision, consistency, directness = rows[0]
-    w = 1.0
-
-    # NAND base weight (#855): see NAND_BASE_WEIGHT above.
-    if op_type == "NAND":
-        w *= NAND_BASE_WEIGHT
-
+    op_props = {
+        "op_type": op_type,
+        "annotator_bias": bias,
+        "annotator_precision": precision,
+        "annotator_consistency": consistency,
+        "annotator_directness": directness,
+    }
     # Mitigation: operator targets another operator.
     # ⛔ #9269 — this counts a STRUCTURE, and since that fix it is no longer a
     # statement that the counted input PARTICIPATES in a factor. An
@@ -680,25 +709,11 @@ def compute_operator_weight(proj, op_id: str, use_dynamic: bool = False) -> floa
         "WHERE p.is_operator = true RETURN count(p)",
         params={"id": op_id},
     ).result_set[0][0]
-    if input_ops > 0:
-        w *= 2.0
-
-    # Edge density penalty removed — unnecessary with directional IMPL.
-    # Directional messages eliminate bidirectional amplification loops,
-    # so hub nodes no longer need manual dampening.
-    w *= 1.0  # no-op, preserved for reference
-
-    # Context tag multipliers removed (#49 Phase 2 — n.context is deprecated).
-    # Re-key to pointKind-based weighting when needed.
-
-    # Annotation dimensions (#6151 — declaration and rationale above). Reactivated
-    # by the owner's 2026-10-11 ruling; the archived line this replaces was
-    # `annotation_factor = 1.0` with a "restore when reactivated" comment.
-    w *= annotation_factor(bias, precision, consistency, directness)
 
     # Dynamic: post-convergence message strength (aggregated over ALL
     # relationships of each type — previously only the first row was read,
     # silently ignoring the rest of the operator's edges, #326)
+    dynamic_multiplier = 1.0
     if use_dynamic:
         for rel in ("IMPL", "NAND"):
             rows = g.query(
@@ -710,37 +725,215 @@ def compute_operator_weight(proj, op_id: str, use_dynamic: bool = False) -> floa
                 strengths = [float(r[0]) for r in rows]
                 mean_strength = sum(strengths) / len(strengths)
                 dyn = max(min(mean_strength / 10.0, 3.0), 0.5)
-                w *= dyn
+                dynamic_multiplier *= dyn
+    return compute_operator_weight_from_props(
+        op_props,
+        input_ops_count=input_ops,
+        modulator_factors=_mitigation_modulators(g, op_id),
+        dynamic_multiplier=dynamic_multiplier,
+    )
 
-    # ── STRUCTURAL CEILING, THEN THE MODULATOR ───────────────────────
-    # ⛔ #14936: THE ORDER HERE IS THE FIX, NOT A STYLE CHOICE. Everything above
-    # is the STRUCTURAL derivation — op_type, whether the target is an operator,
-    # the annotation band, the dynamic message strength — and it is clamped to
-    # the declared [OPERATOR_WEIGHT_MIN, OPERATOR_WEIGHT_MAX] FIRST. Only then is
-    # the mitigation modulator applied, and the result re-clamped to the
-    # BAND-EXPANDED ceiling (`MAX × MITIGATION_MODULATOR_MAX`).
-    #
-    # Inside the structural product (where #2315 put it) every modulator was a
-    # SILENT NO-OP at the top of the range: `NAND_BASE_WEIGHT × 2.0 = 16.0`
-    # already exceeds the 10.0 ceiling, so `increase × strong` evaluated
-    # `16 × 2.0 = 32 → 10` (no change at all) and even `decrease × moderate`
-    # evaluated `16 × 0.625 = 10.0 → 10` (also no change). The parameter was
-    # accepted and changed nothing. Pinned for EVERY op_type by
-    # `tests/test_14936_mitigation_modulator.py`.
-    #
-    # Two ceilings rather than one is deliberate and is what "observable"
-    # requires: the structural ceiling says "a contradiction is at most so
-    # forceful" (unchanged since #855/#6151), and the modulator's own declared
-    # band then says "and this much of that force bears on the matter". The
-    # bounds multiply, which is the honest composition of two declared bands —
-    # the alternative (one ceiling) can only express one of them.
-    w = max(min(w, OPERATOR_WEIGHT_MAX), OPERATOR_WEIGHT_MIN)
 
-    modulator = _strongest_modulator(_mitigation_modulators(g, op_id))
-    if modulator is not None:
-        w = min(max(w * modulator, OPERATOR_WEIGHT_MIN * MITIGATION_MODULATOR_MIN),
-                OPERATOR_WEIGHT_MAX * MITIGATION_MODULATOR_MAX)
-    return w
+def compute_operator_weights_batch(proj, op_ids, *,
+                                   use_dynamic: bool = False
+                                   ) -> dict[str, float]:
+    """Batch form of :func:`compute_operator_weight` — 3 queries for N operators (#16472).
+
+    One ``WHERE o.id IN $ids`` query per read shape replaces the per-operator
+    N+1 (:func:`compute_operator_weight` issues 1–5 round-trips per operator).
+    Weight parity with the single form is EXACT: the same three read shapes
+    (Point props coalesced to neutral, the #9269 nested-operator input count,
+    live mitigations) feed the same :func:`compute_operator_weight_from_props`
+    arithmetic, so a batch of N cannot drift from N single calls.
+
+    ``use_dynamic=True`` has no batched shape (the dynamic arm reads
+    per-relationship message strengths per operator) and delegates per id via
+    :func:`compute_operator_weight`. An empty/deduped-to-empty ``op_ids``
+    issues ZERO queries and returns ``{}``. A requested id with no Point row
+    prices at ``1.0`` (the neutral totality guard, as the single form does).
+    """
+    g = proj.g
+    uniq = sorted({o for o in op_ids if isinstance(o, str) and o})
+    if not uniq:
+        return {}
+    if use_dynamic:
+        return {
+            oid: compute_operator_weight(proj, oid, use_dynamic=True)
+            for oid in uniq
+        }
+    # 1. Operator props, coalesced to neutral exactly as the single form.
+    # ⛔ `ro_query` (GRAPH.RO_QUERY), never `query`: every read in the batch is
+    # read-only, `query` mints a missing graph, and it is the verb the
+    # privatisation ratchet counts as untyped-receiver residue (#16473 F1).
+    prop_rows = g.ro_query(
+        "MATCH (o:Point) WHERE o.id IN $ids "
+        "RETURN o.id, o.op_type, "
+        "coalesce(o.annotator_bias, $n) AS bias, "
+        "coalesce(o.annotator_precision, $n) AS precision, "
+        "coalesce(o.annotator_consistency, $n) AS consistency, "
+        "coalesce(o.annotator_directness, $n) AS directness",
+        params={"ids": uniq, "n": ANNOTATION_TERM_NEUTRAL},
+    ).result_set
+    props_by_op: dict[str, dict] = {}
+    for row in prop_rows:
+        op_id, op_type, bias, precision, consistency, directness = row
+        props_by_op[op_id] = {
+            "op_type": op_type,
+            "annotator_bias": bias,
+            "annotator_precision": precision,
+            "annotator_consistency": consistency,
+            "annotator_directness": directness,
+        }
+    # 2. Nested-operator input count — the #9269 structure read, batched.
+    input_counts: dict[str, int] = {}
+    for row in g.ro_query(
+        "MATCH (o:Point)-[r:IMPL|NAND]->(p:Point) "
+        "WHERE o.id IN $ids AND p.is_operator = true "
+        "RETURN o.id, count(p)",
+        params={"ids": uniq},
+    ).result_set:
+        input_counts[row[0]] = int(row[1])
+    # 3. Live mitigations, grouped per operator and resolved by the SAME
+    # ``_modulator_from_values`` the single form's ``_mitigation_modulators``
+    # uses, so a live/retracted split cannot drift between the two paths.
+    mods_by_op: dict[str, list[float]] = {}
+    for row in g.ro_query(
+        "MATCH (o:Point)-[:mitigated_by]->(m:Point) "
+        f"WHERE o.id IN $ids AND {_live_only('m.status')} "
+        "RETURN o.id, m.mitigation_strength, m.mitigation_charge, "
+        "m.mitigation_magnitude, m.confidence",
+        params={"ids": uniq},
+    ).result_set:
+        op_id, strength, charge, magnitude, confidence = row
+        mods_by_op.setdefault(op_id, []).append(
+            _modulator_from_values(strength, charge, magnitude, confidence))
+    return {
+        oid: compute_operator_weight_from_props(
+            props_by_op.get(oid, {}),
+            input_ops_count=input_counts.get(oid, 0),
+            modulator_factors=mods_by_op.get(oid, []),
+            dynamic_multiplier=1.0,
+        )
+        for oid in uniq
+    }
+
+
+def _mitigation_is_live_props(props) -> bool:
+    """Python mirror of the mitigation query's ``_live_only('m.status')``."""
+    from .live import DRAFT_STATUS, is_terminal_status
+
+    status = props.get("status")
+    if status == DRAFT_STATUS:
+        return False
+    return not is_terminal_status(
+        status, bool(props.get("outdated")),
+        is_closed=props.get("isClosed"),
+        stage_slot=props.get("pipelineSlot"),
+    )
+
+
+def _modulator_from_values(strength, charge, magnitude, confidence) -> float:
+    """Normalize one mitigation row's values and resolve its modulator."""
+    # An unreadable strength is indistinguishable from an UNSPECIFIED one, so it
+    # is handed to the resolver as absent and reads as the documented default —
+    # never as a dropped mitigation. (The conversion can raise anything the
+    # value's own `__float__` chooses; this is the EP hot path, so the bare
+    # `except Exception` is the contract, not laziness.)
+    try:
+        strength = None if strength is None else float(strength)
+    except Exception:
+        strength = None
+    # NaN is the one value that cannot be reasoned about — it would propagate to
+    # the whole operator's weight. `+/-inf` is finitely comparable and the legacy
+    # band CLAMPS it to an edge, which is this module's documented rule for an
+    # out-of-band strength; dropping it would silently downgrade a maximum-
+    # dampening `inf` to the default.
+    if strength is not None and math.isnan(strength):
+        strength = None
+    return mitigation_modulator_for_row(strength, charge, magnitude, confidence)
+
+
+def point_prior_from_record_props(props) -> tuple[float, float, bool]:
+    """Re-derive ``(ep_alpha, ep_beta, immutable)`` for a record-hydrated Point (#16404).
+
+    In-memory counterpart of ``projection._hydrate_rebuilt_point_baselines``:
+    never mutates ``cache_projection.node_from_row``; applied only to the
+    throwaway scenario/overlay view.
+    """
+    ea = props.get("ep_alpha")
+    eb = props.get("ep_beta")
+    if ea is not None and eb is not None:
+        try:
+            return float(ea), float(eb), bool(props.get("baseline_set"))
+        except (TypeError, ValueError):
+            pass
+    if (props.get("baseline_source") == "set-by-author"
+            and props.get("baseline_alpha") is not None
+            and props.get("baseline_beta") is not None):
+        try:
+            return (float(props["baseline_alpha"]),
+                    float(props["baseline_beta"]), True)
+        except (TypeError, ValueError):
+            pass
+    has_source = bool(props.get("extractedFrom"))
+    # #16525 (ONTOLOGY v3.47 §5): universal 50% default for unsourced points —
+    # no Beta(3,1) 75% system-default injection for DECIDE_PART_KINDS.
+    js = props.get("judgementState")
+    if (js is not None and not has_source
+            and props.get("baseline_source") in (None, "system-default")):
+        from .goal_judgement import DEFAULT_STRENGTH, JUDGEMENT_STATES, prior_for
+
+        if js in JUDGEMENT_STATES:
+            raw_strength = props.get("judgementStrength")
+            try:
+                strength = (float(raw_strength)
+                            if raw_strength is not None else DEFAULT_STRENGTH)
+                ja, jb = prior_for(js, strength)
+            except (TypeError, ValueError):
+                try:
+                    ja, jb = prior_for(js, DEFAULT_STRENGTH)
+                except (TypeError, ValueError):
+                    ja, jb = 1.0, 1.0
+            return float(ja), float(jb), True
+    return 1.0, 1.0, False
+
+
+def point_confidence_from_record_props(props) -> float:
+    """The prior mean a FalkorDB-resident reader would report as ``confidence``."""
+    raw = props.get("confidence")
+    if raw is not None:
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            pass
+    alpha, beta, _immutable = point_prior_from_record_props(props)
+    total = alpha + beta
+    return (alpha / total) if total > 0 else 0.5
+
+
+def mitigation_modulator_from_props(props) -> float:
+    """Resolve one record-hydrated mitigation Point's props to its modulator."""
+    confidence = props.get("confidence")
+    if confidence is None:
+        confidence = point_confidence_from_record_props(props)
+    return _modulator_from_values(
+        props.get("mitigation_strength"),
+        props.get("mitigation_charge"),
+        props.get("mitigation_magnitude"),
+        confidence,
+    )
+
+
+def modulators_from_mitigation_props(mitigations) -> list[float]:
+    """Every LIVE mitigation's modulator from hydrated prop dicts (order-free)."""
+    factors: list[float] = []
+    for props in mitigations or ():
+        if not isinstance(props, dict):
+            continue
+        if not _mitigation_is_live_props(props):
+            continue
+        factors.append(mitigation_modulator_from_props(props))
+    return factors
 
 
 def _mitigation_modulators(g, op_id: str) -> list[float]:
@@ -786,62 +979,31 @@ def _mitigation_modulators(g, op_id: str) -> list[float]:
     factors = []
     for row in rows:
         strength, charge, magnitude, confidence = row
-        # An unreadable strength is indistinguishable from an UNSPECIFIED one,
-        # so it is handed to the resolver as absent and reads as the documented
-        # default — never as a dropped mitigation. (The conversion can raise
-        # anything the value's own `__float__` chooses; this is the EP hot path,
-        # so the bare `except Exception` is the contract, not laziness.)
-        try:
-            strength = None if strength is None else float(strength)
-        except Exception:
-            strength = None
-        # NaN is the one value that cannot be reasoned about — it would
-        # propagate to the whole operator's weight. `+/-inf` is finitely
-        # comparable and the legacy band CLAMPS it to an edge, which is this
-        # module's documented rule for an out-of-band strength; dropping it
-        # would silently downgrade a maximum-dampening `inf` to the default.
-        if strength is not None and math.isnan(strength):
-            strength = None
-        factors.append(mitigation_modulator_for_row(
+        factors.append(_modulator_from_values(
             strength, charge, magnitude, confidence))
     return factors
 
 
-def _strongest_modulator(factors: list[float]) -> float | None:
-    """The one factor that governs when an operator carries several (#14936).
+def _combine_modulators(factors: list[float]) -> float | None:
+    """Combine live relevance modifiers in log space with bounded clamping (#15638).
 
-    STACKING RULE v1 — ``max |ln m|``: the strongest DISPLACEMENT wins and
-    modulators NEVER multiply together, which is the #2315 no-stacking ruling
-    ("the strongest mitigation governs; dampening never stacks past 0.50")
-    carried into a world where the factors are signed and "strongest" is no
-    longer a scalar order. It is stated here, in one named function, so the
-    choice cannot happen by accident inside a ``max()`` call: two mitigations
-    of ×0.5 and ×2.0 tie in magnitude, and picking either one because it came
-    first out of the graph would make the operator's weight depend on row
-    order.
-
-    THE TIE-BREAK: on an ``|ln m|`` tie the DOWN side governs. Doubt beats
-    enthusiasm — the conservative reading, and the one consistent with this
-    module's asymmetry at the extremes (relevance has a floor and no ceiling).
-    "Tie" means within :data:`MITIGATION_TIE_TOLERANCE` in log space, NOT
-    ``==``: a symmetric pair is an exact reciprocal only for ``strong``, so an
-    exact comparison made a ``slight``/``moderate`` tie resolve UP (measured:
-    ``|ln 0.80|`` and ``|ln 1.25|`` differ by 5.6e-17, and the boost won), which
-    is the opposite of the ruling. Adjacent grades are ≥0.22 apart in log
-    space, so the tolerance cannot absorb a real ordering.
-
-    Returns ``None`` when the operator carries no live mitigation at all, so
-    the caller applies no multiplier — a mitigation that is absent is the ONLY
-    way to express neutral; a mitigation declaring nothing resolves to the
-    documented default instead.
-
-    v1 EXPLICITLY DOES NOT: multiply modulators (a ×2.0 and a ×0.5 would
-    cancel to 1.0, letting a second mitigation silently erase the first), nor
-    average them (which would invent a magnitude nobody declared).
+    Symmetric log-additive combination:
+      - No live modifiers → ``None`` (neutral 1.0×).
+      - Single modifier → exact ladder multiplier (within [0.1, 2.0]).
+      - Equal opposing modifiers (e.g. ``increase/strong`` ×2.0^ε and
+        ``decrease/strong`` ×0.5^ε) sum to 0.0 in log space → exact ``1.0``.
+      - Multiple same-side modifiers stack monotonically and stay bounded within
+        ``[MITIGATION_MODULATOR_MIN, MITIGATION_MODULATOR_MAX]`` ([0.1, 2.0]).
     """
-    if not factors:
+    valid = [float(m) for m in factors if m is not None and float(m) > 0.0]
+    if not valid:
         return None
-    strongest = max(abs(math.log(m)) for m in factors)
-    tied = [m for m in factors
-            if abs(abs(math.log(m)) - strongest) <= MITIGATION_TIE_TOLERANCE]
-    return min(tied)
+    log_sum = sum(math.log(m) for m in valid)
+    if abs(log_sum) <= MITIGATION_TIE_TOLERANCE:
+        return MITIGATION_MODULATOR_NEUTRAL
+    combined = math.exp(log_sum)
+    return min(max(combined, MITIGATION_MODULATOR_MIN), MITIGATION_MODULATOR_MAX)
+
+
+# Backward-compat alias for callers/tests importing the previous helper name.
+_strongest_modulator = _combine_modulators

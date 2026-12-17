@@ -844,6 +844,18 @@ folded into the list above; two were filed as issues: **#4113** (surface guards 
 names by string, so they go vacuous on any rename) and **#4114** (`hosted_only` is declared
 in the registry and never read).
 
+**Amended 2026-12-16** (owner approval recorded on **#13173**,
+`issuecomment-7775963781` — Step 2, Option A): the write surfaces gain an optional,
+additive **`idempotency_key`** on `tortoise_create_point`, `tortoise_link_entities`, and
+REST `POST /v1/points` (body field or `X-Idempotency-Key` header). An unkeyed call
+(`idempotency_key=None`) keeps 100% of its existing behavior, including distinct
+unkeyed operators; only calls carrying the same key fold/replay. No tool or public SDK
+method was added or removed, and the parameter is defaulted `None`, so the target
+surface and counts are unchanged. The keyed point-creation door is the
+retired-forward shim `tortoise_create_point` (the name the owner approved, served
+through the #3883 shim); the live `tortoise_create_entity` point arm is unchanged in
+Step 2.
+
 **Amended 2026-12-07** (owner ruling, granted in session and relayed here by **PR #15519**) —
 **the target grows 27 → 28.** Two approvals:
 

@@ -429,18 +429,8 @@ _CAPSTONE_TOTAL_RE = re.compile(
     re.S,
 )
 
-#: The routing index's row for this epic (#7879) — the file a lane reads to find
-#: out what EXISTS without re-deriving it, so its census is a claim like any
-#: other and is pinned against the migrations on disk (#9638 review P3: the PR
-#: that created the tenth record table left this row saying "9 record tables"
-#: and "no narrative/raw-text table (0)").
 _INDEX_DOC = REPO_ROOT / "docs" / "00_index.md"
 
-#: The epic's OWN "what exists" ledger — §A1 of the doc the index row above
-#: indexes, and the map every other lane routes through instead of re-deriving
-#: the record schema (#6134). Same defect class, one artefact over: the PR that
-#: created the tenth record table left this heading saying "EXISTS, 9 tables +
-#: 3 views" with a nine-row table underneath it (#9638 review P3).
 _PREREQUISITES_DOC = (
     REPO_ROOT
     / "docs"
@@ -448,21 +438,8 @@ _PREREQUISITES_DOC = (
     / "2026-10-10-7879-postgres-record"
     / "08-hosted-prerequisites.md"
 )
-#: `### A1. The record schema — **EXISTS, 10 tables + 3 views**, and it is …`
-_PREREQ_CENSUS_RE = re.compile(
-    r"^### A1\. The record schema — \*\*EXISTS, (?P<tables>\d+) tables \+ "
-    r"(?P<views>\d+) views\*\*",
-    re.M,
-)
 _INDEX_RECORD_ROW_MARKER = "**Hosted prerequisites for the Postgres record (epic #7879)**"
-#: `**10 record tables + 3 procedural views**`
-_INDEX_CENSUS_RE = re.compile(
-    r"\*\*(?P<tables>\d+) record tables \+ (?P<views>\d+) procedural views\*\*"
-)
-
-# ── the same row's ARMING claim, which is a live-state claim like any other ───
-# `test_the_routing_index_census_matches_the_record_migrations` reads this row's
-# CENSUS. The row ALSO declares the record's **live operational state**, and that
+# The #7879 row declares the record's live operational state. That
 # half carried the pre-arming census ("the record is NOT ARMED … because R1 has
 # still not armed the DSN") for eleven days after the arming was measured, while
 # `08-hosted-prerequisites.md` §A8 — the file this row's own source column points
@@ -534,34 +511,6 @@ _ARMED_SOURCE_OF_TRUTH = {
 # under AGENTS.md's artifact rule (a count a doc restates has no reader worth its
 # rot): this directory is what the remaining, PRODUCT-side derivations read.
 _MIGRATIONS_DIR = REPO_ROOT / "supabase" / "migrations"
-#: The record's own migrations: a 14-digit stamp and the `record_` noun. This
-#: deliberately does NOT use a bare `*record*` glob — `0014_metering_records.sql`
-#: is metering, not the record, and counting it would make the census wrong in
-#: the other direction.
-_RECORD_MIGRATION_RE = re.compile(r"^\d{14}_record_.*\.sql$")
-_CREATE_TABLE_RE = re.compile(r"CREATE TABLE IF NOT EXISTS public\.([a-z_]+)")
-_CREATE_VIEW_RE = re.compile(r"CREATE (?:OR REPLACE )?VIEW public\.([a-z_]+)")
-
-
-def record_tables_and_views() -> tuple[dict[str, str], dict[str, str]]:
-    """`({table: migration}, {view: migration})` read off the migrations on disk.
-
-    DERIVED, not restated: a hand-copied list is a second declaration of the
-    schema, and the second declaration is the one that goes stale — which is
-    exactly how `docs/00_index.md` came to say "9 record tables" while ten
-    existed.
-    """
-    tables: dict[str, str] = {}
-    views: dict[str, str] = {}
-    for path in sorted((REPO_ROOT / "supabase" / "migrations").glob("*.sql")):
-        if not _RECORD_MIGRATION_RE.match(path.name):
-            continue
-        text = path.read_text(encoding="utf-8")
-        for match in _CREATE_TABLE_RE.finditer(text):
-            tables.setdefault(match.group(1), path.name)
-        for match in _CREATE_VIEW_RE.finditer(text):
-            views.setdefault(match.group(1), path.name)
-    return tables, views
 
 
 def test_no_stated_total_disagrees_with_the_pin():
@@ -690,75 +639,6 @@ def test_the_four_layers_have_tables():
         "the procedural layer must not become a table"
     )
 
-
-def test_the_routing_index_census_matches_the_record_migrations():
-    """`docs/00_index.md`'s table census must be what the migrations HAVE (#9638 P3).
-
-    The index's #7879 row is the routing surface a lane reads to learn what
-    exists in the record *without re-deriving it*; it states a census ("N record
-    tables + M procedural views") and, until this pin, a NEGATIVE ("no
-    narrative/raw-text table (0)"). Both went false in the one direction the
-    index exists to prevent: `20261023000001_record_session_narrative.sql`
-    created the tenth table and exactly the narrative home the row said did not
-    exist, so the file that indexes `08-hosted-prerequisites.md` contradicted the
-    doc it indexes.
-
-    RED on the pre-fix text — measured: 9 stated vs 10 derived (`{event,
-    journal_event, node_identity, object, point, relation, session,
-    session_narrative, source, subject}`), and the negative sentence still
-    present. The fix is the row's own one-liner, not a change here.
-
-    Non-vacuity of the derivation: the counterfactual is not a re-typed number.
-    `record_tables_and_views()` reads the `CREATE TABLE`/`CREATE VIEW` statements
-    off the record migrations on disk, so deleting the narrative migration would
-    drop the derivation to 9 — and the row would then be WRONG in the other
-    direction, which is why the assertion is equality and not `>=`.
-    """
-    tables, views = record_tables_and_views()
-    rows = [
-        line
-        for line in _INDEX_DOC.read_text(encoding="utf-8").splitlines()
-        if _INDEX_RECORD_ROW_MARKER in line
-    ]
-    assert len(rows) == 1, (
-        f"docs/00_index.md has {len(rows)} rows for the record's hosted "
-        "prerequisites; the census pin needs exactly one to read "
-        f"(marker {_INDEX_RECORD_ROW_MARKER!r})"
-    )
-    row = rows[0]
-
-    stated = _INDEX_CENSUS_RE.search(row)
-    assert stated, (
-        "docs/00_index.md's #7879 row no longer states its census in the pinned "
-        "dialect (`**N record tables + M procedural views**`) — restate it rather "
-        "than deleting the phrase: this pin reads it, and without it the row's "
-        "claims about what exists become uncheckable"
-    )
-    assert int(stated.group("tables")) == len(tables), (
-        f"docs/00_index.md says {stated.group('tables')} record tables, the "
-        f"migrations define {len(tables)}: {sorted(tables)}. Update the row's "
-        "count (and name a NEW table's migration beside it if it falls outside "
-        "the `20261012*_record_*.sql` glob it cites)"
-    )
-    assert int(stated.group("views")) == len(views), (
-        f"docs/00_index.md says {stated.group('views')} procedural views, the "
-        f"migrations define {len(views)}: {sorted(views)}"
-    )
-
-    # The NEGATIVE, which is the half that actually misleads: a reader asking
-    # "is there a home for raw text / the narrative?" was told no.
-    negatives = [
-        phrase
-        for phrase in ("no narrative/raw-text table", "no narrative table")
-        if phrase in row
-    ]
-    if "session_narrative" in tables:
-        assert not negatives, (
-            f"docs/00_index.md still says {negatives} while "
-            f"{tables['session_narrative']} defines public.session_narrative — "
-            "the index tells a lane the home does not exist, in the file that "
-            "exists to stop it re-deriving what the map already holds"
-        )
 
 
 # ── the label check, PER OCCURRENCE (it used to be first-occurrence only) ─────
@@ -1434,82 +1314,6 @@ def test_the_retired_sentence_guard_rejects_its_own_regressions():
     )
     _assert_retired_claim_is_labelled(
         mutated_in_part, needle, where="the `in part` label", remedy="none"
-    )
-
-
-def test_the_prerequisites_a1_census_matches_the_record_migrations():
-    """The epic's §A1 ledger must state what the migrations HAVE (#9638 P3).
-
-    `08-hosted-prerequisites.md` §A1 is the record's "what EXISTS, without
-    re-deriving it" ledger — §A8 exists precisely to tell a reader how far to
-    trust A1–A7 — and `docs/00_index.md`'s #7879 row indexes it. The PR that
-    added `20261023000001_record_session_narrative.sql` corrected the index row
-    (pinned by the test above) but left this document, in the same section,
-    asserting the pre-change world: a heading of "EXISTS, 9 tables + 3 views"
-    over an exhaustive nine-row table with no `session_narrative` row, plus R7's
-    `**there is no dedicated table for it**` and a `→ 0` census command a few
-    lines above its own DECIDED block. Index and indexed disagreed, in the one
-    direction §A1 exists to prevent.
-
-    Both halves are read, because they can drift independently: the **heading**
-    count (`**EXISTS, N tables + M views**`) and the **row set** — the table
-    body's first cells, which name every table and view. Bumping the count while
-    leaving a row out is the exact shape this document had.
-
-    RED on the pre-fix text — measured: heading says 9 vs 10 derived, and
-    `session_narrative` is absent from the row set. The fix is the document's own
-    heading and table, not a change here.
-
-    Non-vacuity of the derivation: both expected values come from
-    `record_tables_and_views()`, which reads `CREATE TABLE`/`CREATE VIEW` off the
-    record migrations on disk — so dropping the narrative migration makes the
-    document WRONG in the other direction, which is why the row-set assertion is
-    equality and not containment.
-    """
-    text = _PREREQUISITES_DOC.read_text(encoding="utf-8")
-    heading = _PREREQ_CENSUS_RE.search(text)
-    assert heading, (
-        "§A1 of 08-hosted-prerequisites.md no longer states its census in the "
-        "pinned dialect (`### A1. The record schema — **EXISTS, N tables + M "
-        "views**`) — restate it rather than deleting the phrase: this pin reads "
-        "it, and without it the section's `EXISTS` claim becomes uncheckable"
-    )
-
-    tables, views = record_tables_and_views()
-    assert int(heading.group("tables")) == len(tables), (
-        f"§A1 says {heading.group('tables')} record tables, the migrations "
-        f"define {len(tables)}: {sorted(tables)}. Update the heading (and add "
-        "the missing row to the table under it — the row set is pinned too)"
-    )
-    assert int(heading.group("views")) == len(views), (
-        f"§A1 says {heading.group('views')} procedural views, the migrations "
-        f"define {len(views)}: {sorted(views)}"
-    )
-
-    # The table body. `### ` and `## ` end the section, so the row set read here
-    # is §A1's and nothing else's; each row's FIRST cell names its table(s)/
-    # view(s) in backticks (the second cell is a `file:line` path, whose dotted
-    # `20261012000001_record_event_stream.sql:52` shape the `[a-z_]+` class
-    # cannot match, so only the name cells contribute).
-    section = text.split("### A1. The record schema", 1)[1]
-    for end in ("\n### ", "\n## "):
-        section = section.split(end, 1)[0]
-    named: set[str] = set()
-    for line in section.splitlines():
-        if line.startswith("|"):
-            named.update(re.findall(r"`([a-z_]+)`", line.split("|")[1]))
-
-    missing = (set(tables) | set(views)) - named
-    extra = named - (set(tables) | set(views))
-    assert not missing, (
-        "§A1's table does not name "
-        f"{sorted(missing)} — the migrations define them and a reader routing "
-        "through this ledger would conclude they do not exist"
-    )
-    assert not extra, (
-        "§A1's table names "
-        f"{sorted(extra)}, which no record migration defines — the ledger has "
-        "gone stale in the other direction (a dropped table, or a typo)"
     )
 
 
@@ -2948,13 +2752,16 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # (#13094) joins them for `record_cursor`'s reason one level over: it is the
     # change feed's record home, NOT a node table — it carries no graph property
     # mapped to a column — so a placement decision here would be an empty map that
-    # asserts nothing. None of the four
+    # asserts nothing. `source_edit_binding` (#16378) joins them for the same
+    # reason: it is the Source anonymous-retry owner binding, NOT a node table —
+    # it carries no graph property mapped to a column. None of these
     # is the axis this pin exists for — the readers must agree on every table the
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
     assert set(real) - set(independent) <= {
         "session_narrative", "record_cursor", "graph_event",
-        "concept_scheme", "concept",
+        "concept_scheme", "concept", "source_edit_binding",
+        "session_delivery_binding",
     }, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):
@@ -2976,8 +2783,15 @@ def test_the_two_schema_readers_agree_on_every_record_table():
 
 
 def test_every_table_is_tenant_scoped_and_rls_enabled():
-    """S7: team_id/org_id on every row, RLS as the boundary."""
-    for p in MIGRATIONS:
+    """S7: team_id/org_id on every row, RLS as the boundary.
+
+    Reads every record migration (including non-node tables such as
+    `session_narrative`, `record_cursor`, `graph_event`, `concept_scheme`,
+    `concept`, and `source_edit_binding`) rather than the node-table `MIGRATIONS`
+    tuple, so a record table cannot arrive with a missing read/service_role
+    policy just by living in its own migration.
+    """
+    for p in sorted(_MIGRATIONS_DIR.glob("*_record_*.sql")):
         text = p.read_text(encoding="utf-8")
         for t in re.findall(r"CREATE TABLE IF NOT EXISTS public\.(\w+)", text):
             assert f"ALTER TABLE public.{t} ENABLE ROW LEVEL SECURITY;" in text, t

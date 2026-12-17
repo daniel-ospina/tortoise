@@ -1,6 +1,6 @@
 ---
 name: how-to-use-tortoise
-description: Create points, operators, mitigations, NANDs, supersede, delete, and annotate on the Tortoise graph. Use when asked to write to the Tortoise graph — creating points, operators, mitigations, NAND edges, superseding points, deleting, or annotating.
+description: Create points, operators, relevance modifiers, NANDs, supersede, delete, and annotate on the Tortoise graph. Use when asked to write to the Tortoise graph — creating points, operators, relevance modifiers, NAND edges, superseding points, deleting, or annotating.
 domain: capability
 type: Workflow
 status: live
@@ -38,7 +38,7 @@ The write operations appear once in this skill (by operation name). Invoke them 
 | Create entity / point | `tortoise_create_entity(type="point"\|"object"\|"subject"\|"event"\|"document"\|"diary", name=..., props={...})` | `sdk.create_entity(type, name, **props)` |
 | Ingest a DOCUMENT or note (extract → Points) | `tortoise_ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` | `sdk.ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` |
 | Create operator (IMPL/NAND edge) | `tortoise_link_entities(relation="IMPL"\|"NAND", from_id=..., target_ids=[...], operator=True, semantics=...)` | `sdk.link_entities("IMPL"\|"NAND", from_id, to_id, operator=True)` — ONE target per call (`to_id` is a single id; there is no `target_ids` on the SDK) and no `semantics` parameter: name `"supports"`/`"refutes"` as the relation and the meaning sets the storage |
-| Modulate / mitigate operator (#14936) | `tortoise_adjust_relationship(id=..., reason=..., magnitude=..., charge="decrease"\|"increase", credibility=...)` | NOT exposed on the SDK — `sdk.adjust_relationship(operator_id, bias=, precision=, consistency=, directness=)` moves the four graded dimensions, which is the **Rate** row below, not relevance modulation |
+| Add relevance modifier on operator | `tortoise_adjust_relationship(id=..., reason=..., magnitude=..., charge="decrease"\|"increase", credibility=...)` | NOT exposed on the SDK — `sdk.adjust_relationship(operator_id, bias=, precision=, consistency=, directness=)` moves the four graded dimensions, which is the **Rate** row below, not a relevance modifier |
 | Rate / annotate operator (SUPPORT) | `tortoise_adjust_relationship(id=..., bias=..., precision=..., consistency=..., directness=...)` | `sdk.adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` |
 | Supersede node | `tortoise_supersede_knowledge(old_id=..., new_id=...)` | `sdk.supersede_knowledge(old_id, new_id)` |
 | Invalidate / retract claim | `tortoise_supersede_knowledge(old_id=..., new_id=..., transfer_edges=False)` or `tortoise_update_knowledge(id=..., invalid_at=...)` | `sdk.supersede_knowledge(old_id, new_id, transfer_edges=False)` |
@@ -56,7 +56,7 @@ Some clients refuse a write before it reaches Tortoise. ChatGPT currently blocks
 
 **Any graph write** (`tortoise_create_entity`, `tortoise_link_entities`, `tortoise_ingest_knowledge`, `tortoise_adjust_relationship`, `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`) **MUST** go through this skill. Bypassing it risks:
 
-- EP weights nuked by batch-connected modulations
+- EP weights nuked by batch-connected relevance modifiers
 - Orphaned NAND edges with no cleanup
 - Superseded operators with active edges still propagating
 - Label-based content instead of structural claims
@@ -69,26 +69,26 @@ Some clients refuse a write before it reaches Tortoise. ChatGPT currently blocks
 | **IMPL** | A implies/supports B | Evidence supports a claim or option |
 | **NAND** | A contradicts B | Evidence conflicts with a claim or option |
 
-## Relevance Modulation (Mitigation, #14936) & Operator Rating (SUPPORT, #6151)
+## Relevance Modifiers & Operator Rating (SUPPORT, #6151)
 
 Two independent axes control how much an epistemic connection counts in EP:
 
-1. **Relevance modulation** (`tortoise_adjust_relationship(id=<op_id>, reason=<reason>, magnitude=..., charge="decrease"|"increase", credibility=...)`): how much the connection **bears on the matter**, backed by a calibrated reason Point. Formula `w_eff = w * m` (neutral `1.0`), attenuated by the reason Point's own EP confidence (untouched 0.5 → full effect, doubt → toward neutral, refuted → exactly neutral):
-   - `charge="decrease"` (dampens relevance; never refutes): `slight` ×0.80 · `moderate` ×0.625 · `strong` ×0.50 · `decisive` ×0.10
-   - `charge="increase"` (amplifies relevance): `slight` ×1.25 · `moderate` ×1.60 · `strong` ×2.00 (`decisive` is refused on `increase` because relevance has no ceiling above "fully bearing")
+1. **Relevance modifier** (`tortoise_adjust_relationship(id=<op_id>, reason=<reason>, magnitude=..., charge="decrease"|"increase", credibility=...)`): how much the connection **bears on the matter**, backed by a reason Point. Formula `w_eff = w * m` (neutral `1.0`), scaling smoothly with the reason Point's own EP confidence across `[0, 1]` (`0.0` disproven → neutral `1.0`, `0.5` unargued → half log-effect, `1.0` proven → full declared effect); equal opposing modifiers cancel cleanly to `1.0`:
+   - `charge="decrease"` (lowers relevance; never refutes): `slight` ×0.80 · `moderate` ×0.625 · `strong` ×0.50 · `decisive` ×0.10
+   - `charge="increase"` (raises relevance): `slight` ×1.25 · `moderate` ×1.60 · `strong` ×2.00 (`decisive` is refused on `increase` because relevance has no ceiling above "fully bearing")
    - Pass `magnitude=` and `charge=` (never a raw numeric strength).
-2. **Operator rating / SUPPORT** (`tortoise_adjust_relationship(id=<op_id>, bias=..., precision=..., consistency=..., directness=...)`): how **sound** the connection itself is, with no separate reason Point required. All four arguments are required (`bias` is inverted — a one-sided source counts for less). Unset is neutral `1.0`; worst rating is `0.5` and best is `2.0` (multiplies base weight, clamped to `[0.1, 10.0]`, applied before relevance modulation so the two axes never squeeze each other off the ceiling). Never use a rating to disagree with a connection — that is `NAND`'s job.
+2. **Operator rating / SUPPORT** (`tortoise_adjust_relationship(id=<op_id>, bias=..., precision=..., consistency=..., directness=...)`): how **sound** the connection itself is, with no separate reason Point required. All four arguments are required (`bias` is inverted — a one-sided source counts for less). Unset is neutral `1.0`; worst rating is `0.5` and best is `2.0` (multiplies base weight, clamped to `[0.1, 10.0]`, applied before relevance modifiers so the two axes never squeeze each other off the ceiling). Never use a rating to disagree with a connection — that is `NAND`'s job.
 
 ## The Critical Semantic: Truth vs Weight
 
 When a claim faces challenge, you have two tools. They address different things:
 
-| | NAND | Relevance modulation (`adjust_relationship`) |
+| | NAND | Relevance modifier (`adjust_relationship`) |
 |---|------|-------------|
 | **What it says** | "This claim is FALSE" | "This claim is TRUE but bears LESS (or MORE) on the target" |
 | **Dimension** | Correctness | Relevance |
-| **Effect on EP** | Contradiction propagates through graph | Modulates operator weight: `w_eff = w * m` (#14936), attenuated by the reason's EP confidence |
-| **Applies to** | The argument Point directly | The operator (`IMPL`/`NAND` connection) between argument and what it targets |
+| **Effect on EP** | Contradiction propagates through graph | Adjusts operator weight: `w_eff = w * m`, scaled by the reason's EP confidence across `[0, 1]` |
+| **Applies to** | The argument Point directly | The operator (`IMPL`/`NAND`/`coherence` connection) between argument and what it targets |
 
 **The golden rule:** Relevance lives on the OPERATOR, truth lives on the POINT.
 
@@ -100,8 +100,8 @@ When a claim faces challenge, you have two tools. They address different things:
 
 - An option is an entity; a criterion is a `statement` claim — **never NAND an option or criterion for being a bad fit.** A bad fit is a relevance problem, not a truth problem.
 - If a FINDING is factually untrue → NAND the finding Point directly (truth attack).
-- If a finding is TRUE but bears LESS or MORE on the option/criterion → modulate the OPERATOR with `tortoise_adjust_relationship(id=<op_id>, reason=..., magnitude=..., charge="decrease"|"increase")`, or NAND the operator if irrelevant.
-- If an OPTION doesn't satisfy a CRITERION well → NAND or modulate the IMPL OPERATOR between them — never NAND the option or criterion themselves.
+- If a finding is TRUE but bears LESS or MORE on the option/criterion → add a relevance modifier on the OPERATOR with `tortoise_adjust_relationship(id=<op_id>, reason=..., magnitude=..., charge="decrease"|"increase")`, or NAND the operator if irrelevant.
+- If an OPTION doesn't satisfy a CRITERION well → NAND or attach a relevance modifier on the IMPL OPERATOR between them — never NAND the option or criterion themselves.
 
 ### Worked Example: Option ↔ Criterion
 

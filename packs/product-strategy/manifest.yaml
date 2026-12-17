@@ -1,130 +1,188 @@
+# Unified SKOS Concept Manifest — Product Strategy (`product-strategy`)
+# Migrated from legacy objectKinds/subclassOf/equivalentTo/kindDefs to ontology.concepts (#15784)
+
 namespace: product-strategy
 name: Product Strategy
 version: 0.3.0
 tier: free
-description: Product strategy concepts — products, features, customers, competitors,
-  markets
+description: Product strategy concepts — products, features, customers, competitors, markets
 ontology:
   extends: core
-  objectKinds:
-  - product
-  - feature
-  # #15684 (owner ruling 2026-12-09, `#14936`): `capability` is its OWN object
-  # kind, not a synonym of `feature`. A capability is a standing ability that
-  # outlives every feature realising it and may have ZERO features — the gap a
-  # capability map exists to reveal, and the state the synonym declaration made
-  # unrepresentable.
-  - capability
-  - customer
-  - competitor
-  - customerSegment
-  - market
-  - requirement
-  # #15643 (owner ruling, #14936): `architecture` is GONE as a kind — it supplied
-  # no identity criterion, took 31 % of assignments on a real document and
-  # produced 11 of the 14 misses with a stated gold label. These two replace it,
-  # each with a published identity criterion. Stored
-  # `product-strategy:architecture` rows stay READABLE through
-  # `LEGACY_KIND_ALIASES` (`tortoise/pack_registry.py`, the #7848 precedent) and
-  # are deliberately NOT rewritten.
-  - component
-  - interface
-  - customerProblem
-  # Promoted from pointKinds (#15147 S11; the pack-mapping item ONTOLOGY §5
-  # queued). These are STATES, not claims: a use case, a journey, a job and a
-  # value proposition are things the business HAS and moves through a
-  # lifecycle — never beliefs that carry EP confidence of their own. The
-  # promotion is a DECLARATION change; stored `pointKind: product-strategy:<k>`
-  # Points are not rewritten and remain readable (see LEGACY_KIND_ALIASES'
-  # #7848 precedent in `tortoise/pack_registry.py`).
-  - jobToBeDone
-  - useCase
-  - userJourney
-  - valueProposition
-  subclassOf:
-    feature: WorkItem
-    requirement: WorkItem
-    # `architecture: Document` was the third row here. It is deleted WITH the
-    # kind (#15643): it was the declaration the ruling cites as self-
-    # contradictory — `subclassOf: Document` names an artifact while the
-    # description named a *decision*. `component`/`interface` declare no
-    # subclass, like `product`/`market`/`useCase`: no core kind is their genus
-    # (`subclassOf` accepts only `CANONICAL_OBJECT_KINDS | CORE_ENTITY_TYPES`,
-    # so a pack kind can never be another pack kind's parent).
-    customerProblem: Problem
-    # #15684: `other` is the honest default — no core object kind is a standing
-    # ability of the ORGANISATION (`skill` is usually a person's, `strategy` is
-    # an intent, `workflow` is a sequence). Reversible: re-point it when a
-    # better parent is named. ⛔ Do NOT mint a new core kind for this.
-    capability: other
-  documentKinds:
-  - competitiveAnalysis
-  - marketResearch
-  - productSpec
-  - featureSpec
-  kindDefs:
-    product:
-      description: A marketable offering the company sells
+  concepts:
+  - slug: product-strategy:product
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Product
+    definition: A marketable offering the company sells
+    broader:
+    - core:Object
+    behavior:
       examples:
       - Tortoise
       - El Dato
       nearMisses:
       - feature
-    feature:
-      description: A delivered increment of product behaviour a customer segment
-        experiences
+  - slug: product-strategy:feature
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Feature
+    definition: A delivered increment of product behaviour a customer segment experiences
+    scopeNote: Distinct user-facing product capability directly under core:Object; not a WorkItem or Problem.
+    broader:
+    - core:Object
+    behavior:
       nearMisses:
       - product
       - requirement
       - customerProblem
       - capability
-      # #15684: MUTUAL with `capability`'s list. `nearMisses` is directional
-      # (`kind_index.near_misses()`), and `_near_miss_rerank` only prefers a
-      # side when the other does NOT name it back — so a one-way entry would
-      # silently flip every feature/capability near-tie to `capability`
-      # instead of letting kNN order stand.
-    capability:
-      description: A standing ability the organisation needs to serve a customer
-        segment, distinct from the features that realise it — a capability may
-        have NO feature at all, and one feature may realise part of several
-      # Declared in BOTH directions (see `feature` above): a mutual pair makes
-      # the nearMiss rerank abstain, so neither kind is demoted by declaration.
+  - slug: product-strategy:capability
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Capability
+    definition: A standing ability the organisation needs to serve a customer segment, distinct from the
+      features that realise it — a capability may have NO feature at all, and one feature may realise
+      part of several
+    broader:
+    - core:other
+    behavior:
       nearMisses:
       - feature
-    customer:
-      description: An organization or person who buys or uses the product
+  - slug: product-strategy:customer
+    scheme: core:subjectTypes
+    schemeRole: kind
+    prefLabel: Customer
+    definition: An organization or person who buys or uses the product
+    scopeNote: Actor/party under core:subjectTypes (core:Subject), distinct from market-segmentation grouping
+      product-strategy:customerSegment.
+    broader:
+    - core:Subject
+    behavior:
       nearMisses:
       - customerSegment
-    customerSegment:
-      description: A group of customers with shared needs the product targets
-      synonyms:
-      - segment
-      - target market
+  - slug: product-strategy:competitor
+    scheme: core:subjectTypes
+    schemeRole: kind
+    prefLabel: Competitor
+    definition: An organization offering a product that competes with ours
+    scopeNote: Rival actor/organization under core:subjectTypes (core:Subject).
+    broader:
+    - core:Subject
+  - slug: product-strategy:customerSegment
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Customer Segment
+    altLabels:
+    - segment
+    - target market
+    definition: A group of customers with shared needs the product targets
+    broader:
+    - core:Object
+    behavior:
       nearMisses:
       - customer
       - market
-    market:
-      description: The competitive arena the product operates in
+  - slug: product-strategy:market
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Market
+    definition: The competitive arena the product operates in
+    broader:
+    - core:Object
+    behavior:
       nearMisses:
       - customerSegment
-    competitor:
-      description: An organization offering a product that competes with ours
-    customerProblem:
-      description: An unmet customer need — the problem a feature addresses (problem
-        family)
-      synonyms:
-      - pain point
-      - problem
-      - need
+  - slug: product-strategy:requirement
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Requirement
+    altLabels:
+    - dev:requirement
+    definition: A stated need a feature must satisfy
+    scopeNote: System or stakeholder requirement directly under core:Object; carries dev:requirement as
+      a legacy read alias.
+    broader:
+    - core:Object
+    behavior:
+      nearMisses:
+      - useCase
+      - feature
+  - slug: product-strategy:component
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Component
+    altLabels:
+    - building block
+    - architecture
+    - product-strategy:architecture
+    definition: A unit of functionality that encapsulates related behaviour behind a well-defined interface,
+      and is replaceable within its environment. Identity is its job and its interface — never its packaging,
+      size or class count. This is functionality behind an interface, NOT a grouping bucket that organises
+      features; a grouping is a relation, not a kind.
+    scopeNote: Architectural module behind an interface; carries legacy product-strategy:architecture
+      and architecture read aliases.
+    broader:
+    - core:Object
+    behavior:
+      nearMisses:
+      - interface
+      - feature
+  - slug: product-strategy:interface
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Interface
+    altLabels:
+    - access point
+    definition: A part of a component that exposes the component's services to consumers, carrying its
+      own owner, type and specification. This is the access-point sense of "interface" — not a contract/type
+      and not a reified connection. Identity is (owning component, published specification), so a changed
+      specification is a new interface. Concrete technical APIs (`dev:api`) specialise this kind via SKOS
+      `broader` rather than acting as a peer kind; protocol styles include openapi, asyncapi, graphql and
+      grpc.
+    broader:
+    - core:Object
+    behavior:
+      nearMisses:
+      - component
+  - slug: product-strategy:customerProblem
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Customer Problem
+    altLabels:
+    - pain point
+    - problem
+    - need
+    definition: An unmet customer need — the problem a feature addresses (problem family)
+    broader:
+    - core:Problem
+    behavior:
       nearMisses:
       - feature
       - requirement
       - useCase
       - jobToBeDone
-    useCase:
-      description: A concrete scenario in which a user achieves a goal using the product
-      synonyms:
-      - use case
+  - slug: product-strategy:jobToBeDone
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Job To Be Done
+    altLabels:
+    - jtbd
+    definition: The underlying job a customer hires the product to do
+    broader:
+    - core:Object
+    behavior:
+      nearMisses:
+      - useCase
+  - slug: product-strategy:useCase
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Use Case
+    altLabels:
+    - use case
+    definition: A concrete scenario in which a user achieves a goal using the product
+    broader:
+    - core:Object
+    behavior:
       examples:
       - As a PM I can see the roadmap so I can plan releases
       nearMisses:
@@ -132,117 +190,68 @@ ontology:
       - jobToBeDone
       - requirement
       enforcement: retry
-    userJourney:
-      description: The ordered steps a user takes to complete a goal with the product
-      synonyms:
-      - journey
-      - flow
+  - slug: product-strategy:userJourney
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: User Journey
+    altLabels:
+    - journey
+    - flow
+    definition: The ordered steps a user takes to complete a goal with the product
+    broader:
+    - core:Object
+    behavior:
       examples:
       - signup → first import → first query → subscribe
       nearMisses:
       - useCase
       - workflow
       enforcement: retry
-    jobToBeDone:
-      description: The underlying job a customer hires the product to do
-      synonyms:
-      - jtbd
-      nearMisses:
-      - useCase
-    valueProposition:
-      description: Why a customer segment should choose this product over alternatives
-      synonyms:
-      - value prop
-    workflow:
-      description: A reusable procedural sequence (core kind; chain step 4)
+  - slug: product-strategy:valueProposition
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Value Proposition
+    altLabels:
+    - value prop
+    definition: Why a customer segment should choose this product over alternatives
+    broader:
+    - core:Object
+  - slug: product-strategy:competitiveAnalysis
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Competitive Analysis
+    broader:
+    - core:research
+  - slug: product-strategy:marketResearch
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Market Research
+    broader:
+    - core:research
+  - slug: product-strategy:productSpec
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Product Spec
+    broader:
+    - core:spec
+  - slug: product-strategy:featureSpec
+    scheme: core:documentGenres
+    schemeRole: kind
+    prefLabel: Feature Spec
+    broader:
+    - core:spec
+  - slug: core:workflow
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Workflow
+    definition: A reusable procedural sequence (core kind; chain step 4)
+    scopeNote: Core procedural sequence kind customized with product-strategy prompt disambiguation (chain
+      step 4).
+    broader:
+    - core:Object
+    behavior:
       nearMisses:
       - userJourney
-    requirement:
-      description: A stated need a feature must satisfy
-      nearMisses:
-      - useCase
-      - feature
-    # ── #15643: `component` + `interface` REPLACE `architecture` ────────────
-    # A kind offered for labelling an item has to answer "how many of these are
-    # there?" and "is this the same one as before?". `architecture` answered
-    # neither, which is why it became a dumping ground. Both replacements carry
-    # the published identity criterion, and both pin their senses — `component`
-    # is polysemous with Productboard's "grouping bucket", and "interface"
-    # means three different things (UML contract / ArchiMate access point /
-    # LeanIX reified connection) with three different identity criteria.
-    #
-    # ⛔ The rationale lives HERE, in comments — never in `description`.
-    # `description` is PROMPT TEXT: `_render_master_verbose` emits
-    # `- {kind} — {description}` into the S2/S4 classification prompt and
-    # `compile_kind_index_spec` embeds it, so review bookkeeping in a
-    # description ships into every extraction on the catalog-union path
-    # (#2714/#5163). Stated in-tree at `packs/investment-portfolio-manager/
-    # manifest.yaml:71-77`, pinned for that pack by
-    # `test_kind_descriptions_are_extractor_prose_not_review_bookkeeping`.
-    #
-    # `api` is a TYPE word for `interface`, never a second kind (Backstage's
-    # `kind: API` + `spec.type`): the protocol styles are openapi | asyncapi |
-    # graphql | grpc. `dev:api` stays declared because THREE things name it and
-    # removing it breaks all of them: a stored `dev:api` row, `code`'s
-    # `nearMisses` target (under `kindDefs.code.nearMisses` in
-    # `packs/dev/manifest.yaml`), and the `dev:api → dev:database` relation. The
-    # `nearMisses` target and that relation are BOTH load-fatal — either
-    # unresolved reference fails the whole `dev` pack
-    # (`pack_registry._report_unresolved` / manifest validation), not just the
-    # entry. It declares no `kindDef` — which is what keeps it out of the S2 PACK
-    # KINDS section and the LLM tail menu. ⚠️ It is
-    # NOT out of the classify-later legacy leg: a declared kind with no
-    # `kindDef` is still synthesized into `compile_kind_index_spec`, and
-    # `classify_items` takes its top-1 with no `kindDef` filter, so that leg can
-    # still assign `api` while the write gate refuses the label (#15715).
-    # A `kindDefs.<kind>.typeValues` key was drafted to carry the styles and then
-    # dropped: it had no ENFORCING reader (nothing could refuse an `interface`
-    # stored with a style outside the list), and rendering it into the
-    # classify-later index text would rotate the npz cache key (#2818).
-    component:
-      description: >-
-        A unit of functionality that encapsulates related behaviour behind a
-        well-defined interface, and is replaceable within its environment.
-        Identity is its job and its interface — never its packaging, size or
-        class count. This is functionality behind an interface, NOT a grouping
-        bucket that organises features; a grouping is a relation, not a kind.
-      synonyms:
-      - building block
-      nearMisses:
-      - interface
-      - feature
-    interface:
-      description: >-
-        A part of a component that exposes the component's services to
-        consumers, carrying its own owner, type and specification. This is the
-        access-point sense of "interface" — not a contract/type and not a
-        reified connection. Identity is (owning component, published
-        specification), so a changed specification is a new interface. `api` is
-        a type word for this kind, never a second kind; its protocol styles are
-        openapi, asyncapi, graphql and grpc.
-      synonyms:
-      - access point
-      nearMisses:
-      - component
-  chains:
-  - id: productDelivery
-    name: Product Delivery Chain
-    description: How product strategy flows into shipped components
-    steps:
-    - jobToBeDone
-    - useCase
-    - feature
-    - userJourney
-    - workflow
-    - requirement
-    # #15643 breakage 1: the chain's TERMINAL step. It pointed at `architecture`,
-    # which no longer exists, so it is re-pointed at its declared successor rather
-    # than left dangling. This chain is declared in TWO homes — here and the
-    # engine's canonical `CHAINS` table in `tortoise/extractor_v2.py` — and both
-    # carry `component`; a chain whose two homes disagree is a silent
-    # mis-enforcement, not a cosmetic drift.
-    - component
-    enforcement: warn
   relations:
   - predicate: contains
     mechanism: IMPL
@@ -250,53 +259,19 @@ ontology:
     fromKind: product-strategy:product
     toKind: product-strategy:feature
     cardinality: one_to_many
-  # #15684: the edge that connects them. A feature REALISES a capability; the
-  # capability is not a part of the feature and does not depend on one existing.
-  # `many_to_many` is the ruled cardinality — one capability may be realised by
-  # several features (each embodying part of it), and ZERO is a legal count.
-  #
-  # ⛔ `direction: "->"` is DECLARED, not inherited: feature -> capability, never
-  # the reverse. The Layer-2 meaning `realises` IS in the vocabulary on this
-  # base — `SEMANTICS_VALUES` carries it (landed by #15666, which carried
-  # #15642's relations ruling) and `SEMANTICS_DIRECTIONS` resolves it to `->` —
-  # so the row draws no `relation-semantics-unknown` warning. The token is what
-  # keeps the sense ROW-LOCAL rather than borrowed from a table on the base,
-  # which is what `effective_direction` reads — see `docs/evidence/11083/`.
   - predicate: realises
     mechanism: IMPL
     semantics: realises
-    direction: "->"
+    direction: ->
     fromKind: product-strategy:feature
     toKind: product-strategy:capability
     cardinality: many_to_many
-  # ── #15643: the two links the ruling asks for, expressed through #15642's
-  # vocabulary rather than by inventing one (process requirement (b): "express
-  # the capability/component/interface links through the new vocabulary"; the
-  # part-of wording is the ruling's item 2). `realises` is exactly "concrete
-  # thing → the capability/requirement it embodies", so the component realises
-  # the CAPABILITY — the row that link names. ⛔ It pointed at `feature` while
-  # `capability` was only a synonym of it; `#15684` made `capability` its own
-  # kind on `main`, and THIS change re-points the row at it, so the edge now
-  # reaches the capability directly and `component` is no longer a dead end —
-  # the thing this row exists to prevent.
-  # The `feature → capability` row above keeps its own sense.
-  #
-  # `realises` resolves to `->` in `SEMANTICS_DIRECTIONS`; `hasPart` resolves to
-  # `<->`, the shipped whole→part convention the `contains` row uses — the two
-  # rows do NOT share a direction.
-  #
-  # Without them BOTH new kinds are island objects: `interface` was recorded
-  # `dangling` by `tools/pack_relation_census.py` (declared, and named as an
-  # endpoint by no relation or hierarchy), and a `component` with no edge to the
-  # capability it embodies is the same dead end `architecture` was.
   - predicate: realises
     mechanism: IMPL
     semantics: realises
     fromKind: product-strategy:component
     toKind: product-strategy:capability
     cardinality: many_to_many
-  # The ruling's own words: an `interface` is "a part of a component", never a
-  # peer of one — so the whole→part row, not `related`.
   - predicate: hasPart
     mechanism: IMPL
     semantics: hasPart
@@ -308,33 +283,19 @@ ontology:
     semantics: addresses
     fromKind: product-strategy:feature
     toKind: product-strategy:customerSegment
-  # ⛔ RETIRED IN EFFECT, KEPT DECLARED (#15195, `docs/architecture/CHOICE-SETS.md`
-  # §8). The row used to bind `mechanism: NAND` + `semantics: opposes` (a retired
-  # spelling, resolved to `mutuallyExclusive`) over `feature → competitor`, and a
-  # declared MECHANISM binds the write path: an agent stating `relation:
-  # "competesWith"` got a two-way exclusion mechanically, on a kind pair nothing
-  # enforced and that did not describe the writes.
-  #
-  # ⛔ DROPPING `mechanism` WHILE KEEPING `fromKind` IS NOT ENOUGH — `list_relations()`
-  # fills `mechanism: "IMPL"` for ANY row with a `fromKind`, so the word would bind
-  # IMPL again and every NAND set write would carry a `mechanism_mismatch` warning.
-  # This row must carry NEITHER, which is the `pm:onBoard` shape.
   - predicate: mutuallyExclusive
     from: Object
     to: Object
     cardinality: many_to_many
     declarationOnly: true
-    declarationOnlyReason: >-
-      Competition and a decision's alternatives are ONE relation: a CHARGED SET
-      whose pairs cannot both hold (owner, 2026-12-03 #15195; collapsed
-      2026-12-08). A source entity carries a membership list and the word decides
-      the belief, so N rivals cost O(N) links instead of N(N-1)/2 couplings. The
-      word is declared so the write path's own `label="mutuallyExclusive"` is a
-      declared predicate and raises no `undeclared_relation` warning -- but it
-      binds no mechanism and no kind pair: the charge belongs to the SET (NAND)
-      and the SOURCE decides the reading (a company's rivals, a decision's
-      alternatives). `declared_mechanisms(label='mutuallyExclusive')` is therefore
-      [] and a `relation:` write gets no automatic exclusion.
+    declarationOnlyReason: 'Competition and a decision''s alternatives are ONE relation: a CHARGED SET
+      whose pairs cannot both hold (owner, 2026-12-03 #15195; collapsed 2026-12-08). A source entity carries
+      a membership list and the word decides the belief, so N rivals cost O(N) links instead of N(N-1)/2
+      couplings. The word is declared so the write path''s own `label="mutuallyExclusive"` is a declared
+      predicate and raises no `undeclared_relation` warning -- but it binds no mechanism and no kind pair:
+      the charge belongs to the SET (NAND) and the SOURCE decides the reading (a company''s rivals, a
+      decision''s alternatives). `declared_mechanisms(label=''mutuallyExclusive'')` is therefore [] and
+      a `relation:` write gets no automatic exclusion.'
   - predicate: targets
     mechanism: IMPL
     semantics: addresses
@@ -346,9 +307,6 @@ ontology:
     fromKind: product-strategy:useCase
     toKind: product-strategy:feature
     extractable: true
-  # #15643 breakage 2: a declared relation row, re-pointed at the successor kind.
-  # A row whose `toKind` names a kind no pack declares does not merely warn —
-  # `_validate_cross_pack_refs` reports it and the declaring pack is ISOLATED.
   - predicate: addresses
     mechanism: IMPL
     semantics: addresses
@@ -368,11 +326,23 @@ ontology:
   hierarchies:
   - path: Product → Feature
     type: hasPart
-  memory_granularity: 'Durable: the productDelivery chain itself — which JTBDs/use-cases/features
-    are being pursued, the chosen vs rejected options at each step, and the reasoning
-    (what supports, undermines, tempers each choice). A customer / competitor / market
-    fact is durable if it changes a decision. Ephemeral: ticket status, sprint mechanics,
-    meeting logistics.'
+  chains:
+  - id: productDelivery
+    name: Product Delivery Chain
+    description: How product strategy flows into shipped components
+    steps:
+    - jobToBeDone
+    - useCase
+    - feature
+    - userJourney
+    - workflow
+    - requirement
+    - component
+    enforcement: warn
+  memory_granularity: 'Durable: the productDelivery chain itself — which JTBDs/use-cases/features are
+    being pursued, the chosen vs rejected options at each step, and the reasoning (what supports, undermines,
+    tempers each choice). A customer / competitor / market fact is durable if it changes a decision. Ephemeral:
+    ticket status, sprint mechanics, meeting logistics.'
 extraction:
   active: true
   sourceTypes:
@@ -380,21 +350,7 @@ extraction:
   - document
   enforcement:
     default: warn
-    # No `kinds:` map. `useCase` / `userJourney` declare `enforcement: retry`
-    # on their own kindDefs above — the WINNING rung
-    # (`PackManifest.enforcement_for`: kindDefs → kinds → default). Content v3
-    # (#988) also restated the same choice here, which was dead config on both
-    # rungs' account: `kinds` loses to kindDefs, and while these were point
-    # kinds FIX P kept them out of the index at all (#2030). #15150 (#15147
-    # S11) promoted them to objectKinds, which makes the KINDDEFS declaration
-    # the live one and is why the index-reachable retry pin had to re-read
-    # its set (#15234). The second copy is deleted here — the promotion never
-    # touched it, so it would have outlived the promotion as dead config —
-    # leaving the choice ONE home, as for `venture`'s asset/condition (#2725).
 connectors: []
 tools: []
-# #2781: `manifests: dev:incident -> ...:customerProblem` is a namespaced
-# cross-pack reference into `dev` — declared, so a missing `dev` is reported
-# against this pack (naming `dev`) instead of a bare "does not resolve".
 depends_on:
 - dev

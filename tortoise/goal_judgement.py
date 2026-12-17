@@ -995,6 +995,76 @@ def _newest_first_key(reading: Reading) -> tuple[int, Any, str]:
     return (1 if bucket == 0 else 0, measure, str(reading.reading_id or ""))
 
 
+def _decode_reading_row(row: Sequence[Any]) -> tuple[float | None, str | None]:
+    """Decode one ``latest_readings`` row into ``(value, unit)``.
+
+    A scalar ``e.value`` is decoded exactly as before. When it is absent, the
+    canonical STRUCTURAL value shapes are decoded in the order they were
+    introduced (#2782 money, #11915 percent, #15910 quantity):
+
+      * ``money``    -> ``amountMinor / 10 ** minorUnitExponent``, unit = currency;
+      * ``percent``  -> ``basisPoints / 100``, unit = ``"percent"``;
+      * ``quantity`` -> ``quantityMinor / 10 ** quantityExponent``, unit = the
+                       reading's own ``unit`` token.
+    """
+
+    def _cell(index: int) -> Any:
+        return row[index] if len(row) > index else None
+
+    scalar = _cell(2)
+    unit = _cell(3)
+    if scalar is not None:
+        return _num(scalar), unit
+
+    def _scaled(minor_index: int, exponent_index: int) -> float | None:
+        minor = _cell(minor_index)
+        exponent = _cell(exponent_index)
+        if minor is None or exponent is None:
+            return None
+        if isinstance(minor, bool) or isinstance(exponent, bool):
+            return None
+        # #16297 review 2: a non-int exponent is malformed, not "truncate it" —
+        # `int(1.5)` would silently read a different scale while the value
+        # claims another, so a float exponent decodes to None rather than to a
+        # guessed scale.
+        if not isinstance(exponent, int):
+            return None
+        try:
+            # `ZeroDivisionError`: a large negative exponent underflows
+            # `10 ** exponent` to 0.0 and the division then raises — decode as
+            # None rather than crash the row walk.
+            return float(minor) / (10 ** exponent)
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+            return None
+
+    amount = _scaled(6, 7)
+    if amount is not None:
+        currency = _cell(8)
+        return amount, currency if currency is not None else unit
+
+    basis_points = _cell(9)
+    if basis_points is not None and not isinstance(basis_points, bool):
+        try:
+            return float(basis_points) / 100.0, "percent"
+        except (TypeError, ValueError, OverflowError):
+            pass
+
+    quantity = _scaled(10, 11)
+    if quantity is not None:
+        # #16297 review 2: the QUANTITY shape's bounds hold at the decode too —
+        # an out-of-range exponent, or a missing/empty unit, is a half-quantity
+        # the reader refuses (`read_quantity_value`), so it must not surface as
+        # a decoded reading here either.
+        _qexp = _cell(11)
+        if not (0 <= _qexp <= 9):
+            return None, unit
+        if not isinstance(unit, str) or not unit:
+            return None, unit
+        return quantity, unit
+
+    return None, unit
+
+
 def latest_readings(
     sdk: Any,
     indicator_id: str,
@@ -1002,6 +1072,7 @@ def latest_readings(
     event_kind: str | None = "measurement",
     limit: int = 100,
     since: Any = None,
+    admit_node: Callable[[object], bool] | None = None,
 ) -> list[Reading]:
     """Up to ``limit`` readings recorded about ``indicator_id``, newest first.
 
@@ -1137,7 +1208,13 @@ def latest_readings(
         incident is that it used to be silent.
     """
     where = "MATCH (e:Event)-[:aboutObject]->(o) WHERE o.id = $indicator"
-    params: dict[str, Any] = {"indicator": indicator_id}
+    params: dict[str, Any] = {
+        "indicator": indicator_id,
+        # #15910: a superseded (or otherwise terminal) reading must not be
+        # served as the current one — the shared terminal vocabulary.
+        "terminal": sorted(_TERMINAL_EXCLUDED_STATUSES),
+    }
+    where += " AND (e.status IS NULL OR NOT (e.status IN $terminal))"
     if event_kind:
         where += " AND coalesce(e.eventKind, '') = $kind"
         params["kind"] = event_kind
@@ -1212,7 +1289,9 @@ def latest_readings(
     # `e.id`.
     cypher = (
         f"{where} AND id(e) >= $cursor "
-        "RETURN id(e), e.id, e.value, e.unit, e.startedAt, e.createdAt "
+        "RETURN id(e), coalesce(e.id, e.eventId), e.value, e.unit, e.startedAt, e.createdAt, "
+        "       e.amountMinor, e.minorUnitExponent, e.currency, e.basisPoints, "
+        "       e.quantityMinor, e.quantityExponent "
         "ORDER BY id(e) LIMIT $batch"
     )
     if limit < 0:
@@ -1240,11 +1319,11 @@ def latest_readings(
     # a truncated page set that reported nothing, and `tools/turn_parity_census.py`
     # names the consequence ("silence, not an error"). One row, so a result-set
     # cap cannot truncate it to a lie.
-    expected = int(g.query(f"{where} RETURN count(e)", params=params).result_set[0][0])
+    expected = int(g.ro_query(f"{where} RETURN count(e)", params=params).result_set[0][0])
     rows: list[Any] = []
     cursor = 0
     while True:
-        page = g.query(
+        page = g.ro_query(
             cypher, params={**params, "cursor": cursor, "batch": batch}
         ).result_set
         # `if not page` FIRST (the order `_paged_rows` uses): an empty tail must
@@ -1302,19 +1381,22 @@ def latest_readings(
     out: list[Reading] = []
     for row in rows:
         reading_id = row[1] if len(row) > 1 else None
+        value, unit = _decode_reading_row(row)
         raw = row[2] if len(row) > 2 else None
         out.append(
             Reading(
-                value=_num(raw),
+                value=value,
                 raw_value=raw,
                 reading_id=reading_id,
-                unit=row[3] if len(row) > 3 else None,
+                unit=unit,
                 started_at=(row[4] if len(row) > 4 else None)
                 or (row[5] if len(row) > 5 else None),
             )
         )
     if since is not None:
         out = [r for r in out if instant_at_or_after(r.started_at, since)]
+    if admit_node is not None:
+        out = [r for r in out if r.reading_id and admit_node(r.reading_id)]
     out.sort(key=_newest_first_key, reverse=True)
     return out[:limit]
 
@@ -1365,7 +1447,7 @@ def live_judgements(
         " RETURN properties(p) ORDER BY coalesce(p.evaluatedAt, p.createdAt, '') DESC,"
         " p.id DESC LIMIT $lim"
     )
-    rows = sdk._get_proj().g.query(cypher, params=params).result_set
+    rows = sdk._get_proj().g.ro_query(cypher, params=params).result_set
     return [row[0] for row in rows]
 
 
@@ -1619,7 +1701,7 @@ def _ensure_judgement_edge(sdk: Any, point_id: str, goal_id: str) -> str | None:
     empty). The result names the operator the goal's belief actually flows
     through.
     """
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (p:Point {id:$i})-[:INPUT]->(op:Point)-[:IMPL]->(g) "
         "WHERE g.id = $goal RETURN op.id LIMIT 5",
         params={"i": point_id, "goal": goal_id},
@@ -1685,7 +1767,7 @@ def _extra_operators(
     sdk: Any, point_id: str, goal_id: str, chosen: str | None
 ) -> list[str]:
     """The other IMPL operators this judgement has into ``goal_id``, if any."""
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (p:Point {id:$i})-[:INPUT]->(op:Point)-[:IMPL]->(g) "
         "WHERE g.id = $goal RETURN op.id",
         params={"i": point_id, "goal": goal_id},
@@ -1786,7 +1868,7 @@ def _supersession_evidence(
         return None if guard_class else reason
 
     try:
-        edges = sdk._get_proj().g.query(
+        edges = sdk._get_proj().g.ro_query(
             "MATCH (p:Point {id:$i})-[r]-() "
             "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
             "RETURN type(r) LIMIT 1",
@@ -1834,6 +1916,7 @@ def record_judgement(
     subject: str | None = None,
     strength: float = DEFAULT_STRENGTH,
     evaluated_at: str | None = None,
+    admit_node: Callable[[object], bool] | None = None,
 ) -> dict:
     """Write the judgement as a claim and let the engine take it from there.
 
@@ -1918,6 +2001,17 @@ def record_judgement(
             "could never hold one judgement per target."
         )
 
+    def _visible_latest() -> dict | None:
+        found = latest_judgement(sdk, goal_id=goal_id,
+                                 indicator_id=indicator_id,
+                                 target_id=target.target_id)
+        if found is None or admit_node is None:
+            return found
+        pid = found.get("id")
+        if not (isinstance(pid, str) and pid and admit_node(pid)):
+            return None
+        return found
+
     if judgement.state == "unknown":
         # ⛔ A MISSING READING IS NOT A STATE CHANGE. It mints no claim, retires
         # nothing and touches no cache: the last real measurement is still the
@@ -1933,9 +2027,7 @@ def record_judgement(
             # ONLY the live read: a caller-supplied `previous_point_id` may name a
             # claim that is already terminal, and echoing it as "the judgement's
             # point" would report a dead claim as the current state.
-            "point_id": (latest_judgement(sdk, goal_id=goal_id,
-                                          indicator_id=indicator_id,
-                                          target_id=target.target_id) or {}).get("id"),
+            "point_id": (_visible_latest() or {}).get("id"),
             "operator_id": None,
             "superseded_id": None,
             "goalState": None,
@@ -1951,9 +2043,30 @@ def record_judgement(
     # `met` and overwrote the cache to contradict it — a state change that never
     # got recorded, reachable through the seam and a plain TOCTOU under
     # concurrency.
-    prior_point = latest_judgement(sdk, goal_id=goal_id,
-                                   indicator_id=indicator_id,
-                                   target_id=target.target_id)
+    raw_prior = latest_judgement(sdk, goal_id=goal_id,
+                                 indicator_id=indicator_id,
+                                 target_id=target.target_id)
+    prior_point = raw_prior
+    hidden_prior = False
+    if raw_prior is not None and admit_node is not None:
+        raw_pid = raw_prior.get("id")
+        if not (isinstance(raw_pid, str) and raw_pid and admit_node(raw_pid)):
+            prior_point = None
+            hidden_prior = True
+    if previous_point_id is not None and admit_node is not None and not admit_node(previous_point_id):
+        previous_point_id = None
+        hidden_prior = True
+    if hidden_prior and previous_point_id is None:
+        return {
+            "written": False,
+            "point_id": None,
+            "operator_id": None,
+            "extraOperators": [],
+            "superseded_id": None,
+            "goalState": None,
+            "judgement": {"state": judgement.state, "reason": judgement.reason},
+            "prior": None,
+        }
     if previous_point_id is None:
         previous_point_id = (prior_point or {}).get("id")
     # ⛔ THE SCOPE IS ASSERTED ON THE RESOLVED ID, WHICHEVER BRANCH PRODUCED IT.

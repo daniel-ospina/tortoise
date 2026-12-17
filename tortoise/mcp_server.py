@@ -88,6 +88,15 @@ from tortoise.state_intent import (
 # `ERR_UNAUTHORIZED` one 12 lines down — a name the archived tool needs at RUNTIME, not
 # the tool itself. Delete both this import and the archive record together, or neither.
 from tortoise.live import is_terminal_status as _is_terminal_status  # noqa: F401  (archived-handler dependency)  # #12502/#13034
+from tortoise.write_idempotency import (
+    WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S as _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
+    IdempotencyAmbiguous as _IdempotencyAmbiguous,
+    IdempotencyInFlight as _IdempotencyInFlight,
+    IdempotencyStoreUnavailable as _IdempotencyStoreUnavailable,
+    execute_idempotent as _execute_idempotent,
+    graph_identity_for_sdk as _graph_identity_for_sdk,
+    normalize_idempotency_key as _normalize_idempotency_key,
+)
 from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
                                _current_scopes, _current_legacy_full_access,
                                _current_graph_id, _transport_mode, _tool_group,
@@ -427,10 +436,11 @@ def _emit_mcp_tool_call_telemetry(org_id: str, tool_name: str, status: str,
     is deliberately not edited here and this docstring is the live vocabulary.
 
     The Supabase write (sync httpx POST, up to 5s timeout in
-    _track_analytics_event) runs OFF the tool-call hot path: on the default
-    executor when an event loop is running (all server transports), else on a
-    daemon thread. Any failure is logged and swallowed — telemetry must never
-    break a tool call.
+    _track_analytics_event) runs OFF the tool-call hot path: on the bounded
+    daemon telemetry control-plane pool when an event loop is running (all
+    server transports; #16416 — never the loop's shared default executor,
+    whose threads a slow read may hold), else on a daemon thread. Any failure
+    is logged and swallowed — telemetry must never break a tool call.
     """
     # ``result_count`` stays INSIDE this literal dict (rather than being added
     # conditionally) on purpose: ``tests/test_telemetry_registration.py``'s
@@ -455,9 +465,18 @@ def _emit_mcp_tool_call_telemetry(org_id: str, tool_name: str, status: str,
         loop = None
     if loop is not None and not loop.is_closed():
         try:
-            fut = loop.run_in_executor(None, _write)
-            _pending_telemetry.add(fut)
-            fut.add_done_callback(_pending_telemetry.discard)
+            # #16416: the loop's shared default executor (`run_in_executor(None,
+            # ...)`) is the same 8-thread pool a slow read can saturate; the
+            # dedicated telemetry pool is daemon, bounded, and isolated from it.
+            # Track the CONCURRENT future (not an `asyncio.wrap_future` result):
+            # a process-lifetime worker may outlive the loop that submitted it,
+            # so a loop-bound asyncio future would both strand the entry in
+            # `_pending_telemetry` (its callback never runs after loop close)
+            # and break a later `_flush_mcp_telemetry` on a different loop.
+            # The flush wraps each entry on ITS OWN running loop.
+            cfut = monitoring.control_plane_worker("telemetry").submit(_write)
+            _pending_telemetry.add(cfut)
+            cfut.add_done_callback(_telemetry_done)
             return
         except Exception:
             _log.debug("mcp_tool_call telemetry schedule failed", exc_info=True)
@@ -468,11 +487,24 @@ def _emit_mcp_tool_call_telemetry(org_id: str, tool_name: str, status: str,
         _log.debug("mcp_tool_call telemetry thread start failed", exc_info=True)
 
 
+def _telemetry_done(fut) -> None:
+    """Settle one in-flight telemetry future (retrieves any backlog refusal)."""
+    _pending_telemetry.discard(fut)
+    if not fut.cancelled():
+        exc = fut.exception()
+        if exc is not None:
+            _log.debug("mcp_tool_call telemetry dropped: %r", exc)
+
+
 async def _flush_mcp_telemetry() -> None:
     """Await all in-flight telemetry writes (verification / tests)."""
     pending = list(_pending_telemetry)
     if pending:
-        await asyncio.gather(*pending, return_exceptions=True)
+        loop = asyncio.get_running_loop()
+        await asyncio.gather(
+            *(asyncio.wrap_future(fut, loop=loop) for fut in pending),
+            return_exceptions=True,
+        )
 
 
 # ── #3834: the MCP-level wait bound ────────────────────────────────
@@ -507,7 +539,12 @@ _pending_mcp_wait_bound_telemetry: set = set()
 _WAIT_BOUND_META_KEY = "tortoise_wait_bound"
 
 
-def _hold_mcp_dispatch_after_request(task) -> None:
+def _hold_mcp_dispatch_after_request(task, *, surface: str | None = None,
+                                    org_id: str | None = None,
+                                    tool_name: str | None = None,
+                                    route_path: str | None = None,
+                                    method: str | None = None,
+                                    idempotency_fingerprint: str | None = None) -> None:
     """Keep an abandoned MCP dispatch tracked, and hold the #2850 gauge for it.
 
     The round-1 fix moved ``InFlightMiddleware`` inside ``WaitBoundMiddleware``
@@ -522,15 +559,64 @@ def _hold_mcp_dispatch_after_request(task) -> None:
     (the cancellation is propagated into the dispatch); see the ``except
     asyncio.CancelledError`` branch in ``_await_under_mcp_wait_bound``. The gauge
     exits in a ``finally`` so a raising abandoned dispatch cannot leak a slot.
+
+    #13173: when the abandoned dispatch finally settles, its terminal outcome
+    (landed / failed / cancelled) is recorded in the monitoring counter, a
+    structured log line, and outcome telemetry — carrying org_id, tool name,
+    and the server-computed idempotency fingerprint (empty when unkeyed).
     """
+    if any(v is not None for v in (surface, org_id, tool_name, route_path,
+                                   method, idempotency_fingerprint)):
+        prev = _mcp_auth.wait_bound_outcome_meta(task)
+        _mcp_auth.attach_wait_bound_outcome_meta(
+            task,
+            surface=surface if surface is not None else prev.get(
+                "surface", monitoring.WAIT_BOUND_SURFACE_MCP),
+            org_id=org_id if org_id is not None else prev.get("org_id", ""),
+            tool_name=(tool_name if tool_name is not None
+                       else prev.get("tool_name", "")),
+            route_path=(route_path if route_path is not None
+                        else prev.get("route_path", "")),
+            method=method if method is not None else prev.get("method", ""),
+            idempotency_fingerprint=(
+                idempotency_fingerprint if idempotency_fingerprint is not None
+                else prev.get("idempotency_fingerprint", "")))
     monitoring.workload_enter()
     _pending_mcp_wait_bound.add(task)
 
     def _done(t) -> None:
         _pending_mcp_wait_bound.discard(t)
         try:
-            if not t.cancelled():
-                t.exception()  # retrieve, so it is never un-retrieved
+            safe_failures = getattr(t, "_tortoise_wait_bound_safe_failures", None)
+            outcome = _mcp_auth.abandoned_task_outcome(
+                t, result_is_failure=lambda r: _mcp_result_is_failure(
+                    r, safe_failures))
+            meta = _mcp_auth.wait_bound_outcome_meta(t)
+            surface_name = (meta.get("surface")
+                            or monitoring.WAIT_BOUND_SURFACE_MCP)
+            org = meta.get("org_id") or ""
+            tool = meta.get("tool_name") or ""
+            route = meta.get("route_path") or "/mcp"
+            meth = meta.get("method") or "POST"
+            fp = meta.get("idempotency_fingerprint") or ""
+            try:
+                monitoring.record_wait_bound_outcome(
+                    surface_name, outcome, tool=tool or route)
+            except Exception:
+                _log.warning("mcp wait-bound outcome count failed", exc_info=True)
+            with contextlib.suppress(Exception):
+                _log.info(
+                    "wait-bound abandoned dispatch outcome: surface=%s "
+                    "outcome=%s tool=%s route=%s org_id=%s "
+                    "idempotency_fingerprint=%s",
+                    surface_name, outcome, tool, route, org, fp)
+            try:
+                _emit_mcp_wait_bound_outcome_off_loop(
+                    org, tool, outcome, idempotency_fingerprint=fp,
+                    route_path=route, method=meth)
+            except Exception:
+                _log.debug("mcp wait-bound outcome telemetry emit failed",
+                           exc_info=True)
         finally:
             monitoring.workload_exit()
 
@@ -539,7 +625,8 @@ def _hold_mcp_dispatch_after_request(task) -> None:
 
 def _emit_mcp_wait_bound_breach_off_loop(org_id: str, latency_ms: int,
                                          name: str,
-                                         stages: dict | None = None) -> None:
+                                         stages: dict | None = None,
+                                         idempotency_fingerprint: str = "") -> None:
     """Schedule the shared breach writer OFF the event loop (#3834 G1).
 
     The writer is ``hosted_api._emit_wait_bound_breach`` — the SAME single emit
@@ -599,7 +686,8 @@ def _emit_mcp_wait_bound_breach_off_loop(org_id: str, latency_ms: int,
             from tortoise import hosted_api as _ha
             _ha._emit_wait_bound_breach(
                 org_id, "/mcp", "POST", latency_ms, tool_name=safe_name,
-                stages=stages)
+                stages=stages,
+                idempotency_fingerprint=idempotency_fingerprint)
         except Exception:  # telemetry must never turn a refusal into an error
             _log.debug("mcp wait-bound telemetry emit failed", exc_info=True)
 
@@ -619,6 +707,50 @@ def _emit_mcp_wait_bound_breach_off_loop(org_id: str, latency_ms: int,
         if not f.cancelled() and f.exception() is not None:
             _log.debug(
                 "mcp wait-bound telemetry schedule dropped: %r", f.exception())
+
+    fut.add_done_callback(_done)
+
+
+def _emit_mcp_wait_bound_outcome_off_loop(org_id: str, tool_name: str,
+                                          outcome: str, *,
+                                          idempotency_fingerprint: str = "",
+                                          route_path: str = "/mcp",
+                                          method: str = "POST") -> None:
+    """Schedule the shared abandoned-outcome writer OFF the event loop (#13173).
+
+    Mirrors ``_emit_mcp_wait_bound_breach_off_loop``: the lazy import of
+    ``hosted_api`` lives inside the telemetry-worker closure so the completion
+    callback never imports the hosted app on the loop. Outcome counting and the
+    structured log already happened synchronously; this is best-effort telemetry.
+    """
+    safe_name = _mcp_auth._sanitize_for_log(tool_name or "")
+    safe_route = _mcp_auth._sanitize_for_log(route_path or "/mcp")
+
+    def _emit() -> None:
+        try:
+            from tortoise import hosted_api as _ha
+            _ha._emit_wait_bound_outcome(
+                org_id, safe_route, method or "POST", outcome,
+                tool_name=safe_name or None,
+                idempotency_fingerprint=idempotency_fingerprint)
+        except Exception:
+            _log.debug("mcp wait-bound outcome telemetry emit failed",
+                       exc_info=True)
+
+    try:
+        fut = monitoring.control_plane_worker("telemetry").submit(_emit)
+    except Exception:
+        _log.debug("mcp wait-bound outcome telemetry schedule failed",
+                   exc_info=True)
+        return
+    _pending_mcp_wait_bound_telemetry.add(fut)
+
+    def _done(f) -> None:
+        _pending_mcp_wait_bound_telemetry.discard(f)
+        if not f.cancelled() and f.exception() is not None:
+            _log.debug(
+                "mcp wait-bound outcome telemetry schedule dropped: %r",
+                f.exception())
 
     fut.add_done_callback(_done)
 
@@ -655,6 +787,26 @@ _QUERY_REFUSAL_TOOLS = frozenset({
 })
 
 
+def _wait_bound_http_scope() -> dict | None:
+    """The HTTP ASGI scope for this tool call, or None off-HTTP."""
+    candidates: list = []
+    try:
+        from fastmcp.server.dependencies import get_http_request
+        candidates.append(get_http_request())
+    except Exception:
+        pass
+    try:
+        from fastmcp.server.http import _current_http_request
+        candidates.append(_current_http_request.get())
+    except Exception:
+        pass
+    for request in candidates:
+        scope = getattr(request, "scope", None)
+        if isinstance(scope, dict):
+            return scope
+    return None
+
+
 def _wait_bound_state() -> dict | None:
     """The shared ASGI ``scope["state"]`` dict, or None off-HTTP.
 
@@ -689,6 +841,26 @@ def _wait_bound_state() -> dict | None:
         if isinstance(state, dict):
             return state
     return None
+
+
+def _wait_bound_idempotency_key(arguments=None) -> str:
+    """Optional ``X-Idempotency-Key`` header, else a tool-argument
+    ``idempotency_key`` (#13173 Step 2 MCP surface), else ``""``.
+
+    The returned raw value is only ever passed to
+    :func:`mcp_auth.wait_bound_idempotency_fingerprint` (hashed); it is never
+    logged or published.
+    """
+    scope = _wait_bound_http_scope()
+    if scope is not None:
+        header_key = _mcp_auth.idempotency_key_from_scope(scope)
+        if header_key:
+            return header_key
+    if isinstance(arguments, dict):
+        arg_key = arguments.get("idempotency_key")
+        if isinstance(arg_key, str):
+            return arg_key.strip()
+    return ""
 
 
 def _wait_bound_arrival() -> float | None:
@@ -1533,6 +1705,12 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
     missing from it. The default is FAIL-CLOSED — a name the registry cannot
     resolve is never advertised as safe to repeat.
     """
+    # #13173 Step 2: an explicit idempotency_key arms the write-surface replay
+    # contract, so repeating a keyed call is safe even where the operation's
+    # own idempotent_hint is false (e.g. operator writes have no dedup). Only
+    # honoured where the handler's signature actually accepts the parameter.
+    if _arguments_carry_idempotency_key(name, arguments):
+        return True
     entry = get_tool_by_name().get(name)
     if entry is None:
         return False
@@ -1748,8 +1926,8 @@ async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
     """
     with contextlib.ExitStack() as stack:
         await _resolve_graph_argument(graph_ref, stack)
-        return await _original_call_tool(
-            name, arguments, version=version, run_middleware=True)
+        return await _dispatch_with_ui_enrichment(
+            name, arguments, version=version)
 
 
 async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
@@ -1828,6 +2006,24 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
             "refusal is redundant and no dispatch is started",
             _mcp_auth._sanitize_for_log(name))
         return _wait_bound_refusal_result(name, arguments, dispatched=False)
+    safe_name = _mcp_auth._sanitize_for_log(name)
+    org_id_for_outcome = _current_org_id.get() or ""
+    # Target is the ROUTE path, matching WaitBoundMiddleware's computation so
+    # the same /mcp request joins its breach/outcome rows consistently; the
+    # tool name rides its own prop.
+    idem_fp = _mcp_auth.wait_bound_idempotency_fingerprint(
+        org_id_for_outcome, "/mcp", _wait_bound_idempotency_key(arguments))
+    if arrival is not None:
+        wait_state = _wait_bound_state()
+        if isinstance(wait_state, dict):
+            # Publish the identity BEFORE waiting so an outer middleware refusal
+            # that fires while this seam is still waiting can emit a breach row
+            # matching this dispatch's outcome row (org/tool/fingerprint).
+            wait_state[_mcp_auth.WAIT_BOUND_IDENTITY_STATE_KEY] = {
+                "org_id": org_id_for_outcome,
+                "tool_name": safe_name,
+                "idempotency_fingerprint": idem_fp,
+            }
     # #4055 (P2): bind an opaque owner token for this dispatch, then create the
     # dispatch task INSIDE the binding so it copies the token. A one-time
     # embedder load this dispatch triggers stamps that token as the load's
@@ -1849,8 +2045,8 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # #9762: a graph-bearing dispatch is created from `_scoped_dispatch`,
         # so the resolution rides the task that owns the scope. A call that
         # named no graph dispatches directly — the fast path pays nothing.
-        dispatch = (_original_call_tool(
-            name, arguments, version=version, run_middleware=True) if graph_ref is None else
+        dispatch = (_dispatch_with_ui_enrichment(
+            name, arguments, version=version) if graph_ref is None else
             _scoped_dispatch(name, arguments, graph_ref, version=version))
         # #10749: bind the DEADLINE THIS seam is about to enforce, so a handler that
         # owns its own bounded phases (tortoise_health) can clamp them under it
@@ -1922,6 +2118,12 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # abandons it on purpose.
         pass
 
+    with contextlib.suppress(Exception):
+        task._tortoise_wait_bound_safe_failures = _dispatch_safe_failures.get()
+    _mcp_auth.attach_wait_bound_outcome_meta(
+        task, surface=monitoring.WAIT_BOUND_SURFACE_MCP,
+        org_id=org_id_for_outcome, tool_name=safe_name, route_path="/mcp",
+        method="POST", idempotency_fingerprint=idem_fp)
     _hold_mcp_dispatch_after_request(task)
     # #3834 F-1: report the interval the bound actually governs — the
     # CALLER-VISIBLE wait, the SAME interval the REST arm's breach event reports
@@ -1942,7 +2144,6 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     # so it is untrusted in the same class of sink the REST arm already sanitizes
     # its route path for. Escape it for the log line (the analytics sink
     # sanitizes its own copy).
-    safe_name = _mcp_auth._sanitize_for_log(name)
     # #10893: WHICH read stage the budget went to — read from the timeline the
     # REST middleware bound around this request (this dispatch task inherits it),
     # so the MCP refusal and the REST refusal of the SAME request cannot describe
@@ -1981,12 +2182,14 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # a ``hosted_api`` import, and neither must the breach path, where that
         # import froze the loop and delivered the refusal seconds late.
         _emit_mcp_wait_bound_breach_off_loop(
-            _current_org_id.get() or "", latency_ms, name, stages=stages_view)
+            _current_org_id.get() or "", latency_ms, name,
+            stages=stages_view, idempotency_fingerprint=idem_fp)
         from tortoise.read_stages import log_suffix as _stage_log_suffix
         _log.warning(
             "transport wait bound (%.0fs) exceeded: MCP tools/call %s — "
-            "refusing legibly%s", _mcp_auth._TRANSPORT_WAIT_BOUND_S, safe_name,
-            _stage_log_suffix(stages_view))
+            "refusing legibly%s idempotency_fingerprint=%s",
+            _mcp_auth._TRANSPORT_WAIT_BOUND_S, safe_name,
+            _stage_log_suffix(stages_view), idem_fp)
     return _wait_bound_refusal_result(name, arguments, stages=wire_stages)
 
 
@@ -2409,7 +2612,25 @@ def _carried_error_text(payload: Any) -> str | None:
     return message if isinstance(message, str) else None
 
 
-def _returned_safe_failure(payload: Any) -> dict[str, Any] | None:
+def _mcp_result_is_failure(result: Any,
+                           failures: list[dict[str, Any]] | None = None) -> bool:
+    """Whether an abandoned dispatch's returned result is a HANDLED failure.
+
+    #13173 review: a tool that returns ``ToolResult(is_error=True)`` or a
+    ``_safe`` failure payload settles without raising, so classifying only
+    on ``task.exception()`` would count a failed write as ``landed``.
+    """
+    if getattr(result, "is_error", False):
+        return True
+    payload = getattr(result, "structured_content", result)
+    try:
+        return _returned_safe_failure(payload, failures=failures) is not None
+    except Exception:
+        return False
+
+
+def _returned_safe_failure(payload: Any, *,
+                           failures=None) -> dict[str, Any] | None:
     """The `_safe` failure THIS dispatch returned, or ``None`` (#8135).
 
     BY VALUE, not by identity: FastMCP has already serialized the payload, so
@@ -2462,7 +2683,8 @@ def _returned_safe_failure(payload: Any) -> dict[str, Any] | None:
     that is the residual, stated as a property of a hypothetical rather than of
     a tool that exists.
     """
-    failures = _dispatch_safe_failures.get()
+    if failures is None:
+        failures = _dispatch_safe_failures.get()
     if not failures or not isinstance(payload, dict):
         return None
     candidates = [payload]
@@ -3052,14 +3274,17 @@ def _disclose_server_code(result: Any) -> Any:
     ``tests/test_transport_wait_bound.py::
     test_mcp_wait_bound_fast_path_overhead_is_bounded``).
 
-    ``stamp()`` is the SAME measurement and the SAME dict, republished at most
-    once per ``code_freshness.STAMP_TTL_S`` (1 s), so the stamp a caller reads is
-    at most one second old (the cache is keyed on when the measurement STARTED,
-    not when it finished — see ``code_freshness.stamp``) and the sweep runs once
-    a second instead of once a call. That lag is invisible for what is being
-    reported — a module file changes when a human or git touches the tree, not
-    between adjacent tool calls — while a per-call sweep is a tax on the whole
-    surface. ``check()`` itself stays EXACT, which is what the pull doors
+    ``stamp()`` is the SAME measurement and the SAME dict, revalidated off the
+    event loop at most once per ``code_freshness.STAMP_TTL_S`` (1 s), so the
+    stamp a caller reads is at most ``STAMP_TTL_S`` old in the common
+    fast-sweep case and up to one sweep duration older in the transient where
+    the worker re-reads a drifted module (stale-while-revalidate — see
+    ``code_freshness.stamp``), and a cold call serves a stat-only report while
+    the worker establishes the digests. The sweep runs once a second instead of
+    once a call, and the loop is never blocked. That lag is invisible for what
+    is being reported — a module file changes when a human or git touches the
+    tree, not between adjacent tool calls — while a per-call sweep is a tax on
+    the whole surface. ``check()`` itself stays EXACT, which is what the pull doors
     (``tortoise_health``, ``serve_health``) and the freshness tests use: the
     cadence is the hot path's, not the measurement's.
 
@@ -3207,9 +3432,10 @@ async def _resolve_graph_argument(ref: str | None,
 
     `plan_graph_target` reads the reachable graph set (a control-plane query —
     up to three synchronous PostgREST round trips), so it rides
-    `asyncio.to_thread`; a ContextVar set inside that thread would die with the
-    thread's context copy, so the plan is applied back here with
-    `use_graph_target`.
+    the bounded auth control-plane pool (`monitoring.control_plane_worker`,
+    #16416 — never the loop's shared default executor, which slow reads can
+    saturate); `confine_context` copies the caller's ContextVars onto the pool
+    thread, so the plan is applied back here with `use_graph_target`.
 
     A selected CUSTOM graph also installs the RECORD tenant for the rest of the
     DISPATCH (`record_tenant_for_graph`), entered on the caller's `stack` so it
@@ -3262,16 +3488,30 @@ async def _resolve_graph_argument(ref: str | None,
     # same conflation `_await_under_mcp_wait_bound` guards for handler bodies).
     budget = None
     try:
-        # `to_thread` is this layer's existing idiom for a short blocking read,
-        # bounded above, so a slow control plane cannot hold a worker
-        # indefinitely. (This used to cite `mcp_auth`'s geo check as the same
-        # pattern; #10720 moved that hook to `monitoring.run_abuse_hook_off_loop`
-        # because a per-request hook must not ride the loop's SHARED default
-        # executor at all — `plan_graph_target` is a HANDLER read, already under
-        # the MCP wait bound, and is the remaining `to_thread` site here.)
+        # #16416: submit to the bounded AUTH control-plane pool, NOT
+        # `asyncio.to_thread` — the default executor is shared with the whole
+        # request population, so slow reads (e.g. in-process embed encodes in
+        # `volunteer_context`) park all 8 threads and starve this lookup past
+        # its margin, turning setup into a spurious refusal. The pool thread
+        # runs under a copy of the caller's ContextVars (`confine_context`),
+        # and the bound above still abandons only the await on expiry.
         async with asyncio.timeout(lookup_budget) as budget:
-            plan = await asyncio.to_thread(
-                _mcp_auth.plan_graph_target, ref)
+            _plan_fut = monitoring.control_plane_worker("auth").submit(
+                monitoring.confine_context(
+                    lambda: _mcp_auth.plan_graph_target(ref)))
+            plan = await asyncio.wrap_future(_plan_fut)
+    except monitoring._WorkerBacklogFull:
+        # The bounded auth pool refused the submission (saturated backlog):
+        # nothing ran, so the call was not executed. Reuse a REGISTERED
+        # graph-lookup refusal (listed in `mcp_auth.REFUSAL_PROSE_MESSAGES`)
+        # so `mcp_client.refusal_message` keeps this a designed retryable
+        # refusal rather than classifying brand-new prose as a server crash;
+        # the message says POOL SATURATION, not a budget breach (the lookup
+        # was never submitted, so no time budget was exceeded).
+        raise ToolError(
+            f"{_mcp_auth._REFUSAL_GRAPH_LOOKUP_POOL_SATURATED_MESSAGE}"
+            f"Retry after {_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S}s."
+        ) from None
     except TimeoutError:
         if budget is None or not budget.expired():
             # Raised INSIDE the lookup, not by this deadline: re-raise so the
@@ -4625,6 +4865,14 @@ ERR_BUNDLE_INVALID = -32008
 # reaches the SDK): invalid granularity / promotion_policy on tortoise_ingest
 # return {error, code: ERR_INVALID} naming the valid values (E2E-8.3 pin).
 ERR_INVALID = -32003
+# #13173 Step 2: a same-key write is still in flight — retryable conflict, NOT
+# a malformed-argument refusal (ERR_INVALID would tell clients not to retry).
+ERR_IDEMPOTENCY_IN_FLIGHT = -32010
+# The idempotency ledger's cross-process lock could not be established (fail
+# closed) — retryable, never a successful unkeyed fallback.
+ERR_IDEMPOTENCY_STORE_UNAVAILABLE = -32011
+# A stale primary claim has an unknown commit outcome — NOT retryable blindly.
+ERR_IDEMPOTENCY_AMBIGUOUS = -32012
 
 
 # #1486 (code-review P1): server-managed node properties tenant props must
@@ -4665,6 +4913,11 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # journaled snapshot; no `PointRevised` arm carries a caller-set value, so
     # accepting it here would persist live and vanish on a rebuild.
     "embeddingText",
+    # #16224: the connector event's stable Object id (`targetObjectId`) is a
+    # server-managed replay coordinate, not a tenant prop. Refusing it here AND
+    # in `sdk._sanitize_props` (the fail-closed backstop) matches the two
+    # discriminators above.
+    "targetObjectId",
     # #3998 (D30): the absent-raw state is server-managed — minted only by
     # `_upsert_source`'s fixed clauses and validated by `validate_raw_state`.
     # The SDK rejects these on a `:Source` through the generic entity route
@@ -4817,9 +5070,17 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
     # snake form was refused and the camel form was ACCEPTED, and the record then
     # held a forged author prior the rebuild hydrated into `ep_alpha`).
     from tortoise.record_projection import snake as _snake  # local: import weight
-    bad = {k for k in (props or {})
-           if k in _SERVER_MANAGED_PROPS
-           or (isinstance(k, str) and _snake(k) in _SERVER_MANAGED_PROPS)}
+    # ⛔ Use the UNDERLYING string of a `str` subclass: a subclass can
+    # override `__hash__`/`__eq__` so set membership misses while JSON
+    # serializes the plain key the fold then reads.
+    bad = set()
+    for k in (props or {}):
+        if not isinstance(k, str):
+            continue
+        text = str.__str__(k)
+        if (text in _SERVER_MANAGED_PROPS
+                or _snake(text) in _SERVER_MANAGED_PROPS):
+            bad.add(text)
     if not bad:
         return None
     return ("server-managed field(s) cannot be set via props: "
@@ -4872,6 +5133,109 @@ def _parse(v: Any) -> Any:
         except (json.JSONDecodeError, TypeError):
             return v
     return v
+
+
+def _idempotency_scope(sdk) -> tuple[str, str]:
+    """The ``(org_id, graph_id)`` scope for a keyed MCP write.
+
+    Reads the request's resolved context (set by the auth middleware / graph
+    resolver), falling back to the SDK's own graph identity. Never client input.
+    """
+    org_id = _current_org_id.get() or "base"
+    graph_ref = _mcp_auth._current_graph_namespace.get() or None
+    graph_id = _graph_identity_for_sdk(sdk, graph_ref=graph_ref)
+    return str(org_id), graph_id
+
+
+def _trim_idempotent_mcp_result(result):
+    """Drop bulky derived fields (e.g. the 384-float embedding) from a cached
+    replay result so the ledger stays small; the keyed call and its replay both
+    return the trimmed result."""
+    if isinstance(result, dict) and isinstance(result.get("embedding"), list):
+        return {k: v for k, v in result.items() if k != "embedding"}
+    return result
+
+
+def _run_idempotent_write(operation: str, idempotency_key: str, sdk,
+                          write_fn):
+    """Run an MCP write under an explicit idempotency key (#13173 Step 2).
+
+    An empty/None key is a direct pass-through so unkeyed calls keep their
+    existing semantics. A cached result replays verbatim; an in-flight peer
+    raises ``_IdempotencyInFlight``, surfaced as a retryable refusal rather
+    than minting a duplicate. Do NOT cache ``_SafeError`` results — a failed
+    write must remain retryable under the same key.
+    """
+    org_id, graph_id = _idempotency_scope(sdk)
+    try:
+        return _execute_idempotent(
+            org_id=org_id,
+            graph_id=graph_id,
+            operation=operation,
+            idempotency_key=idempotency_key,
+            write_fn=write_fn,
+            should_cache=lambda result: not isinstance(result, _SafeError),
+            cache_transform=_trim_idempotent_mcp_result,
+        )
+    except _IdempotencyAmbiguous as exc:
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_AMBIGUOUS,
+            "retryable": False,
+        })
+    except _IdempotencyInFlight as exc:
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_IN_FLIGHT,
+            "retryable": True,
+            "retry_after": _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
+        })
+    except _IdempotencyStoreUnavailable as exc:
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_STORE_UNAVAILABLE,
+            "retryable": True,
+            "retry_after": _WRITE_IDEMPOTENCY_INFLIGHT_WAIT_S,
+        })
+    except ValueError as exc:
+        # confirm()/mark_pending() refuse a claim that is no longer owned
+        # (stale reclaim) with ValueError; never let that escape the handler's
+        # structured-dict contract.
+        return _SafeError({
+            "error": str(exc),
+            "code": ERR_IDEMPOTENCY_AMBIGUOUS,
+            "retryable": False,
+        })
+
+
+def _arguments_carry_idempotency_key(name: str, arguments) -> bool:
+    """Whether this call supplies a non-empty ``idempotency_key`` to a door
+    whose signature actually accepts one.
+
+    Used by :func:`_write_retry_safety`: an explicit key makes a keyed write
+    safe to repeat ONLY where the handler honours it. The signature read keeps
+    this from advertising retry safety for a parameter the handler drops.
+    """
+    if not isinstance(arguments, dict):
+        return False
+    value = arguments.get("idempotency_key")
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        if not _normalize_idempotency_key(value):
+            return False
+    except (TypeError, ValueError):
+        # An invalid/oversized key is refused by the handler before any write,
+        # so the call is not a keyed write whose repeat is replay-safe.
+        return False
+    fn = globals().get(name)
+    if fn is None:
+        return False
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "idempotency_key" in params
 
 
 def _tag_gate(props: dict | None) -> dict | None:
@@ -4949,7 +5313,8 @@ def tortoise_create_point(kind: str, content: str,
                           credibility: str | int | float | None = None,
                           props: Any = None,
                           dedup: bool = True,
-                          goalState: str | None = None) -> dict:
+                          goalState: str | None = None,
+                          idempotency_key: str | None = None) -> dict:
     """Create a Point node (statement, decision, vision, hypothesis, etc.).
 
     On a successful write from an incomplete org, records the onboarding
@@ -4978,11 +5343,21 @@ def tortoise_create_point(kind: str, content: str,
 
     → See /skill:tortoise-graph-reasoning for pointKind guidance:
       evidence is a role (not a kind), use Source for provenance.
+
+    idempotency_key (#13173 Step 2, owner-approved 2026-12-16) — optional
+    client key scoped per (org, graph, operation). A replay with the same key
+    returns the originally created Point without minting a duplicate, even if
+    the first attempt was refused at the transport wait bound. Omitted/blank
+    keeps the pre-existing behaviour unchanged (including dedup=False).
     """
     props = _parse(props)
     _reject = _reject_server_managed_props(props)
     if _reject:
         return _SafeError({"error": _reject, "code": ERR_INVALID})
+    try:
+        _idem_key = _normalize_idempotency_key(idempotency_key)
+    except (TypeError, ValueError) as exc:
+        return _SafeError({"error": str(exc), "code": ERR_INVALID})
     merged = dict(props or {})
     if authoredBy:
         merged["authoredBy"] = authoredBy
@@ -5026,24 +5401,33 @@ def tortoise_create_point(kind: str, content: str,
     # A door is opted in with its own proof, never by inheriting this one;
     # `tests/test_13829_cache_cap_at_fold.py` enumerates the opted-in call sites
     # so a future consolidation cannot orphan the declaration again.
-    result = _safe(_quota_gated(_get_org_sdk()._create_point, "points",
-                                abuse_weight=1, truth_carried=True), kind, content, **merged)
-    # #3926: gate on the typed failure result, never on key presence — a user
-    # prop named "error" must not suppress the onboarding observation.
-    if not isinstance(result, _SafeError):
-        # #3784/#3916: only a decision-shaped write observes the decision
-        # step. Read the PERSISTED pointKind when the write returned one (the
-        # server must observe what was recorded, not what was asked for), then
-        # match the set BOTH documented decide protocols file — `decision` or
-        # `option` (see DECISION_SHAPED_POINT_KINDS). Any other kind observes
-        # no decision: `criterion`/`evidence` are reasons for the choice, not
-        # the choice, and a plain `statement` is the setup prompt (#3784).
-        _recorded_kind = (result.get("pointKind") if isinstance(result, dict)
-                          else kind)
-        _maybe_onboarding_auto_complete(
-            decision_observed=(str(_recorded_kind or kind).strip().lower()
-                               in DECISION_SHAPED_POINT_KINDS))
-    return result
+    sdk = _get_org_sdk()
+    _gated_create_point = _quota_gated(
+        sdk._create_point, "points", abuse_weight=1, truth_carried=True)
+
+    def _write() -> dict:
+        result = _safe(_gated_create_point, kind, content, **merged)
+        # #3926: gate on the typed failure result, never on key presence — a user
+        # prop named "error" must not suppress the onboarding observation.
+        if not isinstance(result, _SafeError):
+            # #3784/#3916: only a decision-shaped write observes the decision
+            # step. Read the PERSISTED pointKind when the write returned one (the
+            # server must observe what was recorded, not what was asked for), then
+            # match the set BOTH documented decide protocols file — `decision` or
+            # `option` (see DECISION_SHAPED_POINT_KINDS). Any other kind observes
+            # no decision: `criterion`/`evidence` are reasons for the choice, not
+            # the choice, and a plain `statement` is the setup prompt (#3784).
+            _recorded_kind = (result.get("pointKind") if isinstance(result, dict)
+                              else kind)
+            _maybe_onboarding_auto_complete(
+                decision_observed=(str(_recorded_kind or kind).strip().lower()
+                                   in DECISION_SHAPED_POINT_KINDS))
+        return result
+
+    if not _idem_key:
+        return _write()
+    return _run_idempotent_write(
+        "mcp.tortoise_create_point", _idem_key, sdk, _write)
 
 
 #: The SDK keyword-only switches a remote caller must never set. Named
@@ -6056,14 +6440,15 @@ def tortoise_mitigate_operator(id: str, reason: str,
                                charge: Literal["decrease", "increase"] | None = None,
                                credibility: str | int | float | None = None,
                                strength: float | None = None) -> dict:
-    """Create a mitigation Point that modulates an operator's edge strength.
+    """Attach a relevance modifier Point adjusting an operator's edge strength.
 
-    MITIGATION SEMANTICS — single source of truth is the tortoise/weights.py
-    module docstring (#2315 as AMENDED by the #14936 owner ruling 2026-12-09: a
-    mitigation is a signed MODULATOR of the link's RELEVANCE, neutral exactly
+    RELEVANCE MODIFIER SEMANTICS — single source of truth is the
+    tortoise/weights.py module docstring (ONTOLOGY v3.47 §3.9: a relevance
+    modifier is a signed modifier of the link's RELEVANCE, neutral exactly
     1.0 — not a one-way dampener). Two claims can both be true and still be
-    irrelevant to each other, so relevance is its own axis; a mitigation says
-    how much a connection BEARS on the matter, never whether it is true.
+    irrelevant to each other, so relevance is its own axis; a relevance
+    modifier says how much a connection BEARS on the matter, never whether it
+    is true.
 
     TWO CLOSED CHOICES, NEVER A FREE NUMBER. The magnitude ladder is geometric,
     so up and down are equal and opposite in log space:
@@ -6085,13 +6470,14 @@ def tortoise_mitigate_operator(id: str, reason: str,
     because any number it could return would be a down-shift handed to a caller
     who asked for up.
 
-    The declared magnitude is the FULL effect; the ACTUAL effect is scaled by
-    how strong the mitigating premise itself is (its own EP confidence, 0.5 =
-    untouched → full effect, lower → shrinks toward neutral, 0 = exactly
-    neutral). A counter-argument against the reason therefore pulls the effect
-    toward neutral from whichever side it was on — doubt means less reason to
-    modulate. The mitigation sends no confidence of its own (ONTOLOGY §2): its
-    confidence is read only as that attenuation scale.
+    The declared magnitude is the FULL effect; the ACTUAL effect scales
+    smoothly with the relevance modifier Point's own EP confidence across
+    `[0, 1]` (`0.0` disproven → exact neutral `1.0`; `0.5` unargued → half
+    log-effect; `1.0` proven → full declared effect). A counter-argument
+    against the reason therefore pulls the effect toward neutral from
+    whichever side it was on — doubt means less reason to adjust relevance.
+    The relevance modifier sends no confidence of its own (ONTOLOGY §2): its
+    confidence is read only as that scaling factor.
 
     reason: Why the edge is less (or, on `increase`, more) relevant than it
       appears.
@@ -6099,15 +6485,15 @@ def tortoise_mitigate_operator(id: str, reason: str,
       (`decisive` is `decrease`-only). Never a numeric magnitude: free 0-100
       elicitation is measurably misread.
     charge: 'decrease' (default, the tool's downward default) or 'increase'.
-    credibility: optional starting belief for the mitigation reason itself
-      (plain-language ladder gold/high/medium/low/unverified, T0-T4, or
-      numeric 0-4) — stamped 'set-by-author'. Omit for the #2199 system
-      starting belief ('medium', provenance 'system-default') so the
-      mitigation is a calibrated live evidence point (no CalibrationError).
-    Idempotent for a CURRENT mitigation — a second call updates it in place.
-    Once it has been withdrawn (retracted/superseded/outdated/archived) the
-    call mints a NEW mitigation Point and returns its id, because a retraction
-    is terminal (#432/#2422) and is never revived by a re-assertion.
+    credibility: optional starting belief for the relevance modifier reason
+      itself (plain-language ladder gold/high/medium/low/unverified, T0-T4, or
+      numeric 0-4) — stamped 'set-by-author'. Omit for the universal 50%
+      unsourced starting belief (ONTOLOGY v3.47 §5).
+    Idempotent for a CURRENT relevance modifier — a second call updates it in
+    place. Once it has been withdrawn (retracted/superseded/outdated/archived)
+    the call mints a NEW relevance modifier Point and returns its id, because
+    a retraction is terminal (#432/#2422) and is never revived by a
+    re-assertion.
     """
     # ⛔ THIS DOOR IS RETIRED (#4282 Phase 2) AND STILL SERVED through the #3883
     # shim, so its OLD `strength=` spelling must keep answering — that is the
@@ -6731,12 +7117,19 @@ def _org_quota_block(sdk=None, timeout: float | None = None) -> dict:
     reach. The five keys are present on every state, ``None`` when no dimension
     refused, so a consumer never has to infer the arm from the prose.
 
-    Never raises and never degrades ``status``: a closed or unmeasurable quota is
-    REPORTED, not folded into ``status``. Folding it in would pin a healthy
-    deployment ``degraded`` for as long as its graph is full and let Fly restart
-    it forever — the rule ``hosted_api.health``'s docstring already states for
-    ``change_feed``, ``record``, ``build`` and ``wait_bound_breaches``, and the
-    same reason ``record``'s cumulative counters do not degrade it (#10185).
+    #13526: never raises. A **genuinely closed** write path (``state: "closed"``
+    — a reached points cap, a missing/unreadable limit, a gate fault, or a
+    ``graph_storage`` hard stop when record-first is NOT armed) degrades the
+    top-level ``status`` in ``tortoise_health`` away from a bare ``"ok"``: the
+    report exists to make a closed write path loud, and a health call that
+    answered ``ok`` while every mandated write was refused is the false PASS
+    this issue measured. The **record-first** arm (#13829 / #16385) is the
+    exception that is NOT degraded: with ``TORTOISE_RECORD_DSN`` armed,
+    ``truth_carried=True`` writes commit to the Postgres record and the
+    FalkorDB cache fold is declined, so the quota block reports ``state: "open"``
+    with the dimension's figures and a degraded ``cache_fold`` block instead of
+    claiming the write is refused. An unmeasurable (``unknown``) quota does not
+    degrade ``status`` — it is reported honestly as unmeasured.
 
     ``timeout`` (#10749) is this phase's budget, defaulting to
     ``quota.QUOTA_STATE_TIMEOUT``. ``tortoise_health`` passes what is LEFT of its
@@ -6879,8 +7272,11 @@ def tortoise_health() -> dict:
     dedicated daemon worker), so this tool's worst case becomes
     ``probe_setup_timeout() + PROBE_TIMEOUT + GRAPH_SIZE_TIMEOUT +
     QUOTA_STATE_TIMEOUT`` — still a bounded tail, never "as long as the server
-    stalls". The block never changes ``status`` (a full graph is not a degraded
-    process — see ``_org_quota_block``) and never raises.
+    stalls". #13526: a genuinely closed quota (``state == "closed"``) flips a
+    bare ``status: "ok"`` to ``"degraded"`` so a lane cannot read health as
+    green while its mandated write is refused; the record-first graph_storage
+    arm stays ``open`` because truth-carried writes are served and only the
+    derived cache fold is degraded. The block never raises.
 
     #10749 (health-honest): that 26.0 s tail is a budget this tool was never ALLOWED
     to spend. ``_await_under_mcp_wait_bound`` serves EVERY tool under
@@ -6991,6 +7387,17 @@ def tortoise_health() -> dict:
                     if err.startswith(monitoring._PROBE_SETUP_TIMEOUT_MSG):
                         monitoring.record_health_setup_clamp()
             report["quota"] = _org_quota_block(sdk, timeout=_health_quota_budget())
+            quota_block = report.get("quota")
+            # #13526 (health honesty): a bare "ok" must not describe a write
+            # path the quota gate has genuinely closed. `tortoise_health` is
+            # the surface the graph mandate tells a lane to read first; when
+            # its quota block says closed, the top-level status is degraded.
+            # "unknown" is left as unknown (unmeasured reachability/quota),
+            # and an already-degraded report stays degraded.
+            if (report.get("status") == "ok"
+                    and isinstance(quota_block, dict)
+                    and quota_block.get("state") == "closed"):
+                report["status"] = "degraded"
         return report
 
     return _safe(_report)
@@ -8346,7 +8753,8 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                            batch_id: str | None = None,
                            entity_label: str | None = None,
                            source_kind: str | None = None,
-                           promote_source: bool = True) -> dict:
+                           promote_source: bool = True,
+                           idempotency_key: str | None = None) -> dict:
     """Connect two nodes — **the relation decides how** (#11609 lane P7, row 19).
 
     ONE linking verb absorbing `tortoise_create_edge` and `tortoise_create_operator`
@@ -8390,7 +8798,18 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
     `unidirectional` for a directed attack). `operator` is the ONE explicit
     override, because IMPL/NAND is the only relation with two legitimate
     storages; `None` means "decide from the relation".
+
+    idempotency_key (#13173 Step 2, owner-approved 2026-12-16) — optional
+    client key scoped per (org, graph, operation). A replay with the same key
+    returns the originally created operator/edge without minting a duplicate,
+    including on the operator arm (`operator=True`/list targets) which has no
+    content dedup of its own. Omitted/blank keeps the pre-existing behaviour
+    unchanged (distinct unkeyed operators are never folded together).
     """
+    try:
+        _idem_key = _normalize_idempotency_key(idempotency_key)
+    except (TypeError, ValueError) as exc:
+        return _SafeError({"error": str(exc), "code": ERR_INVALID})
     parsed_to = _parse(target_ids if target_ids is not None else to_id)
     if parsed_to is None:
         return _SafeError({"error": (
@@ -8481,12 +8900,21 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                     "meaning separately."),
                     "code": ERR_INVALID})
             op_type, semantics = SEMANTICS_MECHANISMS[door_meaning], door_meaning
-        return _safe(
-            _quota_gated(sdk._create_operator, "points",
-                         abuse_weight=1, truth_carried=True),
-            op_type, from_id, targets, label=label,
-            direction=direction or "bidirectional",
-            promote_source=promote_source, semantics=semantics)
+        _gated_create_operator = _quota_gated(
+            sdk._create_operator, "points",
+            abuse_weight=1, truth_carried=True)
+
+        def _write_operator():
+            return _safe(
+                _gated_create_operator,
+                op_type, from_id, targets, label=label,
+                direction=direction or "bidirectional",
+                promote_source=promote_source, semantics=semantics)
+        if not _idem_key:
+            return _write_operator()
+        return _run_idempotent_write(
+            "mcp.tortoise_link_entities.operator", _idem_key, sdk,
+            _write_operator)
 
     # ── The single-target arm: the SDK's own dispatch ──────────────────────
     # ⛔ QUOTA-GATED LIKE THE OPERATOR ARM ABOVE (#11609 P7 review, P1). The door
@@ -8513,14 +8941,22 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
     # is the whole live rule here. Passing a flat 1 would over-count the plain-edge
     # majority; passing none under-counts the operator half. The helper reads the SDK's
     # own dispatch table, so the two spellings cannot drift.
-    return _safe(_quota_gated(sdk.link_entities, "points",
-                              abuse_weight=_link_entities_scalar_abuse_weight,
-                              truth_carried=_link_entities_truth_carried),
-                 relation, from_id, targets[0],
-                 operator=op_flag, direction=direction, confidence=confidence,
-                 weight=weight, label=label, batch_id=batch_id,
-                 entity_label=entity_label, source_kind=source_kind,
-                 promote_source=promote_source)
+    _gated_scalar = _quota_gated(
+        sdk.link_entities, "points",
+        abuse_weight=_link_entities_scalar_abuse_weight,
+        truth_carried=_link_entities_truth_carried)
+
+    def _write_scalar():
+        return _safe(_gated_scalar,
+                     relation, from_id, targets[0],
+                     operator=op_flag, direction=direction, confidence=confidence,
+                     weight=weight, label=label, batch_id=batch_id,
+                     entity_label=entity_label, source_kind=source_kind,
+                     promote_source=promote_source)
+    if not _idem_key:
+        return _write_scalar()
+    return _run_idempotent_write(
+        "mcp.tortoise_link_entities.edge", _idem_key, sdk, _write_scalar)
 
 
 def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict:
@@ -8535,8 +8971,9 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
     relation that is neither `wasDerivedFrom`, an epistemic relation needing a
     carrying operator, nor `references` + `entity_label`.
 
-    Relation (predicate): performs, produces, uses, memberOf, ownedBy, managedBy,
-    about*, related, dependsOn, etc. Operator-less by default — lazy promotion
+    Relation (predicate): performs, produces, uses (an ALIAS of `access(read)`,
+    stored as `access`), memberOf, ownedBy, managedBy, about*, related,
+    dependsOn, etc. `access` itself is refused here (see below). Operator-less by default — lazy promotion
     via operator_action(action='mitigate') when mitigation becomes needed.
     Returns {edge, created, nudges} — plus `relation_declaration` and
     `warnings[]` when the installed packs declare no relation FOR THAT PREDICATE
@@ -9947,11 +10384,12 @@ def _safe_strength_repr(value: Any) -> str:
     render is reported by its TYPE and bit length, never stringified.
     """
     try:
-        # `abs()` is inside the guard on purpose: an `int` SUBCLASS can override
-        # `__abs__` (or a caller its `__repr__`), and a refusal must not be
-        # constructible only for well-behaved types.
-        if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 1:
-            return f"<int of {abs(value).bit_length()} bits>"
+        # Use un-overridable C `int` slots: an `int` SUBCLASS can override
+        # `__abs__` or `bit_length` (as well as `__repr__`), and a refusal must
+        # not fail or stringify huge integers for well-behaved types alone.
+        if (isinstance(value, int) and not isinstance(value, bool)
+                and (int.__lt__(value, -1) or int.__gt__(value, 1))):
+            return f"<int of {int.bit_length(value)} bits>"
         return repr(value)
     except Exception:  # rendering must never be the failure
         return f"<{type(value).__name__}>"
@@ -10005,27 +10443,36 @@ def _strength_alias_to_modulator(strength: Any) -> tuple[str, str]:
     # (tests, embedders, the probe tools) reaches this line. `bit_length()` is exact,
     # cheap, and converts nothing.
     if isinstance(strength, int) and not isinstance(strength, bool):
-        # Guarded like `_safe_strength_repr`: an `int` SUBCLASS can override
-        # `__abs__`, and a value the door REFUSES must never be able to make the
-        # refusal itself raise.
+        # Guarded via C `int` slots like `_safe_strength_repr`: an `int`
+        # SUBCLASS can override `__abs__`, `__lt__`, `__gt__`, or `bit_length`
+        # (lying low on `__abs__` would let `10**400` reach `float()` and raise
+        # `OverflowError`, or return an object whose comparison throws).
         try:
-            integer_magnitude = abs(strength)
-            integer_bits = integer_magnitude.bit_length()
-        except Exception:  # a subclass whose `__abs__` raises is not a legacy number
+            out_of_range = bool(int.__lt__(strength, -1) or int.__gt__(strength, 1))
+            integer_bits = int.bit_length(strength)
+        except Exception:
             raise _StrengthAliasRefusal(
                 "'strength' is an integer whose magnitude cannot be read "
                 f"({type(strength).__name__}), so it cannot be graded as a legacy "
                 "dampening amount on [0, 1]. Pass magnitude=/charge= instead."
             ) from None
-        if integer_magnitude > 1:
+        if out_of_range:
             raise _StrengthAliasRefusal(
                 f"'strength' is an integer of {integer_bits} bits, "
                 "outside the documented range [0, 1]: its magnitude IS the band, "
                 "so 1.0 is the top of the scale. Pass magnitude=/charge= for "
                 "anything else.")
-    # Safe now: an int that survived the guard has |v| ≤ 1 (exact), and a float
-    # cannot overflow a float conversion.
-    value = float(strength)
+    # Guard `float(strength)` too: `isinstance(strength, (int, float))` admits
+    # subclasses whose `__float__` raises, returns a non-float, or returns a
+    # `float` subclass with overridden comparisons. Strip any subclass down to a
+    # plain built-in `float` before range-checking and grading.
+    try:
+        raw_float = float(strength)
+        value = float.__add__(raw_float, 0.0)
+    except Exception:
+        raise _StrengthAliasRefusal(
+            "'strength' must be a finite number in [0, 1], got "
+            f"{_safe_strength_repr(strength)}.") from None
     # ⛔ EVERY refusal below echoes the caller's value through
     # `_safe_strength_repr`, never through a raw `!r`: this guard runs AFTER the
     # type gate, so `strength` can be an `int`/`float` SUBCLASS, and a subclass
@@ -10071,8 +10518,8 @@ def tortoise_adjust_relationship(id: str,
     Dispatches on the ADJUSTMENT:
 
       reason=/magnitude=/charge=/credibility=
-                                      → MODULATE the link's relevance (the
-                                        signed modulator, neutral exactly 1.0).
+                                      → attach a RELEVANCE MODIFIER on the link
+                                        (signed modifier, neutral exactly 1.0).
                                         Was `tortoise_mitigate_operator`.
       strength=  (DEPRECATED)
                                       → the same modulation, declared as ONE
@@ -10287,8 +10734,8 @@ def tortoise_adjust_relationship(id: str,
         if declared:
             return _SafeError({
                 "error": ("adjust_relationship: ONE arm per call — the annotation "
-                          "arm records the four dimensions and the modulation arm "
-                          "records a reason + magnitude/charge; this call also "
+                          "arm records the four dimensions and the relevance-modifier "
+                          "arm records a reason + magnitude/charge; this call also "
                           f"named {', '.join(declared)}. Send them as two "
                           "calls."),
                 "code": ERR_INVALID})
@@ -10299,7 +10746,7 @@ def tortoise_adjust_relationship(id: str,
             or charge is not None or credibility is not None):
         if not reason:
             return _SafeError({
-                "error": ("adjust_relationship: the modulation arm requires "
+                "error": ("adjust_relationship: the relevance-modifier arm requires "
                           "'reason' — magnitude=/charge= (or the deprecated "
                           "strength=) alone says how far to move the edge "
                           "without saying why."),
@@ -10314,8 +10761,8 @@ def tortoise_adjust_relationship(id: str,
 
     return _SafeError({
         "error": ("adjust_relationship: nothing to adjust — pass reason=/magnitude=/"
-                  "charge= to modulate the edge, or all four of bias/precision/"
-                  "consistency/directness to annotate it."),
+                  "charge= to add a relevance modifier on the edge, or all four of "
+                  "bias/precision/consistency/directness to annotate it."),
         "code": ERR_INVALID})
 
 
@@ -11998,6 +12445,8 @@ def tortoise_session_capture(conversation: list[dict],
         _capture_lane,
         _capture_session_impl,
         _capture_session_key,
+        _count_capacity_refusal,
+        _is_capture_capacity_refusal,
         _is_capture_in_flight_refusal,
         _observed_capture_harness,
         _record_capture_last_error,
@@ -12110,6 +12559,14 @@ def tortoise_session_capture(conversation: list[dict],
         # action behind it. Foreign exceptions are no longer classifiable.
         status = e.status_code
         detail = e.detail
+        # ⛔ THE ANSWER IS WHAT COUNTS (#14707 review P2). `_reserve_capture_slot`
+        # raises this 429 and this surface ANSWERS it as an error, so the refusal
+        # is real here and is recorded here. The REST door does the same when it
+        # ANSWERS a capacity refusal (its `capture_session` counts before
+        # re-raising the 429); the converted arm (the #14342 intake's `202`)
+        # does not, which is the whole point of moving the count out of the gate.
+        if _is_capture_capacity_refusal(e):
+            _count_capacity_refusal()
         # #3060: the capacity 429 is a SERVER condition, not an org capture
         # failure — never paint it on the dashboard (REST does the same).
         # #3129: likewise the in-flight 409.
@@ -14265,6 +14722,295 @@ def _carry_capture_allowance_keys(
         }
     _carry_allowance_keys(org, limits)
     return None
+
+
+# ── Sense-Making UI (#15703): MCP Apps & deep-link enrichment (EOF, zero shift) ─
+_UI_ENRICHED_TOOLS = frozenset({
+    "tortoise_rank_options",
+    "tortoise_get_entity",
+    "tortoise_write_question",
+    "tortoise_create_entity",
+})
+
+
+def _workspace_origin(ws_url: str | None) -> str | None:
+    """Return the ``scheme://host[:port]`` origin of a server-built workspace URL."""
+    if not ws_url:
+        return None
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(ws_url)
+    if not parts.scheme or not parts.netloc:
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _ui_bundle_with_configured_origin(name: str) -> str:
+    """Serve a UI bundle with the deployment's dashboard origin in a trusted <meta>.
+
+    The card's URL allowlist must NOT be authorized by the message payload it
+    validates: a payload that names its own ``workspaceOrigin`` would make the
+    allowlist self-authorizing. The served HTML document is the trusted channel
+    (CSP-locked iframe, no payload-driven HTML sinks), so the ``TORTOISE_DASHBOARD_URL``
+    origin is injected here and the bundle reads it from ``meta[name=tortoise-workspace-origin]``.
+    """
+    from html import escape as _html_escape
+
+    from tortoise.ui_bundles import load_ui_bundle
+
+    html = load_ui_bundle(name)
+    origin = _workspace_origin((os.environ.get("TORTOISE_DASHBOARD_URL") or "").strip() or None)
+    meta = (
+        '<meta name="tortoise-workspace-origin" '
+        f'content="{_html_escape(origin or "", quote=True)}" />'
+    )
+    marker = '<meta name="viewport"'
+    if marker in html:
+        return html.replace(marker, f"{meta}\n{marker}", 1)
+    return html.replace("<head>", f"<head>\n{meta}", 1)
+
+
+def _register_mcp_app_resources() -> None:
+    """Register static tenant-free ui:// HTML bundles with deny-all ResourceCSP."""
+    from fastmcp.apps import UI_MIME_TYPE, AppConfig, ResourceCSP
+
+    deny_csp = ResourceCSP(
+        connect_domains=[],
+        resource_domains=[],
+        frame_domains=[],
+        base_uri_domains=[],
+    )
+
+    @mcp.resource(
+        "ui://tortoise/decision-card.html",
+        mime_type=UI_MIME_TYPE,
+        app=AppConfig(csp=deny_csp),
+    )
+    def _decision_card_resource() -> str:
+        return _ui_bundle_with_configured_origin("decision-card")
+
+    @mcp.resource(
+        "ui://tortoise/goal-cascade-card.html",
+        mime_type=UI_MIME_TYPE,
+        app=AppConfig(csp=deny_csp),
+    )
+    def _goal_cascade_card_resource() -> str:
+        return _ui_bundle_with_configured_origin("goal-cascade-card")
+
+
+_register_mcp_app_resources()
+
+
+def _resolve_ui_visibility(org_id: str | None, graph_id: str | None):
+    if not org_id or org_id == SELFHOST_ORG_ID:
+        return None
+    from tortoise.sense_making_routes import _resolve_read_visibility
+
+    return _resolve_read_visibility({"org_id": org_id, "graph_id": graph_id})
+
+
+def _build_ui_enrichment_sync(
+    name: str,
+    arguments: dict[str, Any] | None,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Build offloaded ``_meta['ui']`` payload and concise ``workspace_url``."""
+    from tortoise import sense_making
+
+    graph_id = _current_graph_id.get()
+    org_id = _current_org_id.get()
+    hosted = bool(org_id and org_id != SELFHOST_ORG_ID)
+    visibility = _resolve_ui_visibility(org_id, graph_id)
+
+    if name == "tortoise_rank_options":
+        dec_id = payload.get("decision_id") or (arguments or {}).get("decision")
+        if not isinstance(dec_id, str) or not dec_id:
+            return None, None
+        ws_url = sense_making.build_workspace_url(
+            "decision", dec_id, graph_id=graph_id, hosted=hosted
+        )
+        arg_graph = sense_making.decision_argument_graph(
+            _get_org_sdk(), dec_id, visibility=visibility
+        )
+        return {
+            **arg_graph,
+            "kind": "decision_ranking",
+            "workspaceUrl": ws_url,
+        }, ws_url
+
+    if name == "tortoise_get_entity":
+        ent = (
+            payload.get("node")
+            if isinstance(payload.get("node"), dict)
+            else payload.get("point")
+            if isinstance(payload.get("point"), dict)
+            else payload.get("event")
+            if isinstance(payload.get("event"), dict)
+            else payload.get("entity")
+            if isinstance(payload.get("entity"), dict)
+            else payload
+        )
+        eid = ent.get("id") or ent.get("eventId") or (arguments or {}).get("id")
+        if not isinstance(eid, str) or not eid:
+            return None, None
+        s = _get_org_sdk()
+        proj = s._get_proj()
+        resolved = sense_making._ro_resolve_entity(proj.g, eid)
+        if resolved is None:
+            return None, None
+        labels, raw_props = resolved
+        reg = sense_making._safe_registry()
+        projected = sense_making._project_node(raw_props, labels, registry=reg)
+        if visibility is not None and not sense_making._admit_node(visibility, projected["id"]):
+            return None, None
+        raw_kind = projected["kind"]
+        goal_kinds = {"goal", "core:goal", "initiative", "project", "core:Project", "WorkItem", "core:WorkItem"}
+        is_cascade = raw_kind in goal_kinds
+        if not is_cascade and reg is not None and raw_kind:
+            try:
+                expanded = set(reg.expand_kind(raw_kind))
+                is_cascade = bool(expanded & {"core:goal", "core:Project", "core:WorkItem"})
+            except Exception:
+                is_cascade = False
+        if is_cascade:
+            ws_url = sense_making.build_workspace_url(
+                "goal", eid, graph_id=graph_id, hosted=hosted
+            )
+            cascade = sense_making.goal_cascade_projection(
+                s, eid, depth=2, visibility=visibility
+            )
+            return {
+                **cascade,
+                "kind": "goal_cascade",
+                "workspaceUrl": ws_url,
+            }, ws_url
+        route_kind: Any = (
+            "decision"
+            if projected["layer"] == "Event" and raw_props.get("eventKind") == "decision"
+            else "entity"
+        )
+        ws_url = sense_making.build_workspace_url(
+            route_kind, eid, graph_id=graph_id, hosted=hosted
+        )
+        return {
+            "kind": "entity_summary",
+            "entity": projected,
+            "workspaceUrl": ws_url,
+        }, ws_url
+
+    if name == "tortoise_write_question":
+        dec_id = payload.get("decision_id")
+        if not isinstance(dec_id, str) or not dec_id:
+            return None, None
+        ws_url = sense_making.build_workspace_url(
+            "decision", dec_id, graph_id=graph_id, hosted=hosted
+        )
+        return None, ws_url
+
+    if name == "tortoise_create_entity":
+        node = payload.get("node") if isinstance(payload.get("node"), dict) else payload
+        eid = node.get("id") or node.get("eventId")
+        if not isinstance(eid, str) or not eid:
+            return None, None
+        obj_kind = str(node.get("objectKind") or "")
+        pt_kind = str(node.get("pointKind") or "")
+        evt_kind = str(node.get("eventKind") or "")
+        if "goal" in obj_kind.lower() or "project" in obj_kind.lower() or pt_kind == "goal":
+            r_kind: Any = "goal"
+        elif evt_kind == "decision":
+            r_kind = "decision"
+        else:
+            r_kind = "entity"
+        ws_url = sense_making.build_workspace_url(
+            r_kind, eid, graph_id=graph_id, hosted=hosted
+        )
+        return None, ws_url
+
+    return None, None
+
+
+async def _dispatch_with_ui_enrichment(
+    name: str,
+    arguments: dict[str, Any] | None,
+    *,
+    version=None,
+):
+    """Run ``_original_call_tool`` and attach O(1)-gated MCP App UI / workspace links."""
+    res = await _original_call_tool(name, arguments, version=version, run_middleware=True)
+    if name not in _UI_ENRICHED_TOOLS:
+        return res
+    if not isinstance(res, ToolResult) or type(res).__name__ == "InputRequiredToolResult":
+        return res
+    if getattr(res, "is_error", False):
+        return res
+
+    import json as _json
+
+    import anyio
+
+    raw_sc = getattr(res, "structured_content", None)
+    payload: Any = raw_sc
+    if payload is None and getattr(res, "content", None):
+        first = res.content[0]
+        if getattr(first, "type", None) == "text" and isinstance(getattr(first, "text", None), str):
+            try:
+                payload = _json.loads(first.text)
+            except Exception:
+                return res
+    if not isinstance(payload, dict) or not payload:
+        return res
+    if _returned_safe_failure(payload) is not None:
+        return res
+    if name == "tortoise_get_entity" and "result" in payload and isinstance(payload["result"], list):
+        return res
+
+    try:
+        ui_meta, ws_url = await anyio.to_thread.run_sync(
+            _build_ui_enrichment_sync, name, arguments, payload, abandon_on_cancel=False
+        )
+    except Exception:
+        _log.debug("MCP UI enrichment failed for %s", name, exc_info=True)
+        return res
+
+    if ui_meta is None and ws_url is None:
+        return res
+
+    updates: dict[str, Any] = {}
+    if ui_meta is not None:
+        merged_meta = dict(getattr(res, "meta", None) or {})
+        merged_meta["ui"] = ui_meta
+        updates["meta"] = merged_meta
+
+    if ws_url is not None:
+        if isinstance(raw_sc, dict):
+            updates["structured_content"] = {
+                **raw_sc,
+                "workspace_url": ws_url,
+            }
+        content_list = list(getattr(res, "content", None) or ())
+        if content_list and getattr(content_list[0], "type", None) == "text":
+            txt = getattr(content_list[0], "text", None)
+            if isinstance(txt, str):
+                try:
+                    parsed_txt = _json.loads(txt)
+                    if isinstance(parsed_txt, dict):
+                        content_list[0] = content_list[0].model_copy(
+                            update={
+                                "text": _json.dumps(
+                                    {
+                                        **parsed_txt,
+                                        "workspace_url": ws_url,
+                                    }
+                                )
+                            }
+                        )
+                        updates["content"] = content_list
+                except Exception:
+                    pass
+
+    if not updates:
+        return res
+    return res.model_copy(update=updates)
 
 
 if __name__ == "__main__":

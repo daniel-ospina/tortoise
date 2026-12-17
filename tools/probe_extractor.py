@@ -45,8 +45,18 @@ from tortoise.pack_registry import CORE_SUBCLASSES as _CORE_SUBCLASSES
 
 def _compile_vocab(packs_dir: _Path) -> dict:
     """Compile {namespace: {kind: {description, nearMisses, examples}}} from
-    the installed packs (criteria v1 §2 — semantics-first entity typing)."""
-    from tortoise.pack_registry import PackRegistry
+    the installed packs (criteria v1 §2 — semantics-first entity typing).
+
+    #15784: the shipped manifests declare the unified SKOS
+    ``ontology.concepts`` — ``normalize_concepts_ontology`` projects that onto
+    the legacy ``kindDefs`` view (a legacy ``kindDefs:`` manifest passes through
+    untouched), so the #15784 cutover cannot silently empty this vocabulary.
+    ``status: deprecated`` concepts and #15715 point-only kinds
+    (``storeAs: claim``, e.g. ``dev:technicalDebt``) are NOT entity kinds and
+    are dropped here."""
+    from tortoise.pack_registry import PackRegistry, normalize_concepts_ontology
+    from tortoise.value_extractor import _collect_deprecated_concept_slugs
+
     reg = PackRegistry(packs_dir)
     reg.load_all()
     # namespace → manifest file (pack dir names may differ from namespaces)
@@ -56,15 +66,32 @@ def _compile_vocab(packs_dir: _Path) -> dict:
         if d.get("namespace"):
             ns_to_file[d["namespace"]] = mf
     vocab: dict[str, dict] = {}
-    for ns, pack in sorted(reg.packs.items()):  # noqa: B007
+    for ns, pack in sorted(reg.packs.items()):
         ont = {}
         raw = yaml.safe_load(ns_to_file[ns].read_text()) or {}
-        kind_defs = (raw.get("ontology") or {}).get("kindDefs") or {}
+        raw_onto = raw.get("ontology") or {}
+        onto = normalize_concepts_ontology(raw_onto, ns) if isinstance(raw_onto, dict) else {}
+        kind_defs = onto.get("kindDefs") or {}
+        deprecated = _collect_deprecated_concept_slugs(
+            raw_onto.get("concepts") if isinstance(raw_onto, dict) else None
+        )
+        # #15715 (FIX A): a kind declared on `pointKinds` and nowhere else is
+        # not classifiable as an entity — `dev:technicalDebt` is stored as a
+        # claim and gets no entity label here (dev:api is kindDefs-less under
+        # `product-strategy:interface`, so it is already absent).
+        point_only = set(pack.point_kinds or ()) - (
+            set(pack.object_kinds or ()) | set(pack.event_kinds or ())
+            | set(pack.subject_kinds or ()) | set(pack.document_kinds or ())
+            | set(pack.source_kinds or ()) | set(pack.action_kinds or ())
+        )
         for kind, spec in kind_defs.items():
+            if kind in deprecated or kind in point_only:
+                continue
+            spec = spec if isinstance(spec, dict) else {}
             ont[kind] = {
                 "description": spec.get("description", ""),
                 "nearMisses": spec.get("nearMisses", []),
-                "examples": spec.get("examples", [])[:1],
+                "examples": (spec.get("examples") or [])[:1],
             }
         vocab[ns] = ont
     return vocab
@@ -206,7 +233,7 @@ THE CLAIM GATE (iteration 6 — the corrected discriminator): glue = talk ABOUT 
 
 ## Entity axis (what entities are mentioned) — CLOSED vocab WITH semantics (criteria v1 §2)
 Type every entity mention against the kind SEMANTICS below — never name-matching, never minted kinds. Prefer the MOST SPECIFIC kind; near-miss (⚠) → the closest kind WITH the flag and the confusable sibling named; no fit or low confidence → core:other EXPLICITLY + a pack-proposal note (never forced nearest-kind).
-CONFUSABLE GUARD: product-strategy:component is FUNCTIONALITY BEHIND AN INTERFACE that is replaceable within its environment — identity is its JOB and its INTERFACE, NEVER its packaging, size or class count; so NOT a grouping bucket that organises features (a grouping is a relation, not a kind), NOT an implementation detail ("Object MERGE key", "rate bucket" → dev:code or core:other), and NOT the document that describes it ("the four-node chain architecture", written up → dev:architectureDoc). product-strategy:interface is the ACCESS POINT a component exposes, carries its own owner/type/specification, and is a PART OF that component, never a peer of it; a protocol style (openapi, asyncapi, graphql, grpc) is a type value ON an interface, never a second kind. `dev:api` is the older, still-DECLARED kind for that same concept (stored rows and relations name it) — do not choose it as a label here: an API is a `product-strategy:interface`. NOT for abstract models ("the state-centric model" → core:other: §5 declares NO `concept` object kind, so an abstract model with no fitting kind is the EXPLICIT other bucket), and NOT for work items ("quota fix" → dev:issue is wrong — it is a work item → core:WorkItem).
+CONFUSABLE GUARD: product-strategy:component is FUNCTIONALITY BEHIND AN INTERFACE that is replaceable within its environment — identity is its JOB and its INTERFACE, NEVER its packaging, size or class count; so NOT a grouping bucket that organises features (a grouping is a relation, not a kind), NOT an implementation detail ("Object MERGE key", "rate bucket" → dev:code or core:other), and NOT the document that describes it ("the four-node chain architecture", written up → dev:architectureDoc). product-strategy:interface is the ACCESS POINT a component exposes, carries its own owner/type/specification, and is a PART OF that component, never a peer of it; a protocol style (openapi, asyncapi, graphql, grpc) is a style OF an interface, never a second kind; `dev:api` is the DECLARED narrower kind under `product-strategy:interface` via SKOS `broader` (stored rows and relations name it) — do not choose it as a label here: an API is a `product-strategy:interface`. NOT for abstract models ("the state-centric model" → core:other: §5 declares NO `concept` object kind, so an abstract model with no fitting kind is the EXPLICIT other bucket), and NOT for work items ("quota fix" → dev:issue is wrong — it is a work item → core:WorkItem).
 
 CORE:
 {core_lines}

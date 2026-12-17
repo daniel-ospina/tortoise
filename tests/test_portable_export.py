@@ -1148,6 +1148,328 @@ def test_exclude_episodic_consults_the_flag_for_sessions():
     assert "sess-durable" in jld
 
 
+def test_exclude_episodic_strips_session_provenance_and_keeps_ordinary_citations():
+    """``--exclude-episodic`` drops dangling refs to the excluded capture session.
+
+    A durable Point extracted during a capture session still carries the session
+    id in ``sessionId``/``source_session`` and in the ``extractedFrom`` /
+    ``sourceVersionTransit`` provenance fields. Excluding episodic nodes must
+    scrub those references without discarding ordinary non-session citations
+    that share the same list fields (#16201).
+    """
+    session_id = "sess-regress-1"
+    citation = "https://example.org/spec"
+    from tortoise.export import serialize_export
+
+    snap = {
+        "format": "tortoise-logical-dump-v1",
+        "dump_revision": 2,
+        "graph_name": "org_exclude_episodic_provenance",
+        "nodes": [
+            {
+                "dump_id": 1,
+                "labels": ["Session"],
+                "props": {"id": session_id, "is_episodic": True},
+            },
+            {
+                "dump_id": 2,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-extracted",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "content": "Extracted durable claim",
+                    "sessionId": session_id,
+                    "source_session": session_id,
+                    "provenanceSource": f"session:{session_id}",
+                    "payload": {
+                        "sessionId": session_id,
+                        "source_session": session_id,
+                        "other": "keep",
+                    },
+                    "extractedFrom": [
+                        f"agent-session://{session_id}",
+                        citation,
+                    ],
+                    "extractedFromAll": [f"session:{session_id}", citation],
+                    "sourceVersionTransit": [
+                        [f"session:{session_id}", "sha256-session"],
+                        [citation, "sha256-spec"],
+                    ],
+                },
+            },
+            {
+                # An excluded episodic Source can be an external document: its
+                # URL must NOT be mistaken for a session id and strip a durable
+                # Point's citation of the same URL.
+                "dump_id": 3,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-episodic-doc",
+                    "url": citation,
+                    "sourceKind": "document",
+                    "is_episodic": True,
+                },
+            },
+            {
+                # A surviving document's ``sessionId`` is a document coordinate,
+                # not episodic provenance; it must survive exclude_episodic.
+                "dump_id": 4,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-durable-doc",
+                    "url": "https://example.org/durable-doc",
+                    "sourceKind": "document",
+                    "status": "live",
+                    "sessionId": "sess-doc-coord",
+                },
+            },
+            {
+                # A non-episodic Session survives, so references to it survive too.
+                "dump_id": 5,
+                "labels": ["Session"],
+                "props": {"id": "sess-durable-1"},
+            },
+            {
+                "dump_id": 6,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-durable-ref",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "content": "Durable claim referencing a kept session",
+                    "sessionId": "sess-durable-1",
+                    "provenanceSource": "docs/spec.md",
+                    "extractedFrom": "session:sess-durable-1",
+                },
+            },
+            {
+                "dump_id": 7,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-durable-ref-fragment",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "content": "Durable claim referencing a kept session turn",
+                    "extractedFrom": "session:sess-durable-1#turn-2",
+                },
+            },
+            {
+                # A surviving Source that happens to carry the EXCLUDED session
+                # id must lose it (excluded identity wins over the survivor).
+                "dump_id": 8,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-colliding-doc",
+                    "url": "https://example.org/colliding-doc",
+                    "sourceKind": "document",
+                    "status": "live",
+                    "sessionId": session_id,
+                },
+            },
+            {
+                # An excluded episodic non-Session node that merely CARRIES a
+                # kept session's id must not erase that kept session's identity.
+                "dump_id": 9,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-episodic-in-durable",
+                    "pointKind": "turn",
+                    "is_episodic": True,
+                    "sessionId": "sess-durable-1",
+                },
+            },
+            {
+                # A surviving Source whose sessionId spells the EXCLUDED id in
+                # prefixed form must not shield it.
+                "dump_id": 10,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-prefixed-collision",
+                    "url": "https://example.org/prefixed-collision",
+                    "sourceKind": "document",
+                    "status": "live",
+                    "sessionId": f"session:{session_id}",
+                },
+            },
+            {
+                # The capture session-stub Source (`url = session:<id>`, legacy
+                # document sourceKind) belongs to the excluded Session.
+                "dump_id": 11,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-session-stub",
+                    "url": f"session:{session_id}",
+                    "sourceKind": "document",
+                    "status": "live",
+                },
+            },
+            {
+                # An excluded turn that names its session ONLY in a ref prop
+                # (with a per-turn fragment, and no Session/Source node) must
+                # still seed the scrub set for surviving bare session ids.
+                "dump_id": 12,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-orphan-turn",
+                    "pointKind": "turn",
+                    "is_episodic": True,
+                    "extractedFrom": "session:sess-orphan-1#turn-1",
+                },
+            },
+            {
+                "dump_id": 13,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-orphan-ref",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "content": "Durable claim naming an orphaned episodic session",
+                    "sessionId": "sess-orphan-1",
+                    "source_session": "sess-orphan-1",
+                },
+            },
+        ],
+        "edges": [
+            {
+                "src": 2,
+                "dst": 4,
+                "type": "TAGGED",
+                "props": {
+                    "idx": 0,
+                    "extractedFrom": [f"session:{session_id}", citation],
+                },
+            },
+        ],
+    }
+
+    before = json.loads(json.dumps(snap))
+    for fmt, serializer in (
+        ("jsonld", serialize_jsonld),
+        ("turtle", serialize_turtle_star),
+    ):
+        text = serializer(snap, exclude_episodic=True)
+        assert session_id not in text, fmt
+        assert citation in text, fmt
+        assert "sess-doc-coord" in text, fmt
+        assert "session:sess-durable-1" in text, fmt
+        assert "session:sess-durable-1#turn-2" in text, fmt
+        assert "docs/spec.md" in text, fmt
+        assert "sess-orphan-1" not in text, fmt
+        assert snap == before, fmt
+
+    # The `format=tortoise` dump arm carries raw props — same scrub, same answer.
+    dump_bytes, _stats = serialize_export(snap, fmt="tortoise", exclude_episodic=True)
+    dump = json.loads(dump_bytes)
+    point = next(
+        n for n in dump["nodes"] if n["props"].get("id") == "pt-extracted"
+    )["props"]
+    assert "sessionId" not in point
+    assert "source_session" not in point
+    assert "provenanceSource" not in point
+    assert point["payload"] == {"other": "keep"}
+    assert point["extractedFrom"] == [citation]
+    assert point["extractedFromAll"] == [citation]
+    assert point["sourceVersionTransit"] == [[citation, "sha256-spec"]]
+    assert b"sess-orphan-1" not in dump_bytes
+    assert dump["edges"][0]["props"]["extractedFrom"] == [citation]
+    durable_ref = next(
+        n for n in dump["nodes"] if n["props"].get("id") == "pt-durable-ref"
+    )["props"]
+    assert durable_ref["provenanceSource"] == "docs/spec.md"
+    assert durable_ref["sessionId"] == "sess-durable-1"
+    assert durable_ref["extractedFrom"] == "session:sess-durable-1"
+
+    # `redact=False` still hands back fresh containers: the scrub must not
+    # mutate the caller's nested snapshot in place.
+    serialize_export(snap, fmt="tortoise", exclude_episodic=True, redact=False)
+    assert snap == before
+
+    # The hosted `format=tortoise` filter is the same flag on the same endpoint.
+    h_pts, h_ents, h_evs, h_edges, _h_summary = ha_mod._filter_tortoise_export_snapshot(
+        [
+            {
+                "id": "pt-hosted",
+                "content": "Extracted durable claim",
+                "sessionId": session_id,
+                "source_session": session_id,
+                "provenanceSource": f"session:{session_id}",
+                "extractedFrom": [f"session:{session_id}", citation],
+            },
+            {
+                "id": "pt-hosted-durable",
+                "content": "Durable claim referencing a kept session",
+                "sessionId": "sess-hosted-durable",
+                "extractedFrom": "session:sess-hosted-durable",
+            },
+            {
+                "id": "pt-hosted-payload-ref",
+                "content": "References a session named only in an excluded payload",
+                "sessionId": "sess-payload-only",
+                "source_session": "sess-payload-only",
+            },
+        ],
+        [
+            {"labels": ["Session"], "id": session_id, "is_episodic": True},
+            {"labels": ["Session"], "id": "sess-hosted-durable"},
+            {
+                "labels": ["Source"],
+                "id": "src-hosted-doc",
+                "url": "https://example.org/hosted-doc",
+                "sessionId": "sess-hosted-doc-coord",
+            },
+        ],
+        [
+            {
+                "type": "PointCreated",
+                "eventKind": "turn",
+                "payload": {
+                    "id": "pt-excluded-turn",
+                    "pointKind": "turn",
+                    "sessionId": "sess-payload-only",
+                    "source_session": "sess-payload-only",
+                },
+            },
+            {
+                "type": "PointRevised",
+                "payload": {
+                    "id": "pt-hosted",
+                    "sessionId": session_id,
+                    "source_session": session_id,
+                },
+            },
+        ],
+        [{
+            "source": "pt-hosted",
+            "target": "pt-hosted-durable",
+            "type": "TAGGED",
+            "properties": {"extractedFrom": [f"session:{session_id}", citation]},
+        }],
+        exclude_episodic=True,
+    )
+    assert session_id not in json.dumps([h_pts, h_ents, h_evs, h_edges])
+    assert "sess-payload-only" not in json.dumps([h_pts, h_ents, h_evs, h_edges])
+    by_id = {p["id"]: p for p in h_pts}
+    assert by_id["pt-hosted"]["extractedFrom"] == [citation]
+    assert by_id["pt-hosted-durable"]["sessionId"] == "sess-hosted-durable"
+    assert by_id["pt-hosted-durable"]["extractedFrom"] == "session:sess-hosted-durable"
+    assert any(
+        e.get("sessionId") == "sess-hosted-doc-coord" for e in h_ents
+    )
+    assert h_edges[0]["properties"]["extractedFrom"] == [citation]
+    surviving_event = next(e for e in h_evs if e.get("type") == "PointRevised")
+    assert "sessionId" not in surviving_event["payload"]
+    assert "source_session" not in surviving_event["payload"]
+
+    jld_all = serialize_jsonld(snap, exclude_episodic=False, redact=False)
+    assert session_id in jld_all
+    assert f"agent-session://{session_id}" in jld_all
+    assert f"session:{session_id}" in jld_all
+    assert citation in jld_all
+    assert "sess-doc-coord" in jld_all
+    assert "session:sess-durable-1" in jld_all
+
+
 def test_the_heal_watermark_skip_uses_the_canonical_constant():
     """``_SKIP_META_KEYS`` names the key writers actually stamp.
 
@@ -1876,6 +2198,101 @@ def test_hosted_portable_export_refuses_a_tenant_that_is_not_the_authenticated_o
     r = tc.get(f"/v1/graphs/default/export?org_id={ORG_ID}&format=jsonld")
     assert r.status_code == 500, r.text
     assert "another org row" not in r.text
+
+
+def test_hosted_tortoise_export_refuses_a_tenant_that_is_not_the_authenticated_org(
+    hosted_export_client, monkeypatch
+):
+    """The `format=tortoise` arm must refuse another org's resolved record tenant.
+
+    `_export_graph_snapshot` resolved the tenant via `resolve_tenant_for_proj`
+    (whose clause 3 falls back to the process-AMBIENT `TORTOISE_RECORD_ORG_ID`
+    pair) and read `record_recent_events` for it without ever comparing the
+    resolved org to the authenticated `org_id`. On a box that sets the ambient
+    pair and serves a second org, the export carried org X's change feed under
+    org A's body and audit row (#16189). Mirrors the portable arm's #15704 guard:
+    refuse with 500 rather than leak the other tenant's events.
+    """
+    tc, _fake, _db_path, _audit = hosted_export_client
+    conn = _init_record_sqlite()
+
+    monkeypatch.setattr("tortoise.event_record.reads_from_record", lambda **_: True)
+    monkeypatch.setattr(
+        "tortoise.event_record.require_record_coverage", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        "tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn)
+    )
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
+    monkeypatch.setattr(
+        "tortoise.event_record.record_recent_events",
+        lambda _conn, *, org_id, graph_id, limit: (
+            (
+                [
+                    {
+                        "seq": 1,
+                        "ts": "2026-12-16T00:00:00+00:00",
+                        "type": "PointAdded",
+                        "event_id": "ev-other-org",
+                        "payload": {"content": "another org event"},
+                    }
+                ],
+                1,
+            )
+            if org_id == "other-org"
+            else ([], 0)
+        ),
+    )
+    # ⛔ Force the RESOLVER branch: with a control-plane answer in hand the code
+    # takes the supplied-id branch, where the tenant is the authenticated org by
+    # construction (the #16501 record path now resolves the default graph id the
+    # same way the portable arm above does).
+    monkeypatch.setattr(ha_mod, "_resolve_default_record_graph_id_sync", lambda _org: None)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    # The resolved (ambient) tenant belongs to ANOTHER org — must refuse.
+    monkeypatch.setattr(
+        "tortoise.event_record.resolve_tenant_for_proj",
+        lambda _proj: ("other-org", "g-custom-2"),
+    )
+    for url in (
+        f"/v1/organizations/{ORG_ID}/export?format=tortoise",
+        f"/v1/graphs/default/export?org_id={ORG_ID}",
+    ):
+        r = tc.get(url)
+        assert r.status_code == 500, r.text
+        assert "another org event" not in r.text
+
+    # A NAMED custom graph never consults the ambient resolver at all (#16501): its
+    # tenant is the authenticated (org_id, graph_id) pair by construction, so the
+    # wrong ambient pair above cannot leak its rows either.
+    r_named = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}")
+    assert r_named.status_code == 200, r_named.text
+    assert "another org event" not in r_named.text
+
+    # Control: a tenant that IS the authenticated org still exports identically.
+    monkeypatch.setattr(
+        "tortoise.event_record.resolve_tenant_for_proj",
+        lambda _proj: (ORG_ID, "g-custom-2"),
+    )
+    monkeypatch.setattr(
+        "tortoise.event_record.record_recent_events",
+        lambda _conn, *, org_id, graph_id, limit: (
+            [
+                {
+                    "seq": 1,
+                    "ts": "2026-12-16T00:00:00+00:00",
+                    "type": "PointAdded",
+                    "event_id": "ev-own-org",
+                    "payload": {"content": "own org event"},
+                }
+            ],
+            1,
+        ),
+    )
+    r_ok = tc.get(f"/v1/organizations/{ORG_ID}/export?format=tortoise")
+    assert r_ok.status_code == 200, r_ok.text
+    assert "own org event" in r_ok.text
 
 
 def test_cli_export_refuses_a_half_specified_record_target(tmp_path, capsys, monkeypatch):

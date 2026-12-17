@@ -288,6 +288,13 @@ __all__ = [
     "PLACEMENT_DOC",
     "RELATIONSHIP_TARGET_PREFIX",
     "RELATION_TABLE",
+    "SKOS_CONCEPT_CONCEPT_REL_TYPES",
+    "SKOS_CONCEPT_PROPS",
+    "SKOS_CONCEPT_SCHEME_PROPS",
+    "SKOS_ENTITY_CONCEPT_REL_TYPES",
+    "SKOS_ENTITY_LABELS",
+    "SKOS_NODE_LABELS",
+    "SKOS_TAXONOMY_REL_TYPES",
     "UNSERVED_VECTOR_LABELS",
     "AmbiguousRecordColumn",
     "CacheProjectionError",
@@ -307,7 +314,10 @@ __all__ = [
     "apply_event_stream_folds",
     "bookkeeping_columns",
     "cache_forbidden_columns",
+    "canonical_concept_props",
+    "canonical_concept_scheme_props",
     "canonical_property",
+    "canonical_skos_edge_props",
     "declaration_for",
     "declaration_is_sound",
     "declared_key",
@@ -317,6 +327,7 @@ __all__ = [
     "is_relationship_target",
     "node_from_row",
     "node_statement",
+    "normalize_skos_alt_labels",
     "parse_placement_rows",
     "placement_columns",
     "placement_spellings",
@@ -331,6 +342,7 @@ __all__ = [
     "relation_vector_declined_properties",
     "relationship_target",
     "served_vector_labels",
+    "skos_edge_key",
     "stored_vector_props",
     "unserved_vector_declined_properties",
 ]
@@ -1338,15 +1350,14 @@ class LifecycleEvent:
     `resolve_fold_name` resolves the name to ONE id, because a name-keyed write
     would move every carrier's status — the harm class the identity change
     exists to remove. The name is the record's join key and the id is the
-    graph's, and this reader does NOT resolve an ambiguous name the way the live
-    fold does: `entity_identity.resolve_fold_name` folds only on exactly ONE live
-    holder and folds NOTHING on `ambiguous-name`, while `by_target[name]` folds
-    EVERY same-named node. ⚠️ That is a real bound, stated rather than implied
-    (recorded on #9974): a name with two carriers can be folded here where the
-    live fold declines. A collision across LABELS is separate, and is why the
-    connector leg below is `:Object`-only. ``target_id`` is the opposite
-    coordinate: the stable `id` a state op names, which is what `state`-op
-    writes match on.
+    graph's. Since #16224 this reader also carries ``target_object_id`` (the
+    stable Object id an `EventRecorded` names) and folds such an event by THAT
+    id; and for a LEGACY event with no ``target_object_id`` it refuses to fold
+    when more than one Object carries the display name (see
+    :func:`apply_event_stream_folds`), matching the live fold's refusal to
+    guess. A collision across LABELS is separate, and is why the connector leg
+    below is `:Object`-only. ``target_id`` is the opposite coordinate: the
+    stable `id` a state op names, which is what `state`-op writes match on.
     """
 
     seq: int
@@ -1375,6 +1386,13 @@ class LifecycleEvent:
     #: per-label, not global).
     target_id: str | None = None
     target_label: str | None = None
+    #: #16224 — a connector event's carried stable Object id (``targetObjectId``).
+    #: When present the event folds by THIS id, never by its ``object_name`` (a
+    #: same-named manual `pm:issue` shares the name and must stay untouched).
+    #: Distinct from ``target_id``: that is the state-op/birth coordinate, matched
+    #: WITH a label; this is an Object id carried by an EventRecorded and needs no
+    #: label test (ids are per-label, and the connector leg is `:Object`-only).
+    target_object_id: str | None = None
     #: #9974 — the FOURTH `status` writer: the CREATION record's own payload.
     #: `ObjectRegistered` / `SubjectAdded` is a `NodeSnapshot` (`record_projection`)
     #: whose `status` reaches neither a column (there is none) nor the props tail
@@ -2194,6 +2212,9 @@ class RecordView:
     skos_relations: tuple[Mapping[str, Any], ...] = ()
     # Explicit type assignments survive a cold reload, outside the public node map.
     skos_pins: Mapping[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    source_edits: Mapping[str, str | None] = field(default_factory=dict)
+    session_delivery_pins: tuple[Mapping[str, Any], ...] = ()
+    session_state_pins: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def record_keys(self) -> tuple[tuple[str, str], ...]:
@@ -3028,6 +3049,8 @@ def node_from_row(label: str, row: Mapping[str, Any]) -> RecordNode:
             f"own CHECK would refuse the row, and a NULL key cannot be merged"
         )
     props = _props_from_row(table, row)
+    # Preserve an absent Source canonicalUrl. Only the resolver can adopt a
+    # legacy raw URL after checking for an existing canonical owner.
     # The key column is a graph property too (`id`, `url`, `eventId` — the
     # contract's key columns; `name` stopped being one for `Object`/`Subject`
     # in #9881), so it is projected under its own name as well as being the
@@ -3103,6 +3126,10 @@ def relation_from_row(row: Mapping[str, Any]) -> RecordRelation:
     rel_type = row.get("rel_type")
     if not isinstance(rel_type, str) or not rel_type:
         raise UnprojectableRecord("relation: no rel_type (the edge predicate)")
+    if rel_type == "uses":
+        # #15674: legacy record rows written before the alias still replay as
+        # the canonical `access` edge (same rule as DirectEdgeCreated replay).
+        rel_type = "access"
     src_label = row.get("src_label")
     tgt_label = row.get("tgt_label")
     if src_label not in NODE_TABLES or tgt_label not in NODE_TABLES:
@@ -3218,6 +3245,11 @@ _LIFECYCLE_EVENTS_SQL = (
     "SELECT seq, event_type, "
     f"       {_PAYLOAD_EVENT} ->> 'eventKind' AS event_kind, "
     f"       {_PAYLOAD_EVENT} ->> 'object'    AS object_name, "
+    # #16224: the stable id a connector event carries so the replay folds the
+    # lifecycle onto ONE Object by id rather than by display name (which a
+    # same-named manual `pm:issue` shares). Older records leave this NULL and
+    # keep the name-keyed path below.
+    f"       {_PAYLOAD_EVENT} ->> 'targetObjectId' AS target_object_id, "
     f"       {_PAYLOAD_EVENT} -> 'about_entities' AS about_entities, "
     f"       {_PAYLOAD_EVENT} -> 'aboutEntities'  AS about_entities_camel, "
     # #9974: the OTHER `status` writer. `EntityMutated op=restatus` is a
@@ -3302,6 +3334,13 @@ _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
     + f" AND (({_PAYLOAD_EVENT} ->> 'object') = %s"
       f" OR ({_PAYLOAD_EVENT} -> 'about_entities') @> to_jsonb(%s::text)"
       f" OR ({_PAYLOAD_EVENT} -> 'aboutEntities')  @> to_jsonb(%s::text)"
+      # #16224: a connector event carries the stable Object id it targets
+      # (`targetObjectId`). The single-row read narrows by `target` (the
+      # display NAME) and `target_id` (the record key); an id-pinned event
+      # whose display name differs from the Object's current name is admitted
+      # by THIS clause or it would be dropped here while the rebuild folds it
+      # by id — the two-door disagreement this widening exists to prevent.
+      f" OR (({_PAYLOAD_EVENT} ->> 'targetObjectId') = %s)"
       # #9974: a `restatus` names its target by ID, not by name, so the
       # single-row narrowing has to look at the second coordinate as well — a
       # name-only predicate would filter out the very record this widening
@@ -3332,6 +3371,51 @@ _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
       f" AND ({_PAYLOAD_EVENT} ->> 'id') = %s))"
 )
 
+#: The same statement narrowed to the events that could name ANY of a whole
+#: batch of Objects/Subjects (#16472) — one read for a key set instead of one
+#: ``_LIFECYCLE_EVENTS_FOR_ONE_SQL`` round-trip per key. The five arms are the
+#: batch spellings of the single-row arms, and the parameters are
+#: ``(org_id, graph_id, names, names, names, ids, ids)``:
+#:
+#: * the `EventRecorded` object-name arm — ``= ANY(%s::text[])`` over the
+#:   target NAMES (the connector/pack fold's coordinate);
+#: * the two `EventRecorded` `about_entities` arms — ``?| %s::text[]`` over the
+#:   target NAMES again (``?|`` reads an ARRAY and a bare STRING the same way,
+#:   the batch spelling of the single-row ``@>`` containment);
+#: * the `EventRecorded` id-pinned arm (#16224) — ``= ANY(%s::text[])`` over the
+#:   target IDS for a carried ``targetObjectId``, so a renamed Object's
+#:   lifecycle event is admitted by the one read;
+#: * the id-coordinate arm — ``= ANY(%s::text[])`` over the target IDS
+#:   (``EntityMutated`` state-status writes and the Object/Subject CREATION
+#:   records both name their target by the stable id).
+#:
+#: ⚠️ EACH arm carries its own ``IS NOT NULL`` guard so an unindexed arm is a
+#: scan rather than a wrong row, and so the partial indexes (migration
+#: `2026121603000{0,1}`) match exactly the rows the arm can return.
+#: ⚠️ The three NAME arms are three DISTINCT parameters (one per placeholder)
+#: even though they all carry the same tuple — the caller passes ``names``
+#: three times, once per arm — because each arm is its own expression and a
+#: shared parameter would still need to be bound three times.
+_LIFECYCLE_EVENTS_FOR_BATCH_SQL = (
+    _LIFECYCLE_EVENTS_SQL
+    + f" AND ("
+      f"(event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} ->> 'object') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} ->> 'object') = ANY(%s::text[]))"
+      f" OR (event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} -> 'about_entities') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} -> 'about_entities') ?| %s::text[])"
+      f" OR (event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} -> 'aboutEntities') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} -> 'aboutEntities') ?| %s::text[])"
+      # #16224: the id-pinned connector coordinate (`targetObjectId`) joins the
+      # batched narrowing too, for the same reason as the single-row statement —
+      # a renamed Object's lifecycle event is admitted by id, not only by name.
+      f" OR (event_type = 'EventRecorded' AND ({_PAYLOAD_EVENT} ->> 'targetObjectId') IS NOT NULL "
+      f"AND ({_PAYLOAD_EVENT} ->> 'targetObjectId') = ANY(%s::text[]))"
+      f" OR (((event_type = 'EntityMutated' "
+      f"AND jsonb_typeof(payload -> 'state' -> 'status') = 'string') "
+      f"OR event_type IN ('ObjectRegistered', 'SubjectAdded')) "
+      f"AND ({_PAYLOAD_EVENT} ->> 'id') = ANY(%s::text[])))"
+)
+
 
 def _as_names(value: Any) -> tuple[str, ...]:
     """`about_entities`/`aboutEntities` as a tuple of names, whatever shape.
@@ -3351,6 +3435,8 @@ def _as_names(value: Any) -> tuple[str, ...]:
 def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
                       target: str | None = None,
                       target_id: str | None = None,
+                      targets: Any = None,
+                      target_ids: Any = None,
                       limit: int | None = None) -> tuple[LifecycleEvent, ...]:
     """The record's lifecycle rows as fold inputs, ordered by `seq`.
 
@@ -3360,6 +3446,17 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     they are OR-ed by the SQL, and a caller that holds both must pass both or the
     single-row fold disagrees with the rebuild (#9974 — a `restatus` names its
     target by id only).
+
+    ``targets`` / ``target_ids`` are the BATCH spelling (#16472): a whole key
+    set's names and ids, folded in ONE read through
+    :data:`_LIFECYCLE_EVENTS_FOR_BATCH_SQL` instead of one
+    ``_LIFECYCLE_EVENTS_FOR_ONE_SQL`` round-trip per key. When either is given
+    they are deduped and filtered to non-empty strings; if the deduped set is
+    empty on BOTH axes the function returns ``()`` without touching the cursor
+    (an empty batch cannot name any event). The single-row ``target``/``target_id``
+    pair and the batch pair are mutually exclusive in practice — a caller passes
+    one or the other — and the batch arm takes precedence when ``targets`` or
+    ``target_ids`` is set.
 
     ``limit`` is a ROW bound for a caller that cannot afford the whole stream
     (`record_vector._folded_terminal_keys`, whose prefetch runs an uncancellable
@@ -3379,11 +3476,31 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     # parameters are byte-identical to what every pre-existing caller already
     # sends, so this bound cannot change an unbounded read's plan or pin.
     tail = "" if limit is None else " LIMIT %s"
-    if target is None and target_id is None:
+    if targets is not None or target_ids is not None:
+        t_names = list(dict.fromkeys(
+            t for t in (targets or ()) if isinstance(t, str) and t))
+        t_ids = list(dict.fromkeys(
+            t for t in (target_ids or ()) if isinstance(t, str) and t))
+        if not t_names and not t_ids:
+            return ()
+        # ⛔ The three NAME arms are three DISTINCT parameters (one per
+        # placeholder) — they all carry the same list, bound once per arm.
+        # ⛔ LISTS, not tuples: psycopg2 adapts a Python list to a Postgres
+        # array (`ARRAY[...]`) for `= ANY(%s)` and `?| %s::text[]`, while a
+        # tuple adapts to a composite `ROW(...)` — which `::text[]` cannot
+        # cast, so a tuple would fail every batch read.
+        # #16224: the SECOND `t_ids` bind serves the `targetObjectId` arm
+        # (same stable-key coordinate as the id arm).
+        params = (org_id, graph_id, t_names, t_names, t_names, t_ids, t_ids)
+        sql = _LIFECYCLE_EVENTS_FOR_BATCH_SQL + " ORDER BY seq" + tail
+    elif target is None and target_id is None:
         params: tuple[Any, ...] = (org_id, graph_id)
         sql = _LIFECYCLE_EVENTS_SQL + " ORDER BY seq" + tail
     else:
-        params = (org_id, graph_id, target, target, target, target_id)
+        # #16224: the trailing `target_id` bind serves the id clause AND the
+        # targetObjectId clause (same stable key coordinate).
+        params = (org_id, graph_id, target, target, target, target_id,
+                  target_id)
         sql = _LIFECYCLE_EVENTS_FOR_ONE_SQL + " ORDER BY seq" + tail
     rows = _rows(cur, sql, params if limit is None else (*params, int(limit)))
     # ⛔ THE TRUNCATION WITNESS IS TAKEN HERE, ON THE RAW ROWS, AND NOWHERE ELSE.
@@ -3480,6 +3597,13 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
             # (review P2, same reader).
             about_names=(_as_names(row.get("about_entities"))
                          or _as_names(row.get("about_entities_camel"))),
+            # #16224: the carried stable Object id — present only on records a
+            # newer producer minted. NULL here keeps the name-keyed fold below.
+            target_object_id=(
+                row.get("target_object_id")
+                if isinstance(row.get("target_object_id"), str)
+                and row.get("target_object_id")
+                else None),
         ))
     out.sort(key=lambda e: e.seq)
     return tuple(out)
@@ -3488,6 +3612,8 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
 def read_lifecycle_events(conn: Any, *, org_id: str, graph_id: str,
                           target: str | None = None,
                           target_id: str | None = None,
+                          targets: Sequence[str] | None = None,
+                          target_ids: Sequence[str] | None = None,
                           limit: int | None = None) -> tuple[LifecycleEvent, ...]:
     """The record's event stream as fold inputs, for one tenant scope.
 
@@ -3502,19 +3628,22 @@ def read_lifecycle_events(conn: Any, *, org_id: str, graph_id: str,
     :func:`_lifecycle_events` for why the witness is the row count and not the
     number of events returned.
 
-    ⚠️ What that buys is bounded, and it is not "avoids a scan": the predicate
-    is on `payload` expressions, while the table's only index is
-    `idx_journal_event_node (org_id, graph_id, node_label, node_key)`
-    (`20261012000001_record_event_stream.sql:141`) — keyed on the event's OWN
-    subject, not on the Objects it names. The narrowing therefore filters rows
-    AFTER the scope scan; it narrows the Python fold, not the read. Worth
-    saying plainly because the cheaper-sounding claim invites the next reader
-    to raise the single-row `LIMIT` or drop the predicate believing either is
-    an index win.
+    ⚠️ What that buys is bounded, and it is not "avoids a scan": the
+    single-row `target`/`target_id` predicate is on `payload` expressions
+    (`@>` / `= %s`) that the partial `journal_event` indexes
+    (`2026121603000{0,1}`) do NOT serve — those match only the BATCH form's
+    `= ANY(%s::text[])` / `?| %s::text[]` arms. The single-row narrowing
+    therefore filters rows AFTER the scope scan (over `idx_journal_event_node`,
+    keyed on the event's OWN subject, not on the Objects it names); it narrows
+    the Python fold, not the read. Worth saying plainly because the
+    cheaper-sounding claim invites the next reader to raise the single-row
+    `LIMIT` or drop the predicate believing either is an index win.
     """
     cur = _rp.scope_connection(conn, org_id)
     return _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,
-                             target=target, target_id=target_id, limit=limit)
+                             target=target, target_id=target_id,
+                             targets=targets, target_ids=target_ids,
+                             limit=limit)
 
 
 def _lifecycle_index():
@@ -3611,12 +3740,102 @@ def apply_event_stream_folds(
         return nodes_t
     by_target: dict[str, list[LifecycleEvent]] = {}
     by_id: dict[str, list[LifecycleEvent]] = {}
+    # #16224: connector events that carry a stable Object id fold by THAT id,
+    # never by their display name (a same-named manual `pm:issue` shares the
+    # name and must stay untouched). Distinct from `by_id` (state ops + birth,
+    # label-matched) — this coordinate is an EventRecorded's own target id.
+    by_object_id: dict[str, list[LifecycleEvent]] = {}
+    # #16224: how many Objects hold each display name in the node set this
+    # fold is given. A LEGACY connector event (no `targetObjectId`) is keyed by
+    # name; a name held by more than one LIVE Object is ambiguous, and the
+    # replay refuses to fold it rather than folding every carrier (the live
+    # fold's `resolve_fold_name` refuses too). Count only LIVE Object carriers,
+    # matching the live resolver's `resolve_fold_name` — whose predicate is
+    # `live._terminal_excluded('n.status')`, i.e. terminal status words, the
+    # legacy `outdated` flag, AND the position axis (`isClosed` / a terminal
+    # `pipelineSlot`). Counting dead carriers too would make the replay refuse
+    # a name the live fold resolves — a live/replay split. `object_keys` still
+    # includes every Object (the stale-id existence test is ANY-status, like
+    # `_object_id_exists`).
+    from tortoise.live import (
+        TERMINAL_EXCLUDED_STATUSES,
+        TERMINAL_STAGE_SLOT,
+    )
+    from tortoise.status_folds import builtin_fold_reopens
+
+    def _object_is_live(node: Any) -> bool:
+        """Mirror `live._terminal_excluded('n.status')` exactly.
+
+        The Cypher predicate compares `coalesce(n.isClosed, false) = false`
+        under FalkorDB's strict types, where a stored `0`, `0.0` or `""` is
+        NOT boolean false (it drops the row — see `live.py`'s measured table).
+        So a flag is live ONLY when absent (`None`) or exactly boolean `False`;
+        `live.is_terminal_status`'s Python `bool()` would wrongly read `0`/`""`
+        as live and split the two doors (`#14671`).
+        """
+        props = node.props
+        status = props.get("status")
+        if isinstance(status, str) and status in TERMINAL_EXCLUDED_STATUSES:
+            return False
+        outdated = props.get("outdated")
+        if outdated is not None and outdated is not False:
+            return False
+        is_closed = props.get("isClosed")
+        if is_closed is not None and is_closed is not False:
+            return False
+        slot = props.get("pipelineSlot")
+        return not (isinstance(slot, str) and slot == TERMINAL_STAGE_SLOT)
+
+    object_name_counts: dict[str, int] = {}
+    object_name_all_counts: dict[str, int] = {}
+    object_keys: set[str] = set()
+    for _node in nodes_t:
+        if _node.label == "Object":
+            if isinstance(_node.key, str):
+                object_keys.add(_node.key)
+            _nm = _node.props.get("name")
+            if isinstance(_nm, str) and _nm:
+                object_name_all_counts[_nm] = (
+                    object_name_all_counts.get(_nm, 0) + 1)
+                if _object_is_live(_node):
+                    object_name_counts[_nm] = (
+                        object_name_counts.get(_nm, 0) + 1)
     for event in sorted(events, key=lambda e: e.seq):
-        for name, _explicit in event.targets():
-            by_target.setdefault(name, []).append(event)
+        # #16224: the live fold honours a carried `targetObjectId` ONLY when
+        # that Object exists (`_object_id_exists`) and falls back to name
+        # resolution when it is stale. Mirror that here: an id present in the
+        # population is pinned to that id; a stale id falls back to the
+        # name-keyed path (with the same ambiguity refusal).
+        _id_pinned = (event.target_object_id is not None
+                      and event.target_object_id in object_keys)
+        if _id_pinned:
+            by_object_id.setdefault(event.target_object_id, []).append(event)
+            # `about_entities` stay loose by-name mentions (the live fold's
+            # `about_names` arm folds them by name); only the explicit `object`
+            # is pinned to the stable id. Live `_targets()` skips `about ==
+            # name` (`entities.py::_fold_object_status`), so a repeated name
+            # must not hand the event to a same-named manual carrier.
+            for _about in event.about_names:
+                # Mirror `LifecycleEvent.targets()`: a mention equal to the
+                # event's own declared `object` is already the explicit target,
+                # so admitting it here too would fold that node twice (or fold
+                # a same-named node the live `_targets()` deliberately skips).
+                if isinstance(_about, str) and _about \
+                        and _about != event.object_name \
+                        and object_name_counts.get(_about, 0) == 1:
+                    by_target.setdefault(_about, []).append(event)
+        else:
+            _reopens = builtin_fold_reopens(event.event_kind)
+            for name, _explicit in event.targets():
+                _live = object_name_counts.get(name, 0)
+                _all = object_name_all_counts.get(name, 0)
+                _resolvable = (_live == 1) or (
+                    _explicit and _reopens and _live == 0 and _all == 1)
+                if _resolvable:
+                    by_target.setdefault(name, []).append(event)
         if event.target_id:
             by_id.setdefault(event.target_id, []).append(event)
-    if not by_target and not by_id:
+    if not by_target and not by_id and not by_object_id:
         return nodes_t
 
     if index is None:
@@ -3626,7 +3845,6 @@ def apply_event_stream_folds(
         BUILTIN_CONNECTOR_PIPELINE,
         BUILTIN_CONNECTOR_PIPELINE_KEY,
         FOLD_AXIS_STAGE,
-        builtin_fold_reopens,
         builtin_fold_stage,
     )
 
@@ -3639,6 +3857,23 @@ def apply_event_stream_folds(
         current = node.props.get("status")
         name = node.props.get("name")
         events_for = by_target.get(name) if isinstance(name, str) else None
+        # #16224: a legacy name-keyed event resolves only LIVE carriers (the
+        # live `resolve_fold_name` excludes terminal holders), so a non-live
+        # Object — terminal by status, outdated, isClosed, or a terminal
+        # pipeline slot — must not receive the name-keyed list. Explicit
+        # id-coordinated events (by_id_for / by_object_id_for) remain
+        # addressable regardless of terminal state.
+        if node.label == "Object" and not _object_is_live(node):
+            # A non-live carrier keeps only a REOPENING name-keyed event and
+            # only when it is the sole registered carrier (the live
+            # `_reopen_targets_closed` arm). Every other name-keyed fold folds
+            # live holders only.
+            _all = (object_name_all_counts.get(name, 0)
+                    if isinstance(name, str) else 0)
+            events_for = tuple(
+                e for e in (events_for or ())
+                if _all == 1 and builtin_fold_reopens(e.event_kind)
+            ) or None
         # #9974: the id-keyed half — an explicit `restatus` names its target by the
         # stable id (`MATCH (n:$label {id:$rid}) SET n += $state`), and so does a
         # CREATION record (its snapshot key is the `id`) — not by name —
@@ -3657,10 +3892,18 @@ def apply_event_stream_folds(
                   if e.target_label == node.label)
             if isinstance(node.key, str) else ()
         )
-        if not events_for and not by_id_for:
+        # #16224: the id-pinned connector coordinate — no label test, because
+        # `target_object_id` is an Object id carried by an EventRecorded and the
+        # connector leg below is `:Object`-only.
+        by_object_id_for = (
+            tuple(by_object_id.get(node.key, ()))
+            if isinstance(node.key, str) else ()
+        )
+        if not events_for and not by_id_for and not by_object_id_for:
             out.append(node)
             continue
-        evs = sorted(list(events_for or ()) + list(by_id_for),
+        evs = sorted(list(events_for or ()) + list(by_id_for)
+                     + list(by_object_id_for),
                      key=lambda e: e.seq)
         # The record can carry ONE terminal value of its own (`superseded`, from
         # DERIVED_FROM_RECORD's carriers), and a supersession beats any stream
@@ -3935,7 +4178,19 @@ def apply_event_stream_folds(
                         continue
                     if not _is_terminal_object_word(status):
                         status = fold_target.target
-            if event.object_name == name:
+            # #16224: an id-pinned connector event folds THIS node when its
+            # carried stable id names it — even when the display name differs,
+            # and never when only the name matches (the name is no longer the
+            # coordinate for an id-pinned event). A legacy event (no carried
+            # id) OR a stale one (its id names no Object in the population)
+            # stays name-keyed; `by_target` already refused an ambiguous name,
+            # so reaching here means this name names exactly one Object.
+            if (event.target_object_id is not None
+                    and event.target_object_id in object_keys):
+                _connector_match = (event.target_object_id == node.key)
+            else:
+                _connector_match = (event.object_name == name)
+            if _connector_match:
                 builtin_stage = builtin_fold_stage(event.event_kind)
                 # The same STATUS-terminal latch the live built-in arm applies
                 # (`entities.py::_fold_object_status`: a terminal stored word
@@ -3977,6 +4232,315 @@ def _explicit_type_pins(row: Mapping[str, Any]) -> dict[str, str]:
         for axis in ("kind", "genre")
         if row.get(f"_skos_{axis}_auto") is False and row.get(f"{axis}_concept_id")
     }
+
+
+def _session_binding_pins(
+    cur: Any, org_id: str, graph_id: str, present_sessions: set[str],
+) -> tuple[tuple[Mapping[str, Any], ...], tuple[Mapping[str, Any], ...]]:
+    """Build graph retry markers from Session bindings and journal history.
+
+    A restored graph must still know which Session deliveries were already
+    applied, which Sessions were deleted, and how far their delivery order got,
+    so a later retry cannot revive a deleted Session or mutate a replacement.
+    """
+    from tortoise.source_identity import (
+        session_delivery_binding_tokens,
+        session_delivery_tokens,
+        session_digest_is_undated,
+        session_edit_identity,
+    )
+
+    delivery_pins: dict[str, Mapping[str, Any]] = {}
+    latest: dict[str, dict[str, Any]] = {}
+    latest_applied: dict[str, dict[str, Any]] = {}
+    refused_seqs: set[int] = set()
+    unpositioned_applied: set[str] = set()
+    has_binding_latest: set[str] = set()
+    max_seq: dict[str, int] = {}
+
+    pin_order: dict[str, tuple[int, int]] = {}
+
+    def _prefer_pin(
+        token: str, candidate: Mapping[str, Any], order: tuple[int, int],
+    ) -> None:
+        existing = delivery_pins.get(token)
+        if existing is None:
+            delivery_pins[token] = candidate
+            pin_order[token] = order
+            return
+        existing_applied, candidate_applied = (
+            bool(existing.get("applied")), bool(candidate.get("applied")))
+        if candidate_applied != existing_applied:
+            if candidate_applied:
+                delivery_pins[token] = candidate
+                pin_order[token] = order
+            return
+        if order > pin_order[token]:
+            delivery_pins[token] = candidate
+            pin_order[token] = order
+
+    conn = getattr(cur, "connection", None)
+    use_savepoint = conn is not None and not getattr(conn, "autocommit", False)
+    if use_savepoint:
+        cur.execute("SAVEPOINT session_binding_pins")
+    try:
+        rows = _rows(
+            cur,
+            # `ordinal` records insertion order across positioned and
+            # unpositioned deliveries (see the binding migration), so a later
+            # unpositioned/numbered fold determines the restored state.
+            "SELECT edit_key, digest, session_id, kind, seq, applied, ordinal "
+            "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s "
+            "ORDER BY ordinal",
+            (org_id, graph_id),
+        )
+    except Exception as exc:  # noqa: BLE001, RUF100
+        # A pre-migration container may not carry the Slice 2 table yet; the
+        # reader must still serve a record view built before it existed.
+        if getattr(exc, "pgcode", None) != "42P01" and type(exc).__name__ != "UndefinedTable":
+            raise
+        if use_savepoint:
+            cur.execute("ROLLBACK TO SAVEPOINT session_binding_pins")
+            cur.execute("RELEASE SAVEPOINT session_binding_pins")
+        return (), ()
+    if use_savepoint:
+        cur.execute("RELEASE SAVEPOINT session_binding_pins")
+    positioned_digests = {
+        row["digest"] for row in rows
+        if isinstance(row, Mapping) and row.get("digest")
+        and row.get("applied") and row.get("seq") is not None
+    }
+    bound_seqs: set[int] = set()
+    main_digests: dict[tuple[str, int], str] = {}
+    main_orders: dict[tuple[str, int], int] = {}
+    for row in rows:
+        if not isinstance(row, Mapping) or not row.get("digest") or not row.get("session_id"):
+            continue
+        sid = row["session_id"]
+        seq = row.get("seq")
+        applied = bool(row.get("applied"))
+        if seq is not None and not applied:
+            refused_seqs.add(int(seq))
+        is_main_positioned = (
+            seq is not None and row.get("edit_key") == f"seq:{int(seq)}")
+        ordinal_value = row.get("ordinal")
+        ordinal_value = int(ordinal_value) if ordinal_value is not None else 0
+        if is_main_positioned:
+            bound_seqs.add(int(seq))
+            main_digests[(sid, int(seq))] = row["digest"]
+            main_orders[(sid, int(seq))] = ordinal_value
+        # An allocated delivery also writes a seq-NULL receipt row
+        # (``edit_key == digest``) beside its positioned copy; only a genuine
+        # unpositioned delivery has no positioned binding for that digest.
+        is_unpositioned = (
+            applied and seq is None and row.get("edit_key") == row["digest"]
+            and row["digest"] not in positioned_digests)
+        if is_unpositioned:
+            unpositioned_applied.add(sid)
+        # `ordinal` records application order across positioned and
+        # unpositioned deliveries: an unpositioned delivery is NOT older just
+        # because it carries no journal seq, and two unpositioned deliveries
+        # of one session are not ordered by their hash-shaped edit_key.
+        if applied and (is_main_positioned or is_unpositioned):
+            current = latest_applied.get(sid)
+            if current is None or ordinal_value >= current["ordinal"]:
+                latest_applied[sid] = {
+                    "ordinal": ordinal_value,
+                    "seq": int(seq) if is_main_positioned else None,
+                    "digest": row["digest"],
+                    "unpositioned": is_unpositioned,
+                }
+        for token_digest in session_delivery_binding_tokens(row["digest"]):
+            token = "skos:SessionDelivery:" + token_digest
+            candidate = {
+                "key": token,
+                "session": sid,
+                "kind": row.get("kind"),
+                "seq": None if seq is None else int(seq) - 1,
+                "applied": row.get("applied"),
+                "journal_only": False,
+            }
+            _prefer_pin(token, candidate, (1, ordinal_value))
+        if applied and (is_main_positioned or is_unpositioned):
+            has_binding_latest.add(sid)
+        if applied and is_main_positioned:
+            seq_value = int(seq)
+            if sid not in latest or seq_value >= latest[sid]["seq"]:
+                latest[sid] = {"seq": seq_value, "digest": row["digest"],
+                               "kind": row.get("kind"), "positioned": True}
+            max_seq[sid] = max(max_seq.get(sid, 0), seq_value)
+    history = _rows(
+        cur,
+        "SELECT seq, event_type, recorded_at, payload FROM public.journal_event "
+        "WHERE org_id = %s AND graph_id = %s "
+        "AND event_type IN ('SessionRecorded', 'SessionDeleted') ORDER BY seq",
+        (org_id, graph_id),
+    )
+    seen_deliveries: set[tuple[Any, ...]] = set()
+    for row in history:
+        if not isinstance(row, Mapping) or not row.get("payload"):
+            continue
+        sid = (row["payload"] or {}).get("id")
+        if not isinstance(sid, str) or not sid:
+            continue
+        seq = row.get("seq")
+        delivery_key = (
+            row.get("event_type"),
+            json.dumps(row.get("payload"), sort_keys=True, separators=(",", ":")),
+            row.get("recorded_at"),
+        )
+        if seq is not None and int(seq) in refused_seqs:
+            # A refused delivery's journal row is evidence of the refusal,
+            # not a state watermark: advancing the restored pin to it would
+            # make the graph skip the delivery that DID apply. Remember its
+            # identity so a later repeat of the same refused row is skipped.
+            seen_deliveries.add(delivery_key)
+            continue
+        if delivery_key in seen_deliveries:
+            # A repeated journal delivery is a retry, not newer state; when
+            # bindings are absent it must not inflate the restored watermark.
+            continue
+        seen_deliveries.add(delivery_key)
+        event = dict(row["payload"], type=row.get("event_type"))
+        recorded_at = row.get("recorded_at")
+        if recorded_at is not None:
+            event.setdefault("ts", recorded_at.isoformat())
+        identity = session_edit_identity(event)
+        tokens = session_delivery_tokens(identity)
+        bound_digest = (main_digests.get((sid, int(seq)))
+                        if seq is not None else None)
+        if (identity.undated_alias not in tokens
+                and (bound_digest is None
+                     or session_digest_is_undated(bound_digest))):
+            # The live mark records the payload-only alias only for undated
+            # deliveries; mirror that on restore (an unbound upgrade row is
+            # ambiguous, so keep the alias there).
+            tokens.append(identity.undated_alias)
+        kind = "recorded" if row.get("event_type") == "SessionRecorded" else "deleted"
+        # A journal row with no binding at its position is a pre-binding
+        # (upgrade) delivery: its markers carry only the journal spelling, so
+        # an identified lookup may consult them as retry evidence.
+        journal_only = not (seq is not None and int(seq) in bound_seqs)
+        for token_digest in tokens:
+            token = "skos:SessionDelivery:" + token_digest
+            candidate = {
+                "key": token, "session": sid, "kind": kind,
+                "seq": None if seq is None else int(seq) - 1, "applied": True,
+                "journal_only": journal_only,
+            }
+            if seq is None:
+                journal_order = (0, 0)
+            elif int(seq) in bound_seqs:
+                journal_order = (1, main_orders.get(
+                    (sid, int(seq)), 0))
+            else:
+                journal_order = (0, int(seq))
+            _prefer_pin(token, candidate, journal_order)
+        if seq is not None:
+            # The numbered watermark survives an unpositioned fold in the live
+            # graph, so restore it from accepted journal rows even when a
+            # binding exists for the session.
+            max_seq[sid] = max(max_seq.get(sid, 0), int(seq))
+        if (seq is not None and sid not in has_binding_latest
+                and (sid not in latest
+                     or int(seq) > int(latest[sid].get("seq") or 0))):
+            hist_digest = main_digests.get((sid, int(seq)), identity.digest)
+            latest[sid] = {"seq": int(seq), "digest": hist_digest,
+                           "kind": kind, "positioned": True}
+    states: dict[str, Mapping[str, Any]] = {}
+    for sid in (set(latest) | set(latest_applied) | set(unpositioned_applied)
+                | present_sessions):
+        info = latest.get(sid, {})
+        state_kind = "recorded" if sid in present_sessions else "deleted"
+        token = "skos:SessionState:" + sid
+        props: dict[str, Any] = {
+            "key": token,
+            "state": state_kind,
+        }
+        if info.get("seq") is not None:
+            props["seq"] = int(info["seq"]) - 1
+        elif sid in max_seq:
+            # An unpositioned fold is the latest state but the live graph
+            # retains the last numbered seq watermark across it.
+            props["seq"] = int(max_seq[sid]) - 1
+        digest_val = info.get("digest")
+        positioned: bool | None = None
+        best = latest_applied.get(sid)
+        if best is not None:
+            digest_val = best["digest"]
+            positioned = not best["unpositioned"]
+        elif sid in unpositioned_applied:
+            positioned = False
+        elif info.get("seq") is not None:
+            positioned = True
+        if digest_val:
+            props["digest"] = digest_val
+        if positioned is not None:
+            props["positioned"] = positioned
+        if sid in unpositioned_applied:
+            props["unpositioned_seen"] = True
+        states[token] = props
+    return tuple(delivery_pins.values()), tuple(states.values())
+
+
+def _source_edit_bindings(rows: Iterable[Mapping[str, Any]]) -> dict[str, str | None]:
+    """Project numbered edits into the graph's unnumbered retry namespace.
+
+    If identical input at distinct positions named different owners, a
+    subsequent delivery without an ordinal cannot safely select either.
+    """
+    bindings: dict[str, str | None] = {}
+    owners: set[str] = set()
+    for row in rows:
+        key = "skos:SourceEdit:" + row["digest"]
+        owner = row["owner_id"]
+        if owner:
+            owners.add(owner)
+        if bindings.setdefault(key, owner) != owner:
+            bindings[key] = None
+    # A conflicted digest cannot select an owner, but both IDs must stay
+    # reserved even if neither has another binding or a surviving Source.
+    for retired in sorted(owners.difference(bindings.values())):
+        bindings["skos:SourceEdit:reserved:" + retired] = retired
+    return bindings
+
+
+def _restore_source_history(
+    cur: Any, org_id: str, graph_id: str, source_edits: dict[str, str | None],
+) -> None:
+    """Restore issued decisions and refuse unidentifiable pre-binding edits."""
+    from tortoise.source_identity import _is_source_delivery, source_edit_identity
+
+    for row in _rows(
+        cur, "SELECT j.seq, j.event_type, j.recorded_at, j.payload, b.edit_key, b.owner_id "
+        "FROM public.journal_event j LEFT JOIN public.source_edit_binding b "
+        "ON b.org_id = j.org_id AND b.graph_id = j.graph_id AND b.edit_key = 'seq:' || j.seq "
+        "WHERE j.org_id = %s AND j.graph_id = %s AND (j.event_type IN ('SourceCreated', 'SourceVersioned') "
+        "OR (j.event_type IN ('EntityMutated', 'EntityKindSet') "
+        "AND (j.payload->'_source_id_bound') IS DISTINCT FROM 'true'::jsonb "
+        "AND 'Source' IN (j.payload->>'entity_label', j.payload->>'entityLabel', j.payload->>'label')))",
+        (org_id, graph_id),
+    ):
+        registration = row["event_type"] in ("SourceCreated", "SourceVersioned")
+        event = dict(row["payload"], type=row["event_type"])
+        # SQL narrows the scan. The writer decides precedence and truthiness.
+        if not _is_source_delivery(event):
+            continue
+        dated = dict(event, ts=row["recorded_at"].isoformat())
+        identity = source_edit_identity(dated, registration=registration)
+        alias = identity.digest
+        key = "skos:SourceEdit:" + alias
+        # A trusted ordinal belongs to the payload, even when the
+        # journal added a timestamp or stripped the original event ID.
+        # A pre-binding gap cannot provide evidence for a recovered ID.
+        token = "missing" if row["edit_key"] is None else "position"
+        source_edits[f"skos:SourceEdit:{identity.prefix}{token}:{row['seq'] - 1}"] = row["owner_id"]
+        if row["edit_key"] is None:
+            # The journal drops event IDs and generates missing timestamps.
+            # Without an original decision neither form identifies an owner.
+            source_edits[key] = None
+            source_edits["skos:SourceEdit:legacy:" + alias] = None
+            source_edits["skos:SourceEdit:legacy:" + identity.undated_alias] = None
 
 
 def read_record_view(conn: Any, *, org_id: str, graph_id: str,
@@ -4092,7 +4656,24 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
         r for r in skos["relations"]
         if r.get("src_label") == "Concept" or r.get("src_label") in labels_t
     )
+    source_edits = {}
+    if "Source" in labels_t:
+        source_edits = _source_edit_bindings(_rows(
+            cur, "SELECT digest, owner_id FROM public.source_edit_binding WHERE org_id = %s AND graph_id = %s",
+            (org_id, graph_id),
+        ))
+        _restore_source_history(cur, org_id, graph_id, source_edits)
+    session_delivery_pins: tuple[Mapping[str, Any], ...] = ()
+    session_state_pins: tuple[Mapping[str, Any], ...] = ()
+    if "Session" in labels_t:
+        present_sessions = {node.key for node in nodes if node.label == "Session"}
+        session_delivery_pins, session_state_pins = _session_binding_pins(
+            cur, org_id, graph_id, present_sessions,
+        )
     return RecordView(
+        source_edits=source_edits,
+        session_delivery_pins=session_delivery_pins,
+        session_state_pins=session_state_pins,
         nodes=apply_event_stream_folds(nodes, events),
         relations=tuple(relations),
         lifecycle_events=events,
@@ -4172,6 +4753,17 @@ def stored_vector_props() -> frozenset[str]:
     return STORED_VECTOR_PROPS
 
 
+def _source_recovery_props(props: Mapping[str, Any]) -> dict[str, str]:
+    """Current Source identity and types, independent of explicit assignments."""
+    return {
+        field: props[prop] for field, prop in (
+            ("sourceUrl", "url"), ("sourceCanonicalUrl", "canonicalUrl"),
+            ("sourceKind", "sourceKind"), ("sourceDocumentKind", "documentKind"),
+            ("sourceKindId", "kindConceptId"), ("sourceGenreId", "genreConceptId"),
+        ) if props.get(prop) is not None
+    }
+
+
 def node_statement(node: RecordNode) -> Statement:
     """Materialize ONE node — `MERGE` by the contract key, `SET` the record.
 
@@ -4231,6 +4823,12 @@ def node_statement(node: RecordNode) -> Statement:
         # a value the same statement withheld. A node that never had a vector
         # (`dropped` empty) keeps the marker exactly as before.
         props[VERBATIM_MARKER] = True
+    if node.label == "Source":
+        # Restore ownership in the node write, without a second round trip
+        # per Source. Explicit assignments are applied separately.
+        params["recovery"] = _source_recovery_props(props)
+        params["pinKey"] = f"skos:Source:{node.key}"
+        cypher += " WITH n MERGE (p:Meta {key:$pinKey}) SET p += $recovery"
     return Statement(cypher=cypher, params=params, dropped_vectors=dropped)
 
 
@@ -4578,3 +5176,240 @@ def declaration_is_sound(record_keys: Iterable[tuple[str, str]],
 def write_declaration(g: Any, declaration: ResidencyDeclaration) -> None:
     """Write the known-hot set — ONE declaration format (reused from #7952)."""
     declare_residency(g, declaration)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Shared SKOS node & taxonomy-edge canonicalization (#16503)
+# ════════════════════════════════════════════════════════════════════════════
+
+#: SKOS node labels materialized alongside ``NODE_TABLES`` (#15781, #16503).
+SKOS_NODE_LABELS: tuple[str, ...] = ("ConceptScheme", "Concept")
+
+#: All SKOS taxonomy relationship types verified across Postgres/FalkorDB/journal.
+SKOS_TAXONOMY_REL_TYPES: tuple[str, ...] = (
+    "TAGGED", "HAS_KIND", "HAS_GENRE", "BROADER", "RELATED", "EXACT_MATCH",
+)
+SKOS_ENTITY_CONCEPT_REL_TYPES: frozenset[str] = frozenset({
+    "TAGGED", "HAS_KIND", "HAS_GENRE",
+})
+SKOS_CONCEPT_CONCEPT_REL_TYPES: frozenset[str] = frozenset({
+    "BROADER", "RELATED", "EXACT_MATCH",
+})
+SKOS_ENTITY_LABELS: frozenset[str] = frozenset({
+    "Point", "Object", "Subject", "Event", "Source",
+})
+
+#: Canonical FalkorDB property names placed for ``:ConceptScheme`` and ``:Concept``.
+SKOS_CONCEPT_SCHEME_PROPS: frozenset[str] = frozenset({
+    "id", "slug", "role", "governanceMode", "title", "description",
+})
+SKOS_CONCEPT_PROPS: frozenset[str] = frozenset({
+    "id", "schemeId", "schemeRole", "slug", "prefLabel", "altLabels",
+    "status", "origin", "packId", "definition", "scopeNote",
+    "behaviorJson", "supersededBy",
+})
+
+_SKOS_EDGE_STRIP_KEYS: frozenset[str] = frozenset({
+    *_rp.JOURNAL_ENVELOPE_KEYS,
+    "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
+    "rel_type", "edge_type", "relType", "props",
+    "actor_user_id", "agent_id", "recorded_by", "recording_context",
+    "cache_tier", "embedding_width", "contains_session",
+    "embedding",
+})
+
+
+def normalize_skos_alt_labels(raw: Any) -> list[str]:
+    """Normalize SKOS ``altLabels`` (JSON string / list / scalar) matching ``_upsert_concept``."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                return [stripped]
+            if isinstance(parsed, list):
+                raw = parsed
+            else:
+                return [stripped]
+        else:
+            return [stripped]
+    if isinstance(raw, (list, tuple)):
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in raw:
+            if isinstance(item, str):
+                s = item.strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    out.append(s)
+        return out
+    return []
+
+
+def _canonical_behavior_json(raw: Mapping[str, Any]) -> str | None:
+    """Canonical ``behaviorJson`` string matching ``entities.py::_upsert_concept``."""
+    if "behaviorJson" in raw and raw["behaviorJson"] is not None:
+        val = raw["behaviorJson"]
+        if isinstance(val, Mapping):
+            return json.dumps(dict(val), sort_keys=True) if val else None
+        if isinstance(val, str):
+            stripped = val.strip()
+            if not stripped:
+                return None
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                return stripped
+            if isinstance(parsed, Mapping):
+                return json.dumps(dict(parsed), sort_keys=True) if parsed else None
+            return stripped
+    beh = raw.get("behavior")
+    if isinstance(beh, str):
+        stripped = beh.strip()
+        if not stripped:
+            return None
+        try:
+            beh = json.loads(stripped)
+        except Exception:
+            return stripped
+    if isinstance(beh, Mapping) and beh:
+        return json.dumps(dict(beh), sort_keys=True)
+    return None
+
+
+def canonical_concept_scheme_props(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Canonical ``:ConceptScheme`` property map (Postgres ↔ FalkorDB ↔ journal)."""
+    from .ids import deterministic_scheme_id
+
+    slug = raw.get("slug")
+    sid = raw.get("id")
+    if not sid and isinstance(slug, str) and slug.strip():
+        sid = deterministic_scheme_id(slug)
+    role = raw.get("role") or "topic"
+    gov = raw.get("governanceMode") or raw.get("governance_mode") or "open"
+    title = raw.get("title") or slug
+    desc = raw.get("description")
+    out: dict[str, Any] = {
+        "id": sid,
+        "slug": slug,
+        "role": role,
+        "governanceMode": gov,
+        "title": title,
+        "description": desc,
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def canonical_concept_props(
+    raw: Mapping[str, Any],
+    *,
+    scheme_roles: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Canonical ``:Concept`` property map (Postgres ↔ FalkorDB ↔ journal).
+
+    Matches ``entities.py::_upsert_concept``: omits ``None`` values, omits empty
+    ``behavior``, never includes ``embedding`` / ``embedding_vec``, and resolves
+    ``schemeRole`` from *scheme_roles* when omitted on a Postgres ``concept`` row.
+    """
+    from .ids import concept_id_for_origin
+
+    scheme_id = raw.get("schemeId") if "schemeId" in raw else raw.get("scheme_id")
+    slug = raw.get("slug")
+    origin = raw.get("origin") or "runtime"
+    scheme_slug = raw.get("schemeSlug") or raw.get("scheme_slug") or ""
+    cid = raw.get("id") or raw.get("node_key")
+    if not cid and isinstance(slug, str) and slug.strip() and isinstance(scheme_slug, str) and scheme_slug.strip():
+        cid = concept_id_for_origin(str(origin), str(scheme_slug), slug)
+    pref_label = raw.get("prefLabel") or raw.get("pref_label") or slug
+    scheme_role = raw.get("schemeRole") or raw.get("scheme_role")
+    if not scheme_role and scheme_roles and scheme_id is not None:
+        scheme_role = scheme_roles.get(str(scheme_id))
+    if not scheme_role:
+        scheme_role = "topic"
+
+    raw_alts = raw.get("altLabels") if "altLabels" in raw else raw.get("alt_labels")
+    alt_labels = normalize_skos_alt_labels(raw_alts)
+    status = raw.get("status") or "live"
+    pack_id = raw.get("packId") or raw.get("pack_id") or None
+    definition = raw.get("definition")
+    scope_note = raw.get("scopeNote") or raw.get("scope_note") or None
+    if scope_note is None:
+        tail = raw.get("props")
+        if isinstance(tail, str):
+            try:
+                tail = json.loads(tail)
+            except Exception:
+                tail = None
+        if isinstance(tail, Mapping):
+            scope_note = tail.get("scope_note") or tail.get("scopeNote") or None
+    behavior_json = _canonical_behavior_json(raw)
+    superseded_by = raw.get("supersededBy") if "supersededBy" in raw else raw.get("superseded_by")
+
+    out: dict[str, Any] = {
+        "id": cid,
+        "schemeId": scheme_id,
+        "schemeRole": scheme_role,
+        "slug": slug,
+        "prefLabel": pref_label,
+        "altLabels": alt_labels,
+        "status": status,
+        "origin": origin,
+        "packId": pack_id,
+        "definition": definition,
+        "scopeNote": scope_note,
+        "behaviorJson": behavior_json,
+        "supersededBy": superseded_by,
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def skos_edge_key(
+    rel_type: str,
+    src_label: str,
+    src_key: str,
+    tgt_label: str,
+    tgt_key: str,
+    *,
+    scope: str = "",
+) -> str:
+    """Canonical coordinate for a SKOS taxonomy edge."""
+    return _declared_key(scope, f"{rel_type}:{src_label}:{src_key}->{tgt_label}:{tgt_key}")
+
+
+def _canonical_skos_edge_val(val: Any) -> Any:
+    if isinstance(val, Mapping):
+        return json.dumps(dict(val), sort_keys=True)
+    if isinstance(val, (list, tuple)):
+        if any(isinstance(item, (Mapping, list, tuple, set)) for item in val):
+            return json.dumps(list(val), sort_keys=True)
+        return list(val)
+    return val
+
+
+def canonical_skos_edge_props(
+    rel_type: str,
+    raw_props: Mapping[str, Any] | None,
+    *,
+    extra_strip: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Canonicalize SKOS taxonomy edge properties matching ``_fold_concept_linked`` (#16499)."""
+    if rel_type in SKOS_ENTITY_CONCEPT_REL_TYPES:
+        return {}
+    if not isinstance(raw_props, Mapping):
+        return {}
+    strip = _SKOS_EDGE_STRIP_KEYS | extra_strip
+    out: dict[str, Any] = {}
+    nested = raw_props.get("props")
+    if isinstance(nested, Mapping):
+        for k, v in nested.items():
+            if isinstance(k, str) and k not in strip and v is not None:
+                out[k] = _canonical_skos_edge_val(v)
+    for k, v in raw_props.items():
+        if isinstance(k, str) and k not in strip and v is not None:
+            out[k] = _canonical_skos_edge_val(v)
+    return out

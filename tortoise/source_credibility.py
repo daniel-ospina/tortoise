@@ -46,25 +46,12 @@ TIER_PRIORS: dict[str, tuple[float, float]] = {
 TIER_ORDER: dict[str, int] = {t: i for i, t in enumerate(["T0", "T1", "T2", "T3", "T4"])}
 _TIER_FORM = frozenset(TIER_PRIORS)
 
-# ── Author-as-source weight (#398, owner ruling 2026-10-12) ──────────────────
-# An authored, unsourced assertion is ONE evidence body at the WEAKEST
-# REGISTERED WEIGHT — the same whoever wrote it. The declared credibility word
-# is a validated LABEL: it does not set the claim's strength and it does not
-# vary the weight by author. The word is still a source (it enters the same
-# aggregate as every other source), but every authored word weighs the same.
-#
-# ``AUTHOR_ASSERTION_WEAK_PC`` is that one weight. It equals ``pc_base("T4")``
-# (the weakest rung of the existing T0-T4 ladder) — a REAL, non-zero body:
-# neutral is NOT acceptable, because ``aggregate_prior`` skips non-tier kinds
-# and a claim whose only evidence is an assertion would sit permanently at
-# alpha=1, beta=1 (ignorance) however well reasoned (#398).
-#
-# An ``agentSession`` source follows the same value: weak when the session
-# ORIGINATES the claim, and ZERO when it merely CARRIES a source already
-# attached to the same claim (provenance, not evidence) — detected through the
-# existing ``Source -> Source`` ``references`` relation (Ontology §3.4), never a
-# new mechanism or relation.
-AUTHOR_ASSERTION_WEAK_PC: float = 0.1  # == pc_base("T4"); pinned by test
+# ── Author-as-source weight (#16525, ONTOLOGY v3.47 §5) ──────────────────────
+# Every unsourced claim, entity, decision part, and relevance modifier starts
+# at neutral 50% (Beta(1,1)); an authored credibility word is validated and
+# stored as a label, never inflating an unsourced prior above 50%. Real :Source
+# nodes supply T0–T4 priors through TIER_PRIORS.
+AUTHOR_ASSERTION_WEAK_PC: float = 0.0  # neutral unsourced default (v3.47 §5, #16525)
 
 
 def author_support_pc(value) -> float | None:

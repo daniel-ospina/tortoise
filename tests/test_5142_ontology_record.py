@@ -377,8 +377,13 @@ def _document_source_writers() -> dict[str, str]:
 #: UNIVERSAL, so a NEW writer (or a removed one) is a doc/claim change, not a
 #: silent addition.
 PINNED_DOCUMENT_SOURCE_WRITERS = frozenset({
-    "entities.py::_upsert_document",
+    "edges.py::_mint_source_identity",
+    "edges.py::link_source_to_entity",
     "entities.py::_event_plain_merge",
+    "entities.py::_materialize_connector_source",
+    "entities.py::_restore_source_owner",
+    "entities.py::_upsert_document",
+    "entities.py::_upsert_source",
     "hosted_api.py::_execute_commit_writes",
 })
 
@@ -403,11 +408,13 @@ def test_every_document_source_writer_stamps_source_kind() -> None:
         f"derived={sorted(writers)}"
     )
     for name, src in writers.items():
-        assert "coalesce(s.sourceKind, 'document')" in src, (
-            f"{name} must stamp `sourceKind='document'` on the document :Source "
+        assert "coalesce(s.sourceKind" in src, (
+            f"{name} must stamp `sourceKind` CREATE-only on the document :Source "
             f"— §4.6 marks it REQUIRED on every :Source, the four "
             f"_required_sweep harnesses assert it on every :Source, and #5082 "
-            f"is only closed if every writer agrees (#8525 review)"
+            f"is only closed if every writer agrees (#8525 review). The default "
+            f"value may be 'document' or a parameterized kind; the CREATE-only "
+            f"`coalesce` is the invariant (#16378)"
         )
 
 

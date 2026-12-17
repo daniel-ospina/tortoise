@@ -94,6 +94,31 @@ def test_baseline_exists_and_is_a_frozen_snapshot():
     assert doc["rows"], "the baseline cannot be empty"
 
 
+def test_manifest_has_no_duplicate_keys():
+    """#16468 review P2: a merge resolution resurrected an older `cut_at_commit:` line,
+    leaving the manifest with TWO provenance commits. `yaml.safe_load` is last-wins, so
+    the check read only one of them and stayed green while a strict parser rejects the
+    file and the document records two contradictory cuts."""
+
+    class _UniqueKeyLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_mapping(loader, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise AssertionError(f"duplicate YAML key {key!r} in {MANIFEST}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    _UniqueKeyLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
+    )
+    with MANIFEST.open() as fh:
+        yaml.load(fh, Loader=_UniqueKeyLoader)
+
+
 def test_every_registered_tool_is_in_the_baseline():
     from tortoise.tool_registry import TOOL_REGISTRY
 
@@ -3184,6 +3209,41 @@ def test_the_committed_manifest_header_is_exactly_what_cut_re_emits():
             lineterm="",
         )
     )
+
+
+def _flat_header(text):
+    """Collapse the emitted `# ` comment lines to one wrapped-insensitive string."""
+    return " ".join(
+        " ".join(line.lstrip().lstrip("#").split())
+        for line in text.splitlines()
+    )
+
+
+def test_the_manifest_header_does_not_claim_a_removal_detector_the_population_test_lacks():
+    """The header must not claim the population test detects a removed row (#15154 review).
+
+    The fresh-context review at `b6f536300a` measured that
+    `test_the_two_tables_cover_the_enumerated_population_and_do_not_overlap` asserts the two
+    tables EMPTY first, so its liveness / no-pointer / one-table arms cannot fire and no
+    expected population is enumerated — removing a held-door row leaves that test green.
+    The header had claimed the opposite ("a live door dropped from either table reds there"),
+    which is the unearned checked-population assurance #15154 exists to remove.
+
+    This pins that retracted claim's absence, wrap-insensitively, in both carriers the
+    header lives in. It deliberately does NOT pin the replacement sentence's exact wording:
+    the issue's own plan rejected a second brittle prose grader, and the tables' graded
+    assertions are the authority on the population.
+    """
+    sm = _load_manifest_tool()
+    committed = MANIFEST.read_text(encoding="utf-8").split("manifest_version:")[0]
+    retracted = "a live door dropped from either table reds there"
+    for label, text in (
+        ("MANIFEST_HEADER", sm.MANIFEST_HEADER),
+        ("config/surface-manifest.yml header", committed),
+    ):
+        assert retracted not in _flat_header(text), (
+            f"{label} still claims the population test detects a row REMOVED from a table; "
+            "its emptiness asserts run first, so a removal from an empty table stays green")
 
 
 #: The per-row PROVENANCE record, by the three facts a later lane cannot cheaply re-derive: that the

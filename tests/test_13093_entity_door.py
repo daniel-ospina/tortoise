@@ -116,6 +116,10 @@ class _UnionG:
 
         return _R(self.nodes)
 
+    def ro_query(self, sql, params=None, **_kw):
+        """The read-only door `_resolve_entity` now uses for its MATCH UNION."""
+        return self.query(sql, params=params, **_kw)
+
 
 class _Proj:
     """The REAL projector's union resolver over the fake graph.

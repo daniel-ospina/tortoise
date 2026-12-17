@@ -113,6 +113,7 @@ lost its word to a ``target-revised`` retirement that cleared the cache under it
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -1799,6 +1800,7 @@ def invalidate_stale(
     at: str | None = None,
     dry_run: bool = False,
     limit: int = 10000,
+    admit_node: Callable[[object], bool] | None = None,
 ) -> dict:
     """Retire every derived state in scope whose justification is gone.
 
@@ -1925,6 +1927,8 @@ def invalidate_stale(
     """
     found = verdicts(sdk, goal_id=goal_id, indicator_id=indicator_id,
                      target_id=target_id, limit=limit)
+    if admit_node is not None:
+        found = [v for v in found if admit_node(v.judgement_id)]
     stale = [v.invalidation for v in found if v.invalidation is not None]
     undecidable = [{"judgementId": v.judgement_id, "why": v.undecidable}
                    for v in found if v.undecidable is not None]

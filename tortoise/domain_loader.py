@@ -37,7 +37,10 @@ from .pack_registry import (
     CANONICAL_EVENT_KINDS,
     CANONICAL_OBJECT_KINDS,
     CANONICAL_POINT_KINDS,
+    CORE_SUBCLASSES,
+    KNOWN_SOURCE_TYPES,
     PackRegistry,
+    registered_source_types,
 )
 
 log = logging.getLogger(__name__)
@@ -87,25 +90,37 @@ _BASE_KINDS: set[str] = {
 
 # ── Pack vocabulary adapter (epic #909 slice 4c) ───────────────────────
 
-# Buckets the adapter understands. ``subjectKind`` has no pack category (the
-# manifest v3 schema has no subjectKinds list), so it always resolves empty —
-# the extractor's _SemanticStage falls back to its own defaults there.
+# Buckets the adapter understands. Since #15784 / #16414, unified
+# ``ontology.concepts`` packs declare ``subjectKinds`` and ``sourceKinds``
+# alongside the original four axes, so every entity/source bucket maps to its
+# PackManifest attribute.
 _BUCKET_ATTRS: dict[str, str | None] = {
     "pointKind": "point_kinds",
     "objectKind": "object_kinds",
     "eventKind": "event_kinds",
     "documentKind": "document_kinds",
-    "subjectKind": None,
+    "subjectKind": "subject_kinds",
+    "sourceKind": "source_kinds",
 }
 
 # Canonical core vocabulary per bucket (pack_registry is the source).
+# Note: ``sourceKind`` also reads live ``registered_source_types()`` via
+# ``_core_kinds_for_bucket`` so runtime ``register_source_kind_default()``
+# additions are visible immediately without taking an import-time snapshot.
 _CORE_KINDS_BY_BUCKET: dict[str, frozenset[str]] = {
     "pointKind": CANONICAL_POINT_KINDS,
     "objectKind": CANONICAL_OBJECT_KINDS,
     "eventKind": CANONICAL_EVENT_KINDS,
     "documentKind": CANONICAL_DOCUMENT_KINDS,
-    "subjectKind": frozenset(),
+    "subjectKind": frozenset(CORE_SUBCLASSES["Subject"]),
+    "sourceKind": KNOWN_SOURCE_TYPES,
 }
+
+
+def _core_kinds_for_bucket(bucket: str) -> frozenset[str]:
+    if bucket == "sourceKind":
+        return registered_source_types()
+    return _CORE_KINDS_BY_BUCKET[bucket]
 
 _registry: PackRegistry | None = None
 _registry_lock = Lock()
@@ -301,7 +316,7 @@ def known_kinds(bucket: str | None = None) -> set[str]:
             pack_kinds.update(kinds)
         return frozenset(_BASE_KINDS) | frozenset(pack_kinds)  # frozen: no mutation
     _check_bucket(bucket)
-    kinds: set[str] = set(_CORE_KINDS_BY_BUCKET[bucket])
+    kinds: set[str] = set(_core_kinds_for_bucket(bucket))
     if bucket == "pointKind":
         # #2767: the legacy flat registry carries point/event names; the ruling
         # moved `milestone` to the EVENT axis, so it leaves this bucket.
@@ -350,7 +365,7 @@ def domain_kinds(domain: str, bucket: str) -> list[str]:
             for k in getattr(pack, attr):
                 result.append(k)
                 seen.add(k)
-    for k in sorted(_CORE_KINDS_BY_BUCKET[bucket]):
+    for k in sorted(_core_kinds_for_bucket(bucket)):
         if k not in seen:
             result.append(k)
             seen.add(k)
@@ -387,7 +402,7 @@ def domain_kind_semantics(domain: str, bucket: str) -> dict[str, str]:
                 kd = pack.kind_defs.get(kind, {})
                 desc = kd.get("description", "") if isinstance(kd, dict) else ""
                 semantics[kind] = desc
-    for kind in sorted(_CORE_KINDS_BY_BUCKET[bucket]):
+    for kind in sorted(_core_kinds_for_bucket(bucket)):
         semantics.setdefault(kind, "")
     return semantics
 

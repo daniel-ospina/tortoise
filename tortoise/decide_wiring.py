@@ -325,6 +325,24 @@ def participation_roles(sdk, decision_id: str) -> dict:
         params={"did": decision_id},
     ).result_set
     selected = [r[0] for r in sel_rows if isinstance(r[0], str) and r[0]]
+    # #16404: record-first decision writes (CacheFoldDenial) or evicted cache
+    # nodes live only in the truth store. Merge its participation facts with the
+    # cache answer; the cache stays the first source, the truth store fills any
+    # gap. ``ro_query`` above is unchanged (the #15147 read-only invariant).
+    _record_facts = None
+    _truth_reader = getattr(sdk, "_truth_store_participation", None)
+    if callable(_truth_reader):
+        _record_facts = _truth_reader(decision_id)
+    if isinstance(_record_facts, dict):
+        for _member in _record_facts.get("members") or ():
+            if (isinstance(_member, str) and _member
+                    and _member not in members):
+                members.append(_member)
+        for _sel in _record_facts.get("selected") or ():
+            if isinstance(_sel, str) and _sel and _sel not in selected:
+                selected.append(_sel)
+        if _record_facts.get("ended"):
+            ended = True
     selected_set = set(selected)
     # ⛔ THE ROLE IS A FUNCTION OF TWO FACTS, both of which are edges: whether the
     # option is in the MENU and whether it carries a SELECTION edge. The
@@ -530,7 +548,8 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
                                target_id: str, label: str | None,
                                cache: dict[tuple[str, str, str, str], str],
                                *, any_label: bool = False,
-                               create_kwargs: dict | None = None
+                               create_kwargs: dict | None = None,
+                               admit_node=None,
                                ) -> tuple[str, bool, str | None]:
     """Write the edge idempotently — ONE operator per single-pair bridge.
 
@@ -559,6 +578,12 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
     key = (source_id, op_type, target_id, "" if any_label else (label or ""))
     if key in cache:
         return cache[key], True, None
+    if admit_node is not None:
+        all_on_triple = find_operators(
+            proj, op_type, source_id, target_id, None, any_label=True
+        )
+        if any(not admit_node(row.get("id")) for row in all_on_triple):
+            return None, True, "operator not accessible"
     matches = find_operators(proj, op_type, source_id, target_id, label,
                              any_label=any_label)
     single = single_pair(matches)
@@ -592,7 +617,8 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
         # file.
         others = [row for row in find_operators(
             proj, op_type, source_id, target_id, label, any_label=True)
-            if row["label"] != (label or "")]
+            if row["label"] != (label or "")
+            and (admit_node is None or admit_node(row.get("id")))]
         if others:
             named = ", ".join(
                 f'{row["id"]} ({row["label"] or "unlabelled"})'

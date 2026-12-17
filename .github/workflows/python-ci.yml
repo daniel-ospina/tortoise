@@ -729,12 +729,12 @@ jobs:
     strategy:
       fail-fast: false
       # #6744: BOUND THE FAN-OUT. Unset, a matrix ADMITS its whole shard set at
-      # once — a PR that selects all three lanes requests 20 matrix jobs at the
-      # same instant (12 fast + 5 slow + 3 carve-out). The `test-slow` and
+      # once — a PR that selects all three lanes requests 25 matrix jobs at the
+      # same instant (16 fast + 6 slow + 3 carve-out). The `test-slow` and
       # `test-carve-out` matrices are `if:`-guarded on the diff, but `test` is
       # NOT conditionally skippable: `changes` writes `python=true` on every
       # pull request (`# tier-1 smoke runs on every PR`), so every PR hands the
-      # pool all 12 fast legs at once — which is the fan-out this bounds.
+      # pool all 16 fast legs at once — which is the fan-out this bounds.
       # Measured over 9 `python-ci` runs (2026-10-30T21:48Z ..
       # 2026-10-31T02:54Z, jobs API `filter=all`, completed jobs only): ONE PR's
       # peak simultaneous jobs was p50 11 / **max 18** against a 12-runner pool
@@ -744,24 +744,24 @@ jobs:
       # that, not job duration, is what makes the queue (`queued=35`,
       # `in_progress=3` at the read) serve one PR at a time.
       #
-      # `3` IS DERIVED, NOT CHOSEN. One cap for all three matrices, and the two
-      # inequalities pin it: with equal caps only 3 satisfies both (`C >= 3` from
-      # (a), `C <= 3` from (b)). ⛔ The two inequalities alone do NOT pin 3 — an
-      # unequal split can satisfy them too (3/2/3 holds 8 and needs at most 3
-      # waves, and the shipped test accepts it), so what rules those out is the
-      # choice of ONE cap, not the invariants:
+      # THE CAPS ARE DERIVED, NOT CHOSEN. At this head the three matrices carry
+      # `fast_shards: 16`, `slow_shards: 6`, `carve_shards: 3`. Selection rule: the
+      # minimum cap per lane clearing its own bound (the invariants do not pin a
+      # unique split), remainder to carve-out. Fast needs `C >= 4` at 16 shards;
+      # slow needs `C >= 3` for its two-wave capped wall (SLOW_LEG_CAPPED_WALL_TARGET_MIN);
+      # carve-out takes the remaining 2 so the sum stays at `pool - 3 = 9`.
       #   (a) DO NOT INVENT WAVES THE POOL ALREADY CREATES. Measured per-shard
       #       wall p50 10.5m (range 5.8–15.7m) against a measured start stagger
       #       across the 10 shards of 4.0–23.9m (p50 ~10m): under the present
       #       queue the pool already delivers these shards in 2–4 waves. A cap
       #       that needs MORE than 4 waves is strictly new wall —
-      #       `ceil(10/C) <= 4  =>  C >= 3`.
+      #       `ceil(16/C) <= 4  =>  C >= 4`.
       #   (b) NO SINGLE PR MAY HOLD THE POOL. The three matrices all start after
       #       `changes` and overlap, so a PR's maximum MATRIX hold is
       #       `C_fast + C_slow + C_carve`. Keeping 3 of the 12 measured
       #       runners outside any one PR's matrix bound so three other PRs can
       #       make progress on their matrix legs:
-      #       `sum <= pool - 3 = 9`, i.e. with equal caps `C <= 3`. This bounds
+      #       `sum <= pool - 3 = 9` (an equal-cap split forces `C <= 3`). This bounds
       #       MATRIX slots only; the eligible non-matrix jobs are bounded by
       #       neither this invariant nor the pool (see WHAT THIS DOES NOT DO).
       # The interval simulation over those same 9 runs — each job keeps its own
@@ -778,7 +778,7 @@ jobs:
       # 8 of this workflow's 12 non-matrix jobs are eligible concurrently with
       # the matrices (3 carry no `needs:`; the fourth `needs:`-less job is
       # `changes`, which the matrices wait on and so cannot overlap them; 5 need
-      # only `changes`). On a full selection a PR REQUESTS 31 jobs (20 matrix
+      # only `changes`). On a full selection a PR REQUESTS 36 jobs (25 matrix
       # legs + 11 non-matrix; `canary-streak` is push-gated), at most 17 of them
       # in flight at once (9 capped matrix slots + the 8 eligible non-matrix).
       # The POOL does not bound that -- it bounds only the subset that lands on
@@ -797,7 +797,7 @@ jobs:
       # It does not touch the matrix itself: the shard set is still exactly the
       # selector's `fast_matrix`, so no shard can be skipped, and `needs:` on a
       # matrix job waits for EVERY leg regardless of ordering (#5219).
-      max-parallel: 3
+      max-parallel: 4
       # #6135: the WHOLE matrix is the selector's output — the shard count
       # (`config/ci-surfaces.yml::fast_shards`) and the leg names are derived,
       # and neither is written here. `include` rows carry `half` (the positional
@@ -1049,7 +1049,9 @@ jobs:
       # cold key (the first run after this lands, and every `uv.lock` bump) — which
       # is why the bound is 7 m and not 30.
       - name: Restore pip dependency cache (#7612, read-only — #11063)
+        id: pip-cache
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pip
@@ -1059,6 +1061,7 @@ jobs:
       - name: Restore uv dependency cache (#7612, read-only — #11063)
         id: uv-cache
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/uv
@@ -1091,14 +1094,24 @@ jobs:
           # prefix then dies `uninstall-no-record-file`, which no retry can clear. See
           # `.github/scripts/pip-wedge.sh` (sibling of `npm-global-wedge.sh`, #10523).
           bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
+          pip_install_t0=$(date +%s)
           pip install -c .github/ci-constraints.txt -e '.[test,embeddings]' uv==0.12.3
+          pip_install_t1=$(date +%s)
           # #1917 (CI unblock): some ubuntu-latest runner images ship a stale
           # workspace .venv that uv refuses to touch (uv #13986 / #9423 —
           # "failed to create directory .venv: File exists"), failing every
           # PR's fast-test legs at setup. Remove it so uv sync recreates the
           # pre-warmed env (same result, tolerant of the stale dir).
           rm -rf .venv
+          uv_sync_t0=$(date +%s)
           uv sync --frozen
+          uv_sync_t1=$(date +%s)
+          pip_cache_bytes=$(du -sb "${HOME}/.cache/pip" 2>/dev/null | awk '{print $1}' || echo 0)
+          uv_cache_bytes=$(du -sb "${HOME}/.cache/uv" 2>/dev/null | awk '{print $1}' || echo 0)
+          echo "CI_CACHE_TIMING runner_env=${RUNNER_ENVIRONMENT:-unknown} runner_name=${RUNNER_NAME:-unknown} pip_hit=${PIP_CACHE_HIT:-unknown} uv_hit=${UV_CACHE_HIT:-unknown} pip_cache_bytes=${pip_cache_bytes:-0} uv_cache_bytes=${uv_cache_bytes:-0} pip_install_s=$((pip_install_t1 - pip_install_t0)) uv_sync_s=$((uv_sync_t1 - uv_sync_t0))"
+        env:
+          PIP_CACHE_HIT: ${{ steps.pip-cache.outputs.cache-hit }}
+          UV_CACHE_HIT: ${{ steps.uv-cache.outputs.cache-hit }}
       - name: Reap ABANDONED redislite litter (#1005 / #3653)
         # #1005: leaky runners accumulate redislite tempdirs from every failed
         # embedded-redis run — discover() then skips its stale-socket walk
@@ -1169,6 +1182,7 @@ jobs:
         # is the fail-open case (the provision step below downloads the pinned
         # model, and its own failure mode is already named, #2573/#4387).
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/huggingface
@@ -1348,6 +1362,7 @@ jobs:
         # cache is the fail-open case the pre-phase already handles.
         if: github.event_name == 'pull_request'
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/cache/restore@v4
         with:
           path: .pytest_cache
@@ -2226,17 +2241,17 @@ jobs:
       #
       # #6744: bounded like the fast matrix, and for the same derivation — read
       # the `test` job's `max-parallel` comment for the measurement and the two
-      # inequalities. `3` here costs ONE extra wave (ceil(5/3) = 2 instead of 1),
-      # the one wave THIS matrix adds: measured leg wall p50 8.9m → the band goes
-      # ~9m → ~18m (1 wave → 2), still narrower than the fast band under the same cap
-      # (4 waves × 10.5m ≈ 42.0m), so it does not become the run's widest matrix.
-      # It is NOT the whole regression — the fast matrix is pinned at its 4-wave
-      # ceiling too, and the run-level cost is the simulation's matrix-band end
-      # delta (+17.9m p50 / +23.2m max), which is the figure a rollback decision
-      # must use. Capping at 5 instead (keeping its single wave) would put a PR's
-      # maximum MATRIX hold at 3 + 5 + 3 = 11 of the 12 measured runners —
-      # failing inequality (b) and reinstating exactly the monopolisation this
-      # exists to remove.
+      # inequalities. At #16443's 6 legs, `3` here costs ONE extra wave (ceil(6/3)
+      # = 2 instead of 1): measured leg wall p50 8.9m, projected 7.2367m + 2.0m setup
+      # = 9.2367m/leg → the 2-wave band is 18.47m, still narrower than the fast band
+      # at 16 shards / cap 4 (4 waves × (15.4583m + 2.0m setup) ≈ 69.83m), so it does not become
+      # the run's widest matrix. It is NOT the whole regression — the fast matrix
+      # is pinned at its 4-wave ceiling too, and the run-level cost is the
+      # simulation's matrix-band end delta (+17.9m p50 / +23.2m max), which is the
+      # figure a rollback decision must use. Capping at 6 instead (keeping its
+      # single wave) would put a PR's maximum MATRIX hold at 4 + 6 + 2 = 12 of
+      # the 12 measured runners — failing inequality (b) and reinstating exactly
+      # the monopolisation this exists to remove.
       max-parallel: 3
       matrix: ${{ fromJSON(needs.changes.outputs.slow_matrix) }}
     name: test-slow (${{ matrix.half }})
@@ -2945,6 +2960,7 @@ jobs:
         # is its unconditional writer (saving on a MISS), `test-slow` only under `slow_run`.
         uses: actions/cache/restore@v4
         continue-on-error: true
+        timeout-minutes: 3
         with:
           path: ~/.cache/pip
           key: pip-${{ runner.os }}-${{ hashFiles('uv.lock') }}
@@ -3411,16 +3427,16 @@ jobs:
       fail-fast: false
       # #6744: bounded, same derivation as the `test` job's `max-parallel`
       # (read it there — the measurement and both inequalities live in one
-      # place on purpose). At `carve_shards: 3` this cap equals the shard count
-      # and therefore adds NO wave today; it is declared rather than omitted so
-      # the per-PR hold bound (`C_fast + C_slow + C_carve <= pool - 3`) holds
-      # here by construction instead of by accident, and so a future rise in
+      # place on purpose). At `carve_shards: 3` this cap of 2 adds one wave
+      # (ceil(3/2) = 2); it is declared rather than omitted so the per-PR hold
+      # bound (`C_fast + C_slow + C_carve <= pool - 3`) holds here by
+      # construction instead of by accident, and so a future rise in
       # `carve_shards` cannot silently reinstate unbounded fan-out on this band.
       # Removing this key is NOT a one-line rollback: the pin in
       # `tests/test_ci_selection.py` derives every matrix-bearing job id and
       # requires each to declare an integer `max-parallel`, so deleting this
       # line reds that test. The rollback is this line AND the pin, in one change.
-      max-parallel: 3
+      max-parallel: 2
       matrix: ${{ fromJSON(needs.changes.outputs.carve_matrix) }}
     # ⛔ The BARE `test-carve-out` is shard 0's name (`suffix == ''`), NOT
     # `test-carve-out (a)`. The merge rail's lane-parity subtracts main's job
@@ -3510,6 +3526,7 @@ jobs:
         # red this leg — a miss is the fail-open case, and install-cpu-torch
         # downloads the pinned CPU wheel either way.
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pip
@@ -4833,6 +4850,7 @@ jobs:
         # `.pytest_cache` and `~/.cache/uv`. This job only ever READ the key.
         uses: actions/cache/restore@v4
         continue-on-error: true
+        timeout-minutes: 3
         with:
           path: ~/.cache/pip
           key: pip-${{ runner.os }}-${{ hashFiles('uv.lock') }}

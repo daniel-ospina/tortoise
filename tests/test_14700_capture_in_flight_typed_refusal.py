@@ -81,7 +81,7 @@ _PRE_14700_IN_FLIGHT_SENTENCE = (
 #: the real gate rather than this literal.
 _POLICY_409_DETAIL = (
     "Session recording is disabled for this team. Enable it "
-    "in the dashboard (Memory sources > Agent sessions) or "
+    "in the dashboard (Data sources > Agent sessions) or "
     "via tortoise_manage_sources(action=\"enable\", "
     "source=\"agent_sessions\") to capture sessions.")
 

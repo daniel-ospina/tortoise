@@ -997,40 +997,33 @@ def test_an_unwritable_row_merge_key_is_skipped_by_the_fold_not_forwarded(caplog
     assert "capture turn batch" in caplog.text, caplog.text
 
 
-def test_a_RESOLVED_source_key_is_guarded_too(monkeypatch, caplog):
-    """Finding 1: `_upsert_source` must guard the graph-RESOLVED key.
-
-    `url` is this statement's MERGE key, so `_journal_safe_params` forwards it
-    by design; `resolve_source_key` returns the STORED `s.url` read back from
-    the graph, so an unwritable stored url would reach the engine and abort
-    after the wipe. The three sibling source writers (`_mint_source_stub`,
-    `link_source_to_entity`, `_materialize_connector_source`) already guard the
-    resolved key; this pins the fourth.
-    """
+@pytest.mark.parametrize("field", ["id", "url"])
+def test_a_RESOLVED_source_key_is_guarded_too(monkeypatch, caplog, field):
+    """An unwritable stored identity must not reach the driver during replay."""
     from tortoise import source_identity as si_mod
     from tortoise.projection import entities as ent_mod
+    from tortoise.projection.nonfolded import collect_identity_skips
 
-    # #15702 slice 2 — `_upsert_source` resolves through `resolve_source` now
-    # (it needs the canonical id as well as the stored url), so this is the name
-    # that carries the resolved key onto the statement. Same defect, same guard.
-    monkeypatch.setattr(
-        ent_mod, "resolve_source",
-        lambda g, url: si_mod.SourceKey(id="bad\x00resolved",
-                                        url="bad\x00resolved",
-                                        exists=True))
+    # Inject the corrupt result at the registration boundary. The strict
+    # driver rejects unwritable parameters, but cannot answer metadata reads.
+    bad = si_mod.SourceKey(id="bad\x00resolved" if field == "id" else "src-7369",
+                           url="bad\x00resolved" if field == "url" else "https://ok", exists=True)
+    monkeypatch.setattr(ent_mod, "_resolve_source_stub", lambda *a, **kw: (bad, "", None, None))
 
     driver = _StrictDriver()
-    stub = type("P", (), {"g": _guarded(driver)})()
+    handler = ent_mod._EntityHandlers()
+    handler.g = _guarded(driver)
     caplog.set_level(logging.WARNING)
-    out = ent_mod._EntityHandlers._upsert_source(
-        stub, {"type": "SourceCreated", "id": "src-7369", "url": "https://ok"})
+    with collect_identity_skips() as skipped:
+        out = handler._upsert_source({"type": "SourceCreated", "id": "src-7369", "url": "https://ok"})
 
     assert out is None, out
     assert driver.seen == [], (
         "the Source MERGE was issued with an unwritable RESOLVED key: "
         f"{driver.seen!r}"
     )
-    assert "url (resolved MERGE key)" in caplog.text, caplog.text
+    assert [skip.value for skip in skipped] == [getattr(bad, field)]
+    assert any(record.levelno >= logging.WARNING for record in caplog.records)
 
 
 def test_a_MISSING_id_is_not_reported_as_an_unwritable_name(caplog):

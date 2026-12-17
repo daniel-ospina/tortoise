@@ -9,6 +9,7 @@
      theme (~1.4:1 text contrast). Dark values now match the surface system. */
   --bg-soft: #0d1a2d;
   --border: rgba(255, 255, 255, 0.12);
+  --control-border: rgba(255, 255, 255, 0.36);
   --text: #cbd5e1;
   /* #2331: --text-dim raised #64748b → #94a3b8 (slate-400) — the old token
      measured 3.67:1 on --surface and 4.14:1 on --bg, below the WCAG AA 4.5:1
@@ -38,6 +39,7 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
 
 /* Layout */
 .app { max-width: 960px; margin: 0 auto; padding: 0 20px 60px; }
+.app:has(.sm-root), .app:has(.sm-workspace) { max-width: 1440px; }
 header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 16px 0; border-bottom: 1px solid rgba(255,255,255,0.06); margin-bottom: 24px; }
 header.dash-header { gap: 12px 16px; }
 header .logo { font-weight: 700; font-size: 18px; }
@@ -246,9 +248,10 @@ button.tier-badge:disabled { opacity: 0.6; cursor: wait; }
 .switch[data-on='true']::after { left: 20px; }
 
 /* #1148-ux: account blob (workspace switcher — GitHub/Vercel/Linear pattern) */
-.account-blob { position: relative; }
+.account-blob { position: relative; min-width: 0; max-width: 100%; }
 .account-blob-btn {
   display: inline-flex; align-items: center; gap: 8px;
+  min-width: 0; max-width: 100%;
   padding: 5px 10px; border-radius: 8px;
   border: 1px solid var(--border, #d0d7de);
   background: var(--bg-soft, #f6f8fa); color: var(--text, #fff);
@@ -257,16 +260,17 @@ button.tier-badge:disabled { opacity: 0.6; cursor: wait; }
 .account-blob-btn:hover { border-color: var(--accent, #06b6d4); }
 .account-avatar {
   display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
   width: 22px; height: 22px; border-radius: 50%;
   background: var(--accent, #06b6d4); color: #04121a;
   font-size: 12px; font-weight: 700;
 }
 .account-avatar.small { width: 18px; height: 18px; font-size: 10px; }
-.account-chevron { font-size: 9px; opacity: 0.7; }
-.account-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-chevron { flex-shrink: 0; font-size: 9px; opacity: 0.7; }
+.account-name { min-width: 0; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-menu {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 50;
-  min-width: 220px; max-height: calc(100vh - 120px); overflow-y: auto; padding: 6px;
+  min-width: 220px; max-width: calc(100vw - 40px); max-height: calc(100vh - 120px); overflow-y: auto; padding: 6px;
   background: var(--surface, #0f172a); border: 1px solid var(--border, #334155);
   border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
 }
@@ -1119,7 +1123,7 @@ input::placeholder, textarea::placeholder {
    `.harness-surface`'s button-tile interaction. A coming-soon tile is at FULL
    CONTRAST with a badge and NEVER opacity-muted or disabled: a faded tile
    reads as disabled and would suppress the click that IS the demand signal. */
-.integrations-grid {
+.integrations-grid, .integrations-catalog-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 12px;
@@ -1148,6 +1152,56 @@ input::placeholder, textarea::placeholder {
 /* full contrast — deliberately NO opacity rule for .coming-soon. The badge,
    not a dim, is what communicates the state. */
 .integration-tile.coming-soon { border-style: dashed; }
+/* #15900: catalog discovery controls live between the active sources list
+   and the coming-soon catalog list for clean ARIA heading/list structure. */
+.integration-catalog-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.integration-catalog-heading { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
+.integration-catalog-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.integration-catalog-search {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  color-scheme: dark;
+}
+.integration-catalog-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.integration-catalog-search::placeholder { color: var(--text-dim); }
+.integration-catalog-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Active chip is distinguished by border + weight as well as colour. */
+button.ghost.integration-catalog-chip-active {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.integration-catalog-status { margin: 0; }
+.integration-catalog-status:empty { position: absolute; }
+.integration-catalog-filters button.ghost { min-height: 32px; }
+.integration-catalog-head > button { align-self: flex-start; }
+.integration-tile.interest-recorded { border-style: solid; border-color: var(--accent); }
+.integration-tile.interest-recorded .integration-badge {
+  color: var(--accent);
+  border-color: var(--accent);
+}
 .integration-mark {
   flex: 0 0 40px;
   width: 40px;
@@ -1250,7 +1304,9 @@ input::placeholder, textarea::placeholder {
   font-weight: 600;
   color: var(--text-dim);
 }
-.integration-tile.coming-soon .integration-badge { color: #facc15; border-color: rgba(196, 167, 60, 0.5); }
+/* #15900: the coming-soon badge names the action, so it carries the accent
+   (not a warning amber) and the confirmed state reuses the same accent. */
+.integration-tile.coming-soon .integration-badge { color: var(--accent); border-color: var(--accent); }
 .integration-panel { margin-top: 4px; }
 /* #3513 (review P1): `hidden={openTile !== …}` on a `.toggle-row` panel is
    INERT without this — `.toggle-row` sets `display: flex` at author origin,
@@ -1280,6 +1336,12 @@ input::placeholder, textarea::placeholder {
   border-radius: 12px;
   padding: 20px;
 }
+.integration-modal {
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
 .integration-source-modal {
   max-width: 560px;
   max-height: calc(100vh - 40px);
@@ -1296,16 +1358,15 @@ input::placeholder, textarea::placeholder {
 .integration-source-modal-head h3 { margin: 0; font-size: 16px; }
 .integration-modal h3 { margin: 0 0 8px; font-size: 16px; }
 .integration-modal p { margin: 0 0 8px; font-size: 13px; line-height: 1.5; }
-/* #3514: the coming-soon dialog's post-action status region. ONE LINE IS
-   RESERVED (a real `min-height`, and the region is never `display: none`d while
-   empty) so a status appearing cannot shove the `.wizard-actions` buttons out
-   from under a pointer that is already travelling to them — a moving target
-   during a `loading` state is the defect this prevents. A SINGLE-line status
-   (sending / failed) therefore costs no shift; the recorded state's second line
-   (the click count) still adds one, and that is a settled reading rather than
-   the moment a control moves under the pointer. */
-.integration-demand-status { margin: 0 0 10px; min-height: 1.5em; }
-.integration-demand-status p { margin: 0 0 4px; }
+@media (max-width: 600px), (pointer: coarse) {
+  .integration-catalog-search,
+  .integration-catalog-filters button.ghost,
+  .integration-catalog-head > button,
+  .memory-sources > button.ghost.small,
+  .integration-modal .wizard-actions button { min-height: 44px; }
+  .integration-catalog-filters button.ghost { min-width: 44px; }
+  .integration-catalog-search { font-size: 16px; }
+}
 .data-sources { display: flex; flex-direction: column; gap: 12px; }
 .harness-statuses { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 /* ⛔ THIS RULE IS THE PER-HARNESS CARD ROW (harnessStatusCard.jsx), NOT the
@@ -1345,6 +1406,22 @@ input::placeholder, textarea::placeholder {
 .harness-status.status-active .capture-state { color: var(--green, #4ade80); border-color: rgba(74, 222, 128, 0.4); }
 .harness-status.status-waiting .capture-state { color: var(--accent, #06b6d4); border-color: rgba(6, 182, 212, 0.4); }
 .harness-status.status-install-pending .capture-state { color: #facc15; border-color: rgba(196, 167, 60, 0.4); }
+.harness-status-badges {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.capture-scope {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #1e293b);
+  color: var(--text-dim, #94a3b8);
+  white-space: nowrap;
+}
 .harness-status .snippet { margin-top: 8px; font-size: 12px; }
 /* #3513 §2: the Settings mount's manual-install recipe, as a COLLAPSED
    disclosure (epic #1714 decision #2 — the WIZARD mount never carries the
@@ -1503,8 +1580,31 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
      exist when the cap was chosen. Let the cluster own its row and give the
      Organization NAME a smaller cap (it already ellipsizes, so nothing is lost
      but characters). */
-  header.dash-header .header-cluster { max-width: 100%; gap: 8px; }
+  header.dash-header { grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; }
+  header.dash-header .header-cluster { max-width: 100%; min-width: 0; gap: 8px; }
   .header-cluster .account-name { max-width: 72px; }
+}
+/* #16381: at or below 380px (including 320px narrow mobile), .logo + gap +
+   .header-cluster exceeds .app's inner width (280px at 320px), expanding the
+   two-column header grid and pushing nav and .account-blob past the viewport.
+   Give the logo and the atomic .header-cluster their own single-column tracks
+   so every header control keeps its full tap target and org-name label without
+   overflowing, while preserving the <=920px (#2332) and 390px (#14686) layout. */
+@media (max-width: 380px) {
+  header.dash-header {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "logo" "cluster" "nav";
+    row-gap: 8px;
+  }
+  header.dash-header .header-cluster {
+    justify-self: end;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    gap: 6px 8px;
+  }
 }
 .notif-panel-head h2 { font-size: 13px; margin: 0; font-weight: 600; }
 .notif-panel-head {

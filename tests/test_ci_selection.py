@@ -5095,19 +5095,11 @@ def test_record_schema_pin_runs_on_migration_or_doc_change():
         # pin (the heading and the row set) live in this file, so it must select
         # `core` on its own.
         "docs/epics/2026-10-10-7879-postgres-record/08-hosted-prerequisites.md",
-        # #9638 review P1 (second round): the THIRD document a record pin reads,
-        # and the one that made this PR's own newest commit (`e92a78099`, "the
-        # routing index's census, and the pin that keeps it true") unpinnable.
-        # `test_the_routing_index_census_matches_the_record_migrations` reads
-        # `docs/00_index.md`'s #7879 row for both its census ("N record tables +
-        # M procedural views") and its negative ("no narrative/raw-text table").
-        # Without its own CORE_ALSO entry an index-only edit filtered to
-        # `changed == []`, took the docs-only early return and selected NO
-        # surface — so the census could go stale again with the pin that guards
-        # it never selected. A `core` registration alone cannot fix that: a
-        # surface's test_files only run when the surface is ALREADY selected.
-        # Measured on the pre-fix head: `_sel(["docs/00_index.md"])` ->
-        # surfaces=[], full=False, test_record_schema_placement.py ABSENT.
+        # #9638 review P1 (second round): ensure docs-only edits to
+        # `docs/00_index.md`'s #7879 row select `core` too (rather than taking
+        # the docs-only early return). Measured on the pre-fix head:
+        # `_sel(["docs/00_index.md"])` -> surfaces=[], full=False,
+        # test_record_schema_placement.py ABSENT.
         "docs/00_index.md",
         # #9881 / PR #9948 review P2: the FORWARD migration that RE-DECLARES the
         # Object/Subject key contract (`node_identity.key_property` plus both
@@ -15288,6 +15280,8 @@ ROWED_BY_THIS_FOLD = (
     "test_15783_skos_type_schemes.py",
     # #15782 (#15705 Phase 2) — SKOS Topic Concepts across 5 layers, resolver & Dream consolidation.
     "test_15782_skos_topic_concepts.py",
+    # #15784 (#15705 Phase 4) — Unified SKOS pack manifests, read cutover & ONTOLOGY sync.
+    "test_15784_pack_manifests_skos.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,
@@ -15627,6 +15621,18 @@ ROWED_BY_THIS_FOLD = (
     # nobody lists is invisible to it and a dropped `durations:` row would be
     # silent.
     "test_fix_python_runpath.py",
+    # #16297 (PR #16465) — the quantity value shape and reading immutability.
+    # A file this PR ADDS, dual-registered on `api` + `core` with its flat-default
+    # `durations:` row in the same commit. Listed here because the ENTRY-RULE pin
+    # iterates this EXPLICIT tuple, so a file nobody lists is invisible to it and
+    # a dropped `durations:` row would be silent.
+    "test_quantity_value.py",
+    # #15905 (Slice 2, PR #16483) — the kind-by-kind rebuild diff and actionable
+    # query-cap errors. A file this PR ADDS, so it cannot have a row from
+    # anywhere else; registered on `core` with its flat-default `durations:`
+    # row in the same commit. Listed here because the ENTRY-RULE pin iterates
+    # this EXPLICIT tuple, so a file nobody lists is invisible to it.
+    "test_15905_compare_and_query_caps.py",
 )
 
 

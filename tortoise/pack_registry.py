@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import functools
 import logging
 import os
 import re
@@ -34,7 +35,7 @@ import yaml
 # divergence `live.py`'s one-normalizer invariant exists to prevent (#7852).
 from .live import ACCEPTED_DIRECTION_VALUES as _ACCEPTED_DIRECTION_VALUES
 from .live import canonical_direction, is_default_direction
-from .source_credibility import SOURCE_KIND_DEFAULTS
+from .source_credibility import SOURCE_KIND_DEFAULTS, TIER_PRIORS
 from .status_folds import (
     CORE_KIND_STATE_DECLS,
     StatusFoldIndex,
@@ -446,6 +447,9 @@ VALID_KINDDEF_KEYS = frozenset({
     # the kind in. It stays a CLOSED declaration — an unknown key inside an
     # entry, an unknown `valueKind`, or a namespaced name is a hard error.
     "values",
+    # #16414: source credibility tier default (T0–T4, validated against
+    # ``source_credibility.TIER_PRIORS``) declared on Source kind concepts.
+    "credibilityTier",
 })
 
 # storeAs values — what stream bucket a kind belongs to (R6 §3.1)
@@ -669,12 +673,12 @@ SEMANTICS_DIRECTIONS: dict[str, str] = {
     "supports": "->",
     "refutes": "->",
     "causes": "->",
-    "dependsOn": "->",
+    "dependsOn": "<-",
     "ownedBy": "->",
     "managedBy": "->",
     "mutuallySupportive": "<->",
     "mutuallyExclusive": "<->",
-    "hasPart": "<->",
+    "hasPart": "<-",
     "transacts": "-",
     "related": "-",
     # #11083 — the FIRST table value that produces `<-` (target→source). The
@@ -896,6 +900,9 @@ RELATION_DIRECTION_RULES: dict[str, str] = {
     "serves": "PROVIDER -> CONSUMER (one edge; the consumer's dependency is "
               "implied and never written as `dependsOn`)",
     "access": "doer -> the thing it reads or writes",
+    "produces": "the TARGET is the producer and brought the source into "
+                "existence (recorded direction `<-`); one fact, one edge with "
+                "`realises`",
 }
 
 # ── One-line GENUS-DIFFERENTIA gloss per closed-vocabulary value (#15642) ──
@@ -2240,6 +2247,249 @@ def default_packs_dir(*, _skip_env: bool = False) -> Path:
     return repo_root
 
 
+_SCHEME_TO_KIND_FIELD: dict[str, str] = {
+    "core:objectTypes": "objectKinds",
+    "core:subjectTypes": "subjectKinds",
+    "core:pointTypes": "pointKinds",
+    "core:eventTypes": "eventKinds",
+    "core:sourceTypes": "sourceKinds",
+    "core:documentGenres": "documentKinds",
+}
+
+_LEGACY_ONTOLOGY_KEYS: tuple[str, ...] = (
+    "objectKinds",
+    "subjectKinds",
+    "pointKinds",
+    "eventKinds",
+    "documentKinds",
+    "sourceKinds",
+    "actionKinds",
+    "subclassOf",
+    "equivalentTo",
+    "kindDefs",
+)
+
+_PROMOTED_CONCEPT_BEHAVIOR_KEYS: tuple[str, ...] = (
+    "statuses",
+    "folds",
+    "pipeline",
+    "values",
+    "credibilityTier",
+    "extractable",
+    "storeAs",
+    "enforcement",
+    "examples",
+    "nearMisses",
+)
+
+
+def _iter_concepts_entries(
+    raw_concepts: Any, ns: str,
+):
+    """Yield ``(key_slug, raw_slug, full_slug, scheme_slug, scheme_role, item)``."""
+    entries: list[tuple[str | None, dict[str, Any]]] = []
+    if isinstance(raw_concepts, list):
+        for item in raw_concepts:
+            if isinstance(item, dict):
+                entries.append((None, item))
+    elif isinstance(raw_concepts, dict):
+        for k, v in raw_concepts.items():
+            if isinstance(v, dict):
+                entries.append((str(k), v))
+            elif isinstance(v, list):
+                scheme_hint = str(k).strip()
+                if ":" not in scheme_hint:
+                    scheme_hint = f"core:{scheme_hint}"
+                for item in v:
+                    if isinstance(item, dict):
+                        enriched = dict(item)
+                        if not any(sk in enriched for sk in ("scheme", "scheme_slug", "schemeSlug")):
+                            enriched["scheme"] = scheme_hint
+                        entries.append((None, enriched))
+    for key_slug, item in entries:
+        raw_slug = str(item.get("slug") or key_slug or "").strip()
+        if not raw_slug:
+            continue
+        full_slug = raw_slug if ":" in raw_slug else f"{ns}:{raw_slug}"
+        scheme_role = str(
+            item.get("schemeRole") or item.get("scheme_role") or "kind"
+        ).strip() or "kind"
+        scheme_slug = str(
+            item.get("scheme")
+            or item.get("scheme_slug")
+            or item.get("schemeSlug")
+            or "core:objectTypes"
+        ).strip()
+        yield key_slug, raw_slug, full_slug, scheme_slug, scheme_role, item
+
+
+@functools.lru_cache(maxsize=1)
+def _core_seeded_concept_names() -> frozenset[str]:
+    """Bare slugs of all core concepts seeded across the six core Type Schemes."""
+    names: set[str] = set(CORE_KINDS) | set(CORE_ENTITY_TYPES)
+    try:
+        from tortoise.skos_type_seeder import build_type_scheme_seed_events
+
+        for ev in build_type_scheme_seed_events(packs_dir=None):
+            if ev.get("type") == "ConceptCreated":
+                slug = str(ev.get("slug") or "")
+                if slug.startswith("core:"):
+                    names.add(slug.split(":", 1)[1])
+    except Exception:
+        # Fallback if seeder cannot be imported during early bootstrap.
+        names |= {
+            "Object", "Subject", "Point", "Event", "Source", "Document",
+            "budget", "spec", "research", "brief", "statement",
+            "T0", "T1", "T2", "T3", "T4",
+        }
+    return frozenset(names)
+
+
+def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:
+    """Project unified ``ontology.concepts:`` into legacy axis/kindDefs views.
+
+    Preserves full compatibility with downstream pack consumers
+    (``kindDefs``, ``objectKinds``, ``eventKinds``, ``pointKinds``,
+    ``documentKinds``, ``subjectKinds``, ``sourceKinds``, ``subclassOf``,
+    ``equivalentTo``) without duplicating declarations in YAML (#15784).
+    """
+    out: dict[str, Any] = dict(ont)
+    raw_concepts = ont.get("concepts")
+    if not raw_concepts:
+        return out
+
+    for axis in (
+        "objectKinds",
+        "subjectKinds",
+        "pointKinds",
+        "eventKinds",
+        "documentKinds",
+        "sourceKinds",
+        "actionKinds",
+    ):
+        existing = ont.get(axis)
+        out[axis] = list(existing) if isinstance(existing, list) else []
+
+    out["kindDefs"] = (
+        {k: dict(v) if isinstance(v, dict) else v for k, v in ont["kindDefs"].items()}
+        if isinstance(ont.get("kindDefs"), dict)
+        else {}
+    )
+    out["subclassOf"] = (
+        dict(ont["subclassOf"]) if isinstance(ont.get("subclassOf"), dict) else {}
+    )
+    out["equivalentTo"] = (
+        {k: list(v) if isinstance(v, list) else v for k, v in ont["equivalentTo"].items()}
+        if isinstance(ont.get("equivalentTo"), dict)
+        else {}
+    )
+
+    canonical_object_parents = CANONICAL_OBJECT_KINDS
+
+    for _ks, _raw_slug, full_slug, scheme_slug, scheme_role, item in _iter_concepts_entries(
+        raw_concepts, ns
+    ):
+        c_ns, _, bare = full_slug.partition(":")
+        is_core_customization = (c_ns == "core")
+        if not bare or (not is_core_customization and c_ns != ns):
+            continue
+
+        # Topic-role concepts live exclusively in SKOS topic schemes and must
+        # never emit legacy entity kind lists, kindDefs, subclassOf, or equivalentTo.
+        if scheme_role != "kind":
+            continue
+
+        raw_bhv = item.get("behavior")
+        behavior: dict[str, Any] = dict(raw_bhv) if isinstance(raw_bhv, dict) else {}
+        for bk in _PROMOTED_CONCEPT_BEHAVIOR_KEYS:
+            if bk in item and item[bk] is not None and bk not in behavior:
+                behavior[bk] = item[bk]
+
+        axis: str | None = None
+        if not is_core_customization:
+            axis = (
+                "pointKinds"
+                if behavior.get("storeAs") == "claim"
+                else _SCHEME_TO_KIND_FIELD.get(scheme_slug)
+            )
+            if axis and bare not in out[axis]:
+                out[axis].append(bare)
+
+        defn = item.get("definition") or item.get("description")
+        raw_alts = item.get("altLabels") or item.get("alt_labels") or []
+        ns_alias_tails = {
+            str(a).split(":", 1)[1].strip().lower()
+            for a in (raw_alts if isinstance(raw_alts, list) else [])
+            if isinstance(a, str) and ":" in a
+        }
+        kd_alts: list[str] = []
+        if isinstance(raw_alts, list):
+            for a in raw_alts:
+                if not isinstance(a, str):
+                    continue
+                cleaned = a.strip()
+                if not cleaned or ":" in cleaned:
+                    continue
+                low = cleaned.lower()
+                if low == bare.lower():
+                    continue
+                if low in ns_alias_tails:
+                    continue
+                if cleaned not in kd_alts:
+                    kd_alts.append(cleaned)
+
+        kd_spec: dict[str, Any] = {}
+        if isinstance(defn, str) and defn.strip():
+            kd_spec["description"] = defn.strip()
+        if kd_alts:
+            kd_spec["synonyms"] = kd_alts
+        for k, v in behavior.items():
+            if k in VALID_KINDDEF_KEYS and v is not None:
+                kd_spec.setdefault(k, v)
+
+        if kd_spec and (not is_core_customization or bare in CORE_KINDS):
+            existing_kd = out["kindDefs"].get(bare)
+            if isinstance(existing_kd, dict):
+                out["kindDefs"][bare] = {**kd_spec, **existing_kd}
+            else:
+                out["kindDefs"][bare] = kd_spec
+
+        if not is_core_customization:
+            # Legacy `subclassOf` only accepts canonical Object parents
+            # (`CANONICAL_OBJECT_KINDS`); Subject/Event/Point/Document/Source
+            # broader links are preserved natively in `ontology.concepts` and
+            # seeded as SKOS `BROADER` edges.
+            raw_broader = item.get("broader") or item.get("subclassOf") or []
+            if isinstance(raw_broader, str):
+                raw_broader = [raw_broader]
+            if isinstance(raw_broader, list):
+                for p in raw_broader:
+                    if not isinstance(p, str) or not p.strip():
+                        continue
+                    p_str = p.strip()
+                    p_bare = p_str.split(":", 1)[1] if p_str.startswith("core:") else p_str
+                    if p_bare in canonical_object_parents and bare not in out["subclassOf"]:
+                        out["subclassOf"][bare] = p_bare
+                        break
+
+            raw_exact = item.get("exactMatch") or []
+            if isinstance(raw_exact, str):
+                raw_exact = [raw_exact]
+            if isinstance(raw_exact, list):
+                eq_targets = [
+                    str(t).strip() for t in raw_exact
+                    if isinstance(t, str) and ":" in t and str(t).strip()
+                ]
+                if eq_targets:
+                    bucket = out["equivalentTo"].setdefault(bare, [])
+                    if isinstance(bucket, list):
+                        for t in eq_targets:
+                            if t not in bucket:
+                                bucket.append(t)
+
+    return out
+
+
 class PackRegistry:
     """Catalog of all installed expansion packs.
 
@@ -2463,9 +2713,21 @@ class PackRegistry:
         if errors:
             raise ValueError(f"Invalid manifest: {'; '.join(errors)}")
 
-        ont = raw.get("ontology", {})
+        ont_raw = raw.get("ontology", {})
+        ns = raw["namespace"]
+        if isinstance(ont_raw, dict) and not ont_raw.get("concepts"):
+            legacy_used = [k for k in _LEGACY_ONTOLOGY_KEYS if ont_raw.get(k)]
+            if legacy_used:
+                _warn_packs_once(
+                    ("legacy-pack-manifest-deprecated", ns),
+                    "Pack '%s' uses deprecated legacy ontology keys (%s) without "
+                    "ontology.concepts; migrate to unified ontology.concepts (#15784; "
+                    "legacy YAML kept compatible for backup/restore #1936)",
+                    ns, ", ".join(legacy_used),
+                )
+        ont = normalize_concepts_ontology(ont_raw, ns) if isinstance(ont_raw, dict) else {}
         return PackManifest(
-            namespace=raw["namespace"],
+            namespace=ns,
             name=raw["name"],
             version=raw.get("version", "0.1.0"),
             tier=raw.get("tier", "free"),
@@ -2481,7 +2743,7 @@ class PackRegistry:
             relations=ont.get("relations", []),
             constraints=ont.get("constraints", []) or [],
             kind_defs=ont.get("kindDefs", {}),
-            concepts=ont.get("concepts"),
+            concepts=ont_raw.get("concepts") if isinstance(ont_raw, dict) else None,
             chains=ont.get("chains", []),
             guards=ont.get("guards", []) or [],
             hierarchies=ont.get("hierarchies", []),
@@ -2546,7 +2808,7 @@ class PackRegistry:
         if ns and any(ch.isspace() for ch in ns):
             errors.append("namespace must not contain whitespace")
 
-        ont = raw.get("ontology", {})
+        ont_raw = raw.get("ontology", {})
         # ⛔ A MALFORMED `ontology` OR MEMBER NAMES THE FIELD (round-13 review P3,
         # measured): `objectKinds:` null surfaced `"'NoneType' object is not
         # iterable"` and `relations: nope` surfaced `"'str' object has no
@@ -2554,22 +2816,25 @@ class PackRegistry:
         # the guide tells authors to trust. The hosted pre-check had grown its own
         # duplicate of these checks; the duplication is gone and this is the ONE
         # place that refuses them, so the two surfaces cannot word it differently.
-        if not isinstance(ont, dict):
+        if not isinstance(ont_raw, dict):
             errors.append(
-                "ontology must be a mapping (extends / objectKinds / "
-                f"documentKinds / guards / …) — got {type(ont).__name__}")
+                "ontology must be a mapping (extends / concepts / objectKinds / "
+                f"documentKinds / guards / …) — got {type(ont_raw).__name__}")
             return errors
+        if "concepts" in ont_raw and ont_raw["concepts"] is not None:
+            _concepts_val = ont_raw["concepts"]
+            if not isinstance(_concepts_val, (list, dict)):
+                errors.append("ontology.concepts must be a list or mapping — got "
+                              f"{type(_concepts_val).__name__}")
+            else:
+                errors.extend(self._validate_concepts(ont_raw["concepts"], ns))
+        ont = normalize_concepts_ontology(ont_raw, ns) if not errors else ont_raw
         # ⛔ #14924 — a declared business-logic constraint is REFUSED here when it is
         # malformed, rather than skipped at read time. A pack whose constraint does
         # not load would otherwise look enforced while nothing checked it, which is
         # strictly worse than declaring nothing at all.
         _constraint_rows = ont.get("constraints")
         if _constraint_rows is not None:
-            # ⛔ A NON-LIST BLOCK IS NAMED, NOT RAISED (#14978 review round 4, finding
-            # 7). `enumerate(5)` raised `'int' object is not iterable`, `load_all`'s
-            # `except Exception` contained it, and the pack was isolated with that
-            # bare Python message — the class this function already fixed for
-            # `objectKinds: null` / `relations: nope` two paragraphs above.
             if not isinstance(_constraint_rows, (list, tuple)):
                 errors.append(
                     "ontology.constraints must be a list — got "
@@ -2577,13 +2842,9 @@ class PackRegistry:
             else:
                 from .declared_constraints import validate_constraint_rows
 
-                # ⛔ THE PACK'S OWN KIND VOCABULARY IS PASSED IN (#14978 review round 42,
-                # P2): a constraint's `on` was validated only for presence, so
-                # `on: myapp:kindThisPackNeverDeclares` loaded "✓ Clean" and could never
-                # fire. Relations are already resolved against this same vocabulary; the
-                # constraint block was the one declaration surface that was not.
                 _declared_kinds = {
-                    str(_k).strip() for _axis in KIND_FIELDS
+                    str(_k).strip()
+                    for _axis in (*KIND_FIELDS, "subjectKinds", "sourceKinds")
                     for _k in (ont.get(_axis) or ())
                     if isinstance(_k, str) and _k.strip()}
                 errors.extend(validate_constraint_rows(
@@ -2776,7 +3037,7 @@ class PackRegistry:
             # non-string with a NAMED message, so this filter stops the set-build
             # from outrunning it. This closes the KIND-AXIS half of #8661; the
             # relations/namespace shapes of that class are recorded there.
-            for kf in KIND_FIELDS:
+            for kf in (*KIND_FIELDS, "subjectKinds", "sourceKinds"):
                 all_pack_kinds.update(
                     k for k in (ont.get(kf) or []) if isinstance(k, str))
 
@@ -3145,6 +3406,14 @@ class PackRegistry:
                             f"kindDefs '{kind}': 'enforcement' must be one of "
                             f"{', '.join(sorted(VALID_ENFORCEMENT_LEVELS))}, "
                             f"got {spec['enforcement']!r}"
+                        )
+                    if ("credibilityTier" in spec
+                            and (not isinstance(spec["credibilityTier"], str)
+                                 or spec["credibilityTier"] not in TIER_PRIORS)):
+                        errors.append(
+                            f"kindDefs '{kind}': 'credibilityTier' must be one of "
+                            f"{', '.join(sorted(TIER_PRIORS))}, "
+                            f"got {spec['credibilityTier']!r}"
                         )
                     # #2792: a declared stage pipeline is validated by the
                     # pipeline module (canonical slots, terminal outcomes,
@@ -3617,6 +3886,131 @@ class PackRegistry:
         errors.extend(self._validate_guards(ont, ns, depends_on, all_pack_kinds))
 
         return errors
+
+    def _validate_concepts(self, raw_concepts: Any, ns: str) -> list[str]:
+        """Validate unified ``ontology.concepts:`` entry shapes."""
+        from tortoise.skos_kind_resolver import ALL_TYPE_SCHEME_SLUGS
+
+        errs: list[str] = []
+        items: list[tuple[str | None, Any]] = []
+        if isinstance(raw_concepts, list):
+            for idx, entry in enumerate(raw_concepts):
+                if not isinstance(entry, dict):
+                    errs.append(f"ontology.concepts[{idx}]: expected a mapping, got {type(entry).__name__}")
+                else:
+                    items.append((None, entry))
+        elif isinstance(raw_concepts, dict):
+            for k, v in raw_concepts.items():
+                if isinstance(v, dict):
+                    items.append((str(k), v))
+                elif isinstance(v, list):
+                    for idx, entry in enumerate(v):
+                        if not isinstance(entry, dict):
+                            errs.append(
+                                f"ontology.concepts.{k}[{idx}]: expected a mapping, "
+                                f"got {type(entry).__name__}"
+                            )
+                        else:
+                            enriched = dict(entry)
+                            if not any(sk in enriched for sk in ("scheme", "scheme_slug", "schemeSlug")):
+                                enriched["scheme"] = k if ":" in str(k) else f"core:{k}"
+                            items.append((None, enriched))
+                else:
+                    errs.append(f"ontology.concepts.{k}: expected mapping or list, got {type(v).__name__}")
+
+        _core_names = _core_seeded_concept_names()
+        seen_slugs: set[tuple[str, str]] = set()
+        for key_slug, entry in items:
+            raw_slug = entry.get("slug") or key_slug
+            if not isinstance(raw_slug, str) or not raw_slug.strip():
+                errs.append("ontology.concepts: concept entry missing non-empty 'slug'")
+                continue
+            cleaned_slug = raw_slug.strip()
+            if any(ch.isspace() for ch in cleaned_slug):
+                errs.append(f"ontology.concepts '{cleaned_slug}': slug must not contain whitespace")
+                continue
+            if ":" in cleaned_slug:
+                c_ns, bare = cleaned_slug.split(":", 1)
+                if c_ns == "core":
+                    if bare not in _core_names:
+                        errs.append(
+                            f"ontology.concepts '{cleaned_slug}': unknown core concept '{bare}'"
+                        )
+                elif ns and c_ns != ns:
+                    errs.append(
+                        f"ontology.concepts '{cleaned_slug}': concept must belong to "
+                        f"namespace '{ns}' or be bare"
+                    )
+            else:
+                bare = cleaned_slug
+                if bare and bare[0].isupper():
+                    errs.append(
+                        f"ontology.concepts '{cleaned_slug}': bare slug should be camelCase"
+                    )
+                if bare and ":" not in cleaned_slug and canonical_kind_axes(bare):
+                    owners = canonical_kind_axes(bare)
+                    errs.append(
+                        f"ontology.concepts '{cleaned_slug}': '{bare}' is already in "
+                        f"canonical vocabulary (core owns it as {' and '.join(owners)}) — "
+                        f"use 'core:{bare}' to extend a core concept"
+                    )
+            full_slug = cleaned_slug if ":" in cleaned_slug else f"{ns}:{cleaned_slug}"
+            scheme_role = entry.get("schemeRole") or entry.get("scheme_role") or "kind"
+            if not isinstance(scheme_role, str) or scheme_role not in ("kind", "topic"):
+                errs.append(
+                    f"ontology.concepts '{cleaned_slug}': 'schemeRole' must be 'kind' or 'topic'"
+                )
+                continue
+            scheme_slug = str(
+                entry.get("scheme")
+                or entry.get("scheme_slug")
+                or entry.get("schemeSlug")
+                or "core:objectTypes"
+            ).strip()
+            if scheme_role == "kind" and scheme_slug not in ALL_TYPE_SCHEME_SLUGS:
+                errs.append(
+                    f"ontology.concepts '{cleaned_slug}': unknown kind scheme '{scheme_slug}' "
+                    f"(expected one of {', '.join(sorted(ALL_TYPE_SCHEME_SLUGS))})"
+                )
+            dup_key = (scheme_slug, full_slug)
+            if dup_key in seen_slugs:
+                errs.append(f"ontology.concepts: duplicate concept '{full_slug}' in scheme '{scheme_slug}'")
+            seen_slugs.add(dup_key)
+
+            status_val = entry.get("status", "live")
+            if not isinstance(status_val, str) or status_val not in ("live", "deprecated", "superseded"):
+                errs.append(
+                    f"ontology.concepts '{cleaned_slug}': invalid status {status_val!r}"
+                )
+            for str_field in ("definition", "description", "scopeNote", "scope_note", "prefLabel", "pref_label"):
+                if str_field in entry and entry[str_field] is not None and not isinstance(entry[str_field], str):
+                    errs.append(f"ontology.concepts '{cleaned_slug}': '{str_field}' must be a string")
+            for list_field in ("altLabels", "alt_labels"):
+                if list_field in entry and entry[list_field] is not None:
+                    val = entry[list_field]
+                    if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+                        errs.append(
+                            f"ontology.concepts '{cleaned_slug}': '{list_field}' must be a list of non-empty strings"
+                        )
+            for link_field in ("broader", "related", "exactMatch", "subclassOf"):
+                if link_field in entry and entry[link_field] is not None:
+                    val = entry[link_field]
+                    vals = [val] if isinstance(val, str) else val
+                    if not isinstance(vals, list) or not all(isinstance(x, str) and x.strip() for x in vals):
+                        errs.append(
+                            f"ontology.concepts '{cleaned_slug}': '{link_field}' must be a string or list of strings"
+                        )
+            if "behavior" in entry and entry["behavior"] is not None:
+                bhv = entry["behavior"]
+                if not isinstance(bhv, dict):
+                    errs.append(f"ontology.concepts '{cleaned_slug}': 'behavior' must be a mapping")
+                else:
+                    for bk in bhv:
+                        if bk not in VALID_KINDDEF_KEYS:
+                            errs.append(
+                                f"ontology.concepts '{cleaned_slug}': unknown behavior key '{bk}'"
+                            )
+        return errs
 
     # ── manifest guards (#12060) ───────────────────────────────────────
 
@@ -4448,6 +4842,55 @@ class PackRegistry:
                         )
                         self.errors.setdefault(ns, []).append(msg)
 
+            # Phase 4 (#15784): validate unified ontology.concepts SKOS links
+            if pack.concepts:
+                _core_concept_names = _core_seeded_concept_names()
+                # Topic-role concepts declared in loaded packs are valid SKOS link targets too.
+                _all_declared_concepts: set[str] = set()
+                _pack_declared_concepts: set[str] = set()
+                for _p_ns, _p in self.packs.items():
+                    if _p.concepts:
+                        for _, _, _pfs, _, _, _ in _iter_concepts_entries(_p.concepts, _p_ns):
+                            _all_declared_concepts.add(_pfs)
+                            if _p_ns == ns:
+                                _pack_declared_concepts.add(_pfs)
+                                _pack_declared_concepts.add(_pfs.split(":", 1)[-1])
+                for _ks, _rs, _fs, _sc, _sr, _item in _iter_concepts_entries(pack.concepts, ns):
+                    for link_field in ("broader", "related", "exactMatch", "subclassOf"):
+                        raw_targets = _item.get(link_field)
+                        if not raw_targets:
+                            continue
+                        targets = [raw_targets] if isinstance(raw_targets, str) else raw_targets
+                        if not isinstance(targets, list):
+                            continue
+                        for tgt in targets:
+                            if not isinstance(tgt, str) or not tgt.strip():
+                                continue
+                            tgt_clean = tgt.strip()
+                            if tgt_clean.startswith("core:"):
+                                if tgt_clean[5:] in _core_concept_names:
+                                    continue
+                                self._report_unresolved(
+                                    ns, f"concepts '{_fs}': {link_field} target '{tgt_clean}'",
+                                    tgt_clean, loaded, missing_deps[ns],
+                                )
+                                continue
+                            if tgt_clean in _pack_declared_concepts or tgt_clean in _all_declared_concepts:
+                                continue
+                            status = self._resolve_kind_ref(
+                                tgt_clean, pack_kinds, all_known, bare_index
+                            )
+                            if status == "unknown":
+                                self._report_unresolved(
+                                    ns, f"concepts '{_fs}': {link_field} target '{tgt_clean}'",
+                                    tgt_clean, loaded, missing_deps[ns],
+                                )
+                            elif status == "ambiguous":
+                                self.errors.setdefault(ns, []).append(
+                                    f"concepts '{_fs}': {link_field} target '{tgt_clean}' is "
+                                    f"ambiguous — declared by multiple packs; use 'namespace:kind'"
+                                )
+
     def _report_unresolved(
         self, ns: str, site: str, ref: str,
         loaded: set[str], missing_deps: list[str],
@@ -4565,10 +5008,12 @@ class PackRegistry:
 
     @staticmethod
     def _pack_kind_set(pack: PackManifest) -> set[str]:
-        """All kinds a pack declares (all five categories)."""
+        """All kinds a pack declares across every axis."""
         kinds: set[str] = set()
-        for kind_list in (pack.object_kinds, pack.event_kinds, pack.point_kinds,
-                          pack.document_kinds, pack.action_kinds):
+        for kind_list in (pack.object_kinds, pack.subject_kinds,
+                          pack.event_kinds, pack.point_kinds,
+                          pack.document_kinds, pack.source_kinds,
+                          pack.action_kinds):
             kinds.update(kind_list)
         return kinds
 
@@ -4661,6 +5106,7 @@ class PackRegistry:
         result: dict[str, list[str]] = {
             "objectKinds": [], "eventKinds": [], "pointKinds": [],
             "documentKinds": [], "actionKinds": [],
+            "subjectKinds": [], "sourceKinds": [],
         }
         for p in self.packs.values():
             ns = p.namespace
@@ -4669,6 +5115,8 @@ class PackRegistry:
             result["pointKinds"].extend(f"{ns}:{k}" for k in p.point_kinds)
             result["documentKinds"].extend(f"{ns}:{k}" for k in p.document_kinds)
             result["actionKinds"].extend(f"{ns}:{k}" for k in p.action_kinds)
+            result["subjectKinds"].extend(f"{ns}:{k}" for k in p.subject_kinds)
+            result["sourceKinds"].extend(f"{ns}:{k}" for k in p.source_kinds)
         return result
 
     def get_pack(self, namespace: str) -> PackManifest | None:
@@ -4999,8 +5447,9 @@ class PackRegistry:
         # Pack kinds: ensure every declared pack kind has a membership bucket
         for p in self.packs.values():
             ns = p.namespace
-            for kind_list in (p.object_kinds, p.point_kinds, p.event_kinds,
-                               p.document_kinds, p.action_kinds):
+            for kind_list in (p.object_kinds, p.subject_kinds, p.point_kinds,
+                              p.event_kinds, p.document_kinds, p.source_kinds,
+                              p.action_kinds):
                 for kind in kind_list:
                     full = f"{ns}:{kind}"
                     expansions.setdefault(full, [full])
@@ -5067,20 +5516,56 @@ class PackRegistry:
             # while `expand_kind("dev:issue")` carries no bare `issue`.
             bare_inherits.setdefault(bare, set()).update(fulls)
 
-        # Legacy aliases (LEGACY_KIND_ALIASES): a kind whose spelling moved
-        # namespaces still has nodes in stored graphs. Add the old spelling to
-        # the new kind's expansion (and the reverse) so read paths keep seeing
-        # them — the pack cannot declare it, because `equivalentTo` targets must
-        # resolve to a declared kind.
-        for new_kind, legacy_kinds in LEGACY_KIND_ALIASES.items():
-            bucket = expansions.setdefault(new_kind, [new_kind])
-            for old_kind in legacy_kinds:
-                if old_kind not in bucket:
-                    bucket.append(old_kind)
-                old_bucket = expansions.setdefault(old_kind, [old_kind])
-                if new_kind not in old_bucket:
-                    old_bucket.append(new_kind)
-                _equivalent(new_kind, old_kind)
+        # Legacy read aliases derived from SKOS altLabels on successor Concepts
+        # (#15784): any namespaced altLabel not itself a live concept slug (e.g.
+        # ``agent-ops:rule`` on ``core:rule``, ``dev:requirement`` on
+        # ``product-strategy:requirement``, ``dev:deployment`` on
+        # ``core:deployment``, ``product-strategy:architecture`` on
+        # ``product-strategy:component``), plus any bare tail altLabel pairing it
+        # (``architecture``), bridges pre-migration stored spellings symmetrically
+        # without hardcoding aliases in Python.
+        kind_concepts = [c for c in cache._concepts.values() if c.scheme_role == "kind"]
+        concept_slugs = {c.slug for c in kind_concepts}
+        for rec in kind_concepts:
+            ns_alts = [
+                a for a in rec.alt_labels
+                if ":" in a and a != rec.slug and a not in concept_slugs
+            ]
+            if not ns_alts:
+                continue
+            ns_tails = {a.split(":", 1)[1] for a in ns_alts}
+            bare_tail = rec.slug.split(":", 1)[1] if ":" in rec.slug else rec.slug
+            bare_aliases = [
+                a for a in rec.alt_labels
+                if ":" not in a and a != bare_tail and a in ns_tails
+            ]
+            aliases = [*ns_alts, *bare_aliases]
+            for new_kind in (rec.slug, bare_tail):
+                bucket = expansions.setdefault(new_kind, [new_kind])
+                for old_kind in aliases:
+                    if old_kind not in bucket:
+                        bucket.append(old_kind)
+                    old_bucket = expansions.setdefault(old_kind, [old_kind])
+                    if new_kind not in old_bucket:
+                        old_bucket.append(new_kind)
+                    _equivalent(new_kind, old_kind)
+        # Compatibility bridge for legacy (non-concepts:) YAML fixtures such as
+        # historical backup manifests or pack_v3 test fixtures (#1936): only add
+        # entries from LEGACY_KIND_ALIASES when at least one loaded pack uses
+        # legacy (non-concepts:) YAML or no packs are loaded at all.
+        _has_legacy_or_empty = (not self.packs) or any(
+            not getattr(p, "concepts", None) for p in self.packs.values()
+        )
+        if _has_legacy_or_empty:
+            for new_kind, legacy_kinds in LEGACY_KIND_ALIASES.items():
+                bucket = expansions.setdefault(new_kind, [new_kind])
+                for old_kind in legacy_kinds:
+                    if old_kind not in bucket:
+                        bucket.append(old_kind)
+                    old_bucket = expansions.setdefault(old_kind, [old_kind])
+                    if new_kind not in old_bucket:
+                        old_bucket.append(new_kind)
+                    _equivalent(new_kind, old_kind)
 
         # ── THE CLOSURE (#11000 R6): DIRECTIONAL, not a bucket union ───────
         # The declaration model is depth 2, not depth 1. `_validate` restricts a

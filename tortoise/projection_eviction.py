@@ -709,6 +709,30 @@ DEFAULT_BATCH = 250
 #: The default number of measure→select→delete passes. A bound, not a target: a
 #: pass that has not converged in this many rounds is a diagnosis for the operator.
 DEFAULT_PASSES = 4
+#: Minimum number of consecutive non-shrinking passes that each REMOVED nodes
+#: before the loop may call it a plateau. This is a FLOOR, not the whole window:
+#: ⚠️ `GRAPH.MEMORY USAGE` reports `total_graph_sz_mb` as a whole integer MB
+#: (docs.falkordb.com/commands/graph.memory), so a pass that frees less than
+#: `PLATEAU_QUANTIZATION_MB` cannot move the meter at all and a flat reading is
+#: not evidence that reclamation stopped. The guard therefore also accumulates
+#: the nodes removed across the stalled streak and only stops once that work is
+#: expected to cover the quantization step (`stalled_removed *
+#: PLATEAU_BYTES_PER_NODE >= PLATEAU_QUANTIZATION_MB * 1 MiB`). An observed shrink
+#: resets the streak (even on a held-all pass: asynchronous index GC is real
+#: reclamation). A pass that removed NOTHING on a flat meter is neutral: it
+#: neither increments nor resets the streak — only a deleting pass on a flat
+#: meter extends it.
+PLATEAU_STALL_PASSES = 2
+#: The whole-MB resolution of `GRAPH.MEMORY USAGE`'s `total_graph_sz_mb` field.
+PLATEAU_QUANTIZATION_MB = 1.0
+#: Estimated bytes reclaimed per evicted `Point`, measured on `live-v4` in
+#: #16406: ~87 MiB of Point attributes over 63,647 Points ≈ 1433 B/node (passes
+#: deleted 186–232 nodes ≈ 0.26–0.33 MiB — well under the 1 MB step, which is
+#: why a fixed 2-pass window (~0.5–0.65 MiB) still aborted falsely). At this
+#: estimate the threshold is 732 nodes, so even the measured 186-node low end
+#: reaches it by pass 4 (744 nodes) within `DEFAULT_PASSES`; a 200-node pass
+#: needs 4 stalled passes, and a 250-node (`DEFAULT_BATCH`) pass needs 3.
+PLATEAU_BYTES_PER_NODE = 1433
 
 
 def make_room(
@@ -828,6 +852,8 @@ def make_room(
 
     attempted: set[tuple[str, str]] = set()
     prev_mb = report.before_mb
+    stalled_passes = 0
+    stalled_removed = 0
     unverified_delete = False
     partial_declared = False
 
@@ -941,14 +967,42 @@ def make_room(
             # actually REMOVED something can be a plateau: an all-held pass removed
             # nothing, and its correct reason is "no evictable candidates", which is
             # the diagnosis an operator needs.
-            if (report.removed > removed_before_pass
-                    and prev_mb is not None and current.total_mb is not None
-                    and float(current.total_mb) >= float(prev_mb)):
+            #
+            # ⚠️ THE QUANTIZATION WINDOW. `GRAPH.MEMORY USAGE` rounds the total to
+            # whole MB, so a single small pass (`DEFAULT_BATCH` ≈ 0.35–0.5 MB)
+            # cannot cross a 1 MB boundary and reads "no shrink" while reclamation
+            # is real (measured live: every round aborted on pass 1 at "227 MB not
+            # below 227 MB" while `Point` attributes were dropping 87→86 MB). The
+            # guard therefore waits not only for `PLATEAU_STALL_PASSES` passes, but
+            # for the cumulative nodes removed across the stalled streak to be
+            # enough, at the measured bytes/Point, to have crossed the whole-MB
+            # step — that work is the evidence of a genuine plateau, not the
+            # rounding of a sub-MB batch. An observed shrink resets the streak
+            # (even on a held-all pass: asynchronous index GC is real
+            # reclamation); a pass that removed NOTHING on a flat meter is
+            # neutral — it neither increments nor resets the streak, while a
+            # deleting pass on a flat meter extends it.
+            removed_this_pass = report.removed - removed_before_pass
+            if prev_mb is not None and current.total_mb is not None:
+                if float(current.total_mb) < float(prev_mb):
+                    # Real reclamation was observed — even on a held-all pass
+                    # (asynchronous index GC): the prior stalled deletions are no
+                    # longer unreclaimed evidence, so the streak restarts.
+                    stalled_passes = 0
+                    stalled_removed = 0
+                elif removed_this_pass > 0:
+                    stalled_passes += 1
+                    stalled_removed += removed_this_pass
+                # A neutral pass on a flat meter neither increments nor resets.
+            if (stalled_passes >= PLATEAU_STALL_PASSES
+                    and stalled_removed * PLATEAU_BYTES_PER_NODE
+                    >= PLATEAU_QUANTIZATION_MB * 1024 * 1024):
                 report.reason = (
-                    f"reclamation plateau: pass {pass_no} measured "
-                    f"{float(current.total_mb):g} MB, not below the previous "
-                    f"{float(prev_mb):g} MB — stopping rather than deleting for a "
-                    f"figure the projection cannot reach")
+                    f"reclamation plateau: {stalled_passes} non-shrinking passes "
+                    f"(last pass {pass_no}, {stalled_removed} node(s) removed) "
+                    f"measured {float(current.total_mb):g} MB, not below the "
+                    f"previous {float(prev_mb):g} MB — stopping rather than "
+                    f"deleting for a figure the projection cannot reach")
                 break
             if current.total_mb is not None:
                 prev_mb = current.total_mb

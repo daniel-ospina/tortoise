@@ -89,7 +89,7 @@ _WRITE_LOCK = threading.RLock()
 #                              "participants" relation.
 WORD_CHARGES: dict[str, str] = {
     "mutuallyExclusive": "NAND",
-    "hasPart": "IMPL",
+    "hasPart": "coherence",
     "hasMember": "none",
 }
 
@@ -144,7 +144,7 @@ PERMITTED: dict[str, frozenset[tuple[str, str]]] = {
     DECISION: frozenset({("NAND", "mutuallyExclusive")}),
     ENTITY: frozenset({
         ("NAND", "mutuallyExclusive"),
-        ("IMPL", "hasPart"),
+        ("coherence", "hasPart"),
         (NONE_CHARGE, "hasMember"),
     }),
 }
@@ -361,7 +361,8 @@ def read_journal(proj) -> list[JournalRow]:
     if event_record.reads_from_record():
         rows = _journal_rows_from_record(proj)
     else:
-        rows = proj.g.query(
+        _ro = getattr(proj.g, "ro_query", proj.g.query)
+        rows = _ro(
             "MATCH (e:GraphEvent) WHERE e.type IN $types "
             "RETURN e.seq, e.event_id, e.type, e.payload "
             "ORDER BY e.seq, e.event_id",
@@ -877,7 +878,8 @@ def _priced_pairs_of_operator(proj, op_ids: Iterable[str]) -> dict[str, list[tup
     out: dict[str, list[tuple[str, str]]] = {}
     if not wanted:
         return out
-    rows = proj.g.query(
+    _ro = getattr(proj.g, "ro_query", proj.g.query)
+    rows = _ro(
         "MATCH (o:Point) WHERE o.id IN $ids AND o.op_type IS NOT NULL "
         "OPTIONAL MATCH (o)-[r:IMPL|NAND]->(p) "
         "RETURN o.id, o.op_type, o.direction, collect(p.id), collect(r.idx)",
@@ -997,10 +999,11 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
             reason,
         )
     # #2351 — a DERIVED claim may not be coupled to an ASSERTED one on a flowing
-    # leg. Asked with the direction this writer uses (`<->`), so BOTH legs flow.
+    # leg. Asked with the actual direction this writer uses (`<-` for coherence /
+    # hasPart so asserted -> derived is permitted; `<->` for mutuallyExclusive).
     classes = _claim_classes(proj, (a, b))
     if _claim_class.direction_blocks_create(
-            "<->", classes.get(a), classes.get(b)):
+            _word_direction("", charge), classes.get(a), classes.get(b)):
         return (
             _refusal(
                 REFUSAL_DERIVED_OVER_ASSERTED,
@@ -1011,6 +1014,18 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
             "a derived claim cannot be coupled to an asserted one (#2351)",
         )
     return None
+
+
+def _word_direction(word: str, charge: str) -> str:
+    """Flow direction for a choice-set pair operator.
+
+    - ``hasPart`` (``coherence``): ``<-`` so part loss flows part → whole
+      (ONTOLOGY §8, #12067/#15195) without pulling parts down or inflating whole.
+    - ``mutuallyExclusive`` (``NAND``): ``<->`` mutual competition.
+    """
+    if charge == "coherence" or word == "hasPart":
+        return "<-"
+    return "<->"
 
 
 def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
@@ -1025,7 +1040,8 @@ def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
     keeps deletion scoped to the set that created each operator.
     """
     created = sdk._create_operator(
-        charge, pair[0], [pair[1]], label=word, direction="<->")
+        charge, pair[0], [pair[1]], label=word,
+        direction=_word_direction(word, charge))
     if not created:
         return None
     return str(created.get("id") or "") or None

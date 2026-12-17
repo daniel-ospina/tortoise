@@ -227,3 +227,82 @@ class TestOntologyAlignment:
         p1 = ch._staged_pass1(pe.EXTRACTION_SYSTEM)
         assert "product-strategy" in p1          # vocab carried
         assert "DO NOT extract relations" in p1  # relations excluded
+
+
+class TestCompiledPackVocab:
+    """#16438: the probe compiles the unified SKOS `ontology.concepts` manifests.
+
+    After #15784 migrated every shipped pack to `ontology.concepts`, the retired
+    `kindDefs:` read returned `{ns: 0}` for all packs and the prompt's per-pack
+    kind-semantics sections rendered empty.
+    """
+
+    def test_shipped_packs_compile_and_render_kind_semantics(self):
+        packs = Path(__file__).resolve().parent.parent / "packs"
+        vocab = pe._compile_vocab(packs)
+        # Every kind-bearing shipped pack compiles its concepts (agent-ops declares
+        # only a point kind, so it is legitimately empty).
+        for ns in ("dev", "product-strategy", "marketing", "pm", "venture", "portfolio"):
+            assert vocab[ns], f"pack {ns} compiled zero kinds — the SKOS concepts were not read"
+        # Semantics carried through: description, nearMisses, examples capped at 1.
+        product = vocab["product-strategy"]["product"]
+        assert product["description"]
+        assert product["nearMisses"]
+        assert product["examples"] == ["Tortoise"]
+        # #15715: point-only kinds are not entity labels; dev:api stays suppressed.
+        assert "technicalDebt" not in vocab["dev"]
+        assert "api" not in vocab["dev"]
+        # The built prompt renders every compiled kind in its pack section.
+        prompt = pe._build_extraction_system(packs)
+        for ns in ("product-strategy", "dev", "marketing", "pm"):
+            assert f"\n  {ns}:" in prompt, f"prompt's {ns} semantics section is empty"
+            for kind in vocab[ns]:
+                assert f"  {ns}:{kind}" in prompt
+        assert "dev:epic — A large body of work" in prompt
+
+    def test_deprecated_concepts_excluded_and_legacy_kinddefs_supported(self, tmp_path):
+        unified = tmp_path / "unified"
+        unified.mkdir()
+        (unified / "manifest.yaml").write_text(
+            "namespace: custom\nname: Custom\nversion: 0.1.0\ntier: free\n"
+            "description: Custom\n"
+            "ontology:\n"
+            "  extends: core\n"
+            "  concepts:\n"
+            "    - slug: custom:live\n"
+            "      definition: A live kind\n"
+            "      behavior:\n"
+            "        nearMisses: [other]\n"
+            "        examples: [one, two]\n"
+            "    - slug: custom:retired\n"
+            "      status: deprecated\n"
+            "      definition: A retired kind\n",
+            encoding="utf-8",
+        )
+        legacy = tmp_path / "legacy"
+        legacy.mkdir()
+        (legacy / "manifest.yaml").write_text(
+            "namespace: legacy\nname: Legacy\nversion: 0.1.0\ntier: free\n"
+            "description: Legacy\n"
+            "ontology:\n"
+            "  extends: core\n"
+            "  objectKinds: [widget]\n"
+            "  kindDefs:\n"
+            "    widget:\n"
+            "      description: A legacy widget\n"
+            "      nearMisses: [tool]\n"
+            "      examples: [a, b]\n",
+            encoding="utf-8",
+        )
+        vocab = pe._compile_vocab(tmp_path)
+        assert "retired" not in vocab["custom"]
+        assert vocab["custom"]["live"] == {
+            "description": "A live kind",
+            "nearMisses": ["other"],
+            "examples": ["one"],
+        }
+        assert vocab["legacy"]["widget"] == {
+            "description": "A legacy widget",
+            "nearMisses": ["tool"],
+            "examples": ["a"],
+        }

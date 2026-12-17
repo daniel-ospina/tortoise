@@ -234,9 +234,14 @@ __all__ = [
     "open_record",
     "parity_difference",
     "point_residency",
+    "read_concept_cache",
+    "read_entities_by_tag",
     "read_entity",
     "read_node",
+    "read_nodes_batch",
     "read_point",
+    "read_points_filtered",
+    "read_topic_tags",
     "reset_fallback_counts",
     "residency_armed",
     "serve_entity",
@@ -1217,6 +1222,70 @@ def _read_row(conn: Any, *, org_id: str, graph_id: str, table: str,
     return rows[0] if rows else None
 
 
+def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
+                             label: str, nodes: Any, events: Any) -> tuple:
+    """The carrier population a #16224 replay decision needs.
+
+    A legacy connector event (no `targetObjectId`) folds by display name and
+    the replay refuses an AMBIGUOUS name; an id-pinned event is honoured only
+    when its carried id exists (the live fold's `_object_id_exists` gate) and
+    falls back to name resolution when stale. Both decisions are properties of
+    the record's whole Object population, NOT of the subset of nodes a read
+    door happened to request — so a door holding a subset fetches the rows the
+    events reference (by name AND by stable id) before folding.
+
+    Only `:Object` carries the connector fold; other labels pass through.
+    """
+    from .cache_projection import node_from_row
+
+    nodes = tuple(nodes)
+    if label != "Object" or not events:
+        return nodes
+    node_keys = {n.key for n in nodes if isinstance(n.key, str)}
+    needs_population = False
+    for event in events:
+        if event.about_names:
+            needs_population = True
+            break
+        if event.target_object_id is not None:
+            if event.target_object_id not in node_keys:
+                needs_population = True
+                break
+        elif (event.target_id is None and not event.is_birth
+                and event.object_name):
+            needs_population = True
+            break
+    if not needs_population:
+        return nodes
+    names = {n.props.get("name") for n in nodes
+             if isinstance(n.props.get("name"), str)}
+    ids = set(node_keys)
+    for event in events:
+        if isinstance(event.object_name, str) and event.object_name:
+            names.add(event.object_name)
+        for about in event.about_names:
+            if isinstance(about, str) and about:
+                names.add(about)
+        if isinstance(event.target_object_id, str) and event.target_object_id:
+            ids.add(event.target_object_id)
+    wanted_names = sorted(n for n in names if n)
+    wanted_ids = sorted(i for i in ids if i)
+    rows = _rows(
+        cur,
+        "SELECT * FROM public.object "
+        "WHERE org_id = %s AND graph_id = %s "
+        "AND (name = ANY(%s) OR id = ANY(%s))",
+        (org_id, graph_id, wanted_names, wanted_ids),
+    )
+    by_key: dict[str, Any] = {}
+    for row in rows:
+        sibling = node_from_row("Object", row)
+        by_key[sibling.key] = sibling
+    for node in nodes:
+        by_key[node.key] = node
+    return tuple(by_key.values())
+
+
 def read_node(conn: Any, *, org_id: str, graph_id: str, label: str,
               key: str) -> dict[str, Any] | None:
     """ONE node, from the record, by its interface-E coordinate.
@@ -1306,18 +1375,127 @@ def read_node(conn: Any, *, org_id: str, graph_id: str, label: str,
     # nameless row — only against the empty one. `key` is required non-empty
     # above, so the fold always has a coordinate.
     if label in EVENT_STREAM_FOLDS:
-        node = apply_event_stream_folds(
-            (node,),
-            read_lifecycle_events(conn, org_id=org_id, graph_id=graph_id,
-                                  # #9974: the second coordinate. A `restatus`
-                                  # names its target by the stable id, so a
-                                  # name-only narrowing would filter out the
-                                  # record that carries the value and this door
-                                  # would answer a status the rebuild does not.
-                                  target=target if isinstance(target, str) and target else None,
-                                  target_id=key),
-        )[0]
+        events = read_lifecycle_events(
+            conn, org_id=org_id, graph_id=graph_id,
+            # #9974: the second coordinate. A `restatus` names its target by
+            # the stable id, so a name-only narrowing would filter out the
+            # record that carries the value and this door would answer a status
+            # the rebuild does not.
+            target=target if isinstance(target, str) and target else None,
+            target_id=key)
+        fold_nodes = (node,)
+        if label == "Object":
+            # #16224: anchor the ambiguity / stale-id decisions on the record's
+            # carrier population, not on the single node this door happened to
+            # read — otherwise `read_node` folds a legacy same-name event the
+            # rebuild refuses, splitting the two doors.
+            from .record_projection import scope_connection
+
+            cur = scope_connection(conn, org_id)
+            fold_nodes = carrier_population_nodes(
+                cur, org_id=org_id, graph_id=graph_id, label=label,
+                nodes=fold_nodes, events=events)
+        folded = apply_event_stream_folds(fold_nodes, events)
+        node = next(n for n in folded if n.key == node.key)
     return dict(node.props)
+
+
+def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
+                     keys: Any, cur: Any = None,
+                     lifecycle_events: Any = None,
+                     ) -> dict[str, dict[str, Any]]:
+    """BATCHED form of :func:`read_node` — one query for a whole key set (#16461).
+
+    The anchored predicate is preserved: ``org_id`` + ``graph_id`` (the record's
+    own scope, R6) + the label's identity-contract column with ``= ANY(%s)``.
+    Every row is built through :func:`cache_projection.node_from_row` and, for
+    an :data:`EVENT_STREAM_FOLDS` label, folded through the same
+    :func:`cache_projection.apply_event_stream_folds` the single-row read uses,
+    so the batched answer is the same map the per-key read produced. A duplicate
+    ``node_key`` in the result set is the same unbound-anchor signal: the
+    coordinate did not restrict, so the read refuses with
+    :class:`AnchorDidNotBind`.
+
+    ``cur`` lets a caller reuse ONE tenant-scoped cursor across a sequence of
+    reads (avoiding a redundant ``scope_connection`` round-trip per read);
+    ``lifecycle_events`` lets a caller reuse one event-stream fold across the
+    Object/Subject reads of a larger hydration. Empty ``keys`` issues ZERO SQL
+    (after label validation) and returns ``{}``.
+    """
+    from .cache_projection import (
+        EVENT_STREAM_FOLDS,
+        NODE_TABLES,
+        _lifecycle_events,
+        apply_event_stream_folds,
+        node_from_row,
+    )
+
+    table = NODE_TABLES.get(label)
+    if table is None:
+        raise RecordServeError(
+            f"{label!r} has no record table — a record read cannot answer it "
+            f"(record labels: {sorted(NODE_TABLES)})")
+    uniq = sorted({k for k in keys if isinstance(k, str) and k})
+    if not uniq:
+        return {}
+    if cur is None:
+        from .record_projection import scope_connection
+
+        cur = scope_connection(conn, org_id)
+    rows = _rows(
+        cur,
+        f"SELECT * FROM public.{table} "
+        f"WHERE org_id = %s AND graph_id = %s AND {NODE_KEY_COLUMN} = ANY(%s)",
+        (org_id, graph_id, uniq),
+    )
+    if not rows:
+        return {}
+    keyed: list[tuple[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        node = node_from_row(label, row)
+        raw_key = row.get(NODE_KEY_COLUMN)
+        key = (raw_key if isinstance(raw_key, str) and raw_key
+               else str(node.key))
+        if key in seen or node.key in seen:
+            raise AnchorDidNotBind(
+                f"{table}: the coordinate {key!r} matched more than one row — "
+                f"the anchor did not restrict, so answering from the first row "
+                f"would be answering from a row nobody asked for")
+        seen.add(key)
+        seen.add(str(node.key))
+        keyed.append((key, node))
+    nodes = [node for _key, node in keyed]
+    if label in EVENT_STREAM_FOLDS:
+        events = lifecycle_events
+        if events is None:
+            # #16472: narrow the read to THIS batch's coordinates (the names
+            # and ids the fold could name) instead of an unfiltered
+            # tenant-wide `journal_event` scan — the batch SQL is an index seek
+            # where the single-row form was a post-scan filter.
+            targets: list[str] = []
+            target_ids: list[str] = []
+            for key, node in keyed:
+                name = node.props.get("name")
+                if isinstance(name, str) and name:
+                    targets.append(name)
+                for coord in (key, str(node.key), node.props.get("id")):
+                    if isinstance(coord, str) and coord:
+                        target_ids.append(coord)
+            events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,
+                                       targets=targets, target_ids=target_ids)
+        fold_nodes = tuple(nodes)
+        if label == "Object":
+            # #16224: same guard as `read_node` — the batched subset must not
+            # fold an ambiguous legacy name (or trust a stale id) the rebuild
+            # refuses.
+            fold_nodes = carrier_population_nodes(
+                cur, org_id=org_id, graph_id=graph_id, label=label,
+                nodes=fold_nodes, events=events)
+        folded_by_key = {
+            n.key: n for n in apply_event_stream_folds(fold_nodes, events)}
+        nodes = [folded_by_key[node.key] for node in nodes]
+    return {key: dict(node.props) for (key, _orig), node in zip(keyed, nodes, strict=True)}
 
 
 def read_point(conn: Any, *, org_id: str, graph_id: str,
@@ -1481,6 +1659,371 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
         if props is not None:
             return props
     return None
+
+
+# ── SKOS taxonomy & tag record reads (#16500) ───────────────────────────────
+
+_TAG_VALID_ENTITY_TYPES: tuple[str, ...] = (
+    "point", "operator", "object", "subject", "event", "source", "document",
+    "all", "any",
+)
+
+
+def _scoped_read_cursor(conn: Any, org_id: str,
+                        cur: Any = None) -> tuple[Any, bool]:
+    """Return ``(cursor, owned)`` with RLS tenant scope and statement timeout."""
+    if cur is not None:
+        return cur, False
+    from .record_projection import scope_connection
+
+    scoped = scope_connection(conn, org_id)
+    try:
+        _rows(
+            scoped,
+            "SELECT set_config('statement_timeout', %s, true)",
+            (str(int(RECORD_STATEMENT_TIMEOUT_MS)),),
+        )
+    except Exception:
+        with contextlib.suppress(Exception):
+            scoped.close()
+        raise
+    return scoped, True
+
+
+def read_concept_cache(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    cur: Any = None,
+) -> Any:
+    """Hydrate a :class:`ConceptCache` from Postgres SKOS record tables (#16500)."""
+    from .concept_cache import ConceptCache
+
+    scoped, owned = _scoped_read_cursor(conn, org_id, cur)
+    try:
+        return ConceptCache.load_from_record(
+            scoped, org_id=org_id, graph_id=graph_id,
+        )
+    finally:
+        if owned:
+            with contextlib.suppress(Exception):
+                scoped.close()
+
+
+def read_topic_tags(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    cur: Any = None,
+) -> list[dict[str, Any]]:
+    """All live Topic Concepts with distinct tagged-entity counts from Postgres (#16500).
+
+    Matches the exact return shape of ``TortoiseSDK._list_tags``:
+    ``[{"name": str, "count": int, "id": str, "slug": str}, ...]`` sorted by ``name``.
+    """
+    from .concept_cache import DEFAULT_TOPIC_SCHEME_ID
+
+    scoped, owned = _scoped_read_cursor(conn, org_id, cur)
+    try:
+        rows = _rows(
+            scoped,
+            "SELECT c.pref_label AS name, "
+            "       COUNT(DISTINCT (r.src_label, r.src_key)) "
+            "           FILTER (WHERE r.src_key IS NOT NULL) AS count, "
+            "       c.id AS id, "
+            "       c.slug AS slug "
+            "FROM public.concept c "
+            "LEFT JOIN public.concept_scheme s "
+            "  ON s.org_id = c.org_id "
+            " AND s.graph_id = c.graph_id "
+            " AND s.id = c.scheme_id "
+            "LEFT JOIN public.relation r "
+            "  ON r.org_id = c.org_id "
+            " AND r.graph_id = c.graph_id "
+            " AND r.rel_type = 'TAGGED' "
+            " AND r.tgt_label = 'Concept' "
+            " AND r.tgt_key = c.id "
+            "WHERE c.org_id = %s "
+            "  AND c.graph_id = %s "
+            "  AND (c.scheme_id = %s OR s.role = 'topic') "
+            "  AND coalesce(c.status, 'live') = 'live' "
+            "GROUP BY c.id, c.pref_label, c.slug "
+            "ORDER BY c.pref_label ASC",
+            (org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID),
+        )
+        entries = [
+            {
+                "name": row.get("name"),
+                "count": int(row.get("count") or 0),
+                "id": row.get("id"),
+                "slug": row.get("slug"),
+            }
+            for row in rows
+        ]
+        entries.sort(key=lambda item: str(item["name"] or ""))
+        return entries
+    finally:
+        if owned:
+            with contextlib.suppress(Exception):
+                scoped.close()
+
+
+def read_entities_by_tag(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    tag: str,
+    entity_type: str = "point",
+    include_retracted: bool = False,
+    cur: Any = None,
+) -> list[dict[str, Any]]:
+    """Return Postgres entities ``TAGGED`` with *tag* (downward ``BROADER*`` + ``EXACT_MATCH``) (#16500).
+
+    Matches the return shape of ``TortoiseSDK._query_points_by_tag``, hydrating
+    rows through :func:`read_nodes_batch` so ``Object``/``Subject`` lifecycle
+    folds and ``CACHE_FORBIDDEN_COLUMNS`` apply cleanly.
+    """
+    from .cache_projection import NODE_TABLES
+    from .concept_cache import TOPIC_ENTITY_LABELS, ConceptCache
+    from .live import is_terminal_status
+
+    if entity_type is not None and not isinstance(entity_type, str):
+        raise ValueError(
+            f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
+            "expected one of: point, operator, object, subject, event, source, document, all"
+        )
+    etype = (entity_type or "point").strip().lower()
+    if etype not in _TAG_VALID_ENTITY_TYPES:
+        raise ValueError(
+            f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
+            "expected one of: point, operator, object, subject, event, source, document, all"
+        )
+
+    if etype in ("point", "operator"):
+        target_labels = ["Point"]
+    elif etype == "document":
+        target_labels = ["Source"]
+    elif etype in ("object", "subject", "event", "source"):
+        target_labels = [etype.capitalize()]
+    else:
+        target_labels = sorted(TOPIC_ENTITY_LABELS)
+
+    scoped, owned = _scoped_read_cursor(conn, org_id, cur)
+    try:
+        cache = ConceptCache.load_from_record(
+            scoped, org_id=org_id, graph_id=graph_id,
+        )
+        cids = sorted(cache.resolve_filter_concepts_for_label(str(tag)))
+        if not cids:
+            return []
+
+        rel_rows = _rows(
+            scoped,
+            "SELECT DISTINCT src_label, src_key "
+            "FROM public.relation "
+            "WHERE org_id = %s "
+            "  AND graph_id = %s "
+            "  AND rel_type = 'TAGGED' "
+            "  AND tgt_label = 'Concept' "
+            "  AND tgt_key = ANY(%s) "
+            "  AND src_label = ANY(%s)",
+            (org_id, graph_id, cids, target_labels),
+        )
+        if not rel_rows:
+            return []
+
+        keys_by_label: dict[str, list[str]] = {}
+        for row in rel_rows:
+            lbl = row.get("src_label")
+            skey = row.get("src_key")
+            if (
+                isinstance(lbl, str)
+                and lbl in NODE_TABLES
+                and lbl in TOPIC_ENTITY_LABELS
+                and isinstance(skey, str)
+                and skey
+            ):
+                keys_by_label.setdefault(lbl, []).append(skey)
+
+        rows_out: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for lbl in target_labels:
+            keys = keys_by_label.get(lbl)
+            if not keys:
+                continue
+            hydrated = read_nodes_batch(
+                conn,
+                org_id=org_id,
+                graph_id=graph_id,
+                label=lbl,
+                keys=keys,
+                cur=scoped,
+            )
+            for props in hydrated.values():
+                d = dict(props)
+                if etype == "operator" and not bool(d.get("is_operator")):
+                    continue
+                if etype == "document" and d.get("documentKind") is None:
+                    continue
+                if not include_retracted and is_terminal_status(
+                    d.get("status"),
+                    bool(d.get("outdated")),
+                    is_closed=d.get("isClosed"),
+                    stage_slot=d.get("pipelineSlot"),
+                ):
+                    continue
+                eid = str(d.get("id") or d.get("eventId") or d.get("url") or "")
+                key = (lbl, eid)
+                if eid and key in seen_keys:
+                    continue
+                if eid:
+                    seen_keys.add(key)
+                if etype in ("all", "any"):
+                    d.setdefault("_entity_label", lbl)
+                rows_out.append(d)
+
+        rows_out.sort(
+            key=lambda d: str(d.get("createdAt") or d.get("ingestedAt") or ""),
+            reverse=True,
+        )
+        return rows_out
+    finally:
+        if owned:
+            with contextlib.suppress(Exception):
+                scoped.close()
+
+
+def read_points_filtered(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    kind: str | None = None,
+    tag: str | None = None,
+    kind_concept_ids: Any = None,
+    expanded_kinds: Any = None,
+    limit: int = 50,
+    cur: Any = None,
+    concept_cache: Any = None,
+) -> list[dict[str, Any]]:
+    """Filtered non-operator live Points from Postgres for ``GET /v1/points`` (#16500).
+
+    Returns up to ``limit + 1`` projected Point property dicts (for ``mark_truncation``),
+    ordered DESC by ``coalesce(created_at, ingested_at, '')``.
+    """
+    from .cache_projection import node_from_row
+    from .concept_cache import ConceptCache, expand_filter_kind_concept_ids
+    from .live import TERMINAL_EXCLUDED_STATUSES, is_terminal_status
+    from .record_projection import _terminal_position_sql
+
+    limit_int = int(limit)
+    if limit_int <= 0:
+        raise ValueError(f"limit must be positive, got {limit!r}")
+
+    scoped, owned = _scoped_read_cursor(conn, org_id, cur)
+    try:
+        cache = concept_cache
+        needs_cache = bool(tag) or (bool(kind) and kind_concept_ids is None)
+        if needs_cache and cache is None:
+            cache = ConceptCache.load_from_record(
+                scoped, org_id=org_id, graph_id=graph_id,
+            )
+
+        tag_cids: list[str] | None = None
+        if tag:
+            tag_cids = sorted(cache.resolve_filter_concepts_for_label(str(tag)))
+            if not tag_cids:
+                return []
+
+        kinds_list = [
+            str(k).strip()
+            for k in (expanded_kinds or ())
+            if isinstance(k, str) and k.strip()
+        ]
+        if not kinds_list and kind:
+            kinds_list = [str(kind).strip()]
+
+        if kind_concept_ids is None and kind:
+            kcids_list = expand_filter_kind_concept_ids(
+                kind,
+                primary_cache=cache if getattr(cache, "_concepts", None) else None,
+                entity_type="point",
+            )
+        else:
+            kcids_list = [
+                str(c).strip()
+                for c in (kind_concept_ids or ())
+                if isinstance(c, str) and c.strip()
+            ]
+
+        conditions: list[str] = [
+            "p.org_id = %s",
+            "p.graph_id = %s",
+            "coalesce(p.is_operator, false) = false",
+            "coalesce(p.status, '') <> ALL(%s)",
+            "coalesce(p.outdated, false) IS NOT TRUE",
+            f"NOT ({_terminal_position_sql('p')})",
+        ]
+        params: list[Any] = [org_id, graph_id, sorted(TERMINAL_EXCLUDED_STATUSES)]
+
+        if kinds_list or kcids_list:
+            k_preds: list[str] = []
+            if kinds_list:
+                k_preds.append("p.point_kind = ANY(%s)")
+                params.append(kinds_list)
+            if kcids_list:
+                k_preds.append("p.kind_concept_id = ANY(%s)")
+                params.append(kcids_list)
+            if len(k_preds) == 1:
+                conditions.append(k_preds[0])
+            else:
+                conditions.append(f"({' OR '.join(k_preds)})")
+
+        if tag_cids is not None:
+            conditions.append(
+                "EXISTS ("
+                "SELECT 1 FROM public.relation r "
+                "WHERE r.org_id = p.org_id "
+                "  AND r.graph_id = p.graph_id "
+                "  AND r.rel_type = 'TAGGED' "
+                "  AND r.src_label = 'Point' "
+                "  AND r.src_key = p.node_key "
+                "  AND r.tgt_label = 'Concept' "
+                "  AND r.tgt_key = ANY(%s)"
+                ")"
+            )
+            params.append(tag_cids)
+
+        params.append(limit_int + 1)
+        sql = (
+            "SELECT p.* FROM public.point p "
+            f"WHERE {' AND '.join(conditions)} "
+            "ORDER BY coalesce(p.created_at, p.ingested_at, '') DESC "
+            "LIMIT %s"
+        )
+        rows = _rows(scoped, sql, tuple(params))
+
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            props = dict(node_from_row("Point", row).props)
+            if bool(props.get("is_operator")):
+                continue
+            if is_terminal_status(
+                props.get("status"),
+                bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            ):
+                continue
+            out.append(props)
+        return out[: limit_int + 1]
+    finally:
+        if owned:
+            with contextlib.suppress(Exception):
+                scoped.close()
 
 
 # ── the seam: serve, or a NAMED fallback ────────────────────────────────────

@@ -340,6 +340,42 @@ skipped); Cursor and Pi infer the transport from `url` and carry **no** `type`
 — that is also the tested shape in `tortoise/__main__.py::_harness_mcp_config`
 and the dashboard wizard (`website/apps/dashboard/src/harnesses.js`).
 
+**API key storage — password manager / secret store vs. shell profile (#16048):**
+Every keyed harness below reads its credential variable from its launching
+environment (`TORTOISE_API_KEY`, or `MCP_TORTOISE_API_KEY` for Hermes's bearer
+entry — see the Hermes section). Exporting it in a shell profile (`~/.zshrc` / `~/.bashrc`) is only
+**one optional convenience route**, never the sole or mandatory path — a
+password manager (such as 1Password) or local secret store with environment
+injection (e.g., `op run --env-file=<file> -- <harness>`, a secret-store env
+wrapper, or OS keychain / launch environment) is a first-class path across every
+keyed harness.
+
+**`op run` needs the variable mapping.** A bare `op run -- <harness>` injects
+nothing from a secret merely saved in 1Password: tell the wrapper which secret
+becomes `TORTOISE_API_KEY`. Map it to a 1Password secret reference in an env
+file (`TORTOISE_API_KEY=op://<vault>/<item>/<field>`) and launch with
+`op run --env-file=<file> -- <harness>`, use a 1Password Environment that
+defines `TORTOISE_API_KEY` and launch with
+`op run --environment <environment-id> -- <harness>`, or export
+`TORTOISE_API_KEY=op://<vault>/<item>/<field>` in the launching shell and run
+`op run -- <harness>`. Any other secret-store wrapper must likewise be told
+which stored secret supplies `TORTOISE_API_KEY`.
+
+> ⛔ **Separate-key / password-manager mode — NEVER touch shell profiles.**
+> When the user selected **"Key separate from prompt"** or asked to keep the key
+> in their password manager or secret store, **NEVER append or write
+> `TORTOISE_API_KEY` to `~/.zshrc`, `~/.bashrc`, or any other shell profile**,
+> and keep the key out of chat. Instead, ask the human to save
+> `TORTOISE_API_KEY` in their password manager (e.g. 1Password) or preferred
+> secret store and expose it in the harness's launch environment as
+> `TORTOISE_API_KEY` (or `MCP_TORTOISE_API_KEY` for Hermes's bearer entry —
+> see the Hermes section) — for example via
+> `op run --env-file=<file> -- <harness>` with
+> `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>`, a 1Password
+> Environment via `op run --environment <environment-id> -- <harness>`, or
+> their secret store's environment injection, or read it directly if you
+> already have access to their secret store.
+>
 > **Hosted Antigravity OAuth skips this checkpoint.** Continue with the
 > MCP-only instructions below. For configurations using an API key,
 > **after the config WRITE, and before you hand the restart to the user,
@@ -355,7 +391,10 @@ and the dashboard wizard (`website/apps/dashboard/src/harnesses.js`).
 > ```
 >
 > Use the key THIS session already holds — the one the config was just written
-> with. A profile-only export does not reach a running process, and `-s` would
+> with (if the user kept the key separate in a password manager and this session
+> does not hold `TORTOISE_API_KEY` yet, wait until the human launches with
+> environment injection rather than asking for the key in chat or writing it to
+> `~/.zshrc`). A profile-only export does not reach a running process, and `-s` would
 > hide a 401, so **confirm the response names `connection-written`** in
 > `created_steps`/`noop_steps`; if it does not, surface the failure rather than
 > treating the write as recorded (an unrecorded write is exactly the
@@ -385,20 +424,51 @@ and the dashboard wizard (`website/apps/dashboard/src/harnesses.js`).
 > the hand path when the installer cannot run, and it uses Claude Code's own
 > `${VAR}` expansion in a header: that value is captured when the client starts,
 > so a re-minted or rotated key is not picked up until a restart, and an unset one
-> expands to an empty bearer. The bridge has neither problem.
+> expands to an empty bearer. The bridge has neither problem — and pairs cleanly
+> with password-manager environment injection
+> (`op run --env-file=<file> -- claude`), because no key is ever written into a
+> config file or shell profile.
 
-```bash
-export TORTOISE_API_KEY=tt_YOUR_KEY   # this shell
-claude mcp add --transport http tortoise https://api.premiselabs.co/mcp/ \
-  --header "Authorization: Bearer ${TORTOISE_API_KEY}"
-```
+Provide `TORTOISE_API_KEY` via **either** route:
 
-The export must reach the shell you run this in — a profile edit does not — and
-you'll want it in your profile for later sessions (`~/.zshrc` / `~/.bashrc`; if
-that profile is version-controlled, use a non-committed include instead). The
-shell
-expands it, so the key lands in **`~/.claude.json`** — local scope, under this
-project's entry: private to you, this project only, **never committed**.
+- **Password manager / secret store (required when keeping the key separate from
+  prompt or shell profiles):** save `TORTOISE_API_KEY` in your password manager
+  (e.g. 1Password) or local secret store and launch Claude Code with environment
+  injection (for example `op run --env-file=<file> -- claude` where `<file>`
+  maps `TORTOISE_API_KEY=op://<vault>/<item>/<field>`, with
+  `tortoise onboard --harness claude`, or on the hand path below,
+  single-quote the header so Claude Code expands
+  `${TORTOISE_API_KEY}` from the launch environment without writing a literal
+  key to disk). **Never append `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`**
+  when the user selected "Key separate from prompt" or asked to keep the key in
+  their password manager — ask the human to save it there and expose
+  `TORTOISE_API_KEY` to Claude Code's launch environment (or read it if you
+  already have secret-store access).
+
+  ```bash
+  # Hand path with password-manager / secret-store env injection (no literal key written).
+  # <file> maps: TORTOISE_API_KEY=op://<vault>/<item>/<field>
+  claude mcp add --transport http tortoise https://api.premiselabs.co/mcp/ \
+    --header 'Authorization: Bearer ${TORTOISE_API_KEY}'
+  # Then launch Claude Code with TORTOISE_API_KEY injected, e.g.:
+  op run --env-file=<file> -- claude
+  ```
+
+- **Shell profile (optional alternative when not using a password manager):**
+
+  ```bash
+  export TORTOISE_API_KEY=tt_YOUR_KEY   # this shell
+  claude mcp add --transport http tortoise https://api.premiselabs.co/mcp/ \
+    --header "Authorization: Bearer ${TORTOISE_API_KEY}"
+  ```
+
+  The export must reach the shell you run this in — a profile edit does not —
+  and if you choose shell-profile persistence for later sessions (`~/.zshrc` /
+  `~/.bashrc`), use a non-committed include whenever that profile is
+  version-controlled. With double quotes, the shell expands the variable so the
+  key lands in **`~/.claude.json`** — local scope, under this project's entry:
+  private to you, this project only, **never committed**.
+
 Validate the config was written (`claude mcp list` shows `tortoise`).
 
 > ⏸ **Approval, on both paths (not a failure).** Local scope skips the
@@ -427,24 +497,58 @@ Create/merge `.cursor/mcp.json` in the project — the file is **committable**
 { "mcpServers": { "tortoise": { "url": "https://api.premiselabs.co/mcp/", "headers": { "Authorization": "Bearer ${env:TORTOISE_API_KEY}" } } } }
 ```
 
-Set `TORTOISE_API_KEY` in the environment Cursor is launched with — your shell
-profile when you start Cursor from a shell (if that profile is
-version-controlled, use a non-committed include instead), or the system
-environment for a Finder launch (`launchctl setenv TORTOISE_API_KEY …`, then
-relaunch). Restart Cursor so it picks up the config.
+Provide `TORTOISE_API_KEY` in the environment Cursor is launched with — pick
+the mechanism that matches how the user stores secrets:
+
+- **Password manager / secret store (required in separate-key mode):** save
+  `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret
+  store and expose it to Cursor's launch environment — for example launching
+  Cursor via `op run --env-file=<file> -- cursor` (where `<file>` maps
+  `TORTOISE_API_KEY=op://<vault>/<item>/<field>`) or your secret store's
+  environment injection.
+  When the user selected "Key separate from prompt" or asked to keep the key in
+  their password manager, **never write `TORTOISE_API_KEY` to `~/.zshrc` or
+  `~/.bashrc`**; ask the human to store it in their password manager and launch
+  Cursor with `TORTOISE_API_KEY` injected (or read it directly if you already
+  have secret-store access).
+- **Shell profile or OS launch environment (optional alternative):** export
+  `TORTOISE_API_KEY` in your shell profile when you start Cursor from a shell
+  (if that profile is version-controlled, use a non-committed include instead),
+  or set the system environment for a Finder launch (`launchctl setenv
+  TORTOISE_API_KEY …`, then relaunch).
+
+Restart Cursor so it picks up the config.
 
 ### Codex CLI (self-install)
 
+Register the MCP server — `--bearer-token-env-var` stores only the variable
+name (`TORTOISE_API_KEY`), never the literal key:
+
 ```bash
-export TORTOISE_API_KEY=tt_YOUR_KEY
 codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-var TORTOISE_API_KEY
 ```
 
-Persist the export in your shell profile — if it is version-controlled, use a
-non-committed include instead. Then **start Codex from a new shell**:
+Expose `TORTOISE_API_KEY` in the environment that launches Codex — pick **one**
+route:
+
+- **Password manager / secret store (required in separate-key mode):** save
+  `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret
+  store and launch Codex through its environment injection (for example
+  `op run --env-file=<file> -- codex` where `<file>` maps
+  `TORTOISE_API_KEY=op://<vault>/<item>/<field>`). When the user selected
+  "Key separate from prompt" or asked
+  to keep the key in their password manager, **never append `TORTOISE_API_KEY`
+  to `~/.zshrc` or `~/.bashrc`**; ask the human to store it in their password
+  manager and expose `TORTOISE_API_KEY` into Codex's launch environment (or read
+  it directly if you already have secret-store access).
+- **Shell profile (optional alternative):** `export TORTOISE_API_KEY=tt_YOUR_KEY`
+  and persist it in your shell profile (`~/.zshrc` / `~/.bashrc`; if it is
+  version-controlled, use a non-committed include instead), then **start Codex
+  from a new shell**.
+
 `--bearer-token-env-var` is read from the launching process's environment, so a
-client started from the old shell (before the export) sends an empty bearer
-token and every call fails to authenticate. The skill installer writes Codex
+client started without `TORTOISE_API_KEY` injected (or from an old shell before
+an export) sends an empty bearer token and every call fails to authenticate. The skill installer writes Codex
 skills to `.agents/skills` (Codex's documented skill root — NOT `.codex/skills`,
 which Codex never loads) and adds a repo-root AGENTS.md standing-instructions
 block:
@@ -461,8 +565,11 @@ The Desktop app shares `~/.codex/config.toml` with the CLI and does NOT read
 shell exports. Onboarding from the dashboard's connect step selects **Desktop
 (no terminal)** and shows the terminal-less path: add an `[mcp_servers.tortoise]`
 block to `~/.codex/config.toml` (`bearer_token_env_var = "TORTOISE_API_KEY"`,
-with the variable placed into the app's environment via `launchctl setenv` /
-`setx`), or the literal `http_headers` fallback for a fully shell-less machine
+with the variable injected into the app's launch environment from your password
+manager / secret store — e.g. `op run --env-file=<file> -- <app>` (mapping
+`TORTOISE_API_KEY=op://<vault>/<item>/<field>`) or `launchctl setenv` / `setx`
+populated from your password manager — without writing `TORTOISE_API_KEY` to `~/.zshrc` or
+`~/.bashrc`), or the literal `http_headers` fallback for a fully shell-less machine
 (private file — never commit). Skills load from `.agents/skills` when the
 project folder is open; the Desktop flow defers the installer to a one-time
 terminal or the agent running it inside the project. First-time MCP calls may
@@ -496,6 +603,23 @@ The bearer form puts the token in `$HERMES_HOME/.env` as
 `config.yaml` — never paste the key into the config file. Omitting
 `--api-key` writes the OAuth form instead (`auth: oauth`, no credential at
 all), which is the right shape for a member who holds no key of their own.
+**Password manager / secret store (separate-key mode):** when the user selected
+"Key separate from prompt" or asked to keep the key in their password manager,
+**never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** — either use the
+key-less OAuth form (`tortoise install hermes`), or keep the bearer form in one
+of these ways (with `<file>` mapping
+`TORTOISE_API_KEY=op://<vault>/<item>/<field>`):
+
+- run the installer with the variable expanded in a subshell — the outer shell
+expands `"$TORTOISE_API_KEY"` before `op run` starts, so a bare `op run --env-file=<file> -- tortoise install hermes --api-key "$TORTOISE_API_KEY"`
+passes an empty value; use
+`op run --env-file=<file> -- sh -c 'tortoise install hermes --api-key "$TORTOISE_API_KEY"'`
+(the installer writes the key to `$HERMES_HOME/.env` as
+`MCP_TORTOISE_API_KEY`, the variable `config.yaml`'s bearer header references);
+- launch Hermes with `op run --env-file=<file> -- hermes`, where `<file>` maps
+**both** `TORTOISE_API_KEY` (the capture plugin's launch environment) **and**
+`MCP_TORTOISE_API_KEY` (the `${MCP_TORTOISE_API_KEY}` bearer header in
+`config.yaml`), or read it directly if you already have secret-store access.
 
 The installer **merges, never overwrites**: a `mcp_servers.tortoise` entry it
 cannot prove it wrote is refused by name, with what it found, and nothing in the
@@ -561,7 +685,7 @@ Add Tortoise to `~/.gemini/config/mcp_config.json` (no API key required — Anti
 The dashboard's Antigravity connection starts on this MCP-only path. The CLI, the skills and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the capture install in §5 unless the user asked for the local lane.
 
 **Full setup with CLI + optional session capture hooks:**
-Both MCP config and hooks can be written by the product's own installer (`TORTOISE_API_KEY` is only needed for the local `tortoise` CLI / capture hooks, not for Antigravity's OAuth MCP connection):
+Both MCP config and hooks can be written by the product's own installer (`TORTOISE_API_KEY` is only needed for the local `tortoise` CLI / capture hooks, not for Antigravity's OAuth MCP connection; when the user keeps their key in a password manager or chose "Key separate from prompt", inject `TORTOISE_API_KEY` into the launch environment via their password manager / secret store — e.g. `op run --env-file=<file> -- ...` with `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>` — and **never write it to `~/.zshrc` or `~/.bashrc`**):
 
 ```bash
 # Writes mcpServers.tortoise into ~/.gemini/config/mcp_config.json (and
@@ -639,25 +763,48 @@ place.
 ### Pi (self-install)
 
 Pi is a config-write harness, but the config is only half the story: the key
-comes from the **launching shell's** environment, and the config file is found
+comes from the **launching process's** environment, and the config file is found
 by walking **up from the current directory**. Both have silent failure modes.
-Follow these four steps in order — each one is load-bearing, the first two are
-yours to execute, step 3 is a handoff to the user, and step 4 is the check.
+Follow these four steps in order — each one is load-bearing. When the user
+provides a key for shell-profile persistence, the first two are yours to
+execute; when the user selected **"Key separate from prompt"** or keeps their
+key in a password manager / secret store, **do NOT write to `~/.zshrc` or
+`~/.bashrc`** — have the human expose `TORTOISE_API_KEY` through step 1a while
+you execute step 2; step 3 is a handoff to the user, and step 4 is the check.
 
-**1. Export the key to your shell profile.** The **bridge reads the key from the
+**1. Expose `TORTOISE_API_KEY` in Pi's launch environment (password manager /
+secret store, or optional shell profile).** The **bridge reads the key from the
 environment on every request**, and a missing one is its own named refusal
 (`MCP-KEY-EMPTY`, listing the sources it read) — not a silent empty bearer. The
 old `${VAR}`-in-a-header config DID capture it at process start and send
 `Authorization: Bearer` (empty), and that mechanism is why the recipe below no
-longer uses one. Export it because every entry point reads it, not because the
-config expands it:
+longer uses one. Expose `TORTOISE_API_KEY` because every entry point reads it,
+not because the config expands it — pick **one** route:
 
-```bash
-# Idempotent: a bare `>>` stacks a second export on every re-run.
-# Shell profiles are often version-controlled — if yours is, keep the key
-# out of it and use a non-committed include instead.
-grep -q 'export TORTOISE_API_KEY=' ~/.zshrc || echo 'export TORTOISE_API_KEY=tt_YOUR_KEY' >> ~/.zshrc   # or ~/.bashrc
-```
+- **1a. Password manager / secret store (preferred — required in separate-key
+  mode):** when the user selected "Key separate from prompt" or asked to keep
+  the key in their password manager, **NEVER append or write `TORTOISE_API_KEY`
+  to `~/.zshrc` or `~/.bashrc`**. Ask the human to save `TORTOISE_API_KEY` in
+  their password manager (e.g. 1Password) or local secret store and launch Pi
+  with environment injection — or read it directly if you already have access to
+  their secret store:
+
+  ```bash
+  # Example with 1Password CLI (or your password manager / secret store's env injection).
+  # <file> maps: TORTOISE_API_KEY=op://<vault>/<item>/<field>
+  op run --env-file=<file> -- pi
+  ```
+
+- **1b. Shell profile (optional alternative when not using a password
+  manager):** only if the user explicitly wants shell-profile persistence rather
+  than a password manager:
+
+  ```bash
+  # Idempotent: a bare `>>` stacks a second export on every re-run.
+  # Shell profiles are often version-controlled — if yours is, keep the key
+  # out of it and use a non-committed include instead.
+  grep -q 'export TORTOISE_API_KEY=' ~/.zshrc || echo 'export TORTOISE_API_KEY=tt_YOUR_KEY' >> ~/.zshrc   # or ~/.bashrc
+  ```
 
 `TORTOISE_API_KEY` is the canonical name, and the one every recipe in this
 document uses — the MCP HTTP client (`tortoise/mcp_client.py`), the hosted SDK
@@ -806,8 +953,8 @@ records the defect it came from.
 >    and ASK; do not rewrite it on your own initiative, and treat "this profile
 >    intentionally defines that variable" as the human's decision rather than a
 >    misconfiguration to repair. It is only *complete*, though, when that
->    variable is also aliased to `TORTOISE_API_KEY` (see **1. Export the key**
->    above): an entry expanded from an unaliased variable sends an empty Bearer
+>    variable is also aliased to `TORTOISE_API_KEY` (see **1. Expose
+>    `TORTOISE_API_KEY`** above): an entry expanded from an unaliased variable sends an empty Bearer
 >    and 401s (#5153), so report which of the two states you found. Only a
 >    genuinely BROKEN entry (wrong `url`, missing or headerless
 >    `Authorization`) is yours to correct — and only after the confirm gate.
@@ -833,8 +980,8 @@ records the defect it came from.
 >    environment to every stdio child, and a local stdio `tortoise` REFUSES TO
 >    START when `TORTOISE_API_KEY` is set and no `TORTOISE_SECRET_PEPPER` is
 >    configured — the hosted/cloud key is rejected by the local server on
->    purpose (`tortoise/auth.py`). Because step 1 exports
->    exactly that variable to the profile, a preserved stdio entry without
+>    purpose (`tortoise/auth.py`). Because step 1 exposes
+>    exactly that variable in the launching environment, a preserved stdio entry without
 >    `"TORTOISE_API_KEY": ""` in its `env` block will fail at import, so it is
 >    NOT "loadable on demand" — do not promise that. Add the blanking key, or
 >    if you cannot edit the preserved entry, tell the user it will need it.
@@ -855,12 +1002,13 @@ records the defect it came from.
 > hosted-key rejection above. agent-infra #639 covers both. Preserve it so the
 > switch stays recoverable in one step — not as an endorsement of it.
 
-**3. Restart Pi from a NEW shell** (hand this to the user — the running Pi
-process cannot restart itself). Not `/reload`, and not a restart of an
-already-open terminal: the bridge **child inherits the launching process's env**,
-so a reload (or a restart that reuses the old process env) silently keeps the
-stale or absent value. Tell the user: quit Pi, open a new terminal, and start
-Pi again from it.
+**3. Restart Pi from a NEW shell (or via your password manager's environment
+injection)** (hand this to the user — the running Pi process cannot restart
+itself). Not `/reload`, and not a restart of an already-open terminal: the
+bridge **child inherits the launching process's env**, so a reload (or a restart
+that reuses the old process env) silently keeps the stale or absent value. Tell
+the user: quit Pi, open a new terminal, and start Pi again from it (e.g.
+`op run --env-file=<file> -- pi` when injecting `TORTOISE_API_KEY` from a password manager, with `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>`).
 
 **4. Verify in that new session** — call `tortoise_graph_overview(section="health")`
 (§4); it must report the graph reachable (`status: "ok"`). That payload does
@@ -998,7 +1146,8 @@ Never hand-edit inside markers you did not write; the next refresh discards it.
    - **Credential rejected** — a 401, an empty `Authorization: Bearer`, or a
      different organization than you expect. The key, or the environment the
      client was launched with, is wrong: re-check the key, and on Pi / Codex
-     CLI confirm it was exported in the shell that LAUNCHED the client.
+     CLI confirm it was injected (e.g. via your password manager / secret
+     store) or exported in the environment that LAUNCHED the client.
    - **Unsupported / the config write is invalid** — offer the teach-human
      fallback (the connector steps for Desktop/Web) or re-run the universal
      command.
@@ -1111,7 +1260,11 @@ setting, even after an earlier decline (see the re-enable pin below).
    `POST /v1/sessions/install-probe` route — no new endpoint). Without this the
    dashboard reads **install-pending** ("not installed yet") about a harness
    you installed a moment ago. The probe is harness + timestamp, no content, and
-   it is not gated on the recording setting.
+   it is not gated on the recording setting. For a **workspace-scoped Antigravity
+   install** (`--scope workspace --dir <repo>`), pass the scope too —
+   `tortoise session probe --harness antigravity --scope workspace --dir <repo>`
+   — because an unscoped probe is recorded as `global` (the installed
+   SessionStart hook fires the correctly scoped probe on its first session).
 5. **Print the disclosure, verbatim, from the renderer.**
    `tortoise session disclosure --harness <harness>` prints what is recorded,
    where it goes, and where the off-switch is, from this organization's live
@@ -1161,7 +1314,7 @@ than importing raw historical transcripts, and ingest each one with
 
 ### The off-switch is ONE shared fact, never re-typed
 
-Recorded at `Settings → Memory sources → Agent sessions` (the
+Recorded at `Settings → Data sources → Agent sessions` (the
 `id="settings-memory-heading"` home of the four source toggles) — NOT
 `Settings → Captured sessions`, which is the view/delete home and holds no
 toggle. The label is declared once, in the disclosure's single source of truth
@@ -1198,7 +1351,7 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
   recording via `tortoise inject status|on|off|set --harness <harness>`, a
   restrict-only `<repo>/.tortoise-settings.json`, or `export TORTOISE_INJECT=0`
   for a single session. Organization owners/admins can also enforce a server-side
-  Organization → Graph ceiling in Settings → Memory sources and the Graphs tab
+  Organization → Graph ceiling in Settings → Data sources and the Graphs tab
   (Org-OFF overrides Graph-ON; manual CLI/API reads and MCP tools stay
   available).
 - **`tortoise record on --harness <harness>`** is its inverse: installs the
@@ -1239,7 +1392,7 @@ The hosted wizard asks this at step 3, before `done`. The self-hosted prompt
 asks the **same question, in the same order**, so the two surfaces expose
 **equivalent** capture behaviour (epic #1714 R12/J8). Ask it as a setting, not
 a consent gate — every source is optional and reversible, and the user can
-change it any time from `Settings → Memory sources`.
+change it any time from `Settings → Data sources`.
 
 > **Self-hosted caveat:** the question is asked the same way, and the FIRST tile
 > (`session_recording`, section 5) is a **real, observable switch** on a
@@ -1462,7 +1615,7 @@ connection):
    - `criterion -[NAND]-> option` — the criterion argues AGAINST the option.
    A ranking needs ≥1 IMPL edge before `tortoise_rank_options(decision=<decision_id>)` can
    produce signal.
-5. **Mitigate, don't NAND, for fit.** When a finding is true but matters
+5. **Use a relevance modifier, not NAND, for fit.** When a finding is true but matters
    less — or matters MORE — express it on the OPERATOR with
    `tortoise_adjust_relationship(action='mitigate')` with `magnitude=` and
    `charge=` — the pre-#14936 numeric `strength=` still answers on that door, but ONLY
@@ -1473,22 +1626,21 @@ connection):
    `tortoise_update_knowledge(annotation={...})` (bias, precision, consistency,
    directness — all four are required arguments).
 
-   **Mitigation semantics (single source: tortoise/weights.py module
-   docstring, #2315 as amended by #14936):** a mitigation is a signed
-   MODULATOR of the operator's RELEVANCE — neutral exactly 1.0, going down
+   **Relevance-modifier semantics (single source: `tortoise/weights.py`):**
+   a relevance modifier (written with `action='mitigate'`) is a signed
+   modifier of the operator's RELEVANCE — neutral exactly 1.0, going down
    (`charge='decrease'`: slight ×0.80, moderate ×0.625, strong ×0.50,
    decisive ×0.10) or up (`charge='increase'`: slight ×1.25, moderate
    ×1.60, strong ×2.00; `decisive` is refused there because relevance has
-   no ceiling above "fully bearing"). Formula `w_eff = w * m`, attenuating
-   the declared factor by how strong the reason itself is (its own EP
-   confidence: untouched 0.5 → full effect, doubt → toward neutral,
-   refuted → exactly neutral) — so a counter-argument against the reason
-   does not erase the mitigation, it makes it matter less. `decrease` is
-   neither a refutation nor a contradiction: that is still NAND's job.
-   The declaration is NOT how true the reason is and is NOT fused into the
-   mitigation's belief: the mitigation POINT itself is calibrated like any
-   other decision part (omit `credibility` → system starting belief medium;
-   pass it → set-by-author). EP reads the declared
+   no ceiling above "fully bearing"). Formula `w_eff = w * m`, smoothly
+   scaling each modifier's log-effect by its own EP confidence (`[0, 1]`:
+   1.0 → full effect, 0.5 → half log-effect, 0.0 → neutral 1.0) and
+   combining multiple modifiers multiplicatively (log-additively) so equal
+   boost and reduction cancel cleanly to neutral 1.0. `decrease` is neither
+   a refutation nor a contradiction: that is still NAND's job. The
+   declaration is NOT how true the reason is and is NOT fused into the
+   modifier's belief: the modifier POINT itself starts at the universal 50%
+   default unless backed by a source. EP reads the declared
    `mitigation_charge`/`mitigation_magnitude` via
    `compute_operator_weight`, and the legacy `mitigation_strength` number
    maps onto the `decrease` ladder.
@@ -1502,25 +1654,16 @@ connection):
    less. Unset is exactly neutral (factor 1.0) and is the default; the worst
    rating is 0.5 and the best is 2.0. So *"this connection is sound and
    should count more"* is expressed by RATING the operator — the counterpart
-   to `mitigate_operator`'s dampening, and it needs no source. `bias` is
-   INVERTED (a one-sided source counts for less). Two bounds: the factor
-   multiplies the base weight and the result is then clamped to [0.1, 10.0],
-   so it applies in full to an ordinary IMPL (base 1.0), but only partly to a
-   NAND when RAISING the weight (base 8.0 → 16.0 clamps to 10.0, a 1.25× gain
-   at best) and gains nothing on a NAND whose target is itself an operator —
-   its neutral 16.0 already sits on the ceiling, so a better rating cannot
-   raise it. The band keeps its symmetry, but its EFFECT compresses as the
-   base approaches the ceiling, in BOTH directions: with no mitigation on that
-   16.0 base the clamp absorbs every factor at or above 0.625 (16.0 × 0.625 =
-   10.0), so a mild downgrade moves nothing, and even the worst rating only
-   reaches 16.0 × 0.5 = 8.0 — a ~20% cut, not the nominal 50%. And never use a
-   rating to disagree with a connection — that is NAND's job. Nor does a rating
-   absorb a mitigation: since #14936 the mitigating modulator is applied AFTER
-   the structural clamp, so the two are independent axes (the rating says how
-   SOUND the connection is, the modulator how much of it BEARS on the matter),
-   and neither can squeeze the other off the ceiling. The `never >0.50`
-   dampener band this paragraph used to defer to was #2315's, and #14936
-   replaced it with that modulator — it was never this multiplier's rule.
+   to dampening, and it needs no source. `bias` is INVERTED (a one-sided
+   source counts for less). All three epistemic mechanisms (`IMPL`, `NAND`,
+   `coherence`) share the unified base weight 4.0 and clamp to [0.1, 10.0],
+   so the full [0.5, 2.0] rating band lands cleanly in [2.0, 8.0] on ordinary
+   claim-to-claim operators (an operator targeting another operator gets a
+   2× base = 8.0, where raising above 1.25× clamps at 10.0). Never use a
+   rating to disagree with a connection — that is NAND's job. Relevance
+   modifiers are applied AFTER the structural clamp, so the two axes remain
+   independent (rating = how SOUND the connection is, modifier = how much it
+   BEARS on the matter).
 6. **Options can IMPL/NAND each other** — two go well together (IMPL), three
    are mutually exclusive (NAND).
 7. **Rank, sanity-check, and close.** Run `tortoise_rank_options(decision=<decision_id>)`
@@ -1615,9 +1758,9 @@ Contract notes:
   The off-switch stays quiet-409 (no re-gate, #1927).
 - **Destination (#2002):** `Settings → Captured sessions` — the capture
   view/delete home (`<h3 id="settings-capture-heading">`). NOT
-  `Settings → Memory sources`, which is the SIBLING home holding the four
-  source toggles: it lists no sessions and offers no delete. The epic design
-  docs (#1976 §W4/W6) describe it as "Memory sources → Agent sessions", but
+  `Settings → Data sources`, which is the SIBLING home holding the four
+  source toggles: it lists no sessions and offers no delete. Earlier epic
+  design docs (#1976 §W4/W6) nested it under the source toggles section, but
   #2180 shipped both homes as siblings, so the announcement names the
   view/delete home directly. Do not "restore" the older wording.
 - **Checkpoint:** the announcement's completion writes the `capture-disclosed`
@@ -1635,7 +1778,7 @@ Contract notes:
 
 ## Pointers
 
-- **Graph-write hygiene** (before ANY create/operator/mitigation write):
+- **Graph-write hygiene** (before ANY create/operator/relevance-modifier write):
   the `how-to-use-tortoise` skill — edge semantics, supersession, provenance.
 - **Research-finding ingestion:** the `tortoise-file-finding` skill
   (ingest → check related claims → surface connections).

@@ -585,6 +585,7 @@ def _concept_props_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
         ("pref_label", "prefLabel"),
         ("alt_labels", "altLabels"),
         ("definition", "definition"),
+        ("scope_note", "scopeNote"),
         ("status", "status"),
         ("origin", "origin"),
         ("pack_id", "packId"),
@@ -598,8 +599,13 @@ def _concept_props_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
         val = row.get(col)
         if val is None:
             continue
-        if col in ("alt_labels", "behavior"):
-            val = _decode_json_field(val, [] if col == "alt_labels" else {})
+        if col == "alt_labels":
+            val = _decode_json_field(val, [])
+        elif col == "behavior":
+            beh = _decode_json_field(val, {})
+            if isinstance(beh, Mapping) and beh:
+                props["behaviorJson"] = json.dumps(beh, sort_keys=True)
+            continue
         elif hasattr(val, "isoformat"):
             val = val.isoformat()
         props[prop] = val
@@ -687,6 +693,10 @@ def export_snapshot_from_record(
         RecordNode,
         _explicit_type_pins,
         _lifecycle_events,
+        _restore_source_history,
+        _session_binding_pins,
+        _source_edit_bindings,
+        _source_recovery_props,
         apply_event_stream_folds,
         node_from_row,
     )
@@ -716,16 +726,39 @@ def export_snapshot_from_record(
         for row in rows:
             r_node = node_from_row(label, row)
             record_nodes.append(r_node)
-            if assignments := _explicit_type_pins(row):
+            assignments = _explicit_type_pins(row)
+            if label == "Source":
+                assignments |= _source_recovery_props(r_node.props)
+            if assignments:
                 # Mirror the projection's disconnected metadata for full native
                 # restores. Scoped and portable serializers omit this state.
                 owner = r_node.key
                 if label == "Event" and r_node.props.get("eventId") is not None:
                     owner = r_node.props["eventId"]
-                if label == "Source" and r_node.props.get("url") is not None:
-                    assignments["sourceUrl"] = r_node.props["url"]
                 pin_key = f"skos:{label}:{owner}"
                 pin_nodes.append(("Meta", pin_key, {"key": pin_key, **assignments}))
+
+    if _optional_table_exists(cur, "source_edit_binding"):
+        edits = _keyset_page_rows(
+            cur, table="source_edit_binding", org_id=org_id, graph_id=graph_id,
+            key_column="edit_key", page_size=page_size,
+        )
+        bindings = _source_edit_bindings(edits)
+        if _optional_table_exists(cur, "journal_event"):
+            _restore_source_history(cur, org_id, graph_id, bindings)
+        for token, bound_id in bindings.items():
+            props = {"key": token}
+            if bound_id is not None:
+                props["owner"] = bound_id
+            pin_nodes.append(("Meta", token, props))
+
+    if _optional_table_exists(cur, "session_delivery_binding"):
+        present = {node.key for node in record_nodes if node.label == "Session"}
+        deliveries, states = _session_binding_pins(
+            cur, org_id, graph_id, present,
+        )
+        for props in (*deliveries, *states):
+            pin_nodes.append(("Meta", props["key"], dict(props)))
 
     # Apply event-stream lifecycle folds (Object/Subject status) when journal_event exists
     if any(n.label in EVENT_STREAM_FOLDS for n in record_nodes) and _optional_table_exists(
@@ -910,16 +943,18 @@ def serialize_export(
 
     # fmt == "tortoise": preserve DUMP_FORMAT shape while applying requested filters/redaction
     from tortoise.export_formats import (
+        _collect_episodic_session_refs,
         _is_bookkeeping_node,
         _is_episodic_node,
         _is_non_live_node,
+        _strip_episodic_session_provenance,
     )
     from tortoise.security import redact_secrets
 
     def _redact_obj(val: Any, counts_map: dict[str, int]) -> Any:
-        if not redact:
-            return val
         if isinstance(val, str):
+            if not redact:
+                return val
             redacted, c = redact_secrets(val)
             for k, n in c.items():
                 counts_map[k] = counts_map.get(k, 0) + n
@@ -927,6 +962,10 @@ def serialize_export(
         if isinstance(val, list):
             return [_redact_obj(x, counts_map) for x in val]
         if isinstance(val, Mapping):
+            # ⛔ ALWAYS a fresh dict/list, even with `redact=False`: the episodic
+            # scrub recurses into nested `payload` dicts, and handing back the
+            # caller's own nested objects would mutate the snapshot in place
+            # (a second export of the same snapshot would then see scrubbed data).
             return {k: _redact_obj(v, counts_map) for k, v in val.items()}
         return val
 
@@ -945,6 +984,13 @@ def serialize_export(
     counts: dict[str, int] = {}
     kept_nodes: list[dict] = []
     kept_ids: set[Any] = set()
+    excluded_episodic_refs: set[str] = set()
+    kept_episodic_session_refs: set[str] = set()
+    if exclude_episodic:
+        (
+            excluded_episodic_refs,
+            kept_episodic_session_refs,
+        ) = _collect_episodic_session_refs(raw_nodes)
     for n in raw_nodes:
         labels = [str(l) for l in (n.get("labels") or ())]  # noqa: E741
         props = dict(n.get("props") or {})
@@ -955,6 +1001,12 @@ def serialize_export(
         if exclude_episodic and _is_episodic_node(labels, props):
             continue
         clean_props = _redact_obj(props, counts)
+        if exclude_episodic:
+            _strip_episodic_session_provenance(
+                clean_props,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
+            )
         did = n.get("dump_id")
         kept_ids.add(did)
         kept_nodes.append({"dump_id": did, "labels": labels, "props": clean_props})
@@ -964,6 +1016,12 @@ def serialize_export(
         if e.get("src") not in kept_ids or e.get("dst") not in kept_ids:
             continue
         clean_eprops = _redact_obj(dict(e.get("props") or {}), counts)
+        if exclude_episodic:
+            _strip_episodic_session_provenance(
+                clean_eprops,
+                excluded_episodic_refs,
+                kept_episodic_session_refs,
+            )
         kept_edges.append({
             "src": e.get("src"),
             "dst": e.get("dst"),

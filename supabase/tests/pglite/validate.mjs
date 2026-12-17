@@ -1285,7 +1285,8 @@ records = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8") if l
 org, graph = (sys.argv[3] if len(sys.argv) > 3 else "7969-org",
               sys.argv[4] if len(sys.argv) > 4 else "7969-graph")
 plan = []
-for statement in rp.replay_plan(records, org_id=org, graph_id=graph):
+start_seq = int(sys.argv[5]) if len(sys.argv) > 5 else 1
+for statement in rp.replay_plan(records, org_id=org, graph_id=graph, start_seq=start_seq):
     sql, params = rp.to_dollar_placeholders(statement)
     plan.append({"sql": sql, "params": params})
 json.dump({"records": len(records), "plan": plan}, sys.stdout)
@@ -1298,6 +1299,9 @@ const PROJECTION_RECORD_TABLES = [
   // then deletes it, which makes the snapshot leg empty here by construction —
   // the DELETE is pinned separately below, where it can actually fail.
   'session_narrative',
+  // The retry-binding tables are written by replay_plan too; keep them in the
+  // idempotence snapshot so a second replay cannot silently diverge there.
+  'source_edit_binding', 'session_delivery_binding',
 ];
 
 async function projectionSnapshot() {
@@ -2017,20 +2021,28 @@ try {
   };
   const segment = join(tmpdir(), `9553c1-${process.pid}.jsonl`);
   writeFileSync(segment, `${JSON.stringify(sourceRecord)}\n${JSON.stringify(pointRecord)}\n`);
-  const emitted = JSON.parse(execFileSync(
-    'python3',
-    ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
-     segment, ...tenant],
-    { encoding: 'utf8' },
-  ));
-  if (!emitted.plan.some((x) => x.sql.startsWith('INSERT INTO public.relation'))) {
+  // All four segments belong to one journal. Advance on emission only.
+  // A retry executes the already emitted statements at the same positions.
+  let nextSeq = 1;
+  function emitSegment(path) {
+    const batch = JSON.parse(execFileSync(
+      'python3',
+      ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
+       path, ...tenant, String(nextSeq)],
+      { encoding: 'utf8' },
+    ));
+    nextSeq += batch.records;
+    return batch.plan;
+  }
+  const initialPlan = emitSegment(segment);
+  if (!initialPlan.some((x) => x.sql.startsWith('INSERT INTO public.relation'))) {
     throw new Error('the pair emitted NO relation statement at all — the '
       + 'extractedFrom producer is gone and the record loses the provenance '
       + 'edge again (#9553 R5 class 1)');
   }
   const applySegment = async () => {
     await db.exec('BEGIN');
-    for (const statement of emitted.plan) {
+    for (const statement of initialPlan) {
       await db.query(statement.sql, statement.params);
     }
     await db.exec('COMMIT');
@@ -2113,12 +2125,7 @@ try {
   const variantSegment = join(tmpdir(), `9553c1v-${process.pid}.jsonl`);
   writeFileSync(variantSegment,
     variantRecords.map((r) => JSON.stringify(r)).join('\n') + '\n');
-  const variantPlan = JSON.parse(execFileSync(
-    'python3',
-    ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
-     variantSegment, ...tenant],
-    { encoding: 'utf8' },
-  )).plan;
+  const variantPlan = emitSegment(variantSegment);
   await db.exec('BEGIN');
   for (const statement of variantPlan) {
     await db.query(statement.sql, statement.params);
@@ -2168,12 +2175,7 @@ try {
     ...pointRecord, ts: '2026-10-22T00:00:09Z',
     point: { ...pointRecord.point, sourceVersionTransit: [['src1', 'h2']] },
   })}\n`);
-  const rerunPlan = JSON.parse(execFileSync(
-    'python3',
-    ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
-     rerunSegment, ...tenant],
-    { encoding: 'utf8' },
-  )).plan;
+  const rerunPlan = emitSegment(rerunSegment);
   await db.exec('BEGIN');
   for (const statement of rerunPlan) {
     await db.query(statement.sql, statement.params);
@@ -2227,12 +2229,7 @@ try {
   const promoteSegment = join(tmpdir(), `9553c1p-${process.pid}.jsonl`);
   writeFileSync(promoteSegment,
     promoteRecords.map((r) => JSON.stringify(r)).join('\n') + '\n');
-  const promotePlan = JSON.parse(execFileSync(
-    'python3',
-    ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
-     promoteSegment, ...tenant],
-    { encoding: 'utf8' },
-  )).plan;
+  const promotePlan = emitSegment(promoteSegment);
   if (!promotePlan.some((x) => x.sql.startsWith('INSERT INTO public.relation'))) {
     throw new Error('the PointPromoted record emitted NO relation statement — a '
       + 'promote-only operator has the extractedFrom edge in the graph (`apply()`) '
@@ -2255,6 +2252,15 @@ try {
     throw new Error(
       `the promote record landed ${JSON.stringify(promotedGot)}, expected exactly `
       + '["Point/p3 -> Source/src3"]');
+  }
+  const journal = await db.query(
+    `SELECT seq::int, event_type FROM public.journal_event
+      WHERE org_id = $1 AND graph_id = $2 ORDER BY seq`, tenant);
+  const positions = journal.rows.map((r) => [r.seq, r.event_type]);
+  const expected = [sourceRecord, pointRecord, ...variantRecords, pointRecord, ...promoteRecords]
+    .map((event, i) => [i + 1, event.type]);
+  if (JSON.stringify(positions) !== JSON.stringify(expected)) {
+    throw new Error(`#9553 segment replay lost or renumbered journal events: ${JSON.stringify(positions)}`);
   }
   unlinkSync(promoteSegment);
   console.log('✓ #9553: a PointPromoted record carries the extractedFrom row too '
@@ -3861,6 +3867,303 @@ try {
     + 'path');
 } catch (e) {
   console.error(`✗ #13207 POINT BASELINE DRILL FAILED:\n  ${e.message.split('\n').slice(0, 12).join('\n  ')}`);
+  process.exit(1);
+}
+
+// ── #16497: Pre-SKOS public.point.tags -> core:topics Concepts & TAGGED ──
+try {
+  const backfillSql = readFileSync(
+    join(MIG_DIR, '20261216235959_record_skos_topics_backfill.sql'),
+    'utf8',
+  );
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('16497-org', '16497-org', 'org_16497')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('16497-main', '16497-org', '16497-main', 'org_16497_main'),
+             ('16497-custom', '16497-org', '16497-custom', 'org_16497_custom'),
+             ('16497-empty', '16497-org', '16497-empty', 'org_16497_empty')
+      ON CONFLICT DO NOTHING;
+
+    -- Custom scheme_id for slug core:topics on 16497-custom
+    INSERT INTO public.concept_scheme (org_id, graph_id, id, slug, role, governance_mode, title)
+      VALUES ('16497-org', '16497-custom', 'cs_custom_topics', 'core:topics', 'topic', 'open', 'Custom Topics')
+      ON CONFLICT DO NOTHING;
+
+    -- Pre-existing core:topics scheme + runtime ULID & superseded Concepts on 16497-main
+    INSERT INTO public.concept_scheme (org_id, graph_id, id, slug, role, governance_mode, title)
+      VALUES ('16497-org', '16497-main', 'cs_core:topics', 'core:topics', 'topic', 'open', 'Topics')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key)
+      VALUES ('16497-org', '16497-main', 'Concept', 'cpt_18f0a1b2c3-ulidruntime1'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_live'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_mid'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_old'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_dangling'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_draft_tgt'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_sup_draft'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_cyc_a'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_cyc_b'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_nlp_pack'),
+             ('16497-org', '16497-main', 'Concept', 'cpt_greek_runtime')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, alt_labels, status, origin, superseded_by)
+      VALUES ('16497-org', '16497-main', 'cpt_18f0a1b2c3-ulidruntime1', 'cpt_18f0a1b2c3-ulidruntime1', 'cs_core:topics', 'existing-topic', 'Existing Topic', '[]'::jsonb, 'live', 'runtime', NULL),
+             ('16497-org', '16497-main', 'cpt_sup_live', 'cpt_sup_live', 'cs_core:topics', 'machine learning', 'Machine Learning', '["ML"]'::jsonb, 'live', 'runtime', NULL),
+             ('16497-org', '16497-main', 'cpt_sup_mid', 'cpt_sup_mid', 'cs_core:topics', 'ml-mid', 'ML Mid', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_live'),
+             ('16497-org', '16497-main', 'cpt_sup_old', 'cpt_sup_old', 'cs_core:topics', 'legacy-ml', 'Legacy ML', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_mid'),
+             ('16497-org', '16497-main', 'cpt_sup_dangling', 'cpt_sup_dangling', 'cs_core:topics', 'dangling-sup', 'Dangling Sup', '[]'::jsonb, 'superseded', 'runtime', 'cpt_nonexistent'),
+             ('16497-org', '16497-main', 'cpt_sup_draft_tgt', 'cpt_sup_draft_tgt', 'cs_core:topics', 'draft-target', 'Draft Target', '[]'::jsonb, 'draft', 'runtime', NULL),
+             ('16497-org', '16497-main', 'cpt_sup_draft', 'cpt_sup_draft', 'cs_core:topics', 'draft-sup', 'Draft Sup', '[]'::jsonb, 'superseded', 'runtime', 'cpt_sup_draft_tgt'),
+             ('16497-org', '16497-main', 'cpt_cyc_a', 'cpt_cyc_a', 'cs_core:topics', 'cycle-a', 'Cycle A', '[]'::jsonb, 'superseded', 'runtime', 'cpt_cyc_b'),
+             ('16497-org', '16497-main', 'cpt_cyc_b', 'cpt_cyc_b', 'cs_core:topics', 'cycle-b', 'Cycle B', '[]'::jsonb, 'superseded', 'runtime', 'cpt_cyc_a'),
+             ('16497-org', '16497-main', 'cpt_nlp_pack', 'cpt_nlp_pack', 'cs_core:topics', 'nlp', 'Natural Language Processing', '[]'::jsonb, 'live', 'pack', NULL),
+             ('16497-org', '16497-main', 'cpt_greek_runtime', 'cpt_greek_runtime', 'cs_core:topics', 'greek-topic', 'ΟΣ', '[]'::jsonb, 'live', 'runtime', NULL)
+      ON CONFLICT DO NOTHING;
+
+    -- Points on 16497-main, 16497-custom, 16497-empty
+    INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key)
+      VALUES ('16497-org', '16497-main', 'Point', 'pt-ws'),
+             ('16497-org', '16497-main', 'Point', 'pt-dirty'),
+             ('16497-org', '16497-main', 'Point', 'pt-nonarray-obj'),
+             ('16497-org', '16497-main', 'Point', 'pt-nonarray-str'),
+             ('16497-org', '16497-main', 'Point', 'pt-null'),
+             ('16497-org', '16497-main', 'Point', 'pt-reuse'),
+             ('16497-org', '16497-main', 'Point', 'pt-alias-preskos'),
+             ('16497-org', '16497-main', 'Point', 'pt-post-skos'),
+             ('16497-org', '16497-main', 'Point', 'pt-unicode'),
+             ('16497-org', '16497-custom', 'Point', 'pt-custom'),
+             ('16497-org', '16497-empty', 'Point', 'pt-empty')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.point (org_id, graph_id, node_key, id, content, tags)
+      VALUES
+        ('16497-org', '16497-main', 'pt-ws', 'pt-ws', 'ws',
+         jsonb_build_array(E'  AI\u00a0Safety\t', E'\u3000ai   safety\n', E'\u2003Data\u202fOps\u205f')),
+        ('16497-org', '16497-main', 'pt-dirty', 'pt-dirty', 'dirty',
+         jsonb_build_array('', E' \t\r\n\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000', 123, true, NULL, '{"k":1}'::jsonb, '["nested"]'::jsonb, 'Clean Tag')),
+        ('16497-org', '16497-main', 'pt-nonarray-obj', 'pt-nonarray-obj', 'obj', '{"not":"array"}'::jsonb),
+        ('16497-org', '16497-main', 'pt-nonarray-str', 'pt-nonarray-str', 'str', '"scalar"'::jsonb),
+        ('16497-org', '16497-main', 'pt-null', 'pt-null', 'null', NULL),
+        ('16497-org', '16497-main', 'pt-reuse', 'pt-reuse', 'reuse',
+         '["Existing-Topic", "  existing-topic  ", "LEGACY-ML", "dangling-sup", "draft-sup", "cycle-a"]'::jsonb),
+        ('16497-org', '16497-main', 'pt-alias-preskos', 'pt-alias-preskos', 'alias-preskos',
+         '["ML", "Natural Language Processing"]'::jsonb),
+        ('16497-org', '16497-main', 'pt-post-skos', 'pt-post-skos', 'post-skos',
+         '["ML", "Natural Language Processing", "Arbiter Alias"]'::jsonb),
+        ('16497-org', '16497-main', 'pt-unicode', 'pt-unicode', 'unicode',
+         '["ΟΣ", "İstanbul", "ΟΔΟΣ", "İΣ", "中Σ", "Ⓐ", "A\u0301\u0302\u03A3"]'::jsonb),
+        ('16497-org', '16497-custom', 'pt-custom', 'pt-custom', 'custom', '["Custom Tag"]'::jsonb),
+        ('16497-org', '16497-empty', 'pt-empty', 'pt-empty', 'empty', '["", "   "]'::jsonb)
+      ON CONFLICT DO NOTHING;
+    -- Post-SKOS Point already carries its live-resolved TAGGED edges (including an arbiter-aliased label).
+    INSERT INTO public.relation (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props)
+      VALUES ('16497-org', '16497-main', 'TAGGED', 'Point', 'pt-post-skos', 'Concept', 'cpt_sup_live', 0, '{}'::jsonb),
+             ('16497-org', '16497-main', 'TAGGED', 'Point', 'pt-post-skos', 'Concept', 'cpt_nlp_pack', 0, '{}'::jsonb)
+      ON CONFLICT DO NOTHING;
+  `);
+
+  const runBackfill = async () => {
+    await db.exec('BEGIN');
+    await db.exec(backfillSql);
+    await db.exec('COMMIT');
+  };
+  await runBackfill();
+
+  const pyTags = JSON.parse(execFileSync(
+    'python3',
+    ['-c', `import json, sys; sys.path.insert(0, sys.argv[1]); from tortoise.ids import deterministic_tag_id, normalize_tag_name; keys = sys.argv[2:]; print(json.dumps({k: {"id": deterministic_tag_id(k), "norm": normalize_tag_name(k)} for k in keys}))`,
+     REPO_ROOT, '  AI\u00a0Safety\t', '\u2003Data\u202fOps\u205f', 'Clean Tag', 'Existing-Topic', 'Custom Tag', 'ΟΣ', 'İstanbul', 'ΟΔΟΣ', 'İΣ', '中Σ', 'Ⓐ', 'A\u0301\u0302\u03A3'],
+    { encoding: 'utf8' },
+  ));
+  const aiId = pyTags['  AI\u00a0Safety\t'].id;
+  const dataOpsId = pyTags['\u2003Data\u202fOps\u205f'].id;
+  const cleanId = pyTags['Clean Tag'].id;
+  const existingDetId = pyTags['Existing-Topic'].id;
+  const customTagId = pyTags['Custom Tag'].id;
+  const greekId = pyTags['ΟΣ'].id;
+  const istanbulId = pyTags['İstanbul'].id;
+  const odosId = pyTags['ΟΔΟΣ'].id;
+  const istanbulSigmaId = pyTags['İΣ'].id;
+  const cjkSigmaId = pyTags['中Σ'].id;
+  const circledAId = pyTags['Ⓐ'].id;
+  const multiIgnorableId = pyTags['A\u0301\u0302\u03A3'].id;
+
+  const snapshot16497 = async () => ({
+    schemes: (await db.query(
+      `SELECT graph_id, id, slug FROM public.concept_scheme WHERE org_id = '16497-org' ORDER BY graph_id, id`
+    )).rows,
+    identities: (await db.query(
+      `SELECT graph_id, node_key FROM public.node_identity WHERE org_id = '16497-org' AND node_label = 'Concept' ORDER BY graph_id, node_key`
+    )).rows,
+    concepts: (await db.query(
+      `SELECT graph_id, node_key, scheme_id, slug, pref_label, status, origin FROM public.concept WHERE org_id = '16497-org' ORDER BY graph_id, node_key`
+    )).rows,
+    relations: (await db.query(
+      `SELECT graph_id, src_key, tgt_key FROM public.relation WHERE org_id = '16497-org' AND rel_type = 'TAGGED' ORDER BY graph_id, src_key, tgt_key`
+    )).rows,
+  });
+
+  const first16497 = await snapshot16497();
+  // Untagged graph must not get a scheme; custom graph keeps its custom scheme id.
+  if (JSON.stringify(first16497.schemes) !== JSON.stringify([
+    { graph_id: '16497-custom', id: 'cs_custom_topics', slug: 'core:topics' },
+    { graph_id: '16497-main', id: 'cs_core:topics', slug: 'core:topics' },
+  ])) {
+    throw new Error(`unexpected schemes: ${JSON.stringify(first16497.schemes)}`);
+  }
+  // Zero orphan node_identity rows: existingDetId must NOT be in node_identity.
+  const mainIdentityKeys = first16497.identities
+    .filter((r) => r.graph_id === '16497-main')
+    .map((r) => r.node_key);
+  if (mainIdentityKeys.includes(existingDetId)) {
+    throw new Error(`orphan deterministic node_identity ${existingDetId} created for existing runtime ULID Concept`);
+  }
+  const conceptKeySet = new Set(first16497.concepts.map((r) => `${r.graph_id}:${r.node_key}`));
+  for (const row of first16497.identities) {
+    if (!conceptKeySet.has(`${row.graph_id}:${row.node_key}`)) {
+      throw new Error(`orphan Concept node_identity: ${JSON.stringify(row)}`);
+    }
+  }
+  const expectedRelations16497 = [
+    { graph_id: '16497-custom', src_key: 'pt-custom', tgt_key: customTagId },
+    { graph_id: '16497-main', src_key: 'pt-alias-preskos', tgt_key: 'cpt_nlp_pack' },
+    { graph_id: '16497-main', src_key: 'pt-alias-preskos', tgt_key: 'cpt_sup_live' },
+    { graph_id: '16497-main', src_key: 'pt-dirty', tgt_key: cleanId },
+    { graph_id: '16497-main', src_key: 'pt-post-skos', tgt_key: 'cpt_nlp_pack' },
+    { graph_id: '16497-main', src_key: 'pt-post-skos', tgt_key: 'cpt_sup_live' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_18f0a1b2c3-ulidruntime1' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_cyc_a' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_dangling' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_draft' },
+    { graph_id: '16497-main', src_key: 'pt-reuse', tgt_key: 'cpt_sup_live' },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: 'cpt_greek_runtime' },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: istanbulId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: odosId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: istanbulSigmaId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: cjkSigmaId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: circledAId },
+    { graph_id: '16497-main', src_key: 'pt-unicode', tgt_key: multiIgnorableId },
+    { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: aiId },
+    { graph_id: '16497-main', src_key: 'pt-ws', tgt_key: dataOpsId },
+  ].sort((a, b) =>
+    `${a.graph_id}:${a.src_key}:${a.tgt_key}`.localeCompare(`${b.graph_id}:${b.src_key}:${b.tgt_key}`));
+  // Post-SKOS aliased / prefLabel tags must not spawn duplicate Concepts.
+  const mainSlugs = new Set(first16497.concepts.filter((r) => r.graph_id === '16497-main').map((r) => r.slug));
+  for (const forbidden of ['ml', 'natural language processing', 'arbiter alias', 'ος', 'οσ']) {
+    if (mainSlugs.has(forbidden)) {
+      throw new Error(`backfill created duplicate Concept slug ${JSON.stringify(forbidden)} for aliased/post-SKOS tag`);
+    }
+  }
+  if (mainIdentityKeys.includes(greekId)) {
+    throw new Error(`backfill minted deterministic Greek Concept ${greekId} despite an existing Python-normalized match`);
+  }
+  for (const raw of ['İstanbul', 'ΟΔΟΣ', 'İΣ', '中Σ', 'Ⓐ', 'A\u0301\u0302\u03A3']) {
+    const expected = pyTags[raw];
+    const row = first16497.concepts.find((r) =>
+      r.graph_id === '16497-main' && r.node_key === expected.id);
+    if (!row) {
+      throw new Error(`backfill did not mint the Python-normalized Concept ${expected.id} for ${JSON.stringify(raw)}`);
+    }
+    if (row.slug !== expected.norm) {
+      throw new Error(`SQL/Python normalization mismatch for ${JSON.stringify(raw)}: got slug ${JSON.stringify(row.slug)}, expected ${JSON.stringify(expected.norm)}`);
+    }
+  }
+  if (JSON.stringify(first16497.relations) !== JSON.stringify(expectedRelations16497)) {
+    throw new Error(`TAGGED relations mismatch:\n  got:      ${JSON.stringify(first16497.relations)}\n  expected: ${JSON.stringify(expectedRelations16497)}`);
+  }
+
+  // Re-running the backfill migration is 100% idempotent.
+  await runBackfill();
+  const second16497 = await snapshot16497();
+  if (JSON.stringify(second16497) !== JSON.stringify(first16497)) {
+    throw new Error('re-running 20261216235959_record_skos_topics_backfill.sql changed database state');
+  }
+
+  await db.exec(`
+    DELETE FROM public.graphs WHERE org_id = '16497-org';
+    DELETE FROM public.organizations WHERE id = '16497-org';
+  `);
+  console.log('✓ #16497: pre-SKOS public.point.tags backfills core:topics Concepts and TAGGED relations with Python deterministic_tag_id parity, zero orphan node_identity rows, runtime ULID reuse, superseded_by resolution, and 100% idempotency');
+} catch (e) {
+  console.error(`✗ #16497 TOPICS BACKFILL DRILL FAILED:\n  ${e.message.split('\n').slice(0, 12).join('\n  ')}`);
+  process.exit(1);
+}
+
+// ── #16552: EntityLinked op="unlink" deletes the concrete relation row ─────
+//
+try {
+  const tenant = ['16552-org', '16552-graph'];
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('16552-org', '16552-org', 'org_16552-org');
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('16552-graph', '16552-org', '16552-graph',
+              'org_16552-org_16552-graph');
+  `);
+  const fixture = join(HERE, '..', 'fixtures', 'record_projection_journal.jsonl');
+  const modulePath = join(REPO_ROOT, 'tortoise', 'record_projection.py');
+  const emitted = JSON.parse(execFileSync(
+    'python3', ['-c', PROJECTION_PY, modulePath, fixture, ...tenant],
+    { encoding: 'utf8' },
+  ));
+  const applyPlan = async (plan) => {
+    await db.exec('BEGIN');
+    for (const statement of plan) {
+      await db.query(statement.sql, statement.params);
+    }
+    await db.exec('COMMIT');
+  };
+  await applyPlan(emitted.plan);
+  const readEdge = async () => db.query(
+    `SELECT count(*) AS n FROM public.relation
+      WHERE org_id = $1 AND graph_id = $2 AND rel_type = 'aboutObject'
+        AND src_label = 'Point' AND src_key = 'p1'
+        AND tgt_label = 'Object' AND tgt_key = 'o1'`,
+    tenant);
+  if (Number((await readEdge()).rows[0].n) !== 1) {
+    throw new Error('precondition: the fixture did not land the p1->o1 edge');
+  }
+  const unlinkFile = join(tmpdir(), `16552-unlink-${process.pid}.jsonl`);
+  const writeUnlink = (targetId) => writeFileSync(unlinkFile,
+    `${JSON.stringify({
+      type: 'EntityLinked', ts: '2026-12-16T00:00:00Z',
+      projection_version: 2, id: 'p1', source_label: 'Point',
+      source_id: 'p1', target_label: 'Object', target_id: targetId,
+      edge_type: 'aboutObject', op: 'unlink',
+    })}\n`);
+  writeUnlink('o1');
+  const unlink = JSON.parse(execFileSync(
+    'python3', ['-c', PROJECTION_PY, modulePath, unlinkFile, ...tenant],
+    { encoding: 'utf8' },
+  ));
+  if (!unlink.plan.some((x) => x.sql.startsWith('DELETE FROM public.relation'))) {
+    throw new Error('EntityLinked op=unlink emitted no relation DELETE');
+  }
+  await applyPlan(unlink.plan);
+  if (Number((await readEdge()).rows[0].n) !== 0) {
+    throw new Error('EntityLinked op=unlink did not delete the p1->o1 relation row');
+  }
+  // An absent endpoint is a 0-row SQL no-op: it must not raise or delete another row.
+  const beforeAbsent = await db.query(
+    `SELECT count(*) AS n FROM public.relation
+      WHERE org_id = $1 AND graph_id = $2`, tenant);
+  writeUnlink('no-such-object');
+  const absent = JSON.parse(execFileSync(
+    'python3', ['-c', PROJECTION_PY, modulePath, unlinkFile, ...tenant],
+    { encoding: 'utf8' },
+  ));
+  await applyPlan(absent.plan);
+  const afterAbsent = await db.query(
+    `SELECT count(*) AS n FROM public.relation
+      WHERE org_id = $1 AND graph_id = $2`, tenant);
+  if (Number(afterAbsent.rows[0].n) !== Number(beforeAbsent.rows[0].n)) {
+    throw new Error('an absent-endpoint EntityLinked unlink changed the relation count');
+  }
+  unlinkSync(unlinkFile);
+  console.log('✓ #16552: EntityLinked op=unlink deletes the concrete relation row; absent endpoint is a no-op');
+} catch (e) {
+  console.error(`✗ #16552 EntityLinked unlink FAILED:\n  ${e.message.split('\n').slice(0, 6).join('\n  ')}`);
   process.exit(1);
 }
 

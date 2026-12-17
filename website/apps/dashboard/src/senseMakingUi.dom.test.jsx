@@ -1,0 +1,881 @@
+import { describe, test, expect, vi, afterEach } from 'vitest'
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import {
+  GoalCascadeMap,
+  DecisionArgumentGraph,
+  ConnectComposer,
+  HistoryDrawer,
+  SpatialEdges,
+  DecisionRankingCard,
+  GoalCascadeCard,
+  EntitySummaryCard,
+} from './sense-making-ui/index.js'
+
+afterEach(() => {
+  cleanup()
+})
+
+function makeCascadeFixture(overrides = {}) {
+  return {
+    root: {
+      id: 'goal-1',
+      title: 'Zero-downtime releases',
+      kind: 'core:goal',
+      kind_label: 'Goal',
+      layer: 'Object',
+      status: 'live',
+      is_draft: false,
+      is_terminal: false,
+      goal_state: 'active',
+      ep_state: 'measured',
+      belief: 0.78,
+      belief_label: '78% confidence',
+      measurement_status: 'met',
+      why: {
+        support_chain: [{ point_id: 'claim-sup-1', label: 'Canary rollout verified' }],
+        assessment: [{ judgement_id: 'jdg-1', state: 'met' }],
+      },
+    },
+    measurement_status: 'met',
+    indicators: [
+      {
+        id: 'ind-1',
+        title: 'Change failure rate',
+        kind: 'dev:doraMetric',
+        kind_label: 'DORA metric',
+        feed: { source_type: 'github', feed_slug: 'deployments', source_id: 'src-gh', source_title: 'GitHub Deployments' },
+        targets: [
+          {
+            id: 'tgt-1',
+            title: 'Keep CFR <= 5%',
+            comparator: '<=',
+            threshold: 5,
+            dwell: 2,
+            display_text: '<= 5 (dwell 2)',
+          },
+        ],
+        readings: [{ reading_id: 'rd-1', value: 2.1, raw_value: '2.1%', unit: '%', started_at: '2026-12-15T10:00:00Z' }],
+        assessment: { state: 'met' },
+      },
+    ],
+    targets: [],
+    nodes: [
+      {
+        id: 'init-1',
+        title: 'Automated canary gates',
+        kind: 'core:Project',
+        kind_label: 'Initiative',
+        layer: 'Object',
+        status: 'live',
+        is_draft: false,
+        goal_state: 'active',
+        ep_state: 'absent',
+        belief: null,
+        belief_label: 'Unmeasured',
+        depth: 1,
+        has_more_children: true,
+        child_count: 2,
+      },
+      {
+        id: 'init-draft',
+        title: 'Shadow traffic replay',
+        kind: 'core:Project',
+        kind_label: 'Initiative',
+        layer: 'Object',
+        status: 'draft',
+        is_draft: true,
+        ep_state: 'baseline',
+        belief: 0.5,
+        belief_label: 'Starting estimate',
+        depth: 1,
+        has_more_children: false,
+        child_count: 0,
+      },
+    ],
+    edges: [
+      {
+        id: 'edge-1',
+        from_id: 'init-1',
+        to_id: 'goal-1',
+        predicate: 'addresses',
+        display_label: 'Addresses goal',
+        mechanism: 'IMPL',
+        edge_kind: 'operator',
+        operator_id: 'op-1',
+        signal_label: 'Supports goal (0.82)',
+        mitigations: [],
+      },
+      {
+        id: 'edge-2',
+        from_id: 'init-draft',
+        to_id: 'goal-1',
+        predicate: 'addresses',
+        display_label: 'Addresses goal',
+        mechanism: 'IMPL',
+        epistemic: true,
+        edge_kind: 'direct',
+        operator_id: null,
+        signal_label: 'Unverified direct link',
+        mitigations: [],
+      },
+    ],
+    related_neighbors: [
+      {
+        id: 'rel-1',
+        title: 'Legacy release playbook',
+        kind: 'core:Project',
+        kind_label: 'Initiative',
+        epistemic: false,
+        edge_label: 'Related',
+      },
+    ],
+    parent_contexts: [
+      { id: 'goal-parent', title: 'Platform Reliability 2027', kind_label: 'Goal', measurement_status: 'met' },
+    ],
+    related_decisions: [
+      { id: 'dec-1', title: 'Pick canary controller', is_finished: false, is_concluded: false },
+    ],
+    topics: ['Delivery Speed', 'Safety'],
+    capabilities: { can_write: true },
+    ...overrides,
+  }
+}
+
+function makeDecisionFixture(overrides = {}) {
+  return {
+    decision: {
+      id: 'dec-1',
+      decision_id: 'dec-1',
+      title: 'Pick canary controller',
+      is_finished: false,
+      is_concluded: false,
+      selected: ['opt-1'],
+    },
+    options: [
+      {
+        id: 'opt-1',
+        option_id: 'opt-1',
+        title: 'Argo Rollouts',
+        kind_label: 'Option',
+        rank: 1,
+        role: 'primary',
+        confidence: 0.84,
+        ep_state: 'measured',
+        belief_label: '84% scenario confidence',
+        signal_label: 'Strong weighted support (0.84)',
+      },
+      {
+        id: 'opt-2',
+        option_id: 'opt-2',
+        title: 'Manual nginx weight edits',
+        kind_label: 'Option',
+        rank: 2,
+        role: 'alternative',
+        confidence: null,
+        ep_state: 'absent',
+        belief_label: 'Unmeasured',
+        signal_label: 'Weighted objections outweigh support',
+      },
+    ],
+    nodes: [
+      {
+        id: 'claim-sup',
+        title: 'Automated metric rollback cuts MTTR by 60%',
+        kind: 'statement',
+        kind_label: 'Claim',
+        ep_state: 'measured',
+        belief: 0.9,
+        belief_label: '90% confidence',
+        sources: [{ id: 'src-1', title: 'SRE benchmark report', url: 'https://example.com/sre' }],
+      },
+      {
+        id: 'claim-ref',
+        title: 'Requires cluster CRD upgrade',
+        kind: 'statement',
+        kind_label: 'Claim',
+        ep_state: 'measured',
+        belief: 0.72,
+        belief_label: '72% confidence',
+      },
+    ],
+    edges: [
+      {
+        id: 'e-sup',
+        from_id: 'claim-sup',
+        to_id: 'opt-1',
+        mechanism: 'IMPL',
+        display_label: 'Supports',
+        signal_label: 'High weighted support',
+        signal_weight: 0.86,
+        operator_id: 'op-sup-1',
+        mitigations: [
+          {
+            id: 'mit-1',
+            reason: 'Staging metrics lag by 45 seconds',
+            charge: 'decrease',
+            magnitude: 'moderate',
+            action_label: 'Mitigates relevance',
+            effective_factor: 0.65,
+          },
+        ],
+      },
+      {
+        id: 'e-ref',
+        from_id: 'claim-ref',
+        to_id: 'opt-1',
+        mechanism: 'NAND',
+        display_label: 'In tension with',
+        signal_label: 'Moderate concern',
+        signal_weight: 0.35,
+        operator_id: 'op-ref-1',
+        mitigations: [],
+      },
+    ],
+    affected_goals: [{ id: 'goal-1', title: 'Zero-downtime releases' }],
+    ranking_unavailable: false,
+    ranking_error: null,
+    capabilities: { can_write: true },
+    ...overrides,
+  }
+}
+
+describe('GoalCascadeMap', () => {
+  test('renders 3-tier spatial cascade, orthogonal axes, honest unmeasured/prior labels, zoom parent contexts, and handoffs', () => {
+    const onZoom = vi.fn()
+    const onOpenDecision = vi.fn()
+    const onOpenHistory = vi.fn()
+    render(
+      <GoalCascadeMap
+        cascade={makeCascadeFixture()}
+        canWrite={true}
+        onZoom={onZoom}
+        onOpenDecision={onOpenDecision}
+        onOpenHistory={onOpenHistory}
+      />,
+    )
+
+    expect(screen.getByText('Zero-downtime releases')).toBeTruthy()
+    expect(screen.getByText('Automated canary gates')).toBeTruthy()
+    expect(screen.getByText('Unmeasured')).toBeTruthy()
+    expect(screen.getByText('Starting estimate')).toBeTruthy()
+    expect(screen.getByText(/Change failure rate/)).toBeTruthy()
+    expect(screen.getByText(/Platform Reliability 2027/)).toBeTruthy()
+
+    // Orthogonal axis markers present without conflating Status / Measurement / Confidence
+    expect(screen.getAllByText(/Measurement/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Confidence/i).length).toBeGreaterThan(0)
+
+    // Related items hidden unless toggled, Drafts toggleable
+    expect(screen.queryByText('Legacy release playbook')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Related/i }))
+    expect(screen.getByText('Legacy release playbook')).toBeTruthy()
+
+    // Clicking a card opens the pinned side inspector and applies causal dimming to non-lineage cards
+    fireEvent.click(screen.getByRole('article', { name: 'Automated canary gates' }))
+    expect(screen.getByLabelText('Inspector panel')).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'Shadow traffic replay' }).className).toContain('sm-dimmed')
+
+    // Zoom cue triggers onZoom
+    fireEvent.click(screen.getByRole('button', { name: /Zoom into Automated canary gates/i }))
+    expect(onZoom).toHaveBeenCalledWith('init-1')
+
+    // Decision handoff
+    fireEvent.click(screen.getByRole('button', { name: /Pick canary controller/i }))
+    expect(onOpenDecision).toHaveBeenCalledWith('dec-1')
+  })
+
+  test('auto-folds >= 3 delivered leaf initiatives into a compact stub that expands on click', () => {
+    const cascade = makeCascadeFixture({
+      nodes: [
+        { id: 'd1', title: 'Delivered gate A', kind_label: 'Work', status: 'delivered', goal_state: 'achieved', depth: 1 },
+        { id: 'd2', title: 'Delivered gate B', kind_label: 'Work', status: 'delivered', goal_state: 'achieved', depth: 1 },
+        { id: 'd3', title: 'Delivered gate C', kind_label: 'Work', status: 'delivered', goal_state: 'achieved', depth: 1 },
+        { id: 'act-1', title: 'Active initiative', kind_label: 'Initiative', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured', depth: 1 },
+      ],
+      edges: [
+        { id: 'ed1', from_id: 'd1', to_id: 'goal-1', predicate: 'addresses', mechanism: 'IMPL' },
+        { id: 'ed2', from_id: 'd2', to_id: 'goal-1', predicate: 'addresses', mechanism: 'IMPL' },
+        { id: 'ed3', from_id: 'd3', to_id: 'goal-1', predicate: 'addresses', mechanism: 'IMPL' },
+        { id: 'ed4', from_id: 'act-1', to_id: 'goal-1', predicate: 'addresses', mechanism: 'IMPL' },
+      ],
+    })
+    render(<GoalCascadeMap cascade={cascade} canWrite={false} />)
+    expect(screen.queryByText('Delivered gate A')).toBeNull()
+    const stubBtn = screen.getByRole('button', { name: /3 delivered/i })
+    fireEvent.click(stubBtn)
+    expect(screen.getByText('Delivered gate A')).toBeTruthy()
+    expect(screen.getByText('Delivered gate C')).toBeTruthy()
+  })
+
+  test('supports indicator+target+feed creation, inline edit, publish, retract with confirmation, and hides mutations when canWrite=false', async () => {
+    const onCreateTarget = vi.fn().mockResolvedValue({ ok: true })
+    const onPatchEntity = vi.fn().mockResolvedValue({ ok: true })
+    const onPromoteEntity = vi.fn().mockResolvedValue({ ok: true })
+    const onRetractEntity = vi.fn().mockResolvedValue({ ok: true })
+
+    const { rerender } = render(
+      <GoalCascadeMap
+        cascade={makeCascadeFixture()}
+        canWrite={true}
+        feeds={{
+          connected: [{ source_type: 'github', feed_slug: 'deployments', name: 'GitHub Deployments' }],
+          catalog: [{ key: 'pagerduty', name: 'PagerDuty Incidents', active: true }],
+        }}
+        onCreateTarget={onCreateTarget}
+        onPatchEntity={onPatchEntity}
+        onPromoteEntity={onPromoteEntity}
+        onRetractEntity={onRetractEntity}
+      />,
+    )
+
+    // Open Focal goal pinned side inspector
+    fireEvent.click(screen.getByRole('region', { name: 'Focal goal' }))
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add target/i }))
+    fireEvent.change(screen.getByLabelText(/Indicator name/i), { target: { value: 'Lead time for changes' } })
+    fireEvent.change(screen.getByLabelText(/Threshold/i), { target: { value: '24' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save target/i }))
+
+    await waitFor(() => expect(onCreateTarget).toHaveBeenCalledTimes(1))
+    expect(onCreateTarget.mock.calls[0][1]).toMatchObject({
+      indicator_name: 'Lead time for changes',
+      threshold: 24,
+    })
+
+    // Publish draft initiative directly on card
+    fireEvent.click(screen.getByRole('button', { name: /Publish/i }))
+    await waitFor(() => expect(onPromoteEntity).toHaveBeenCalledWith('init-draft'))
+
+    // Retract shows 2-step confirmation inside inspector and honest non-undo banner (ONTOLOGY §4.3)
+    fireEvent.click(screen.getByRole('button', { name: 'Retract' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
+    await waitFor(() => expect(onRetractEntity).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByText(/retracted and archived/i)).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+
+    // Read-only mode strips all write buttons cleanly
+    rerender(<GoalCascadeMap cascade={makeCascadeFixture()} canWrite={false} />)
+    expect(screen.getByText(/Read-only view/i)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /\+ Add target/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Publish/i })).toBeNull()
+  })
+
+  test('a rejected retract reports an error and never claims the item was retracted', async () => {
+    const onRetractEntity = vi.fn().mockRejectedValue(new Error('Forbidden: key lacks graphs:write'))
+    render(
+      <GoalCascadeMap
+        cascade={makeCascadeFixture()}
+        canWrite={true}
+        onRetractEntity={onRetractEntity}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('region', { name: 'Focal goal' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Retract' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
+
+    await waitFor(() => expect(screen.getByText(/graphs:write/i)).toBeTruthy())
+    expect(screen.queryByText(/retracted and archived/i)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirm retract' })).toBeTruthy()
+  })
+
+  test('renders the backend no_target measurement status as honest copy, never the raw token', () => {
+    const fixture = makeCascadeFixture({ measurement_status: 'no_target' })
+    fixture.root = { ...fixture.root, measurement_status: 'no_target' }
+    const { container } = render(<GoalCascadeMap cascade={fixture} canWrite={false} />)
+
+    expect(screen.getAllByText('No target yet').length).toBeGreaterThan(0)
+    expect(container.textContent).not.toContain('no_target')
+  })
+})
+
+describe('DecisionArgumentGraph', () => {
+  test('renders weighted argument graph (zero +2/-1 counts), edge mitigations with + cue, ranking banner, and read-only gating', () => {
+    const onChoose = vi.fn()
+    const onPromoteOption = vi.fn()
+    const onMitigateEdge = vi.fn()
+
+    const fixture = makeDecisionFixture({
+      ranking_unavailable: true,
+      ranking_error: 'Option B lacks calibrated evidence',
+    })
+
+    const { container, rerender } = render(
+      <DecisionArgumentGraph
+        decisionGraph={fixture}
+        canWrite={true}
+        onChooseOption={onChoose}
+        onPromoteOption={onPromoteOption}
+        onMitigateEdge={onMitigateEdge}
+      />,
+    )
+
+    expect(screen.getByText('Pick canary controller')).toBeTruthy()
+    expect(screen.getByText('Argo Rollouts')).toBeTruthy()
+    expect(screen.getByText(/Option B lacks calibrated evidence/)).toBeTruthy()
+    expect(container.textContent).not.toMatch(/\+\d+\s*\/\s*-\d+/)
+    expect(screen.getByText(/Staging metrics lag by 45 seconds/)).toBeTruthy()
+
+    // Edge mitigation + button invokes handler
+    fireEvent.click(screen.getAllByRole('button', { name: /Adjust relevance|\+/i })[0])
+    expect(onMitigateEdge).toHaveBeenCalled()
+
+    // Choose option + promote to goal
+    fireEvent.click(screen.getAllByRole('button', { name: /Choose/i })[0])
+    expect(onChoose).toHaveBeenCalledWith('opt-1')
+    fireEvent.click(screen.getByRole('button', { name: /Create Initiative under Goal/i }))
+    expect(onPromoteOption).toHaveBeenCalledWith('opt-1', 'goal-1')
+
+    // All Options comparison toggle works cleanly
+    fireEvent.click(screen.getByRole('button', { name: /All Options/i }))
+    expect(screen.getByText('Manual nginx weight edits')).toBeTruthy()
+
+    // Read-only hides write buttons
+    rerender(<DecisionArgumentGraph decisionGraph={makeDecisionFixture()} canWrite={false} />)
+    expect(screen.queryByRole('button', { name: /Create Initiative under Goal/i })).toBeNull()
+  })
+
+  test('renders depth-2 claim-on-claim sub-arguments and floating edge-level mitigation card', () => {
+    const base = makeDecisionFixture()
+    base.nodes.push({
+      id: 'claim-sub',
+      title: 'Canary analysis runs on dedicated metrics store',
+      kind: 'statement',
+      kind_label: 'Claim',
+      ep_state: 'measured',
+      belief: 0.85,
+      belief_label: '85% confidence',
+    })
+    base.edges.push({
+      id: 'e-sub',
+      from_id: 'claim-sub',
+      to_id: 'claim-sup',
+      mechanism: 'IMPL',
+      display_label: 'Supports',
+      operator_id: 'op-sub',
+      mitigations: [],
+    })
+
+    const { container } = render(<DecisionArgumentGraph decisionGraph={base} canWrite={true} />)
+    expect(screen.getByText('Canary analysis runs on dedicated metrics store')).toBeTruthy()
+    const mitCard = container.querySelector('.sm-node-mitigation')
+    expect(mitCard).toBeTruthy()
+    expect(mitCard.textContent).toContain('Staging metrics lag by 45 seconds')
+    expect(screen.getByRole('button', { name: 'Supports', exact: false })).toBeTruthy()
+  })
+})
+
+describe('SpatialEdges', () => {
+  test('offers Adjust relevance only on mechanisms /v1/relations/mitigate can carry (IMPL/NAND), never coherence', () => {
+    const onMitigateEdge = vi.fn()
+    render(
+      <SpatialEdges
+        edges={[
+          { id: 'e-impl', from_id: 'a', to_id: 'b', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
+          { id: 'e-coh', from_id: 'a', to_id: 'c', mechanism: 'coherence', display_label: 'Coheres with', mitigations: [] },
+        ]}
+        positions={{ a: { x: 10, y: 10 }, b: { x: 200, y: 10 }, c: { x: 200, y: 90 } }}
+        canWrite={true}
+        onMitigateEdge={onMitigateEdge}
+      />,
+    )
+
+    expect(screen.getByText('Coheres with')).toBeTruthy()
+    const buttons = screen.getAllByRole('button', { name: /Adjust relevance/i })
+    expect(buttons).toHaveLength(1)
+    fireEvent.click(buttons[0])
+    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ mechanism: 'IMPL' }))
+  })
+})
+
+describe('ConnectComposer', () => {
+  test('query-first narrows to relation candidates with auto-select, non-blocking suggestion, flip, and edge mitigation wording', async () => {
+    const onSearch = vi.fn().mockResolvedValue({
+      items: [{ id: 'ind-9', title: 'Deployment frequency', kind: 'dev:doraMetric', kind_label: 'DORA metric', layer: 'Object' }],
+    })
+    const onFetchCandidates = vi.fn().mockResolvedValue({
+      mode: 'node_pair',
+      from: { id: 'goal-1', title: 'Zero-downtime releases' },
+      to: { id: 'ind-9', title: 'Deployment frequency' },
+      auto_selected: true,
+      suggested_id: 'measuredBy',
+      candidates: [
+        {
+          id: 'measuredBy',
+          predicate: 'measuredBy',
+          display_label: 'Measured by',
+          preview: 'Zero-downtime releases is measured by Deployment frequency',
+          flippable: true,
+          auto_selected: true,
+          write_path: 'operator',
+        },
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Deployment frequency',
+          flippable: false,
+          write_path: 'structural',
+        },
+      ],
+      primary: [
+        {
+          id: 'measuredBy',
+          predicate: 'measuredBy',
+          display_label: 'Measured by',
+          preview: 'Zero-downtime releases is measured by Deployment frequency',
+          flippable: true,
+          auto_selected: true,
+          write_path: 'operator',
+        },
+      ],
+      more: [
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Deployment frequency',
+          flippable: false,
+          write_path: 'structural',
+        },
+      ],
+    })
+    const onConnect = vi.fn().mockResolvedValue({ ok: true })
+
+    render(
+      <ConnectComposer
+        fromEntity={{ id: 'goal-1', title: 'Zero-downtime releases', kind: 'core:goal' }}
+        onSearch={onSearch}
+        onFetchCandidates={onFetchCandidates}
+        onConnect={onConnect}
+      />,
+    )
+
+    fireEvent.change(screen.getByPlaceholderText(/Search existing knowledge/i), { target: { value: 'deploy' } })
+    await waitFor(() => expect(screen.getByText('Deployment frequency')).toBeTruthy())
+    fireEvent.click(screen.getByText('Deployment frequency'))
+
+    await waitFor(() => expect(screen.getByText(/Zero-downtime releases is measured by Deployment frequency/)).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /Connect/i }))
+    await waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1))
+    const operatorBody = onConnect.mock.calls[0][0]
+    expect(operatorBody.predicate).toBe('measuredBy')
+    expect(operatorBody.operator).toBe(true)
+    expect(operatorBody.label).toBe('measuredBy')
+
+    // Edge mitigation mode copy check
+    render(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: 'op-sup-1',
+          from_id: 'claim-sup',
+          from_title: 'Automated rollback',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Automated rollback on Argo Rollouts',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={vi.fn().mockResolvedValue({ ok: true })}
+      />,
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/Add claim to mitigate \/ boost relevance of Automated rollback on Argo Rollouts/)).toBeTruthy(),
+    )
+  })
+
+  test('refuses a relevance adjustment on a coherence edge instead of posting mechanism IMPL', async () => {
+    const onMitigate = vi.fn().mockResolvedValue({ ok: true })
+    render(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: 'op-coh-1',
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'coherence',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+      />,
+    )
+
+    const reason = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reason, { target: { value: 'Coherence is not a mitigable carrier' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/does not support a relevance adjustment/i))
+    expect(onMitigate).not.toHaveBeenCalled()
+  })
+
+  test('promote/pre-selected target fetches relationship candidates on mount and renders the radiogroup', async () => {
+    const onFetchCandidates = vi.fn().mockResolvedValue({
+      mode: 'node_pair',
+      from: { id: 'goal-1', title: 'Zero-downtime releases' },
+      to: { id: 'rel-1', title: 'Legacy release playbook' },
+      auto_selected: true,
+      suggested_id: 'related',
+      candidates: [
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Legacy release playbook',
+          flippable: false,
+          auto_selected: true,
+          write_path: 'structural',
+        },
+      ],
+      primary: [
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Legacy release playbook',
+          flippable: false,
+          auto_selected: true,
+          write_path: 'structural',
+        },
+      ],
+      more: [],
+    })
+    const onConnect = vi.fn().mockResolvedValue({ ok: true })
+
+    render(
+      <ConnectComposer
+        fromEntity={{ id: 'goal-1', title: 'Zero-downtime releases', kind: 'core:goal' }}
+        toEntity={{ id: 'rel-1', title: 'Legacy release playbook', kind: 'core:Project' }}
+        onSearch={vi.fn().mockResolvedValue({ items: [] })}
+        onFetchCandidates={onFetchCandidates}
+        onConnect={onConnect}
+      />,
+    )
+
+    await waitFor(() => expect(onFetchCandidates).toHaveBeenCalledTimes(1))
+    expect(onFetchCandidates.mock.calls[0][0]).toMatchObject({
+      from_id: 'goal-1',
+      to_id: 'rel-1',
+      suggest: false,
+    })
+    const radiogroup = await screen.findByRole('radiogroup', { name: 'Allowed relationships' })
+    expect(radiogroup).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/ }))
+    await waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1))
+    expect(onConnect.mock.calls[0][0]).toMatchObject({
+      from_id: 'goal-1',
+      to_id: 'rel-1',
+      predicate: 'related',
+    })
+    // A structural candidate must not carry `label` — /v1/relations/link refuses it with 422.
+    expect(onConnect.mock.calls[0][0].label).toBeUndefined()
+    expect(onConnect.mock.calls[0][0].operator).toBeUndefined()
+  })
+
+  test('draft target with a structural candidate omits label in the submitted body', async () => {
+    const onFetchCandidates = vi.fn().mockResolvedValue({
+      mode: 'node_pair',
+      from: { id: 'goal-1', title: 'Zero-downtime releases' },
+      candidates: [
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Canary cutover hypothesis',
+          flippable: false,
+          effective_from_id: 'goal-1',
+          effective_to_id: null,
+          write_path: 'structural',
+        },
+      ],
+      primary: [
+        {
+          id: 'related',
+          predicate: 'related',
+          display_label: 'Related',
+          preview: 'Zero-downtime releases is related to Canary cutover hypothesis',
+          flippable: false,
+          effective_from_id: 'goal-1',
+          effective_to_id: null,
+          write_path: 'structural',
+        },
+      ],
+      more: [],
+    })
+    const onConnect = vi.fn().mockResolvedValue({ ok: true })
+
+    render(
+      <ConnectComposer
+        fromEntity={{ id: 'goal-1', title: 'Zero-downtime releases', kind: 'core:goal' }}
+        onSearch={vi.fn().mockResolvedValue({ items: [] })}
+        onFetchCandidates={onFetchCandidates}
+        onConnect={onConnect}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Create new draft/i }))
+    fireEvent.change(screen.getByLabelText(/Draft title/i), { target: { value: 'Canary cutover hypothesis' } })
+    fireEvent.change(screen.getByLabelText(/Kind/i), { target: { value: 'statement' } })
+    fireEvent.click(screen.getByRole('button', { name: /Use draft/i }))
+
+    await waitFor(() => expect(onFetchCandidates).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }))
+    await waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1))
+    const draftBody = onConnect.mock.calls[0][0]
+    expect(draftBody.predicate).toBe('related')
+    expect(draftBody.label).toBeUndefined()
+    expect(draftBody.operator).toBeUndefined()
+    expect(draftBody.draft_target).toMatchObject({ title: 'Canary cutover hypothesis', kind: 'statement' })
+  })
+
+  test('draft Claim includes layer=Point and swapped_ends draft sends draft_source+to_id without self-loop', async () => {
+    const onFetchCandidates = vi.fn().mockResolvedValue({
+      mode: 'node_pair',
+      from: { id: 'goal-1', title: 'Zero-downtime releases' },
+      candidates: [
+        {
+          id: 'addresses',
+          predicate: 'addresses',
+          display_label: 'Addresses goal',
+          preview: 'New claim addresses Zero-downtime releases',
+          flippable: true,
+          swapped_ends: true,
+          effective_from_id: null,
+          effective_to_id: 'goal-1',
+        },
+      ],
+      primary: [
+        {
+          id: 'addresses',
+          predicate: 'addresses',
+          display_label: 'Addresses goal',
+          preview: 'New claim addresses Zero-downtime releases',
+          flippable: true,
+          swapped_ends: true,
+          effective_from_id: null,
+          effective_to_id: 'goal-1',
+        },
+      ],
+      more: [],
+    })
+    const onConnect = vi.fn().mockResolvedValue({ ok: true })
+
+    render(
+      <ConnectComposer
+        fromEntity={{ id: 'goal-1', title: 'Zero-downtime releases', kind: 'core:goal' }}
+        onSearch={vi.fn().mockResolvedValue({ items: [] })}
+        onFetchCandidates={onFetchCandidates}
+        onConnect={onConnect}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Create new draft/i }))
+    fireEvent.change(screen.getByLabelText(/Draft title/i), { target: { value: 'Canary cutover hypothesis' } })
+    fireEvent.change(screen.getByLabelText(/Kind/i), { target: { value: 'statement' } })
+    fireEvent.click(screen.getByRole('button', { name: /Use draft/i }))
+
+    await waitFor(() => expect(onFetchCandidates).toHaveBeenCalledTimes(1))
+    expect(onFetchCandidates.mock.calls[0][0].draft_target).toMatchObject({
+      title: 'Canary cutover hypothesis',
+      kind: 'statement',
+      layer: 'Point',
+    })
+
+    // Flip swapped_ends preview text updates accurately and restores when unflipped
+    fireEvent.click(screen.getByRole('button', { name: /⇄ Flip/i }))
+    expect(screen.getByText(/Zero-downtime releases → Canary cutover hypothesis/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /⇄ Flip/i }))
+
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }))
+    await waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1))
+    const submitPayload = onConnect.mock.calls[0][0]
+    expect(submitPayload.from_id).toBeUndefined()
+    expect(submitPayload.to_id).toBe('goal-1')
+    expect(submitPayload.draft_source).toMatchObject({
+      title: 'Canary cutover hypothesis',
+      kind: 'statement',
+      layer: 'Point',
+    })
+    expect(submitPayload.draft_target).toBeUndefined()
+
+    // Direct edge without operator_id uses canonical ladder (never 'mild')
+    const onDirectMitigate = vi.fn().mockResolvedValue({ ok: true })
+    render(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: null,
+          from_id: 'claim-direct',
+          from_title: 'Direct claim',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+        }}
+        onMitigate={onDirectMitigate}
+      />,
+    )
+    fireEvent.click(screen.getByRole('radio', { name: /Lowers relevance · slight \(0.8×\)/i }))
+    expect(screen.queryByText(/mild/i)).toBeNull()
+    fireEvent.change(screen.getByPlaceholderText(/Regional DNS TTL/i), { target: { value: 'Cluster quota delay' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+    await waitFor(() => expect(onDirectMitigate).toHaveBeenCalledTimes(1))
+    expect(onDirectMitigate.mock.calls[0][0].magnitude).toBe('slight')
+  })
+})
+
+describe('HistoryDrawer & InlineCards & XSS inert rendering', () => {
+  test('renders history cleanly, omits Open full map when workspaceUrl is absent, and renders XSS payload as inert text', () => {
+    const xssTitle = '<script>alert(1)</script><img src=x onerror=alert(1)>'
+    const { container } = render(
+      <div>
+        <HistoryDrawer
+          history={{
+            entity: { id: 'goal-1', title: xssTitle },
+            sources: [{ id: 'src-1', title: 'Incident retrospective', url: 'https://example.com/retro', credibility_tier: 'high' }],
+            revisions: [{ id: 'rev-1', content: 'Updated threshold to 5%', valid_from: '2026-12-01' }],
+            readings: [{ reading_id: 'r1', value: 2.1, unit: '%', started_at: '2026-12-15' }],
+            confidence_history: [],
+            confidence_history_unavailable: true,
+            confidence_history_note: 'Detailed belief transition log is only retained when the durable record store is armed.',
+          }}
+        />
+        <DecisionRankingCard
+          payload={{ decision: { id: 'd1', title: xssTitle }, options: [], workspaceUrl: 'https://evil.example.com/#/map/decision/d1' }}
+          workspaceUrl={null}
+        />
+        <GoalCascadeCard payload={makeCascadeFixture()} workspaceUrl="https://tortoise.premiselabs.co/team#/map/goal/goal-1" />
+        <EntitySummaryCard
+          payload={{
+            entity: { id: 'p1', title: 'Plain claim', kind_label: 'Claim', ep_state: 'absent', belief_label: 'Unmeasured' },
+            workspace_url: 'https://evil.example.com/#/map/entity/p1',
+          }}
+          workspaceUrl={null}
+        />
+      </div>,
+    )
+
+    expect(container.querySelectorAll('script')).toHaveLength(0)
+    expect(container.querySelectorAll('img')).toHaveLength(0)
+    expect(container.textContent).toContain(xssTitle)
+    // Open full map link appears ONLY for cards with valid workspaceUrl
+    const links = screen.getAllByRole('link', { name: /Open full map/i })
+    expect(links).toHaveLength(1)
+    expect(links[0].getAttribute('href')).toBe('https://tortoise.premiselabs.co/team#/map/goal/goal-1')
+  })
+})

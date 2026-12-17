@@ -327,6 +327,7 @@ restating it), and it adds no MCP tool and no public ``TortoiseSDK`` method.
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Iterable, Mapping
@@ -337,16 +338,29 @@ from .cache_projection import (
     KEY_PROPERTY,
     NODE_TABLES,
     RECORD_HELD_VECTOR_COLUMNS,
+    SKOS_CONCEPT_PROPS,
+    SKOS_CONCEPT_SCHEME_PROPS,
+    SKOS_ENTITY_CONCEPT_REL_TYPES,
+    SKOS_ENTITY_LABELS,
+    SKOS_NODE_LABELS,
+    SKOS_TAXONOMY_REL_TYPES,
     RecordView,
+    canonical_concept_props,
+    canonical_concept_scheme_props,
+    canonical_skos_edge_props,
     declared_key,
     episodic_source_prose_properties,
     is_episodic_source_node,
     projected_properties,
+    skos_edge_key,
 )
 from .reconciliation import (
     SAMPLE_LIMIT,
+    CompareResult,
+    KindDiff,
     ReconciliationReport,
     ReconciliationUnavailable,
+    label_digest,
     reconcile_views,
 )
 from .record_projection import JournalCoverage
@@ -360,19 +374,27 @@ __all__ = [
     "LOG_NAME",
     "RECORD_CONNECT_TIMEOUT_S",
     "RECORD_STATEMENT_TIMEOUT_MS",
+    "SCAN_NODE_LABELS",
     "VERDICT_CLEAN",
     "VERDICT_DIVERGENT",
     "VERDICT_UNANSWERABLE",
     "VERDICT_UNPROJECTED",
     "CacheScan",
     "RecordReconcileResult",
+    "compare_by_kind",
     "exit_code_for",
     "log_result",
     "read_cache_view",
     "reconcile_record_and_cache",
     "record_key_map",
+    "record_skos_edge_map",
+    "scan_cache_skos_edges",
     "scan_cache_view",
 ]
+
+#: All node labels scanned by :func:`scan_cache_view`: the six record layer
+#: tables plus SKOS ``ConceptScheme`` and ``Concept`` (#16503).
+SCAN_NODE_LABELS: tuple[str, ...] = (*NODE_TABLES, *SKOS_NODE_LABELS)
 #: The trigger's log channel. A separate name from the comparison module so a
 #: deployment can route "the observer ran and found nothing" apart from
 #: everything else ``tortoise`` logs.
@@ -440,11 +462,72 @@ def record_key_map(view: RecordView, *, scope: str = "") -> dict[str, dict]:
     compares two per-key mappings field by field, and two empty mappings always
     agree), so the count would prove key-set agreement only — the #8609 review's
     finding 3, guarded by :func:`reconcile_record_and_cache`.
+
+    Includes SKOS ``ConceptScheme:<id>`` (from ``view.skos_schemes``) and
+    ``Concept:<id>`` (from ``view.skos_concepts``, joining ``schemeRole`` from
+    ``view.skos_schemes``) alongside ``view.nodes`` (#16503).
     """
-    return {
+    out: dict[str, dict] = {
         declared_key(node.label, node.key, scope=scope): dict(node.props)
         for node in view.nodes
     }
+    scheme_roles: dict[str, str] = {}
+    for raw_scheme in getattr(view, "skos_schemes", ()) or ():
+        props = canonical_concept_scheme_props(raw_scheme)
+        sid = props.get("id")
+        if isinstance(sid, str) and sid:
+            role = props.get("role")
+            if isinstance(role, str) and role:
+                scheme_roles[sid] = role
+            out[declared_key("ConceptScheme", sid, scope=scope)] = props
+    for raw_concept in getattr(view, "skos_concepts", ()) or ():
+        props = canonical_concept_props(raw_concept, scheme_roles=scheme_roles)
+        cid = props.get("id")
+        if isinstance(cid, str) and cid:
+            out[declared_key("Concept", cid, scope=scope)] = props
+    return out
+
+
+def _valid_skos_edge_endpoints(rel_type: str, src_label: str) -> bool:
+    if rel_type in ("BROADER", "RELATED", "EXACT_MATCH"):
+        return src_label == "Concept"
+    if rel_type in ("TAGGED", "HAS_KIND"):
+        return src_label in SKOS_ENTITY_LABELS
+    if rel_type == "HAS_GENRE":
+        return src_label == "Source"
+    return False
+
+
+def record_skos_edge_map(view: RecordView, *, scope: str = "") -> dict[str, dict]:
+    """The RECORD side's SKOS taxonomy edges: ``{edge_key: canonical_props}`` (#16503).
+
+    Covers ``TAGGED``, ``HAS_KIND``, ``HAS_GENRE``, ``BROADER``, ``RELATED``,
+    and ``EXACT_MATCH`` rows carried in ``view.skos_relations`` (which
+    :func:`tortoise.cache_projection.read_record_view` already filters to
+    exclude ``cache_tier <> 'graph'`` Points).
+    """
+    out: dict[str, dict] = {}
+    for raw_rel in getattr(view, "skos_relations", ()) or ():
+        if not isinstance(raw_rel, Mapping):
+            continue
+        rel_type = raw_rel.get("rel_type")
+        src_label = raw_rel.get("src_label")
+        tgt_label = raw_rel.get("tgt_label")
+        src_key = raw_rel.get("src_key")
+        tgt_key = raw_rel.get("tgt_key")
+        if (
+            not isinstance(rel_type, str)
+            or rel_type not in SKOS_TAXONOMY_REL_TYPES
+            or not isinstance(src_label, str)
+            or tgt_label != "Concept"
+            or not _valid_skos_edge_endpoints(rel_type, src_label)
+            or not isinstance(src_key, str) or not src_key
+            or not isinstance(tgt_key, str) or not tgt_key
+        ):
+            continue
+        key = skos_edge_key(rel_type, src_label, src_key, "Concept", tgt_key, scope=scope)
+        out[key] = canonical_skos_edge_props(rel_type, raw_rel.get("props"))
+    return out
 
 
 @dataclass(frozen=True)
@@ -557,8 +640,8 @@ def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
     the same undercount the key-less branch refuses, one step weaker. The
     comparison is therefore UNKNOWN, not clean.
     """
-    known = frozenset(NODE_TABLES)
-    wanted = tuple(NODE_TABLES) if labels is None else tuple(labels)
+    known = frozenset(SCAN_NODE_LABELS)
+    wanted = SCAN_NODE_LABELS if labels is None else tuple(labels)
     unknown = sorted(set(wanted) - known)
     if unknown:
         raise ValueError(
@@ -578,33 +661,41 @@ def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
     # than through `declined`.
     declined = episodic_source_prose_properties()
     for label in wanted:
-        # The names the record PLACES for this label: the placement table's
-        # projected set (the schema's authority, minus what it REFUSES by name)
-        # plus the contract key, which the projection writes under its own name
-        # as well as using it as the MERGE key. A name outside this set is
-        # either cache-owned (§17.5's EP/derived scalars — the record schema
-        # refuses them) or a caller-supplied `props`-tail property, which the
-        # RECORD side decides between; the reader marks, the composition judges.
-        # ⛔ A RECORD-HELD VECTOR COLUMN IS PLACED BUT NOT COMPARED (#13447).
-        # `#13447`'s column door (`RECORD_HELD_VECTOR_COLUMNS`) makes the
-        # projection WRITE `embedding` for `object`/`subject` — the live fold and
-        # the restore's derivation both put a vector on the node — while the ROW
-        # may legitimately hold NONE: the vector is DERIVED from the text, so a
-        # row written before the column existed, or one the restore derived for,
-        # is correct with `embedding IS NULL`. Leaving the name in the placement
-        # map would make every such node a permanent `field_mismatch` — measured
-        # at `#13447`'s head: the faithful pair reads `divergent` (1 mismatch)
-        # where the pre-change map read `clean` + `graph_only=('embedding', 1)`,
-        # i.e. the exact "every journal-projected cache is permanently divergent"
-        # defect `#9196`'s review graded P1 one paragraph over. It is subtracted
-        # only from the PLACEMENT half: `_partition_cache_owned` also unions the
-        # RECORD's own properties (`keep |= set(record_props)`), so a row that
-        # DOES hold a vector is still compared and a stale cache copy still
-        # reads divergent (measured both ways).
-        placeable = (
-            projected_properties(NODE_TABLES[label])
-            - RECORD_HELD_VECTOR_COLUMNS.get(NODE_TABLES[label], frozenset())
-        ) | {KEY_PROPERTY[label]}
+        if label == "ConceptScheme":
+            placeable = SKOS_CONCEPT_SCHEME_PROPS
+            key_property = "id"
+        elif label == "Concept":
+            placeable = SKOS_CONCEPT_PROPS
+            key_property = "id"
+        else:
+            # The names the record PLACES for this label: the placement table's
+            # projected set (the schema's authority, minus what it REFUSES by name)
+            # plus the contract key, which the projection writes under its own name
+            # as well as using it as the MERGE key. A name outside this set is
+            # either cache-owned (§17.5's EP/derived scalars — the record schema
+            # refuses them) or a caller-supplied `props`-tail property, which the
+            # RECORD side decides between; the reader marks, the composition judges.
+            # ⛔ A RECORD-HELD VECTOR COLUMN IS PLACED BUT NOT COMPARED (#13447).
+            # `#13447`'s column door (`RECORD_HELD_VECTOR_COLUMNS`) makes the
+            # projection WRITE `embedding` for `object`/`subject` — the live fold and
+            # the restore's derivation both put a vector on the node — while the ROW
+            # may legitimately hold NONE: the vector is DERIVED from the text, so a
+            # row written before the column existed, or one the restore derived for,
+            # is correct with `embedding IS NULL`. Leaving the name in the placement
+            # map would make every such node a permanent `field_mismatch` — measured
+            # at `#13447`'s head: the faithful pair reads `divergent` (1 mismatch)
+            # where the pre-change map read `clean` + `graph_only=('embedding', 1)`,
+            # i.e. the exact "every journal-projected cache is permanently divergent"
+            # defect `#9196`'s review graded P1 one paragraph over. It is subtracted
+            # only from the PLACEMENT half: `_partition_cache_owned` also unions the
+            # RECORD's own properties (`keep |= set(record_props)`), so a row that
+            # DOES hold a vector is still compared and a stale cache copy still
+            # reads divergent (measured both ways).
+            placeable = (
+                projected_properties(NODE_TABLES[label])
+                - RECORD_HELD_VECTOR_COLUMNS.get(NODE_TABLES[label], frozenset())
+            ) | {KEY_PROPERTY[label]}
+            key_property = KEY_PROPERTY[label]
         try:
             if read_only:
                 rows = _recovery_rows(g, label, int(timeout_ms))
@@ -619,7 +710,6 @@ def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
                 f"cache is unreadable at label {label!r} "
                 f"({type(e).__name__}) — divergence is UNKNOWN, not zero"
             ) from e
-        key_property = KEY_PROPERTY[label]
         for row in rows:
             props = row[0] if row else None
             if not isinstance(props, Mapping):
@@ -628,6 +718,22 @@ def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
                     f"{label!r} ({type(props).__name__}) — divergence is "
                     f"UNKNOWN, not zero")
             props = dict(props)
+            if label == "Concept" and "behaviorJson" in props:
+                raw_beh = props["behaviorJson"]
+                if isinstance(raw_beh, str):
+                    stripped = raw_beh.strip()
+                    if not stripped:
+                        props.pop("behaviorJson", None)
+                    else:
+                        try:
+                            parsed = json.loads(stripped)
+                        except Exception:
+                            parsed = None
+                        if isinstance(parsed, Mapping):
+                            if parsed:
+                                props["behaviorJson"] = json.dumps(dict(parsed), sort_keys=True)
+                            else:
+                                props.pop("behaviorJson", None)
             key = props.get(key_property)
             if key is None or key == "":
                 raise ReconciliationUnavailable(
@@ -657,6 +763,121 @@ def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
             else:
                 placed[declared] = placeable
     return CacheScan(view=out, placed=placed)
+
+
+def _recovery_skos_edge_rows(g: Any, timeout_ms: int) -> list[tuple[Any, ...]]:
+    """Read all SKOS taxonomy edges under stopped writers, verified against count(r)."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    [(expected,)] = g.ro_query(
+        "MATCH (a)-[r:TAGGED|HAS_KIND|HAS_GENRE|BROADER|RELATED|EXACT_MATCH]->(b:Concept) "
+        "WHERE a:Concept OR a:Point OR a:Object OR a:Subject OR a:Event OR a:Source "
+        "RETURN count(r)",
+        timeout=timeout_ms,
+    ).result_set
+    if type(expected) is not int or expected < 0:
+        raise ValueError("invalid graph SKOS edge count")
+    rows: list[tuple[Any, ...]] = []
+    cursor = 0
+    while len(rows) < expected:
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise TimeoutError("cache SKOS edge scan expired")
+        page = g.ro_query(
+            "MATCH (a)-[r:TAGGED|HAS_KIND|HAS_GENRE|BROADER|RELATED|EXACT_MATCH]->(b:Concept) "
+            "WHERE (a:Concept OR a:Point OR a:Object OR a:Subject OR a:Event OR a:Source) "
+            "AND id(r) >= $cursor "
+            "RETURN id(r), labels(a), a.id, a.eventId, type(r), properties(r), b.id "
+            "ORDER BY id(r) LIMIT 1000",
+            params={"cursor": cursor}, timeout=remaining,
+        ).result_set
+        if not page or len(rows) + len(page) > expected:
+            raise ValueError("inconsistent graph SKOS edge count")
+        for row in page:
+            edge_id = row[0]
+            if type(edge_id) is not int or edge_id < cursor:
+                raise ValueError("invalid graph SKOS edge cursor")
+            cursor = edge_id + 1
+            rows.append(tuple(row[1:]))
+    return rows
+
+
+def scan_cache_skos_edges(
+    g: Any,
+    *,
+    scope: str = "",
+    timeout_ms: int = CACHE_READ_TIMEOUT_MS,
+    read_only: bool = False,
+) -> dict[str, dict]:
+    """Read the CACHE side's SKOS taxonomy edges: ``{edge_key: canonical_props}`` (#16503).
+
+    Queries ``TAGGED``, ``HAS_KIND``, ``HAS_GENRE``, ``BROADER``, ``RELATED``,
+    and ``EXACT_MATCH`` edges targeting ``:Concept`` from canonical source
+    labels. Refuses unreadable graphs, keyless endpoints, and duplicate edge
+    coordinates with :class:`ReconciliationUnavailable`.
+    """
+    try:
+        if read_only:
+            rows = _recovery_skos_edge_rows(g, int(timeout_ms))
+        else:
+            rows = g.query(
+                "MATCH (a)-[r:TAGGED|HAS_KIND|HAS_GENRE|BROADER|RELATED|EXACT_MATCH]->(b:Concept) "
+                "WHERE a:Concept OR a:Point OR a:Object OR a:Subject OR a:Event OR a:Source "
+                "RETURN labels(a), a.id, a.eventId, type(r), properties(r), b.id",
+                timeout=int(timeout_ms),
+            ).result_set
+    except Exception as e:
+        raise ReconciliationUnavailable(
+            f"cache SKOS edges are unreadable ({type(e).__name__}) — "
+            f"divergence is UNKNOWN, not zero"
+        ) from e
+
+    out: dict[str, dict] = {}
+    for row in rows or ():
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            raise ReconciliationUnavailable(
+                "cache returned a malformed SKOS edge row — divergence is UNKNOWN, not zero"
+            )
+        a_labels, a_id, a_event_id, rel_type, r_props, b_id = row[:6]
+        if not isinstance(a_labels, (list, tuple)) or not isinstance(rel_type, str):
+            raise ReconciliationUnavailable(
+                "cache returned a malformed SKOS edge row — divergence is UNKNOWN, not zero"
+            )
+        if rel_type not in SKOS_TAXONOMY_REL_TYPES:
+            continue
+        if r_props is not None and not isinstance(r_props, Mapping):
+            raise ReconciliationUnavailable(
+                f"cache returned non-mapping properties on SKOS edge {rel_type!r} — "
+                "divergence is UNKNOWN, not zero"
+            )
+        if not isinstance(b_id, str) or not b_id:
+            raise ReconciliationUnavailable(
+                f"a cache SKOS {rel_type!r} edge targets a Concept with no `id` — "
+                "divergence is UNKNOWN, not zero"
+            )
+        matching_labels = [
+            lbl for lbl in a_labels
+            if isinstance(lbl, str) and _valid_skos_edge_endpoints(rel_type, lbl)
+        ]
+        if not matching_labels:
+            continue
+        for src_label in matching_labels:
+            src_key = a_id if isinstance(a_id, str) and a_id else (
+                a_event_id if src_label == "Event" and isinstance(a_event_id, str) and a_event_id
+                else None
+            )
+            if not src_key:
+                raise ReconciliationUnavailable(
+                    f"a cache SKOS {rel_type!r} edge has a {src_label!r} source with no "
+                    f"contract key — divergence is UNKNOWN, not zero"
+                )
+            key = skos_edge_key(rel_type, src_label, src_key, "Concept", b_id, scope=scope)
+            if key in out:
+                raise ReconciliationUnavailable(
+                    f"the cache holds duplicate SKOS edges at {key!r} — "
+                    "collapsing them would hide extra edges; divergence is UNKNOWN, not zero"
+                )
+            out[key] = canonical_skos_edge_props(rel_type, r_props)
+    return out
 
 
 # ── the one composition ────────────────────────────────────────────────────
@@ -713,6 +934,14 @@ class RecordReconcileResult:
     #: LAST for the positional-rebind reason ``form_normalized`` is.
     journal: JournalCoverage | None = None
 
+    #: #16503 — SKOS taxonomy edge diff (``TAGGED``, ``HAS_KIND``, ``HAS_GENRE``,
+    #: ``BROADER``, ``RELATED``, ``EXACT_MATCH``), or ``None`` when the caller
+    #: did not supply SKOS edge maps. APPENDED LAST for positional-rebind safety.
+    skos_edges: ReconciliationReport | None = None
+    #: Outgoing entity→Concept SKOS edges excluded because their source entity
+    #: is ``not_hot`` under a ``partial`` residency declaration (#16503).
+    skos_edges_not_hot: int = 0
+
     @property
     def graph_only_total(self) -> int:
         """Properties the CACHE holds that the comparison did not judge.
@@ -756,11 +985,15 @@ class RecordReconcileResult:
 
     @property
     def checked(self) -> int:
-        return self.report.checked
+        return self.report.checked + (
+            self.skos_edges.checked if self.skos_edges is not None else 0
+        )
 
     @property
     def divergent(self) -> int:
-        return self.report.divergent
+        return self.report.divergent + (
+            self.skos_edges.divergent if self.skos_edges is not None else 0
+        )
 
     def verdict(self) -> str:
         """``clean`` | ``divergent`` | ``unprojected_journal`` | ``unanswerable``.
@@ -823,6 +1056,9 @@ class RecordReconcileResult:
             "unprojected_journal": (None if self.journal is None
                                     or self.journal.unprojected is None
                                     else self.unprojected_journal),
+            "skos_edges": (None if self.skos_edges is None
+                           else self.skos_edges.as_dict()),
+            "skos_edges_not_hot": self.skos_edges_not_hot,
         })
         return payload
 
@@ -834,6 +1070,8 @@ def reconcile_record_and_cache(
         sample_limit: int = SAMPLE_LIMIT,
         placed: Mapping[str, frozenset[str]] | None = None,
         journal: JournalCoverage | None = None,
+        record_skos_edges: Mapping[str, Mapping] | None = None,
+        cache_skos_edges: Mapping[str, Mapping] | None = None,
         ) -> RecordReconcileResult:
     """Compare the two keyed views, PARTITIONING divergence from residency.
 
@@ -975,18 +1213,27 @@ def reconcile_record_and_cache(
     _refuse_vacuous(truth, "record")
     _refuse_vacuous(cached, "cache")
 
-    not_hot = 0
-    if declaration is not None and declaration.partial:
-        for key in [k for k in truth if k not in cached]:
-            if not declaration.covers(key):
-                # §17.3: the store never claimed this key. A residency miss,
-                # not a projection lag — excluded from the comparison and
-                # counted apart, never folded into `missing_in_cache`.
-                del truth[key]
-                not_hot += 1
+    not_hot = _exclude_not_hot(truth, cached, declaration)
 
     compared, graph_only = _partition_cache_owned(cached, truth, placed)
     report = reconcile_views(truth, compared, sample_limit=sample_limit)
+
+    skos_edges_report: ReconciliationReport | None = None
+    skos_edges_not_hot = 0
+    if record_skos_edges is not None or cache_skos_edges is not None:
+        truth_edges = dict(record_skos_edges or {})
+        cached_edges = dict(cache_skos_edges or {})
+        skos_edges_not_hot = _exclude_not_hot_skos_edges(
+            truth_edges, cached_edges, cached, declaration,
+        )
+        skos_edges_report = reconcile_views(
+            truth_edges,
+            cached_edges,
+            sample_limit=sample_limit,
+            truth_side="record_skos_edges",
+            cache_side="cache_skos_edges",
+        )
+
     return RecordReconcileResult(
         report=report,
         declaration=declaration if declaration is not None
@@ -994,7 +1241,148 @@ def reconcile_record_and_cache(
         not_hot=not_hot,
         graph_only=graph_only,
         journal=journal,
+        skos_edges=skos_edges_report,
+        skos_edges_not_hot=skos_edges_not_hot,
     )
+
+
+def _is_always_hot_skos_node_key(declared: str) -> bool:
+    """True when *declared* addresses a ``ConceptScheme`` or ``Concept`` node.
+
+    SKOS schemes and concepts are always materialized in full (never evicted by
+    a partial entity residency declaration), so a missing scheme/concept is
+    always a real ``missing_in_cache`` divergence rather than ``not_hot``.
+    """
+    head, _, rest = declared.partition(":")
+    if head in SKOS_NODE_LABELS:
+        return True
+    if head not in NODE_TABLES and rest:
+        label, _, _ = rest.partition(":")
+        if label in SKOS_NODE_LABELS:
+            return True
+    return False
+
+
+def _parse_skos_edge_source(edge_key: str) -> tuple[str, str, str] | None:
+    """Return ``(rel_type, src_label, src_declared_key)`` for a SKOS edge key."""
+    lhs, sep, _rhs = edge_key.partition("->")
+    if not sep:
+        return None
+    for rel_type in SKOS_TAXONOMY_REL_TYPES:
+        prefix = f"{rel_type}:"
+        if lhs.startswith(prefix):
+            rest = lhs[len(prefix):]
+            src_label, _, _ = rest.partition(":")
+            return rel_type, src_label, rest
+    earliest: tuple[int, str, str] | None = None
+    for rel_type in SKOS_TAXONOMY_REL_TYPES:
+        marker = f":{rel_type}:"
+        idx = lhs.find(marker)
+        if idx > 0 and (earliest is None or idx < earliest[0]):
+            earliest = (idx, rel_type, marker)
+    if earliest is not None:
+        idx, rel_type, marker = earliest
+        scope = lhs[:idx]
+        rest = lhs[idx + len(marker):]
+        src_label, _, _ = rest.partition(":")
+        return rel_type, src_label, f"{scope}:{rest}"
+    return None
+
+
+def _exclude_not_hot_skos_edges(
+    truth_edges: dict[str, Any],
+    cached_edges: Mapping[str, Any],
+    cached_nodes: Mapping[str, Any],
+    declaration: ResidencyDeclaration | None,
+) -> int:
+    """Exclude outgoing entity→Concept edges whose entity endpoint is ``not_hot``."""
+    edges_not_hot = 0
+    if declaration is None or not declaration.partial:
+        return 0
+    for edge_key in [k for k in truth_edges if k not in cached_edges]:
+        parsed = _parse_skos_edge_source(edge_key)
+        if parsed is None:
+            continue
+        rel_type, src_label, src_coord = parsed
+        if rel_type not in SKOS_ENTITY_CONCEPT_REL_TYPES or src_label == "Concept":
+            continue
+        if src_coord not in cached_nodes and not declaration.covers(src_coord):
+            del truth_edges[edge_key]
+            edges_not_hot += 1
+    return edges_not_hot
+
+
+def _exclude_not_hot(
+        truth: dict[str, Any], cached: Mapping[str, Any],
+        declaration: ResidencyDeclaration | None) -> int:
+    """Apply the §17.3 partial-declaration exclusion IN PLACE; return not_hot.
+
+    One home for the rule, shared by :func:`reconcile_record_and_cache` and the
+    kind-by-kind caller in ``python -m tortoise record-reconcile --by-kind``, so
+    the two views of one run cannot disagree about which keys the declaration
+    excluded (#15905 review, P1).
+    """
+    not_hot = 0
+    if declaration is not None and declaration.partial:
+        for key in [k for k in truth if k not in cached]:
+            if _is_always_hot_skos_node_key(key):
+                continue
+            if not declaration.covers(key):
+                # §17.3: the store never claimed this key. A residency miss,
+                # not a projection lag — excluded from the comparison and
+                # counted apart, never folded into `missing_in_cache`.
+                del truth[key]
+                not_hot += 1
+    return not_hot
+
+
+def compare_by_kind(record_views_by_label: Mapping[str, Mapping],
+                    cache_views_by_label: Mapping[str, Mapping], *,
+                    sample_limit: int = SAMPLE_LIMIT,
+                    not_hot: int = 0) -> CompareResult:
+    """Kind-by-kind rebuild diff: one :class:`KindDiff` per label (#15905).
+
+    Each side is ``{label: {declared key: {property: value}}}``. A label present
+    on only one side is compared against an empty view, so its whole population
+    reads missing/extra — the same fail-closed polarity as
+    :func:`reconcile_record_and_cache`. The per-label comparison is
+    :func:`reconcile_views`, so the counts and the digest share one rule.
+    A label whose property maps are ALL empty on a non-empty side REFUSES
+    (via :func:`_refuse_vacuous`), exactly as the composition does — a
+    structurally-zero field comparison is UNKNOWN, never parity (#8609).
+
+    ⚠️ The cache side a CALLER supplies here must already be partitioned (see
+    :func:`reconcile_record_and_cache`'s ``placed``/``graph_only``): this
+    function compares what it is given and does not know which cache properties
+    the record schema refuses — feeding it the raw cache view counts §17.5's
+    EP/derived scalars as ``field_mismatches`` (#9196 review, P1).
+    """
+    kinds: list[KindDiff] = []
+    total = 0
+    checked = 0
+    labels = sorted(set(record_views_by_label) | set(cache_views_by_label),
+                    key=str)
+    for label in labels:
+        truth = dict(record_views_by_label.get(label, {}))
+        cache = dict(cache_views_by_label.get(label, {}))
+        _refuse_vacuous(truth, f"record label {label!r}")
+        _refuse_vacuous(cache, f"cache label {label!r}")
+        report = reconcile_views(truth, cache, sample_limit=sample_limit)
+        total += report.divergent
+        checked += report.checked
+        kinds.append(KindDiff(
+            label=str(label),
+            truth_count=len(truth),
+            cache_count=len(cache),
+            truth_digest=label_digest(truth),
+            cache_digest=label_digest(cache),
+            missing_in_cache=report.missing_in_cache,
+            extra_in_cache=report.extra_in_cache,
+            field_mismatches=report.field_mismatches,
+            diff_keys=report.divergent_keys,
+        ))
+    return CompareResult(kinds=tuple(kinds), total_divergent=total,
+                         checked=checked, not_hot=not_hot)
 
 
 def _partition_cache_owned(
@@ -1124,6 +1512,20 @@ def log_result(result: RecordReconcileResult,
         # operator to the wrong repair.
         line += (f" [graph_only={result.graph_only_total} cache-held "
                  f"property occurrence(s) not compared ({names}{more})]")
+    if result.skos_edges is not None and (
+        result.skos_edges.checked
+        or result.skos_edges.divergent
+        or result.skos_edges_not_hot
+    ):
+        se = result.skos_edges
+        nh = (f", not_hot={result.skos_edges_not_hot}"
+              if result.skos_edges_not_hot else "")
+        line += (
+            f" [skos_edges: {se.divergent} divergent of {se.checked} checked "
+            f"(missing_in_cache={se.missing_in_cache}, "
+            f"extra_in_cache={se.extra_in_cache}, "
+            f"field_mismatches={se.field_mismatches}{nh})]"
+        )
     verdict = result.verdict()
     line = f"{line} verdict={verdict}"
     if result.journal is not None and result.journal.unprojected is None:

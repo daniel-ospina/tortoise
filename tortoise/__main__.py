@@ -936,11 +936,17 @@ def _cmd_record_reconcile(args):
     from tortoise.record_reconcile import (
         CACHE_READ_TIMEOUT_MS,
         EXIT_UNAVAILABLE,
+        SAMPLE_LIMIT,
         VERDICT_CLEAN,
+        _exclude_not_hot,
+        _partition_cache_owned,
+        compare_by_kind,
         exit_code_for,
         log_result,
         reconcile_record_and_cache,
         record_key_map,
+        record_skos_edge_map,
+        scan_cache_skos_edges,
         scan_cache_view,
     )
 
@@ -1219,13 +1225,54 @@ def _cmd_record_reconcile(args):
                     f"the record's journal coverage could not be read "
                     f"({type(e).__name__}) — the journal leg is UNKNOWN, not "
                     f"clean") from e
-        result = reconcile_record_and_cache(
-            record_key_map(view),
-            scan.view,
-            declaration=declaration,
-            placed=scan.placed,
-            journal=journal_leg,
+        record_flat = record_key_map(view)
+        record_edges = record_skos_edge_map(view)
+        cache_edges = (
+            scan_cache_skos_edges(proj.g, timeout_ms=timeout_ms, read_only=recover)
+            if (hasattr(proj.g, "ro_query") if recover else hasattr(proj.g, "query"))
+            else None
         )
+        compose_kwargs: dict = {
+            "declaration": declaration,
+            "placed": scan.placed,
+            "journal": journal_leg,
+        }
+        if cache_edges is not None or record_edges:
+            compose_kwargs["record_skos_edges"] = record_edges
+            compose_kwargs["cache_skos_edges"] = cache_edges
+        result = reconcile_record_and_cache(
+            record_flat,
+            scan.view,
+            **compose_kwargs,
+        )
+        by_kind_result = None
+        # Existing programmatic callers build argparse.Namespace directly
+        # without the additive flag (test_13337/test_10663/test_13331), so a
+        # bare attribute read raised AttributeError on every reconcile path
+        # (#15905 review, P1).
+        if getattr(args, "by_kind", False):
+            # The SAME partial-declaration exclusion AND cache-held partition
+            # the flat comparison applied, so a not-hot residency miss is
+            # never reported as `missing_in_cache` here either (#15905 review,
+            # P1) and a cache-owned scalar (§17.5) is never counted as a field
+            # mismatch (#9196 review, P1). Then group each side by label (the
+            # declared key is ``label:key``, split on the FIRST colon so a
+            # URL-shaped key keeps its colons).
+            by_kind_truth = dict(record_flat)
+            not_hot = _exclude_not_hot(by_kind_truth, scan.view, declaration)
+            compared, _ = _partition_cache_owned(scan.view, by_kind_truth,
+                                                 scan.placed)
+            record_by_label: dict[str, dict] = {}
+            for coordinate, props in by_kind_truth.items():
+                label, _, key = coordinate.partition(":")
+                record_by_label.setdefault(label, {})[key] = props
+            cache_by_label: dict[str, dict] = {}
+            for coordinate, props in compared.items():
+                label, _, key = coordinate.partition(":")
+                cache_by_label.setdefault(label, {})[key] = props
+            by_kind_result = compare_by_kind(
+                record_by_label, cache_by_label, sample_limit=SAMPLE_LIMIT,
+                not_hot=not_hot)
         if recover and result.verdict() == VERDICT_CLEAN:
             if namespace_from_control_plane(args.org, args.graph, confirmed=cache_graph) != cache_graph:
                 raise ReconciliationUnavailable("namespace changed during verification")
@@ -1280,6 +1327,8 @@ def _cmd_record_reconcile(args):
     if args.json:
         payload = result.as_dict()
         payload.update(declaration_fields)
+        if by_kind_result is not None:
+            payload["by_kind"] = by_kind_result.as_dict()
         print(_json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(line)
@@ -1292,16 +1341,19 @@ def _cmd_record_reconcile(args):
             # established equality over the COMPARED keys only. Saying
             # `record == cache` unqualified would state an equality the run did
             # not establish — the §17.2 class this trigger exists to refuse.
-            if result.not_hot:
+            total_not_hot = result.not_hot + result.skos_edges_not_hot
+            if total_not_hot:
                 print(f"✓ record == cache FOR THE COMPARED KEYS for "
                       f"{args.org}/{args.graph} ({result.checked} keys checked; "
-                      f"{result.not_hot} not-hot key(s) were NOT compared)")
+                      f"{total_not_hot} not-hot key(s) were NOT compared)")
             else:
                 print(f"✓ record == cache for {args.org}/{args.graph} "
                       f"({result.checked} keys checked)")
         else:
             print(f"✗ {result.verdict().upper()}: see the counts above",
                   file=sys.stderr)
+        if by_kind_result is not None:
+            print(by_kind_result.render())
     return exit_code_for(result)
 
 
@@ -7263,7 +7315,7 @@ def _cmd_inject(args) -> int:
             status_str = "restricting" if resolved.repo_restricted else "present (no stricter bounds)"
             print(f"  repo settings:  {resolved.repo_settings_path} ({status_str})")
         print(f"  user settings:  {resolved.user_settings_path or f'{default_settings_path()} (defaults)'}")
-        print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Memory sources")
+        print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Data sources")
         return 0
 
     if sub == "on":
@@ -7390,8 +7442,20 @@ def _cmd_install_antigravity(args) -> int:
     # `<repo>/.agents/mcp_config.json` still listed them. Normalising HERE is
     # what keeps the hooks, the MCP entry and the summary naming one directory.
     try:
-        if Path(workspace).expanduser().resolve().name == ".agents":
-            workspace = str(Path(workspace).expanduser().resolve().parent)
+        # ⛔ CHECK THE `.agents` NAME **BEFORE** RESOLVING SYMLINKS (#16076 review):
+        # a symlinked `<repo>/.agents` resolved to its target, whose name is no
+        # longer `.agents`, so the seam was not round-tripped and the MCP half
+        # looked at `<linked>/.agents/.agents/mcp_config.json` while the hook
+        # half re-nested the seam the same way.
+        _ws_path = Path(workspace).expanduser()
+        if _ws_path.name == ".agents":
+            workspace = str(_ws_path.parent)
+        else:
+            # A link whose own name is not `.agents` but whose target IS must
+            # still round-trip as the seam, not re-nest into `<link>/.agents`.
+            _ws_resolved = _ws_path.resolve()
+            if _ws_resolved.name == ".agents":
+                workspace = str(_ws_resolved.parent)
     except MemoryError:
         raise
     except Exception as e:
@@ -7465,6 +7529,21 @@ def _cmd_install_antigravity(args) -> int:
             elif result.changed:
                 capture_changed = True
                 changed_hook_scopes.append(h_scope)
+        # #16076 (Slice 2b): `--uninstall` removes capture hooks per scope, so
+        # emit a scoped `active=False` probe for each root that was ACTUALLY
+        # removed — the server clears only that scope (a global seam still
+        # recorded keeps `record_off_<h>` unstamped, per #16054). The workspace
+        # probe carries the opaque W-7 ``ws_<16-hex>`` id, never a raw path.
+        # ⛔ NOT gated on `rc`/`entry.ok`: a PARTIAL uninstall (one scope
+        # removed, the other refused, or the MCP entry refused) still removed a
+        # hook seam, and no later hook probe can report it — the hook is gone.
+        if not dry_run:
+            for h_scope in changed_hook_scopes:
+                _post_install_probe(
+                    "antigravity", active=False, scope=h_scope,
+                    workspace_id=(
+                        _antigravity_workspace_id(workspace)
+                        if h_scope == "workspace" else None))
         try:
             entry = _ag.remove_mcp_entry(home=Path.home(),
                                         workspace=workspace,
@@ -8384,14 +8463,19 @@ def _install_capture_seam(args, install_capture) -> int:
     return 0
 
 
-def _post_install_probe(harness: str, *, active: bool) -> bool:
+def _post_install_probe(harness: str, *, active: bool, scope=None,
+                        workspace_id=None) -> bool:
     """Best-effort server sync for `tortoise record on|off --harness <h>` (#14958 / #15764).
 
     Posts ``{"harness": harness, "active": active}`` to
     ``POST /v1/sessions/install-probe`` when hosted credentials are resolved.
-    Offline or self-hosted machines have no hosted endpoint, and transient
-    network errors must never fail a local recorder toggle — returns True when
-    the server acknowledged the probe, False otherwise.
+    ``scope`` (``"global"`` / ``"workspace"``) and ``workspace_id`` (the
+    opaque W-7 ``ws_<16-hex>``) are OPTIONAL and additive (#16076): each is
+    omitted from the payload when ``None``, so a single-root harness (or a
+    legacy caller) sends exactly the original two-field body. Offline or
+    self-hosted machines have no hosted endpoint, and transient network errors
+    must never fail a local recorder toggle — returns True when the server
+    acknowledged the probe, False otherwise.
     """
     import json as _json
     from urllib.error import HTTPError, URLError
@@ -8403,10 +8487,15 @@ def _post_install_probe(harness: str, *, active: bool) -> bool:
         return False
     if not (api_key and api_url):
         return False
-    payload = _json.dumps({"harness": harness, "active": active}).encode("utf-8")
+    payload = {"harness": harness, "active": active}
+    if scope is not None:
+        payload["scope"] = scope
+    if workspace_id is not None:
+        payload["workspace_id"] = workspace_id
+    body = _json.dumps(payload).encode("utf-8")
     req = Request(
         f"{api_url.rstrip('/')}/v1/sessions/install-probe",
-        data=payload,
+        data=body,
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -8418,6 +8507,36 @@ def _post_install_probe(harness: str, *, active: bool) -> bool:
             return 200 <= getattr(resp, "status", 200) < 300
     except (HTTPError, URLError, OSError, ValueError):
         return False
+
+
+def _antigravity_workspace_id(dir_arg) -> str:
+    """The opaque W-7 workspace id for an Antigravity ``--dir`` seam root (#16076).
+
+    ``ws_<16-hex>`` over the resolved seam root, so a raw repository path never
+    leaves the machine. Never-throw: an unresolvable root (a literal ``~``
+    ``$HOME`` or a symlink loop — the same class ``record``/``install`` already
+    refuse) falls back to the raw dir's realpath, so the probe is best-effort
+    rather than a traceback.
+    """
+    from pathlib import Path as _P
+
+    from tortoise.capture_install import antigravity_workspace_root
+    from tortoise.session_attribution import derive_workspace_id
+
+    try:
+        # Normalize the ``.agents`` name BEFORE resolving symlinks: the hook
+        # passes its own seam root (``<repo>/.agents``) and the CLI passes the
+        # workspace (``<repo>``), and ``workspace_scope_root`` resolves first —
+        # so a SYMLINKED ``.agents`` would be resolved away and re-nested as
+        # ``<target>/.agents``, deriving a different id for the same seam than
+        # the hook stamped (so `off --scope workspace` would clear nothing).
+        # ``derive_workspace_id`` realpaths anyway, so both forms converge.
+        _p = _P(dir_arg).expanduser()
+        seam_root = (
+            _p if _p.name == ".agents" else antigravity_workspace_root(_p))
+    except (OSError, RuntimeError, ValueError):
+        seam_root = _P(dir_arg)
+    return derive_workspace_id(seam_root)
 
 
 def _cmd_record(args) -> int:
@@ -8449,36 +8568,25 @@ def _cmd_record(args) -> int:
     harness = args.harness
     dry_run = bool(getattr(args, "dry_run", False))
     scope = getattr(args, "scope", None)
-    # ⛔ The install-probe is a MACHINE-WIDE signal (#14958/#15764): it carries
-    # `{harness, active}` and nothing else, and the server keys Settings → Memory
-    # sources off it (a `record_off_` row is what stops Settings offering STOP
-    # permanently). Antigravity has TWO roots, and neither direction of a
-    # one-root toggle is that fact (#16054 review rounds 1 and 4, P1):
+    # ⛔ #16076 (Slice 2b): the install-probe NOW CARRIES the scope, so
+    # antigravity's `off` no longer needs the #16054 suppression. The server
+    # evaluates the stop atomically against the recorded scopes
+    # (`_apply_install_probe_state`), so `off --scope workspace` clears only
+    # that workspace row, and `off --scope global` stamps `record_off_<h>` only
+    # when no recorded repo seam remains. The payload carries the OPAQUE
+    # ``ws_<16-hex>`` workspace id (W-7) — never a raw path.
     #
-    # * `on --scope workspace` claims a machine-wide start from ONE checkout;
-    # * `on --scope global` (and `on` with no scope) IS machine-wide for this
-    #   user, because a global hook fires in every workspace;
-    # * `off` cannot be machine-wide AT ALL. Both scopes remove one root, and
-    #   NEITHER proves no repository still carries a `.agents/hooks.json` seam
-    #   (measured: `on --scope workspace` in repoA, then `on` global, then
-    #   `off` global, and repoA's pair is still installed and firing while the
-    #   probe says `active: false`). The roots are not enumerable — every
-    #   checkout on the disk is one — so this verb has no run that can assert
-    #   the machine stopped; it says nothing rather than something false.
-    # ⛔ ONE RULE, BY WHAT THE RUN CAN PROVE (rounds 4/7). The endpoint is
-    # install TELEMETRY (`record_off_<h>` / `install_probe_<h>` on the org's
-    # onboarding state, `hosted_api.session_install_probe`), so:
-    #   * `on` is always true of THIS machine, whatever the scope — a seam was
-    #     just installed here, and clearing `record_off_<h>` is right;
-    #   * `off` is provable only for the single-root harnesses. For antigravity
-    #     both scopes remove ONE of two roots and neither proves no repository
-    #     still carries a `.agents` seam (measured: repoA still firing while the
-    #     probe said `active: false`), so this verb asserts nothing there.
-    #     Residual, stated rather than hidden: the dashboard keeps offering a
-    #     STOP that now no-ops — the safer error than a row that says "stopped"
-    #     over a machine that is still filing (payload has no scope field; see
-    #     #16076).
-    machine_wide_probe = not (harness == "antigravity" and args.state == "off")
+    # Single-root harnesses keep their legacy unscoped probes (`on`/`off` both
+    # carry `{harness, active}` and nothing else), because the global row is
+    # the only row they have.
+    if harness == "antigravity":
+        probe_scope = "workspace" if scope == "workspace" else "global"
+        probe_workspace_id = (
+            _antigravity_workspace_id(getattr(args, "dir", "."))
+            if probe_scope == "workspace" else None)
+    else:
+        probe_scope = None
+        probe_workspace_id = None
 
     if args.state == "on":
         from tortoise.capture_install import install_capture
@@ -8627,8 +8735,8 @@ def _cmd_record(args) -> int:
                   "so captures from it are filed.")
         if harness == "pi" and result.changed:
             print(_PI_RESTART_GUIDANCE)
-        if machine_wide_probe:
-            _post_install_probe(harness, active=True)
+        _post_install_probe(harness, active=True, scope=probe_scope,
+                            workspace_id=probe_workspace_id)
     else:
         # ⛔ The still-loading warnings `_remove_pi` raises are a VERDICT, not
         # decoration (#14907 stage 5 review, P1): a box whose install failed at
@@ -8639,8 +8747,6 @@ def _cmd_record(args) -> int:
         still_loading = [a for a in result.actions if a.startswith("⚠️")]
         if result.changed and not still_loading:
             print(f"{harness} no longer records Tortoise sessions{off_phrase}.")
-            if machine_wide_probe:
-                _post_install_probe(harness, active=False)
         elif result.changed:
             print(f"Removed the {harness} recorder this verb owns, but this "
                   "machine may STILL record — see the warning above.")
@@ -8718,6 +8824,17 @@ def _cmd_record(args) -> int:
                 scope = str(resolver())
             print(f"No {harness} recorder found in {scope} — nothing to stop "
                   f"here ({hint}).")
+        # #16076 (Slice 2b): an antigravity `off` (either scope) asserts the
+        # scoped stop even when the seam was already gone (`changed=False`): an
+        # earlier session's hook stamped `probe_scopes[antigravity]` for that
+        # root, and a removed seam sends no further probe of its own — without
+        # this the orphan row blocks `record_off_<h>` forever. The server is
+        # idempotent (clearing an absent row is a no-op). Every other `off`
+        # keeps the gate: it claims a stop only for a run that removed the seam.
+        if not still_loading and (
+                result.changed or harness == "antigravity"):
+            _post_install_probe(harness, active=False, scope=probe_scope,
+                                workspace_id=probe_workspace_id)
         # The copied sentence in Settings promises the MCP line, so the verb that
         # carries it must keep the promise (and be seen to).
         # ⛔ AND IT MUST NOT PROMISE WHAT THIS RUN JUST REMOVED (#14907 stage 5
@@ -8740,8 +8857,8 @@ def _cmd_record(args) -> int:
         print("The MCP connection was not touched. Automatic memory injection "
               "was not touched (disable separately with `tortoise inject off`)."
               + " To stop capture for the WHOLE Organization instead, turn off "
-              "Agent session recording in Settings → Memory sources."
-              + " If Settings → Memory sources still shows a session this machine "
+              "Agent session recording in Settings → Data sources."
+              + " If Settings → Data sources still shows a session this machine "
               "filed, that row keeps showing the last session the server saw — "
               "this verb made no API call, so nothing you ran here clears it; the "
               "Organization's recording switch (or deleting those sessions) is "
@@ -12195,9 +12312,10 @@ def _cmd_session_probe(args, api_key: str, api_url: str) -> int:
     """Fire the install-probe beacon — #1727 Slice 2 (Task 14, T2-P1).
 
     POST /v1/sessions/install-probe with the harness name. The payload is
-    UNCONDITIONAL install telemetry (harness + timestamp only, no content) —
-    not gated on session_recording, but auth-gated (the .tortoise config
-    key). The server
+    UNCONDITIONAL install telemetry (harness + optional scope / opaque
+    ``ws_<16-hex>`` workspace id when a scope is supplied — still no content
+    and no raw path, #16076) — not gated on session_recording, but auth-gated
+    (the .tortoise config key). The server
     records install_probe_{harness} on the org's onboarding state — the
     dashboard's server-visible install signal (the browser cannot stat the
     user's filesystem). The CLI resolves api_url from the .tortoise config
@@ -12210,7 +12328,47 @@ def _cmd_session_probe(args, api_key: str, api_url: str) -> int:
     from urllib.error import URLError, HTTPError
 
     harness = getattr(args, "harness", None) or "claude"
+    scope = getattr(args, "scope", None)
     payload = {"harness": harness}
+    # #16076 (Slice 2b): the hook carries its scope, and a workspace probe adds
+    # the OPAQUE W-7 ``ws_<16-hex>`` id (derived from the resolved seam root)
+    # — never a raw path. A legacy caller (no `--scope`) sends the original
+    # one-field body (`{"harness": harness}`) and keeps the legacy global
+    # behaviour.
+    if scope is not None:
+        # ⛔ The SAME scope refusal the writers apply: `--harness` defaults to
+        # `claude`, and a workspace-scoped probe for a non-Antigravity harness
+        # would stamp `probe_scopes[<h>].workspaces[wid]` that no verb can ever
+        # clear (`record off` sends an unscoped, treated-global probe) — an
+        # orphan row that blocks `record_off_<h>` forever (#16076 review).
+        from tortoise.capture_install import _scope_refusal
+        _scope_ref = _scope_refusal(harness, scope)
+        if _scope_ref:
+            print(f"session probe: {_scope_ref}", file=_sys.stderr)
+            return 1
+        payload["scope"] = scope
+        if scope == "workspace":
+            # ⛔ REFUSE an unscoped workspace probe instead of silently deriving
+            # the id from the CWD: a phantom `probe_scopes[harness].workspaces`
+            # row clears only by re-running from the same directory (#16076
+            # review). The hook always passes `--dir`; a human typing the verb
+            # must too.
+            _dir = getattr(args, "dir", None)
+            if not _dir:
+                print("session probe: --scope workspace requires --dir "
+                      "<workspace>", file=_sys.stderr)
+                return 1
+            # ⛔ The same refusal the writers apply: a probe for the GLOBAL
+            # config root (or `<global>/.agents`) would stamp a workspace row
+            # that `record on|off --scope workspace` and `install antigravity`
+            # all refuse to touch — an uncleareable row (#16076 review).
+            from tortoise.capture_install import _workspace_dir_refusal
+            _refusal = _workspace_dir_refusal(
+                harness, "workspace", _dir, None)
+            if _refusal:
+                print(f"session probe: {_refusal}", file=_sys.stderr)
+                return 1
+            payload["workspace_id"] = _antigravity_workspace_id(_dir)
     try:
         data = _json.dumps(payload).encode("utf-8")
         req = Request(
@@ -20687,6 +20845,10 @@ def main(argv: list[str] | None = None) -> int:
                          "the journal leg is reported as null — not as zero")
     rr.add_argument("--json", action="store_true",
                     help="Machine-readable JSON output")
+    rr.add_argument("--by-kind", action="store_true",
+                    help="Also emit a kind-by-kind CompareResult: per-label "
+                         "count, digest hash and first differing keys "
+                         "(additive; does not change the exit code)")
     # #9557 (R9): the RECORD's backup. Deliberately not `backup` (that verb
     # copies a local embedded graph + its events.jsonl) and deliberately not on
     # the capture turn: a scheduled, off-box artifact plus an executed restore.
@@ -21231,6 +21393,18 @@ def main(argv: list[str] | None = None) -> int:
     session_probe.add_argument(
         "--harness", default="claude",
         help="Harness that installed the hook (default: claude)")
+    # #16076 (Slice 2b): the probe carries its scope, so a workspace seam and
+    # a global seam stamp different rows. `--scope workspace` derives the OPAQUE
+    # ``ws_<16-hex>`` workspace id from `--dir` (W-7: never a raw path).
+    session_probe.add_argument(
+        "--scope", default=None, choices=["global", "workspace"],
+        help="Hook scope: `global` (the machine-wide ~/.gemini/config seam) or "
+             "`workspace` (the <dir>/.agents seam). Omit for the legacy "
+             "unscoped (global) probe.")
+    session_probe.add_argument(
+        "--dir", default=None,
+        help="Workspace root for `--scope workspace` (resolved to "
+             "<dir>/.agents).")
     # #3963: the replay opportunity. An interrupted/laptop-closed session left
     # its turns in the local spool; the SessionStart hook calls this to file
     # them. Best-effort, always exits 0.
@@ -21515,7 +21689,7 @@ def main(argv: list[str] | None = None) -> int:
     rec = sp.add_parser(
         "record",
         help="Start or stop recording Tortoise sessions on THIS machine "
-             "(the Organization-wide switch is Settings → Memory sources)")
+             "(the Organization-wide switch is Settings → Data sources)")
     rec.add_argument(
         "state", choices=["on", "off"],
         help="on = install the recorder for this harness; off = remove it")

@@ -46,7 +46,9 @@ def _stub_proj():
     """Projection stub: TortoiseEP.__init__ only needs .g (never queried
     when caches are pre-populated and I/O boundary is stubbed)."""
     return types.SimpleNamespace(
-        g=types.SimpleNamespace(query=lambda *a, **k: types.SimpleNamespace(result_set=[]))
+        g=types.SimpleNamespace(
+            query=lambda *a, **k: types.SimpleNamespace(result_set=[]),
+            ro_query=lambda *a, **k: types.SimpleNamespace(result_set=[]))
     )
 
 
@@ -89,71 +91,34 @@ def _record_factor_calls(ep: TortoiseEP) -> list[tuple]:
 # ═══════════════════════════════════════════════════════════════════
 
 def test_nary_nand_decomposes_into_all_pairs():
-    """4-input NAND → C(4,2)=6 pairwise factor applications, all at full weight.
-
-    This is the branch of _update_factor (len(input_ids) > 2 → nary) that
-    previously had zero test matches. Every pair must be processed, and
-    every claim must receive a real downward NAND pull (η1 < 0).
-    """
+    """4-input mutual NAND (O(N) Noisy-OR rival competition, #15195/#16507):
+    every claim receives a downward NAND tilt (ma - mb < 0, mb > 0)."""
     ep = _make_ep(["a", "b", "c", "d"])
-    calls = _record_factor_calls(ep)
     ep._update_factor("op", "NAND", ["a", "b", "c", "d"], weight=2.0)
 
-    # 6 pairwise applications, each a binary NAND at the FULL factor weight
-    # (the recorder also sees the outer 4-input dispatch — filter it out).
-    pairs_calls = [c for c in calls if len(c[2]) == 2]
-    assert len(pairs_calls) == 6, f"expected C(4,2)=6 pair applications, got {len(pairs_calls)}"
-    assert all(ct == "NAND" for _, ct, *_ in pairs_calls)
-    assert all(w == 2.0 for *_, w, _, _ in [c for c in pairs_calls])
-    pairs = {frozenset(c[2]) for c in pairs_calls}
-    assert len(pairs) == 6, f"expected 6 distinct pairs, got {pairs}"
-
-    # Accumulate-then-scale (#326): each claim receives ONE scaled message
-    # (the per-pair contributions summed, then scaled by 2/(n(n-1))), each a
-    # downward NAND pull.
     assert set(k[1] for k in ep._msg_cache) == {"a", "b", "c", "d"}
     for key, (ma, mb) in ep._msg_cache.items():
         assert _msg_norm((ma, mb)) > 0.0, f"degenerate message for {key}"
-        assert ma < 0.0, f"NAND msg {key} not a downward pull: {(ma, mb)}"
+        assert (ma - mb) < 0.0 and mb > 0.0, f"NAND msg {key} not a downward pull: {(ma, mb)}"
 
 
 def test_nary_impl_only_source_to_targets():
-    """4-input IMPL (source + 3 targets) → exactly pairs (source, target).
-
-    The nary decomposition for IMPL must not create spurious
-    target↔target mutual-influence edges between sibling targets.
-    Bidirectional IMPL still writes the source back-message per pair.
-    """
+    """4-input IMPL (source + 3 targets): star topology lifts targets (ma > 0)
+    and sends bidirectional back-message to source without target-target cross-talk."""
     ep = _make_ep(["s", "t1", "t2", "t3"])
-    calls = _record_factor_calls(ep)
     ep._update_factor("op", "IMPL", ["s", "t1", "t2", "t3"], weight=2.0)
 
-    # The recorder also sees the outer 4-input dispatch — keep binary pairs.
-    pairs_calls = [c for c in calls if len(c[2]) == 2]
-    assert len(pairs_calls) == 3, f"expected 3 source→target pairs, got {len(pairs_calls)}"
-    for _, ct, ids, *_ in pairs_calls:
-        assert ct == "IMPL"
-        assert ids[0] == "s" and ids[1] in {"t1", "t2", "t3"}, f"spurious pair {ids}"
-
-    # Every claim gets a message: targets pulled UP (η1 > 0), and the
-    # source receives a bidirectional back-message too.
     assert set(k[1] for k in ep._msg_cache) == {"s", "t1", "t2", "t3"}
     for cid in ("t1", "t2", "t3"):
         ma, mb = ep._msg_cache[("op", cid, "IMPL")]
-        assert ma > 0.0, f"IMPL target {cid} not pulled up: {(ma, mb)}"
+        assert ma > 0.0 and mb == 0.0, f"IMPL target {cid} not pulled up: {(ma, mb)}"
     assert _msg_norm(ep._msg_cache[("op", "s", "IMPL")]) > 0.0
 
 
 def test_nary_nand_per_claim_pull_matches_binary_pair():
-    """Per-claim pull stays within a bounded band of the binary pair's.
-
-    After #326's accumulate-then-scale conservation fix, each claim of an
-    n-ary factor receives (2/n) × the binary per-claim pull (the binary
-    TOTAL is shared across n claims). For n=4 that is exactly 0.5× the
-    binary per-claim — the band [0.45, 0.6] leaves margin for quadrature
-    drift while pinning the conservation semantics (and failing the
-    original last-pair-wins over-pull).
-    """
+    """Under O(N) Noisy-OR rival pressure, every claim's per-claim downward tilt
+    is bounded strictly within (binary_pull, weight] — monotonically stronger
+    for 4-way ties than 2-way ties and never exceeding weight w (P15)."""
     w = 3.0
     ep_nary = _make_ep(["a", "b", "c", "d"])
     ep_nary._update_factor("op", "NAND", ["a", "b", "c", "d"], weight=w)
@@ -163,46 +128,26 @@ def test_nary_nand_per_claim_pull_matches_binary_pair():
 
     msg_bin = _msg_norm(ep_bin._msg_cache[("op", "a", "NAND")])
     msg_nary = _msg_norm(ep_nary._msg_cache[("op", "a", "NAND")])
-    # n=4: per-claim = 2/n × binary = 0.5× exactly. Band [0.45, 0.6] leaves
-    # margin for quadrature drift while FAILING the original #326 behavior
-    # (per-claim ≈0.88-0.94× binary, last-pair-wins at full weight — outside
-    # the band).
-    assert 0.45 * msg_bin <= msg_nary <= 0.6 * msg_bin, (
-        f"per-claim nary pull {msg_nary:.4f} drifted from binary {msg_bin:.4f}"
+    assert msg_bin < msg_nary <= w, (
+        f"per-claim Noisy-OR pull {msg_nary:.4f} out of (binary {msg_bin:.4f}, w={w}]"
     )
 
 
 def test_nary_nand_weight_not_overcounted():
-    """Regression test for #326: n-ary weight over-counting corruption.
-
-    A 4-input NAND decomposes into C(4,2)=6 pairwise factors. The operator
-    carries ONE weight w (#326 design decision, pinned by the #420/#536
-    falsification suite): the factor's TOTAL pull must equal the isolated
-    2-input factor's total pull at the same weight, NOT scale with arity.
-    Additionally, a symmetric factor must be input-order-invariant:
-    reversing the input order must not change per-claim messages.
-
-    The accumulate-then-scale fix (#326) computes every pair from a clean
-    cavity state (input-order-invariant), accumulates per claim, and
-    scales by 2/(n(n-1)) so the total equals the binary factor's exactly.
-    """
+    """Noisy-OR rival competition bounds per-claim pull by w regardless of arity
+    and is strictly input-order-invariant (reversing inputs gives identical tilts)."""
     w = 3.0
-    ep_bin = _make_ep(["a", "b"])
-    ep_bin._update_factor("op", "NAND", ["a", "b"], weight=w)
-
-    # (a) total pull must be CONSERVED (ratio ~1.0) at every arity — the
-    # operator carries ONE weight w, so n-ary and binary totals match.
-    for n in (4, 6):
+    for n in (4, 6, 12):
         ids = [chr(ord("a") + i) for i in range(n)]
         ep_nary = _make_ep(ids)
         ep_nary._update_factor("op", "NAND", ids, weight=w)
-        total_ratio = _total_pull(ep_nary) / _total_pull(ep_bin)
-        assert 0.95 <= total_ratio <= 1.05, (
-            f"nary({n}) total pull ratio {total_ratio:.4f} vs binary "
-            f"{_total_pull(ep_bin):.4f} — weight over-counting (#326)"
-        )
+        for cid in ids:
+            pull = _msg_norm(ep_nary._msg_cache[("op", cid, "NAND")])
+            assert 0.0 < pull <= w + 1e-9, (
+                f"nary({n}) per-claim pull {pull:.4f} exceeded weight cap {w}"
+            )
 
-    # (b) order-invariance: same 4-input factor, reversed input order
+    # Order-invariance: same 4-input factor, reversed input order
     ep_fwd = _make_ep(["a", "b", "c", "d"])
     ep_fwd._update_factor("op", "NAND", ["a", "b", "c", "d"], weight=w)
     ep_rev = _make_ep(["d", "c", "b", "a"])
@@ -210,7 +155,7 @@ def test_nary_nand_weight_not_overcounted():
     fwd = {k[1]: v for k, v in ep_fwd._msg_cache.items()}
     rev = {k[1]: v for k, v in ep_rev._msg_cache.items()}
     for cid in fwd:
-        assert abs(fwd[cid][0] - rev[cid][0]) < 1e-3, (
+        assert abs(fwd[cid][0] - rev[cid][0]) < 1e-9 and abs(fwd[cid][1] - rev[cid][1]) < 1e-9, (
             f"order-dependent message for {cid}: fwd {fwd[cid]} vs rev {rev[cid]}"
         )
 
@@ -251,7 +196,7 @@ def test_nary_directed_nand_star_conserves():
     assert ("op", "s", "NAND") not in star_ep._msg_cache
     for cid in ("t1", "t2", "t3"):
         ma, mb = star_ep._msg_cache[("op", cid, "NAND")]
-        assert ma < 0.0, f"directed NAND target {cid} not attacked: {(ma, mb)}"
+        assert (ma - mb) < 0.0 and mb > 0.0, f"directed NAND target {cid} not attacked: {(ma, mb)}"
 
 
 def test_nary_directed_star_clears_stale_source_message():
@@ -281,6 +226,8 @@ def test_nary_cacheless_direct_call_conserves():
             if "SET r.msg_alpha" in cypher:
                 written.append((params["oid"], params["cid"]))
             return types.SimpleNamespace(result_set=[])
+
+        ro_query = query
 
     ep = TortoiseEP(types.SimpleNamespace(g=_G()), damping=1.0, n_quad=8)
     assert not hasattr(ep, "_msg_cache"), "fresh instance has no msg cache"

@@ -38,6 +38,16 @@ A product of [Premise Labs](https://premiselabs.co).
 
 ## Quickstart — Install → Connect → Query
 
+### 0. 1-line setup for coding agents
+
+Paste this into your agent harness (Claude Code, Antigravity, Codex, Cursor, Pi, Hermes, Claude Desktop/Web, or ChatGPT):
+
+```text
+Set up Tortoise with me: https://premiselabs.co/setup.md
+```
+
+It connects over hosted MCP (`https://api.premiselabs.co/mcp`) using OAuth 2.1 where supported — zero manual `.mcp.json` edits and zero secrets pasted into chat. Machine-readable discovery lives at [`/llms.txt`](https://premiselabs.co/llms.txt), [`/llms-full.txt`](https://premiselabs.co/llms-full.txt), and [`/.well-known/mcp.json`](https://premiselabs.co/.well-known/mcp.json).
+
 ### 1. Install
 
 New to Tortoise? There are two ways to run it:
@@ -242,7 +252,7 @@ Tortoise is **Business Source License 1.1** — see [LICENSE](LICENSE) and the [
 
 **`daniel-ospina/tortoise` (this repo)** is the **full product** — graph runtime, SDK, MCP server, self-host daemon + docker compose, Fly.io deployment config (`fly.toml`), Dockerfile.selfhost, embedded reaper, Supabase edge functions (`supabase/functions/tenant-provision/`), backup pipeline, and the hosted dashboard (`website/` dir → Cloudflare Pages). This is the canonical source of truth. If you want to deploy Tortoise (self-host or hosted), this is the only repo you need.
 
-**`daniel-ospina/premise-labs`** is a **partial copy** of the tortoise tree used as an **SDK-import surface** by dependent repos (notably `daniel-ospina/swarm`, which sets `PYTHONPATH` to import `tortoise/projection.py`, `tortoise/ids.py`, `tortoise/pipeline_cli.py`, and `config/` from it). It is **not** the full product — it lacks `docker-compose.yml`, `Dockerfile.selfhost`, `tortoise/embedded_reaper.py`, `tortoise/selfhost.py`, `fly.toml`, and `supabase/functions/tenant-provision/`. It also carries an outdated `.env.example` (a passwordless `:6379` URI example vs this repo's canonical `docker://:falkordb@localhost:6379/tortoise` — compose publishes 127.0.0.1:6379).
+**`daniel-ospina/premise-labs`** is a **partial copy** of the tortoise tree used as an **SDK-import surface** by dependent repos (notably `daniel-ospina/swarm`, which sets `PYTHONPATH` to import `tortoise/projection.py`, `tortoise/ids.py`, `tortoise/pipeline_cli.py`, and `config/` from it). It is **not** the full product — it lacks `docker-compose.yml`, `Dockerfile.selfhost`, `tortoise/embedded_reaper.py`, `tortoise/selfhost.py`, `fly.toml`, and `supabase/functions/tenant-provision/`. It also carries an outdated `.env.example` (a passwordless `:6379` URI example vs this repo's generated-password compose form `docker://:<generated-password>@localhost:6379/tortoise` — compose publishes 127.0.0.1:6379 and generates the password into the `tortoise-secrets` volume).
 
 **Guidance:** if you clone `premise-labs` for swarm imports, also clone `tortoise` for deployment infrastructure. `premise-labs` is SDK-only — it cannot run a Tortoise server. (#761)
 

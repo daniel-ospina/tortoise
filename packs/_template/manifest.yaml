@@ -26,123 +26,65 @@ description: ""
 ontology:
   extends: core
 
-  # New objectKind values (camelCase, prefixed: {namespace}:{value})
-  objectKinds: []
-
-  # New eventKind values (camelCase)
-  eventKinds: []
-
-  # New pointKind values (camelCase)
-  pointKinds: []
-
-  # New documentKind values (camelCase)
-  documentKinds: []
-
-  # Subclass declarations: {kind: parent_kind}
-  #   kind = a camelCase kind declared in this pack's *Kinds above
-  #   parent_kind = a PascalCase core entity type (Project, WorkItem, Document,
-  #                 Subject, Object, Action, Event, Point, Source) or a core
-  #                 objectKind from CANONICAL_OBJECT_KINDS
+  # Unified SKOS Concept declarations (#15705 / #15784): replaces legacy
+  # objectKinds / eventKinds / pointKinds / documentKinds / subclassOf /
+  # equivalentTo / kindDefs.
+  #
+  # Each concept entry declares:
+  #   - slug:        "{namespace}:{kind}" (or bare camelCase kind; or "core:{kind}" to extend core)
+  #   - scheme:      "core:objectTypes" | "core:subjectTypes" | "core:pointTypes" |
+  #                  "core:eventTypes" | "core:sourceTypes" | "core:documentGenres"
+  #                  (or custom topic scheme slug when schemeRole: topic)
+  #   - schemeRole:  "kind" | "topic" (default: "kind")
+  #   - prefLabel:   Human-readable label (e.g. "Funding Agreement")
+  #   - altLabels:   Synonyms / aliases (classifier near-miss catch + legacy read aliases)
+  #   - definition:  One line of what the kind IS (extractor prompt material)
+  #   - scopeNote:   Optional SKOS usage boundary note (disambiguation vs siblings)
+  #   - broader:     List of parent concept slugs (e.g. [core:WorkItem], [core:Object])
+  #   - related:     List of associative SKOS links (EP-inert)
+  #   - exactMatch:  List of cross-pack equivalence concept slugs (symmetric at read)
+  #   - status:      "live" | "deprecated" | "superseded" (default: "live")
+  #   - behavior:    Optional engine/extractor hooks:
+  #       examples:    Concrete instance examples for the classifier
+  #       nearMisses:  Confusable kinds (own pack, ns:kind, or core) for reranking
+  #       extractable: bool (default true; false = registered but never minted)
+  #       storeAs:     claim | decision | entity | tag | event
+  #       enforcement: warn | retry | block (overrides pack-wide default)
+  #       values:      #2818 closed value-field declarations [{name, valueKind, required, cardinality}]
+  #       pipeline:    #11824 per-kind stage lifecycle ({defaultStage, stages: [{id, label, order, slot, outcome?}]})
+  #       folds:       #2729 event-to-stage transitions ([{event, stage}])
+  #       credibilityTier: T0..T4 (valid on core:sourceTypes concepts)
+  #
   # Example:
-  #   subclassOf:
-  #     epic: Project
-  #     issue: WorkItem
-  subclassOf: {}
-
-  # ── Manifest v3 (epic #909 / research-r6 §3.1): per-kind extractor metadata ──
-  # Map keyed by pack-local kind name. Keys must be declared in one of this
-  # pack's *Kinds lists (or be a core kind this pack's chains reference, e.g.
-  # `workflow`). All fields optional. Allowed keys: description, synonyms,
-  # examples, nearMisses, extractable, storeAs, enforcement, statuses, folds,
-  # pipeline, values.
-  #   - description:  one line of what the kind IS (this is prompt material)
-  #   - synonyms:     normalized aliases — deterministic near-miss catch
-  #   - examples:     concrete instance examples for the classifier
-  #   - nearMisses:   confusable kinds (own pack, `ns:kind`, or core) — the
-  #                   post-extraction kind classifier's rerank input. The
-  #                   ENGINE does not render them into the S2/S4 extraction
-  #                   prompt (`tools/probe_extractor.py` does render them into
-  #                   the offline calibration probe's EXTRACTION_SYSTEM)
-  #   - extractable:  bool, default true — false = registered but never minted
-  #                   by extraction
-  #   - storeAs:      claim|decision|entity|tag|event — default inferred from
-  #                   list placement (pointKinds → claim, with
-  #                   decision/vision/strategy/plan/goal/target/humanApproval
-  #                   → decision; objectKinds/subjectKinds/documentKinds →
-  #                   entity; eventKinds → event) — review P2, PR #978
-  #   - enforcement:  warn|retry|block — overrides the pack-wide default
-  #   - values:       #2818 — which VALUE properties this kind carries.
-  #                   A closed, VALIDATED declaration (not an open props bag):
-  #                   a list of entries, each
-  #                     name:        the BARE property name — a bare
-  #                                  identifier (letters, digits, underscores,
-  #                                  not starting with a digit). A colon is an
-  #                                  error (kinds are namespaced, property
-  #                                  names are not: WS-B OD2), and so are
-  #                                  whitespace and punctuation, because the
-  #                                  name is rendered raw into the prompt.
-  #                     valueKind:   money | percent | multiple | duration
-  #                                  | quantity (WS-C's value SHAPE, never a
-  #                                  storage type — `money` is a shape over
-  #                                  amountMinor + currency + minorUnitExponent)
-  #                     required:    bool, default false
-  #                     cardinality: one | many, default one
-  #                   An unknown entry key, an unknown `valueKind`, a
-  #                   namespaced name, or a duplicate name is a validation
-  #                   ERROR (the vocabulary and shape rules live in
-  #                   `tortoise/pack_values.py`). A declared kind renders in
-  #                   the S2/S4 prompt as `- kind — description [values:
-  #                   committedAmountMinor(money, required)]`; the declaration
-  #                   is deliberately NOT part of the classification index text
-  #                   (so the npz cache key never rotates on install). The
-  #                   declaration does not store anything yet: the write path
-  #                   for these fields is the value model (#2782).
-  # Example:
-  #     kindDefs:
-  #       concept:
-  #         description: "A reusable idea the domain cares about"
-  #         synonyms: ["notion"]
+  #   concepts:
+  #     - slug: mydomain:concept
+  #       scheme: core:objectTypes
+  #       schemeRole: kind
+  #       prefLabel: Concept
+  #       altLabels: ["notion"]
+  #       definition: "A reusable idea the domain cares about"
+  #       scopeNote: "Use for durable domain abstractions, not ephemeral notes."
+  #       broader: [core:Object]
+  #       behavior:
   #         examples: ["..."]
   #         nearMisses: [otherKind]
   #         extractable: true
   #         storeAs: entity
   #         enforcement: retry
-  #         # #2818 per-kind value fields (see the `values` note above):
   #         values:
   #           - name: committedAmountMinor
   #             valueKind: money
   #             required: true
-  #           - name: trancheLabel
-  #             valueKind: quantity
-  #         # #2729 per-kind state lifecycle — ⚠️ #11824 S0 MOVED THIS AXIS.
-  #         # A knowledge kind's `status` is now the closed FOUR-word lifecycle
-  #         # vocabulary (`draft` / `live` / `deprecated` / `superseded`,
-  #         # tortoise/lifecycle_vocabulary.py) for every kind, and it can no
-  #         # longer hold a pack's own words. A pack's own words are its
-  #         # POSITION axis: declare them as `pipeline` STAGES and fold onto a
-  #         # stage. Each stage names a SLOT (`entry` / `active` / `suspended` /
-  #         # `terminal`); a `terminal` stage must also declare an `outcome` from
-  #         # PIPELINE_OUTCOMES, and THAT is what makes a word mean "ended" — a
-  #         # reader asks the slot, never the word. Only a kind listed in this
-  #         # pack's `objectKinds` may declare these keys (the fold dispatches on
-  #         # the namespaced kind, and a core/non-Object kind has none).
-  #         # A kind with `pipeline` owns its Object state:
-  #         # the built-in connector fold no longer applies to it.
   #         pipeline:
   #           defaultStage: draft
   #           stages:
   #             - {id: draft, label: Draft, order: 0, slot: entry}
   #             - {id: active, label: Active, order: 1, slot: active}
-  #             - {id: retired, label: Retired, order: 2, slot: terminal,
-  #                outcome: withdrawn}
+  #             - {id: retired, label: Retired, order: 2, slot: terminal, outcome: withdrawn}
   #         folds:
-  #           - event: otherKindApproved   # bare or self-ns (`mydomain:...`);
-  #             # must be an event kind THIS pack declares, and one fold per
-  #             # event per kind (a duplicate event is a validation error —
-  #             # `otherKindApproved` and `mydomain:otherKindApproved` are
-  #             # the same event, and case variants too)
-  #             stage: active           # must be one of `pipeline.stages` ids
-  kindDefs: {}
+  #           - event: otherKindApproved
+  #             stage: active
+  concepts: []
 
   # ── memory_granularity (epic #1891 #1931) ──────────────────────────────
   # REQUIRED-ish guidance: what the extractor should treat as DURABLE (keep)
@@ -227,14 +169,6 @@ ontology:
   #           fallback: core:WorkItem
   #           reason: 'issue:<repo>#<n> names a tracked work item, not this pack kind'
   guards: []
-
-  # Equivalence declarations: {kind: [other_ns:kind, ...]}
-  # Declares this pack's kind is semantically equivalent to another pack's kind.
-  # Bidirectional — the registry makes it symmetric at query time.
-  # Example:
-  #   equivalentTo:
-  #     issue: [pm:issue]
-  equivalentTo: {}
 
   # Hierarchies: visual/structural parent-child relationships for UIs
   # Documents compositional structure declared in relations (hasPart/contains).

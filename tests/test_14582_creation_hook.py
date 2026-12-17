@@ -2594,20 +2594,24 @@ def test_the_provision_statements_are_bounded_transaction_locally(monkeypatch):
 
     bounds = [(sql, params) for sql, params in conn.statements
               if "statement_timeout" in sql]
-    assert len(bounds) == 1, (
-        "the hook issued no statement bound — `connect_timeout` does not bound a "
+    # #16502: provision_graph_record commits the cursor transaction and then
+    # re-applies `_bound_provision_statements` on the post-commit quiet SKOS
+    # seeding transaction (because `commit()` clears `SET LOCAL` GUCs).
+    assert len(bounds) == 2, (
+        "the hook must bound BOTH the cursor transaction and the post-commit "
+        "quiet SKOS seeding transaction — `connect_timeout` does not bound a "
         f"statement, so a hung SELECT blocks the create unbounded: "
         f"{conn.statements}")
-    sql, params = bounds[0]
-    assert params == (str(rw.PROVISION_STATEMENT_TIMEOUT_MS),), (
-        f"the bound applied is not PROVISION_STATEMENT_TIMEOUT_MS: {params!r}")
     assert rw.PROVISION_STATEMENT_TIMEOUT_MS > 0, (
         "Postgres reads `statement_timeout = 0` as NO TIMEOUT AT ALL, so a zero "
         "here is the unbounded hang spelled as a bound")
-    assert sql.rstrip().endswith("true)"), (
-        "the bound must be TRANSACTION-LOCAL (`set_config(..., true)`): the "
-        "handle is POOLED (#9558), so a session-level SET follows it into the "
-        f"next borrower's transaction — got {sql!r}")
+    for sql, params in bounds:
+        assert params == (str(rw.PROVISION_STATEMENT_TIMEOUT_MS),), (
+            f"the bound applied is not PROVISION_STATEMENT_TIMEOUT_MS: {params!r}")
+        assert sql.rstrip().endswith("true)"), (
+            "the bound must be TRANSACTION-LOCAL (`set_config(..., true)`): the "
+            "handle is POOLED (#9558), so a session-level SET follows it into the "
+            f"next borrower's transaction — got {sql!r}")
     assert order and order[0].startswith("allocator_after_1"), (
         "the bound must be scoped BEFORE the allocator's statements run, or those "
         f"statements are the ones left unbounded: {order}")
