@@ -703,6 +703,8 @@ export function MapView({
     setActionError('')
     try {
       const res = await fn()
+      // A successful write changes counts/kinds, so invalidate the cached blueprint.
+      blueprintFetchKeyRef.current = null
       await reloadWorkspace()
       return res
     } catch (err) {

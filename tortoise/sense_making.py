@@ -50,6 +50,7 @@ from .goal_judgement import (
 )
 from .live import (
     EPISTEMIC_LABELS,
+    _terminal_excluded,
     direction_flows,
     is_terminal_status,
     status_as_reported,
@@ -694,6 +695,7 @@ def _edge_signal_label(
     predicate: str | None = None,
     semantics: str | None = None,
     qualifier: str | None = None,
+    direction: str | None = None,
 ) -> tuple[str, float]:
     """Weighted epistemic signal label (NEVER raw +2/-1 counts)."""
     if mechanism == "related":
@@ -705,6 +707,7 @@ def _edge_signal_label(
                 mechanism=mechanism,
                 semantics=semantics,
                 qualifier=qualifier,
+                direction=direction,
             ),
             0.0,
         )
@@ -3465,6 +3468,7 @@ def _collect_model_edges_between(
             predicate=rec["predicate"],
             semantics=cls["semantics"],
             qualifier=cls["qualifier"],
+            direction=cls["direction"],
         )
         edges.append({
             "id": rec["operator_id"] or f"{rec['from_id']}::{rec['predicate']}::{rec['to_id']}",
@@ -3880,6 +3884,12 @@ def model_kind_instances(
     start = max(0, int(offset or 0))
     cleaned_kind = (kind_slug or "").strip() or "all"
 
+    alive_filter = _terminal_excluded("n.status")
+    if not include_drafts:
+        alive_filter = f"({alive_filter} AND (n.status IS NULL OR n.status <> 'draft'))"
+    node_match = "(n:Object OR n:Subject)"
+    kind_clause = ""
+    kind_params: dict[str, Any] = {}
     if cleaned_kind.lower() == "all":
         kind_info = {
             "canonical_kind": "all",
@@ -3887,17 +3897,6 @@ def model_kind_instances(
             "family": "offering",
             "scheme": "",
         }
-        obj_rows = g.ro_query(
-            "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
-            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000"
-        ).result_set
-        subj_rows = g.ro_query(
-            "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
-            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000"
-        ).result_set
-        combined_rows = [*obj_rows, *subj_rows]
     else:
         cache_hit, rec = _lookup_concept_record(cleaned_kind, "Object", caches)
         if rec is None:
@@ -3917,17 +3916,9 @@ def model_kind_instances(
             "scheme": kind_meta["scheme_slug"],
         }
         if kind_meta["canonical_slug"] in ("core:Object", "Object"):
-            combined_rows = g.ro_query(
-                "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
-                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-                "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000"
-            ).result_set
+            node_match = "n:Object"
         elif kind_meta["canonical_slug"] in ("core:Subject", "Subject"):
-            combined_rows = g.ro_query(
-                "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
-                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-                "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000"
-            ).result_set
+            node_match = "n:Subject"
         else:
             match_slugs: set[str] = {cleaned_kind, kind_meta["canonical_slug"], *kind_meta["exact_matches"]}
             if cache_hit is not None and rec is not None:
@@ -3944,21 +3935,40 @@ def model_kind_instances(
                 if ":" in s:
                     match_slugs.add(s.split(":", 1)[1])
             match_list = sorted(match_slugs)
-            obj_rows = g.ro_query(
-                "MATCH (n:Object) WHERE coalesce(n.objectKind, 'Object') IN $kinds "
-                "AND coalesce(n.is_operator, false) = false "
-                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-                "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000",
-                params={"kinds": match_list},
-            ).result_set
-            subj_rows = g.ro_query(
-                "MATCH (n:Subject) WHERE coalesce(n.subjectKind, 'Subject') IN $kinds "
-                "AND coalesce(n.is_operator, false) = false "
-                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-                "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000",
-                params={"kinds": match_list},
-            ).result_set
-            combined_rows = [*obj_rows, *subj_rows]
+            kind_clause = (
+                " AND ((n:Object AND coalesce(n.objectKind, 'Object') IN $kinds) "
+                "OR (n:Subject AND coalesce(n.subjectKind, 'Subject') IN $kinds))"
+            )
+            kind_params = {"kinds": match_list}
+
+    if node_match in ("n:Object", "n:Subject"):
+        match_stmt = f"MATCH ({node_match})"
+        label_pred = ""
+    else:
+        match_stmt = "MATCH (n)"
+        label_pred = f"{node_match} AND "
+    where_clause = (
+        f"WHERE {label_pred}coalesce(n.is_operator, false) = false "
+        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+        f"AND {alive_filter}{kind_clause} "
+    )
+    count_rows = g.ro_query(
+        f"{match_stmt} {where_clause}RETURN count(n)",
+        params=dict(kind_params),
+    ).result_set
+    reported_total = int(count_rows[0][0] or 0) if count_rows else 0
+    rows_query = (
+        f"{match_stmt} {where_clause}"
+        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) "
+        "ORDER BY coalesce(n.name, n.url, n.id, n.eventId, '')"
+    )
+    if visibility is None:
+        row_params = {**kind_params, "skip": start, "limit": cap}
+        combined_rows = g.ro_query(
+            f"{rows_query} SKIP $skip LIMIT $limit", params=row_params
+        ).result_set
+    else:
+        combined_rows = g.ro_query(rows_query, params=dict(kind_params)).result_set
 
     all_nodes: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -3977,8 +3987,12 @@ def model_kind_instances(
         all_nodes.append(node)
 
     all_nodes.sort(key=lambda item: ((item.get("title") or "").lower(), item["id"]))
-    total_count = len(all_nodes)
-    page_nodes = all_nodes[start : start + cap]
+    if visibility is None:
+        total_count = reported_total
+        page_nodes = all_nodes if len(all_nodes) <= cap else all_nodes[:cap]
+    else:
+        total_count = len(all_nodes)
+        page_nodes = all_nodes[start : start + cap]
     page_by_id = {n["id"]: n for n in page_nodes}
     page_ids = list(page_by_id.keys())
 
