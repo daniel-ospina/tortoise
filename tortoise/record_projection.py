@@ -960,6 +960,13 @@ JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
     "SetCreated",
     "MemberAdded",
     "MemberRetired",
+    # Provenance-tagged reversible entity merge (#16644) — entity property
+    # updates (`aliases`, `externalIds`, `resolved_from`, `merge_receipt`,
+    # `merge_history`, `dedup_rejected_targets`) project via `EntityMutated`;
+    # these records carry the merge/reversal receipt and edge-repoint replay
+    # descriptors for `rebuild_all`.
+    "EntityMerged",
+    "EntityMergeReversed",
 })
 
 
@@ -2237,6 +2244,28 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     "EntityUntagged": Mutation(
         SkosMutation("untag_entity", table="relation"),
         note="#15782 — delete Entity -[:TAGGED]-> Concept edge from public.relation",
+    ),
+    # ── Reversible entity merge provenance (#16644) ──────────────────────────
+    "EntityMerged": Mutation(
+        NoRecordEffect(
+            "#16644 — entity property updates (`aliases`, `externalIds`, "
+            "`resolved_from`, `merge_receipt`, `merge_history`) project via "
+            "`EntityMutated`; this record carries the merge provenance receipt "
+            "and incident-edge repoint descriptor in `public.journal_event` "
+            "for deterministic `rebuild_all` replay. Declared rather than "
+            "skipped so Interface A stays total (#5285)."
+        ),
+    ),
+    "EntityMergeReversed": Mutation(
+        NoRecordEffect(
+            "#16644 — entity property restorations (`status`, cleared "
+            "`resolved_from`, `dedup_rejected_targets`, survivor delta "
+            "removal, reversed receipt) project via `EntityMutated`; this "
+            "record carries the reversal receipt and edge-restoration "
+            "descriptor in `public.journal_event` for deterministic "
+            "`rebuild_all` replay. Declared rather than skipped so Interface "
+            "A stays total (#5285)."
+        ),
     ),
 }
 

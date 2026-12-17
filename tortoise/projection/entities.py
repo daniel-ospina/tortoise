@@ -9960,6 +9960,56 @@ class _EntityHandlers:
         append_event(self, next_seq(self), kind, payload,
                      str(ev.get("event_id") or ""), ts=ev.get("ts"))
 
+    def _fold_entity_merged(self, ev: dict) -> int:
+        """#16644 — replay an ``EntityMerged`` edge-repoint receipt.
+
+        Node properties (``aliases``, ``externalIds``, ``resolved_from``,
+        ``merge_receipt``, ``merge_history``) already replay via pass-1b
+        ``EntityMutated`` records. This fold replays the incident-edge transfer
+        from ``merged_id`` onto ``survivor_id`` AFTER pass-2/2b edge creation so
+        ``rebuild_all`` reproduces live edge state identically.
+        """
+        from ..entity_resolver import ENTITY_LABELS, _repoint_entity_edges
+
+        merged_label = ev.get("merged_label")
+        survivor_id = ev.get("survivor_id")
+        merged_id = ev.get("merged_id")
+        if (merged_label not in ENTITY_LABELS
+                or not isinstance(survivor_id, str) or not survivor_id
+                or not isinstance(merged_id, str) or not merged_id):
+            return 0
+        repointed_edges = ev.get("repointed_edges") or []
+        if isinstance(repointed_edges, list) and repointed_edges:
+            _repoint_entity_edges(
+                self.g, merged_label, merged_id, survivor_id,
+                repointed_edges, reverse=False)
+        return 1
+
+    def _fold_entity_merge_reversed(self, ev: dict) -> int:
+        """#16644 — replay an ``EntityMergeReversed`` edge-restoration receipt.
+
+        Node properties (status restoration, ``resolved_from``/supersession
+        clearing, ``dedup_rejected_targets``, survivor delta removal, updated
+        receipts) already replay via pass-1b ``EntityMutated`` records. This
+        fold restores ``repointed_edges`` back onto ``merged_id`` (deleting only
+        repointed copies created on ``survivor_id``) in journal seq order.
+        """
+        from ..entity_resolver import ENTITY_LABELS, _repoint_entity_edges
+
+        merged_label = ev.get("merged_label")
+        survivor_id = ev.get("survivor_id")
+        merged_id = ev.get("merged_id")
+        if (merged_label not in ENTITY_LABELS
+                or not isinstance(survivor_id, str) or not survivor_id
+                or not isinstance(merged_id, str) or not merged_id):
+            return 0
+        repointed_edges = ev.get("repointed_edges") or []
+        if isinstance(repointed_edges, list) and repointed_edges:
+            _repoint_entity_edges(
+                self.g, merged_label, survivor_id, merged_id,
+                repointed_edges, reverse=True)
+        return 1
+
     # ── SKOS ConceptScheme & Concept folds (#15781, #15705 Phase 1) ──────────
 
     @staticmethod
