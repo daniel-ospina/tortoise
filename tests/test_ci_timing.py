@@ -15,7 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -7429,6 +7429,30 @@ _BASIS_LABEL_RE = re.compile(
     r"ci-timing (?:junit-census\+top-15|top-15) \d{4}-\d{2}-\d{2}")
 
 
+def _next_sweep_date(text: str) -> tuple[str, str]:
+    """A sweep stamp + basis label ONE DAY past the newest basis `text` cites.
+
+    Derived from the committed map, never a hard-coded calendar date: a fixed
+    date collides with a row's real basis once a weekly sweep reaches it, which
+    reddens the guard on a healthy map (#11602).
+
+    ⛔ ONE DAY past the newest committed basis DATE, not `year + 1` (#9127 review
+    P2-2): a stamp a year ahead is RED at the writers' own freshness gate
+    (`ci_manifest.FUTURE_TOLERANCE` is one day — "a capture date from the future
+    is not a measurement"). A real sweep has already written a date <= now, so
+    +1 day is at most one day ahead (inside tolerance) and cannot equal any row's
+    basis date — both properties hold on every future calendar day.
+    """
+    newest = max(
+        (b.rsplit(" ", 1)[-1] for b in _BASIS_LABEL_RE.findall(text)),
+        default=datetime.now(UTC).date().isoformat(),
+    )
+    sweep_date = (datetime.strptime(newest, "%Y-%m-%d").date()
+                  + timedelta(days=1)).isoformat()
+    return (f"{sweep_date}T00:00:00Z",
+            f"ci-timing junit-census+top-15 {sweep_date} (run 41379999999)")
+
+
 def _durations_row_note(text: str, key: str) -> str:
     """`key`'s note in map `text`, joined across its continuations.
 
@@ -7487,16 +7511,19 @@ def _assert_a_re_base_supersedes_the_newest_basis(text: str) -> None:
     committed_bases = _BASIS_LABEL_RE.findall(committed_note)
     assert committed_bases, f"the row states no basis to supersede: {committed_note}"
     previous = _durations_row_value(text, key)
-    # A date STRICTLY newer than everything `text` cites, derived rather than
-    # hard-coded: the assertion is "the newest committed basis is GONE", and a fixed
-    # label would quietly stop meaning that as soon as a sweep reached its date.
-    year = max(int(b.rsplit(" ", 1)[-1][:4]) for b in committed_bases)
-    label = f"ci-timing junit-census+top-15 {year + 1}-01-01 (run 41379999999)"
+    # A date STRICTLY newer than everything `text` cites, derived through the
+    # shared helper rather than hard-coded: the assertion is "the newest committed
+    # basis is GONE", and a fixed label would quietly stop meaning that as soon as a
+    # sweep reached its date. The helper uses the newest committed basis date + 1
+    # day (never `year + 1`, which the freshness gate rejects as a future-dated
+    # measurement — #9127 review P2-2).
+    sweep_at, sweep_label = _next_sweep_date(text)
+    sweep_date = sweep_at[:10]
     rebased, _ = ci_timing.render_refreshed_manifest(
-        text, {key: previous + 2.7}, f"{year + 1}-01-02T00:00:00Z", sample_label=label)
+        text, {key: previous + 2.7}, sweep_at, sample_label=sweep_label)
     note = _durations_row_note(rebased, key)
     bases = _BASIS_LABEL_RE.findall(note)
-    assert bases[-1] == f"ci-timing junit-census+top-15 {year + 1}-01-01", (
+    assert bases[-1] == f"ci-timing junit-census+top-15 {sweep_date}", (
         f"this render's basis is not the newest one: {note}")
     assert committed_bases[-1] not in bases, (
         f"the superseded basis survived the re-base: {note}")
@@ -7507,6 +7534,26 @@ def _assert_a_re_base_supersedes_the_newest_basis(text: str) -> None:
     # The prune replaces the SPAN, not the note: the row's own text is untouched.
     assert "deliverable 3: 34 tests" in note, note
     assert "never correct a weight downward" in note, note
+
+
+def test_the_derived_sweep_date_is_accepted_by_the_freshness_gate() -> None:
+    """The sweep stamp this module derives must not be a future-dated bomb.
+
+    `_next_sweep_date` is what the committed-map renders use. `integrity_problems`
+    refuses a capture date more than one day ahead (`ci_manifest.FUTURE_TOLERANCE`),
+    so a derived stamp must be a real, gate-accepted measurement — not just a date
+    no row collides with (#9127 review P2-2).
+    """
+    text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
+    sweep_at, sweep_label = _next_sweep_date(text)
+    key = "test_bridge_table.py"
+    previous = _durations_row_value(text, key)
+    rendered, _ = ci_timing.render_refreshed_manifest(
+        text, {key: previous}, sweep_at, sample_label=sweep_label)
+    problems = ci_timing.integrity_problems(rendered)
+    assert not any("in the future" in p or "captured" in p for p in problems), (
+        f"the derived sweep date {sweep_at} is not accepted by the freshness gate: "
+        f"{problems}")
 
 
 def test_a_wrapped_rows_prior_basis_is_pruned_wherever_it_sits() -> None:
@@ -7728,10 +7775,7 @@ def test_the_wrapped_row_prune_guard_survives_the_next_sweep() -> None:
     # respect, which is the exact class `cd96ad0800` fixed for the helper.
     committed_bases = _BASIS_LABEL_RE.findall(_durations_row_note(text, key))
     assert committed_bases, f"the row states no basis to supersede: {key}"
-    sweep_year = max(int(b.rsplit(" ", 1)[-1][:4]) for b in committed_bases) + 1
-    sweep_at = f"{sweep_year}-01-01T00:00:00Z"
-    sweep_label = (f"ci-timing junit-census+top-15 {sweep_year}-01-01 "
-                   "(run 41379999999)")
+    sweep_at, sweep_label = _next_sweep_date(text)
     adopted, _ = ci_timing.render_refreshed_manifest(
         text, {key: previous + 1.0}, sweep_at, sample_label=sweep_label)
     assert _durations_row_value(adopted, key) == previous + 1.0, (
@@ -7862,6 +7906,7 @@ def test_the_maps_indented_blocks_are_preamble_shaped_not_wrap_shaped() -> None:
     wraps — while the committed half passes. That is the false red the clause caused.
     """
     text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
+    sweep_at, sweep_label = _next_sweep_date(text)
     wrapped, preamble, column0 = _indented_block_shape(text)
     _assert_preamble_shape(wrapped, preamble)
     assert column0 > 100, (
@@ -7880,9 +7925,9 @@ def test_the_maps_indented_blocks_are_preamble_shaped_not_wrap_shaped() -> None:
     reading = float(ci_timing._DURATION_LINE_RE.match(
         lines[entries[key]]).group("value")) + 5.0
     rendered, _ = ci_timing.render_refreshed_manifest(
-        text, {key: reading}, "2026-11-09T00:00:00Z",
+        text, {key: reading}, sweep_at,
         coverage={key: (34, 34)},
-        sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+        sample_label=sweep_label)
     after_wrapped, after_preamble, _after_column0 = _indented_block_shape(rendered)
     assert after_wrapped <= wrapped, (
         f"a re-base of {key} CREATED a wrapped note ({wrapped} → {after_wrapped}); "
@@ -7910,9 +7955,10 @@ def test_a_re_base_keeps_a_live_count_outside_the_stale_basis_claim() -> None:
     """
     text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
     key = "test_ci_catch_history.py"
+    sweep_at, sweep_label = _next_sweep_date(text)
     rebased, _ = ci_timing.render_refreshed_manifest(
-        text, {key: 1.5}, "2026-11-09T00:00:00Z",
-        sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+        text, {key: 1.5}, sweep_at,
+        sample_label=sweep_label)
     lines = rebased.split("\n")
     index = next(i for i, ln in enumerate(lines) if ln.startswith(f"  {key}: "))
     match = ci_timing._DURATION_LINE_RE.match(lines[index])
@@ -8187,6 +8233,7 @@ def test_the_real_maps_cap_is_a_declared_floor_and_is_never_lowered(
     readings the notes cite would leave the row contradicting its own note.
     """
     text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
+    sweep_at, sweep_label = _next_sweep_date(text)
     floors = ci_timing._declared_floors(text)
     assert floors, "the committed map declares no floors any more"
     assert floors["test_lane_stash.py"].value == 355.0
@@ -8197,9 +8244,9 @@ def test_the_real_maps_cap_is_a_declared_floor_and_is_never_lowered(
                     {"test_lane_stash.py": 366.4, "test_calibration.py": 390.0,
                      "eval/write_path/test_write_path_operator_lane.py": 386.2}):
         rendered, stats = ci_timing.render_refreshed_manifest(
-            text, weights, "2026-11-09T00:00:00Z",
+            text, weights, sweep_at,
             coverage={key: (400, 400) for key in floors},
-            sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+            sample_label=sweep_label)
         durations = yaml.safe_load(rendered)["durations"]
         for key, declared in floors.items():
             assert durations[key] == declared.value, (key, durations[key], declared)
@@ -8282,10 +8329,14 @@ def test_a_cap_read_from_BELOW_still_states_the_CAP_rule(tmp_path: Path) -> None
     """
     path = _bridge_manifest(tmp_path, _CAP_MANIFEST)
     text = path.read_text()
+    # Derive the sweep from the committed map so this test cannot collide with
+    # a date a real refresh has already written into a row (#11602, #9127).
+    committed_text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
+    sweep_at, sweep_label = _next_sweep_date(committed_text)
     lowered, down = ci_timing.render_refreshed_manifest(
-        text, {"test_capped.py": 25.4}, "2026-11-09T00:00:00Z",
+        text, {"test_capped.py": 25.4}, sweep_at,
         coverage={"test_capped.py": (115, 115)},
-        sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+        sample_label=sweep_label)
     assert yaml.safe_load(lowered)["durations"]["test_capped.py"] == 355.0
     row = _row_inside_the_block(lowered, "test_capped.py")
     assert "DECLARED CAP (355.0)" in row, row
@@ -8297,14 +8348,13 @@ def test_a_cap_read_from_BELOW_still_states_the_CAP_rule(tmp_path: Path) -> None
     assert ci_timing.validate_refreshed_manifest(lowered) == []
     # …and the COMMITTED map's caps render that sentence too, so the next sweep
     # reproduces the hand-corrected prose instead of replacing it.
-    committed_text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
     floors = ci_timing._declared_floors(committed_text)
     below = {"test_lane_stash.py": 25.4, "test_calibration.py": 23.0}
     assert set(below) <= set(floors), floors
     rendered, stats = ci_timing.render_refreshed_manifest(
-        committed_text, below, "2026-11-09T00:00:00Z",
+        committed_text, below, sweep_at,
         coverage={key: (115, 115) for key in below},
-        sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+        sample_label=sweep_label)
     for key in below:
         committed_row = _row_inside_the_block(rendered, key)
         assert f"DECLARED CAP ({floors[key].value:.1f})" in committed_row, committed_row

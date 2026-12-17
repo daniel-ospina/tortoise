@@ -25,6 +25,7 @@ import os
 
 import pytest
 
+from tests._freshness import fresh_iso
 from tortoise import graph_storage
 from tortoise.graph_storage import (
     EXCLUDED_OVERHEAD,
@@ -535,10 +536,11 @@ def org(monkeypatch, tmp_path):
 
 def test_ledger_roundtrip(org):
     from tortoise import metering
+    stamp = fresh_iso()
     written = metering.record_graph_storage_reading(
         org, total_mb=143.0, indices_mb=46.0, samples=100, repeats=3,
         min_mb=141.0, max_mb=145.0, spread_mb=4.0,
-        measured_at="2026-09-26T00:00:00+00:00")
+        measured_at=stamp)
     assert written is not None
     got = metering.get_graph_storage_reading(org)
     assert got["graph_storage_mb"] == 143.0
@@ -548,7 +550,7 @@ def test_ledger_roundtrip(org):
     assert got["graph_storage_min_mb"] == 141.0
     assert got["graph_storage_max_mb"] == 145.0
     assert got["graph_storage_spread_mb"] == 4.0
-    assert got["graph_storage_measured_at"] == "2026-09-26T00:00:00+00:00"
+    assert got["graph_storage_measured_at"] == stamp
 
 
 def test_ledger_write_is_a_gauge_not_an_increment(org):
@@ -656,7 +658,7 @@ def test_reader_reports_MEASURED_for_a_real_reading(org):
     from tortoise import metering
     metering.record_graph_storage_reading(
         org, total_mb=0.0, samples=100,
-        measured_at="2026-09-26T00:00:00+00:00")
+        measured_at=fresh_iso())
     got = metering.get_graph_storage_reading(org)
     assert got["graph_storage_mb"] == 0.0
     assert got["measured"] is True
@@ -959,7 +961,7 @@ def test_supabase_gauge_roundtrip(supabase_lane):
     metering_mod.record_graph_storage_reading(
         "org_s", total_mb=55.0, indices_mb=12.0, samples=100, repeats=2,
         min_mb=54.0, max_mb=56.0, spread_mb=2.0,
-        measured_at="2026-09-26T00:00:00+00:00")
+        measured_at=fresh_iso())
     assert [fn for fn, _ in fake.rpc_calls] == ["metering_set_graph_storage"]
     got = metering_mod.get_graph_storage_reading("org_s")
     assert got["graph_storage_mb"] == 55.0

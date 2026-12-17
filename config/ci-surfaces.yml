@@ -1366,6 +1366,11 @@ surfaces:
   # registration co-selects this guard — the entry below is redundant belt-and-
   # braces there, and deleting it would red nothing.
   - test_stdlib_shadow_guard.py
+  # #9127: repo-wide guard over `tests/**` — it reads the test tree rather than
+  # one surface's code, so it is registered on every surface for the same reason
+  # as the stdlib-shadow guard (a named-surface match replaces the `core`
+  # fallback, and the fixture that breaks it can arrive with any PR's diff).
+  - test_9127_freshness_fixture_guard.py
   - test_11092_sentry_loop_stall.py
   # #13665: the Sentry STARTUP seam. DUAL-REGISTERED, and the two rows cover
   # DIFFERENT halves — stating which is which matters, because the first cut of
@@ -4161,6 +4166,7 @@ surfaces:
   - test_inject_settings.py
   battery:
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
+  - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
   - test_battery_arms.py
   # (removed a duplicate test_battery_derive_truth_leg.py entry here on the
   # #3039 merge: the branch registered it as a main-side drift unblock before
@@ -4363,6 +4369,7 @@ surfaces:
   # the committed map) and its `classify` row is already described there as
   # belt-and-braces for the same reason.
   - test_stdlib_shadow_guard.py
+  - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
   # #15919: DUAL-REGISTERED with `core` (see that row). `tools/public_repo_hygiene.py`
   # is in `NON_PYTHON_PREFIXES`, so a tool-only diff selected no surface at all and
   # this suite never ran — measured on the PR head: `--changed-files
@@ -5456,6 +5463,7 @@ surfaces:
   # `eee753b48` carried THREE rows and `--integrity` reds on a duplicate. Removed
   # here rather than left as a second (or third) row.
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
+  - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
   - test_8447_c3_ingest_door.py
   - test_9881_rename_reaches_the_record.py
   # #10668 review P1: the `core` arm of the #9567 D11/D12 allowance-gate
@@ -12205,6 +12213,7 @@ surfaces:
   ep:
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
+  - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
   # #11855: the ranker half of the unreadable-operand pins. `GraphRanker` and
   # `StateRanker`'s `_fetch_point_signals` live in `tortoise/ranking.py`, which
   # selects `ep`, REPLACING the `core` fallback — so the `core` registration
@@ -12475,6 +12484,7 @@ surfaces:
   # run on the diffs that can break it. `_html_links.extract_element_ids` and every `website/` read
   # are hermetic (files only), which is why `core` is also safe.
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
+  - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
   # #9572 review P2-2 (round 9): MULTI-REGISTERED with `core` and `api`, for the
   # same reason as the `api` arm — `test_selfhost_seed_surface_does_not_fabricate_a_kind`
   # pins `_SdkSeedSurface` in `tortoise/onboarding/selfhost.py`, an `onboarding`
@@ -13038,6 +13048,7 @@ surfaces:
   # pattern (`ids`/`models`/`crypto`/`reader`/`retrieval`/`ask_lane`/`schemas`/`transport`/
   # `temporal_leg`) is a subject of this file. `main` (#13144) owns its `api` + `core` rows.
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
+  - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
   # #8290: the RESERVED-namespace half lives in `tortoise/ids.py`, which
   # `SOURCE_PATTERNS` maps to the NAMED surface `sdk` — and a named-surface match
   # REPLACES the `core` fallback, so the `api`+`core` rows above do NOT run on an
@@ -13564,6 +13575,7 @@ surfaces:
   - test_15144_filing_discipline.py
   classify:
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
+  - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
   # Issue #1695 (extractor-v3 classify-later): the kind-classification and
   # chain-enforcement surface. Pure-logic files (stub encoders, golden
   # fixtures) are lane-agnostic — no carve-out, TEST_NO_REDIRECT_STEMS
@@ -13590,6 +13602,7 @@ surfaces:
   # is the same defect #10465/#13224 record on the rows below.
   - test_14357_fallback_thinking.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
+  - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
   # #10465: THE ONLY SURFACE THAT SELECTS this file. Its `core` row was removed
   # with the file's B arms (see the removal note in the `core` list) — `core` is
   # the fallback, so that row ran a document/status-word scorecard on nearly every
