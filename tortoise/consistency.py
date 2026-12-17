@@ -133,6 +133,7 @@ from .projection.nonfolded import (  # #3585 — R8/R9 fail-closed set
     collect_identity_skips,
     collect_malformed_envelopes,
     collect_non_folded,
+    record_malformed_envelope,
     record_non_folded,
     refusal_remedy,
     refused_events,
@@ -4014,9 +4015,12 @@ def _fold_journal_skos(
                     concepts.pop(det_cid, None)
         return True
 
-    def _entity_tag_key(ev: dict) -> tuple:
+    def _entity_tag_key(ev: dict) -> tuple | None:
         elbl = ev.get("entity_label") or ev.get("entityLabel")
         eid = ev.get("entity_id") or ev.get("entityId")
+        if not (isinstance(elbl, str) and isinstance(eid, str)
+                and _writable_id(eid)):
+            return None
         if elbl == "Event" and eid in event_id_aliases:
             eid = event_id_aliases[eid]
         elif elbl == "Source" and eid in source_url_to_id:
@@ -4131,11 +4135,12 @@ def _fold_journal_skos(
                         edges.pop(ek, None)
         elif t == "EntityTagged":
             _tag_key = _entity_tag_key(ev)
-            if _tag_key in pending_tag_entities:
+            if _tag_key is not None and _tag_key in pending_tag_entities:
                 deferred_entity_tag_ops.append((seq, "tag", ev))
             elif not _fold_entity_tagged_ev(seq, ev):
                 deferred_entity_tag_ops.append((seq, "tag", ev))
-                pending_tag_entities.add(_tag_key)
+                if _tag_key is not None:
+                    pending_tag_entities.add(_tag_key)
         elif t == "EntityUntagged":
             elbl = ev.get("entity_label") or ev.get("entityLabel")
             eid = ev.get("entity_id") or ev.get("entityId")
@@ -4147,7 +4152,7 @@ def _fold_journal_skos(
             ):
                 continue
             _tag_key = _entity_tag_key(ev)
-            if _tag_key in pending_tag_entities:
+            if _tag_key is not None and _tag_key in pending_tag_entities:
                 deferred_entity_tag_ops.append((seq, "untag", ev))
                 continue
             _fold_entity_untagged_ev(seq, ev)
@@ -5775,11 +5780,13 @@ def recover_from_log(events_dir: str, projection) -> dict:
                 _evt_kind = ev.get("type")
                 _skos_entity_key = None
                 if _evt_kind in ("EntityTagged", "EntityUntagged"):
-                    _skos_entity_key = (
-                        ev.get("entity_label") or ev.get("entityLabel"),
-                        ev.get("entity_id") or ev.get("entityId"),
-                    )
-                    if _skos_entity_key in pending_skos_entities:
+                    _sk_elbl = ev.get("entity_label") or ev.get("entityLabel")
+                    _sk_eid = ev.get("entity_id") or ev.get("entityId")
+                    if (isinstance(_sk_elbl, str) and isinstance(_sk_eid, str)
+                            and _writable_id(_sk_eid)):
+                        _skos_entity_key = (_sk_elbl, _sk_eid)
+                    if (_skos_entity_key is not None
+                            and _skos_entity_key in pending_skos_entities):
                         deferred_concept_links.append((seq, _evt_kind, ev))
                         continue
                 _skos_folder = getattr(projection, {
@@ -5798,7 +5805,17 @@ def recover_from_log(events_dir: str, projection) -> dict:
                     except Exception:
                         torn += 1
                     else:
-                        if (_evt_kind != "EntityUntagged"
+                        if _treason == "malformed":
+                            malformed_skipped += 1
+                            record_malformed_envelope(
+                                _evt_kind,
+                                "SKOS edge fold reported a malformed envelope",
+                                event_id=(
+                                    ev.get("event_id")
+                                    if isinstance(ev.get("event_id"), str) else None
+                                ),
+                            )
+                        elif (_evt_kind != "EntityUntagged"
                                 and _tmatched == 0 and _treason == "absent"):
                             deferred_concept_links.append((seq, _evt_kind, ev))
                             if _skos_entity_key is not None:

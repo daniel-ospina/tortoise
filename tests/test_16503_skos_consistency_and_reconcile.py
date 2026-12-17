@@ -2317,3 +2317,62 @@ def test_consistency_skos_superseded_placeholder_survives_later_tag_restatement(
         _assert_parity("rebuild")
     finally:
         proj.close()
+
+
+def test_consistency_skos_malformed_tag_records_drop_not_crash_or_false_green(tmp_path):
+    """#16580 re-review round 6: malformed SKOS edge envelopes (unhashable
+    entity_id/entity_label) must drop like any malformed record — never raise
+    TypeError in the deferral key after the wipe, and recover_from_log must
+    count them under malformed_skipped instead of applied."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "malformed-skos-edge")
+
+    cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "real")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "ConceptCreated", "id": cid, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "real",
+         "pref_label": "Real", "origin": "runtime", "status": "live"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement", "status": "live"}},
+        {"type": "EntityTagged", "entity_label": "Point",
+         "entity_id": {"bad": 1}, "concept_id": cid},
+        {"type": "EntityUntagged", "entity_label": ["bad"],
+         "entity_id": "p1", "concept_id": cid},
+    ]
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        assert rec.get("malformed_skipped") == 2, rec
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'}) RETURN count(*)"
+        ).result_set == [[1]]
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, verdict
+
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'}) RETURN count(*)"
+        ).result_set == [[1]]
+        assert consistency.check_consistency(log_path, proj)["ok"] is True
+
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'}) RETURN count(*)"
+        ).result_set == [[1]]
+        assert consistency.check_consistency(log_path, proj)["ok"] is True
+    finally:
+        proj.close()

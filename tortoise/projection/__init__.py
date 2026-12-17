@@ -15771,11 +15771,13 @@ class FalkorProjection(
                     _sk_kind = ev["type"]
                     _sk_entity_key = None
                     if _sk_kind in ("EntityTagged", "EntityUntagged"):
-                        _sk_entity_key = (
-                            ev.get("entity_label") or ev.get("entityLabel"),
-                            ev.get("entity_id") or ev.get("entityId"),
-                        )
-                        if _sk_entity_key in pending_skos_entities:
+                        _sk_elbl = ev.get("entity_label") or ev.get("entityLabel")
+                        _sk_eid = ev.get("entity_id") or ev.get("entityId")
+                        if (isinstance(_sk_elbl, str) and isinstance(_sk_eid, str)
+                                and _writable_id(_sk_eid)):
+                            _sk_entity_key = (_sk_elbl, _sk_eid)
+                        if (_sk_entity_key is not None
+                                and _sk_entity_key in pending_skos_entities):
                             deferred_concept_links.append((seq, _sk_kind, ev))
                             continue
                     _sk_fold = getattr(self, {
@@ -20759,8 +20761,14 @@ class FalkorProjection(
                     hard_delete_seqs, _eid, _elbl, _seq,
                 ):
                     continue
-                _sk_key = (_elbl, _eid)
-                if _sk_key in _pending_skos_entities:
+                _sk_key = (
+                    (_elbl, _eid)
+                    if (isinstance(_elbl, str) and isinstance(_eid, str)
+                        and _writable_id(_eid))
+                    else None
+                )
+                if (_sk_key is not None
+                        and _sk_key in _pending_skos_entities):
                     _deferred_skos_tags.append((_seq, _kind, _tev))
                     continue
                 if _kind == "tag":
@@ -20768,13 +20776,15 @@ class FalkorProjection(
                     if (isinstance(_tag_cid, str)
                             and _concept_present_from.get(_tag_cid, -1) > _seq):
                         _deferred_skos_tags.append((_seq, _kind, _tev))
-                        _pending_skos_entities.add(_sk_key)
+                        if _sk_key is not None:
+                            _pending_skos_entities.add(_sk_key)
                         continue
             if _kind == "tag":
                 _tm, _tr = self._fold_entity_tagged(_tev)
                 if _tm == 0 and _tr == "absent":
                     _deferred_skos_tags.append((_seq, _kind, _tev))
-                    _pending_skos_entities.add((_elbl, _eid))
+                    if _sk_key is not None:
+                        _pending_skos_entities.add(_sk_key)
             elif _kind == "untag":
                 self._fold_entity_untagged(_tev)
             elif _kind in ("supersede", "supersede-miss"):
