@@ -117,7 +117,8 @@ class TestManifestChain:
         EMPTY (their missing spine links are tracked by #16667, not invented
         here)."""
         from tortoise.domain_validators import (
-            _chain_steps, _declared_chain_relations,
+            _chain_steps,
+            _declared_chain_relations,
         )
 
         assert _chain_steps() == EXPECTED_CHAIN

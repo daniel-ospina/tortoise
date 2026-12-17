@@ -280,7 +280,6 @@ class TestCapabilityIsNotAFeature:
         assert "feature" in ps.kind_defs["capability"]["nearMisses"]
 
     def test_capability_declares_a_parent_without_reclaiming_a_core_name(self, registry):
-        ps = registry.get_pack("product-strategy")
         # #16665: the parent is `core:Object` (not the `core:other` nil
         # fallback #15684 left while no better parent was named). It is a SKOS
         # broader link to the root, so it lives in `ontology.concepts` and in
