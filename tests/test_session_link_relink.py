@@ -48,18 +48,18 @@ from tortoise import record_writer as _record_writer
 class _DummyCursor:
     """Models the one Postgres transaction fact the shared-connection code has
     to respect: a statement failure ABORTS the transaction (25P02) — after
-    which no statement is accepted on the handle — until a ROLLBACK TO
-    SAVEPOINT."""
+    which NO statement (not even ``RELEASE SAVEPOINT``) is accepted on the
+    handle — until a ``ROLLBACK`` (``ROLLBACK TO SAVEPOINT`` included)."""
 
     def __init__(self, conn):
         self._conn = conn
 
     def execute(self, sql, params=None):
-        if self._conn.aborted and not sql.startswith(("ROLLBACK", "RELEASE")):
-            raise RuntimeError(
-                "current transaction is aborted, commands ignored until end "
-                "of transaction block")
-        if sql.startswith("ROLLBACK TO SAVEPOINT"):
+        if self._conn.aborted:
+            if not sql.startswith("ROLLBACK"):
+                raise RuntimeError(
+                    "current transaction is aborted, commands ignored until "
+                    "end of transaction block")
             self._conn.aborted = False
         return None
 
