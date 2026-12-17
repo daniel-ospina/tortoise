@@ -87,7 +87,7 @@ class _DummyConn:
 
 
 @pytest.fixture
-def record_only_relink(monkeypatch):
+def record_only_relink(monkeypatch, tmp_path):
     """A unique org whose relink seam is record-armed WITHOUT a real Postgres.
 
     ``_org_default_graph`` returns a nameable default-graph tenant (the answer
@@ -104,6 +104,12 @@ def record_only_relink(monkeypatch):
              "fail_calls": set(), "calls": 0,
              "conn_opens": 0, "conn_closes": 0}
 
+    # The record can hold turns only when the SDK this pass builds carries a
+    # journal (`TORTOISE_EVENT_LOG_BASE_DIR` → `_event_log_path`). Without it
+    # the production arming predicate passes `journal_configured=False` — a
+    # state in which the real `record_holds_turns` answers False — so the fake
+    # must not answer True for it either.
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path))
     monkeypatch.setattr(ha, "_org_default_graph",
                         lambda org_id: (None, graph))
 
@@ -111,10 +117,13 @@ def record_only_relink(monkeypatch):
                           consult_breaker=True):
         # A reader asks the ONE declaration the READ doors ask, with the
         # breaker NOT consulted (a reader must not inherit a write-side
-        # breaker state) and scoped to the tenant it resolved for this org.
-        # A wrong call answers False, so it shows up as a record-only session
-        # that never links rather than only a mock-argument assertion.
-        return (not consult_breaker
+        # breaker state), scoped to the tenant it resolved for this org, and
+        # only when the journal it holds is a durable one. A wrong call answers
+        # False, so it shows up as a record-only session that never links
+        # rather than only a mock-argument assertion.
+        return (journal_configured is True
+                and durable is True
+                and not consult_breaker
                 and tenant == (state["org"], state["graph"]))
 
     monkeypatch.setattr(_record_writer, "record_holds_turns",
