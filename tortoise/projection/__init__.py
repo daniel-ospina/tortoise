@@ -12755,6 +12755,7 @@ class FalkorProjection(
         )
 
         concepts_meta: dict[str, dict] = {}
+        _speculative_placeholders: set[str] = set()
         raw_tagged: list[tuple[int, str, str, str]] = []
         raw_point_tags: list[tuple[int, str, str, ConceptRecord]] = []
         _hint_types = frozenset({
@@ -12858,6 +12859,8 @@ class FalkorProjection(
                         "origin": ev.get("origin") or "runtime",
                         "superseded_by": ev.get("superseded_by") or ev.get("supersededBy"),
                     }
+                    # A real ConceptCreated owns the id — no longer speculative.
+                    _speculative_placeholders.discard(cid)
             elif t == "ConceptUpdated":
                 cid = ev.get("id")
                 if isinstance(cid, str) and cid in concepts_meta:
@@ -12918,6 +12921,32 @@ class FalkorProjection(
                 if elbl == "Point" and isinstance(eid, str) and isinstance(cid, str) and lbls:
                     for lbl in lbls:
                         raw_tagged.append((seq, eid, cid, lbl))
+                # Mirror the fold's reconciliation: an `EntityTagged` resolving a
+                # label to a REAL Concept deletes the speculative deterministic
+                # placeholder an earlier point tag minted (orphan predicate:
+                # runtime origin, no alt labels, live, not superseded, and — the
+                # part this builder can track — minted by THIS builder, never a
+                # `ConceptCreated`), so later tag snapshots resolve to the target.
+                if isinstance(cid, str) and lbls:
+                    for lbl in lbls:
+                        _nlbl = normalize_tag_name(lbl)
+                        if not _nlbl:
+                            continue
+                        _det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, _nlbl)
+                        if not _det_cid or _det_cid == cid:
+                            continue
+                        if _det_cid not in _speculative_placeholders:
+                            continue
+                        _det_meta = concepts_meta.get(_det_cid)
+                        if _det_meta is None:
+                            continue
+                        if (
+                            (_det_meta.get("status") or "live") == "live"
+                            and not _det_meta.get("superseded_by")
+                            and not _det_meta.get("alt_labels")
+                        ):
+                            concepts_meta.pop(_det_cid, None)
+                            _speculative_placeholders.discard(_det_cid)
             elif t in (
                 "PointAdded", "PointRevised", "PointPromoted",
                 "OperatorAdded", "OperatorPromoted",
@@ -12973,6 +13002,7 @@ class FalkorProjection(
                             "origin": "runtime",
                             "superseded_by": None,
                         })
+                        _speculative_placeholders.add(cid_det)
                     raw_point_tags.append((seq, pid, pref_label, rec))
 
         hints: dict[str, list[tuple[int, str, Any]]] = {}

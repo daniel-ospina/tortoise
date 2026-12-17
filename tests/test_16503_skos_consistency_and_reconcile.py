@@ -1818,3 +1818,67 @@ def test_consistency_skos_tag_untag_deferral_preserves_journal_order(tmp_path):
         _assert_parity("rebuild")
     finally:
         proj.close()
+
+
+def test_consistency_skos_reconciled_placeholder_retag_resolves_to_target(tmp_path):
+    """#16580 re-review: an ``EntityTagged`` that reconciles a speculative tag
+    placeholder to the alias target must remove that placeholder from the
+    replay hint vocabulary too, so a LATER point snapshot re-tagging the same
+    label resolves to the target in every engine (not back to the deleted
+    placeholder)."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    old_c = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "old")
+    target = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "target")
+    placeholder = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "old alias")
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "ConceptCreated", "id": old_c, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "old", "pref_label": "Old",
+         "origin": "runtime", "status": "live"},
+        {"type": "ConceptCreated", "id": target, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "target", "pref_label": "Target",
+         "origin": "runtime", "status": "live"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "x", "pointKind": "statement",
+            "status": "live", "tags": ["Old Alias"]}},
+        {"type": "ConceptSuperseded", "id": old_c, "merged_into": target,
+         "absorbed_alt_labels": ["Old Alias"]},
+        {"type": "EntityTagged", "entity_label": "Point", "entity_id": "p1",
+         "concept_id": target, "tag_labels": ["Old Alias"]},
+        {"type": "PointAdded", "point": {
+            "id": "p2", "content": "y", "pointKind": "statement",
+            "status": "live", "tags": ["Old Alias"]}},
+    ]
+    proj = _make_proj(tmp_path, "rec_placeholder")
+    try:
+        for ev in events:
+            log.append(ev)
+        for eng in ("recover", "rebuild_all", "rebuild"):
+            proj.query("MATCH (n) DETACH DELETE n")
+            if eng == "recover":
+                consistency.recover_from_log(str(events_dir), proj)
+            elif eng == "rebuild_all":
+                proj.rebuild_all(str(events_dir), confirm_destructive=True)
+            else:
+                proj.rebuild(log, confirm_destructive=True)
+            rec = consistency.check_consistency(log_path, proj)
+            assert rec["ok"] is True, (eng, rec)
+            assert rec["skos_ok"] is True, (eng, rec)
+            assert proj.g.query(
+                "MATCH (:Point {id:'p2'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
+                params={"cid": target},
+            ).result_set == [[1]], eng
+            assert proj.g.query(
+                "MATCH (:Concept {id:$cid}) RETURN count(*)",
+                params={"cid": placeholder},
+            ).result_set == [[0]], eng
+    finally:
+        proj.close()
