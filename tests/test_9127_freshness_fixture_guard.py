@@ -112,6 +112,19 @@ def _literal_str(node: ast.expr | None) -> str | None:
                 if pattern.search(text):
                     return text
         return texts[0] if texts else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _literal_str(node.left)
+        right = _literal_str(node.right)
+        if left is not None and right is not None:
+            return left + right
+    if isinstance(node, ast.NamedExpr):
+        return _literal_str(node.value)
+    if isinstance(node, ast.IfExp):
+        for candidate in (_literal_str(node.body), _literal_str(node.orelse)):
+            if candidate is not None and (
+                ISO_INSTANT_RE.search(candidate) or ISO_DATE_RE.search(candidate)
+            ):
+                return candidate
     return None
 
 
@@ -136,7 +149,7 @@ def _record_binding(
 
 
 def _literal_names(tree: ast.Module) -> dict[str, str]:
-    """Names bound to a literal ISO instant ANYWHERE in the file, with its text.
+    """Names bound to a literal string ANYWHERE in the file, with its text.
 
     Deliberately SCOPE-FREE and conservative. Modelling Python's scoping —
     last binding wins, order relative to the call, branches, nested helpers,
@@ -146,24 +159,30 @@ def _literal_names(tree: ast.Module) -> dict[str, str]:
     scope and used at a freshness-bound field is refused, even if a later
     assignment rebinds it or a parameter shadows it. The remedy is the same
     either way: derive the stamp from the clock via `tests/_freshness.py`.
+    The map stores EVERY literal string (not only instants) so a date-only
+    `sample_label` bound to a name still resolves (#9127 review P2-2); each
+    call site applies the pattern its field needs.
     """
     raw: dict[str, list[ast.expr | None]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 _record_binding(target, node.value, raw)
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        elif (
+            (isinstance(node, ast.AnnAssign) and node.value is not None)
+            or isinstance(node, ast.NamedExpr)
+        ):
             _record_binding(node.target, node.value, raw)
 
-    def resolves_literal(value: ast.expr | None, depth: int = 0) -> str | None:
+    def resolves_text(value: ast.expr | None, depth: int = 0) -> str | None:
         if value is None or depth > 8:
             return None
         text = _literal_str(value)
         if text is not None:
-            return text if ISO_INSTANT_RE.search(text) else None
+            return text
         if isinstance(value, ast.Name):
             for bound in raw.get(value.id, ()):
-                resolved = resolves_literal(bound, depth + 1)
+                resolved = resolves_text(bound, depth + 1)
                 if resolved is not None:
                     return resolved
         return None
@@ -171,7 +190,7 @@ def _literal_names(tree: ast.Module) -> dict[str, str]:
     names: dict[str, str] = {}
     for name, bindings in raw.items():
         for bound in bindings:
-            text = resolves_literal(bound)
+            text = resolves_text(bound)
             if text is not None:
                 names[name] = text
                 break
@@ -179,12 +198,19 @@ def _literal_names(tree: ast.Module) -> dict[str, str]:
 
 
 def _resolved_text(node: ast.expr | None, literal_names: dict[str, str]) -> str | None:
-    """A literal's text, or a name's literal text from the file-wide map."""
+    """A literal's text, or a bound name's/attribute's text from the file map."""
     text = _literal_str(node)
     if text is not None:
         return text
     if isinstance(node, ast.Name):
         return literal_names.get(node.id)
+    if isinstance(node, ast.Attribute):
+        # `C.STAMP` / `self.STAMP`: conservative lookup by the attribute name,
+        # which the file-wide map collected from any class-body assignment.
+        return literal_names.get(node.attr)
+    if isinstance(node, ast.IfExp):
+        return (_resolved_text(node.body, literal_names)
+                or _resolved_text(node.orelse, literal_names))
     return None
 
 
@@ -270,30 +296,30 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
                         "field — a calendar bomb that expires the fixture with no "
                         "code change (#9127). Derive it from the clock via "
                         "`tests/_freshness.py`.")
-        elif isinstance(node, ast.ClassDef):
-            # A freshness-named class attribute default is the same fixture
-            # default on a shared class (#9127 review P3).
-            for stmt in node.body:
-                if isinstance(stmt, ast.Assign):
-                    targets, value_node = stmt.targets, stmt.value
-                elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-                    targets, value_node = [stmt.target], stmt.value
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            # A freshness-named assignment — class attribute default, or an
+            # instance/data attribute (`self.measured_at = …`) — is the same
+            # bomb (#9127 review P3).
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if node.value is None:
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    target_name = target.id
+                elif isinstance(target, ast.Attribute):
+                    target_name = target.attr
                 else:
                     continue
-                for target in targets:
-                    if not (
-                        isinstance(target, ast.Name)
-                        and target.id in FRESHNESS_KEYWORDS
-                    ):
-                        continue
-                    value = _resolved_text(value_node, literal_names)
-                    if value and ISO_INSTANT_RE.search(value):
-                        found.append(
-                            f"{filename}:{stmt.lineno}: class attribute "
-                            f"`{target.id}={value!r}` is a literal ISO instant in a "
-                            "freshness-bound field — a calendar bomb that expires "
-                            "the fixture with no code change (#9127). Derive it "
-                            "from the clock via `tests/_freshness.py`.")
+                if target_name not in FRESHNESS_KEYWORDS:
+                    continue
+                value = _resolved_text(node.value, literal_names)
+                if value and ISO_INSTANT_RE.search(value):
+                    found.append(
+                        f"{filename}:{node.lineno}: assignment to freshness-bound "
+                        f"`{target_name}={value!r}` is a literal ISO instant in a "
+                        "freshness-bound field — a calendar bomb that expires the "
+                        "fixture with no code change (#9127). Derive it from the "
+                        "clock via `tests/_freshness.py`.")
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             args = node.args
             positional_args = [*args.posonlyargs, *args.args]
@@ -320,30 +346,38 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
                         "clock via `tests/_freshness.py`.")
 
     # Rules 2 and 3 — manifest renders that age or collide with committed data.
-    # Each render is judged in its INNERMOST enclosing function (or <module>),
-    # so a nested helper's calls are checked once with the helper's bindings
-    # (#9127 review P2). A path constant bound to `ci-surfaces.yml` counts as a
-    # committed-map read even when the render's function never spells the path.
-    map_path_names = {
-        target.id
-        for stmt in tree.body
-        if isinstance(stmt, ast.Assign)
-        and "ci-surfaces.yml" in (ast.get_source_segment(source, stmt.value) or "")
-        for target in stmt.targets
-        if isinstance(target, ast.Name)
-    }
+    # A render is judged across its FULL enclosing chain (innermost helper up to
+    # the outermost test, or <module>), so a helper extracted from a test keeps
+    # the caller's `integrity_problems` assertion and committed-map read
+    # (#9127 review P2-1). A path constant bound to `ci-surfaces.yml` counts as
+    # a committed-map read even when the render's function never spells it.
+    map_path_names = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            targets = stmt.targets
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            targets = [stmt.target]
+        else:
+            continue
+        value_text = ast.get_source_segment(source, stmt.value) or ""
+        if "ci-surfaces.yml" not in value_text:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                map_path_names.add(target.id)
     parents: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
             parents[child] = parent
 
-    def enclosing_function(node: ast.AST) -> ast.AST | None:
+    def enclosing_chain(node: ast.AST) -> list[ast.AST]:
+        chain: list[ast.AST] = []
         parent = parents.get(node)
         while parent is not None:
             if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                return parent
+                chain.append(parent)
             parent = parents.get(parent)
-        return None
+        return chain
 
     calls_cache: dict[int, list[ast.Call]] = {}
 
@@ -361,11 +395,16 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
             continue
         if _call_name(call.func) not in MANIFEST_RENDER_CALLS:
             continue
-        fn = enclosing_function(call)
-        if fn is not None:
-            name = getattr(fn, "name", "<function>")
-            segment = ast.get_source_segment(source, fn) or ""
-            calls = calls_of(fn)
+        chain = enclosing_chain(call)
+        if chain:
+            name = getattr(chain[-1], "name", "<function>")
+            segment = "\n".join(
+                ast.get_source_segment(source, fn) or "" for fn in chain
+            )
+            calls: list[ast.Call] = []
+            for fn in chain:
+                calls.extend(calls_of(fn))
+            calls.extend(module_calls)
         else:
             name = "<module>"
             segment = source
@@ -376,6 +415,8 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
         reads_committed_map = (
             "ci-surfaces.yml" in segment
             or "cs.MANIFEST" in segment
+            or "ci_manifest.MANIFEST" in segment
+            or "ci_selection.MANIFEST" in segment
             or any(
                 re.search(rf"\b{re.escape(map_name)}\b", segment)
                 for map_name in map_path_names
@@ -624,6 +665,70 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
         "            T, _ = ci.render_refreshed_manifest(x, {}, '2026-09-28T00:00:00Z')\n"
         "            assert ci.integrity_problems(T) == []\n"
     )
+    # A render extracted into a nested helper keeps its CALLER's committed-map
+    # read and its caller's `integrity_problems` assertion (P2-1).
+    bad_nested_helper_caller_map = (
+        "def test_x():\n"
+        "    text = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
+        "    stamp = '2026-11-09T00:00:00Z'\n"
+        "    def _r():\n"
+        "        return ci_timing.render_refreshed_manifest(text, {}, stamp)\n"
+    )
+    bad_nested_helper_caller_assert = (
+        "def test_y():\n"
+        "    def helper():\n"
+        "        new, _ = ci_timing.render_refreshed_manifest(\n"
+        "            before, {}, '2026-09-28T00:00:00Z')\n"
+        "        return new\n"
+        "    new = helper()\n"
+        "    assert ci_timing.integrity_problems(new) == []\n"
+    )
+    # A date-only `sample_label` bound to a name is still a literal date (P2-2).
+    bad_label_name = (
+        "LABEL = 'ci-timing junit-census+top-15 2026-11-09 (run 1)'\n"
+        "def test_x():\n"
+        "    text = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
+        "    ci_timing.render_refreshed_manifest(\n"
+        "        text, {}, fresh_utc_z(), sample_label=LABEL)\n"
+    )
+    bad_attribute_instant = (
+        "class C:\n"
+        "    STAMP = '2026-12-17T00:00:00Z'\n"
+        "def test_a():\n"
+        "    record_graph_storage_reading(org, measured_at=C.STAMP)\n"
+    )
+    bad_walrus = (
+        "def test_w():\n"
+        "    record_graph_storage_reading(\n"
+        "        org, measured_at=(stamp := '2026-12-17T00:00:00Z'))\n"
+    )
+    bad_concat = (
+        "def test_c():\n"
+        "    record_graph_storage_reading(\n"
+        "        org, measured_at='2026-12-17' + 'T00:00:00Z')\n"
+    )
+    bad_ifexp = (
+        "def test_i(cond):\n"
+        "    record_graph_storage_reading(\n"
+        "        org, measured_at=('2026-12-17T00:00:00Z' if cond else fresh_iso()))\n"
+    )
+    bad_annassign_path_constant = (
+        "MANIFEST_PATH: Path = REPO_ROOT / 'config' / 'ci-surfaces.yml'\n"
+        "def test_x():\n"
+        "    text = MANIFEST_PATH.read_text()\n"
+        "    ci_timing.render_refreshed_manifest(\n"
+        "        text, {}, '2026-11-09T00:00:00Z')\n"
+    )
+    bad_manifest_attr = (
+        "def test_x():\n"
+        "    text = ci_manifest.MANIFEST.read_text()\n"
+        "    ci_timing.render_refreshed_manifest(\n"
+        "        text, {}, '2026-11-09T00:00:00Z')\n"
+    )
+    bad_attr_assignment = (
+        "def test_a(obj):\n"
+        "    obj.measured_at = '2026-12-17T00:00:00Z'\n"
+    )
 
     assert violations_in_source(bad_freshness)
     assert violations_in_source(bad_dict)
@@ -659,6 +764,16 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
     # One render is one finding: a module-level `match` case's nested function
     # must not be reported both as `<module>` and as the function (P3-4).
     assert len(violations_in_source(single_match_case_render)) == 1
+    assert violations_in_source(bad_nested_helper_caller_map)
+    assert violations_in_source(bad_nested_helper_caller_assert)
+    assert violations_in_source(bad_label_name)
+    assert violations_in_source(bad_attribute_instant)
+    assert violations_in_source(bad_walrus)
+    assert violations_in_source(bad_concat)
+    assert violations_in_source(bad_ifexp)
+    assert violations_in_source(bad_annassign_path_constant)
+    assert violations_in_source(bad_manifest_attr)
+    assert violations_in_source(bad_attr_assignment)
 
 
 def test_the_guard_selects_files_by_its_prefilter(monkeypatch, tmp_path) -> None:

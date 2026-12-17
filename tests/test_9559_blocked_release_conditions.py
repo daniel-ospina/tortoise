@@ -717,7 +717,7 @@ def test_a_stale_snapshot_is_refused_rather_than_enforced(monkeypatch):
     monkeypatch.setattr(metering, "get_postgres_residency", old_reader, raising=True)
     assert allowance_gate._stale(
         allowance_gate._postgres_stored_bytes("org_old"), dim) is True, (
-        "a 2000-vintage snapshot is stale against a 24 h bound")
+        "a >10-year-old snapshot is stale against a 24 h bound")
 
     # ⛔ THE ARMED COPY, exactly as the sibling "fresh org" test builds it: the
     # LIVE dimension is BLOCKED, so a gate-level call on it can never reach the
