@@ -1083,6 +1083,82 @@ def test_the_raw_reference_is_deterministic_for_a_multi_source_point(sdk):
     assert seen == {a}, f"expected the lowest identity key {a!r}, got {seen}"
 
 
+@pytest.fixture
+def capture_jar_count(sdk, no_provider_keys, monkeypatch, tmp_path):
+    """#16236. Supply the proposed statement offline. Use real capture and storage."""
+    from tortoise import extractor_v2
+
+    s, _events = sdk
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+
+    def propose(_model, conversation, *, session_id, **kwargs):
+        quote = conversation[0]["content"]
+        claim = dict(content=quote, pointKind="statement", source_turn_id=0, quote=quote)
+        return extractor_v2.execute_embed(
+            {"points": [claim]}, {"points": []}, session_id=session_id,
+            edus=extractor_v2._edus_from_conversation(conversation))
+
+    monkeypatch.setattr(extractor_v2, "extract_session_v2", propose)
+
+    def capture(session_id, count):
+        words = f"Each crate of river pears contains {count} jars."
+        result = s.ingest_knowledge(
+            session_id=session_id, conversation=[{"role": "user", "content": words}])
+        assert result["ok"], result
+        point, = result["points"]
+        return point["id"]
+
+    return capture
+
+
+@pytest.mark.parametrize("first,second", [("amber", "violet"), ("violet", "amber")])
+def test_captured_correction_preserves_both_conversations_and_their_versions(
+        sdk, capture_jar_count, first, second):
+    """Transferring links must neither replace the correction's source nor lose history."""
+    s, _events = sdk
+    old = capture_jar_count(first, 24)
+    new = capture_jar_count(second, 28)
+    versions = {sid: _source_props(s, f"session:{sid}")["contentHash"] for sid in (first, second)}
+    assert versions[first] and versions[second] and versions[first] != versions[second]
+
+    result = s.supersede_knowledge(old, new)
+    assert result["invalidated"] and result["edges_transferred"]
+    for pid, sid, count in ((new, second, 28), (old, first, 24)):
+        chain = _chain(s, pid)
+        assert s.get_entity(pid)["quote"] == f"Each crate of river pears contains {count} jars."
+        raw = chain.get("raw")
+        assert raw and raw["available"] is True, chain
+        assert (raw["source_id"], raw["content_hash"]) == (f"session:{sid}", versions[sid])
+
+
+def test_captured_correction_withholds_unverified_conversations(sdk, capture_jar_count):
+    """A changed version cannot fall back to the transferred chat, even if it sorts first."""
+    s, _events = sdk
+    old = capture_jar_count("amber", 24)
+    new = capture_jar_count("violet", 28)
+    s.supersede_knowledge(old, new)
+    original_source = _source_props(s, "session:amber")
+    correcting_source = _source_props(s, "session:violet")
+    changed = hashlib.sha256(b"different conversation").hexdigest()
+    s.register_source("session:violet", "agentSession", contentHash=changed)
+
+    correction = _chain(s, new)
+    raw = correction["raw"]
+    assert raw["available"] is False and raw["message"]
+    assert raw.get("raw_state") not in (RAW_PRESENT, *RAW_ABSENT_STATES)
+    # Make the original a restricted hybrid. Its stored origin cannot grant access.
+    proj = s._get_proj()
+    proj.g.query("MATCH (p:Point {id:$id}) SET p:Source", params={"id": old})
+    history = _chain(s, old)
+    assert not history["point"].get("content")
+    for entry in (raw, history.get("raw") or {}):
+        assert not entry.get("source_id") and not entry.get("content_hash")
+    for private in ("amber", "violet", original_source["id"], correcting_source["id"],
+                    original_source["contentHash"], correcting_source["contentHash"], changed):
+        assert private not in repr((correction, history))
+
+
 def test_declared_metadata_values_are_not_length_bounded_the_stated_residual(sdk):
     """⚠️ PINS THE STATED RESIDUAL, so it is a known bound rather than an
     implied one. The closed surface establishes that the node's property set is
