@@ -139,6 +139,23 @@ def test_16614_migration_hardened_five_invariants_and_gin_parity() -> None:
             f"GIN expression:\n  expected: {expected_tsv}"
         )
 
+    # ORDER BY parity: each RPC's tie-break tail must match text_statement's,
+    # so a score tie windows the same rows on both paths (#13103).
+    scope = SimpleNamespace(org_id="org", graph_id="g")
+    for entity_type, fn_name in rl.RPC_FUNCTION_FOR_LABEL.items():
+        direct_sql, _ = rl.text_statement(entity_type, scope, "dhow", 10)
+        direct_order = direct_sql.split("ORDER BY", 1)[1].split("LIMIT", 1)[0]
+        expected_tail = _norm_ws(direct_order).replace("score desc", "3 desc", 1)
+        rpc_tails = re.findall(
+            r"order by (.*?) limit p_limit", body_by_name[fn_name]
+        )
+        assert rpc_tails, f"{fn_name}: no ORDER BY ... LIMIT clause found"
+        for tail in rpc_tails:
+            assert tail == expected_tail, (
+                f"{fn_name} ({entity_type}): ORDER BY tail diverges from direct "
+                f"text_statement:\n  rpc:      {tail}\n  expected: {expected_tail}"
+            )
+
 
 def test_16614_record_lexical_rpc_dispatch_parity_and_fail_closed_fallback(
     monkeypatch,
