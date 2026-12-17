@@ -26,13 +26,14 @@ _UNANNOTATED = (ANNOTATION_TERM_NEUTRAL,) * 4
 
 
 def _make_proj(op_type: str = "IMPL", input_ops: int = 0,
-               dyn_rows: dict[str, list[list[float]]] | None = None):
+               dyn_rows: dict[str, list[list[float]]] | None = None,
+               annotation: tuple[float, float, float, float] = _UNANNOTATED):
     """Stub projection whose graph query routes on the RETURN clause."""
 
     class _G:
         def query(self, cypher, params=None):
             if "RETURN o.op_type" in cypher:
-                rows = [(op_type, *_UNANNOTATED)]
+                rows = [(op_type, *annotation)]
             elif "RETURN count(p)" in cypher:
                 rows = [(input_ops,)]
             elif "abs(coalesce" in cypher:
@@ -81,11 +82,18 @@ def test_dynamic_both_rel_types():
 
 
 def test_dynamic_strong_edges_cap_at_3():
-    """Mean strength above 30 caps dyn at 3.0 (documented ceiling)."""
-    proj = _make_proj(dyn_rows={"IMPL": [[100.0], [100.0]]})  # mean 100 → 3.0
+    """Mean strength above 30 caps dyn at 3.0 (documented ceiling).
+
+    The worst annotation rating (factor 0.5) keeps the capped product
+    4.0 base x 0.5 x 3.0 = 6.0 below OPERATOR_WEIGHT_MAX (10.0), so the pin
+    observes the 3.0 cap itself — at neutral annotations 4.0 x 3.0 = 12.0
+    clamps to 10.0, where a 2.5 cap would pass too.
+    """
+    proj = _make_proj(dyn_rows={"IMPL": [[100.0], [100.0]]},  # mean 100 → 3.0
+                      annotation=(1.0, 0.0, 0.0, 0.0))
     w = compute_operator_weight(proj, "op", use_dynamic=True)
-    # 4.0 base x 3.0 cap = 12.0, clamped by OPERATOR_WEIGHT_MAX (10.0)
-    assert abs(w - 10.0) < 1e-9, f"expected OPERATOR_WEIGHT_MAX 10.0, got {w}"
+    assert abs(w - 6.0) < 1e-9, (
+        f"expected 4.0 base x 0.5 annotation x 3.0 cap = 6.0, got {w}")
 
 
 def test_dynamic_one_rel_type_empty_skips():

@@ -958,7 +958,7 @@ slow `2 × 9.2367 m ≈ 18.47 m` (the `7.2367 m` max leg + `2.0 m` setup allowan
 the HIGHER-PRECISION leg, not a 2-dp one — the same ROUNDED-SUM trap the
 trio clause above forbids; the pin
 recomputes both halves from the map),
-carve-out `2 × 9.7267 m ≈ 19.45 m` (`ceil(3/2)` = 2 waves)) and compare each against that same
+carve-out `2 × (9.7267 m + 2.0 m setup) ≈ 23.45 m` (`ceil(3/2)` = 2 waves)) and compare each against that same
 matrix's uncapped band before trusting the +17.9 m figure above.
 
 ⛔ **Re-measuring the pool is a cap decision, and the suite GRADES the decision you make.** The arm
