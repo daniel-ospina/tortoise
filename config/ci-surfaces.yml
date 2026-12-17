@@ -1720,6 +1720,10 @@ surfaces:
   # so a diff there forces the FULL matrix and selects this file either way.
   # DB-FREE: the gate's own `meters=` seam and a double; no DSN, no graph.
   - test_13526_quota_refusal_figures.py  # #13526: dual: core
+  # #13526: health-quota truth table — dual-registered with `core`, because
+  # `tortoise/quota.py` is an EXACT `api` SOURCE_PATTERN that replaces the core
+  # fallback in `select()`.
+  - test_13526_health_quota_truth.py  # #13526: dual: core
   # #14186: the `api` arm of the TRIPLE registration (core/api/eval). Each arm
   # exists because a DIFFERENT surface owns a module this suite guards, and a
   # named SOURCE_PATTERNS match REPLACES the `core` fallback in `select()` — so a
@@ -3592,6 +3596,10 @@ surfaces:
   - test_session_key_http.py
   - test_session_login.py
   - test_session_login_helpers.py
+  # #16569: hosted_api._relink_sessions_after_index — dual-registered with `core`,
+  # because `tortoise/hosted_api.py` is an EXACT `api` SOURCE_PATTERN that
+  # replaces the core fallback in `select()`.
+  - test_session_link_relink.py
   - test_session_semantic_search.py
   - test_signup_token_revoke.py
   - test_subscriptions.py
@@ -4361,6 +4369,7 @@ surfaces:
   core:
   - test_13526_health_quota_truth.py
   - test_14936_semantics_decision1.py
+  - test_13526_health_quota_truth.py
   - test_15664_kind_identity.py
   - test_15674_legacy_uses.py
   - test_15674_relation_rules.py
@@ -4389,6 +4398,7 @@ surfaces:
   - test_16500_record_serve_skos_tags.py
   - test_16504_dream_consolidate_topics_pg_denial.py
   - test_16514_capture_intake_backpressure.py
+  - test_16527_reject_source_object_id.py
   - test_16528_two_lane_embed_seam.py
   # #16529: D1 Option A Slice 2 — bounded async write-embedding queue +
   # vendor-neutral HTTP embed server. TRIPLE registration (core/api/eval):
