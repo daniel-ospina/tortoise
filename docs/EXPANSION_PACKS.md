@@ -282,7 +282,7 @@ ontology:
 Declare domain edges between kinds:
 
 ```yaml
-depends_on: [product-strategy]  # top-level: required when a relation targets another pack's kind
+depends_on: [product-strategy]  # top-level: lists pack namespaces this pack references
 
 ontology:
   relations:
@@ -295,7 +295,7 @@ ontology:
       nearMisses: [related]
 ```
 
-A `fromKind`/`toKind` in another pack's namespace requires that namespace in the top-level `depends_on` list; `core` and your own namespace always resolve.
+A `fromKind`/`toKind` in another pack's namespace resolves when that pack is installed and loaded; list it in the top-level `depends_on` so a missing pack is reported as a missing dependency. Guard `redirect` targets must be in `core`, your own namespace, or `depends_on`; `core` and your own namespace always resolve.
 
 - **Writable vs declaration-only:** Declaring `mechanism: IMPL` or `NAND` binds the verb to the epistemic operator write path (`tortoise_link_entities`). Structural core predicates (such as `hasPart`, `dependsOn`, `ownedBy`, `managedBy`, `authoredBy`, `participatesIn`, `related`, `wasDerivedFrom`, `references`, `realises`, `serves`, `access`) bind to the structural edge path. If a relation is meant purely for documentation with no write mechanism, add `declarationOnly: true` to silence validation warnings.
 - **Warn-not-block:** Validation reports relation write verdicts (`writable`, `declaration-only`, or `predicate-not-in-allowlist`) as warnings rather than blocking pack load.
@@ -400,7 +400,7 @@ Place your pack directory under the folder configured in `TORTOISE_PACKS_DIR` (f
 
 ### Hosted vs self-hosted capabilities
 
-Both surfaces run the same shared manifest validator. Two differences apply to hosted custom pack uploads (`POST /v1/packs/manifests`):
+Both surfaces run the same shared manifest validator. Three differences apply to hosted custom pack uploads (`POST /v1/packs/manifests`):
 
 | Capability | Self-hosted (`TORTOISE_PACKS_DIR`) | Hosted custom upload (`POST /v1/packs/manifests`) |
 |---|---|---|
@@ -425,11 +425,13 @@ Because pack kinds, document genres, and topic tags are stored as W3C SKOS `Conc
 
   ```bash
   # JSON-LD 1.1 with offline @context
-  tortoise export --db ~/.tortoise/tortoise.db --format jsonld --output graph.jsonld
+  tortoise export --db ~/.tortoise/tortoise.db --format jsonld --no-encrypt --output graph.jsonld
 
   # RDF Turtle
-  tortoise export --db ~/.tortoise/tortoise.db --format turtle --output graph.ttl
+  tortoise export --db ~/.tortoise/tortoise.db --format turtle --no-encrypt --output graph.ttl
   ```
+
+  By default `tortoise export` wraps the file in an AES-256-GCM `tortoise-export-v1` envelope (`.jsonld.tortoise` / `.ttl.tortoise`); `--no-encrypt` writes raw standard JSON-LD/Turtle (plaintext). To unwrap an encrypted export, run `tortoise export decrypt <file> --output <out>`.
 
 - **Hosted REST API (owner session):**
   - `GET /v1/organizations/{org_id}/export?format=jsonld` (or `format=turtle`)

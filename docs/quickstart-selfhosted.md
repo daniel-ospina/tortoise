@@ -328,9 +328,11 @@ Tortoise ships five starter expansion packs (`dev`, `marketing`, `product-strate
 - **Portable W3C SKOS export:** Export your graph and complete SKOS taxonomy as standard JSON-LD 1.1 or RDF Turtle:
 
   ```bash
-  tortoise export --db "$TORTOISE_DB_URI" --format jsonld --output graph.jsonld
-  tortoise export --db "$TORTOISE_DB_URI" --format turtle --output graph.ttl
+  tortoise export --db "$TORTOISE_DB_URI" --format jsonld --no-encrypt --output graph.jsonld
+  tortoise export --db "$TORTOISE_DB_URI" --format turtle --no-encrypt --output graph.ttl
   ```
+
+  `--no-encrypt` writes raw standard files; without it `tortoise export` wraps the output in an AES-256-GCM `tortoise-export-v1` envelope (`.jsonld.tortoise` / `.ttl.tortoise`), unwrappable with `tortoise export decrypt`.
 
 ## 8. Migrating from self-hosted to cloud
 

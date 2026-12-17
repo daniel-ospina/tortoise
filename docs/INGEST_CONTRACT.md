@@ -300,7 +300,7 @@ Tortoise is append-only by default so provenance stays intact:
 
 | Need | MCP tool | Behavior |
 |---|---|---|
-| Replace a wrong claim with a corrected one | `tortoise_supersede_knowledge(old_id="01J8…", new_id="01J9…")` | Marks the old Point superseded, links `(new)-[:CORRECTS]->(old)`, and transfers edges according to disposition rules |
+| Replace a wrong claim with a corrected one | `tortoise_supersede_knowledge(old_id="01J8…", new_id="01J9…")` | Marks the old Point superseded, links `(new)-[:CORRECTS]->(old)`, and transfers all operator and structural edges to the new Point (per-edge restatement-vs-correction triage is not yet implemented) |
 | Permanently delete an item | `tortoise_delete_knowledge(id="01J8…", dry_run=True)` | Previews affected edges and returns a confirmation token; pass `confirmation="<token>"` to confirm permanent deletion |
 | Retract (invalidate), update metadata, or promote a draft claim | `tortoise_update_knowledge(id="01J8…", valid_until="2026-12-17")` or `props={"status": "live"}` | Retracts/invalidates a claim temporally without deleting history, updates mutable properties, or promotes a draft claim to `live` |
 
@@ -330,7 +330,7 @@ If an ingest request times out or disconnects mid-flight, **resubmit the exact s
 
 ## 9. Quotas & rate limits
 
-- **Cumulative node cap (`max_points`):** Counts all non-episodic Points in your graph. Episodic capture turns (`is_episodic: true`) and `:Session` containers are exempt from `max_points`.
+- **Cumulative node cap (`max_points`):** Counts all non-episodic Points, all `Object` and `Subject` nodes, and all non-episodic `Event` nodes in your graph (`is_episodic: true` episodic capture turns and `:Session` containers are exempt from `max_points`).
 - **Rolling ingest byte throttle:** Session capture and commit routes (`POST /v1/sessions`, `POST /v1/sessions/commit`) share a rolling 60-second `10 MiB` per-team ingest budget (returns `429` with `Retry-After`).
 - **Check usage:** Run `tortoise team info` or `GET /v1/team`.
 

@@ -63,7 +63,7 @@ export TORTOISE_API_KEY="tt_YOUR_KEY"
 Run the interactive installer to write the right config file for your harness and verify the connection:
 
 ```bash
-tortoise onboard --harness claude   # claude | cursor | pi
+tortoise onboard --harness claude   # claude | claude-code | cursor | pi | codex
 ```
 
 Or configure your client manually:

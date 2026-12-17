@@ -96,7 +96,7 @@ Store both **`key_plaintext`** (shown once and never retrievable again) and **`g
 
 If you need to look up a graph ID later from your backend:
 
-- **`GET /v1/team/keys`** returns every key's `graph_id`, `scopes`, and status (requires your full-access key or a key with `keys:manage`).
+- **`GET /v1/team/keys`** returns every key's `graph_id`, `scopes`, `enabled` flag, and `revoked_at` timestamp (requires your full-access key or a key with `keys:manage`).
 - The MCP tool **`tortoise_graph_overview(section="graphs")`** lists your account's graph names.
 
 > **Use `POST /v1/organizations/{org_id}/graphs`, not `POST /v1/graphs`.** `POST /v1/graphs` is for Dashboard browser sessions; calling it with an API key returns `403 PROVISION_VIA_ORG_ENDPOINT`.
