@@ -84,12 +84,22 @@ def _mit(strength, charge, magnitude, confidence):
 # ── 1. `compute_operator_weights_batch` vs the single form ─────────────────
 
 
+def _modulated(base, strength_factor):
+    """v3.47 P14: the declared effect M is scaled by the mitigation Point's own
+    confidence (m = M ** eps); the rows below carry confidence 0.5, so each
+    factor enters as ``M ** 0.5`` and the factors compose log-additively."""
+    return base * strength_factor ** 0.5
+
+
+BASE = 4.0  # unified OPERATOR_BASE_WEIGHT (ONTOLOGY v3.47; was 1.0 pre-#16545)
+
+
 class TestBatchWeightParity:
-    def test_neutral_operator_is_exactly_one(self):
+    def test_neutral_operator_is_the_unified_base_weight(self):
         proj, queries = _batch_proj(
             [["op-a", "IMPL", *_neutral_rating()]], [], [])
         assert compute_operator_weights_batch(proj, ["op-a"]) == {
-            "op-a": pytest.approx(1.0)
+            "op-a": pytest.approx(BASE)
         }
         assert len(queries) == 3
 
@@ -101,19 +111,20 @@ class TestBatchWeightParity:
         got = compute_operator_weights_batch(proj, ["op-n"])
         assert got["op-n"] == pytest.approx(expected)
         # A NAND at neutral carries the structural base — the control that the
-        # annotator dimensions actually move it off 1.0.
-        assert expected != pytest.approx(1.0)
+        # annotator dimensions actually move it off the base.
+        assert expected != pytest.approx(BASE)
 
     def test_nested_input_ops_count_doubles(self):
         proj, _ = _batch_proj(
             [["op-i", "IMPL", *_neutral_rating()]], [["op-i", 1]], [])
         assert compute_operator_weights_batch(proj, ["op-i"]) == {
-            "op-i": pytest.approx(2.0)
+            "op-i": pytest.approx(BASE * 2.0)
         }
 
-    def test_live_mitigation_modulates_and_strongest_wins(self):
-        # The WEAKER displacement is listed FIRST so the test distinguishes
-        # "strongest governs" from "first wins": ×0.80 first, ×2.0 second.
+    def test_live_mitigation_modulates_and_composes_log_additively(self):
+        # v3.47 P14: modifiers compose log-additively — the product of each
+        # M ** eps — not by pre-v3.47 "strongest governs": ×0.80 and ×2.0
+        # (eps 0.5 each) compose to sqrt(0.80 * 2.0), NOT to max(2.0, 0.80).
         mitigations = [
             _mit(None, MITIGATION_CHARGE_DECREASE, "slight", 0.5),
             _mit(None, MITIGATION_CHARGE_INCREASE, "strong", 0.5),
@@ -124,7 +135,7 @@ class TestBatchWeightParity:
                 ["op-m", *mitigations[1]],
             ])
         assert compute_operator_weights_batch(proj, ["op-m"]) == {
-            "op-m": pytest.approx(2.0)
+            "op-m": pytest.approx(_modulated(BASE, 0.80 * 2.0))
         }
 
     def test_retracted_mitigations_are_excluded_by_the_query(self):
@@ -143,7 +154,7 @@ class TestBatchWeightParity:
             [["op-r", *_mit(None, MITIGATION_CHARGE_INCREASE, "strong", 0.5)]],
         )
         assert compute_operator_weights_batch(proj, ["op-r"]) == {
-            "op-r": pytest.approx(2.0)
+            "op-r": pytest.approx(_modulated(BASE, 2.0))
         }
         assert "mitigated_by" in queries[2][0]
         assert _live_only("m.status") in queries[2][0], (
@@ -153,7 +164,7 @@ class TestBatchWeightParity:
     def test_missing_operator_is_neutral(self):
         proj, _ = _batch_proj([], [], [])
         assert compute_operator_weights_batch(proj, ["ghost"]) == {
-            "ghost": pytest.approx(1.0)
+            "ghost": pytest.approx(BASE)
         }
 
     def test_empty_and_deduped_input_issues_zero_queries(self):
@@ -173,7 +184,7 @@ class TestBatchWeightParity:
             assert len(got) == n
             assert len(queries) == 3, (
                 f"{n} operators cost {len(queries)} queries; the batch is O(1)")
-            assert all(w == pytest.approx(1.0) for w in got.values())
+            assert all(w == pytest.approx(BASE) for w in got.values())
 
     def test_dynamic_mode_delegates_per_id(self):
         def query(q, params=None):
@@ -190,9 +201,10 @@ class TestBatchWeightParity:
         proj = types.SimpleNamespace(g=types.SimpleNamespace(query=query))
         # use_dynamic=True cannot batch; it delegates per id (5 queries per
         # operator: props + count + 2 dynamic rels + mitigations). With
-        # msg_alpha=0.0 the dynamic multiplier is 0.5 × 0.5 = 0.25.
+        # msg_alpha=0.0 the dynamic multiplier is 0.5 × 0.5 = 0.25 →
+        # 4.0 base × 0.25 = 1.0.
         got = compute_operator_weights_batch(proj, ["a", "b"], use_dynamic=True)
-        assert got == {"a": pytest.approx(0.25), "b": pytest.approx(0.25)}
+        assert got == {"a": pytest.approx(1.0), "b": pytest.approx(1.0)}
 
 
 # ── 2. `_affected_factors` prices resident operators in ONE batch ──────────
@@ -219,22 +231,30 @@ def _fake_ep_proj(n_operators, *, op_type="IMPL", rating=None,
     weight_queries: list[str] = []
 
     def weight_query(q, params=None):
-        # The weight batch is READ-ONLY (`ro_query`).
-        weight_queries.append(q)
+        # The engine's read path is `ro_query` (#16545), so the batch walks
+        # (`_affected_factors` batches 1-3) and the 3 weight reads all arrive
+        # here; only the weight shapes are counted as weight queries.
         ids = (params or {}).get("ids", [])
         if "coalesce(o.annotator_bias" in q:
+            weight_queries.append(q)
             return _q([[oid, op_type, *rating] for oid in ids])
         if "AND p.is_operator = true" in q:
+            weight_queries.append(q)
             return _q([[oid, input_op_count] for oid in ids])
         if "mitigated_by" in q:
+            weight_queries.append(q)
             return _q([[oid, *m] for oid in ids for m in mitigations])
+        if "RETURN DISTINCT o.id, o.op_type, o.label, o.direction" in q:
+            return _q(list(op_rows))
+        if "RETURN o.id, c.id, r.idx" in q:
+            return _q(list(input_rows))
         return _q([])
 
     def query(q, params=None):
         # The single-form `compute_operator_weight` props/count reads are a
         # DIFFERENT shape (`{id:$id}`, no `IN $ids`): they answer empty here so
         # a revert to the per-operator path cannot silently return the batch
-        # value (the single form's totality guard then answers 1.0).
+        # value (the single form's totality guard then answers the base weight).
         if "RETURN DISTINCT o.id, o.op_type, o.label, o.direction" in q:
             return _q(list(op_rows))
         if "RETURN o.id, c.id, r.idx" in q:
@@ -278,7 +298,7 @@ def test_affected_factors_weight_matches_single_form():
         _single_proj(op_type="NAND", rating=rating, op_targets=1,
                      mitigations=mitigations), "op")
     assert weight == pytest.approx(expected)
-    assert expected != pytest.approx(1.0)
+    assert expected != pytest.approx(BASE)
 
 
 # ── 3. `_record_scenario_overlay` folds Object/Subject from the RECORD ─────

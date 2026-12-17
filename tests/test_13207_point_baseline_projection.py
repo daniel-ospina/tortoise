@@ -110,32 +110,25 @@ def test_an_author_set_prior_reaches_the_record_as_the_complete_triple(armed):
 
 
 def test_a_system_default_point_produces_no_storable_triple(armed):
-    """The outage half: the default token rides the journal but not the row.
+    """An unsourced point stores NO baseline column anywhere.
 
-    A decide part born live carries `baseline_source='system-default'`, which
-    `chk_point_baseline_author_set` refuses. The projection must therefore store
-    NO baseline column for it — while the graph keeps the provision it was born
-    with (the `baseline_system_default` marker is what a rebuild re-derives it
-    from, and is a declared Point property, not a record column).
+    ONTOLOGY v3.47 P1 (#16525): the universal 50% (Beta(1,1)) unsourced default
+    is the ABSENCE of a baseline — the DECIDE_PART_KINDS exception, the
+    `system-default` token and the `baseline_system_default` birth marker are
+    gone. A point created with no credibility therefore carries no baseline
+    triple in the graph, journals none, and binds no record column.
     """
     sdk, log = armed
     point = sdk._create_point("decision", "ship the cache fix or not")
     node = sdk._get_point(point["id"])
-    assert node["baseline_source"] == "system-default"
-    assert node["ep_alpha"] is not None
+    assert node.get("baseline_source") is None
+    assert node.get("baseline_system_default") is None
+    assert node.get("baseline_alpha") is None
 
     snapshot = _last_point_snapshot(log)
-    assert snapshot["baseline_source"] == "system-default"
+    assert snapshot.get("baseline_source") is None
     assert "baseline_alpha" not in snapshot
-    # …and a SNAPSHOT that carries the token binds the triple as explicit NULLs
-    # rather than omitting the columns (an omitted column is one an UPDATE never
-    # touches, so a carried token would leave a stale author triple in the row).
-    # ⛔ Scope: this is the SHAPE rule, not the author-set → inherited transition
-    # — that producer uses the same normalisation from the other side, and it is
-    # exercised by `test_an_inherited_recompute_does_not_red_the_consistency_gate`
-    # (the writer journals the recomputable token, so the row is CLEARED).
-    assert _baseline_columns(snapshot) == {
-        "baseline_source": None, "baseline_alpha": None, "baseline_beta": None}
+    assert _baseline_columns(snapshot) == {}
 
 
 def test_a_rebuild_re_derives_the_ep_pair_from_the_record(armed):
@@ -166,9 +159,6 @@ def test_a_rebuild_re_derives_the_ep_pair_from_the_record(armed):
             "MATCH (n:Point) WHERE n.id IN $ids "
             "REMOVE n.ep_alpha, n.ep_beta, n.baseline_set",
             params={"ids": [author["id"], default["id"]]})
-        sdk._get_proj().g._query(
-            "MATCH (n:Point {id:$id}) REMOVE n.baseline_source",
-            params={"id": default["id"]})
 
     def calibrated(point_id: str) -> bool:
         rows = [r for r in sdk._calibrate_summary() if r["id"] == point_id]
@@ -189,11 +179,11 @@ def test_a_rebuild_re_derives_the_ep_pair_from_the_record(armed):
         restored_author["baseline_beta"])
     assert calibrated(author["id"])
 
+    # v3.47 P1: an unsourced point has no stored baseline to re-derive, so the
+    # hydration leaves it absent (Beta(1,1) universal default is the absence).
     restored_default = sdk._get_point(default["id"])
-    assert restored_default["baseline_source"] == "system-default"
-    assert restored_default.get("ep_alpha") is not None
-    assert restored_default.get("ep_beta") is not None
-    assert calibrated(default["id"])
+    assert restored_default.get("baseline_source") is None
+    assert not calibrated(default["id"])
 
 
 def test_a_record_sourced_rebuild_hydrates_through_the_real_entry_point(armed):
@@ -536,10 +526,9 @@ def test_an_explicit_prior_write_clears_the_birth_marker_in_both_views(armed):
     reproduces the marker the graph had already dropped.
     """
     sdk, log = armed
-    point = sdk._create_point("decision", "ship it or not")
+    point = sdk._create_point("decision", "ship it or not", credibility="high")
     node = sdk._get_point(point["id"])
-    assert node["baseline_source"] == "system-default"
-    assert node["baseline_system_default"] is True
+    assert node["baseline_source"] == BASELINE_SOURCE_SET_BY_AUTHOR
 
     sdk._set_point_baseline(point["id"], 0.6, 0.4)
     node = sdk._get_point(point["id"])
@@ -607,7 +596,9 @@ def test_mitigation_create_and_remitigation_preserve_birth_markers_across_rebuil
     assert check_consistency(str(log.path), sdk._get_proj())["ok"]
 
     # 2. Idempotent re-mitigation must journal the re-stamped markers, not a false clear
-    mit2 = sdk._mitigate_operator(op["id"], "updated mitigation", strength=0.8, credibility="T1")
+    # v3.47 §3.9: idempotency keys on the SAME reason (a distinct reason mints a
+    # new modifier Point), so the update path is reached with the same reason.
+    mit2 = sdk._mitigate_operator(op["id"], "initial mitigation", strength=0.8, credibility="T1")
     assert mit2["id"] == mid
     assert mit2["baseline_system_default"] is True
     assert mit2["credibility"] == "T1"
