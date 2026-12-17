@@ -109,10 +109,20 @@ from tortoise.weights import (
     mitigation_factor_for_strength,
 )
 
-# A plain IMPL operator's base weight is the generic 1.0 (weights.py: no NAND
-# base, no operator-valued target, no dynamic multiplier). Pinned as a literal
-# so the expected decay is unambiguous.
-BASE_WEIGHT = 1.0
+# A plain IMPL operator's base weight is the unified OPERATOR_BASE_WEIGHT, 4.0
+# (ONTOLOGY v3.47; was 1.0 pre-#16545). Pinned as a literal so the expected
+# decay is unambiguous.
+BASE_WEIGHT = 4.0
+
+
+def _modulated(base, strength):
+    """The operator weight after one live mitigation of ``strength``.
+
+    v3.47 P14 scales the declared effect by the modifier Point's own
+    confidence (``m = M ** eps``); an unargued mitigation Point carries the
+    universal 50% confidence, so eps = 0.5.
+    """
+    return base * mitigation_factor_for_strength(strength) ** 0.5
 # The sanctioned mitigation band (weights.py: [0.10, 0.50]).
 SANCTIONED_STRENGTHS = (0.10, 0.30, 0.50)
 
@@ -230,7 +240,7 @@ class TestMitigatedBySurvivesRebuild:
 
             before = compute_operator_weight(sdk._get_proj(), op_id)
             assert before == pytest.approx(
-                BASE_WEIGHT * mitigation_factor_for_strength(strength))
+                _modulated(BASE_WEIGHT, strength))
             assert _all_mitigated_by(sdk), "live write lost the edge"
 
             sdk._get_proj().rebuild_all(events, confirm_destructive=True)
@@ -293,7 +303,7 @@ class TestMitigatedBySurvivesRebuild:
 
             before = compute_operator_weight(sdk._get_proj(), op_id)
             assert before == pytest.approx(
-                BASE_WEIGHT * mitigation_factor_for_strength(0.50)), (
+                _modulated(BASE_WEIGHT, 0.50)), (
                 "live re-mitigation did not take; the test cannot measure replay"
             )
 
@@ -418,7 +428,7 @@ class TestMitigatedBySurvivesRebuild:
             )
             after = compute_operator_weight(sdk._get_proj(), op_id)
             assert after == pytest.approx(
-                BASE_WEIGHT * mitigation_factor_for_strength(0.50))
+                _modulated(BASE_WEIGHT, 0.50))
         finally:
             sdk.close()
 
@@ -776,10 +786,13 @@ class TestDeclaredModulatorSurvivesRebuild:
     decides which DIRECTION the mitigation points.
     """
 
+    # v3.47 P14: the declared modulator is scaled by the mitigation Point's
+    # own confidence (m = M ** eps); a fresh, unargued Point carries the
+    # universal 50% confidence, so eps = 0.5.
     @pytest.mark.parametrize("charge,magnitude,expected", [
-        ("increase", "strong", 2.00),
-        ("decrease", "decisive", 0.10),
-        ("decrease", "moderate", 0.625),
+        ("increase", "strong", 2.00 ** 0.5),
+        ("decrease", "decisive", 0.10 ** 0.5),
+        ("decrease", "moderate", 0.625 ** 0.5),
     ])
     def test_resolved_weight_is_identical_across_rebuild(
             self, tmp_path, charge, magnitude, expected):
@@ -819,7 +832,7 @@ class TestDeclaredModulatorSurvivesRebuild:
             sdk._mitigate_operator(op_id, "same reason", charge="increase",
                                    magnitude="strong")
             before = compute_operator_weight(sdk._get_proj(), op_id)
-            assert before == pytest.approx(BASE_WEIGHT * 2.00)
+            assert before == pytest.approx(BASE_WEIGHT * (2.00 ** 0.5))
 
             sdk._get_proj().rebuild_all(events, confirm_destructive=True)
 
@@ -848,10 +861,10 @@ class TestDeclaredModulatorSurvivesRebuild:
             sdk._mitigate_operator(op_id, "same reason", charge="increase",
                                    magnitude="strong")
             assert compute_operator_weight(sdk._get_proj(), op_id) == \
-                pytest.approx(BASE_WEIGHT * 2.00)
+                pytest.approx(BASE_WEIGHT * (2.00 ** 0.5))
             sdk._mitigate_operator(op_id, "same reason", strength=0.50)
             before = compute_operator_weight(sdk._get_proj(), op_id)
-            assert before == pytest.approx(BASE_WEIGHT * 0.50), (
+            assert before == pytest.approx(_modulated(BASE_WEIGHT, 0.50)), (
                 "the legacy re-assertion did not retract the declared boost")
 
             sdk._get_proj().rebuild_all(events, confirm_destructive=True)

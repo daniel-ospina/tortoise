@@ -98,10 +98,21 @@ def _set_docker_uri(monkeypatch):
 
 
 TIER_MAP = {"T0": (10, 1), "T1": (5, 1), "T2": (3, 1), "T3": (2, 1), "T4": (1.1, 1)}
-# A plain IMPL operator's base weight is the generic 1.0 (weights.py: no NAND
-# base, no operator-valued target, no dynamic multiplier). Pinned rather than
-# re-derived so the expected decay is an unambiguous literal.
-IMPL_BASE_WEIGHT = 1.0
+# A plain IMPL operator's base weight is the unified OPERATOR_BASE_WEIGHT, 4.0
+# (ONTOLOGY v3.47; was 1.0 pre-#16545). Pinned rather than re-derived so the
+# expected decay is an unambiguous literal.
+IMPL_BASE_WEIGHT = 4.0
+
+
+def _modulated(base, strength):
+    """The operator weight after one live mitigation of ``strength``.
+
+    v3.47 P14: the declared effect is scaled smoothly by the modifier Point's
+    own confidence (``m = M ** eps``) and a fresh, unargued mitigation Point
+    carries the universal 50% confidence (eps = 0.5) — not the pre-v3.47
+    ``eps = clamp(2 x confidence, 0, 1)`` that priced 0.5 as full effect.
+    """
+    return base * mitigation_factor_for_strength(strength) ** 0.5
 # Confidence delta the strong (0.50) mitigation must produce downstream
 # (measured ~0.064 on this suite's EP config; threshold is 2x below it).
 STRONG_DELTA_MIN = 0.03
@@ -194,7 +205,7 @@ class TestWeightMovesByDeclaredDecay:
         sdk._mitigate_operator(op_id, f"mitigation at {strength}", strength)
         observed = resolved_weight(sdk, op_id, claim["id"])
 
-        expected = base * mitigation_factor_for_strength(strength)
+        expected = _modulated(base, strength)
         assert observed == pytest.approx(expected), (
             f"resolved w_eff must move by the declared decay: "
             f"w={base}, strength={strength}, expected={expected}, "
@@ -255,7 +266,7 @@ class TestNegativeControl:
 
         sdk._mitigate_operator(op_id, "significant limitation", 0.30)
         w_mitigated = resolved_weight(sdk, op_id, claim["id"])
-        expected = base * mitigation_factor_for_strength(0.30)
+        expected = _modulated(base, 0.30)
         assert w_mitigated == pytest.approx(expected), (
             f"mitigation did not move the weight: expected {expected}, observed {w_mitigated}"
         )
@@ -338,7 +349,7 @@ class TestBatchComposition:
 
         for op_id, (claim_id, strength) in chains.items():
             observed = resolved_weight(sdk, op_id, claim_id)
-            expected = IMPL_BASE_WEIGHT * mitigation_factor_for_strength(strength)
+            expected = _modulated(IMPL_BASE_WEIGHT, strength)
             assert observed == pytest.approx(expected), (
                 f"operator {op_id!r} lost its declared decay in the batch: "
                 f"strength={strength}, expected={expected}, observed={observed}"
@@ -376,22 +387,23 @@ class TestBatchComposition:
 
         observed = resolved_weight(sdk, op_id, claim["id"])
 
-        max_governs = IMPL_BASE_WEIGHT * mitigation_factor_for_strength(0.50)
-        product = IMPL_BASE_WEIGHT * (
-            mitigation_factor_for_strength(0.10)
-            * mitigation_factor_for_strength(0.30)
-            * mitigation_factor_for_strength(0.50)
+        # v3.47 P14: relevance modifiers combine LOG-ADDITIVELY — the product
+        # of each modifier's M ** eps, clamped to [0.1, 2.0] — so same-side
+        # dampeners stack (bounded) instead of the pre-v3.47 max-governs rule.
+        composed = IMPL_BASE_WEIGHT * (
+            (mitigation_factor_for_strength(0.10)
+             * mitigation_factor_for_strength(0.30)
+             * mitigation_factor_for_strength(0.50)) ** 0.5
         )
-        last_wins = IMPL_BASE_WEIGHT * mitigation_factor_for_strength(0.30)
-        assert observed == pytest.approx(max_governs), (
-            f"batch mitigations must compose by the declared max-strength rule: "
-            f"expected {max_governs}, observed {observed} "
-            f"(last-wins would be {last_wins}; product would be {product:.4f})"
+        last_wins = _modulated(IMPL_BASE_WEIGHT, 0.30)
+        assert observed == pytest.approx(composed), (
+            f"batch mitigations must compose by the declared log-additive rule: "
+            f"expected {composed}, observed {observed} "
+            f"(last-wins would be {last_wins})"
         )
-        assert observed != pytest.approx(product)
         assert observed != pytest.approx(last_wins)
-        # Dampened, never refuted: the operator keeps at least half its weight.
-        assert observed >= IMPL_BASE_WEIGHT * 0.5
+        # Dampened, never refuted: the composed factor stays inside the band.
+        assert observed >= IMPL_BASE_WEIGHT * 0.1
 
     def test_batch_mitigations_do_not_nuke_downstream_confidence(self):
         """The failure this clause exists to prevent: a batch nuking EP weights.
@@ -458,7 +470,7 @@ class TestSingleWriterReadOnlyInstrument:
             f"repeated reads disagreed (a second writer raced the instrument): {readings}"
         )
         assert next(iter(readings)) == pytest.approx(
-            IMPL_BASE_WEIGHT * mitigation_factor_for_strength(0.30)
+            _modulated(IMPL_BASE_WEIGHT, 0.30)
         )
 
     def test_legacy_mitigation_without_strength_uses_the_documented_default(self):
@@ -486,7 +498,7 @@ class TestSingleWriterReadOnlyInstrument:
         )
 
         observed = resolved_weight(sdk, op_id, claim["id"])
-        expected = IMPL_BASE_WEIGHT * mitigation_factor_for_strength(MITIGATION_STRENGTH_DEFAULT)
+        expected = _modulated(IMPL_BASE_WEIGHT, MITIGATION_STRENGTH_DEFAULT)
         assert observed == pytest.approx(expected), (
             f"legacy mitigation without strength must use the documented "
             f"default: expected {expected}, observed {observed}"
@@ -544,7 +556,7 @@ class TestRetractionStopsTheDampener:
         mid = sdk._mitigate_operator(
             op_id, "the lift was from a leaked test set", strength=0.5)["id"]
         assert resolved_weight(sdk, op_id, claim["id"]) == pytest.approx(
-            base * mitigation_factor_for_strength(0.5))
+            _modulated(base, 0.5))
 
         sdk._retract_point(mid)
         assert sdk._get_point(mid)["status"] == "retracted"
@@ -624,7 +636,7 @@ class TestRetractionStopsTheDampener:
         base = resolved_weight(sdk, op_id, claim["id"])
         mid = sdk._mitigate_operator(op_id, f"{terminal} mitigation", 0.50)["id"]
         assert resolved_weight(sdk, op_id, claim["id"]) == pytest.approx(
-            base * mitigation_factor_for_strength(0.50))
+            _modulated(base, 0.50))
 
         sdk._get_proj().g.query(
             "MATCH (m:Point {id:$m}) SET m.status = $st",
@@ -645,7 +657,7 @@ class TestRetractionStopsTheDampener:
         base = resolved_weight(sdk, op_id, claim["id"])
         sdk._mitigate_operator(op_id, "legacy invalidated", 0.50)
         assert resolved_weight(sdk, op_id, claim["id"]) == pytest.approx(
-            base * mitigation_factor_for_strength(0.50))
+            _modulated(base, 0.50))
 
         sdk._get_proj().g.query(
             "MATCH (m:Point)-[:mitigated_by]-(:Point {id:$op}) "
@@ -711,7 +723,7 @@ class TestMitigationIsBornCurrent:
         assert again["status"] in ("draft", "live")
         observed = resolved_weight(sdk, op_id, claim["id"])
         assert observed == pytest.approx(
-            base * mitigation_factor_for_strength(0.30)), (
+            _modulated(base, 0.30)), (
             f"re-mitigating after a retraction dampened nothing: base={base}, "
             f"observed={observed}"
         )
@@ -842,11 +854,11 @@ class TestTheRetractionIsDurableOnEveryRoute:
         assert len(rows) == 1, rows
         mid = rows[0][0]
         assert compute_operator_weight(proj, op_id) == pytest.approx(
-            mitigation_factor_for_strength(0.50))
+            _modulated(IMPL_BASE_WEIGHT, 0.50))
 
         sdk._retract_point(mid)
         assert sdk._get_point(mid)["status"] == "retracted"
-        assert compute_operator_weight(proj, op_id) == pytest.approx(1.0)
+        assert compute_operator_weight(proj, op_id) == pytest.approx(IMPL_BASE_WEIGHT)
 
         second = sdk._ingest(_ingest_mitigation_bundle())
         assert second["ids"]["connections"] == [op_id], (
@@ -861,7 +873,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
         assert rows_after[0][1] == "retracted", (
             f"a redelivery revived a withdrawn mitigation: {rows_after}")
         after = compute_operator_weight(proj, op_id)
-        assert after == pytest.approx(1.0), (
+        assert after == pytest.approx(IMPL_BASE_WEIGHT), (
             "a crash-retry reinstated a retraction a human made: "
             f"undamped=1.0, after redelivery={after}")
         assert second["warnings"] == [], second["warnings"]
@@ -908,13 +920,13 @@ class TestTheRetractionIsDurableOnEveryRoute:
         rows = _ingest_mitigation_rows(sdk, op_id)
         assert [(r[0], r[2]) for r in rows] == [(legacy_id, None)], rows
         assert compute_operator_weight(proj, op_id) == pytest.approx(
-            mitigation_factor_for_strength(MITIGATION_STRENGTH_DEFAULT)), (
+            _modulated(IMPL_BASE_WEIGHT, MITIGATION_STRENGTH_DEFAULT)), (
             "the dampener must price the strength-less mitigation at the "
             "documented default — that reading is what makes 0.30 its "
             "assertion")
 
         sdk._retract_point(legacy_id)
-        assert compute_operator_weight(proj, op_id) == pytest.approx(1.0)
+        assert compute_operator_weight(proj, op_id) == pytest.approx(IMPL_BASE_WEIGHT)
 
         sdk._ingest(_ingest_mitigation_bundle(
             strength=MITIGATION_STRENGTH_DEFAULT, reason=reason))
@@ -925,7 +937,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
         assert rows_after[0][0] == legacy_id
         assert rows_after[0][1] == "retracted", (
             f"a redelivery revived a withdrawn mitigation: {rows_after}")
-        assert compute_operator_weight(proj, op_id) == pytest.approx(1.0), (
+        assert compute_operator_weight(proj, op_id) == pytest.approx(IMPL_BASE_WEIGHT), (
             "a redelivery reinstated a retraction on a legacy mitigation")
 
     def test_hosted_commit_re_assertion_reaches_the_mitigation_writer(self):
@@ -965,7 +977,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
             sdk._get_proj(), sdk, new_ops,
             point_content_by_id=lambda _pid: "a clean re-run reproduced the lift")
         damped = resolved_weight(sdk, op_id, claim["id"])
-        assert damped == pytest.approx(base * mitigation_factor_for_strength(0.30)), (
+        assert damped == pytest.approx(_modulated(base, 0.30)), (
             "the hosted commit dropped the re-asserted mitigation: "
             f"base={base}, after re-assertion={damped}")
         assert sdk._get_point(mid)["status"] == "retracted", (
@@ -993,7 +1005,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
             op_id, "a clean re-run reproduced the lift", 0.30)["id"]
         assert second != first
         assert resolved_weight(sdk, op_id, claim["id"]) == pytest.approx(
-            base * mitigation_factor_for_strength(0.30)), "the live mitigation must price"
+            _modulated(base, 0.30)), "the live mitigation must price"
 
         blocks = assemble_why_blocks(sdk._get_proj(), [claim["id"]])
         chain = blocks.get(claim["id"], {}).get("support_chain") or []
@@ -1050,9 +1062,9 @@ class TestTheRetractionIsDurableOnEveryRoute:
         proj = sdk._get_proj()
         mid = _ingest_mitigation_rows(sdk, op_id)[0][0]
         assert compute_operator_weight(proj, op_id) == pytest.approx(
-            mitigation_factor_for_strength(0.50))
+            _modulated(IMPL_BASE_WEIGHT, 0.50))
         sdk._retract_point(mid)
-        assert compute_operator_weight(proj, op_id) == pytest.approx(1.0)
+        assert compute_operator_weight(proj, op_id) == pytest.approx(IMPL_BASE_WEIGHT)
 
         second = sdk._ingest(_ingest_mitigation_bundle(
             strength=0.30, reason="the audit found p1 reliable after all"))
@@ -1064,7 +1076,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
         live = [r for r in rows if r[1] == "live"]
         assert len(live) == 1, rows
         assert compute_operator_weight(proj, op_id) == pytest.approx(
-            mitigation_factor_for_strength(0.30)), (
+            _modulated(IMPL_BASE_WEIGHT, 0.30)), (
             "the new bundle's mitigation never priced the operator")
         assert any(w.startswith("mitigation_strength_change:") and w.endswith("->0.3")
                    for w in second["warnings"]), (
@@ -1112,7 +1124,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
         assert len(rows) == 1, rows
         mid = rows[0][0]
         assert resolved_weight(sdk, op_id, claim["id"]) == pytest.approx(
-            base * mitigation_factor_for_strength(0.50))
+            _modulated(base, 0.50))
 
         sdk._retract_point(mid)
         assert resolved_weight(sdk, op_id, claim["id"]) == pytest.approx(base)
@@ -1137,7 +1149,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
         land(_mitigates_payload(src["id"], claim["id"], 0.30))
         assert len(mitigation_rows()) == 2, mitigation_rows()
         assert resolved_weight(sdk, op_id, claim["id"]) == pytest.approx(
-            base * mitigation_factor_for_strength(0.30)), (
+            _modulated(base, 0.30)), (
             "the re-assertion's mitigation never priced the operator")
 
     def test_why_tradeoffs_leg_hides_a_withdrawn_mitigation(self):
