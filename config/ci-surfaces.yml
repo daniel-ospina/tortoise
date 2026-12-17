@@ -4359,6 +4359,7 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_14936_semantics_decision1.py
   - test_15664_kind_identity.py
   - test_15674_legacy_uses.py
   - test_15674_relation_rules.py

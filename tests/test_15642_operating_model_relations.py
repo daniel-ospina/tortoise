@@ -66,12 +66,14 @@ def test_the_closed_vocabulary_carries_the_three_and_nothing_was_reshaped():
     """A PARTIAL addition is worse than none: the three must be in the closed set,
     and no existing meaning may be dropped or merged to make room."""
     assert set(NEW_RELATIONS) <= SEMANTICS_VALUES
-    # 13 → 16, and every pre-#15642 value survives.
-    assert len(SEMANTICS_VALUES) == 16, sorted(SEMANTICS_VALUES)
+    # 13 → 16 (#15642) → 18 (#14936 Decision 1: authoredBy, participatesIn),
+    # and every pre-#15642 value survives.
+    assert len(SEMANTICS_VALUES) == 18, sorted(SEMANTICS_VALUES)
     assert {
-        "addresses", "causes", "dependsOn", "hasPart", "managedBy",
-        "mutuallyExclusive", "mutuallySupportive", "ownedBy", "produces",
-        "refutes", "related", "supports", "transacts",
+        "addresses", "authoredBy", "causes", "dependsOn", "hasPart",
+        "managedBy", "mutuallyExclusive", "mutuallySupportive", "ownedBy",
+        "participatesIn", "produces", "refutes", "related", "supports",
+        "transacts",
     } <= SEMANTICS_VALUES
     # A value cannot be added without stating the direction it records, nor
     # without saying what it MEANS — the two maps are pinned equal to the set.

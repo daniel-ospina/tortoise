@@ -182,7 +182,9 @@ _FALLBACK_SEMANTICS = {"addresses", "supports", "refutes", "mutuallySupportive",
                        # #15767 tracks REMOVING this hand-synced duplicate; how
                        # (derive it, or make an unknown label refuse loudly) is
                        # undecided there.
-                       "access", "realises", "serves"}
+                       "access", "realises", "serves",
+                       # #14936 (Owner Decision 1, 2026-12-16): promoted structural gaps.
+                       "authoredBy", "participatesIn"}
 try:
     from tortoise.ep import MECHANISM_REL_TYPES as _SHIPPED_OP_TYPES
     from tortoise.pack_registry import SEMANTICS_VALUES as _SHIPPED_SEMANTICS
@@ -1863,9 +1865,10 @@ DIRECTION_ALIASES = {"unidirectional": "->", "bidirectional": "<->"}
 #: de-duplication of the table is tracked on #15767; the `DIRECTIONS` `except` leg
 #: further down is still ungraded and says so at its own definition.
 FALLBACK_SEMANTICS_DIRECTIONS = {
-    "addresses": "->", "causes": "->", "dependsOn": "->", "managedBy": "->",
-    "ownedBy": "->", "produces": "<-", "refutes": "->", "supports": "->",
-    "hasPart": "<->", "mutuallyExclusive": "<->", "mutuallySupportive": "<->",
+    "addresses": "->", "causes": "->", "dependsOn": "<-", "managedBy": "->",
+    "ownedBy": "->", "authoredBy": "->", "participatesIn": "->",
+    "produces": "<-", "refutes": "->", "supports": "->",
+    "hasPart": "<-", "mutuallyExclusive": "<->", "mutuallySupportive": "<->",
     "related": "-", "transacts": "-",
     # #15642 — all three run `->` (source → target: the concrete thing realises
     # the capability, the PROVIDER serves the CONSUMER, the doer accesses the

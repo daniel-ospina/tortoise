@@ -787,7 +787,7 @@ class _DeclaringRegistry:
 
 
 DIRECTION_ROWS = (
-    # `splitsInto` is not a meaning: its ROW declares `hasPart`, ruled `<->`.
+    # `splitsInto` is not a meaning: its ROW declares `hasPart`, ruled `<-`.
     {"predicate": "splitsInto", "mechanism": "IMPL", "semantics": "hasPart",
      "pack": "testpack"},
     # `settlesInto` → `related`, ruled `-` (the connection exists, NO confidence
@@ -826,7 +826,7 @@ def test_a_pack_declared_meaning_fixes_the_direction_the_leg_writes():
     ``_mechanism_for`` reads and ``relation_write_paths`` vetoes on, i.e. the row
     that made the write licensed in the first place, and its MEANING was dropped
     before the direction was chosen. Measured on the shipped catalog before the
-    fix: ``partOf`` (``semantics: hasPart``, ruled ``<->``) and ``competesWith``
+    fix: ``partOf`` (``semantics: hasPart``, ruled ``<-``) and ``competesWith``
     (``opposes`` → ``mutuallyExclusive``, ``<->``) wrote ``->``; ``protects`` /
     ``marks`` (``related``) and ``funds`` (``transacts``) wrote ``->`` where the
     ruling is ``-``. ``live.direction_flows`` reads those tokens back unchanged,

@@ -10886,6 +10886,16 @@ def _apply_one(points: dict[str, dict], ev: dict,
         # raised TypeError (unhashable) in the index op below.
         if not isinstance(p.get("id"), str):
             return
+        # #16467: a snapshot carrying a legacy snake_case kind alias must not
+        # persist it as an open-set Point property. Drop the alias without
+        # mapping it — only state patches accept the raw alias (#16191 pin) —
+        # so the journal fold matches the shared writer (`_upsert_point_props`)
+        # and a live clear cannot be resurrected on rebuild.
+        from tortoise.skos_kind_resolver import kind_alias_spellings
+
+        _kind_aliases = kind_alias_spellings()
+        if any(_ka in p for _ka in _kind_aliases):
+            p = {k: v for k, v in p.items() if k not in _kind_aliases}
         # Phase 1 stop-writes: strip context from v2+ events (#49)
         if ev.get("projection_version", 0) >= 2:
             p.pop("context", None)
