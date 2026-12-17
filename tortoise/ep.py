@@ -4341,6 +4341,7 @@ class TortoiseEP:
         resolved: set[str] = set()
         participating: set[str] = set()
         participant_labels: list[str] = []
+        overlay_labels: set[str] = set()
         remaining = list(dict.fromkeys(ids))
         if not remaining:
             self._participant_labels = participant_labels
@@ -4366,7 +4367,6 @@ class TortoiseEP:
             if label_had_participant:
                 participant_labels.append(_label)
             remaining = [cid for cid in remaining if cid not in resolved]
-        self._participant_labels = participant_labels
         # #16404: hydrate any scope id missing from the FalkorDB cache from the
         # read-only truth-store overlay (record-first / evicted nodes).
         overlay = getattr(self, "_scenario_overlay", None)
@@ -4377,7 +4377,8 @@ class TortoiseEP:
                 props = ov_nodes.get(cid)
                 if not isinstance(props, dict):
                     continue
-                if (ov_labels.get(cid) or "Point") not in EPISTEMIC_LABELS:
+                _lbl = ov_labels.get(cid) or "Point"
+                if _lbl not in EPISTEMIC_LABELS:
                     continue
                 resolved.add(cid)
                 iso = props.get("is_operator")
@@ -4388,6 +4389,17 @@ class TortoiseEP:
                     stage_slot=props.get("pipelineSlot"))
                 if not operator_shaped and not ending:
                     participating.add(cid)
+                    # #16586 review P3: the label sweep above cannot see an
+                    # overlay-only participant (it is absent from FalkorDB), so
+                    # record its label HERE — `present_labels` is captured
+                    # after hydration, or an overlay-only interior would prune
+                    # every Batch 1/3 factor sweep.
+                    overlay_labels.add(_lbl)
+        participant_labels = [
+            _label for _label in EPISTEMIC_LABELS
+            if _label in participant_labels or _label in overlay_labels
+        ]
+        self._participant_labels = participant_labels
         return participating, resolved
 
     def _read_committed_beliefs(self, node_ids: list[str]

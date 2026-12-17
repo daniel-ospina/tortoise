@@ -321,7 +321,7 @@ migration candidates: `tortoise/projection/__init__.py` loops over `("db.idx.ful
 as a `plain` READ — the one direction a verdict flips. Both of its un-folded spellings classify
 `ddl`, which is what showed the loss was in the folding and not in the DDL arm. They are not
 "probably fine" — they are exactly the sites a flip would have to re-derive by
-hand, so they are counted and named rather than classified by guesswork. 387 further sites
+hand, so they are counted and named rather than classified by guesswork. 389 further sites
 are **partial**: the literal half carries the shape (e.g.
 `"MATCH (op:Point)-[:" + safe_rel + "]->(t)"` is an adjacency read) and the digest shows `{}`/`???`
 where the folded part was.
@@ -1319,7 +1319,9 @@ remain outside the static count, as tracked in #16039.
 <!-- cypher-inventory:shape_unresolved_unresolved = 106 -->
 <!-- cypher-inventory:non_cypher_door_calls = 340 -->
 <!-- cypher-inventory:ast_door_calls = 1881 -->
-<!-- cypher-inventory:partial = 387 -->
+⛔ **MERGE RESOLUTION (`#16586` × `origin/main` `524e29f339`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree, never from either side's markers.** `partial` moves 387→**389**: the two label-interpolated reads `tortoise/sdk.py::TortoiseSDK._rank_options` now builds for the resident menu metadata (`MATCH (n:{_lbl}) …`) and the draft choice-set virtual-NAND projection (`MATCH (x:{_lbl}) …`) replace unlabelled scans and carry a `{}` folding marker. `sites` **1541**, `files` **115**, `files_scanned` **366**, `unresolved` **106**, `candidates`/`shape_plain_read` **690**, `shape_plain` **997** (read **690** / write **307**), `shape_adjacency` **383** (260/123), `shape_ep` **30** (19/11), `shape_ddl` **17**, `shape_traversal` **6**, `shape_fulltext` **2**, `non_cypher_door_calls` **340** and `ast_door_calls` **1881** (= 1541 + 340) hold. Re-measured by the tool at this head (**25 pinned counts match**).
+
+<!-- cypher-inventory:partial = 389 -->
 
 **Re-cut by PR #16565 (#16529, bounded async write-embedding queue + HTTP embed server) — TWO scanned product modules, no new statement site.** `files_scanned` 363→**365**; the deferred landing's statement is built in `tortoise/embed_write_queue.py::apply_deferred_embedding` and issued through `tortoise/vector_write.py::_embedding_door` (the module's single `store.query(` door, which keeps the `sdk_privatise` untyped-receiver ratchet flat at 12074), so the one door site's statement is now built by the caller and re-classifies ONE `plain` WRITE → `unresolved`: `sites` **1511**, `files` **114**, `shape_plain` 974→**973** (read **673**, write 301→**300**), `unresolved` / `shape_unresolved` / `shape_unresolved_unresolved` 108→**109**, `partial` 380→**379**, `ast_door_calls` **1840** (= 1511 + 329 non-Cypher). Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**).
 **Re-cut by PR #16552's review-P2 fix — TWO `adjacency` WRITEs, no other shape moves.** The retraction half of the journaled about* link carrier adds `session_link.unlink_entity` (the live DELETE) and `FalkorProjection._fold_entity_linked_reason`'s `op="unlink"` DELETE leg, both edge-pattern statements (`shape_adjacency` 371→**373**, `shape_adjacency_write` 121→**123**), so `sites` 1509→**1511**, `ast_door_calls` 1838→**1840** (= 1511 + unchanged 329 non-Cypher) and `partial` 378→**380** (both statements interpolate a label/type); `plain` **974**, `candidates` **673**, `unresolved` **108**, `files` **114**, `files_scanned` **363** and `non_cypher_door_calls` **329** are unchanged. Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**).

@@ -1161,6 +1161,49 @@ def test_a_failed_read_recovers_to_its_own_savepoint(monkeypatch):
         f"the failed read leaked its savepoint: {sqls!r}")
 
 
+def test_record_journal_rows_caller_cursor_takes_the_same_savepoint():
+    """A borrowed `(conn, cur)` read is guarded by the read's SAVEPOINT (P3).
+
+    `record_journal_rows(cur=…)` used the caller's cursor directly, so a failed
+    SELECT poisoned the shared `_truth_snapshot_scope` transaction (`25P02`)
+    instead of rolling back to the read's own savepoint, unlike the
+    owned-connection arm. Both directions are pinned: the walk runs inside
+    `SAVEPOINT … ROLLBACK TO SAVEPOINT … RELEASE SAVEPOINT`, and a failed page
+    read still leaves the caller's transaction open and usable.
+    """
+    conn = _FakeRecord(rows=[])
+    cur = conn.cursor()
+    orig_execute = cur.execute
+
+    def _execute(sql, params=None):
+        orig_execute(sql, params)
+        if sql.startswith("SELECT seq, event_id, type, payload"):
+            raise RuntimeError("the journal read failed")
+
+    cur.execute = _execute
+    with pytest.raises(RuntimeError, match="journal read failed"):
+        er.record_journal_rows(conn, org_id="o", graph_id="g",
+                               types=["ChoiceSetDeclared"], cur=cur)
+    assert conn.rolled_back == 0, (
+        f"a failed caller-cursor read ended the caller's transaction: "
+        f"{conn.statements!r}")
+    sqls = [sql for sql, _params in conn.statements]
+    assert sqls[0].startswith("SAVEPOINT "), (
+        f"the borrowed-cursor read must open inside a savepoint first: {sqls!r}")
+    assert any(s.startswith("ROLLBACK TO SAVEPOINT ") for s in sqls), (
+        f"the failed borrowed-cursor read left the transaction ABORTED (25P02): "
+        f"{sqls!r}")
+    assert any(s.startswith("RELEASE SAVEPOINT ") for s in sqls), (
+        f"the failed borrowed-cursor read leaked its savepoint: {sqls!r}")
+    opened = next(i for i, s in enumerate(sqls) if s.startswith("SAVEPOINT "))
+    read = next(i for i, s in enumerate(sqls)
+                if s.startswith("SELECT seq, event_id, type, payload"))
+    closed = next(i for i, s in enumerate(sqls)
+                  if s.startswith("ROLLBACK TO SAVEPOINT "))
+    assert opened < read < closed, (
+        f"the borrowed-cursor read must run INSIDE the savepoint: {sqls!r}")
+
+
 def test_an_autocommit_connection_is_refused_by_name():
     """`25P01` by driver error is not a diagnosis; a refusal is (P3).
 

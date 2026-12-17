@@ -157,6 +157,12 @@ def test_rank_options_reuses_scoped_pg_connection_for_choice_set_journal(
                 self._rows: list = []
                 self._one = None
 
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
             def execute(self, sql, params=None):
                 norm = " ".join(sql.split())
                 executed_sql.append(norm)
