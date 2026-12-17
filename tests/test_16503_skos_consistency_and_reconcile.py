@@ -3054,3 +3054,115 @@ def test_consistency_skos_deferred_tag_for_recreated_entity_retries_edge(tmp_pat
         _assert_parity("rebuild")
     finally:
         proj.close()
+
+
+def test_consistency_skos_inline_tag_before_delete_recreate_dropped(tmp_path):
+    """#16580 re-review round 15: an EntityTagged whose Concept already exists
+    before a Point delete must be dropped at the delete even when the Point is
+    re-created afterwards (all engines agree on 0 edges)."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "inline-tag-before-delete-recreate")
+
+    later = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "later-r15")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "ConceptCreated", "id": later, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "later-r15",
+         "pref_label": "Later", "origin": "runtime", "status": "live"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement", "status": "live"}},
+        {"type": "EntityTagged", "entity_label": "Point", "entity_id": "p1",
+         "concept_id": later},
+        {"type": "EntityMutated", "op": "delete", "id": "p1", "label": "Point"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "b", "pointKind": "statement", "status": "live"}},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        assert proj.g.query(
+            "MATCH ()-[r:TAGGED]->(:Concept) RETURN count(r)"
+        ).result_set == [[0]], label
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()
+
+
+def test_consistency_skos_pending_untag_kept_with_pending_tag(tmp_path):
+    """#16580 re-review round 15: a deferred EntityUntagged must not be
+    dropped as a no-op while an earlier EntityTagged for the same entity is
+    still pending; both retry in seq order and cancel out."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "pending-untag-kept")
+
+    later = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "later-r15b")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement", "status": "live"}},
+        {"type": "EntityMutated", "op": "delete", "id": "p1", "label": "Point"},
+        {"type": "EntityTagged", "entity_label": "Point", "entity_id": "p1",
+         "concept_id": later},
+        {"type": "EntityUntagged", "entity_label": "Point", "entity_id": "p1",
+         "concept_id": later},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "b", "pointKind": "statement", "status": "live"}},
+        {"type": "ConceptCreated", "id": later, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "later-r15b",
+         "pref_label": "Later", "origin": "runtime", "status": "live"},
+        {"type": "PointRevised", "point": {
+            "id": "p1", "content": "c", "pointKind": "statement", "status": "live"}},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        assert proj.g.query(
+            "MATCH ()-[r:TAGGED]->(:Concept) RETURN count(r)"
+        ).result_set == [[0]], label
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()

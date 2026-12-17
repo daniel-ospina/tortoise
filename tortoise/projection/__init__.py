@@ -15759,9 +15759,16 @@ class FalkorProjection(
                     logger.exception(
                         "rebuild: pending %s fold failed", _dkind)
                     continue
-                if (_dm == 0 and _dr == "absent"
-                        and _dkind != "EntityUntagged"):
-                    _keep.append((_dseq, _dkind, _dev))
+                if _dm == 0 and _dr == "absent":
+                    if _dkind == "EntityUntagged":
+                        if any(
+                            _k[1] == "EntityTagged" and _k[0] < _dseq
+                            and _pending_skos_key(self._norm(_k[2])) == entity_key
+                            for _k in _keep
+                        ):
+                            _keep.append((_dseq, _dkind, _dev))
+                    else:
+                        _keep.append((_dseq, _dkind, _dev))
             deferred_concept_links[:] = _keep
             if not any(_pending_skos_key(self._norm(_dev)) == entity_key
                        for _dseq, _dkind, _dev in deferred_concept_links):
@@ -21014,6 +21021,18 @@ class FalkorProjection(
                     if not (_e[1] == _sd_id
                             and (_sd_lbl is None or _e[0] == _sd_lbl))
                 }
+                if _sd_lbl is None or _sd_lbl not in _CANONICAL_ENTITY_LABELS:
+                    self.g.query(
+                        "MATCH (e)-[r:TAGGED]->(:Concept) WHERE e.id=$id "
+                        "DELETE r",
+                        params={"id": _sd_id},
+                    )
+                else:
+                    self.g.query(
+                        f"MATCH (e:{_sd_lbl} {{id:$id}})-[r:TAGGED]->(:Concept) "
+                        "DELETE r",
+                        params={"id": _sd_id},
+                    )
                 continue
             if _kind == "mint_concepts":
                 for _rec in _tev:

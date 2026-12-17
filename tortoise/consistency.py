@@ -5805,9 +5805,16 @@ def recover_from_log(events_dir: str, projection) -> dict:
                             else None
                         ),
                     )
-                elif (_dm == 0 and _dr == "absent"
-                        and _dkind != "EntityUntagged"):
-                    _keep.append((_dseq, _dkind, _dev))
+                elif _dm == 0 and _dr == "absent":
+                    if _dkind == "EntityUntagged":
+                        if any(
+                            _k[1] == "EntityTagged" and _k[0] < _dseq
+                            and _pending_skos_key(_k[2]) == entity_key
+                            for _k in _keep
+                        ):
+                            _keep.append((_dseq, _dkind, _dev))
+                    else:
+                        _keep.append((_dseq, _dkind, _dev))
                 else:
                     applied += 1
             deferred_concept_links[:] = _keep
