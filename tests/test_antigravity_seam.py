@@ -1666,7 +1666,7 @@ def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
     # wire — the hook's own invocation path (W-7: never a raw path).
     import urllib.request as _urllib
 
-    sent_probe: dict = {}
+    sent_probes: list[dict] = []
 
     class _FakeResp:
         status = 200
@@ -1682,7 +1682,7 @@ def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
                     b'"2026-01-01T00:00:00Z"}')
 
     def _capture_urlopen(req, timeout=15):
-        sent_probe.update(json.loads(req.data.decode("utf-8")))
+        sent_probes.append(json.loads(req.data.decode("utf-8")))
         return _FakeResp()
 
     monkeypatch.setattr(_urllib, "urlopen", _capture_urlopen)
@@ -1690,6 +1690,7 @@ def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
         SimpleNamespace(harness="antigravity", scope="workspace",
                         dir=str(repo)),
         api_key="k", api_url="https://api.example") == 0
+    sent_probe = sent_probes[0]
     assert sent_probe["harness"] == "antigravity", sent_probe
     assert sent_probe["scope"] == "workspace", sent_probe
     assert ws_id.match(sent_probe["workspace_id"]), sent_probe
