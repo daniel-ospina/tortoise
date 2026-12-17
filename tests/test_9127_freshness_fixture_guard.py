@@ -35,13 +35,25 @@ ISO_INSTANT_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
 ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 #: Cheap textual prefilter: only a literal instant/basis call-site can violate.
 _PREFILTER_RE = re.compile(
-    r"(?:measured_at|graph_storage_measured_at|gauge_measured_at|"
-    r"last_served_at|last_read_at)\s*=\s*[\"'][^\"']*\d{4}-\d{2}-\d{2}T"
+    r"[\"']?(?:measured_at|graph_storage_measured_at|gauge_measured_at|"
+    r"last_served_at|last_read_at)[\"']?\s*[:=]\s*[\"'][^\"']*\d{4}-\d{2}-\d{2}T"
 )
 #: Call-shaped, so a comment or docstring mention of the function is skipped.
 _RENDER_CALL_RE = re.compile(
     r"\.(?:render_refreshed_manifest|refresh_durations)\s*\("
 )
+#: Calls that hand `measured_at` over POSITIONALLY (index is 0-based).
+_POSITIONAL_CALL_RE = re.compile(r"(?:_failed_reading|MeterReading)\s*\(")
+#: The positional slot each of those carries `measured_at` in.
+POSITIONAL_MEASURED_AT_INDEX = {
+    "MeterReading": 1,       # (used, measured_at, estimated, …)
+    "_failed_reading": 3,    # (graph_name, samples, repeats, measured_at, error)
+}
+CONTAINER_MEASURED_AT_KEYS = frozenset({
+    "measured_at",
+    "gauge_measured_at",
+    "graph_storage_measured_at",
+})
 
 #: Fields a freshness bound reads. A literal here ages out of the bound.
 FRESHNESS_KEYWORDS = frozenset({
@@ -87,20 +99,46 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
         tree = ast.parse(source)
     found: list[str] = []
 
-    # Rule 1 — a freshness-bound field handed a literal ISO instant.
+    # Rule 1 — a freshness-bound field handed a literal ISO instant: keyword,
+    # dict-key, or a known positional slot. A keyword-only check missed the
+    # positional `_failed_reading(...)` and the `{"measured_at": …}` dicts this
+    # PR itself migrated (review P2-1).
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        for kw in node.keywords:
-            if kw.arg not in FRESHNESS_KEYWORDS:
-                continue
-            value = _literal_str(kw.value)
-            if value and ISO_INSTANT_RE.search(value):
-                found.append(
-                    f"{filename}:{node.lineno}: `{kw.arg}={value!r}` is a literal "
-                    "ISO instant in a freshness-bound field — a calendar bomb that "
-                    "expires the fixture with no code change (#9127). Derive it "
-                    "from the clock via `tests/_freshness.py`.")
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg not in FRESHNESS_KEYWORDS:
+                    continue
+                value = _literal_str(kw.value)
+                if value and ISO_INSTANT_RE.search(value):
+                    found.append(
+                        f"{filename}:{node.lineno}: `{kw.arg}={value!r}` is a literal "
+                        "ISO instant in a freshness-bound field — a calendar bomb that "
+                        "expires the fixture with no code change (#9127). Derive it "
+                        "from the clock via `tests/_freshness.py`.")
+            index = POSITIONAL_MEASURED_AT_INDEX.get(_call_name(node.func) or "")
+            if index is not None and len(node.args) > index:
+                value = _literal_str(node.args[index])
+                if value and ISO_INSTANT_RE.search(value):
+                    found.append(
+                        f"{filename}:{node.lineno}: `{_call_name(node.func)}` "
+                        f"positional arg {index} is a literal ISO instant "
+                        f"({value!r}) in a freshness-bound field — a calendar bomb "
+                        "that expires the fixture with no code change (#9127). "
+                        "Derive it from the clock via `tests/_freshness.py`.")
+        elif isinstance(node, ast.Dict):
+            for key, value_node in zip(node.keys, node.values, strict=True):
+                if not isinstance(key, ast.Constant):
+                    continue
+                if key.value not in FRESHNESS_KEYWORDS:
+                    continue
+                value = _literal_str(value_node)
+                if value and ISO_INSTANT_RE.search(value):
+                    found.append(
+                        f"{filename}:{node.lineno}: dict key `{key.value}` is a "
+                        f"literal ISO instant ({value!r}) in a freshness-bound "
+                        "field — a calendar bomb that expires the fixture with no "
+                        "code change (#9127). Derive it from the clock via "
+                        "`tests/_freshness.py`.")
 
     # Rules 2 and 3 — manifest renders that age or collide with committed data.
     for fn in ast.walk(tree):
@@ -165,7 +203,14 @@ def _test_files() -> list[Path]:
         if not path.name.startswith("test_") or path.resolve() == me:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if _RENDER_CALL_RE.search(text) or _PREFILTER_RE.search(text):
+        if (
+            _RENDER_CALL_RE.search(text)
+            or _PREFILTER_RE.search(text)
+            or (
+                _POSITIONAL_CALL_RE.search(text)
+                and ISO_INSTANT_RE.search(text)
+            )
+        ):
             candidates.append(path)
     return candidates
 
@@ -190,17 +235,34 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
         "def test_x():\n"
         "    record_graph_storage_reading(org, measured_at='2026-12-17T00:00:00Z')\n"
     )
+    bad_dict = (
+        "def test_d():\n"
+        "    return {'measured_at': '2026-12-17T00:00:00Z'}\n"
+    )
+    bad_positional = (
+        "def test_p():\n"
+        "    return _failed_reading('g', 100, 1, '2026-12-17T00:00:00Z', 'err')\n"
+        "def test_q():\n"
+        "    return MeterReading(1.0, '2026-12-17T00:00:00Z')\n"
+    )
     bad_integrity = (
         "from datetime import UTC, datetime\n"
         "def test_y():\n"
         "    text, _ = ci_timing.render_refreshed_manifest(before, {}, '2026-09-28T00:00:00Z')\n"
         "    assert ci_timing.integrity_problems(text) == []\n"
     )
-    bad_committed = (
+    bad_committed_stamp_only = (
         "def test_z():\n"
         "    text = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
         "    new, _ = ci_timing.render_refreshed_manifest(\n"
         "        text, {}, '2026-11-09T00:00:00Z',\n"
+        "        sample_label=f'ci-timing top-15 {sweep_date} (run 1)')\n"
+    )
+    bad_committed_label_only = (
+        "def test_l():\n"
+        "    text = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
+        "    new, _ = ci_timing.render_refreshed_manifest(\n"
+        "        text, {}, fresh_utc_z(),\n"
         "        sample_label='ci-timing junit-census+top-15 2026-11-09 (run 1)')\n"
     )
     good = (
@@ -222,7 +284,11 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
     )
 
     assert violations_in_source(bad_freshness)
+    assert violations_in_source(bad_dict)
+    assert violations_in_source(bad_positional)
     assert violations_in_source(bad_integrity)
-    assert violations_in_source(bad_committed)
+    # Each committed-map arm independently: a stamp-only and a label-only shape.
+    assert violations_in_source(bad_committed_stamp_only)
+    assert violations_in_source(bad_committed_label_only)
     assert violations_in_source(good) == []
     assert violations_in_source(synthetic_parse_input) == []

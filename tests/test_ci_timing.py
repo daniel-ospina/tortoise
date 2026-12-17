@@ -15,7 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -7430,18 +7430,27 @@ _BASIS_LABEL_RE = re.compile(
 
 
 def _next_sweep_date(text: str) -> tuple[str, str]:
-    """A sweep stamp + basis label STRICTLY NEWER than every basis `text` cites.
+    """A sweep stamp + basis label ONE DAY past the newest basis `text` cites.
 
     Derived from the committed map, never a hard-coded calendar date: a fixed
     date collides with a row's real basis once a weekly sweep reaches it, which
-    reddens the guard on a healthy map (#11602). A year past the newest committed
-    basis can never collide (#9127).
+    reddens the guard on a healthy map (#11602).
+
+    ⛔ ONE DAY past the newest committed basis DATE, not `year + 1` (#9127 review
+    P2-2): a stamp a year ahead is RED at the writers' own freshness gate
+    (`ci_manifest.FUTURE_TOLERANCE` is one day — "a capture date from the future
+    is not a measurement"). A real sweep has already written a date <= now, so
+    +1 day is at most one day ahead (inside tolerance) and cannot equal any row's
+    basis date — both properties hold on every future calendar day.
     """
-    bases = _BASIS_LABEL_RE.findall(text)
-    year = max((int(b.rsplit(" ", 1)[-1][:4]) for b in bases),
-               default=datetime.now(UTC).year) + 1
-    return (f"{year}-01-02T00:00:00Z",
-            f"ci-timing junit-census+top-15 {year}-01-01 (run 41379999999)")
+    newest = max(
+        (b.rsplit(" ", 1)[-1] for b in _BASIS_LABEL_RE.findall(text)),
+        default=datetime.now(UTC).date().isoformat(),
+    )
+    sweep_date = (datetime.strptime(newest, "%Y-%m-%d").date()
+                  + timedelta(days=1)).isoformat()
+    return (f"{sweep_date}T00:00:00Z",
+            f"ci-timing junit-census+top-15 {sweep_date} (run 41379999999)")
 
 
 def _durations_row_note(text: str, key: str) -> str:
@@ -7522,6 +7531,26 @@ def _assert_a_re_base_supersedes_the_newest_basis(text: str) -> None:
     # The prune replaces the SPAN, not the note: the row's own text is untouched.
     assert "deliverable 3: 34 tests" in note, note
     assert "never correct a weight downward" in note, note
+
+
+def test_the_derived_sweep_date_is_accepted_by_the_freshness_gate() -> None:
+    """The sweep stamp this module derives must not be a future-dated bomb.
+
+    `_next_sweep_date` is what the committed-map renders use. `integrity_problems`
+    refuses a capture date more than one day ahead (`ci_manifest.FUTURE_TOLERANCE`),
+    so a derived stamp must be a real, gate-accepted measurement — not just a date
+    no row collides with (#9127 review P2-2).
+    """
+    text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
+    sweep_at, sweep_label = _next_sweep_date(text)
+    key = "test_bridge_table.py"
+    previous = _durations_row_value(text, key)
+    rendered, _ = ci_timing.render_refreshed_manifest(
+        text, {key: previous}, sweep_at, sample_label=sweep_label)
+    problems = ci_timing.integrity_problems(rendered)
+    assert not any("in the future" in p or "captured" in p for p in problems), (
+        f"the derived sweep date {sweep_at} is not accepted by the freshness gate: "
+        f"{problems}")
 
 
 def test_a_wrapped_rows_prior_basis_is_pruned_wherever_it_sits() -> None:

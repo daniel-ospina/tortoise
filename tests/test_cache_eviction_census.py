@@ -26,6 +26,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from tests._freshness import fresh_iso
 from tortoise.cache_eviction import (
     CACHE_CEILING_ENV,
     DEFAULT_PARITY_REPORT_MAX_AGE_S,
@@ -1773,6 +1774,8 @@ def test_load_parity_report_reads_measured_at_and_refuses_an_unparseable_one(tmp
     """The loader carries the datum, and a broken stamp is a REFUSAL, not `None`."""
     import json
 
+    stamp = fresh_iso()
+
     def _write(payload):
         path = tmp_path / "r.json"
         path.write_text(json.dumps(payload), "utf-8")
@@ -1780,11 +1783,11 @@ def test_load_parity_report_reads_measured_at_and_refuses_an_unparseable_one(tmp
 
     ok = load_parity_report(str(_write({
         "instrument": "tools/turn_parity_census.py", "graph": "tortoise",
-        "verdict": "CLEAN", "measured_at": "2026-11-10T05:03:00Z",
+        "verdict": "CLEAN", "measured_at": stamp,
         "population": {"episodic_graph_nodes": 5},
         "dry_run": {"would_delete_turn_nodes": 5},
     })), graph_name="tortoise")
-    assert ok.measured_at == parse_measured_at("2026-11-10T05:03:00Z")
+    assert ok.measured_at == parse_measured_at(stamp)
     assert ok.proves() is True
 
     with pytest.raises(CacheReadError):

@@ -57,6 +57,7 @@ from typing import Any
 
 import pytest
 
+from tests._freshness import fresh_iso
 from tortoise import (
     allowance_gate,
     cost_dimensions,
@@ -369,12 +370,13 @@ def test_the_residency_meter_is_the_gauge_and_never_the_addend(monkeypatch):
        MB) carrying the audit's ``measured_at`` so the age bound can bite.
     """
     calls: list[str] = []
+    stamp = fresh_iso()  # clock-derived: an age-bound fixture must not expire
 
     def fake_reader(org_id: str) -> dict:
         calls.append(org_id)
         return {"measured": True, "unmeasured_reason": None,
                 "stored_bytes": 12_345_678, "rows": 42,
-                "measured_at": "2026-11-17T00:00:00+00:00", "source": "audit"}
+                "measured_at": stamp, "source": "audit"}
 
     monkeypatch.setattr(metering, "get_postgres_residency", fake_reader, raising=True)
     reading = allowance_gate._postgres_stored_bytes("org_wired")
@@ -384,7 +386,7 @@ def test_the_residency_meter_is_the_gauge_and_never_the_addend(monkeypatch):
     assert reading is not None and reading.used == 12_345_678, (
         f"a snapshot row must yield a reading in BYTES ({reading!r}) — the "
         f"dimension's limit key is max_postgres_storage_bytes")
-    assert reading.measured_at == "2026-11-17T00:00:00+00:00", (
+    assert reading.measured_at == stamp, (
         "the reading must carry the AUDIT's measured_at, so stale_after_seconds "
         f"ages the measurement rather than the row write ({reading!r})")
     assert reading.estimated is False, (
@@ -406,7 +408,7 @@ def test_the_residency_meter_is_the_gauge_and_never_the_addend(monkeypatch):
     monkeypatch.setattr(
         metering, "get_postgres_residency",
         lambda org_id: _unmeasured("absent")
-        | {"gauge_measured_at": "2026-11-17T00:00:00+00:00"}, raising=True)
+        | {"gauge_measured_at": stamp}, raising=True)
     fresh = allowance_gate._postgres_stored_bytes("org_fresh")
     assert isinstance(fresh, allowance_gate.MeterReading) and fresh.used == 0.0, (
         "an org with NO row while the gauge HAS reported stores nothing: that is "
@@ -416,7 +418,7 @@ def test_the_residency_meter_is_the_gauge_and_never_the_addend(monkeypatch):
     # ⛔ AND IT IS STAMPED. An unstamped zero escapes the dimension's age bound:
     # the snapshot table only ever gains rows, so one refresh would serve every
     # never-snapshotted org at 0 bytes for good (review round 5, P1, measured).
-    assert fresh.measured_at == "2026-11-17T00:00:00+00:00", (
+    assert fresh.measured_at == stamp, (
         "the zero-by-absence must carry the GAUGE's own instant so "
         f"stale_after_seconds can age it ({fresh!r})")
     monkeypatch.setattr(
@@ -519,6 +521,8 @@ def test_the_reader_names_why_it_has_no_figure(monkeypatch):
         f"(got {faulted!r})")
 
     # 4. NO ROW FOR THIS ORG, but the gauge has reported → `absent` (a true zero).
+    stamp = fresh_iso()  # clock-derived: an age-bound fixture must not expire
+
     class _GaugeReported:
         def __init__(self) -> None:
             self.calls: list[dict] = []
@@ -527,7 +531,7 @@ def test_the_reader_names_why_it_has_no_figure(monkeypatch):
             self.calls.append(kwargs)
             if kwargs.get("filters"):
                 return []                      # this org has no row
-            return [{"measured_at": "2026-11-17T00:00:00+00:00"}]  # others do
+            return [{"measured_at": stamp}]  # others do
 
     plane = _GaugeReported()
     monkeypatch.setattr(
@@ -548,7 +552,7 @@ def test_the_reader_names_why_it_has_no_figure(monkeypatch):
         "true forever in a table that only gains rows, so an unordered probe "
         "hands the gate an arbitrary age and lets a 400-day-old refresh serve "
         f"every never-snapshotted org at 0 bytes ({plane.calls[1]!r})")
-    assert absent["gauge_measured_at"] == "2026-11-17T00:00:00+00:00", (
+    assert absent["gauge_measured_at"] == stamp, (
         "the absence must carry the probe's instant so the gate can age it "
         f"against stale_after_seconds ({absent!r})")
 
@@ -571,14 +575,14 @@ def test_the_reader_names_why_it_has_no_figure(monkeypatch):
     class _HasRow:
         def query(self, _table, **_kwargs):
             return [{"stored_bytes": 4096, "rows": 3,
-                     "measured_at": "2026-11-17T00:00:00+00:00",
+                     "measured_at": stamp,
                      "source": "audit"}]
 
     monkeypatch.setattr(
         "tortoise.supabase_control.get_control_plane", lambda: _HasRow(),
         raising=True)
     measured = metering.get_postgres_residency("org_has_row")
-    assert measured["measured"] is True and measured["stored_bytes"] == 4096         and measured["measured_at"] == "2026-11-17T00:00:00+00:00", (
+    assert measured["measured"] is True and measured["stored_bytes"] == 4096         and measured["measured_at"] == stamp, (
         f"a snapshot row must be returned as a MEASURED reading ({measured!r})")
 
 
@@ -703,10 +707,12 @@ def test_a_stale_snapshot_is_refused_rather_than_enforced(monkeypatch):
         "age, and enforcing one without a bound decides from a figure we cannot "
         "defend")
 
+    old_stamp = fresh_iso(age=timedelta(days=3650))
+
     def old_reader(org_id: str) -> dict:
         return {"measured": True, "unmeasured_reason": None,
                 "stored_bytes": 1_000, "rows": 1,
-                "measured_at": "2000-01-01T00:00:00+00:00", "source": "audit"}
+                "measured_at": old_stamp, "source": "audit"}
 
     monkeypatch.setattr(metering, "get_postgres_residency", old_reader, raising=True)
     assert allowance_gate._stale(
