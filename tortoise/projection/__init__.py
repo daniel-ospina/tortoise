@@ -20785,6 +20785,7 @@ class FalkorProjection(
         # journal order against EntityTagged/EntityUntagged (and a later clear
         # or fresh incarnation wipes the earlier edges).
         _point_tag_timeline: list[tuple[int, dict]] = []
+        _sim_delete_events: list[tuple[int, dict]] = []
         _point_eff_tags: dict[str, list | None] = {}
         _point_alive: set[str] = set()
         for _pt_seq, _pt_raw in enumerate(events):
@@ -20792,15 +20793,34 @@ class FalkorProjection(
                 continue
             _pt_ev = self._norm(_pt_raw)
             _pt_t = _pt_ev.get("type")
+            if _pt_t == "PointsMerged":
+                for _mid in _pt_ev.get("merge_ids") or []:
+                    if not isinstance(_mid, str) or not _mid:
+                        continue
+                    if _point_eff_tags.get(_mid) is not None:
+                        _point_tag_timeline.append(
+                            (_pt_seq, {"pid": _mid, "tags": []}))
+                    _point_eff_tags.pop(_mid, None)
+                    _point_alive.discard(_mid)
+                    _sim_delete_events.append(
+                        (_pt_seq, {"id": _mid, "label": "Point"}))
+                continue
             if _pt_t == "EntityMutated" and _pt_ev.get("op") == "delete":
                 _del_lbl = _pt_ev.get("label")
                 _del_id = _pt_ev.get("id")
-                if _del_lbl == "Point" and isinstance(_del_id, str) and _del_id:
-                    if _point_eff_tags.get(_del_id) is not None:
-                        _point_tag_timeline.append(
-                            (_pt_seq, {"pid": _del_id, "tags": []}))
-                    _point_eff_tags.pop(_del_id, None)
-                    _point_alive.discard(_del_id)
+                if isinstance(_del_id, str) and _del_id:
+                    _known_lbl = (
+                        _del_lbl if isinstance(_del_lbl, str)
+                        and _del_lbl in _CANONICAL_ENTITY_LABELS else None
+                    )
+                    if _known_lbl in (None, "Point"):
+                        if _point_eff_tags.get(_del_id) is not None:
+                            _point_tag_timeline.append(
+                                (_pt_seq, {"pid": _del_id, "tags": []}))
+                        _point_eff_tags.pop(_del_id, None)
+                        _point_alive.discard(_del_id)
+                    _sim_delete_events.append(
+                        (_pt_seq, {"id": _del_id, "label": _known_lbl}))
                 continue
             if _pt_t not in _snapshot_tag_types:
                 continue
@@ -20886,6 +20906,10 @@ class FalkorProjection(
         _skos_timeline.extend(
             (_mseq, 0, "mint_concepts", list(_recs.values()))
             for _mseq, _recs in _mint_by_seq.items()
+        )
+        _skos_timeline.extend(
+            (_dseq, 1, "sim_delete", _dobj)
+            for _dseq, _dobj in _sim_delete_events
         )
         _skos_timeline.sort(key=lambda item: (item[0], item[1]))
         _deferred_rebuild_links: list[tuple[int, dict]] = []
@@ -20982,6 +21006,15 @@ class FalkorProjection(
                         _ensure_placeholder_concept(_det, _lbl)
 
         for _seq, _ord, _kind, _tev in _skos_timeline:
+            if _kind == "sim_delete":
+                _sd_id = _tev.get("id")
+                _sd_lbl = _tev.get("label")
+                _sim_tagged_edges = {
+                    _e for _e in _sim_tagged_edges
+                    if not (_e[1] == _sd_id
+                            and (_sd_lbl is None or _e[0] == _sd_lbl))
+                }
+                continue
             if _kind == "mint_concepts":
                 for _rec in _tev:
                     self.g.query(

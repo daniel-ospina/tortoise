@@ -4076,6 +4076,13 @@ def _fold_journal_skos(
                 deferred_ops.append((seq, "link", (raw, ev)))
             else:
                 _apply_skos_concept_linked(raw, ev, concepts, edges)
+        elif t == "PointsMerged":
+            for _mid in ev.get("merge_ids") or []:
+                if isinstance(_mid, str) and _mid:
+                    _m_prefix = f"TAGGED:Point:{_mid}->Concept:"
+                    for _ek in [k for k in edges
+                                if k.startswith(_m_prefix)]:
+                        edges.pop(_ek, None)
         elif t == "EntityMutated":
             if ev.get("op") == "delete":
                 _d_id = ev.get("id")
