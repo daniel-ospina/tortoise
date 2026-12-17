@@ -5605,6 +5605,27 @@ def _bind_allocated_sessions(
         (org_id, graph_id, keys, digests, sessions, kinds,
          [first + int(row[0]) for row in rows], applied),
     )
+    # The journal-alias row was written before allocation knew the ordinal;
+    # copy it at the issued position too (an append-only table cannot UPDATE),
+    # so a restored journal-spelling replay finds the alias marker at its own
+    # position rather than a NULL-seq mismatch.
+    cursor.execute(
+        "INSERT INTO public.session_delivery_binding "
+        "(org_id, graph_id, edit_key, digest, session_id, kind, seq, applied) "
+        "SELECT %s, %s, 'seq:' || issued.seq || ':alias:' || alias_row.digest, "
+        "alias_row.digest, alias_row.session_id, alias_row.kind, "
+        "issued.seq, alias_row.applied "
+        "FROM unnest(%s::text[], %s::bigint[]) AS issued(digest, seq) "
+        "JOIN public.session_delivery_binding alias_row "
+        "ON alias_row.org_id = %s AND alias_row.graph_id = %s "
+        "AND alias_row.seq IS NULL "
+        "AND alias_row.digest <> issued.digest "
+        "AND alias_row.edit_key IN (issued.digest || ':' || alias_row.digest, "
+        "issued.digest || ':' || alias_row.digest || ':refused') "
+        "ON CONFLICT DO NOTHING",
+        (org_id, graph_id, digests,
+         [first + int(row[0]) for row in rows], org_id, graph_id),
+    )
 
 
 

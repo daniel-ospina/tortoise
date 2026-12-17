@@ -4534,13 +4534,14 @@ class _EntityHandlers:
         state_kind = None
         state_digest = None
         state_unpositioned = False
+        state_unpositioned_seen = False
         if rows and rows[0]:
             state_kind = rows[0][0]
             state_digest = rows[0][2]
             if len(rows[0]) > 3 and rows[0][3] is not None and not rows[0][3]:
                 state_unpositioned = True
             if len(rows[0]) > 4 and rows[0][4]:
-                state_unpositioned = True
+                state_unpositioned_seen = True
             if rows[0][1] is not None:
                 try:
                     state_seq = int(rows[0][1])
@@ -4570,15 +4571,24 @@ class _EntityHandlers:
                 # position: a later position is a legitimate re-capture
                 # (#7951) while the state is positioned. Once an unpositioned
                 # delivery is the latest state, any already-seen delivery is
-                # older than it — a renumbered retry is refused.
+                # older than it — a renumbered retry is refused. A sticky
+                # unpositioned_seen refuses only a renumbered retry (a marker
+                # at another position), never the own-position replay.
                 if state_unpositioned and marker_seqs:
+                    return False, seq
+                if (state_unpositioned_seen
+                        and any(ms is not None and ms != seq
+                                for ms in marker_seqs)):
                     return False, seq
                 return True, seq
             # The latest fold was unpositioned: a delivery already seen is
-            # older than it, never a new numbered incarnation.
+            # older than it, never a new numbered incarnation. A sticky
+            # unpositioned_seen refuses a marker at another position, not the
+            # own-position replay.
             if marker_seqs:
                 if (state_unpositioned
-                        or any(ms != seq for ms in marker_seqs)):
+                        or any(ms is not None and ms != seq
+                               for ms in marker_seqs)):
                     return False, seq
             elif (state_unpositioned and state_seq is not None
                     and seq <= state_seq):

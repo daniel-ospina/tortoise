@@ -4607,7 +4607,10 @@ def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tm
         apply_events([u1], position=False)
         apply_events([u2], position=False)
         assert state(sid) == ([[sid, 7]], [[sid, 7]])
-        # An own-position replay of the newer numbered delivery is idempotent.
+        # An own-position replay of the newer numbered delivery is idempotent
+        # and re-materialises a lost node (it must not be refused because an
+        # earlier unpositioned delivery was seen).
+        proj._delete_typed_entity("Session", "id", sid, delete_missing=True)
         apply_events([n3], start=1)
         assert state(sid) == ([[sid, 7]], [[sid, 7]])
 
@@ -4706,6 +4709,40 @@ def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, mo
         assert proj.g.ro_query(
             "MATCH (s:Session {id:$id}) RETURN s.turn_count",
             params={"id": "sess-cutover-restore"}).result_set == [[7]]
+
+        # An undated allocated delivery's journal-alias binding row carries
+        # the issued position too, so a restored journal-spelling replay is
+        # idempotent and not refused on a NULL-seq marker mismatch.
+        undated = {"type": "SessionRecorded", "id": "sess-cutover-undated",
+                   "turn_count": 4}
+        wrote_undated = live_write.write(undated, log=log, projection=proj,
+                                         durable=True, tenant=tenant)
+        assert wrote_undated.record is not None and wrote_undated.record.applied
+        undated_seq = wrote_undated.record.last_seq
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT payload, recorded_at FROM public.journal_event "
+                        "WHERE org_id=%s AND graph_id=%s AND seq=%s "
+                        "AND event_type='SessionRecorded'",
+                        (org, graph, undated_seq))
+            payload, recorded_at = cur.fetchone()
+        journal_rec = dict(payload, type="SessionRecorded",
+                           ts=recorded_at.isoformat())
+        from tortoise.source_identity import session_edit_identity
+        journal_digest = session_edit_identity(journal_rec).digest
+        view_undated = read_record_view(app, org_id=org, graph_id=graph)
+        alias_pin = next(p for p in view_undated.session_delivery_pins
+                         if p["key"] == "skos:SessionDelivery:" + journal_digest)
+        assert alias_pin["seq"] == undated_seq - 1, alias_pin
+        proj._delete_typed_entity("Session", "id", "sess-cutover-undated",
+                                  delete_missing=True)
+        proj.rebuild_from_record(view_undated, confirm_destructive=True)
+        proj._delete_typed_entity("Session", "id", "sess-cutover-undated",
+                                  delete_missing=True)
+        proj.apply(journal_rec, journal_seq=undated_seq - 1)
+        assert proj.g.ro_query(
+            "MATCH (s:Session {id:$id}) RETURN s.id, s.turn_count",
+            params={"id": "sess-cutover-undated"}).result_set == [
+                ["sess-cutover-undated", 4]]
 
 
 def test_skos_upgrade_keeps_record_access_and_retries_without_reclassifying_live_rows(tenant):
