@@ -222,6 +222,15 @@ def _teardown(sdk, org: str) -> None:
             drop.close()
 
 
+def test_a_turn_id_with_an_unparseable_index_is_kept():
+    """A graph turn id whose `_tN` suffix cannot be parsed as an int (a digit
+    run past CPython's 4300-digit conversion limit) is KEPT, as the helper
+    documents — it must not raise a bare ValueError and abort the pass."""
+    assert ha._turn_id_above(f"s-rec-only_t{'9' * 5000}", 0) is False
+    assert ha._turn_id_above("s-rec-only_t2", 0) is True
+    assert ha._turn_id_above("s-rec-only_t0", 0) is False
+
+
 def test_record_only_session_relinks_aboutobject_without_inflating(
         record_only_relink):
     """A record_only session (zero graph turn Points) links

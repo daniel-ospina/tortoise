@@ -56832,7 +56832,15 @@ def _turn_id_above(turn_id: object, mark: int) -> bool:
     compared to the mark, so it is KEPT (the same degradation
     ``record_read.merge_turn_payloads`` applies)."""
     match = _TURN_ID_INDEX_RE.search(str(turn_id))
-    return match is not None and int(match.group(1)) > mark
+    if match is None:
+        return False
+    try:
+        return int(match.group(1)) > mark
+    except ValueError:
+        # A digit run past CPython's int-conversion limit (the same trap
+        # `record_read._turn_index` handles): the index cannot be compared to
+        # the mark, so KEEP the turn rather than aborting the whole pass.
+        return False
 
 
 def _relink_sessions_after_index(org_id: str) -> None:
