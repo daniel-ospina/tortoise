@@ -463,13 +463,13 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
             page.wait_for_timeout(300)
             page.screenshot(path=str(shot_dir / "verify_zero_option_decision.png"))
 
-        # ── Scenario 2c: Unified Search, Entity Neighborhood, & Model Blueprint ─
+        # ── Scenario 2c: Unified Search, Entity Neighborhood, Work Cascade, & Data Model ─
         search_box = page.get_by_role("combobox", name="Search map")
         search_box.click()
         search_box.fill("Checkout")
-        checkout_opt = page.get_by_role("group", name="Objects").get_by_role("option", name=re.compile(r"^Checkout API"))
+        checkout_opt = page.get_by_role("group", name="Business Model").get_by_role("option", name=re.compile(r"^Checkout API"))
         expect(checkout_opt).to_be_visible(timeout=10_000)
-        expect(page.get_by_role("group", name="Objects")).to_be_visible()
+        expect(page.get_by_role("group", name="Business Model")).to_be_visible()
         if shot_dir:
             page.wait_for_timeout(200)
             page.screenshot(path=str(shot_dir / "verify_map_search.png"))
@@ -485,19 +485,20 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
             page.wait_for_timeout(300)
             page.screenshot(path=str(shot_dir / "verify_entity_neighborhood.png"))
 
-        # Switch to Model tab (small graph auto-opens All Entities) -> drill back to Level-0 Blueprint
-        page.get_by_role("button", name=re.compile(r"^Model \(")).click()
-        back_bp = page.get_by_role("button", name="← Model Blueprint")
-        expect(back_bp).to_be_visible(timeout=15_000)
-        if shot_dir:
-            page.wait_for_timeout(300)
-            page.screenshot(path=str(shot_dir / "verify_all_entities.png"))
-        back_bp.click()
-        expect(page.get_by_label("Model Blueprint spatial map")).to_be_visible(timeout=15_000)
+        # Switch to Work tab -> verify collapsible Work Cascade tree-table + Focus Bar
+        page.get_by_role("button", name="Work", exact=True).click()
+        expect(page.get_by_role("table", name="Work cascade")).to_be_visible(timeout=15_000)
+        expect(page.get_by_label("Filter by product or area")).to_be_visible()
+        work_toolbar = page.locator(".sm-map-toolbar").bounding_box()
+        assert work_toolbar and work_toolbar["height"] < 68, f"Toolbar wrapped on Work view: {work_toolbar}"
+
+        # Switch to Data Model tab -> renders unpopulated conceptual schema map
+        page.get_by_role("button", name="Data Model", exact=True).click()
+        expect(page.get_by_label("Data Model conceptual schema")).to_be_visible(timeout=15_000)
         expect(page.get_by_role("article", name="Service")).to_be_visible()
         expect(page.get_by_role("article", name="Team")).to_be_visible()
         bp_toolbar = page.locator(".sm-map-toolbar").bounding_box()
-        assert bp_toolbar and bp_toolbar["height"] < 68, f"Toolbar wrapped on Model Blueprint view: {bp_toolbar}"
+        assert bp_toolbar and bp_toolbar["height"] < 68, f"Toolbar wrapped on Data Model view: {bp_toolbar}"
         if shot_dir:
             page.wait_for_timeout(300)
             page.screenshot(path=str(shot_dir / "verify_model_blueprint.png"))
@@ -505,7 +506,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         # Cross-view navigation back to Entity Neighborhood & Linked Goal bridge
         search_box.click()
         search_box.fill("Checkout")
-        page.get_by_role("group", name="Objects").get_by_role("option", name=re.compile(r"^Checkout API")).click()
+        page.get_by_role("group", name="Business Model").get_by_role("option", name=re.compile(r"^Checkout API")).click()
         expect(page.get_by_role("button", name=re.compile(r"Zero-downtime releases v2 →"))).to_be_visible(timeout=15_000)
         page.get_by_role("button", name=re.compile(r"Zero-downtime releases v2 →")).click()
         expect(page).to_have_url(re.compile(rf"#/map/goals/{re.escape(root_goal)}"), timeout=10_000)

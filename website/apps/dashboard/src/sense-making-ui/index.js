@@ -2,6 +2,8 @@ import './tokens.css'
 
 export { GoalCascadeMap } from './GoalCascadeMap.jsx'
 export { DecisionArgumentGraph } from './DecisionArgumentGraph.jsx'
+export { WorkCascadeView } from './WorkCascadeView.jsx'
+export { MapFocusBar } from './MapFocusBar.jsx'
 export { ConnectComposer } from './ConnectComposer.jsx'
 export { HistoryDrawer } from './HistoryDrawer.jsx'
 export { SpatialCanvas } from './SpatialCanvas.jsx'
@@ -30,6 +32,7 @@ export {
   confidenceBadgeForNode,
   displayPredicateLabel,
   familyLabelForKey,
+  layerLabelForKey,
   measurementBadgeForNode,
   safeExternalUrl,
   sanitizeDisplayText,

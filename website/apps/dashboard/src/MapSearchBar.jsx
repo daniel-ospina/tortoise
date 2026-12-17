@@ -6,25 +6,36 @@ const DEBOUNCE_MS = 160
 
 const SERVER_GROUP_ORDER = [
   'Goals',
-  'Objects',
-  'Subjects',
+  'Business Model',
+  'People & Teams',
   'Decisions',
-  'Claims & Events',
+  'Notes & Activity',
 ]
 
 const SEARCH_GROUP_LABELS = {
   goal: 'Goals',
   goals: 'Goals',
-  object: 'Objects',
-  objects: 'Objects',
-  subject: 'Subjects',
-  subjects: 'Subjects',
+  object: 'Business Model',
+  objects: 'Business Model',
+  'business model': 'Business Model',
+  subject: 'People & Teams',
+  subjects: 'People & Teams',
+  'people & teams': 'People & Teams',
   decision: 'Decisions',
   decisions: 'Decisions',
-  claim: 'Claims & Events',
-  event: 'Claims & Events',
-  claims: 'Claims & Events',
-  'claims & events': 'Claims & Events',
+  claim: 'Notes & Activity',
+  event: 'Notes & Activity',
+  claims: 'Notes & Activity',
+  'claims & events': 'Notes & Activity',
+  'notes & activity': 'Notes & Activity',
+}
+
+const GROUP_SINGULAR_FALLBACK = {
+  Goals: 'Goal',
+  'Business Model': 'Item',
+  'People & Teams': 'Team',
+  Decisions: 'Decision',
+  'Notes & Activity': 'Note',
 }
 
 function truncateLabel(value, maxLen = MAX_OPTION_TITLE_LEN) {
@@ -42,10 +53,10 @@ function resolveGroupForSearchItem(item) {
   const kind = String(item?.kind || '').toLowerCase()
   const layer = String(item?.layer || '').toLowerCase()
   if (layer === 'goal' || kind === 'goal') return 'Goals'
-  if (layer === 'object' || kind === 'object') return 'Objects'
-  if (layer === 'subject' || kind === 'subject') return 'Subjects'
+  if (layer === 'object' || kind === 'object') return 'Business Model'
+  if (layer === 'subject' || kind === 'subject') return 'People & Teams'
   if (kind === 'decision') return 'Decisions'
-  return 'Claims & Events'
+  return 'Notes & Activity'
 }
 
 function buildBrowseGroups({ goals, decisions, blueprintKinds, blueprintTotal }) {
@@ -58,23 +69,23 @@ function buildBrowseGroups({ goals, decisions, blueprintKinds, blueprintTotal })
     const kindOptions = [
       {
         key: 'model:blueprint',
-        fullTitle: `Model Blueprint (${activeKinds.length} active kinds)`,
-        badge: 'Blueprint',
+        fullTitle: `Data Model (${activeKinds.length} active concepts)`,
+        badge: 'Schema',
         action: { type: 'model_blueprint' },
       },
       ...activeKinds.slice(0, 8).map((k) => {
-        const label = sanitizeDisplayText(k.kind_label || k.label || k.canonical_kind || 'Kind')
+        const label = sanitizeDisplayText(k.kind_label || k.label || k.canonical_kind || 'Concept')
         const family = familyLabelForKey(k.family)
         const slug = k.canonical_kind || k.slug
         return {
           key: `model_kind:${slug}`,
           fullTitle: label,
-          badge: `${k.count} · ${family}`,
+          badge: family,
           action: { type: 'model_kind', slug },
         }
       }),
     ]
-    groups.push({ label: 'Model Kinds', options: kindOptions })
+    groups.push({ label: 'Data Model', options: kindOptions })
   }
 
   if (Array.isArray(goals) && goals.length > 0) {
@@ -146,7 +157,7 @@ function buildSearchGroups({ query, serverItems, goals, decisions, blueprintKind
     pushUnique(groupName, {
       key: `${actionType}:${id}`,
       fullTitle,
-      badge: item.kind_label || item.canonical_kind || groupName.slice(0, -1),
+      badge: item.kind_label || item.canonical_kind || GROUP_SINGULAR_FALLBACK[groupName] || 'Item',
       subLabel: item.belief_label || (item.family ? familyLabelForKey(item.family) : null),
       action: {
         type: actionType,
@@ -197,13 +208,13 @@ function buildSearchGroups({ query, serverItems, goals, decisions, blueprintKind
   })
   if (matchingKinds.length > 0) {
     groups.push({
-      label: 'Model Kinds',
+      label: 'Data Model',
       options: matchingKinds.slice(0, 6).map((k) => {
         const slug = k.canonical_kind || k.slug
         return {
           key: `model_kind:${slug}`,
-          fullTitle: sanitizeDisplayText(k.kind_label || k.label || slug || 'Kind'),
-          badge: `${Number(k.count || 0)} · ${familyLabelForKey(k.family)}`,
+          fullTitle: sanitizeDisplayText(k.kind_label || k.label || slug || 'Concept'),
+          badge: familyLabelForKey(k.family),
           action: { type: 'model_kind', slug },
         }
       }),
@@ -373,7 +384,7 @@ export function MapSearchBar({
 
   const placeholderText = currentFocusLabel
     ? `${truncateLabel(currentFocusLabel, 34)} · Search map (⌘K)`
-    : 'Search goals, objects, subjects, decisions… (⌘K)'
+    : 'Search goals, work, people, decisions… (⌘K)'
 
   let flatCursor = -1
 
