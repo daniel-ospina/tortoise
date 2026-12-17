@@ -25,6 +25,19 @@ def _write_cypher(sdk: TortoiseSDK, cypher: str, params: dict | None = None):
     return methodcaller("query", cypher, params=params)(sdk._get_proj().g)
 
 
+class _NoWriteDoorGraph:
+    """Graph proxy failing on the write-capable query door, delegating everything else."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def query(self, cypher, *a, **kw):
+        raise AssertionError(f"Work Cascade used the write query door: {str(cypher)[:80]}")
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
 class _DenySetPolicy:
     def __init__(self, denied: set[str]):
         self._denied = set(denied)
@@ -106,7 +119,6 @@ def test_work_cascade_lazy_expansion_focus_bar_and_goal_state_independence(sdk_f
     enforces ReadVisibilityPolicy + ro_query, and keeps Work progress separate from Goal.goalState (#7860 D5)."""
     sdk = sdk_factory()
     try:
-        from tortoise.projection import _GuardedGraph
         from tortoise.sense_making import (
             business_model_blueprint,
             focus_bar_options,
@@ -174,20 +186,10 @@ def test_work_cascade_lazy_expansion_focus_bar_and_goal_state_independence(sdk_f
         sdk.link_entities("consideredIn", epic_done, dec_focus)
         sdk.link_entities("related", dec_focus, prod_core)
 
-        # Verify read-only ro_query enforcement: every Work Cascade read goes through
-        # ro_query and carries no write clause.
-        write_markers = ("CREATE ", "MERGE ", "SET ", "DELETE ", "DETACH ", "REMOVE ")
-        orig_ro_query = _GuardedGraph.ro_query
-        ro_calls: list[str] = []
-
-        def _guarded_ro(self, cypher, *a, **kw):
-            upper = str(cypher).upper()
-            if any(m in upper for m in write_markers):
-                raise AssertionError(f"Work Cascade attempted a write: {str(cypher)[:80]}")
-            ro_calls.append(str(cypher))
-            return orig_ro_query(self, cypher, *a, **kw)
-
-        monkeypatch.setattr(_GuardedGraph, "ro_query", _guarded_ro)
+        # Verify read-only enforcement: any call through the write-capable query door
+        # raises, while every Work Cascade read succeeds through ro_query.
+        proj = sdk._get_proj()
+        monkeypatch.setattr(proj, "g", _NoWriteDoorGraph(proj.g))
 
         # 1. Top-level group_by=goal (lazy: returns groups + unlinked tray, NOT grandchildren upfront)
         top = work_cascade_projection(sdk, group_by="goal", unlinked_limit=1, unlinked_offset=0)
@@ -260,11 +262,57 @@ def test_work_cascade_lazy_expansion_focus_bar_and_goal_state_independence(sdk_f
         assert "focus_options" in bp
         assert any(p["id"] == prod_core for p in bp["focus_options"]["products"])
 
-        assert ro_calls, "Work Cascade reads must go through ro_query"
-
         # Visibility denial on parent_id fails closed
         with pytest.raises(sense_making.SenseMakingNotFoundError):
             work_cascade_projection(sdk, parent_id=orphan_a, visibility=_DenySetPolicy({orphan_a}))
+    finally:
+        sdk.close()
+
+
+def test_work_cascade_work_kinds_and_filtered_parent_visibility(sdk_factory):
+    """Non-work entities linked structurally are not counted as work; active work under a
+    lifecycle-filtered parent or root stays reachable and is not mislabeled unlinked."""
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import work_cascade_projection
+
+        goal = sdk.create_entity(
+            "object", "Active Goal", objectKind="core:goal", goalState="active"
+        )["node"]["id"]
+        dec = sdk.create_entity("event", "Decision wired to goal", eventKind="decision")["node"]["id"]
+        sdk.link_entities("addresses", dec, goal, direction="->")
+
+        # A Goal whose only structural child is a Decision Event has zero work progress
+        only_dec = work_cascade_projection(sdk, parent_id=goal)
+        assert only_dec["total_count"] == 0
+        assert only_dec["parent"]["work_progress"]["total"] == 0
+
+        # Active task under a closed epic stays reachable (not orphaned by the hidden parent)
+        closed_epic = sdk.create_entity(
+            "object", "Closed Epic", objectKind="dev:epic", status="live", isClosed=True
+        )["node"]["id"]
+        active_task = sdk.create_entity(
+            "object", "Active Task Under Closed Epic", objectKind="dev:issue", status="live"
+        )["node"]["id"]
+        sdk.link_entities("hasPart", closed_epic, active_task)
+        sdk.link_entities("addresses", closed_epic, goal, direction="->")
+
+        top = work_cascade_projection(sdk, group_by="goal")
+        assert active_task in {i["id"] for i in top["unlinked"]["items"]}
+        assert closed_epic not in {g["id"] for g in top["groups"]}
+
+        # Active task linked to a lifecycle-filtered goal stays visible under that goal
+        closed_goal = sdk.create_entity(
+            "object", "Closed Goal", objectKind="core:goal", status="live", isClosed=True
+        )["node"]["id"]
+        task2 = sdk.create_entity(
+            "object", "Active Task Under Closed Goal", objectKind="dev:issue", status="live"
+        )["node"]["id"]
+        sdk.link_entities("addresses", task2, closed_goal, direction="->")
+
+        top2 = work_cascade_projection(sdk, group_by="goal")
+        assert closed_goal in {g["id"] for g in top2["groups"]}
+        assert task2 not in {i["id"] for i in top2["unlinked"]["items"]}
     finally:
         sdk.close()
 

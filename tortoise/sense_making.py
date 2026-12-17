@@ -5001,6 +5001,7 @@ def _batch_work_children(
         return {}
     by_parent: dict[str, list[dict[str, Any]]] = {pid: [] for pid in ids}
     seen_pairs: set[tuple[str, str]] = set()
+    work_kinds = _work_kinds_for_registry(registry)
 
     def _record(pid: str, cid: str, clbls: Sequence[Any], cprops: Mapping[str, Any], pred: str, direction: str | None) -> None:
         if not pid or not cid or pid == cid:
@@ -5009,6 +5010,11 @@ def _batch_work_children(
             return
         props_dict = dict(cprops or {})
         if is_operator_node(props_dict) or _is_work_retracted(props_dict):
+            return
+        # Only work/execution kinds belong in the cascade; structural links also
+        # reach decisions, specs, options and other non-work entities.
+        child_kind = props_dict.get("objectKind") or props_dict.get("pointKind")
+        if not isinstance(child_kind, str) or child_kind not in work_kinds:
             return
         seen_pairs.add((pid, cid))
         by_parent.setdefault(pid, []).append({
@@ -5373,20 +5379,15 @@ def work_cascade_projection(
             params={"kinds": root_kinds},
         ).result_set
 
-    roots_raw: list[tuple[str, list[Any], dict[str, Any]]] = []
+    admitted_roots: list[tuple[str, list[Any], dict[str, Any]]] = []
     seen_roots: set[str] = set()
     for eid, lbls, raw_props in root_rows or ():
         if not eid or eid in seen_roots or not _admit_node(visibility, eid):
             continue
-        props_dict = dict(raw_props or {})
-        if not _child_passes_lifecycle(
-            props_dict, include_drafts=eff_drafts, include_completed=eff_completed
-        ):
-            continue
         seen_roots.add(str(eid))
-        roots_raw.append((str(eid), list(lbls or []), props_dict))
+        admitted_roots.append((str(eid), list(lbls or []), dict(raw_props or {})))
 
-    root_ids = [r[0] for r in roots_raw]
+    root_ids = [r[0] for r in admitted_roots]
     root_children_map = _batch_work_children(
         g,
         root_ids,
@@ -5396,13 +5397,9 @@ def work_cascade_projection(
         visibility=visibility,
     )
 
-    linked_to_root_ids: set[str] = set()
-    for children in root_children_map.values():
-        for rec in children:
-            linked_to_root_ids.add(rec["child_id"])
-
     filtered_roots: list[tuple[str, list[Any], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]] = []
-    for rid, rlbls, rprops in roots_raw:
+    linked_to_root_ids: set[str] = set()
+    for rid, rlbls, rprops in admitted_roots:
         all_children = root_children_map.get(rid, [])
         vis_children = [
             c
@@ -5418,6 +5415,14 @@ def work_cascade_projection(
                 continue
             if not root_hit:
                 vis_children = child_hits
+        # A root filtered by lifecycle is still kept when it has visible work
+        # children, so active work is never orphaned or mislabeled as unlinked.
+        if not _child_passes_lifecycle(
+            rprops, include_drafts=eff_drafts, include_completed=eff_completed
+        ) and not vis_children:
+            continue
+        for rec in all_children:
+            linked_to_root_ids.add(rec["child_id"])
         filtered_roots.append((rid, rlbls, rprops, all_children, vis_children))
 
     filtered_roots.sort(
@@ -5451,7 +5456,8 @@ def work_cascade_projection(
         all_work_ids.add(str(wid))
         work_candidates.append((str(wid), list(wlbls or ["Object"]), props_dict))
 
-    # Exclude work items that are children of another visible work item from the top-level unlinked tray
+    # Exclude work items that are children of another *visible* work item from the
+    # top-level unlinked tray; children of a lifecycle-filtered parent stay reachable.
     work_children_map = _batch_work_children(
         g,
         sorted(all_work_ids),
@@ -5460,8 +5466,17 @@ def work_cascade_projection(
         registry=registry,
         visibility=visibility,
     )
+    visible_work_ids: set[str] = {
+        wid
+        for wid, _wlbls, wprops in work_candidates
+        if _child_passes_lifecycle(
+            wprops, include_drafts=eff_drafts, include_completed=eff_completed
+        )
+    }
     nested_work_ids: set[str] = set()
-    for children in work_children_map.values():
+    for parent_id, children in work_children_map.items():
+        if parent_id not in visible_work_ids:
+            continue
         for rec in children:
             if rec["child_id"] in all_work_ids:
                 nested_work_ids.add(rec["child_id"])
