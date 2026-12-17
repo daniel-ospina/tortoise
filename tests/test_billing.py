@@ -2572,6 +2572,109 @@ class TestWebhook:
         _, status, _, _, grace = self._mirror(billing_client)
         assert status == "past_due" and grace
 
+    def test_past_due_past_grace_is_enforced_at_free_and_updated_restores(
+            self, monkeypatch, billing_client):
+        """#8893: the read path enforces the lazy grace ladder.
+
+        Drives the REAL production row shape — ``subscription_status=past_due``
+        and ``grace_until`` as the ISO-8601 string the webhook writes — with a
+        stored ``pro`` tier/limits. Past grace the resolved entitlement and its
+        enforcement gate must be FREE; inside the window they stay PRO; a later
+        ``customer.subscription.updated`` restores the paid entitlement.
+        """
+        from datetime import UTC, datetime, timedelta
+
+        import tortoise.quota as quota
+        from tortoise import billing as bl
+        from tortoise.pricing import tier_limits
+        from tortoise.quota import (
+            QuotaExceededError,
+            enforce_org_limit,
+            resolve_org_limits,
+        )
+
+        org_id = billing_client["org_id"]
+        sdk = billing_client["sdk"]
+        bl.apply_limits(sdk, org_id, "pro")
+        free_mp = int(tier_limits("free")["max_graph_nodes"])
+        pro_mp = int(tier_limits("pro")["max_graph_nodes"])
+        past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        TestReconcileSweep._seed(
+            None, sdk, org_id, subscription_status="past_due",
+            grace_until=past)
+
+        # Enforcement resolver: expired grace resolves to FREE limits, and the
+        # gate refuses a write the paid tier would have admitted.
+        free_lim = tier_limits("free")
+        limits = resolve_org_limits(org_id)
+        assert limits["tier"] == "free"
+        assert limits["max_points"] == free_mp
+        # #8893 P2: in the registry contract None means UNLIMITED — a degrade
+        # must install the FREE values, never null the caps.
+        assert limits["max_users"] == free_lim["max_users_per_team"]
+        assert limits["max_graphs"] == free_lim["max_graphs_per_team"]
+        monkeypatch.setattr(quota, "_count_resource", lambda *a, **k: free_mp + 1)
+        with pytest.raises(QuotaExceededError) as exc_info:
+            enforce_org_limit(limits, "points", sdk=object())
+        assert exc_info.value.limit == free_mp
+
+        # The auth read path (/v1/team) shows the same degraded entitlement.
+        r = billing_client["client"].get(
+            "/v1/team", headers=billing_client["headers"])
+        assert r.status_code == 200, r.text
+        assert r.json()["tier"] == "free"
+        assert r.json()["max_nodes"] == free_mp
+        # The direct-node limits builder used by create_graph/key-cap doors.
+        from tortoise.hosted_api import _org_limits_from_node
+        node_limits = _org_limits_from_node({
+            "id": org_id, "tier": "pro",
+            "max_users": tier_limits("pro")["max_users_per_team"],
+            "max_graphs": tier_limits("pro")["max_graphs_per_team"],
+            "max_points": pro_mp,
+            "subscription_status": "past_due", "grace_until": past,
+        })
+        assert node_limits["tier"] == "free"
+        assert node_limits["max_users"] == free_lim["max_users_per_team"]
+        assert node_limits["max_graphs"] == free_lim["max_graphs_per_team"]
+        assert node_limits["max_points"] == free_mp
+        # #8893: the seat-cap door (invitation accept) resolves the effective
+        # cap — free once grace expires, stored while inside the window.
+        from tortoise.hosted_api import _effective_max_users
+        assert _effective_max_users({
+            "tier": "pro",
+            "max_users": tier_limits("pro")["max_users_per_team"],
+            "subscription_status": "past_due", "grace_until": past,
+        }) == free_lim["max_users_per_team"]
+        assert _effective_max_users({
+            "tier": "pro",
+            "max_users": tier_limits("pro")["max_users_per_team"],
+            "subscription_status": "past_due", "grace_until": future,
+        }) == tier_limits("pro")["max_users_per_team"]
+
+        # Inside the grace window the paid tier stays (no false-downgrade).
+        TestReconcileSweep._seed(None, sdk, org_id, grace_until=future)
+        assert resolve_org_limits(org_id)["tier"] == "pro"
+        assert resolve_org_limits(org_id)["max_points"] == pro_mp
+        enforce_org_limit(resolve_org_limits(org_id), "points", sdk=object())
+
+        # Past grace again, then the later subscription.updated restores it.
+        TestReconcileSweep._seed(None, sdk, org_id, grace_until=past)
+        assert resolve_org_limits(org_id)["tier"] == "free"
+        self._bind_customer(billing_client, "cus_8893")
+        monkeypatch.setattr(bl.StripeClient, "verify_webhook_signature", self._verify({
+            "type": "customer.subscription.updated", "id": "evt_8893_restore",
+            "data": {"object": {
+                "id": "sub_8893", "customer": "cus_8893",
+                "status": "active", "current_period_end": 4102444800,
+                "items": {"data": [{"price": {"id": "price_200proMM"}}]},
+            }}}))
+        r = self._post(billing_client["client"], {})
+        assert r.status_code == 200, r.text
+        restored = resolve_org_limits(org_id)
+        assert restored["tier"] == "pro"
+        assert restored["max_points"] == pro_mp
+
     def test_webhook_cancel_at_period_end_keeps_tier(self, monkeypatch, billing_client):
         from tortoise import billing as bl
         org_id = billing_client["org_id"]

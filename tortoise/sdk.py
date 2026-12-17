@@ -65702,8 +65702,14 @@ class TortoiseSDK:
         if org is None:
             raise ControlPlaneError(f"Team {org_id!r} not found")
 
-        # Check max_users constraint
-        max_users = org.get("max_users")
+        # Check max_users constraint (#8893: effective tier — an expired
+        # past_due grace resolves to free and overrides the stored seat cap).
+        from tortoise.billing import effective_tier
+        from tortoise.pricing import tier_limits
+        _base_tier = org.get("tier") or "free"
+        _eff_tier = effective_tier(org)
+        max_users = (tier_limits(_eff_tier).get("max_users_per_team")
+                     if _eff_tier != _base_tier else org.get("max_users"))
         if max_users is not None:
             reg = self._get_registry()
             count = reg.query(
@@ -66542,6 +66548,10 @@ class TortoiseSDK:
 
         import uuid  # noqa: I001
         from tortoise.auth import hash_api_key, lookup_hash
+        from tortoise.billing import effective_tier
+        from tortoise.pricing import tier_limits
+        _base_tier = org.get("tier") or "free"
+        _eff_tier = effective_tier(org)
         api_key = f"tt_{uuid.uuid4().hex}"
         key_hash = hash_api_key(api_key)
         now_iso = datetime.now(_tz.utc).isoformat()  # noqa: UP017
@@ -66558,7 +66568,9 @@ class TortoiseSDK:
             # revoke-oldest only when genuinely over cap ([SECOND-MODEL-GATE]
             # P2: mirrors the SQL's self-healing ordering — an unlocked race
             # still converges to <= cap, unlike count-then-revoke-then-insert).
-            max_keys = int(org.get("max_api_keys")
+            max_keys = int((tier_limits(_eff_tier).get("max_api_keys")
+                            if _eff_tier != _base_tier
+                            else org.get("max_api_keys"))
                            or self._default_max_api_keys())
             kid = ulid()
             # C1 (#2110) decision record: the recovery-mint is NOT extended
@@ -66621,7 +66633,7 @@ class TortoiseSDK:
         self._audit(org_id, "st_" + token_hash[:12], "apikey_create",
                      resource_type="apikey", resource_id=kid)
         return {"api_key": api_key, "org_id": org_id,
-                "org_name": org.get("name"), "tier": org.get("tier") or "free",
+                "org_name": org.get("name"), "tier": _eff_tier,
                 "graph_name": org.get("graph_name") or f"org_{org_id}"}
 
     def _signup_token_revoke(self, token_plaintext: str, org_id: str) -> dict:

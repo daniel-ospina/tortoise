@@ -800,6 +800,111 @@ class TestResolveApiKeyFailSoft:
         assert state["subscription_status"] is None
         assert state["customer_email"] is None
 
+    def test_past_due_expired_grace_degrades_resolved_limits(self, monkeypatch, fake):
+        """#8893: Supabase production auth seam enforces the lazy grace ladder.
+
+        The real row shape — ``past_due`` + ISO-8601 ``grace_until`` stored by
+        the webhook + paid ``pro`` tier/limits — must resolve to FREE limits
+        once grace expires, refuse at the free cap, keep PRO inside the window,
+        and match ``quota.resolve_org_limits``.
+        """
+        from datetime import UTC, datetime, timedelta
+
+        import tortoise.quota as quota
+        import tortoise.supabase_control as sc
+        from tortoise.pricing import tier_limits
+        from tortoise.quota import QuotaExceededError, enforce_org_limit
+
+        fake.seed("api_keys", [_key_row()])
+        free = tier_limits("free")
+        pro = tier_limits("pro")
+        free_mp = int(free["max_graph_nodes"])
+        pro_mp = int(pro["max_graph_nodes"])
+        past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        row = fake.tables["organizations"][0]
+        row["tier"] = "pro"
+        row["max_users"] = pro["max_users_per_team"]
+        row["max_graphs"] = pro["max_graphs_per_team"]
+        row["max_points"] = pro_mp
+        row["graph_size_cap"] = pro_mp
+        row["subscription_status"] = "past_due"
+        row["grace_until"] = past
+
+        team = resolve_api_key(fake, TOKEN)
+        assert team is not None
+        assert team["tier"] == "free"
+        assert team["max_points"] == free_mp
+        assert team["max_users"] == free["max_users_per_team"]
+        assert team["max_graphs"] == free["max_graphs_per_team"]
+        monkeypatch.setattr(quota, "_count_resource", lambda *a, **k: free_mp + 1)
+        with pytest.raises(QuotaExceededError) as exc_info:
+            enforce_org_limit(team, "points", sdk=object())
+        assert exc_info.value.limit == free_mp
+
+        # Inside the grace window the paid tier stays.
+        row["grace_until"] = future
+        team = resolve_api_key(fake, TOKEN)
+        assert team["tier"] == "pro"
+        assert team["max_points"] == pro_mp
+        enforce_org_limit(team, "points", sdk=object())
+
+        # quota.resolve_org_limits agrees in the Supabase lane.
+        monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "supabase")
+        monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+        monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
+        row["grace_until"] = past
+        limits = quota.resolve_org_limits("team-free-001")
+        assert limits["tier"] == "free"
+        assert limits["max_points"] == free_mp
+        assert limits["max_users"] == free["max_users_per_team"]
+        assert limits["max_graphs"] == free["max_graphs_per_team"]
+
+        # OAuth MCP credential resolver uses the same composition.
+        import tortoise.oauth as oauth
+        oauth_limits = oauth._quota_fields(
+            fake, {"id": "team-free-001", **row})
+        assert oauth_limits["tier"] == "free"
+        assert oauth_limits["max_points"] == free_mp
+        assert oauth_limits["max_users"] == free["max_users_per_team"]
+        row["grace_until"] = future
+        oauth_limits = oauth._quota_fields(
+            fake, {"id": "team-free-001", **row})
+        assert oauth_limits["tier"] == "pro"
+        assert oauth_limits["max_points"] == pro_mp
+
+        # Session-JWT auth lane (_session_user_org) applies the same degrade.
+        import asyncio
+
+        from starlette.datastructures import Headers
+        from starlette.requests import Request
+
+        from tortoise.hosted_api import _session_user_org
+        monkeypatch.setenv("TORTOISE_ABUSE_DISABLED", "1")
+        fake.seed("org_memberships", [{
+            "user_id": "9f2c1a40-0000-4a00-8000-000000000001",
+            "org_id": "team-free-001", "role": "owner",
+            "status": "active", "org_name": "free-team",
+        }])
+        row["grace_until"] = past
+        sess = asyncio.run(_session_user_org(
+            Request({
+                "type": "http", "method": "GET", "path": "/v1/team",
+                "query_string": b"",
+                "headers": Headers({"cf-ipcountry": "MX"}).raw,
+            }),
+            {"user_id": "9f2c1a40-0000-4a00-8000-000000000001"}))
+        assert sess["tier"] == "free"
+        assert sess["max_points"] == free_mp
+        assert sess["max_users"] == free["max_users_per_team"]
+
+        # grace_until rides the 0012 billing ladder: a schema missing that
+        # column degrades the billing fields rather than failing auth.
+        fake.missing_columns = {"organizations": {"grace_until"}}
+        drift_team = resolve_api_key(fake, TOKEN)
+        assert drift_team is not None
+        assert drift_team["tier"] == "pro"
+
     def test_resolve_api_key_carries_suspension_state(self, fake):
         """O/I/T target 2: with the columns PRESENT, suspension state still
         resolves (enforcement is unchanged — REST 403 / MCP -32006 consume

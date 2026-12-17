@@ -674,11 +674,11 @@ def _grace_expiry_epoch(value) -> float | None:
     degrades to ``None`` → keep the stored tier (never a downgrade on a
     malformed field).
 
-    ⚠️ SCOPE — this fixes the PARSING, not the enforcement: ``effective_tier``
-    still has no production caller (enforcement reads the stored columns via
-    ``quota.derived_tier``/``resolve_org_limits``), so no org's tier degrades
-    on grace today. Wiring the rule into the enforcement resolver is a
-    behaviour change owed its own decision — tracked in #8893.
+    #8893 wired ``effective_tier`` into the read path: the auth/limit
+    resolvers (``supabase_control.resolve_api_key``, ``quota.resolve_org_limits``,
+    ``hosted_api``'s registry/session/node builders and ``oauth._quota_fields``)
+    compose it with ``quota.derived_tier`` and override the paid-tier stored
+    caps with the degraded tier's limits. This parsing half remains the same.
     """
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)

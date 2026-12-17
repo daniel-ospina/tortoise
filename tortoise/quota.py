@@ -639,7 +639,9 @@ def derived_tier(org_row: dict) -> str:
     only in v1 (selfhost is operator-controlled, not a farm surface).
 
     NOTE: distinct from billing.effective_tier(org, now) (grace-period
-    logic, billing.py:382) — do not merge.
+    logic) — do not merge the two predicates. They are COMPOSED at the
+    resolution sites (derived_tier for the anon ceiling, then
+    billing.effective_tier for the past_due grace lapse, #8893).
 
     Args:
         org_row: the orgs row / Org dict (must carry ``tier`` and,
@@ -819,7 +821,18 @@ def resolve_org_limits(org_id: str) -> dict:
         # needs its ``id`` for the is_anon_org predicate (already have
         # org_id).
         row = {**row, "id": org_id, "tier": derived_tier({**row, "id": org_id})}
-        tier = row.get("tier") or "free"
+        base_tier = row.get("tier") or "free"
+        # #8893: lazy grace resolution — past_due past grace_until degrades
+        # the EFFECTIVE tier to free. The stored quota columns were written at
+        # the paid tier by apply_limits, so a degraded resolve must override
+        # them read-time with the free tier's caps (same shape as anon below)
+        # or the degrade would never bind.
+        from tortoise.billing import effective_tier
+        tier = effective_tier({**row, "tier": base_tier})
+        if base_tier == "anon" and tier == "free":
+            # #8893: the grace degrade must never lift the anon ceiling.
+            tier = base_tier
+        grace_degraded = tier != base_tier
         from tortoise.pricing import tier_limits
         lim = tier_limits(tier)
         # #1082 PR2: when the derived tier is anon, the STORED quota columns
@@ -827,6 +840,7 @@ def resolve_org_limits(org_id: str) -> dict:
         # read-time with the reduced anon caps — an unclaimed zero-email
         # org must never bind at free limits (indicator 4).
         anon_override = tier == "anon"
+        cap_override = anon_override or grace_degraded
         # Mirror the registry shape EXACTLY (review P2, PR #911): NULL
         # max_users/max_graphs = UNLIMITED (Team tier) — preserve None,
         # never substitute pricing defaults (enforce_org_limit treats an
@@ -848,11 +862,11 @@ def resolve_org_limits(org_id: str) -> dict:
             mp = row.get("graph_size_cap")
         out = {
             "org_id": org_id, "tier": tier,
-            "max_users": (lim["max_users_per_team"] if anon_override
+            "max_users": (lim["max_users_per_team"] if cap_override
                            else (int(mu) if mu is not None else None)),
-            "max_graphs": (lim["max_graphs_per_team"] if anon_override
+            "max_graphs": (lim["max_graphs_per_team"] if cap_override
                             else (int(mg) if mg is not None else None)),
-            "max_points": (int(lim["max_graph_nodes"]) if anon_override
+            "max_points": (int(lim["max_graph_nodes"]) if cap_override
                             else (int(mp) if mp is not None else lim["max_graph_nodes"])),
             "max_api_keys": lim["max_api_keys"],
             "max_sessions": None,
@@ -863,15 +877,28 @@ def resolve_org_limits(org_id: str) -> dict:
     rows = reg._get_registry().query(
         "MATCH (t:Team {id:$id}) "
         "RETURN t.tier, t.max_users, t.max_graphs, "
-        "t.max_points, t.max_api_keys, t.max_sessions",
+        "t.max_points, t.max_api_keys, t.max_sessions, "
+        "t.subscription_status, t.grace_until",
         params={"id": org_id},
     ).result_set
     if not rows:
         raise OrgNotFoundError(f"Team {org_id!r} not found in registry")
-    tier, mu, mg, mp, mak, _ms = rows[0]
-    tier = tier or "free"
+    tier, mu, mg, mp, mak, _ms, sub_status, grace_until = rows[0]
+    base_tier = tier or "free"
+    from tortoise.billing import effective_tier
+    tier = effective_tier({"tier": base_tier,
+                           "subscription_status": sub_status,
+                           "grace_until": grace_until})
     from tortoise.pricing import tier_limits
     lim = tier_limits(tier)
+    if tier != base_tier:
+        # #8893: lazy grace degrade — replace the paid-tier stored caps with
+        # the degraded tier's caps (None here means UNLIMITED in the registry
+        # contract, so an explicit free-tier value is required — never None).
+        mu = lim["max_users_per_team"]
+        mg = lim["max_graphs_per_team"]
+        mp = lim["max_graph_nodes"]
+        mak = lim["max_api_keys"]
     out = {
         "org_id": org_id,
         "tier": tier,
