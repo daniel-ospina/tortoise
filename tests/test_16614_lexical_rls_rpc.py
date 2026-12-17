@@ -260,7 +260,13 @@ def test_16614_record_lexical_rpc_dispatch_parity_and_fail_closed_fallback(
         return [("p_fallback", 0.5)]
 
     skew_conn = _FakeConn(_skew_behavior)
-    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: skew_conn)
+    skew_opens: list[dict] = []
+
+    def _skew_open(*a, **k):
+        skew_opens.append(k)
+        return skew_conn
+
+    monkeypatch.setattr(record_serve, "open_record", _skew_open)
 
     def _rec_scope(conn, org_id):
         scope_calls.append(org_id)
@@ -270,6 +276,9 @@ def test_16614_record_lexical_rpc_dispatch_parity_and_fail_closed_fallback(
     assert rl.text_search(scope, "point", "dhow charter", 5) == [("p_fallback", 0.5)]
     assert skew_conn.rollbacks == 1
     assert scope_calls == [scope.org_id, scope.org_id]
+    # The fallback re-opens through open_record so the rolled-back transaction's
+    # statement_timeout / REPEATABLE READ settings are restored, not reused bare.
+    assert len(skew_opens) == 2
     assert len(skew_conn.cursor_obj.executed) == 2
     assert "record_lexical_search_point" in skew_conn.cursor_obj.executed[0][0]
     assert "FROM public.point AS t" in skew_conn.cursor_obj.executed[1][0]
