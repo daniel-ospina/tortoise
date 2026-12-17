@@ -21272,8 +21272,10 @@ class TortoiseSDK:
             target_content = f"[MITIGATION] {reason}"
             rows = proj.g.ro_query(
                 "MATCH (op:Point {id:$id})-[r:mitigated_by]->(m:Point) "
-                f"WHERE {_terminal_excluded('m.status')} AND m.content = $content "
-                "RETURN m.id",
+                f"WHERE {_terminal_excluded('m.status')} "
+                "AND (m.id IS NULL OR m.content = $content) "
+                "RETURN m.id "
+                "ORDER BY CASE WHEN m.id IS NULL THEN 0 ELSE 1 END",
                 params={"id": op_id, "content": target_content},
             ).result_set
             if rows:

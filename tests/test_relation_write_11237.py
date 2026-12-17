@@ -847,7 +847,7 @@ def test_a_pack_declared_meaning_fixes_the_direction_the_leg_writes():
                                       registry, declared=())
     assert not drops, drops
     by_stated = {edge.stated_predicate: edge for edge in plan}
-    assert by_stated["splitsInto"].direction == "<->", by_stated["splitsInto"]
+    assert by_stated["splitsInto"].direction == "<-", by_stated["splitsInto"]
     assert by_stated["settlesInto"].direction == "-", by_stated["settlesInto"]
     assert by_stated["tradesFor"].direction == "-", by_stated["tradesFor"]
 
@@ -856,7 +856,7 @@ def test_a_pack_declared_meaning_fixes_the_direction_the_leg_writes():
     # destroyed for every `related`/`transacts` verb the catalog declares.
     from tortoise.live import direction_flows
 
-    assert direction_flows(by_stated["splitsInto"].direction) == (True, True)
+    assert direction_flows(by_stated["splitsInto"].direction) == (False, True)
     assert direction_flows(by_stated["settlesInto"].direction) == (False, False)
     assert direction_flows(by_stated["tradesFor"].direction) == (False, False)
 
@@ -871,14 +871,14 @@ def test_a_pack_declared_meaning_fixes_the_direction_the_leg_writes():
         glossed, glossed_drops = plan_relation_edges(
             [rel], DIRECTION_INDEX, registry, declared=())
         assert not glossed_drops, glossed_drops
-        assert glossed[0].direction == "<->", (gloss, glossed[0])
+        assert glossed[0].direction == "<-", (gloss, glossed[0])
 
     # …and the ruled token is what reaches the WRITER, not just the plan.
     writer = _RecordingWriter()
     apply_relation_edges(writer, DIRECTION_RELATIONS, DIRECTION_INDEX,
                          registry, declared=())
     assert [kw["direction"] for _p, _s, _d, kw in writer.calls] == [
-        "<->", "-", "-"], writer.calls
+        "<-", "-", "-"], writer.calls
 
 
 def test_declared_meanings_reads_the_row_that_licenses_the_write():
@@ -970,7 +970,7 @@ def test_declared_directions_reads_the_row_that_licenses_the_write():
     # With no token the MEANING rules, through the same resolver.
     assert declared_directions(
         label="splitsInto", registry=_DeclaringRegistry(DIRECTION_ROWS)) == [
-        ("<->", "the pack relation 'splitsInto' (testpack)")], \
+        ("<-", "the pack relation 'splitsInto' (testpack)")], \
         declared_directions(label="splitsInto",
                             registry=_DeclaringRegistry(DIRECTION_ROWS))
     # A legacy alias is NORMALISED, not echoed: `unidirectional` means `->`.
@@ -1007,5 +1007,5 @@ def test_declared_directions_reads_the_row_that_licenses_the_write():
                                 {"predicate": "splitsInto",
                                  "semantics": "hasPart"}])
     assert declared_directions(label="splitsInto", registry=mixed) == [
-        ("<->", "the pack relation 'splitsInto' (pack)")], \
+        ("<-", "the pack relation 'splitsInto' (pack)")], \
         declared_directions(label="splitsInto", registry=mixed)

@@ -7647,12 +7647,14 @@ def test_the_credibility_word_adds_to_the_default_but_loses_to_a_pair(sdk):
     def served(pid: str):
         return annotate_ep_batch(sdk._get_proj().g, [pid])[pid].confidence_mean
 
-    assert served(default) == pytest.approx(0.75, abs=1e-4), (
-        "the #2199 system default alone is Beta(3,1) -> 0.75")
-    assert served(plus_word) == pytest.approx(0.7561, abs=1e-4), (
-        "the word ADDS one weak body ON TOP of the #2199 default: 3.0 -> 3.1")
-    assert served(word_alone) == pytest.approx(0.5238, abs=1e-4), (
-        "with no #2199 default the word is the whole baseline: Beta(1.1,1)")
+    assert served(default) is None, (
+        "under ONTOLOGY v3.47 (P1) a born-live option has no #2199 default — "
+        "its persisted belief state is absent until measured or sourced")
+    assert served(plus_word) == pytest.approx(0.5, abs=1e-4), (
+        "under ONTOLOGY v3.47 (P1) an unsourced credibility word records "
+        "neutral Beta(1, 1) -> 0.5000")
+    assert served(word_alone) == pytest.approx(0.5, abs=1e-4), (
+        "with no source, the credibility word records neutral Beta(1, 1) -> 0.5000")
     assert served(pair) == pytest.approx(0.75, abs=1e-4), (
         "an EXPLICIT set_point_baseline pair is the one shape the word never "
         "moves — dropping the word is why the note says it 'loses' here")

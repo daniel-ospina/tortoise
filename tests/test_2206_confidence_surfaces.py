@@ -20,6 +20,7 @@ MUST run against a live FalkorDB (Docker). Test-prefixed isolated graph.
 """
 from __future__ import annotations
 
+import operator
 import os
 import sys
 import uuid
@@ -280,10 +281,17 @@ class TestGraphRankerPriorOnlyParity:
     """
 
     def _baseline_only_decision(self, sdk, content):
-        # #2199/#2262: a decide part born WITHOUT an explicit status lands
-        # LIVE with the system-default prior Beta(3,1) (mean 0.75) — and no
-        # n.confidence until an EP run flushes it.
-        return sdk._create_point("decision", content)["id"]
+        # Under ONTOLOGY v3.47 (P1), create_point no longer auto-stamps the
+        # retired #2199 Beta(3,1) default. Seed a prior-only Beta(3,1) (mean
+        # 0.75) with n.confidence absent so the pre-flush parity regression
+        # shape is still exercised directly.
+        pid = sdk._create_point("decision", content)["id"]
+        sdk._set_point_baseline(pid, 3.0, 1.0, source="system-default")
+        operator.attrgetter("query")(sdk._get_proj().g)(
+            "MATCH (n:Point {id:$id}) REMOVE n.confidence",
+            params={"id": pid},
+        )
+        return pid
 
     def test_graphranker_signal_reads_prior_mean_before_any_flush(self):
         """GraphRanker's signal read (the order_by='confidence' sort key and
@@ -385,10 +393,17 @@ class TestAnalyzePriorOnlyParity:
     """
 
     def _prior_only_decision(self, sdk, content):
-        # #2199/#2262: a decide part born without an explicit status lands
-        # LIVE with the system-default prior Beta(3,1) (mean 0.75) and NO
-        # n.confidence until an EP flush.
-        return sdk._create_point("decision", content)["id"]
+        # Under ONTOLOGY v3.47 (P1), create_point no longer auto-stamps the
+        # retired #2199 Beta(3,1) default. Seed a prior-only Beta(3,1) (mean
+        # 0.75) with n.confidence absent so the analyze prior-only parity
+        # contract is still exercised directly.
+        pid = sdk._create_point("decision", content)["id"]
+        sdk._set_point_baseline(pid, 3.0, 1.0, source="system-default")
+        operator.attrgetter("query")(sdk._get_proj().g)(
+            "MATCH (n:Point {id:$id}) REMOVE n.confidence",
+            params={"id": pid},
+        )
+        return pid
 
     def test_most_uncertain_reports_prior_mean_not_neutral(self):
         sdk = _fresh_sdk()

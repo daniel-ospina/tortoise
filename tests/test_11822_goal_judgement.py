@@ -345,7 +345,7 @@ def test_THE_TRAP_confidence_alone_leaves_both_nodes_at_0500(sdk):
                              goalState="active")
     point = sdk._create_point("statement", "judgement: CI met (confidence=)",
                              claim_class="derived", confidence=0.95)
-    sdk._create_operator("IMPL", point["id"], [goal["id"]], direction="->")
+    sdk._create_operator("coherence", point["id"], [goal["id"]], direction="<->")
 
     result = sdk._compute_confidence(require_calibration=False)
     assert result["confidences"][point["id"]]["mean"] == pytest.approx(0.5)
@@ -374,7 +374,7 @@ def test_with_a_baseline_the_belief_moves_and_the_flip_moves_it_back(sdk):
     # not a passing test.
     assert j_met > 0.5, f"the judgement's prior did not take effect ({j_met})"
     assert g_met > 0.5, f"the judgement did not reach the goal ({g_met})"
-    assert (j_met, round(g_met, 3)) == (pytest.approx(0.9), pytest.approx(0.65, abs=0.02))
+    assert (j_met, round(g_met, 3)) == (pytest.approx(0.9), pytest.approx(0.628, abs=0.02))
 
     # the flip
     _reading(sdk, indicator, 12.0, at="2026-11-11T11:00:00Z")
@@ -392,7 +392,7 @@ def test_with_a_baseline_the_belief_moves_and_the_flip_moves_it_back(sdk):
         f"the goal did not fall after the flip: {g_met} -> {g_unmet} "
         "(a symmetric prior transmits NOTHING — measured 0.650 -> 0.650)"
     )
-    assert round(g_unmet, 3) == pytest.approx(0.350, abs=0.02)
+    assert round(g_unmet, 3) == pytest.approx(0.372, abs=0.02)
 
 
 def test_a_symmetric_prior_is_the_wrong_sign_and_is_pinned(sdk):

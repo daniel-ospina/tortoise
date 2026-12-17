@@ -105,9 +105,14 @@ def _raw(sdk, pid):
 
 
 def _system_default_decision(sdk, content):
-    """The exact #3276 repro: a decide part with NO explicit status is born
-    live with the #2199 kind-derived system-default baseline."""
-    return sdk._create_point(kind="decision", content=content)["id"]
+    """Prior-only decision carrying an explicit Beta(3, 1) baseline (mean 0.75)
+    with no EP posterior. Under ONTOLOGY v3.47 (P1), decide parts no longer
+    auto-stamp the retired #2199 default at creation, so we seed the prior-only
+    fixture explicitly to keep the #3276 measurement-state tests exercising the
+    exact baseline-vs-measured contract."""
+    pid = sdk._create_point(kind="decision", content=content)["id"]
+    sdk._set_point_baseline(pid, 3.0, 1.0, source="system-default")
+    return pid
 
 
 class TestMeasurementStateHelper:

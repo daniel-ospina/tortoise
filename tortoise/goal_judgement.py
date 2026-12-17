@@ -1708,7 +1708,12 @@ def _ensure_judgement_edge(sdk: Any, point_id: str, goal_id: str) -> str | None:
     ).result_set
     if rows:
         return rows[0][0]
-    operator = sdk._create_operator("IMPL", point_id, [goal_id], direction="->")
+    # Under ONTOLOGY v3.47 (P5/P13c), support (IMPL) only lifts and one-way
+    # coherence only penalizes, whereas a judgement point carries signed
+    # support (0.9 met / 0.1 unmet) that must drive the goal both above and
+    # below 0.50. Mutual coherence (`coherence`, direction="<->", stored on
+    # the same `:IMPL` edge) propagates both met (> 0.5) and unmet (< 0.5).
+    operator = sdk._create_operator("coherence", point_id, [goal_id], direction="<->")
     return (operator or {}).get("id")
 
 

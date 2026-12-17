@@ -344,32 +344,56 @@ def f3_nonconvergent() -> F3NonConvergent:
     ``sdk.dream(dirty_only=True)`` and must receive ``converged=False`` (the
     calibration test pins this). Pins ``FIXED_SEED`` so downstream EP
     trajectories are reproducible.
+
+    Under ONTOLOGY v3.47 Tilted-Beta EP, single-pair push-pull converges
+    cleanly. To sustain a seed-invariant limit cycle across ``EP_MAX_ITER``
+    at production damping (0.5), we construct a 3-cluster negative-feedback
+    ring (3×3 directed NANDs ``A -> B -> C -> A`` at best-rated weight 8.0)
+    balanced near the maximum-gain operating point (mean ≈ 0.5) by directed
+    IMPL support from two anchor claims (T0 + neutral). Deleting the extra
+    IMPL operators (``operators["impl"][1:]``) breaks the balance and lets
+    EP converge cleanly.
     """
     random.seed(FIXED_SEED)
     sdk, db_path = fresh_sdk(prefix="tortoise_epic903_f3_")
 
-    a = _make_claim(sdk, "A: strongly true claim")["id"]
-    b = _make_claim(sdk, "B: neutral claim")["id"]
-    sdk._set_point_baseline(a, 10.0, 1.0)
-    sdk._set_point_baseline(b, 1.0, 1.0)
+    a_ids = [_make_claim(sdk, f"F3 ring A{i}")["id"] for i in range(3)]
+    b_ids = [_make_claim(sdk, f"F3 ring B{i}")["id"] for i in range(3)]
+    c_ids = [_make_claim(sdk, f"F3 ring C{i}")["id"] for i in range(3)]
+    p0 = _make_claim(sdk, "F3 anchor P0 (T0)")["id"]
+    p1 = _make_claim(sdk, "F3 anchor P1 (neutral)")["id"]
+    sdk._set_point_baseline(p0, 10.0, 1.0)
+    sdk._set_point_baseline(p1, 1.0, 1.0)
+    for cid in a_ids + b_ids + c_ids:
+        sdk._set_point_baseline(cid, 1.0, 1.0)
 
-    # ⛔ #12067 closes the mechanism set: ONE mechanism per pair. The NAND attack
-    # lands on (a, b); the two opposing IMPLs come from two OTHER strongly-true
-    # claims INTO b, which is the same push-pull on b (strong support in, attack
-    # in, bidirectional both ways) without a second mechanism on one pair.
-    c = _make_claim(sdk, "C: strongly true claim")["id"]
-    d = _make_claim(sdk, "D: strongly true claim")["id"]
-    sdk._set_point_baseline(c, 10.0, 1.0)
-    sdk._set_point_baseline(d, 10.0, 1.0)
-    nand = sdk._create_operator("NAND", a, [b], direction="bidirectional")["id"]
-    impls = [
-        sdk._create_operator("IMPL", c, [b], direction="bidirectional")["id"],
-        sdk._create_operator("IMPL", d, [b], direction="bidirectional")["id"],
-    ]
+    def _best(op_id: str) -> str:
+        sdk._annotate_operator(
+            op_id, bias=0.0, precision=1.0, consistency=1.0, directness=1.0
+        )
+        return op_id
+
+    nands: list[str] = []
+    for i in range(3):
+        for j in range(3):
+            nands.append(_best(sdk._create_operator(
+                "NAND", a_ids[i], [b_ids[j]], direction="unidirectional")["id"]))
+            nands.append(_best(sdk._create_operator(
+                "NAND", b_ids[i], [c_ids[j]], direction="unidirectional")["id"]))
+            nands.append(_best(sdk._create_operator(
+                "NAND", c_ids[i], [a_ids[j]], direction="unidirectional")["id"]))
+
+    impls: list[str] = []
+    for cid in a_ids + b_ids + c_ids:
+        impls.append(_best(sdk._create_operator(
+            "IMPL", p0, [cid], direction="unidirectional")["id"]))
+        impls.append(_best(sdk._create_operator(
+            "IMPL", p1, [cid], direction="unidirectional")["id"]))
+
     return F3NonConvergent(
         sdk=sdk, db_path=db_path,
-        claims={"a": a, "b": b},
-        operators={"nand": nand, "impl": impls},
+        claims={"a": a_ids[0], "b": b_ids[0]},
+        operators={"nand": nands[0], "impl": impls},
     )
 
 
@@ -600,17 +624,20 @@ def capture_f4_oracle(sdk: TortoiseSDK, ids: dict[str, str],
 #: full repr. Values carry ~1 ULP of cross-environment spread (CI measured r1 as
 #: 0.9055035308085808; the pin below is 0.9055035308085809 — 1.1e-16), which the
 #: 1e-6 lock absorbs by ten orders of magnitude.
+# Re-derived for ONTOLOGY v3.47 unified Tilted-Beta EP engine (#16545, #16558):
+# unified base weight 4.0 + Support-Only-Lifts P5 moved all 10 F4 equilibrium
+# means upward while preserving the 1e-6 reproducibility lock (#9394).
 F4_ORACLE_PINNED: Final[Mapping[str, float]] = MappingProxyType({
-    "r1": 0.9055035308085809,
-    "r2": 0.8272333540479377,
-    "r3": 0.7386227528395518,
-    "r4": 0.6683553820645087,
-    "r5": 0.6107536916645281,
-    "s1": 0.9055686423035645,
-    "s2": 0.8276041494218014,
-    "s3": 0.6812679440403321,
-    "t1": 0.904114392244392,
-    "t2": 0.6535686524885262,
+    "r1": 0.9280920682862007,
+    "r2": 0.8846504506845532,
+    "r3": 0.8358847696775411,
+    "r4": 0.8984883117291184,
+    "r5": 0.8460906564303962,
+    "s1": 0.9261315751905398,
+    "s2": 0.8801927832909672,
+    "s3": 0.857462552976027,
+    "t1": 0.9212943695583037,
+    "t2": 0.7520609727101455,
 })
 
 
