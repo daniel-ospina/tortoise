@@ -150,7 +150,7 @@
         <li><code>draft</code> — staged without participating in confidence computation (opt-in)</li>
         <li><code>live</code> — active and participating in confidence computation (default)</li>
         <li><code>deprecated</code> — ended with nothing replacing it</li>
-        <li><code>superseded</code> — replaced by a newer entity linked via <code>CORRECTS</code>, keeping history intact</li>
+        <li><code>superseded</code> — replaced by a newer entity, keeping history intact</li>
       </ul>
       <p>Every Point also stores a content hash. Over MCP, deduplication is enabled by default so writing identical text returns the existing Point instead of duplicating it; on <code>POST /v1/points</code>, <code>dedup</code> defaults to <code>false</code>.</p>
     </div>
@@ -218,7 +218,7 @@
     <h2 id="quickstart">Quickstart (5 minutes)</h2>
     <div class="card">
       <h3>1. Create an account</h3>
-      <p>Sign up at <a href="/auth">app.premiselabs.co/auth</a>. If your agent supports OAuth 2.1 (Claude Desktop, Claude Web, ChatGPT, Claude Code, Cursor, Antigravity, Hermes, or Pi), you can connect directly in the browser without creating an API key. For REST API calls or keyed harnesses, create an API key in the dashboard, store it in your password manager or secret store, and expose it as <code>TORTOISE_API_KEY</code>:</p>
+      <p>Sign up at <a href="/auth">app.premiselabs.co/auth</a>. You'll get an API key in the in-app welcome card — copy it (it's shown once). If your agent supports OAuth 2.1 (Claude Desktop, Claude Web, ChatGPT, Claude Code, Cursor, Antigravity, Hermes, or Pi), you can connect directly in the browser without creating an API key. For REST API calls or keyed harnesses, store the key in your password manager or secret store and expose it as <code>TORTOISE_API_KEY</code>:</p>
       <pre><code>export TORTOISE_API_KEY=YOUR_KEY</code></pre>
     </div>
     <div class="card">
@@ -409,8 +409,8 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
         <tr><td><code>/v1/topics/{topic}/summary</code></td><td><span class="method get">GET</span></td><td>Topic summary across claims and entities</td></tr>
         <tr><td><code>/v1/packs</code></td><td><span class="method get">GET</span></td><td>List available and active expansion packs</td></tr>
         <tr><td><code>/v1/packs/manifests</code></td><td><span class="method post">POST</span></td><td>Upload a custom YAML expansion pack manifest</td></tr>
-        <tr><td><code>/v1/graphs</code></td><td><span class="method get">GET</span></td><td>List graphs in your organization</td></tr>
-        <tr><td><code>/v1/graphs</code></td><td><span class="method post">POST</span></td><td>Create a graph</td></tr>
+        <tr><td><code>/v1/graphs</code></td><td><span class="method get">GET</span></td><td>List graphs in your organization (query param <code>org_id</code>; signed-in session — API keys are refused)</td></tr>
+        <tr><td><code>/v1/graphs</code></td><td><span class="method post">POST</span></td><td>Create a graph (signed-in session — API keys are refused; key-driven provisioning uses <code>POST /v1/organizations/{org_id}/graphs</code> with a <code>graphs:create</code> key)</td></tr>
         <tr><td><code>/v1/graphs/{id}/packs</code></td><td><span class="method get">GET</span></td><td>Read a graph's configured expansion packs (query param <code>org_id</code>)</td></tr>
         <tr><td><code>/v1/graphs/{id}/packs</code></td><td><span class="method put">PUT</span></td><td>Replace a graph's configured expansion packs (query param <code>org_id</code>)</td></tr>
         <tr><td><code>/v1/graphs/{id}/ingest</code></td><td><span class="method post">POST</span></td><td>Ingest a structured knowledge bundle into a graph</td></tr>

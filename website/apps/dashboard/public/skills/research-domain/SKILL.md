@@ -34,8 +34,10 @@ decision's criteria/findings evidence-backed instead of asserted.
 - **Self-hosted:** your agent uses the same `tortoise_*` MCP tools against a
   local MCP server pointed at your own FalkorDB, or the Python SDK directly
   (`sdk.create_entity(...)`,
-  `sdk.check_confidence(recall=True, mode="gaps", ...)`,
+  `sdk.check_confidence(recall=True, mode="state", ...)`,
   `sdk.review_link_candidates(kind="connections", ...)`).
+  (Gaps recall is an MCP-tool read: `tortoise_check_confidence(recall=True,
+  mode="gaps", ...)`.)
 
 The steps below name the live MCP tools, which are the same for both audiences.
 

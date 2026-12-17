@@ -67,13 +67,12 @@ deliberate act through `how-to-use-tortoise`.
    - **Exact statement scans:** when scanning stored statement claims directly,
      call `tortoise_search_knowledge(mode="full_text", kind="statement")`.
      ⚠️ **This read is bounded and newest-first** — one call returns at most
-     `limit` rows (20 by default) and does not tell you what it left behind, so
+     `limit` rows (20 by default) and reports `{results, total, hasMore}`, so
      on a graph holding more claims than that it is a *subset*, not the full set.
      When the verdict turns on completeness, walk it: `offset=0` with
      `limit=100`, then `offset=100`, … until `hasMore` is `false`, and state
-     which pages you covered. (`hasMore`/`total` come with the `offset=` form; a
-     bare `limit=` bounds the answer without giving you either — a truncated
-     page and a complete one look identical there.)
+     which pages you covered. (`hasMore` is false once the page reaches the end
+     of the results.)
 3. **Test for contradiction.** A contradiction is one of:
    - **Edge-level** — `tortoise_review_link_candidates(kind="connections",
      mode="prune", scope=<topic>)` flags illogical or stale `IMPL`/`NAND`
@@ -86,9 +85,10 @@ deliberate act through `how-to-use-tortoise`.
      superseded shows up here.
    - **Lifecycle-level** — `tortoise_check_confidence(topic=<topic>)` returns
      the dated, ordered belief chain of concluded decision events: which
-     decision held when, what options were selected, what contradicted it, and
-     what superseded it. Use it when the claim looks like a *reversal* rather
-     than a conflict ("we decided A in March; this plan assumes ¬A").
+     decision held when, which options it selected (per-row `selected`), and
+     whether an earlier decision was later superseded (per-row `status`). Use
+     it when the claim looks like a *reversal* rather than a conflict ("we
+     decided A in March; this plan assumes ¬A").
 4. **Grade each match.** Read the confidence, not just the existence:
    `tortoise_check_confidence(claim_id=<point id>)` → confidence mean and
    spread, or the confidence breakdown on the search result. Then classify:
