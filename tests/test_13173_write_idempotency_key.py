@@ -26,7 +26,7 @@ from unittest import mock
 
 import pytest
 
-from tests.test_hosted_api import TEST_ORG_ID  # fixture side effects
+from tests.test_hosted_api import TEST_ORG_ID
 from tortoise import mcp_server as mcp
 from tortoise.embeddings import EMBEDDING_DIM
 from tortoise.sdk import TortoiseSDK

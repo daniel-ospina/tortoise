@@ -34,7 +34,7 @@ at lines 305/357/409/883/969 (landed by `c91a0452f1` #16526) which are neither g
 
 The failure reproduces on a clean tree with only this lane's change absent:
 
-```
+```text
 TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \
   tests/test_markers.py::test_namespace_literals_guard_passing_or_routed -q -p no:cacheprovider
 FAILED tests/test_markers.py::test_namespace_literals_guard_passing_or_routed
@@ -110,16 +110,21 @@ hosted-org graph read is to import `TEST_ORG_ID` rather than spell the literal o
 fresh-context reviewer at the PR head, which is the binding review gate.
 
 ### Review Scope Contract
+
 **Class:** code
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - R1 the five `_make_sdk(namespace=…)` reads could resolve a different graph than the hosted route wrote → caught by `tests/test_13173_write_idempotency_key.py` hosted REST tests and `TEST_ORG_ID == "team-001"` value equality.
 - R2 the static guard might still see a literal (or a new one could slip in) → caught by `tests/test_markers.py::test_namespace_literals_guard_passing_or_routed`.
 - R3 importing `tests.test_hosted_api` could add an import-time side effect/circular import to the core shard → caught by pytest collection and running the affected test file.
+
 **Threat classes** (gate-enforcement only) — `(not adversarial)`
 **Out of scope — must NOT be raised** (note, file, do not chase):
+
 - push-to-main `python-ci` run starvation (`#15299`, `#13797`, `#11446`) — a separate structural owner;
 - other main reds (`#16623`, `tests/test_hosted_api.py` SimpleNamespace `.headers`);
 - pre-existing timing-sensitive failures under shared-box load.
+
 **Acceptance:** every `R<n>` has its named evidence, and no open item remains on the declared surface.
 
 ---
@@ -127,25 +132,30 @@ fresh-context reviewer at the PR head, which is the binding review gate.
 ## Research
 
 <!-- research: v1 -->
+
 ### Targeted Research Findings
+
 > **Findings date:** 2026-12-17
 **Search:** rung 2 (`web_search` model `sonar`) — 1/3 returned + primary docs page
 
 **Internal**:
-- `tests/test_markers.py:819` — "`    for fname, lineno, literal in _sdk_call_namespace_literals():`" → the guard iterates every literal the scanner finds and reds unless `test_*` or declared.
-- `tests/test_markers.py:708` — "`def _sdk_call_namespace_literals():`" → the scanner walks `TortoiseSDK(/_make_sdk(/sdk_factory(` call blocks for `namespace="..."` literals; a variable is out of scope.
-- `tests/test_markers.py:308` — "`    # ⛔ Do NOT add a \`{"team-001": …}\` entry here. That form (what #11900's`" → the repo already rejected whitelisting `team-001`; use the fixture's `TEST_ORG_ID`.
-- `tests/test_11702_absent_belief_state.py:70` — "`from tests.test_hosted_api import TEST_ORG_ID  # noqa: E402, RUF100`" → established pattern for a hosted graph read.
-- `tests/test_hosted_api.py:84` — "`TEST_ORG_ID = "team-001"`" → the fixture id the hosted routes resolve.
-- `.github/workflows/python-ci.yml:112` — "`# #4367: the nightly schedule was removed — push-to-main is now the ONLY`" → no timer path; do not re-add a schedule to fix push-run visibility.
+
+- `tests/test_markers.py:819` — `for fname, lineno, literal in _sdk_call_namespace_literals():` → the guard iterates every literal the scanner finds and reds unless `test_*` or declared.
+- `tests/test_markers.py:708` — `def _sdk_call_namespace_literals():` → the scanner walks `TortoiseSDK(/_make_sdk(/sdk_factory(` call blocks for `namespace="..."` literals; a variable is out of scope.
+- `tests/test_markers.py:308` — the comment warns "Do NOT add a `{"team-001": …}` entry here" → the repo already rejected whitelisting `team-001`; use the fixture's `TEST_ORG_ID`.
+- `tests/test_11702_absent_belief_state.py:70` — `from tests.test_hosted_api import TEST_ORG_ID  # noqa: E402, RUF100` → established pattern for a hosted graph read.
+- `tests/test_hosted_api.py:84` — `TEST_ORG_ID = "team-001"` → the fixture id the hosted routes resolve.
+- `.github/workflows/python-ci.yml:112` — `# #4367: the nightly schedule was removed — push-to-main is now the ONLY` → no timer path; do not re-add a schedule to fix push-run visibility.
 
 **External**:
-- https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency → GitHub documents that a concurrency group keeps one pending run, and a newer queued run cancels the existing pending one "even when `cancel-in-progress: false`" (which protects only the running run). This confirms the measured push-run eviction mechanism in #9066 and why this PR does NOT change `python-ci.yml` concurrency (that redesign is #15299/#13797, not a literal-only repair).
+
+- [GitHub Actions concurrency docs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) → GitHub documents that a concurrency group keeps one pending run, and a newer queued run cancels the existing pending one "even when `cancel-in-progress: false`" (which protects only the running run). This confirms the measured push-run eviction mechanism in #9066 and why this PR does NOT change `python-ci.yml` concurrency (that redesign is #15299/#13797, not a literal-only repair).
 
 **FALSIFIER:** if `TEST_ORG_ID` were not `"team-001"` or if one of the five hosted idempotency tests failed after replacing the literal, the single-source choice would be wrong and the literal would have to stay with a different routing fix.
 **Gaps:** the structural push-to-main starvation is unaddressed here and stays open on #9066 (`Still open`), tracked by #15299 / #13797 / #11446.
 
 ## Raw Notes
+
 - 2026-12-17 [internal] `pytest tests/test_markers.py::test_namespace_literals_guard_passing_or_routed` on clean HEAD `bf82edd4b7` fails with five `test_13173_write_idempotency_key.py:…: namespace='team-001'` violations.
 - 2026-12-17 [internal] item 1 `test_ci_check_repair.py::test_installer_dry_run_touches_nothing` and item 3 `test_embeddings.py::test_threshold_one` pass at the same head.
 - 2026-12-17 [external] GitHub Actions concurrency docs confirm pending-run eviction semantics.
