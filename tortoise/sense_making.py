@@ -688,7 +688,7 @@ def _mitigations_for_operators(
 
 def _edge_signal_label(
     *,
-    mechanism: str,
+    mechanism: str | None,
     src_belief: float | None,
     mitigations: Sequence[Mapping[str, Any]],
     predicate: str | None = None,
@@ -2862,6 +2862,7 @@ def _resolve_kind_metadata(
         "family": family,
         "behavior": eff_behavior,
         "pack": pack_ns,
+        "layer": layer,
     }
     if meta_cache is not None:
         meta_cache[cache_key] = info
@@ -2894,29 +2895,43 @@ def _extract_pipeline_stage(
     meta: Mapping[str, Any],
 ) -> dict[str, Any] | None:
     pipeline = meta.get("behavior", {}).get("pipeline")
-    stage_val = (
-        raw_props.get("stage")
+    explicit_stage = (
+        raw_props.get("pipelineStageId")
+        or raw_props.get("stage")
         or raw_props.get("pipelineStage")
         or raw_props.get("pipelineSlot")
-        or raw_props.get("status")
     )
     if isinstance(pipeline, Mapping):
-        stages = list(pipeline.get("stages") or ())
-        needle = str(stage_val or pipeline.get("defaultStage") or "").strip().lower()
-        for st in stages:
-            if not isinstance(st, Mapping):
+        stages = [st for st in (pipeline.get("stages") or ()) if isinstance(st, Mapping)]
+        # Resolve the stored stage first (id beats slot when stages share a slot); a
+        # free-form `status` (e.g. 'live') is not a stage, so it never shadows
+        # `defaultStage`.
+        candidates = (
+            explicit_stage,
+            raw_props.get("status"),
+            pipeline.get("defaultStage"),
+        )
+        for cand in candidates:
+            needle = str(cand or "").strip().lower()
+            if not needle:
                 continue
-            sid = str(st.get("id") or "").strip()
-            slot = str(st.get("slot") or "").strip()
-            if needle and (sid.lower() == needle or slot.lower() == needle):
-                return {
-                    "id": sid,
-                    "label": str(st.get("label") or _camel_to_title(sid)),
-                    "slot": slot or None,
-                    "outcome": st.get("outcome"),
-                }
+            for key in ("id", "slot"):
+                for st in stages:
+                    sid = str(st.get("id") or "").strip()
+                    slot = str(st.get("slot") or "").strip()
+                    if (sid if key == "id" else slot).lower() == needle:
+                        return {
+                            "id": sid,
+                            "label": str(st.get("label") or _camel_to_title(sid)),
+                            "slot": slot or None,
+                            "outcome": st.get("outcome"),
+                        }
     slot_prop = raw_props.get("pipelineSlot")
-    stage_prop = raw_props.get("stage") or raw_props.get("pipelineStage")
+    stage_prop = (
+        raw_props.get("pipelineStageId")
+        or raw_props.get("stage")
+        or raw_props.get("pipelineStage")
+    )
     if stage_prop or slot_prop:
         sid = str(stage_prop or slot_prop)
         return {
@@ -2933,12 +2948,18 @@ def _extract_structured_values(
     meta: Mapping[str, Any],
 ) -> dict[str, Any]:
     val_spec = meta.get("behavior", {}).get("values")
-    if not isinstance(val_spec, Mapping) or not val_spec:
-        return {}
+    field_names: list[str] = []
+    if isinstance(val_spec, Mapping):
+        field_names = [str(k) for k in val_spec if isinstance(k, str) and k]
+    elif isinstance(val_spec, (list, tuple)):
+        # Pack manifests declare `values:` as a list of field declarations
+        # (`[{name, valueKind, required, cardinality}]`, #2818).
+        for item in val_spec:
+            nm = item.get("name") if isinstance(item, Mapping) else item
+            if isinstance(nm, str) and nm:
+                field_names.append(nm)
     out: dict[str, Any] = {}
-    for field_key in val_spec:
-        if not isinstance(field_key, str) or not field_key:
-            continue
+    for field_key in field_names:
         raw_val = raw_props.get(field_key)
         if raw_val is None or isinstance(raw_val, (dict, list)):
             continue
@@ -3357,7 +3378,7 @@ def _collect_model_edges_between(
             "to_id": bid,
             "operator_id": None,
             "edge_kind": "direct",
-            "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else "IMPL",
+            "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else None,
             "predicate": pred,
             "qualifier": qual,
             "direction": direction,
@@ -3487,6 +3508,7 @@ def business_model_blueprint(
                 "canonical_kind": slug,
                 "kind_label": meta["pref_label"],
                 "scheme": meta["scheme_slug"],
+                "layer": meta["layer"],
                 "family": meta["family"],
                 "pack": meta["pack"],
                 "is_goal_kind": slug == "core:goal" or "core:goal" in meta["ancestors"],
@@ -3754,6 +3776,7 @@ def business_model_blueprint(
                     "canonical_kind": meta["canonical_slug"],
                     "kind_label": meta["pref_label"],
                     "scheme": meta["scheme_slug"],
+                    "layer": meta["layer"],
                     "family": meta["family"],
                     "pack": meta["pack"],
                     "is_goal_kind": (
@@ -4020,7 +4043,7 @@ def entity_neighborhood_projection(
             raw_hops.append({
                 "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
                 "from_id": canonical_id, "to_id": mid, "operator_id": None, "edge_kind": "direct",
-                "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else "IMPL",
+                "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else None,
                 "predicate": pred, "qualifier": qual, "direction": direction,
             })
 
@@ -4039,7 +4062,7 @@ def entity_neighborhood_projection(
             raw_hops.append({
                 "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
                 "from_id": mid, "to_id": canonical_id, "operator_id": None, "edge_kind": "direct",
-                "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else "IMPL",
+                "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else None,
                 "predicate": pred, "qualifier": qual, "direction": direction,
             })
 

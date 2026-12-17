@@ -34,9 +34,10 @@ function formatStructuredEntries(values) {
 }
 
 function stageLabelForNode(node) {
-  if (!node?.stage) return null
-  if (typeof node.stage === 'string') return node.stage
-  return node.stage.label || node.stage.id || null
+  const stage = node?.pipeline_stage ?? node?.stage
+  if (!stage) return null
+  if (typeof stage === 'string') return stage
+  return stage.label || stage.id || null
 }
 
 function findNodeForInspector(target, nodes) {
