@@ -2757,6 +2757,10 @@ surfaces:
   # #1349/#2938 silent-drop class), and the file would red
   # `tools/ci_selection.py --integrity` as unclassified.
   - test_connector_oauth_flow.py
+  # #16575: provider-neutral analytic-feed base (registration, staging, atomic
+  # prefix/generation commit RPC, Ontology §3.2 append-and-retire, checked write
+  # outcomes, and five-surface non-resurrecting erasure).
+  - test_analytic_feed_base.py
   # #1370: dual-registered with `core` — the same test file covers the hosted
   # commit seam (tortoise/hosted_api.py), so a hosted-only change must run it too.
   - test_subject_binding_1370.py
@@ -4409,6 +4413,9 @@ surfaces:
   - test_16502_custom_pack_and_record_skos_seeding.py
   - test_16545_v347_ep_rollout.py
   - test_8653_event_about_entities.py
+  # #16575: dual-registered with `api` so changes in analytic_base/goal_judgement/
+  # record_projection/sdk run the suite under `core` selection as well.
+  - test_analytic_feed_base.py
   - test_business_mapping_extractor.py
   - test_ci_cache_restore_bounds_14515.py
   - test_epistemic_properties.py
@@ -17291,6 +17298,7 @@ durations:
   # Refresh from the
   # first post-merge run that includes it.
   test_connector_oauth_flow.py: 0.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.3
+  test_analytic_feed_base.py: 23.8  # #16575: measured coarse behavioral analytic-feed suite (23.80s standalone); refresh from CI junit after merge
   test_cypher_regex_guard_3595.py: 0.3  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_definite_description_backfill_5059.py: 1.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.9
   test_document_source_gold.py: 0.2  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1

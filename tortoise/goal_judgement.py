@@ -111,6 +111,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .live import (
@@ -322,6 +323,17 @@ _ROW_FLIP = "state-flipped"
 _ROW_DWELL = "dwell-holding"
 
 
+def _decimal_exact_int(value: Decimal, *, max_adjusted: int = 20) -> int | None:
+    """Return ``int(value)`` only when ``value`` is finite, integral, and bounded."""
+    if not value.is_finite():
+        return None
+    if value != 0 and abs(value.adjusted()) > max_adjusted:
+        return None
+    if value != value.to_integral_value():
+        return None
+    return int(value)
+
+
 def _declared_dwell(raw: Any) -> Any:
     """A declared ``dwell``, handed on unchanged unless it is an exact integer.
 
@@ -336,7 +348,12 @@ def _declared_dwell(raw: Any) -> Any:
     if raw is None:
         return 1
     number = _num(raw)
-    if number is not None and float(number).is_integer():
+    if isinstance(number, Decimal):
+        as_int = _decimal_exact_int(number, max_adjusted=18)
+        if as_int is not None:
+            return as_int
+        return raw
+    if number is not None and math.isfinite(float(number)) and float(number).is_integer():
         return int(number)
     return raw
 
@@ -451,38 +468,95 @@ def _assert_supersession_scope(
             )
 
 
-def _num(value: Any) -> float | None:
-    """``value`` as a float, or ``None`` when it is not a real number.
+_FLOAT_EXACT_INT_BOUND = 2 ** 53
+
+
+def _to_decimal(value: Any) -> Decimal | None:
+    """Convert ``value`` to a finite :class:`Decimal` without float precision loss."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return Decimal(str(value))
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            dec = Decimal(text)
+        except InvalidOperation:
+            return None
+        return dec if dec.is_finite() else None
+    return None
+
+
+def _storable_numeric(value: float | int | Decimal) -> float | int | str:
+    """Convert an exact numeric value into a FalkorDB-safe INT64, float, or str."""
+    if isinstance(value, Decimal):
+        as_int = _decimal_exact_int(value, max_adjusted=20)
+        if as_int is not None and -(2 ** 63) <= as_int <= (2 ** 63) - 1:
+            return as_int
+        if value != 0 and abs(value.adjusted()) <= 308:
+            try:
+                as_float = float(value)
+                if math.isfinite(as_float) and Decimal(str(as_float)) == value:
+                    return as_float
+            except (OverflowError, ValueError):
+                pass
+        return str(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        if -(2 ** 63) <= value <= (2 ** 63) - 1:
+            return value
+        return str(value)
+    return value
+
+
+def _num(value: Any) -> float | Decimal | None:
+    """``value`` as a finite float (or exact ``Decimal`` past 2**53), or ``None``.
 
     ``bool`` is excluded deliberately: ``True`` is an ``int`` in Python and a
     reading of ``True`` against a threshold of ``0.5`` would "pass" — a class of
     accident a numeric comparator must not inherit.
+
+    Integers beyond IEEE-754 double's exact integer range (``2**53``) and
+    inexact ``Decimal`` values stay ``Decimal`` so comparisons such as
+    ``2**53`` vs ``2**53 + 1`` never lose precision while ordinary floats stay
+    ``float`` for caller compatibility.
     """
     if isinstance(value, bool) or value is None:
         return None
-    out: float | None
-    if isinstance(value, (int, float)):
-        out = float(value)
-    elif isinstance(value, str):
-        try:
-            out = float(value.strip())
-        except (TypeError, ValueError):
+    if isinstance(value, Decimal):
+        if not value.is_finite():
             return None
-    else:
-        return None
-    # ⛔ `nan`/`±inf` are NOT readings. `nan` arrives easily — a metric backend
-    # emits a gap as NaN, and its string form is storable — and it breaks two
-    # things at once, MEASURED: (a) `nan <= 10` is False, so the "could not tell"
-    # case was judged `unmet` at Beta(1,9), i.e. the gap PUSHED BELIEF DOWN,
-    # contradicting this module's own rule that an unreadable value is `unknown`;
-    # (b) `record_judgement` then wrote `readingValue=nan`, which the store's
-    # numeric-domain guard refuses, so EVERY later pass for that indicator raised
-    # and no judgement could ever be minted again. The repo's numeric domain
-    # refuses both, so this is the only place in the chain that could disagree
-    # with it — and now it does not.
-    if not math.isfinite(out):
-        return None
-    return out
+        as_int = _decimal_exact_int(value, max_adjusted=20)
+        if as_int is not None and abs(as_int) > _FLOAT_EXACT_INT_BOUND:
+            return value
+        if value != 0 and abs(value.adjusted()) > 308:
+            return value
+        try:
+            as_float = float(value)
+        except (OverflowError, ValueError):
+            return value
+        if math.isfinite(as_float) and Decimal(str(as_float)) == value:
+            return as_float
+        return value
+    if isinstance(value, int):
+        if abs(value) > _FLOAT_EXACT_INT_BOUND:
+            return Decimal(value)
+        return float(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        dec = _to_decimal(value)
+        if dec is None:
+            return None
+        return _num(dec)
+    return None
 
 
 def instant_at_or_after(instant: Any, boundary: Any) -> bool:
@@ -528,21 +602,31 @@ def canonical_comparator(comparator: str) -> str:
         ) from None
 
 
-def compare_values(value: float, comparator: str, threshold: float) -> bool:
-    """``value <comparator> threshold``, over the declared comparator set."""
+def compare_values(
+    value: float | int | Decimal,
+    comparator: str,
+    threshold: float | int | Decimal,
+) -> bool:
+    """``value <comparator> threshold``, using exact ``Decimal`` arithmetic."""
     op = canonical_comparator(comparator)
+    lhs = _to_decimal(value)
+    rhs = _to_decimal(threshold)
+    if lhs is None or rhs is None:
+        raise ValueError(
+            f"compare_values requires finite numbers, got {value!r} and {threshold!r}"
+        )
     if op == "<=":
-        return value <= threshold
+        return lhs <= rhs
     if op == ">=":
-        return value >= threshold
+        return lhs >= rhs
     if op == "<":
-        return value < threshold
+        return lhs < rhs
     if op == ">":
-        return value > threshold
+        return lhs > rhs
     if op == "==":
-        return value == threshold
+        return lhs == rhs
     if op == "!=":
-        return value != threshold
+        return lhs != rhs
     raise AssertionError(  # pragma: no cover - COMPARATORS is closed
         f"canonical comparator {op!r} has no implementation"
     )
@@ -625,6 +709,7 @@ class Reading:
     reading_id: str | None = None
     unit: str | None = None
     started_at: str | None = None
+    supersedes_event_id: str | None = None
 
     def __post_init__(self) -> None:
         # ⛔ THE VALUE IS NORMALISED HERE, so EVERY path agrees with `_num` — the
@@ -995,17 +1080,12 @@ def _newest_first_key(reading: Reading) -> tuple[int, Any, str]:
     return (1 if bucket == 0 else 0, measure, str(reading.reading_id or ""))
 
 
-def _decode_reading_row(row: Sequence[Any]) -> tuple[float | None, str | None]:
+def _decode_reading_row(row: Sequence[Any]) -> tuple[float | Decimal | None, str | None]:
     """Decode one ``latest_readings`` row into ``(value, unit)``.
 
-    A scalar ``e.value`` is decoded exactly as before. When it is absent, the
-    canonical STRUCTURAL value shapes are decoded in the order they were
-    introduced (#2782 money, #11915 percent, #15910 quantity):
-
-      * ``money``    -> ``amountMinor / 10 ** minorUnitExponent``, unit = currency;
-      * ``percent``  -> ``basisPoints / 100``, unit = ``"percent"``;
-      * ``quantity`` -> ``quantityMinor / 10 ** quantityExponent``, unit = the
-                       reading's own ``unit`` token.
+    Uses exact :class:`decimal.Decimal` arithmetic so large integers (such as
+    ``2**53`` vs ``2**53 + 1``) never lose precision through binary float
+    division, while returning ``float`` when exact float representation holds.
     """
 
     def _cell(index: int) -> Any:
@@ -1016,26 +1096,35 @@ def _decode_reading_row(row: Sequence[Any]) -> tuple[float | None, str | None]:
     if scalar is not None:
         return _num(scalar), unit
 
-    def _scaled(minor_index: int, exponent_index: int) -> float | None:
+    def _scaled(minor_index: int, exponent_index: int) -> float | Decimal | None:
         minor = _cell(minor_index)
         exponent = _cell(exponent_index)
         if minor is None or exponent is None:
             return None
         if isinstance(minor, bool) or isinstance(exponent, bool):
             return None
-        # #16297 review 2: a non-int exponent is malformed, not "truncate it" —
-        # `int(1.5)` would silently read a different scale while the value
-        # claims another, so a float exponent decodes to None rather than to a
-        # guessed scale.
         if not isinstance(exponent, int):
             return None
-        try:
-            # `ZeroDivisionError`: a large negative exponent underflows
-            # `10 ** exponent` to 0.0 and the division then raises — decode as
-            # None rather than crash the row walk.
-            return float(minor) / (10 ** exponent)
-        except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+        if abs(exponent) > 308:
             return None
+        minor_dec = _to_decimal(minor)
+        if minor_dec is None:
+            return None
+        try:
+            scale = Decimal(10) ** abs(exponent)
+            exact = minor_dec / scale if exponent >= 0 else minor_dec * scale
+        except (InvalidOperation, OverflowError, ZeroDivisionError):
+            return None
+        if not exact.is_finite():
+            return None
+        try:
+            if not math.isfinite(float(exact)):
+                return None
+        except OverflowError:
+            return None
+        if isinstance(minor, int) and abs(minor) > _FLOAT_EXACT_INT_BOUND:
+            return exact
+        return _num(exact)
 
     amount = _scaled(6, 7)
     if amount is not None:
@@ -1044,17 +1133,20 @@ def _decode_reading_row(row: Sequence[Any]) -> tuple[float | None, str | None]:
 
     basis_points = _cell(9)
     if basis_points is not None and not isinstance(basis_points, bool):
-        try:
-            return float(basis_points) / 100.0, "percent"
-        except (TypeError, ValueError, OverflowError):
-            pass
+        bp_dec = _to_decimal(basis_points)
+        if bp_dec is not None:
+            exact_pct = bp_dec / Decimal(100)
+            try:
+                if not math.isfinite(float(exact_pct)):
+                    return None, unit
+            except OverflowError:
+                return None, unit
+            if isinstance(basis_points, int) and abs(basis_points) > _FLOAT_EXACT_INT_BOUND:
+                return exact_pct, "percent"
+            return _num(exact_pct), "percent"
 
     quantity = _scaled(10, 11)
     if quantity is not None:
-        # #16297 review 2: the QUANTITY shape's bounds hold at the decode too —
-        # an out-of-range exponent, or a missing/empty unit, is a half-quantity
-        # the reader refuses (`read_quantity_value`), so it must not surface as
-        # a decoded reading here either.
         _qexp = _cell(11)
         if not (0 <= _qexp <= 9):
             return None, unit
@@ -1214,7 +1306,10 @@ def latest_readings(
         # served as the current one — the shared terminal vocabulary.
         "terminal": sorted(_TERMINAL_EXCLUDED_STATUSES),
     }
-    where += " AND (e.status IS NULL OR NOT (e.status IN $terminal))"
+    where += (
+        " AND (e.status IS NULL OR NOT (e.status IN $terminal))"
+        " AND (e.supersededBy IS NULL OR e.supersededBy = '')"
+    )
     if event_kind:
         where += " AND coalesce(e.eventKind, '') = $kind"
         params["kind"] = event_kind
@@ -1291,7 +1386,7 @@ def latest_readings(
         f"{where} AND id(e) >= $cursor "
         "RETURN id(e), coalesce(e.id, e.eventId), e.value, e.unit, e.startedAt, e.createdAt, "
         "       e.amountMinor, e.minorUnitExponent, e.currency, e.basisPoints, "
-        "       e.quantityMinor, e.quantityExponent "
+        "       e.quantityMinor, e.quantityExponent, e.supersedesEventId "
         "ORDER BY id(e) LIMIT $batch"
     )
     if limit < 0:
@@ -1378,11 +1473,79 @@ def latest_readings(
             "would be computed from an incomplete set, which is why this refuses "
             "rather than returns."
         )
+    # #16575: exclude any reading named as `supersedesEventId` by ANY Event on
+    # this indicator (even across 3-revision chains r1->r2->r3, withdrawal of r2,
+    # or `status='live'` tampering). Keyset-paged with `$sup_batch` so page-count
+    # guards keyed on `$batch` remain exact while staying immune to truncation.
+    superseded_by_successor = {
+        str(row[12])
+        for row in rows
+        if len(row) > 12 and isinstance(row[12], str) and row[12]
+    }
+    if rows:
+        expected_sup = int(
+            g.ro_query(
+                "MATCH (s:Event)-[:aboutObject]->(o) "
+                "WHERE o.id = $indicator "
+                "AND s.supersedesEventId IS NOT NULL "
+                "AND s.supersedesEventId <> '' "
+                "RETURN count(s)",
+                params={"indicator": indicator_id},
+            ).result_set[0][0]
+        )
+        if expected_sup > 0:
+            supersedes_cypher = (
+                "MATCH (s:Event)-[:aboutObject]->(o) "
+                "WHERE o.id = $indicator "
+                "AND s.supersedesEventId IS NOT NULL "
+                "AND s.supersedesEventId <> '' "
+                "AND id(s) >= $cursor "
+                "RETURN id(s), s.supersedesEventId "
+                "ORDER BY id(s) LIMIT $sup_batch"
+            )
+            sup_seen = 0
+            sup_cursor = 0
+            while True:
+                s_page = g.ro_query(
+                    supersedes_cypher,
+                    params={
+                        "indicator": indicator_id,
+                        "cursor": sup_cursor,
+                        "sup_batch": batch,
+                    },
+                ).result_set
+                if not s_page:
+                    break
+                sup_seen += len(s_page)
+                for s_row in s_page:
+                    if len(s_row) > 1 and isinstance(s_row[1], str) and s_row[1]:
+                        superseded_by_successor.add(s_row[1])
+                next_cursor = int(s_page[-1][0]) + 1
+                if next_cursor <= sup_cursor:
+                    raise RuntimeError(
+                        f"latest_readings supersession sweep cursor failed to advance "
+                        f"for indicator {indicator_id!r} "
+                        f"(cursor={sup_cursor}, next={next_cursor})"
+                    )
+                sup_cursor = next_cursor
+                if len(s_page) < batch and sup_seen >= expected_sup:
+                    break
+            if sup_seen < expected_sup:
+                raise RuntimeError(
+                    f"latest_readings supersession sweep read {sup_seen} of "
+                    f"{expected_sup} rows for indicator {indicator_id!r} at a page "
+                    f"size of {batch} — {expected_sup - sup_seen} supersession "
+                    "row(s) never arrived (RESULTSET_SIZE below _READINGS_PAGE_SIZE "
+                    "or concurrent delete)"
+                )
     out: list[Reading] = []
     for row in rows:
         reading_id = row[1] if len(row) > 1 else None
+        if reading_id is not None and str(reading_id) in superseded_by_successor:
+            continue
         value, unit = _decode_reading_row(row)
         raw = row[2] if len(row) > 2 else None
+        sup_id = row[12] if len(row) > 12 and isinstance(row[12], str) and row[12] else None
         out.append(
             Reading(
                 value=value,
@@ -1391,6 +1554,7 @@ def latest_readings(
                 unit=unit,
                 started_at=(row[4] if len(row) > 4 else None)
                 or (row[5] if len(row) > 5 else None),
+                supersedes_event_id=sup_id,
             )
         )
     if since is not None:
@@ -1472,6 +1636,92 @@ def latest_judgement(
     return found[0] if found else None
 
 
+def _evaluate_readings_against_previous(
+    readings: Sequence[Reading],
+    target: Target,
+    *,
+    previous: Mapping[str, Any] | None,
+) -> Judgement:
+    """Compare ``readings`` and invalidate stale multi-period ``dwell`` windows."""
+    previous_state = (previous or {}).get("judgementState") or "unknown"
+    if previous_state not in JUDGEMENT_STATES:
+        previous_state = "unknown"
+    base = compare(readings, target, previous_state=previous_state)
+    if (
+        previous is None
+        or previous_state not in ("met", "unmet")
+        or target.dwell <= 1
+        or not readings
+        or base.state != previous_state
+        or _dwell_satisfied(readings, target, previous_state)
+    ):
+        return base
+
+    prev_rid = previous.get("readingId")
+    prev_as_of = previous.get("readingAsOf")
+    anchor_idx: int | None = None
+    if prev_rid is not None:
+        anchor_idx = next(
+            (i for i, r in enumerate(readings) if r.reading_id == prev_rid),
+            None,
+        )
+        if anchor_idx is None:
+            anchor_idx = next(
+                (i for i, r in enumerate(readings)
+                 if r.supersedes_event_id == prev_rid),
+                None,
+            )
+    if anchor_idx is None and isinstance(prev_as_of, str) and prev_as_of:
+        anchor_idx = next(
+            (
+                i
+                for i, r in enumerate(readings)
+                if r.started_at and instant_at_or_after(prev_as_of, r.started_at)
+            ),
+            None,
+        )
+
+    supported = False
+    if len(readings) >= target.dwell:
+        if anchor_idx is not None:
+            max_start = min(anchor_idx, len(readings) - target.dwell)
+            supported = any(
+                _dwell_satisfied(readings[i : i + target.dwell], target, previous_state)
+                for i in range(0, max_start + 1)
+            )
+        elif (
+            isinstance(prev_as_of, str)
+            and prev_as_of
+            and readings[-1].started_at
+            and not instant_at_or_after(prev_as_of, readings[-1].started_at)
+        ):
+            supported = any(
+                _dwell_satisfied(readings[i : i + target.dwell], target, previous_state)
+                for i in range(0, len(readings) - target.dwell + 1)
+            )
+        else:
+            supported = _dwell_satisfied(readings[:target.dwell], target, previous_state)
+
+    if not supported:
+        latest_r = readings[0]
+        comp = (
+            compare_values(latest_r.value, target.comparator, target.threshold)
+            if latest_r.available
+            else None
+        )
+        return Judgement(
+            state="unknown",
+            reason="dwell-window-invalidated",
+            reading=latest_r,
+            target=target,
+            comparison=comp,
+            dwell_satisfied=False,
+            flipped=False,
+            previous_state=previous_state,
+        )
+    return base
+
+
 def judge(
     sdk: Any,
     *,
@@ -1534,7 +1784,7 @@ def judge(
         limit=max(100, target.dwell),
         since=boundary,
     )
-    return compare(readings, target, previous_state=previous_state)
+    return _evaluate_readings_against_previous(readings, target, previous=previous)
 
 
 # ── the effect: one writer, engine-owned ─────────────────────────────────────
@@ -2018,6 +2268,45 @@ def record_judgement(
         return found
 
     if judgement.state == "unknown":
+        # #16575: when a retroactive correction invalidated the prior judgement's
+        # multi-period dwell window while the latest reading appeared unchanged,
+        # retire the invalidated judgement and reconcile the goalState cache
+        # instead of leaving/stamping the stale `met` judgement as verified.
+        if judgement.reason == "dwell-window-invalidated":
+            stale = _visible_latest()
+            invalidated_id: str | None = None
+            reconciled: dict[str, Any] | None = None
+            if stale and stale.get("id"):
+                invalidated_id = str(stale["id"])
+                sdk.update_knowledge(
+                    invalidated_id,
+                    invalid_at=evaluated_at or datetime.now(UTC).isoformat(),
+                )
+            from .derived_invalidation import reconcile_goal_state_cache
+
+            reconciled = reconcile_goal_state_cache(sdk, goal_id)
+            if not isinstance(reconciled, Mapping) or not reconciled.get("checked", False):
+                raise RuntimeError(
+                    f"reconcile_goal_state_cache failed for goal {goal_id!r} "
+                    f"after dwell-window invalidation: {reconciled!r}"
+                )
+            remaining_j = latest_judgement(sdk, goal_id=goal_id)
+            remaining_state = (
+                GOAL_STATE_CACHE.get(remaining_j.get("judgementState"))
+                if remaining_j and remaining_j.get("judgementState")
+                else None
+            )
+            return {
+                "written": False,
+                "invalidated_id": invalidated_id,
+                "point_id": None,
+                "operator_id": None,
+                "superseded_id": None,
+                "goalState": remaining_state,
+                "reconciled": reconciled,
+                "judgement": {"state": judgement.state, "reason": judgement.reason},
+                "prior": None,
+            }
         # ⛔ A MISSING READING IS NOT A STATE CHANGE. It mints no claim, retires
         # nothing and touches no cache: the last real measurement is still the
         # best available answer and its window stays open. Writing an `unknown`
@@ -2147,7 +2436,7 @@ def record_judgement(
         # that silently changed value across a journal replay.
         "judgementStrength": float(strength),
         "comparator": target.comparator,
-        "threshold": target.threshold,
+        "threshold": _storable_numeric(target.threshold),
         "dwell": target.dwell,
         "goalId": goal_id,
         "evaluatedAt": evaluated_at or datetime.now(UTC).isoformat(),
@@ -2159,7 +2448,7 @@ def record_judgement(
     if judgement.reading is not None and judgement.reading.reading_id:
         props["readingId"] = judgement.reading.reading_id
         if judgement.reading.value is not None:
-            props["readingValue"] = judgement.reading.value
+            props["readingValue"] = _storable_numeric(judgement.reading.value)
         # ⛔ THE READING'S OWN AS-OF, carried on the claim so the claim is
         # self-describing about WHEN the number it judged was taken. #11926's
         # definition-boundary check compares that instant with the boundary: a
