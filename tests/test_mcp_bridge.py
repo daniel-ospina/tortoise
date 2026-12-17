@@ -3098,9 +3098,9 @@ def test_no_newline_sse_byte_trickle_hits_the_wall_clock_and_decodes_chunks():
     }], split_late
 
     # 5. A multi-line event past deadline whose chunks EACH end mid-line (more
-    # than `_MAX_LATE_CHUNKS` chunks with no complete line at a chunk boundary)
-    # is still relayed: chunks that yield complete lines reset the late-chunk
-    # counter, and `_MAX_LATE_EVENT_LINES` remains the line-level bound.
+    # than 16 chunks with no complete line at a chunk boundary) is still
+    # relayed: complete lines are progress, no chunk-count cap decides, and
+    # `_MAX_LATE_EVENT_LINES` remains the line-level bound.
     parts = [b'data: {"jsonrpc": "2.0", "id": 6, "result": {"note": "']
     parts += [f'data: piece-{i}-'.encode() for i in range(18)]
     parts += [b'data: end"}}']
@@ -3121,8 +3121,8 @@ def test_no_newline_sse_byte_trickle_hits_the_wall_clock_and_decodes_chunks():
         "jsonrpc": "2.0", "id": 6, "result": {"note": expected_note},
     }], many
 
-    # 6. The late-chunk grace is bounded in WALL TIME too: a slow no-newline
-    # drip is cut around the grace, not after `_MAX_LATE_CHUNKS` * slow reads.
+    # 6. The late-completion grace is bounded in WALL TIME: a slow no-newline
+    # drip is cut around `_LATE_COMPLETION_GRACE_S` past the deadline.
     def _slow_no_newline():
         for _ in range(100):
             yield b"z"
@@ -3243,7 +3243,7 @@ def test_trickled_non_sse_and_status_bodies_hit_the_wall_clock(
         {"jsonrpc": "2.0", "id": 100, "result": {"split": True}}
     ], split_body
 
-    # The late-chunk grace is bounded in WALL TIME for non-SSE bodies too.
+    # The late-completion grace is bounded in WALL TIME for non-SSE bodies too.
     class _SlowDripChunk:
         status_code = 200
         headers: ClassVar[dict[str, str]] = {"content-type": "application/json"}
