@@ -22,12 +22,16 @@ over the whole producer→record→cache loop, not one assertion per key:
 
 1. an author-set point is produced under the names the record stores, and the
    statement the projection builds binds the COMPLETE triple;
-2. an unsourced point stores NO baseline triple in graph or record (v3.47 P1:
-   the universal Beta(1,1) default is the ABSENCE of a baseline);
+2. a NEWLY-CREATED unsourced point stores NO baseline triple in graph or
+   record (v3.47 P1: the universal Beta(1,1) default is the ABSENCE of a
+   baseline) — a legacy record row that still carries the
+   `baseline_system_default` marker is a different shape and is hydrated;
 3. a record-sourced rebuild re-derives the EP pair from the record's truth for
-   points the record holds a baseline for, so such a rebuilt point is
-   calibrated instead of silently EP-inert (#8699's class, one lane over); an
-   unsourced point stays absent/uncalibrated (Beta(1,1) is the absence);
+   points the record holds a baseline for (or a legacy
+   `baseline_system_default` marker, which hydrates to a calibrated point), so
+   such a rebuilt point is calibrated instead of silently EP-inert (#8699's
+   class, one lane over); a newly-created unsourced point stays
+   absent/uncalibrated (Beta(1,1) is the absence);
 4. a caller cannot forge the record's own names through a props bag.
 
 The REAL-POSTGRES proof that these statements satisfy both CHECKs is the PGlite
