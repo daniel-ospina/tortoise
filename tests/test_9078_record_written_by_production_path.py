@@ -4480,9 +4480,11 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
                         (*tenant, sid_j))
         apply([xd], position=False)
         assert rows(sid_j) == ([], [])
-        proj.rebuild_from_record(
-            read_record_view(app, org_id=org, graph_id=graph),
-            confirm_destructive=True)
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid_j)
+        assert pin["seq"] == 21 and pin["positioned"] is False, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
         apply([x1], start=22)
         assert rows(sid_j) == ([], [])
 

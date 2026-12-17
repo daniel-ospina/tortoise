@@ -4423,13 +4423,17 @@ def _session_binding_pins(
                 "journal_only": journal_only,
             }
             delivery_pins[token] = _prefer_pin(delivery_pins.get(token), candidate)
+        if seq is not None:
+            # The numbered watermark survives an unpositioned fold in the live
+            # graph, so restore it from accepted journal rows even when a
+            # binding exists for the session.
+            max_seq[sid] = max(max_seq.get(sid, 0), int(seq))
         if (seq is not None and sid not in has_binding_latest
                 and (sid not in latest
                      or int(seq) > int(latest[sid].get("seq") or 0))):
             hist_digest = main_digests.get((sid, int(seq)), identity.digest)
             latest[sid] = {"seq": int(seq), "digest": hist_digest,
                            "kind": kind, "positioned": True}
-            max_seq[sid] = max(max_seq.get(sid, 0), int(seq))
     states: dict[str, Mapping[str, Any]] = {}
     for sid in (set(latest) | set(latest_applied) | set(unpositioned_applied)
                 | present_sessions):
@@ -4442,6 +4446,10 @@ def _session_binding_pins(
         }
         if info.get("seq") is not None:
             props["seq"] = int(info["seq"]) - 1
+        elif sid in max_seq:
+            # An unpositioned fold is the latest state but the live graph
+            # retains the last numbered seq watermark across it.
+            props["seq"] = int(max_seq[sid]) - 1
         digest_val = info.get("digest")
         positioned: bool | None = None
         best = latest_applied.get(sid)
@@ -4452,10 +4460,6 @@ def _session_binding_pins(
             positioned = False
         elif info.get("seq") is not None:
             positioned = True
-        if info.get("seq") is None and sid in max_seq:
-            # The live graph preserves the last numbered seq watermark across
-            # an unpositioned fold; restore the same value.
-            props["seq"] = int(max_seq[sid]) - 1
         if digest_val:
             props["digest"] = digest_val
         if positioned is not None:

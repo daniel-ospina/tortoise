@@ -9645,8 +9645,16 @@ def _narrative_upsert_statement(
     if gate is not None:
         # Keep the VALUES shape parseable (the declared-type pin reads the
         # bound columns from it); the gate filters the single candidate row.
-        gated_placeholders = ", ".join(
-            ["%s"] * (len(columns) - 1) + ["%s::jsonb"])
+        # Explicit casts keep Postgres from folding a parameter to text inside
+        # the subquery (`turn_count` is integer).
+        def _cast(col: str) -> str:
+            if col in _NARRATIVE_INT_KEYS:
+                return "%s::integer"
+            if col == "props":
+                return "%s::jsonb"
+            return "%s::text"
+
+        gated_placeholders = ", ".join(_cast(col) for col in columns)
         values_sql = (
             f"SELECT * FROM (VALUES ({gated_placeholders})) AS _nv "
             f"WHERE {gate.sql}"
