@@ -17,8 +17,3 @@ from datetime import UTC, datetime, timedelta
 def fresh_iso(*, age: timedelta = timedelta(0)) -> str:
     """An ISO-8601 UTC timestamp `age` in the past (default: right now)."""
     return (datetime.now(UTC) - age).isoformat()
-
-
-def fresh_utc_z(*, age: timedelta = timedelta(0)) -> str:
-    """Like :func:`fresh_iso`, with the `Z` suffix the CI manifest uses."""
-    return (datetime.now(UTC) - age).strftime("%Y-%m-%dT%H:%M:%SZ")

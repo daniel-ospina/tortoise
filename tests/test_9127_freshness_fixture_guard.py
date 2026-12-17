@@ -34,6 +34,15 @@ from pathlib import Path
 TESTS_ROOT = Path(__file__).resolve().parent
 ISO_INSTANT_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
 ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+#: Date/instant SHAPE with interpolated fields: an f-string like
+#: `f"{year}-12-17T00:00:00Z"` or `f"2026-{month}-17T00:00:00Z"` contains no
+#: literal `\d{4}-\d{2}-\d{2}T\d{2}:\d{2}` substring, so the textual prefilter
+#: needs this shape or it drops the file before the AST can flag it
+#: (#9127 review P2-1).
+_ISO_SHAPE_RE = re.compile(
+    r"(?:\d{4}|\{[^{}]*\})-(?:\d{2}|\{[^{}]*\})-"
+    r"(?:\d{2}|\{[^{}]*\})T(?:\d{2}|\{[^{}]*\}):(?:\d{2}|\{[^{}]*\})"
+)
 #: Cheap textual prefilter: only a file that names a freshness field/call AND
 #: carries an ISO instant can violate. It must NOT require a quote right after
 #: `=`/`:` — that missed the alias, f-string and default-parameter shapes
@@ -173,6 +182,7 @@ def _literal_names(tree: ast.Module) -> dict[str, str]:
             or isinstance(node, ast.NamedExpr)
         ):
             _record_binding(node.target, node.value, raw)
+    _record_parametrize(tree, raw)
 
     def resolves_text(value: ast.expr | None, depth: int = 0) -> str | None:
         if value is None or depth > 8:
@@ -191,10 +201,43 @@ def _literal_names(tree: ast.Module) -> dict[str, str]:
     for name, bindings in raw.items():
         for bound in bindings:
             text = resolves_text(bound)
-            if text is not None:
+            # Keep only date-like literals, and prefer ANY date-like binding
+            # over an earlier plain string: a placeholder `stamp = "pending"`
+            # must not mask a later `stamp = "2026-…"` (P2-2).
+            if text is not None and (
+                ISO_INSTANT_RE.search(text) or ISO_DATE_RE.search(text)
+            ):
                 names[name] = text
                 break
     return names
+
+
+def _record_parametrize(tree: ast.Module, raw: dict[str, list[ast.expr | None]]) -> None:
+    """`@pytest.mark.parametrize("stamp", ["2026-…"])` binds `stamp` per case."""
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and _call_name(node.func) == "parametrize"):
+            continue
+        if len(node.args) < 2:
+            continue
+        names_node, values_node = node.args[0], node.args[1]
+        if isinstance(names_node, ast.Constant) and isinstance(names_node.value, str):
+            names = [p.strip() for p in names_node.value.split(",") if p.strip()]
+        elif isinstance(names_node, (ast.Tuple, ast.List)):
+            names = [
+                n.value for n in names_node.elts
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            ]
+        else:
+            continue
+        if not isinstance(values_node, (ast.Tuple, ast.List)):
+            continue
+        for entry in values_node.elts:
+            if len(names) == 1:
+                raw.setdefault(names[0], []).append(entry)
+            elif (isinstance(entry, (ast.Tuple, ast.List))
+                  and len(entry.elts) == len(names)):
+                for name, value in zip(names, entry.elts, strict=True):
+                    raw.setdefault(name, []).append(value)
 
 
 def _resolved_text(node: ast.expr | None, literal_names: dict[str, str]) -> str | None:
@@ -472,7 +515,10 @@ def _test_files() -> list[Path]:
             _RENDER_CALL_RE.search(text)
             or (
                 (_FRESHNESS_KEYWORD_RE.search(text) or _POSITIONAL_CALL_RE.search(text))
-                and ISO_INSTANT_RE.search(text)
+                and (
+                    ISO_INSTANT_RE.search(text)
+                    or _ISO_SHAPE_RE.search(text)
+                )
             )
         ):
             candidates.append(path)
@@ -528,7 +574,7 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
         "def test_l():\n"
         "    text = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
         "    new, _ = ci_timing.render_refreshed_manifest(\n"
-        "        text, {}, fresh_utc_z(),\n"
+        "        text, {}, fresh_iso(),\n"
         "        sample_label='ci-timing junit-census+top-15 2026-11-09 (run 1)')\n"
     )
     # An alias, an f-string and a default parameter are the ordinary ways a
@@ -608,13 +654,13 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
         "assert ci_timing.integrity_problems(TEXT) == []\n"
     )
     good = (
-        "from tests._freshness import fresh_iso, fresh_utc_z\n"
+        "from tests._freshness import fresh_iso\n"
         "def test_ok():\n"
         "    record_graph_storage_reading(org, measured_at=fresh_iso())\n"
         "    stamp = fresh_iso()\n"
         "    record_graph_storage_reading(org, measured_at=stamp)\n"
         "    text, _ = ci_timing.render_refreshed_manifest(\n"
-        "        before, {}, fresh_utc_z(),\n"
+        "        before, {}, fresh_iso(),\n"
         "        sample_label=f'ci-timing top-15 {sweep_year}-01-01 (run 1)')\n"
         "    assert ci_timing.integrity_problems(text) == []\n"
     )
@@ -689,7 +735,7 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
         "def test_x():\n"
         "    text = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
         "    ci_timing.render_refreshed_manifest(\n"
-        "        text, {}, fresh_utc_z(), sample_label=LABEL)\n"
+        "        text, {}, fresh_iso(), sample_label=LABEL)\n"
     )
     bad_attribute_instant = (
         "class C:\n"
@@ -774,6 +820,23 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
     assert violations_in_source(bad_annassign_path_constant)
     assert violations_in_source(bad_manifest_attr)
     assert violations_in_source(bad_attr_assignment)
+    # An earlier non-date literal must not mask a later literal stamp (P2-2).
+    bad_mask_then_literal = (
+        "def test_a():\n"
+        "    stamp = 'pending'\n"
+        "def test_b():\n"
+        "    stamp = '2026-12-17T00:00:00Z'\n"
+        "    record_graph_storage_reading(org, measured_at=stamp)\n"
+    )
+    # A literal delivered through pytest.mark.parametrize is the same fixture.
+    bad_parametrize = (
+        "import pytest\n"
+        "@pytest.mark.parametrize('stamp', ['2026-12-17T00:00:00Z'])\n"
+        "def test_p(stamp):\n"
+        "    record_graph_storage_reading(org, measured_at=stamp)\n"
+    )
+    assert violations_in_source(bad_mask_then_literal)
+    assert violations_in_source(bad_parametrize)
 
 
 def test_the_guard_selects_files_by_its_prefilter(monkeypatch, tmp_path) -> None:
@@ -810,10 +873,18 @@ def test_the_guard_selects_files_by_its_prefilter(monkeypatch, tmp_path) -> None
     render_only = (
         "def test_r():\n"
         "    text = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
-        "    ci_timing.render_refreshed_manifest(text, {}, fresh_utc_z())\n"
+        "    ci_timing.render_refreshed_manifest(text, {}, fresh_iso())\n"
+    )
+    fstring_only = (
+        "def test_fy(year):\n"
+        "    record_graph_storage_reading(org, measured_at=f'{year}-12-17T00:00:00Z')\n"
     )
     for text in (keyword_only, dict_only, alias_only, default_only):
         assert _FRESHNESS_KEYWORD_RE.search(text) and ISO_INSTANT_RE.search(text)
+    # An interpolated f-string has no literal ISO instant substring: the shape
+    # prefilter is the only thing selecting it (P2-1).
+    assert _FRESHNESS_KEYWORD_RE.search(fstring_only)
+    assert _ISO_SHAPE_RE.search(fstring_only)
     # The render leg is the only thing selecting a file with no freshness
     # keyword and no ISO instant (e.g. tests/test_ci_timing.py) (P3-2).
     assert _RENDER_CALL_RE.search(render_only)
@@ -823,6 +894,7 @@ def test_the_guard_selects_files_by_its_prefilter(monkeypatch, tmp_path) -> None
     (tmp_path / "test_positional.py").write_text(positional_only)
     (tmp_path / "test_alias.py").write_text(alias_only)
     (tmp_path / "test_default.py").write_text(default_only)
+    (tmp_path / "test_fstring.py").write_text(fstring_only)
     (tmp_path / "test_render.py").write_text(render_only)
     (tmp_path / "helper_fixture.py").write_text(dict_only)
     (tmp_path / "prose_only.py").write_text(
@@ -832,6 +904,6 @@ def test_the_guard_selects_files_by_its_prefilter(monkeypatch, tmp_path) -> None
     selected = [p.name for p in _test_files()]
     assert selected == [
         "helper_fixture.py", "test_alias.py", "test_default.py",
-        "test_dict.py", "test_keyword.py", "test_positional.py",
-        "test_render.py",
+        "test_dict.py", "test_fstring.py", "test_keyword.py",
+        "test_positional.py", "test_render.py",
     ], selected

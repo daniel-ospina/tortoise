@@ -378,6 +378,14 @@ SHARED_MODULES = (
     # (#1349/#3332/#3910 under-selection class). The gate's own blast radius is
     # the whole suite: it can RED any test that skips on a live-storage reason.
     "tests/_live_gate.py",
+    # #9127: the clock-derived fixture helper (`tests/_freshness.py`) is imported
+    # by test modules registered on BOTH `api` and `core` (test_9559_*,
+    # test_allowance_gate, test_graph_storage, test_backup_sweep,
+    # test_13989_eviction_arming, test_cache_eviction_census). It is not a
+    # `test_*.py` file, so the manifest never classifies it — without this entry
+    # a helper-only edit selects `core` only and the `api` consumers do not run
+    # on the PR that made the edit (#1349/#3332/#3910 under-selection class).
+    "tests/_freshness.py",
     "pyproject.toml",
     "requirements.txt",
     ".github/workflows/python-ci.yml",
