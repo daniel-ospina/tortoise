@@ -300,7 +300,10 @@ def test_stale_deferred_generation_does_not_overwrite_newer_sync_write():
         generation=stale) is False
     assert len(g.calls) == 1
     assert g.calls[0][1]["emb"] == [1.0]
-    assert deferred_generation("Subject", "sub-gen-1") == stale + 1
+    # Claiming the next generation advances the epoch and returns it.
+    from tortoise.embed_write_queue import release_deferred_generation
+    assert deferred_generation("Subject", "sub-gen-1") == stale + 2
+    release_deferred_generation("Subject", "sub-gen-1")
 
 
 def test_generation_state_bounded_and_freshness_guard_holds_after_churn():
@@ -334,7 +337,7 @@ def test_generation_state_bounded_and_freshness_guard_holds_after_churn():
         bump_generation=True) is True
     # Churn many unrelated keys through the map.
     for i in range(500):
-        assert deferred_generation("Subject", f"other-{i}") == 0
+        assert deferred_generation("Subject", f"other-{i}") == 1
         release_deferred_generation("Subject", f"other-{i}")
     # The older deferred item for sub-churn is still detected as stale.
     assert apply_deferred_embedding(
@@ -345,6 +348,46 @@ def test_generation_state_bounded_and_freshness_guard_holds_after_churn():
     from tortoise import embed_write_queue as ewq
     assert ("Subject", "other-0") not in ewq._WRITE_GEN
     assert ("Subject", "sub-churn") not in ewq._WRITE_GEN
+
+
+def test_newer_deferred_submission_invalidates_older_deferred_landing():
+    """Two accepted deferred writes for one node get distinct epochs: the older
+    item skips instead of overwriting the newer write's vector with a stale
+    vector (even if the newer item later fails or is abandoned)."""
+    from tortoise.embed_write_queue import (
+        apply_deferred_embedding,
+        deferred_generation,
+        release_deferred_generation,
+    )
+
+    class _G:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def query(self, cypher, params=None, timeout=None):
+            self.calls.append((cypher, dict(params or {})))
+
+            class _R:
+                result_set = ([[1]] if "RETURN count(n) AS landed" in cypher
+                              else [])
+
+            return _R()
+
+    g = _G()
+    older = deferred_generation("Object", "obj-gen-order")
+    newer = deferred_generation("Object", "obj-gen-order")
+    try:
+        assert older < newer
+        assert apply_deferred_embedding(
+            g, label="Object", key_value="obj-gen-order", vector=[1.0],
+            generation=older) is False
+        assert apply_deferred_embedding(
+            g, label="Object", key_value="obj-gen-order", vector=[2.0],
+            generation=newer) is True
+        assert [c[1]["emb"] for c in g.calls] == [[2.0]]
+    finally:
+        release_deferred_generation("Object", "obj-gen-order")
+        release_deferred_generation("Object", "obj-gen-order")
 
 
 def test_stop_without_drain_declines_pending_and_is_prompt(caplog):

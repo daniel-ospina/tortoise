@@ -2428,16 +2428,15 @@ def embed_gate_allows(content: object) -> bool:
     """#16529: would ``encode_for_row`` admit this text past the `#5008` EMBED gate?
 
     The gate's ONE enforcement point stays `encode_for_row` (pinned by
-    `tests/test_embed_gate_5008.py::test_the_EMBED_flag_is_read_at_the_submission_seam_only`).
-    This asks the SAME gate the same question so the deferred write-embedding
-    path never defers an encode the synchronous seam would refuse, without
-    opening a second ``embed_gate_enabled()`` read site.
+    `tests/test_embed_gate_5008.py::test_the_EMBED_flag_is_read_at_the_submission_seam_only`),
+    and the flag itself is read at ONE site, :func:`embed_gate.admit`, which both
+    `encode_for_row` and this pre-submission question call — so the deferred
+    write-embedding path never defers an encode the synchronous seam would
+    refuse, and does not open a second flag read.
     """
     if not (isinstance(content, str) and content):
         return False
-    if not embed_gate.embed_gate_enabled():
-        return True
-    return embed_gate.embedding_verdict(content) is None
+    return embed_gate.admit(content) is None
 
 
 def encode_for_row(
@@ -2536,14 +2535,13 @@ def encode_for_row(
     `graph-scripts/backfill_embeddings.py` (the re-encode tool, whose job is to
     RESTORE vectors — gating it would make it unable to restore one).
     """
-    if embed_gate.embed_gate_enabled():
-        verdict = embed_gate.embedding_verdict(content)
-        if verdict is not None:
-            logger.info(
-                "embed gate: no vector for this row — %s [%s]",
-                verdict["reason"], verdict["rule_id"],
-            )
-            return None
+    verdict = embed_gate.admit(content)
+    if verdict is not None:
+        logger.info(
+            "embed gate: no vector for this row — %s [%s]",
+            verdict["reason"], verdict["rule_id"],
+        )
+        return None
     # ⛔ #13224: BOUND the wait for a cold embedder — ONLY for a caller that
     # opted in AND only on a LIVE door. `get()` (reached through
     # `encode_for_store`) blocks up to `_LOAD_TIMEOUT_S` for the load and, during

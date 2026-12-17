@@ -168,6 +168,8 @@ class _State:
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     server_version = "TortoiseEmbedHTTP/1.0"
+    # A slow/idle client must not pin a handler thread forever.
+    timeout = 30
 
     def log_message(self, *args: Any) -> None:
         return None
@@ -294,6 +296,31 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # Bound concurrent handler threads: the documented deployment binds
+    # 0.0.0.0 on a spare cell, and ThreadingHTTPServer is otherwise unbounded.
+    max_connections = 32
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._slots = threading.BoundedSemaphore(self.max_connections)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._slots.acquire(blocking=False):
+            # Over the concurrency cap: refuse the connection rather than queue
+            # unbounded work (fail-closed).
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 class EmbedHttpServer:

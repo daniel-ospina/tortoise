@@ -108,7 +108,12 @@ def _key_lock(key: tuple[str, str]) -> threading.Lock:
 
 
 def deferred_generation(label: str, key_value: str) -> int:
-    """The current write generation for one node (captured before submitting).
+    """Claim the NEXT write generation for one node (call before submitting).
+
+    Advances the per-key epoch on every claim, so a NEWER deferred submission
+    invalidates any older in-flight deferred landing: two accepted writes to the
+    same node cannot both match the epoch, and the older one skips instead of
+    overwriting the newer write's text/vector with a stale vector.
 
     Takes one reference on the key's entry; the matching
     :func:`release_deferred_generation` MUST run when the item lands or is
@@ -120,6 +125,7 @@ def deferred_generation(label: str, key_value: str) -> int:
         if entry is None:
             entry = [0, 0]
             _WRITE_GEN[key] = entry
+        entry[0] += 1
         entry[1] += 1
         return entry[0]
 
@@ -578,14 +584,14 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
     declares its own lane rather than arriving unauthorized at ``proj.g``.
 
     FRESHNESS: ``generation`` is the value :func:`deferred_generation` returned
-    when the item was submitted. A queue-declined synchronous FALLBACK write
-    bumps the generation (``bump_generation=True``), so an older deferred
-    callback that runs afterwards sees the mismatch and SKIPS the overwrite
-    (returns False) instead of clobbering that newer vector. Other writers
-    (another process, or an in-process synchronous fold outside the deferred
-    path) do not bump this process-local counter — the guard covers the
-    deferred-vs-fallback ordering, not cross-process writes. Returns True when
-    the write ran.
+    when the item was submitted; that call ADVANCES the per-key epoch, so a
+    newer deferred submission (and a queue-declined synchronous FALLBACK write,
+    which bumps with ``bump_generation=True``) makes an older item observe a
+    mismatch and SKIP the overwrite (returns False) instead of clobbering the
+    newer vector. Other writers (another process, or an in-process
+    synchronous fold outside the deferred path) do not bump this process-local
+    counter — the guard covers deferred-vs-deferred and deferred-vs-fallback
+    ordering, not cross-process writes. Returns True when the write ran.
     """
     if not vector or not list(vector):
         raise ValueError(

@@ -6318,16 +6318,21 @@ async def _lifespan(app):
         # bump (#1854) or a capture's terminal outcome (#14280). A wedged write
         # must not hold shutdown open, and neither drain may become a shutdown
         # FAILURE — hence the suppression, matching the step above.
+        _shutdown_deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
         with suppress(Exception):
             _loop = asyncio.get_running_loop()
-            await _drain_shutdown_work(_loop)
+            await _drain_shutdown_work(_loop, deadline=_shutdown_deadline)
         # #16529: drain the bounded async write-embedding queue before the
-        # process exits. Bounded inside `shutdown_write_async`; a wedged
-        # backing must not hold shutdown open.
+        # process exits. The wait is off-loop (it blocks a worker thread, not
+        # the event loop) and spends the SAME bounded shutdown deadline rather
+        # than buying a second five seconds; a wedged backing must not hold
+        # shutdown open.
         with suppress(Exception):
             from tortoise.embed_seam import shutdown_write_async
 
-            shutdown_write_async(drain=True)
+            await asyncio.to_thread(
+                shutdown_write_async, drain=True,
+                timeout=max(0.0, _shutdown_deadline - time.monotonic()))
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
@@ -16885,17 +16890,22 @@ _DETACHED_TELEMETRY: set[asyncio.Task] = set()
 _telemetry_logger = logging.getLogger("tortoise.api")
 
 
-async def _drain_shutdown_work(loop) -> None:
+async def _drain_shutdown_work(loop, *,
+                                deadline: float | None = None) -> None:
     """Wait for this loop's capture work and detached telemetry (#14280).
 
     ONE monotonic deadline (at most five seconds) is shared from the start, so
     a slow telemetry write cannot starve capture work or buy a second five
-    seconds. Only work owned by ``loop`` is waited on; foreign live loops are
-    never driven, and closed-loop residue is pruned. Capture work is NEVER
-    cancelled to enforce the wait — the deadline only bounds how long shutdown
-    waits; telemetry keeps its own cancellation/warning policy.
+    seconds. A caller may pass the deadline it already started so later
+    shutdown steps (#16529's async write-embedding queue drain) spend the SAME
+    budget rather than adding a second one. Only work owned by ``loop`` is
+    waited on; foreign live loops are never driven, and closed-loop residue is
+    pruned. Capture work is NEVER cancelled to enforce the wait — the deadline
+    only bounds how long shutdown waits; telemetry keeps its own
+    cancellation/warning policy.
     """
-    deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
+    if deadline is None:
+        deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
 
     def _telemetry_pending() -> list:
         # Drop only unfinishable entries: a task on a closed loop can never
