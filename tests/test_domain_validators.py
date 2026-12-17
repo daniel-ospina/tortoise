@@ -136,9 +136,9 @@ class TestManifestChain:
             and r.get("toKind") == "product-strategy:component"
             for r in req_comp
         ), req_comp
-        # Undeclared step pairs resolve to nothing rather than a fabricated link.
-        assert _declared_chain_relations("jobToBeDone", "useCase") == []
-        assert _declared_chain_relations("userJourney", "useCase") == []
+        # A pair outside the declared chain steps resolves to nothing rather
+        # than a fabricated link (independent of which gaps #16667 later fills).
+        assert _declared_chain_relations("useCase", "not-a-chain-step") == []
 
 
 # ── 2. Constraint-registration API ─────────────────────────────────────────
@@ -784,6 +784,13 @@ class TestGraphValidators:
             objectKind="product-strategy:requirement",
             enabled_workflow="WF-MISSING-405",
         )["node"]
+        req_ok = graph_sdk.create_entity(
+            "object", "declared requirement",
+            objectKind="product-strategy:requirement",
+        )["node"]
+        graph_sdk._create_operator(
+            "IMPL", req_ok["id"], [wf_ok["id"]],
+            label="dependsOn", semantics="dependsOn")
         res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
         dangling_jtbd = [v for v in res["violations"]
                          if v["rule"] == "dangling_jtbd_ref"]
@@ -792,6 +799,7 @@ class TestGraphValidators:
         dangling_wf = [v for v in res["violations"]
                        if v["rule"] == "dangling_workflow_ref"]
         assert not any(v["ref"] == req_all["id"] for v in dangling_wf), dangling_wf
+        assert not any(v["ref"] == req_ok["id"] for v in dangling_wf), dangling_wf
         assert any(v["ref"] == req_dangling["id"] for v in dangling_wf), dangling_wf
 
     def test_a_declared_chain_relation_checks_graph_links(self, graph_sdk, monkeypatch):
@@ -826,10 +834,24 @@ class TestGraphValidators:
         graph_sdk._create_operator(
             "IMPL", wiring_uj["id"], [uc["id"]],
             label="addresses", semantics="addresses")
+        # The extraction planner's other shape: an operator-less direct :IMPL
+        # edge whose Layer-3 meaning rides `r.label` (relation_write ->
+        # link_entities("IMPL", ..., label="addresses")).
+        uc_direct = graph_sdk.create_entity(
+            "object", "direct-linked use case",
+            objectKind="product-strategy:useCase", uc_id="UC-DIRECT-405",
+        )["node"]
+        wiring_direct = graph_sdk.create_entity(
+            "object", "direct-wired journey",
+            objectKind="product-strategy:userJourney",
+        )["node"]
+        graph_sdk.link_entities(
+            "IMPL", wiring_direct["id"], uc_direct["id"], label="addresses")
         res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
         dangling = [v for v in res["violations"]
                     if v["rule"] == "dangling_use_case_ref"]
         assert not any(v["ref"] == wiring_uj["id"] for v in dangling), dangling
+        assert not any(v["ref"] == wiring_direct["id"] for v in dangling), dangling
         assert any(v["ref"] == orphan_uj["id"] for v in dangling), dangling
 
     def test_chain_queries_read_both_labels(self):

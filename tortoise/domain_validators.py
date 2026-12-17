@@ -288,8 +288,8 @@ def _linked_chain_ids(graph, source_kinds: list[str], target_kinds: list[str],
     reverse_preds = list(reverse_preds or [])
     reverse_sems = list(reverse_sems or [])
 
-    def _direct(forward: bool, tokens: list[str]) -> None:
-        if not tokens:
+    def _direct(forward: bool, tokens: list[str], token_sems: list[str]) -> None:
+        if not tokens and not token_sems:
             return
         pattern = "(s)-[r]->(t)" if forward else "(t)-[r]->(s)"
         rows = graph.g.query(
@@ -298,9 +298,14 @@ def _linked_chain_ids(graph, source_kinds: list[str], target_kinds: list[str],
             f"AND {_live_clause('s')} "
             "AND (t:Point OR t:Object) "
             "AND (t.pointKind IN $tk OR t.objectKind IN $tk) "
-            "AND type(r) IN $preds "
+            # A structural predicate lands as type(r); a Layer-3 verb or
+            # semantics lands on an operator-less :IMPL/:NAND direct edge whose
+            # meaning rides `r.label` (relation_write -> link_entities).
+            "AND (type(r) IN $preds OR r.label IN $preds OR r.label IN $sems) "
             "RETURN DISTINCT s.id",
-            params={"sk": source_kinds, "tk": target_kinds, "preds": tokens},
+            params={"sk": source_kinds, "tk": target_kinds,
+                    "preds": tokens or ["__none__"],
+                    "sems": token_sems or ["__none__"]},
         ).result_set
         linked.update(str(row[0]) for row in rows if row and row[0])
 
@@ -328,8 +333,8 @@ def _linked_chain_ids(graph, source_kinds: list[str], target_kinds: list[str],
         ).result_set
         linked.update(str(row[0]) for row in rows if row and row[0])
 
-    _direct(True, preds)
-    _direct(False, reverse_preds)
+    _direct(True, preds, sems)
+    _direct(False, reverse_preds, reverse_sems)
     _operator(True, preds, sems)
     _operator(False, reverse_preds, reverse_sems)
     return linked
