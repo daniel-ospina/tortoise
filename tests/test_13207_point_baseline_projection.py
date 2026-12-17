@@ -155,11 +155,12 @@ def test_a_rebuild_re_derives_the_ep_pair_from_the_record(armed):
     def strip_derived_scalars() -> None:
         """Leave exactly what the record reproduces — no EP scalar survives it.
 
-        The record stores the author-set triple and the `baseline_system_default`
-        marker; it refuses `ep_alpha`/`ep_beta`/`baseline_set` (§17.5) AND the
-        recomputable `system-default` token (`chk_point_baseline_author_set`).
-        So the default point comes back with no `baseline_source` at all — which
-        is exactly the state the hydration must recognise.
+        The record stores the author-set triple for the `author` point; the
+        unsourced `default` point stores no baseline triple and no birth marker
+        (v3.47 P1), so it comes back with neither — which is exactly the state
+        the hydration must recognise as "leave it absent". It refuses
+        `ep_alpha`/`ep_beta`/`baseline_set` (§17.5) AND the recomputable
+        `system-default` token (`chk_point_baseline_author_set`).
         """
         sdk._get_proj().g._query(
             "MATCH (n:Point) WHERE n.id IN $ids "
@@ -312,23 +313,29 @@ def test_a_caller_cannot_forge_the_records_baseline_names(armed):
 def test_a_hydrated_point_with_sources_stays_inherit_eligible(armed):
     """The system-default arm must NOT overwrite an inherited prior.
 
-    `_set_point_baseline` keeps `baseline_system_default` across an
-    `inherited-from-source` write, so a decide part born live that has since
-    inherited its belief carries the marker and NO storable token — the shape the
-    hydration arm used to claim. Stamping the flat default there replaced a real
-    inherited prior with Beta(3,1) and, worse, put the point in the FROZEN
-    provenance class, so the recompute then skipped it and the inherited belief
-    was lost for ever (#13207 review). A source-bearing point is therefore left
-    inherit-eligible by the hydration; the recompute restores the true prior.
+    Under v3.47 P1 a plain decide part no longer carries
+    `baseline_system_default` by default (the default prior is Beta(1,1)), so
+    this test seeds the legacy marker-bearing shape explicitly. A point that
+    has since inherited its belief carries the marker and NO storable token —
+    the shape the hydration arm used to claim. Stamping the flat default there
+    replaced a real inherited prior with the default and, worse, put the point
+    in the FROZEN provenance class, so the recompute then skipped it and the
+    inherited belief was lost for ever (#13207 review). A source-bearing
+    marker-bearing point is therefore left inherit-eligible by the hydration,
+    while a source-less marker-bearing twin IS hydrated — the control that
+    keeps the source guard load-bearing.
     """
     sdk, _log = armed
     with_source = sdk._create_point(
         "decision", "a decide part with a source",
         extractedFrom=["https://example.com/source"])
+    without_source = sdk._create_point(
+        "decision", "a decide part with no source")
     sdk._get_proj().g._query(
-        "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
-        "n.baseline_set, n.baseline_source",
-        params={"id": with_source["id"]})
+        "MATCH (n:Point) WHERE n.id IN $ids "
+        "REMOVE n.ep_alpha, n.ep_beta, n.baseline_set, n.baseline_source "
+        "SET n.baseline_system_default = true",
+        params={"ids": [with_source["id"], without_source["id"]]})
 
     with _replay_write_scope():
         _hydrate_rebuilt_point_baselines(sdk._get_proj().g)
@@ -339,6 +346,12 @@ def test_a_hydrated_point_with_sources_stays_inherit_eligible(armed):
         "carries source evidence — the recompute then treats it as frozen and "
         "the inherited prior is lost")
     assert node.get("baseline_set") is None
+
+    control = sdk._get_point(without_source["id"])
+    assert control.get("baseline_source") == "system-default", (
+        "the hydration did not claim a source-less marker-bearing point — the "
+        "test cannot distinguish the source guard from a disabled arm")
+    assert control.get("baseline_set") is True
 
 
 def test_a_derived_judgement_with_sources_stays_inherit_eligible(armed):

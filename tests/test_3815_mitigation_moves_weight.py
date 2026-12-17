@@ -114,8 +114,8 @@ def _modulated(base, strength):
     """
     return base * mitigation_factor_for_strength(strength) ** 0.5
 # Confidence delta the strong (0.50) mitigation must produce downstream
-# (~0.064 was measured on the pre-v3.47 weight basis; the 0.03 threshold keeps
-# 2x headroom and is unaffected by the v3.47 basis change).
+# (~0.064 was measured on the pre-v3.47 basis; on the v3.47 basis the delta is
+# ~0.058, ~1.9x the 0.03 threshold).
 STRONG_DELTA_MIN = 0.03
 
 SANCTIONED_STRENGTHS = (0.10, 0.30, 0.50)
@@ -147,7 +147,8 @@ def resolved_weight(sdk, op_id, affected_claim_id):
     Runs the real factor-extraction path (``_affected_factors`` — the list
     ``TortoiseEP.run`` folds into factors) over the real graph and returns the
     weight tuple entry. Raises (never returns a default) when the operator has
-    no resolved factor — a vanished factor must RED, not silently read 1.0.
+    no resolved factor — a vanished factor must RED, not silently read the
+    undecayed base weight (4.0).
     """
     factors = TortoiseEP(sdk._get_proj())._affected_factors({affected_claim_id})
     for factor in factors:
@@ -224,8 +225,9 @@ class TestWeightMovesByDeclaredDecay:
         unmitigated run (delta below STRONG_DELTA_MIN), because the weight was
         never applied.
         Reachable: the T0 source drives a real EP cascade onto the unevidenced
-        downstream claim (the ~0.064 figure was measured pre-v3.47; the
-        assertion uses the conservative 0.03 threshold).
+        downstream claim (the ~0.064 figure was measured pre-v3.47; on the
+        v3.47 basis the delta is ~0.058, ~1.9x the conservative 0.03
+        threshold).
         Mutation (RED): neuter the strength application — the two runs become
         identical and the delta assertion fails.
         """
@@ -713,7 +715,7 @@ class TestMitigationIsBornCurrent:
         ``retracted``) — the same silent no-op the missing
         status caused. Retraction is terminal, so the node is not revived: the
         re-assertion is a NEW mitigation Point and the retracted one keeps its
-        history, which the max-strength read then ignores.
+        history, which the live log-additive read then ignores.
         """
         sdk = fresh_sdk()
         _src, claim, op_id = make_impl_chain(sdk)
