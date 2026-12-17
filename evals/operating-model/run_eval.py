@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import atexit
 import contextlib
 import json
 import math
 import os
 import shlex
+import shutil
 import statistics
 import subprocess
 import sys
@@ -40,28 +42,29 @@ import grader  # noqa: E402
 
 PASS_THRESHOLD = 0.80
 _DASHBOARD_URL_DEFAULT = "https://app.premiselabs.co"
-_MANAGED_KEYS = ("OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "VENICE_API_KEY")
+_MANAGED_KEYS = (
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "VENICE_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+)
 
 
 def make_sdk_factory():
-    """Return a factory creating an isolated TortoiseSDK per call.
+    """Return a factory creating an isolated EMBEDDED TortoiseSDK per call.
 
-    Embedded: a fresh temp DB file. Under TORTOISE_DB_URI (test_lane.py, the
-    docker lane): a unique per-call namespace, matching tests/conftest.py's
-    sdk_factory seam so graphs do not collide across lanes.
+    Each call opens a fresh temp DB file through an explicit ``db_path`` (which
+    wins over an ambient ``TORTOISE_DB_URI`` by SDK precedence), so a Tier-0 run
+    never leaks into — or reads from — a shared lane graph. The temp dir is
+    removed at interpreter exit.
     """
-    from tortoise.config import is_db_uri
     from tortoise.sdk import TortoiseSDK
 
     tmpdir = tempfile.mkdtemp(prefix="operating-model-eval-")
+    atexit.register(shutil.rmtree, tmpdir, ignore_errors=True)
 
     def factory() -> Any:
-        uri = os.environ.get("TORTOISE_DB_URI")
-        if is_db_uri(uri):
-            return TortoiseSDK(
-                os.path.join(tmpdir, f"uri-{uuid.uuid4().hex}.db"),
-                namespace=f"test_suite_{os.urandom(4).hex()}",
-            )
         return TortoiseSDK(
             os.path.join(tmpdir, f"operating-model-{uuid.uuid4().hex}.db"),
             namespace=f"operating_model_{os.urandom(4).hex()}",
@@ -216,6 +219,8 @@ def _provider_key_present() -> bool:
 
 
 def _refuse_unkeyed_tier2() -> None:
+    if _provider_key_present():
+        return
     print(
         "Tier-2 live eval refused: no provider key in the environment. "
         "Run it through the eval-key wrapper so the key source is declared, e.g.\n"
@@ -317,10 +322,12 @@ def run_tier2_mcp_agent(
     """Live MCP-only agent mode.
 
     Spawns an agent command with the narrative and a bare instruction to use
-    only the Tortoise MCP tools, then grades the graph it populated. The graph
-    target is the ambient TORTOISE_DB_URI/--db, or a fresh embedded DB path
-    handed to the child via TORTOISE_DB_PATH so the child's tortoise MCP server
-    writes the graph this runner opens for grading.
+    only the Tortoise MCP tools, then grades the graph it populated. Every
+    ``(rep, label)`` run gets its OWN fresh embedded DB file: the child is given
+    that exact path via ``TORTOISE_DB_PATH`` (with any ambient
+    ``TORTOISE_DB_URI`` stripped so it cannot route the child elsewhere) and the
+    parent opens the same path for grading. ``--db`` is used as a per-run stem
+    (a unique suffix is appended) so runs never contaminate each other.
     """
     _refuse_unkeyed_tier2()
     cmd = agent_cmd or os.environ.get("OPERATING_MODEL_MCP_AGENT_CMD") or "pi -p --no-session"
@@ -328,6 +335,7 @@ def run_tier2_mcp_agent(
     negative_narrative = (FIXTURES / "negative_control.txt").read_text()
     runs: list[dict[str, Any]] = []
     tmpdir = tempfile.mkdtemp(prefix="operating-model-agent-")
+    atexit.register(shutil.rmtree, tmpdir, ignore_errors=True)
 
     from tortoise.sdk import TortoiseSDK
 
@@ -335,7 +343,16 @@ def run_tier2_mcp_agent(
     for rep in range(k):
         run_rows = {}
         for label, narrative in (("pos", positive_narrative), ("neg", negative_narrative)):
-            target_path = db_path or os.path.join(tmpdir, f"{label}-{rep}-{uuid.uuid4().hex}.db")
+            if db_path:
+                base = Path(db_path)
+                stem = base.stem if base.suffix else base.name
+                target_path = str(
+                    base.with_name(f"{stem}-{label}-{rep}-{uuid.uuid4().hex[:8]}.db")
+                )
+            else:
+                target_path = os.path.join(
+                    tmpdir, f"{label}-{rep}-{uuid.uuid4().hex}.db"
+                )
             prompt = (
                 "You are graded on the GRAPH you leave behind. Use ONLY the Tortoise MCP "
                 "tools (tortoise_*); do not use any skill or external notes. Write the business "
@@ -343,15 +360,25 @@ def run_tier2_mcp_agent(
                 + narrative
             )
             env = dict(os.environ)
-            if not db_path and not os.environ.get("TORTOISE_DB_URI"):
-                env["TORTOISE_DB_PATH"] = target_path
-            proc = subprocess.run(
-                [*shlex.split(cmd), prompt],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=1800,
-            )
+            env.pop("TORTOISE_DB_URI", None)
+            env["TORTOISE_DB_PATH"] = target_path
+            try:
+                proc = subprocess.run(
+                    [*shlex.split(cmd), prompt],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=1800,
+                )
+            except subprocess.TimeoutExpired:
+                run_rows[label] = {
+                    "mode": "positive" if label == "pos" else "negative_control",
+                    "overall": 0.0,
+                    "abstention": 0.0 if label == "neg" else None,
+                    "passed": False,
+                    "error": "agent timed out after 1800s",
+                }
+                continue
             sdk = TortoiseSDK(target_path, namespace=os.environ.get("OPERATING_MODEL_AGENT_NAMESPACE"))
             try:
                 if proc.returncode != 0:

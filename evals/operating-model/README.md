@@ -38,7 +38,7 @@ separate `business_model_projection` symbol in the product).
 | `positive_narrative.txt` | multi-session company narrative covering all five bridges plus mixed Daily Ops chatter |
 | `negative_control.txt` | pure engineering standup / PR / CI chatter — must yield 0 Business Spine entities |
 | `expected.json` | ground truth: 23 expected entities (22 spine + 1 decision), 19 required bridge edges, noise markers, query, projections, MCP calls |
-| `scripted_positive.json` | deterministic Tier-0 write script: 22 connected entities + 4 noise nodes + 22 edges through the real SDK |
+| `scripted_positive.json` | deterministic Tier-0 write script: 27 nodes (22 Business Spine + 1 decision + 4 noise) and 23 edges (22 business/context + 1 noise `fixes`) through the real SDK |
 | `scripted_negative.json` | deterministic negative-control script: ops noise only, zero Business Spine nodes |
 
 ## Running

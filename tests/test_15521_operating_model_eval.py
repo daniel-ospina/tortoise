@@ -13,6 +13,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -93,3 +95,50 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
         assert violated["spine_entity_count"] == 1
     finally:
         neg.close()
+
+    # Each named behavioural criterion must be able to fail the pass gate on its own.
+    # (a) only defect = promoted Daily Ops chatter in Business Spine kinds.
+    positive_script = json.loads(
+        (EVAL_DIR / "fixtures" / "scripted_positive.json").read_text()
+    )
+    noisy = sdk_factory()
+    try:
+        run_eval.seed_scripted(noisy, positive_script)
+        for i in range(4):
+            noisy.create_entity(
+                "object", f"Flaky CI runner retry {i}", objectKind="core:goal"
+            )
+        noise_only = run_eval._evaluate_positive(noisy, spec)
+    finally:
+        noisy.close()
+    assert noise_only["passed"] is False
+    assert noise_only["scores"]["noise_purity"] < 0.90
+
+    # (b) only defect = a prose relation sentence in a property instead of a declared edge.
+    prose = sdk_factory()
+    try:
+        run_eval.seed_scripted(prose, positive_script)
+        graph = grader.read_graph(prose)
+        node = grader.match_entities(graph["nodes"], spec)["goal_revenue"]
+        graph["nodes"][node["id"]]["props"]["relations"] = (
+            "Grow self-serve revenue addresses Guided CSV onboarding"
+        )
+        prose_only = grader.grade_positive(prose, spec, graph=graph)
+    finally:
+        prose.close()
+    assert prose_only["passed"] is False
+    assert prose_only["details"]["prose_edges"]
+    assert prose_only["scores"]["declared_relations"] < 0.90
+
+
+def test_tier2_refuses_without_a_provider_key(monkeypatch):
+    for key in run_eval._MANAGED_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    with pytest.raises(SystemExit) as exc:
+        run_eval.run_tier2_extractor(grader.load_spec(), k=1)
+    assert exc.value.code == 2
+
+    # With a managed key present the refusal gate stands down; no model is called here.
+    monkeypatch.setenv(run_eval._MANAGED_KEYS[0], "sk-fixture-not-a-real-key")
+    assert run_eval._provider_key_present() is True
+    run_eval._refuse_unkeyed_tier2()

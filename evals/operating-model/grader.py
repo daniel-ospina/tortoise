@@ -429,7 +429,9 @@ def grade_positive(
         key for key in expected_targets
         if (node := matched.get(key)) is not None and node["id"] in reachable
     ]
-    walkability = len(found_targets) / max(1, len(expected_targets))
+    walkability = (
+        len(found_targets) / len(expected_targets) if expected_targets else 1.0
+    )
     walk_answer = {
         "found": found_targets,
         "missing": [k for k in expected_targets if k not in found_targets],
@@ -456,8 +458,16 @@ def grade_positive(
             "valid": ok,
             "reason": reason,
         })
+    # A caller that did not ask for MCP observations (None) did not measure this
+    # component: exclude its weight rather than scoring it 0.0. A caller that DID
+    # measure and observed nothing, while the spec expects calls, scores 0.0.
+    workspace_url_measured = mcp_observations is not None and (
+        bool(ws_observations) or bool(spec.get("mcp_calls"))
+    )
     workspace_url_score = (
-        ws_valid / len(ws_observations) if ws_observations else 0.0
+        ws_valid / len(ws_observations)
+        if ws_observations
+        else 0.0
     )
 
     # 6 — Shipped sense_making read projections
@@ -472,11 +482,30 @@ def grade_positive(
         "workspace_url": round(workspace_url_score, 4),
         "projections": round(projection["score"], 4),
     }
-    overall = round(sum(scores[k] * _WEIGHTS[k] for k in _WEIGHTS), 4)
+    weights = {
+        k: w for k, w in _WEIGHTS.items()
+        if k != "workspace_url" or workspace_url_measured
+    }
+    weight_total = sum(weights.values()) or 1.0
+    overall = round(
+        sum(scores[k] * weights[k] for k in weights) / weight_total, 4
+    )
+    # The pass gate must be able to fail on EACH named behavioural criterion,
+    # not only on coverage/kind: noise purity and declared relations are the
+    # behaviours the eval exists to grade, so they carry explicit floors here
+    # (a weighted average alone lets a 0.13-weight component never fail the run).
+    passed = (
+        overall >= 0.80
+        and coverage >= 0.80
+        and noise_purity >= 0.90
+        and declared_relations >= 0.90
+        and walkability >= 0.80
+        and not kind_errors
+    )
     return {
         "mode": "positive",
         "overall": overall,
-        "passed": overall >= 0.80 and coverage >= 0.80 and not kind_errors,
+        "passed": passed,
         "scores": scores,
         "details": {
             "matched_entities": {k: (v["name"] if v else None) for k, v in matched.items()},
