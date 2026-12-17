@@ -452,13 +452,6 @@ def test_16656_lifecycle_events_rpc_dispatch_savepoint_fallback_and_fail_closed(
     assert lim_cur.executed[1][1] == ("g1", ["Alpha"], ["obj-1"], 2)
 
 
-def _walk_plan_nodes(node: dict) -> list[dict]:
-    out = [node]
-    for child in node.get("Plans") or ():
-        out.extend(_walk_plan_nodes(child))
-    return out
-
-
 @pytest.mark.skipif(
     not os.environ.get("TEST_RECORD_DB_URI"),
     reason="TEST_RECORD_DB_URI not set — live Postgres 16 RLS partial-index test requires Postgres",
@@ -469,8 +462,6 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
       plan_cache_mode=force_custom_plan, strict ACLs.
     - All five partial indexes exist and are scanned across 7 repeated RPC calls
       under tortoise_record_app with ZERO Seq Scan on public.journal_event.
-    - EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) of the 5-arm UNION ALL shows
-      Index Scan / Bitmap Index Scan on all 5 partial indexes and zero Seq Scan.
     - Exact row-for-row parity with `_LIFECYCLE_EVENTS_FOR_BATCH_SQL` across
       all 5 arms, nested `payload -> 'event'` rows, multi-arm dedup, `ORDER BY
       seq`, and `p_limit`.
@@ -545,17 +536,17 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
         tag = uuid.uuid4().hex[:8]
         org1, g1 = f"org1_{tag}", f"g1_{tag}"
         org2, g2 = f"org2_{tag}", f"g2_{tag}"
-        cur.execute(
-            "INSERT INTO public.organizations (id, name, graph_name) VALUES "
-            "(%s, %s, %s), (%s, %s, %s)",
-            (org1, org1, g1, org2, org2, g2),
-        )
-        cur.execute(
-            "INSERT INTO public.graphs (id, org_id, name, namespace) VALUES "
-            "(%s, %s, %s, %s), (%s, %s, %s, %s)",
-            (g1, org1, g1, f"org_{org1}_{g1}", g2, org2, g2, f"org_{org2}_{g2}"),
-        )
         try:
+            cur.execute(
+                "INSERT INTO public.organizations (id, name, graph_name) VALUES "
+                "(%s, %s, %s), (%s, %s, %s)",
+                (org1, org1, g1, org2, org2, g2),
+            )
+            cur.execute(
+                "INSERT INTO public.graphs (id, org_id, name, namespace) VALUES "
+                "(%s, %s, %s, %s), (%s, %s, %s, %s)",
+                (g1, org1, g1, f"org_{org1}_{g1}", g2, org2, g2, f"org_{org2}_{g2}"),
+            )
             # 3,000 filler rows across multiple event types so Seq Scan is far more expensive
             cur.execute(
                 """
@@ -649,77 +640,7 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
             batch_names = [name_arm1, name_arm2, name_arm3]
             batch_ids = [id_arm4, id_arm5_birth, id_arm5_restatus]
 
-            # 3. EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) of the 5-arm UNION ALL body
-            #    verifies every arm uses its partial index with ZERO Seq Scan.
-            cur.execute(
-                """
-                EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-                SELECT DISTINCT ON (u.seq) u.seq, u.event_type, u.payload
-                FROM (
-                    SELECT j.seq, j.event_type, j.payload
-                    FROM public.journal_event AS j
-                    WHERE pg_catalog.cardinality(%s::text[]) > 0
-                      AND j.org_id = %s AND j.graph_id = %s
-                      AND j.event_type = 'EventRecorded'
-                      AND (COALESCE(CASE WHEN jsonb_typeof(j.payload -> 'event') = 'object' THEN j.payload -> 'event' ELSE NULL END, j.payload) ->> 'object') IS NOT NULL
-                      AND (COALESCE(CASE WHEN jsonb_typeof(j.payload -> 'event') = 'object' THEN j.payload -> 'event' ELSE NULL END, j.payload) ->> 'object') = ANY(%s::text[])
-                    UNION ALL
-                    SELECT j.seq, j.event_type, j.payload
-                    FROM public.journal_event AS j
-                    WHERE pg_catalog.cardinality(%s::text[]) > 0
-                      AND j.org_id = %s AND j.graph_id = %s
-                      AND j.event_type = 'EventRecorded'
-                      AND (COALESCE(CASE WHEN jsonb_typeof(j.payload -> 'event') = 'object' THEN j.payload -> 'event' ELSE NULL END, j.payload) -> 'about_entities') IS NOT NULL
-                      AND (COALESCE(CASE WHEN jsonb_typeof(j.payload -> 'event') = 'object' THEN j.payload -> 'event' ELSE NULL END, j.payload) -> 'about_entities') ?| %s::text[]
-                    UNION ALL
-                    SELECT j.seq, j.event_type, j.payload
-                    FROM public.journal_event AS j
-                    WHERE pg_catalog.cardinality(%s::text[]) > 0
-                      AND j.org_id = %s AND j.graph_id = %s
-                      AND j.event_type = 'EventRecorded'
-                      AND (COALESCE(CASE WHEN jsonb_typeof(j.payload -> 'event') = 'object' THEN j.payload -> 'event' ELSE NULL END, j.payload) -> 'aboutEntities') IS NOT NULL
-                      AND (COALESCE(CASE WHEN jsonb_typeof(j.payload -> 'event') = 'object' THEN j.payload -> 'event' ELSE NULL END, j.payload) -> 'aboutEntities') ?| %s::text[]
-                    UNION ALL
-                    SELECT j.seq, j.event_type, j.payload
-                    FROM public.journal_event AS j
-                    WHERE pg_catalog.cardinality(%s::text[]) > 0
-                      AND j.org_id = %s AND j.graph_id = %s
-                      AND j.event_type = 'EventRecorded'
-                      AND (COALESCE(CASE WHEN jsonb_typeof(j.payload -> 'event') = 'object' THEN j.payload -> 'event' ELSE NULL END, j.payload) ->> 'targetObjectId') IS NOT NULL
-                      AND (COALESCE(CASE WHEN jsonb_typeof(j.payload -> 'event') = 'object' THEN j.payload -> 'event' ELSE NULL END, j.payload) ->> 'targetObjectId') = ANY(%s::text[])
-                    UNION ALL
-                    SELECT j.seq, j.event_type, j.payload
-                    FROM public.journal_event AS j
-                    WHERE pg_catalog.cardinality(%s::text[]) > 0
-                      AND j.org_id = %s AND j.graph_id = %s
-                      AND (
-                          (j.event_type = 'EntityMutated' AND jsonb_typeof(j.payload -> 'state' -> 'status') = 'string')
-                          OR (j.event_type IN ('ObjectRegistered', 'SubjectAdded'))
-                      )
-                      AND (COALESCE(CASE WHEN jsonb_typeof(j.payload -> 'event') = 'object' THEN j.payload -> 'event' ELSE NULL END, j.payload) ->> 'id') = ANY(%s::text[])
-                ) AS u
-                ORDER BY u.seq ASC
-                """,
-                (
-                    batch_names, org1, g1, batch_names,
-                    batch_names, org1, g1, batch_names,
-                    batch_names, org1, g1, batch_names,
-                    batch_ids, org1, g1, batch_ids,
-                    batch_ids, org1, g1, batch_ids,
-                ),
-            )
-            plan_json = cur.fetchone()[0]
-            plan_nodes = _walk_plan_nodes(plan_json[0]["Plan"])
-            seq_scans = [n for n in plan_nodes if n.get("Node Type") == "Seq Scan"]
-            assert not seq_scans, f"Unexpected Seq Scan in 5-arm plan: {seq_scans}"
-            used_indexes = {
-                n.get("Index Name") for n in plan_nodes if n.get("Index Name")
-            }
-            assert set(_EXPECTED_INDEXES).issubset(used_indexes), (
-                f"Expected all 5 partial indexes in EXPLAIN plan, got {used_indexes}"
-            )
-
-            # 4. Run under tortoise_record_app (NOBYPASSRLS): verify index scan counters
+            # 3. Run under tortoise_record_app (NOBYPASSRLS): verify index scan counters
             #    across 7 repeated calls (catches generic-plan regression after call 5)
             #    and ZERO Seq Scan on public.journal_event.
             app_conn = psycopg2.connect(app_dsn)
@@ -761,7 +682,7 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
                         f"(got delta {delta})"
                     )
 
-                # 5. Exact row-for-row parity with direct `_LIFECYCLE_EVENTS_FOR_BATCH_SQL`
+                # 4. Exact row-for-row parity with direct `_LIFECYCLE_EVENTS_FOR_BATCH_SQL`
                 app_cur = rp.scope_connection(app_conn, org1)
                 app_cur.execute(
                     cp._LIFECYCLE_EVENTS_FOR_BATCH_SQL + " ORDER BY seq",
@@ -812,7 +733,7 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
                 assert [r[0] for r in app_cur.fetchall()] == [5001, 5002, 5003]
                 app_conn.commit()
 
-                # 6. Cross-tenant isolation + fail-closed 42501
+                # 5. Cross-tenant isolation + fail-closed 42501
                 app_cur = rp.scope_connection(app_conn, org1)
                 app_cur.execute(cp._LIFECYCLE_EVENTS_RPC_SQL, (g2, batch_names, batch_ids, None))
                 assert app_cur.fetchall() == [], "org1 must see 0 rows of org2 even with g2"
@@ -838,7 +759,7 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
                     app_conn.rollback()
                     cu.close()
 
-                # 7. Real PG16 SAVEPOINT recovery preserves REPEATABLE READ, GUC, and timeout
+                # 6. Real PG16 SAVEPOINT recovery preserves REPEATABLE READ, GUC, and timeout
                 sp_cur = app_conn.cursor()
                 sp_cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 sp_cur.execute("SET LOCAL statement_timeout = '4321ms'")

@@ -3552,20 +3552,26 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     target by id only).
 
     ``targets`` / ``target_ids`` are the BATCH spelling (#16472): a whole key
-    set's names and ids, folded in ONE read through
-    :data:`_LIFECYCLE_EVENTS_FOR_BATCH_SQL` instead of one
-    ``_LIFECYCLE_EVENTS_FOR_ONE_SQL`` round-trip per key. When either is given
-    they are deduped and filtered to non-empty strings; if the deduped set is
-    empty on BOTH axes the function returns ``()`` without touching the cursor
-    (an empty batch cannot name any event). The single-row ``target``/``target_id``
-    pair and the batch pair are mutually exclusive in practice — a caller passes
-    one or the other — and the batch arm takes precedence when ``targets`` or
-    ``target_ids`` is set.
+    set's names and ids in ONE read instead of one ``_LIFECYCLE_EVENTS_FOR_ONE_SQL``
+    round-trip per key. Both the batch and single-row narrowed reads route
+    through the hardened SECURITY DEFINER RPC
+    ``public.record_lifecycle_events_for_batch`` when migration
+    ``20261217030000_record_lifecycle_events_rls_rpc.sql`` is applied, falling
+    back to :data:`_LIFECYCLE_EVENTS_FOR_BATCH_SQL` /
+    :data:`_LIFECYCLE_EVENTS_FOR_ONE_SQL` ONLY on SQLSTATE ``42883`` naming the
+    RPC (migration skew). When either is given they are deduped and filtered to
+    non-empty strings; if the deduped set is empty on BOTH axes the function
+    returns ``()`` without touching the cursor (an empty batch cannot name any
+    event). The single-row ``target``/``target_id`` pair and the batch pair are
+    mutually exclusive in practice — a caller passes one or the other — and the
+    batch arm takes precedence when ``targets`` or ``target_ids`` is set.
 
     ``limit`` is a ROW bound for a caller that cannot afford the whole stream
     (`record_vector._folded_terminal_keys`, whose prefetch runs an uncancellable
     Python fold over every event it is handed). ``None`` — the DEFAULT, and every
-    pre-existing caller — reads the stream whole, byte-identically to before.
+    pre-existing caller — reads the stream whole. For the un-narrowed branch
+    that is byte-identical to before (same statement and params); narrowed
+    reads go through the RPC, with the direct statement as the 42883 fallback.
     ⚠️ A caller that passes one MUST handle
     :class:`LifecycleEventStreamTruncated`, which this function raises when the
     page came back FULL: a truncated stream folds to the WRONG answer — a
@@ -3576,9 +3582,12 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     number of drops.
     """
     # ⛔the `LIMIT` is APPENDED, never substituted, and the params tuple is
-    # EXTENDED rather than rebuilt: with `limit=None` the statement and its
-    # parameters are byte-identical to what every pre-existing caller already
-    # sends, so this bound cannot change an unbounded read's plan or pin.
+    # EXTENDED rather than rebuilt: for the un-narrowed branch with `limit=None`
+    # the statement and its parameters are byte-identical to what every
+    # pre-existing caller already sends, so this bound cannot change an
+    # unbounded read's plan or pin. Narrowed (batch/single-row) reads route
+    # through the RPC, which takes the limit as its fourth argument; the direct
+    # statements remain the 42883 migration-skew fallback.
     tail = "" if limit is None else " LIMIT %s"
     if targets is not None or target_ids is not None:
         t_names = list(dict.fromkeys(

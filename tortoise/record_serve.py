@@ -1358,9 +1358,11 @@ def read_node(conn: Any, *, org_id: str, graph_id: str, label: str,
     #     lifecycle write for an `:Object` OR a `:Subject`, whose only carrier is
     #     `public.journal_event.payload`. Narrowed to the events that can
     #     name THIS Object: a single-row read folds only the events that could
-    #     possibly name it. ⚠️ That narrows the FOLD, not the read — the table's
-    #     only index is keyed on the event's own subject, so the predicate filters
-    #     after the scope scan (see `read_lifecycle_events`).
+    #     possibly name it. Since #16656 the single-row read routes through the
+    #     SECURITY DEFINER RPC `record_lifecycle_events_for_batch` and is
+    #     index-served across all five partial `journal_event` indexes when
+    #     migration `20261217030000` is applied; the direct `@>`/`=` query is only
+    #     the 42883 migration-skew fallback (see `read_lifecycle_events`).
     #   * a CREATION record (#9974) — `ObjectRegistered`/`SubjectAdded`, whose
     #     `payload ->> 'status'` is the BIRTH value the record may not store.
     #     Selected by the same id coordinate (the snapshot's record key).
