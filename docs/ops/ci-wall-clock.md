@@ -828,7 +828,7 @@ one wave of the slow-leg wall is 9.2367 m on the
 committed map's PROJECTION (`slow_wall_projection()`'s 7.2367 m max leg + 2.0 m setup = 9.2367 m/wave — ⛔ not the
 measured p50, which the row above puts at 8.9 m; a projection is not a measurement and this file does
 not conflate them), so its capped band is 2 × 9.2367 m ≈ 18.47 m, still narrower than
-the fast band at 16 shards (4 waves × ~15.46 m ≈ 61.8 m), so it does not become the run's widest leg. **The wall
+the fast band at 16 shards (4 waves × (15.4583 m + 2.0 m setup) ≈ 69.83 m), so it does not become the run's widest leg. **The wall
 guard measures that band, not the per-leg share**: `slow_wall_projection()` takes the job's
 `max-parallel` and reports `waves x (max leg + setup)` — `7.2367 m` max leg + `2.0 m` setup =
 `9.2367 m`/wave → 2 × 9.2367 m ≈ **`18.47 m`** at cap 3 over 6 legs from the committed `durations` map (at #16443's 5-leg
@@ -952,7 +952,7 @@ add one, correct it in the same change — nothing reads THESE comments, so noth
 (a `path:line` citation in a comment IS read: `tests/test_ci_selection.py` grades one). If
 a shard's wall grows, the accepted regression grows with it, because each added wave costs one
 shard wall: recompute `waves × wall` for each capped matrix (at the shipped 16 / 6 / 3 × 4 / 3 / 2:
-fast `4 × 15.46 m ≈ 61.8 m` (`ceil(16/4)` = 4 waves at `fast_shards: 16`, worst shard ~927.5 s —
+fast `4 × (15.4583 m + 2.0 m setup) ≈ 69.83 m` (`ceil(16/4)` = 4 waves at `fast_shards: 16`, worst shard ~927.5 s —
 read it off the band pin below, not the 3-wave reading `ceil(9/3)` an earlier 9-shard shape gave),
 slow `2 × 9.2367 m ≈ 18.47 m` (the `7.2367 m` max leg + `2.0 m` setup allowance; take the product on
 the HIGHER-PRECISION leg, not a 2-dp one — the same ROUNDED-SUM trap the

@@ -67,7 +67,7 @@ def test_dynamic_aggregates_all_relationships():
 
 
 def test_dynamic_mean_dampens():
-    """Weak mean strength dampens the weight toward the 0.5 floor."""
+    """Weak mean strength floors the dynamic multiplier at 0.5 → 0.5 × 4.0 = 2.0."""
     proj = _make_proj(dyn_rows={"IMPL": [[2.0], [8.0]]})  # mean 5 → 0.5
     w = compute_operator_weight(proj, "op", use_dynamic=True)
     assert abs(w - 2.0) < 1e-9, f"mean(2,8)=5 -> dyn 0.5 -> 2.0, got {w}"
@@ -105,8 +105,8 @@ def test_dynamic_one_rel_type_empty_skips():
     assert abs(w - 4.0) < 1e-9, f"expected 4.0 (NAND skipped), got {w}"
 
 
-def test_dynamic_below_floor_dampens_to_0_5():
-    """Mean strength below 5 hits the 0.5 floor."""
+def test_dynamic_below_floor_clamps_the_dynamic_multiplier_at_0_5():
+    """Mean strength below 5 hits the dynamic multiplier's 0.5 floor → 2.0."""
     proj = _make_proj(dyn_rows={"IMPL": [[1.0], [1.0]]})  # mean 1 → 0.5 floor
     w = compute_operator_weight(proj, "op", use_dynamic=True)
     assert abs(w - 2.0) < 1e-9, f"expected floor 0.5 x 4.0 base = 2.0, got {w}"
