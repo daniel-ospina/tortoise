@@ -7627,8 +7627,28 @@ class TestPersonUnitSpellingsAndRanges14936:
             "Team got 25 heads-up alerts.",
             "Project logged 25 head starts.",
             "The ranch owns 25 head of cattle near the Acme licence office.",
+            "Acme announced 25 staff cuts today.",
+            "The Acme licence team logged 25 staff training days.",
+            "25 head-on collisions occurred near the Acme licence office.",
+            "Acme ordered 25 employees laptops for the Acme licence rollout.",
+            "The Acme licence covers 25 staff members seats.",
+            "The vendor billed 25 staff members hours for the Acme licence.",
+            "Acme is reviewing 25 engineers reports for the Acme licence.",
         ):
             assert extract_quantities(non_person) == [], non_person
+
+        # Plural and numeric forms still count as people when not attributive
+        for sample, want in (
+            ("The Acme licence covers 25 employees.", 25),
+            ("The Acme licence covers 25 staff members.", 25),
+            ("The Acme licence covers 25 engineers.", 25),
+            ("The Acme licence covers 25 staff.", 25),
+            ("The Acme licence covers 25 heads.", 25),
+        ):
+            qs = extract_quantities(sample)
+            assert len(qs) == 1, (sample, qs)
+            assert qs[0].unit == "person"
+            assert qs[0].value == Fraction(want)
 
         # Declared capacity fires past bound and abstains within bound
         licence = ConstraintSpec(

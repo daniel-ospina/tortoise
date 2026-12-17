@@ -2182,9 +2182,10 @@ _COUNT = re.compile(
 #: comparison, livestock, produce, or document rather than people (#14936).
 _NON_PERSON_HEAD_AFTER = re.compile(
     r"^(?:[ \t\-\u2013\u2014]+to[ \t\-\u2013\u2014]+head\b"
-    r"|[\-\u2013\u2014]up\b"
+    # Any hyphenated compound (`head-on`, `head-up`, `head-office`, `head-to-head`).
+    r"|[\-\u2013\u2014][A-Za-z]"
     r"|(?:[ \t]+|[\-\u2013\u2014])(?:offices?|quarters?|lights?|lines?|sets?|phones?|aches?|winds?|way|starts?|counts?|room|first)\b"
-    r"|[ \t]+of[ \t]+(?:terms|agreements?|state|cattle|livestock|sheep|lettuce|garlic|broccoli|cabbage|beer|foam)\b)",
+    r"|[ \t]+of[ \t]+(?:terms|agreements?|state|households?|cattle|livestock|sheep|poultry|chickens?|pork|beef|fish|grain|corn|wheat|hay|produce|fruit|flowers|trees?|lettuce|garlic|broccoli|cabbage|beer|foam)\b)",
     re.IGNORECASE,
 )
 
@@ -2195,9 +2196,13 @@ _NON_PERSON_COUNT_AFTER = re.compile(
     r"^(?:[ \t]+|[\-\u2013\u2014])(?:"
     r"seats?|hours?|days?|slots?|ftes?|people|person|"
     r"laptops?|accounts?|badges?|desks?|devices?|passes?|keys?|licen[cs]es?|"
-    r"rooms?|offices?|emails?|records?|profiles?|machines?|workstations?|phones?|"
-    r"expenses?|costs?|salar(?:y|ies)|benefits?|shifts?|vacations?|meetings?|"
-    r"requests?|tickets?|roles?|positions?|titles?"
+    r"rooms?|offices?|emails?|records?|reports?|profiles?|machines?|workstations?|phones?|"
+    r"expenses?|costs?|salar(?:y|ies)|wages?|benefits?|bonus(?:es)?|shifts?|vacations?|meetings?|"
+    r"requests?|tickets?|roles?|positions?|titles?|"
+    r"cuts?|layoffs?|redundanc(?:y|ies)|reductions?|loss(?:es)?|exits?|departures?|"
+    r"turnovers?|attrition|training|courses?|workshops?|certifications?|surveys?|"
+    r"appraisals?|reviews?|interviews?|complaints?|grievances?|promotions?|"
+    r"projects?|tasks?|incidents?|cases?|claims?|audits?|inspections?|fines?|penalt(?:y|ies)"
     r")\b",
     re.IGNORECASE,
 )
@@ -2485,7 +2490,8 @@ def extract_quantities(text: str) -> list[Quantity]:
         tail = text[m.end():m.end() + 48]
         if unit_word in ("head", "heads") and _NON_PERSON_HEAD_AFTER.match(tail):
             continue
-        if (unit_word in ("staff", "staff member", "employee", "engineer")
+        if (unit_word in ("staff", "staff member", "staff members", "employee",
+                          "employees", "engineer", "engineers")
                 and _NON_PERSON_COUNT_AFTER.match(tail)):
             continue
         out.append(Quantity(value=val, unit=_COUNT_UNITS[unit_word],
