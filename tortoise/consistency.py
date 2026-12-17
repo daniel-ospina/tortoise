@@ -5928,13 +5928,26 @@ def recover_from_log(events_dir: str, projection) -> dict:
                     if not callable(_dfold):
                         continue
                     try:
-                        _dfold(_norm(_dev))
+                        _dm, _dr = _dfold(_norm(_dev))
                     except Exception:
                         logger.exception(
                             "recover_from_log: deferred %s fold failed", _dkind)
                         torn += 1
                     else:
-                        applied += 1
+                        if _dr == "malformed":
+                            malformed_skipped += 1
+                            record_malformed_envelope(
+                                _dkind,
+                                "SKOS edge fold reported a malformed envelope",
+                                event_id=(
+                                    _dev.get("event_id")
+                                    if isinstance(_dev, dict)
+                                    and isinstance(_dev.get("event_id"), str)
+                                    else None
+                                ),
+                            )
+                        else:
+                            applied += 1
     # #4125: re-derive the migrated session-Source identity from the journal
     # just replayed. The pre-#4005 basename node is re-materialised by the
     # replay (its `SourceCreated` line, and `_link_source`'s stub mint from any

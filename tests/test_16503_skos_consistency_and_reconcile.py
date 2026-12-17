@@ -2342,6 +2342,12 @@ def test_consistency_skos_malformed_tag_records_drop_not_crash_or_false_green(tm
          "pref_label": "Real", "origin": "runtime", "status": "live"},
         {"type": "PointAdded", "point": {
             "id": "p1", "content": "a", "pointKind": "statement", "status": "live"}},
+        # Defer the tag on an absent Concept, then a malformed untag for the
+        # same pending entity: it is deferred without folding validation.
+        {"type": "EntityTagged", "entity_label": "Point",
+         "entity_id": "p1", "concept_id": "missing-concept"},
+        {"type": "EntityUntagged", "entity_label": "Point",
+         "entity_id": "p1", "concept_id": {"bad": 2}},
         {"type": "EntityTagged", "entity_label": "Point",
          "entity_id": {"bad": 1}, "concept_id": cid},
         {"type": "EntityUntagged", "entity_label": ["bad"],
@@ -2354,7 +2360,7 @@ def test_consistency_skos_malformed_tag_records_drop_not_crash_or_false_green(tm
         proj.query("MATCH (n) DETACH DELETE n")
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
-        assert rec.get("malformed_skipped") == 2, rec
+        assert rec.get("malformed_skipped") == 3, rec
         assert proj.g.query(
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
         ).result_set == [[1]]
