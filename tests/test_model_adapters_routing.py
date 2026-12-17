@@ -2179,14 +2179,15 @@ def test_routing_model_alerts_on_every_site_with_a_truthful_has_alternative(
     # 7. a route that goes STRAIGHT to the fallback (primary in cooldown) and is
     #    refused there: alert, False.
     _reset_failover_cooldown()
+    _note_failure("deepseek-direct", 300)
+    primary = _StubAdapter("deepseek-direct")
     model = RoutingModel(
-        _StubAdapter("deepseek-direct").fail_with(requests.ConnectionError("down")),
+        primary,
         _StubAdapter("openrouter").fail_with(_http_err(402)), cooldown_s=300)
-    with pytest.raises(requests.HTTPError):          # fails over, fallback 402s
-        model.complete(system="s", user="u")
     seen = _capture_alerts(monkeypatch)
-    with pytest.raises(requests.HTTPError):          # this call starts cooled
+    with pytest.raises(requests.HTTPError):          # starts cooled -> Site 2
         model.complete(system="s", user="u")
+    assert primary.calls == 0
     assert seen == [_alert("openrouter", 402, False)]
 
 
@@ -2234,3 +2235,153 @@ def test_http_response_body_is_idempotent_across_the_two_predicates():
     assert is_billing_exhausted(_urllib_http_error(402, "")) is True
     assert is_billing_exhausted(_urllib_http_error(403, '{"error":"forbidden"}')) \
         is False
+
+
+def test_transient_primary_plus_402_fallback_does_not_strand_on_dead_fallback_16568(
+        monkeypatch):
+    """#16568: a transient primary timeout followed by an exhausted 402 fallback
+    must NOT cool the healthy primary, trap subsequent calls onto the dead
+    fallback, or convert later retryable primary errors into fatal 402 aborts."""
+    from tortoise.model_adapters import (
+        _is_in_billing_cooldown,
+        _note_billing_exhausted,
+    )
+    from tortoise.operator_alert import PROVIDER_BILLING_EXHAUSTED_KIND
+
+    class _ScriptedPrimary:
+        def __init__(self, exc_seq: list[BaseException | None]):
+            self.provider = "deepseek-direct"
+            self.id = "deepseek-v4-flash"
+            self.calls = 0
+            self._exc_seq = list(exc_seq)
+
+        def complete(self, *, system, user, max_tokens=None):
+            self.calls += 1
+            exc = self._exc_seq.pop(0) if self._exc_seq else None
+            if exc is not None:
+                raise exc
+            return f"deepseek-direct:{user}"
+
+    seen = _capture_alerts(monkeypatch)
+    _reset_failover_cooldown()
+
+    # (a) Transient primary timeout + 402 fallback leaves primary uncooled and
+    # _failed_over=False. A subsequent transient primary error while fallback is
+    # in billing cooldown raises the primary's retryable error directly without
+    # calling the 402 fallback or re-firing billing alerts; next call succeeds.
+    primary = _ScriptedPrimary([
+        requests.Timeout("transient read timeout 1"),
+        requests.Timeout("transient read timeout 2"),
+    ])
+    fallback = _StubAdapter("venice").fail_with(_http_err(402))
+    model = RoutingModel(primary, fallback, cooldown_s=300)
+    with pytest.raises(requests.HTTPError):
+        model.complete(system="s", user="call-1")
+    assert len(seen) == 1
+    assert _primary_in_cooldown("deepseek-direct", 300) is False
+    assert _is_in_billing_cooldown("venice", 300) is True
+    assert model._failed_over is False
+    fb_calls_before = fallback.calls
+    with pytest.raises(requests.Timeout):
+        model.complete(system="s", user="call-2-retryable")
+    assert fallback.calls == fb_calls_before, (
+        "must not re-hit a billing-cooled fallback on a transient primary blip")
+    assert len(seen) == 1, "must not re-fire fallback billing alert while cooled"
+    assert model.complete(system="s", user="call-3") == "deepseek-direct:call-3"
+
+    fresh = RoutingModel(_StubAdapter("deepseek-direct"), fallback, cooldown_s=300)
+    assert fresh.complete(system="s", user="call-4").startswith("deepseek-direct:")
+
+    # (b) Sticky/cooled primary + 402 fallback raises & alerts once, then BOTH
+    # a sticky instance and a fresh instance bypass Site 2 to primary and clear
+    # _failed_over + primary cooldown on recovery.
+    _reset_failover_cooldown()
+    seen.clear()
+    _note_failure("deepseek-direct", 300)
+    sticky_fallback = _StubAdapter("venice").fail_with(_http_err(402))
+    model_cooled = RoutingModel(_StubAdapter("deepseek-direct"), sticky_fallback,
+                                cooldown_s=300)
+    model_cooled._failed_over = True
+    with pytest.raises(requests.HTTPError):
+        model_cooled.complete(system="s", user="cooled-1")
+    assert len(seen) == 1
+    assert seen[0][:2] == (PROVIDER_BILLING_EXHAUSTED_KIND, "venice")
+    assert seen[0][2]["has_alternative"] is False
+    assert model_cooled.complete(system="s", user="cooled-recover").startswith(
+        "deepseek-direct:")
+    assert model_cooled._failed_over is False
+    assert _primary_in_cooldown("deepseek-direct", 300) is False
+    assert RoutingModel(_StubAdapter("deepseek-direct"), sticky_fallback,
+                        cooldown_s=300).complete(system="s", user="fresh").startswith(
+        "deepseek-direct:")
+
+    # (c) Primary 402 + healthy fallback cools primary; primary 402 + fallback
+    # 402 marks BOTH in billing cooldown so subsequent calls do not bounce back
+    # to the 402 primary; primary 402 when fallback is already billing-cooled
+    # alerts has_alternative=False without calling fallback.
+    _reset_failover_cooldown()
+    seen.clear()
+    p402 = _StubAdapter("deepseek-direct").fail_with(_http_err(402))
+    model_ok = RoutingModel(p402, _StubAdapter("openrouter"), cooldown_s=300)
+    assert model_ok.complete(system="s", user="ok-fb").startswith("openrouter:")
+    assert _primary_in_cooldown("deepseek-direct", 300) is True
+    assert _is_in_billing_cooldown("deepseek-direct", 300) is True
+    assert model_ok._failed_over is True
+
+    _reset_failover_cooldown()
+    seen.clear()
+    p_both = _StubAdapter("deepseek-direct").fail_with(_http_err(402))
+    fb_both = _StubAdapter("openrouter").fail_with(_http_err(402))
+    model_both = RoutingModel(p_both, fb_both, cooldown_s=300)
+    with pytest.raises(requests.HTTPError):
+        model_both.complete(system="s", user="both-1")
+    assert _is_in_billing_cooldown("deepseek-direct", 300) is True
+    assert _is_in_billing_cooldown("openrouter", 300) is True
+    assert [s[2]["has_alternative"] for s in seen] == [True, False]
+    with pytest.raises(requests.HTTPError):
+        model_both.complete(system="s", user="both-2")
+    assert p_both.calls == 1, "both-402 must not bounce back to the 402 primary"
+
+    _reset_failover_cooldown()
+    seen.clear()
+    _note_billing_exhausted("venice", 300)
+    p_alone = _StubAdapter("deepseek-direct").fail_with(_http_err(402))
+    fb_skipped = _StubAdapter("venice").fail_with(_http_err(402))
+    model_alone = RoutingModel(p_alone, fb_skipped, cooldown_s=300)
+    with pytest.raises(requests.HTTPError):
+        model_alone.complete(system="s", user="alone")
+    assert fb_skipped.calls == 0
+    assert seen == [(PROVIDER_BILLING_EXHAUSTED_KIND, "deepseek-direct", {
+        "provider": "deepseek-direct", "error_type": "HTTPError",
+        "status": 402, "has_alternative": False,
+    })]
+
+    # (d) Transient primary + non-billing 401/403 or transient 429/Timeout
+    # fallback leaves primary uncooled, fallback out of billing cooldown, and
+    # _failed_over=False.
+    for fb_exc in (_http_err(401), _http_err(403), _http_err(429),
+                   requests.Timeout("fb timeout")):
+        _reset_failover_cooldown()
+        m_fb = RoutingModel(
+            _StubAdapter("deepseek-direct").fail_with(requests.ConnectionError("p")),
+            _StubAdapter("venice").fail_with(fb_exc), cooldown_s=300)
+        with pytest.raises(type(fb_exc)):
+            m_fb.complete(system="s", user="u")
+        assert _primary_in_cooldown("deepseek-direct", 300) is False
+        assert _is_in_billing_cooldown("venice", 300) is False
+        assert m_fb._failed_over is False
+
+    # (e) Successful Site-2 fallback call clears stale fallback cooldowns so a
+    # later primary failure can still fail over after primary cooldown expiry.
+    _reset_failover_cooldown()
+    fb_recoverable = _StubAdapter("openrouter").fail_with(_http_err(402))
+    m_rec = RoutingModel(
+        _StubAdapter("deepseek-direct").fail_with(_http_err(402)),
+        fb_recoverable, cooldown_s=300)
+    with pytest.raises(requests.HTTPError):
+        m_rec.complete(system="s", user="both-down")
+    assert _is_in_billing_cooldown("openrouter", 300) is True
+    fb_recoverable.fail_with(None)
+    assert m_rec.complete(system="s", user="fb-topped-up").startswith("openrouter:")
+    assert _is_in_billing_cooldown("openrouter", 300) is False
+    assert _primary_in_cooldown("openrouter", 300) is False
