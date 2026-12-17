@@ -323,6 +323,17 @@ _ROW_FLIP = "state-flipped"
 _ROW_DWELL = "dwell-holding"
 
 
+def _decimal_exact_int(value: Decimal, *, max_adjusted: int = 20) -> int | None:
+    """Return ``int(value)`` only when ``value`` is finite, integral, and bounded."""
+    if not value.is_finite():
+        return None
+    if value != 0 and abs(value.adjusted()) > max_adjusted:
+        return None
+    if value != value.to_integral_value():
+        return None
+    return int(value)
+
+
 def _declared_dwell(raw: Any) -> Any:
     """A declared ``dwell``, handed on unchanged unless it is an exact integer.
 
@@ -338,10 +349,11 @@ def _declared_dwell(raw: Any) -> Any:
         return 1
     number = _num(raw)
     if isinstance(number, Decimal):
-        if number == int(number):
-            return int(number)
+        as_int = _decimal_exact_int(number, max_adjusted=18)
+        if as_int is not None:
+            return as_int
         return raw
-    if number is not None and float(number).is_integer():
+    if number is not None and math.isfinite(float(number)) and float(number).is_integer():
         return int(number)
     return raw
 
@@ -483,14 +495,24 @@ def _to_decimal(value: Any) -> Decimal | None:
     return None
 
 
-def _storable_numeric(value: float | int | Decimal) -> float | int:
-    """Convert an exact numeric value into a FalkorDB-safe INT64 or float."""
+def _storable_numeric(value: float | int | Decimal) -> float | int | str:
+    """Convert an exact numeric value into a FalkorDB-safe INT64, float, or str."""
     if isinstance(value, Decimal):
-        if value == int(value):
-            as_int = int(value)
-            if -(2 ** 63) <= as_int <= (2 ** 63) - 1:
-                return as_int
-        return float(value)
+        as_int = _decimal_exact_int(value, max_adjusted=20)
+        if as_int is not None and -(2 ** 63) <= as_int <= (2 ** 63) - 1:
+            return as_int
+        if value != 0 and abs(value.adjusted()) <= 308:
+            try:
+                as_float = float(value)
+                if math.isfinite(as_float) and Decimal(str(as_float)) == value:
+                    return as_float
+            except (OverflowError, ValueError):
+                pass
+        return str(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        if -(2 ** 63) <= value <= (2 ** 63) - 1:
+            return value
+        return str(value)
     return value
 
 
@@ -511,7 +533,10 @@ def _num(value: Any) -> float | Decimal | None:
     if isinstance(value, Decimal):
         if not value.is_finite():
             return None
-        if value == int(value) and abs(int(value)) > _FLOAT_EXACT_INT_BOUND:
+        as_int = _decimal_exact_int(value, max_adjusted=20)
+        if as_int is not None and abs(as_int) > _FLOAT_EXACT_INT_BOUND:
+            return value
+        if value != 0 and abs(value.adjusted()) > 308:
             return value
         try:
             as_float = float(value)
@@ -684,6 +709,7 @@ class Reading:
     reading_id: str | None = None
     unit: str | None = None
     started_at: str | None = None
+    supersedes_event_id: str | None = None
 
     def __post_init__(self) -> None:
         # ⛔ THE VALUE IS NORMALISED HERE, so EVERY path agrees with `_num` — the
@@ -1447,15 +1473,41 @@ def latest_readings(
             "would be computed from an incomplete set, which is why this refuses "
             "rather than returns."
         )
-    # #16575: clearing `status=None` on a superseded reading Event must NEVER
-    # resurrect it when another reading on this indicator carries
-    # `supersedesEventId` pointing at it (in addition to the `e.supersededBy`
-    # predicate in `where` above).
+    # #16575: exclude any reading named as `supersedesEventId` by ANY Event on
+    # this indicator (even across 3-revision chains r1->r2->r3, withdrawal of r2,
+    # or `status='live'` tampering). Keyset-paged with `$sup_batch` so page-count
+    # guards keyed on `$batch` remain exact while staying immune to truncation.
     superseded_by_successor = {
         str(row[12])
         for row in rows
         if len(row) > 12 and isinstance(row[12], str) and row[12]
     }
+    if rows:
+        supersedes_cypher = (
+            "MATCH (s:Event)-[:aboutObject]->(o) "
+            "WHERE o.id = $indicator "
+            "AND s.supersedesEventId IS NOT NULL "
+            "AND s.supersedesEventId <> '' "
+            "AND id(s) >= $cursor "
+            "RETURN id(s), s.supersedesEventId "
+            "ORDER BY id(s) LIMIT $sup_batch"
+        )
+        sup_cursor = 0
+        while True:
+            s_page = g.ro_query(
+                supersedes_cypher,
+                params={
+                    "indicator": indicator_id,
+                    "cursor": sup_cursor,
+                    "sup_batch": batch,
+                },
+            ).result_set
+            for s_row in s_page:
+                if len(s_row) > 1 and isinstance(s_row[1], str) and s_row[1]:
+                    superseded_by_successor.add(s_row[1])
+            if not s_page or len(s_page) < batch:
+                break
+            sup_cursor = int(s_page[-1][0]) + 1
     out: list[Reading] = []
     for row in rows:
         reading_id = row[1] if len(row) > 1 else None
@@ -1463,6 +1515,7 @@ def latest_readings(
             continue
         value, unit = _decode_reading_row(row)
         raw = row[2] if len(row) > 2 else None
+        sup_id = row[12] if len(row) > 12 and isinstance(row[12], str) and row[12] else None
         out.append(
             Reading(
                 value=value,
@@ -1471,6 +1524,7 @@ def latest_readings(
                 unit=unit,
                 started_at=(row[4] if len(row) > 4 else None)
                 or (row[5] if len(row) > 5 else None),
+                supersedes_event_id=sup_id,
             )
         )
     if since is not None:
@@ -1552,6 +1606,79 @@ def latest_judgement(
     return found[0] if found else None
 
 
+def _evaluate_readings_against_previous(
+    readings: Sequence[Reading],
+    target: Target,
+    *,
+    previous: Mapping[str, Any] | None,
+) -> Judgement:
+    """Compare ``readings`` and invalidate stale multi-period ``dwell`` windows."""
+    previous_state = (previous or {}).get("judgementState") or "unknown"
+    if previous_state not in JUDGEMENT_STATES:
+        previous_state = "unknown"
+    base = compare(readings, target, previous_state=previous_state)
+    if (
+        previous is None
+        or previous_state not in ("met", "unmet")
+        or target.dwell <= 1
+        or not readings
+        or base.state != previous_state
+        or _dwell_satisfied(readings, target, previous_state)
+    ):
+        return base
+
+    prev_rid = previous.get("readingId")
+    prev_as_of = previous.get("readingAsOf")
+    anchor_idx: int | None = None
+    if prev_rid is not None:
+        anchor_idx = next(
+            (i for i, r in enumerate(readings) if r.reading_id == prev_rid),
+            None,
+        )
+        if anchor_idx is None:
+            anchor_idx = next(
+                (i for i, r in enumerate(readings)
+                 if r.supersedes_event_id == prev_rid),
+                None,
+            )
+    if anchor_idx is None and isinstance(prev_as_of, str) and prev_as_of:
+        anchor_idx = next(
+            (
+                i
+                for i, r in enumerate(readings)
+                if r.started_at and instant_at_or_after(prev_as_of, r.started_at)
+            ),
+            None,
+        )
+        prior_window = readings[anchor_idx:anchor_idx + target.dwell] if anchor_idx is not None else ()
+    elif anchor_idx is not None:
+        prior_window = readings[anchor_idx:anchor_idx + target.dwell]
+    else:
+        prior_window = readings[:target.dwell]
+
+    if not (
+        len(prior_window) >= target.dwell
+        and _dwell_satisfied(prior_window, target, previous_state)
+    ):
+        latest_r = readings[0]
+        comp = (
+            compare_values(latest_r.value, target.comparator, target.threshold)
+            if latest_r.available
+            else None
+        )
+        return Judgement(
+            state="unknown",
+            reason="dwell-window-invalidated",
+            reading=latest_r,
+            target=target,
+            comparison=comp,
+            dwell_satisfied=False,
+            flipped=False,
+            previous_state=previous_state,
+        )
+    return base
+
+
 def judge(
     sdk: Any,
     *,
@@ -1614,44 +1741,7 @@ def judge(
         limit=max(100, target.dwell),
         since=boundary,
     )
-    # #16575: if an earlier reading inside a multi-period `dwell > 1` window
-    # was retroactively corrected below threshold while the latest reading still
-    # appears unchanged, the prior judgement's dwell window no longer holds —
-    # invalidate rather than stamping it as freshly verified.
-    if (
-        previous is not None
-        and previous_state in ("met", "unmet")
-        and target.dwell > 1
-        and readings
-    ):
-        prev_rid = previous.get("readingId")
-        prev_as_of = previous.get("readingAsOf")
-        latest_unchanged = (
-            (prev_rid is not None and readings[0].reading_id == prev_rid)
-            or (
-                prev_rid is None
-                and prev_as_of is not None
-                and readings[0].started_at == prev_as_of
-            )
-        )
-        if latest_unchanged and not _dwell_satisfied(readings, target, previous_state):
-            latest_r = readings[0]
-            comp = (
-                compare_values(latest_r.value, target.comparator, target.threshold)
-                if latest_r.available
-                else None
-            )
-            return Judgement(
-                state="unknown",
-                reason="dwell-window-invalidated",
-                reading=latest_r,
-                target=target,
-                comparison=comp,
-                dwell_satisfied=False,
-                flipped=False,
-                previous_state=previous_state,
-            )
-    return compare(readings, target, previous_state=previous_state)
+    return _evaluate_readings_against_previous(readings, target, previous=previous)
 
 
 # ── the effect: one writer, engine-owned ─────────────────────────────────────
@@ -2142,25 +2232,35 @@ def record_judgement(
         if judgement.reason == "dwell-window-invalidated":
             stale = _visible_latest()
             invalidated_id: str | None = None
+            reconciled: dict[str, Any] | None = None
             if stale and stale.get("id"):
                 invalidated_id = str(stale["id"])
                 sdk.update_knowledge(
                     invalidated_id,
                     invalid_at=evaluated_at or datetime.now(UTC).isoformat(),
                 )
-                try:
-                    from .derived_invalidation import reconcile_goal_state_cache
+            from .derived_invalidation import reconcile_goal_state_cache
 
-                    reconcile_goal_state_cache(sdk, goal_id)
-                except Exception:  # pragma: no cover - best-effort cache reconcile
-                    pass
+            reconciled = reconcile_goal_state_cache(sdk, goal_id)
+            if not isinstance(reconciled, Mapping) or not reconciled.get("checked", False):
+                raise RuntimeError(
+                    f"reconcile_goal_state_cache failed for goal {goal_id!r} "
+                    f"after dwell-window invalidation: {reconciled!r}"
+                )
+            remaining_j = latest_judgement(sdk, goal_id=goal_id)
+            remaining_state = (
+                GOAL_STATE_CACHE.get(remaining_j.get("judgementState"))
+                if remaining_j and remaining_j.get("judgementState")
+                else None
+            )
             return {
                 "written": False,
                 "invalidated_id": invalidated_id,
                 "point_id": None,
                 "operator_id": None,
                 "superseded_id": None,
-                "goalState": None,
+                "goalState": remaining_state,
+                "reconciled": reconciled,
                 "judgement": {"state": judgement.state, "reason": judgement.reason},
                 "prior": None,
             }

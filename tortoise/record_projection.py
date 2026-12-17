@@ -3777,6 +3777,10 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # reason as `targetObjectId`: the durable payload must keep it so journal
     # replay can wire `(Source)-[:references]->(Object)`.
     "sourceObjectId",
+    # #8398 / #16575: `aboutLinks` is EventRecorded edge DATA (replayed into
+    # relations / cache edges), never Event node content; the graph fold strips
+    # it via `_EVENT_HANDLED`, so `public.event.props` must strip it too.
+    "aboutLinks",
 })
 
 
@@ -6112,6 +6116,7 @@ def _relation_upsert_statement(
     refused: Mapping[str, frozenset[str]],
     *,
     src_match: tuple[str, ...] | None = None,
+    src_provenance: bool = False,
     provenance: bool = False,
 ) -> list[Statement]:
     """One `relation` row, with both endpoints resolved from record rows.
@@ -6145,8 +6150,12 @@ def _relation_upsert_statement(
     # `FROM` join yields ZERO rows when either endpoint is absent, so the whole
     # insert is a no-op — the fold's `"absent"` verdict, not a dropped edge
     # that still materializes a key.
-    src_select, src_params = _endpoint_resolution(
-        org_id, graph_id, src_label, src, "src", match=src_match)
+    src_select, src_params = (
+        _source_reference(org_id, graph_id, src, "src")
+        if src_provenance
+        else _endpoint_resolution(
+            org_id, graph_id, src_label, src, "src", match=src_match)
+    )
     if provenance:
         tgt_select, tgt_params = _source_reference(org_id, graph_id, tgt, "tgt")
     else:
@@ -7790,6 +7799,77 @@ def _point_property_relation_statements(
                 columns=columns, refused=refused, provenance=provenance,
             ))
     return statements
+
+
+_EVENT_CONNECTOR_SOURCE_KINDS: frozenset[str] = frozenset({
+    "github_issue",
+    "github_pr",
+    "linear_card",
+    "slack_message",
+    "linear_cycle",
+})
+
+
+def _event_source_relation_statements(
+    org_id: str,
+    graph_id: str,
+    record_type: Any,
+    record: Mapping[str, Any],
+    event_key: str,
+    columns: Mapping[str, frozenset[str]],
+    refused: Mapping[str, frozenset[str]],
+) -> list[Statement]:
+    """Project durable `(Source)-[:references]->(Event)` for `EventRecorded` provenance."""
+    if record_type != "EventRecorded" or not isinstance(record, Mapping):
+        return []
+    nested = _nested_node_carrier(record, "id", label="Event")
+    has_top_source = bool(
+        (isinstance(record.get("sourceUrl"), str) and record["sourceUrl"].strip())
+        or (
+            isinstance(record.get("sourceKind"), str)
+            and record["sourceKind"].strip() in _EVENT_CONNECTOR_SOURCE_KINDS
+            and isinstance(record.get("source"), str)
+            and record["source"].strip()
+        )
+    )
+    inner: Mapping[str, Any] = (
+        nested if (nested is not None and not has_top_source) else record
+    )
+    raw_url = inner.get("sourceUrl")
+    raw_kind = inner.get("sourceKind")
+    raw_source = inner.get("source")
+    if isinstance(raw_url, str) and raw_url.strip():
+        source_ref = raw_url.strip()
+    elif (
+        isinstance(raw_kind, str)
+        and raw_kind.strip() in _EVENT_CONNECTOR_SOURCE_KINDS
+        and isinstance(raw_source, str)
+        and raw_source.strip()
+    ):
+        source_ref = raw_source.strip()
+    else:
+        return []
+    if not _writable_endpoint_id(source_ref):
+        return []
+    payload = {
+        "edge_type": "references",
+        "src": source_ref,
+        "tgt": event_key,
+        "source_label": "Source",
+        "target_label": "Event",
+    }
+    return [
+        _adopt_source_reference(org_id, graph_id, source_ref),
+        *_relation_upsert_statement(
+            org_id,
+            graph_id,
+            RelationUpsert(),
+            payload,
+            columns=columns,
+            refused=refused,
+            src_provenance=True,
+        ),
+    ]
 
 
 #: The epistemic label set, in the order the record's endpoint resolver tries it
@@ -9495,6 +9575,8 @@ def _declared_mutations(
                 org_id, graph_id, record_type,
                 snapshot if isinstance(snapshot, Mapping) else None,
                 key, columns, refused),
+            *_event_source_relation_statements(
+                org_id, graph_id, record_type, record, key, columns, refused),
             # AND the epistemic topology this record's own OPERATOR descriptor
             # derives (R5 class 3): the typed edge, its reverse INPUT, and the
             # canonical mitigated_by mirror. Same ordering rule again, and the

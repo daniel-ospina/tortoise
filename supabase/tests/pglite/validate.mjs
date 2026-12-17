@@ -4214,34 +4214,78 @@ try {
       }
     }
   }
-  for (const role of ['anon', 'authenticated']) {
-    const fnPriv = await db.query(
-      `SELECT has_function_privilege($1, 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS can_exec`,
-      [role],
+  for (const col of ['sync_cursor', 'last_error', 'graph_id', 'admission_scope', 'logical_source_key']) {
+    const colPriv = await db.query(
+      `SELECT has_column_privilege('authenticated', 'public.connectors', $1, 'SELECT') AS can_sel`,
+      [col],
     );
-    if (fnPriv.rows[0].can_exec) {
-      throw new Error(`${role} must NOT have EXECUTE on complete_connector_snapshot_run`);
+    if (colPriv.rows[0].can_sel) {
+      throw new Error(`authenticated must NOT have SELECT on public.connectors.${col}`);
+    }
+  }
+  for (const role of ['anon', 'authenticated']) {
+    for (const sig of [
+      'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)',
+      'public.fail_connector_snapshot_run(text,uuid,uuid,integer,text)',
+      'public.renew_oauth_org_and_connector(text,text,text,text,text,jsonb,text,text,text,integer)',
+    ]) {
+      const fnPriv = await db.query(
+        `SELECT has_function_privilege($1, $2, 'EXECUTE') AS can_exec`,
+        [role, sig],
+      );
+      if (fnPriv.rows[0].can_exec) {
+        throw new Error(`${role} must NOT have EXECUTE on ${sig}`);
+      }
     }
   }
 
-  // Verify authenticated actually receives permission denied on SELECT
-  let authDenied = false;
+  // Verify authenticated actually receives permission denied on SELECT for
+  // ALL THREE staging/tombstone tables AND restricted connectors columns.
+  for (const tbl of [
+    'public.connector_snapshot_runs',
+    'public.connector_snapshot_rows',
+    'public.connector_erasure_tombstones',
+  ]) {
+    let authDenied = false;
+    try {
+      await db.exec(`BEGIN; SET LOCAL ROLE authenticated; SELECT count(*) FROM ${tbl}; COMMIT;`);
+    } catch {
+      authDenied = true;
+      await db.exec('ROLLBACK;');
+    }
+    if (!authDenied) {
+      throw new Error(`authenticated role was able to SELECT ${tbl}`);
+    }
+  }
+  let connColDenied = false;
   try {
-    await db.exec(`
-      BEGIN;
-      SET LOCAL ROLE authenticated;
-      SELECT count(*) FROM public.connector_snapshot_rows;
-      COMMIT;
-    `);
+    await db.exec(`BEGIN; SET LOCAL ROLE authenticated; SELECT sync_cursor FROM public.connectors; COMMIT;`);
   } catch {
-    authDenied = true;
+    connColDenied = true;
     await db.exec('ROLLBACK;');
   }
-  if (!authDenied) {
-    throw new Error('authenticated role was able to SELECT connector_snapshot_rows');
+  if (!connColDenied) {
+    throw new Error('authenticated role was able to SELECT public.connectors.sync_cursor');
+  }
+  // Safe columns on connectors remain readable by authenticated (20260922000001_connectors.sql parity)
+  await db.exec(`BEGIN; SET LOCAL ROLE authenticated; SELECT count(id), count(config), count(sync_status) FROM public.connectors; COMMIT;`);
+
+  // Unknown run_id FK violation (23503) on connector_snapshot_rows
+  let fkCode = null;
+  try {
+    await db.query(`
+      INSERT INTO public.connector_snapshot_rows
+        (run_id, org_id, connector_id, provider, entity_kind, external_coordinate, effective_at)
+      VALUES ('00000000-0000-4000-8000-000000000099', '16575-org', $1, 'synthetic_feed', 'customer', 'cust_fk', now())
+    `, [conn1]);
+  } catch (err) {
+    fkCode = err.code;
+  }
+  if (fkCode !== '23503') {
+    throw new Error(`expected 23503 FK error for unknown run_id, got ${fkCode}`);
   }
 
-  // 3. Atomic RPC: generation fence + contiguous complete prefix gating
+  // 3. Atomic RPC: generation fence + failed/running gap gating + simultaneous retry + non-clobber
   const r1 = (await db.query(`
     INSERT INTO public.connector_snapshot_runs
       (org_id, graph_id, connector_id, config_generation, provider,
@@ -4269,13 +4313,28 @@ try {
     throw new Error(`expected stale_config_generation, got ${JSON.stringify(staleRes)}`);
   }
 
-  // Window 2 commits while Window 1 is still running: run commits, cursor does NOT advance
+  // Mark Window 1 failed -> Window 2 commits cleanly WITHOUT advancing cursor across the failed gap
+  const failR1 = (await db.query(
+    `SELECT public.fail_connector_snapshot_run('16575-org', $1, $2, 1, 'upstream 503') AS res`,
+    [conn1, r1],
+  )).rows[0].res;
+  if (!failR1.failed || !failR1.connector_marked_error) {
+    throw new Error(`expected failed=true, got ${JSON.stringify(failR1)}`);
+  }
+  const commitFailedRes = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"window": 1}'::jsonb) AS res`,
+    [r1, conn1],
+  )).rows[0].res;
+  if (commitFailedRes.committed !== false || commitFailedRes.reason !== 'invalid_run_status') {
+    throw new Error(`expected invalid_run_status committing failed run, got ${JSON.stringify(commitFailedRes)}`);
+  }
+
   const gapRes = (await db.query(
     `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"window": 2}'::jsonb) AS res`,
     [r2, conn1],
   )).rows[0].res;
   if (gapRes.committed !== true || gapRes.cursor_advanced !== false || gapRes.reason !== 'earlier_incomplete_run') {
-    throw new Error(`expected earlier_incomplete_run, got ${JSON.stringify(gapRes)}`);
+    throw new Error(`expected earlier_incomplete_run across failed r1, got ${JSON.stringify(gapRes)}`);
   }
   const connAfterGap = (await db.query(
     `SELECT sync_status, sync_cursor FROM public.connectors WHERE id = $1`,
@@ -4285,28 +4344,128 @@ try {
     throw new Error(`cursor/status advanced across gap: ${JSON.stringify(connAfterGap)}`);
   }
 
-  // Window 1 commits: gap closes -> cursor advances through full contiguous prefix (Window 2!)
-  const closeRes = (await db.query(
-    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"window": 1}'::jsonb) AS res`,
-    [r1, conn1],
+  // Late fail_run against already-committed r2 must be refused cleanly
+  const lateFailR2 = (await db.query(
+    `SELECT public.fail_connector_snapshot_run('16575-org', $1, $2, 1, 'forged fail') AS res`,
+    [conn1, r2],
   )).rows[0].res;
-  if (closeRes.committed !== true || closeRes.cursor_advanced !== true) {
-    throw new Error(`expected cursor advance on gap close, got ${JSON.stringify(closeRes)}`);
-  }
-  const connAfterClose = (await db.query(
-    `SELECT sync_status, sync_cursor FROM public.connectors WHERE id = $1`,
-    [conn1],
-  )).rows[0];
-  if (connAfterClose.sync_status !== 'completed' || connAfterClose.sync_cursor?.window !== 2) {
-    throw new Error(`expected contiguous frontier cursor window=2, got ${JSON.stringify(connAfterClose)}`);
+  if (lateFailR2.failed !== false || lateFailR2.reason !== 'invalid_run_status') {
+    throw new Error(`fail_run clobbered committed r2: ${JSON.stringify(lateFailR2)}`);
   }
 
-  // 4. Tombstone survives connector deletion and reconnection under a new connector_id
+  // Simultaneous retries of Window 1 (one wins & commits while duplicate stays 'running'):
+  // failed r1 AND running r1_dup must NOT permanently stall cursor once Window 1 has a committed replacement!
+  const r1Retry = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', 'hash-1r', 'running')
+    RETURNING run_id
+  `, [conn1])).rows[0].run_id;
+  await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', 'hash-1d', 'running')
+  `, [conn1]);
+
+  const closeRes = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"window": 1}'::jsonb) AS res`,
+    [r1Retry, conn1],
+  )).rows[0].res;
+  if (closeRes.committed !== true || closeRes.cursor_advanced !== true) {
+    throw new Error(`expected cursor advance on retry gap close, got ${JSON.stringify(closeRes)}`);
+  }
+  const connAfterClose = (await db.query(
+    `SELECT sync_status, sync_cursor, last_error FROM public.connectors WHERE id = $1`,
+    [conn1],
+  )).rows[0];
+  if (connAfterClose.sync_status !== 'completed' || connAfterClose.sync_cursor?.window !== 2 || connAfterClose.last_error !== null) {
+    throw new Error(`expected contiguous frontier cursor window=2 and cleared error, got ${JSON.stringify(connAfterClose)}`);
+  }
+
+  // 4. Tombstone trigger + cursor check + disconnect/reconnect survival + OAuth atomic RPC
   await db.query(`
     INSERT INTO public.connector_erasure_tombstones
       (org_id, connector_id, logical_source_key, external_coordinate, reason)
-    VALUES ('16575-org', $1, 'synthetic_feed:acct_1', 'cust_erased_1', 'gdpr_erasure')
+    VALUES ('16575-org', $1, 'synthetic_feed:acct_1', 'cust_1', 'gdpr_erasure')
   `, [conn1]);
+
+  // Trigger rejects staging row for 'cust_1' (P0001) while allowing 'cust_10'
+  let trigCode = null;
+  try {
+    await db.query(`
+      INSERT INTO public.connector_snapshot_rows
+        (run_id, org_id, connector_id, provider, entity_kind, external_coordinate, effective_at)
+      VALUES ($1, '16575-org', $2, 'synthetic_feed', 'customer', 'cust_1', now())
+    `, [r1Retry, conn1]);
+  } catch (err) {
+    trigCode = err.code;
+  }
+  if (trigCode !== 'P0001') {
+    throw new Error(`expected P0001 trigger refusal on tombstoned cust_1, got ${trigCode}`);
+  }
+  await db.query(`
+    INSERT INTO public.connector_snapshot_rows
+      (run_id, org_id, connector_id, provider, entity_kind, external_coordinate, effective_at)
+    VALUES ($1, '16575-org', $2, 'synthetic_feed', 'customer', 'cust_10', now())
+  `, [r1Retry, conn1]);
+
+  // Checkpoint boundary rejects tombstoned token 'cust_1' in cursor, allows 'cust_10'
+  const r3 = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-03T00:00:00Z', '2026-12-04T00:00:00Z', 'hash-3', 'running')
+    RETURNING run_id
+  `, [conn1])).rows[0].run_id;
+  const badCursorCommit = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"last": "cust_1"}'::jsonb) AS res`,
+    [r3, conn1],
+  )).rows[0].res;
+  if (badCursorCommit.committed !== false || badCursorCommit.reason !== 'erased_cursor_tombstoned') {
+    throw new Error(`expected erased_cursor_tombstoned, got ${JSON.stringify(badCursorCommit)}`);
+  }
+  const okCursorCommit = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"last": "cust_10"}'::jsonb) AS res`,
+    [r3, conn1],
+  )).rows[0].res;
+  if (okCursorCommit.committed !== true || okCursorCommit.cursor_advanced !== true) {
+    throw new Error(`cust_1 tombstone false-matched cust_10 cursor: ${JSON.stringify(okCursorCommit)}`);
+  }
+
+  // OAuth atomic RPC CAS conflict leaves BOTH organizations and connectors unchanged
+  await db.query(`UPDATE public.organizations SET github_token_enc = 'tok-orig', github_org = 'orig-gh' WHERE id = '16575-org'`);
+  const casConflict = (await db.query(`
+    SELECT public.renew_oauth_org_and_connector(
+      '16575-org', 'tok-forged', 'forged-gh', 'synthetic_feed', 'cred-forged',
+      '{"rotated": true}'::jsonb, 'graph-16575', 'org:default', 'synthetic_feed:acct_1', 99
+    ) AS res
+  `)).rows[0].res;
+  if (casConflict.ok !== false || casConflict.reason !== 'stale_config_generation') {
+    throw new Error(`expected OAuth stale_config_generation, got ${JSON.stringify(casConflict)}`);
+  }
+  const orgUnchanged = (await db.query(`SELECT github_token_enc, github_org FROM public.organizations WHERE id = '16575-org'`)).rows[0];
+  if (orgUnchanged.github_token_enc !== 'tok-orig' || orgUnchanged.github_org !== 'orig-gh') {
+    throw new Error(`organizations mutated on CAS conflict: ${JSON.stringify(orgUnchanged)}`);
+  }
+  // Valid OAuth rotation bumps gen -> 2 and resets sync_cursor/last_error/sync_status atomically
+  const oauthOk = (await db.query(`
+    SELECT public.renew_oauth_org_and_connector(
+      '16575-org', 'tok-new', 'new-gh', 'synthetic_feed', 'cred-new',
+      '{"rotated": true}'::jsonb, 'graph-16575', 'org:default', 'synthetic_feed:acct_1', 1
+    ) AS res
+  `)).rows[0].res;
+  if (oauthOk.ok !== true || oauthOk.action !== 'rotated' || oauthOk.connector?.config_generation !== 2 || oauthOk.connector?.sync_cursor !== null) {
+    throw new Error(`OAuth atomic rotation mismatch: ${JSON.stringify(oauthOk)}`);
+  }
+  const orgUpdated = (await db.query(`SELECT github_token_enc, github_org FROM public.organizations WHERE id = '16575-org'`)).rows[0];
+  if (orgUpdated.github_token_enc !== 'tok-new' || orgUpdated.github_org !== 'new-gh') {
+    throw new Error(`organizations not updated atomically on OAuth rotation: ${JSON.stringify(orgUpdated)}`);
+  }
 
   await db.query(`DELETE FROM public.connectors WHERE id = $1`, [conn1]);
 
@@ -4315,7 +4474,7 @@ try {
       FROM public.connector_erasure_tombstones
      WHERE org_id = '16575-org' AND logical_source_key = 'synthetic_feed:acct_1'
   `)).rows;
-  if (surviving.length !== 1 || surviving[0].connector_id !== null || surviving[0].external_coordinate !== 'cust_erased_1') {
+  if (surviving.length !== 1 || surviving[0].connector_id !== null || surviving[0].external_coordinate !== 'cust_1') {
     throw new Error(`tombstone did not survive connector delete cleanly: ${JSON.stringify(surviving)}`);
   }
 
@@ -4331,7 +4490,7 @@ try {
     await db.query(`
       INSERT INTO public.connector_erasure_tombstones
         (org_id, connector_id, logical_source_key, external_coordinate)
-      VALUES ('16575-org', $1, 'synthetic_feed:acct_1', 'cust_erased_1')
+      VALUES ('16575-org', $1, 'synthetic_feed:acct_1', 'cust_1')
     `, [conn2]);
   } catch (err) {
     dupCode = err.code;

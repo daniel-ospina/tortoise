@@ -3313,14 +3313,17 @@ def connector_by_id_with_secret(cp, org_id: str, connector_id: str) -> dict | No
     return rows[0] if rows else None
 
 
+_UNSET: object = object()
+
+
 def connector_update(cp, org_id: str, connector_id: str, *,
                      config: dict | None = None,
                      credential_enc: str | None = None,
                      sync_status: str | None = None,
-                     sync_cursor: dict | None = None,
+                     sync_cursor: object = _UNSET,
                      last_sync_at: str | None = None,
-                     last_error: str | None = None,
-                     graph_id: str | None = None,
+                     last_error: object = _UNSET,
+                     graph_id: object = _UNSET,
                      admission_scope: str | None = None,
                      config_generation: int | None = None,
                      logical_source_key: str | None = None,
@@ -3339,13 +3342,13 @@ def connector_update(cp, org_id: str, connector_id: str, *,
         body["credential_enc"] = credential_enc
     if sync_status is not None:
         body["sync_status"] = sync_status
-    if sync_cursor is not None:
+    if sync_cursor is not _UNSET:
         body["sync_cursor"] = sync_cursor
     if last_sync_at is not None:
         body["last_sync_at"] = last_sync_at
-    if last_error is not None:
+    if last_error is not _UNSET:
         body["last_error"] = last_error
-    if graph_id is not None:
+    if graph_id is not _UNSET:
         body["graph_id"] = graph_id
     if admission_scope is not None:
         body["admission_scope"] = admission_scope
@@ -3372,6 +3375,43 @@ def connector_update(cp, org_id: str, connector_id: str, *,
         json_body=body,
     )
     return bool(rows)
+
+
+def oauth_org_and_connector_renew(
+    cp,
+    *,
+    org_id: str,
+    token_enc: str,
+    github_org: str | None,
+    source_type: str,
+    credential_enc: str,
+    config: dict | None = None,
+    graph_id: str | None = None,
+    admission_scope: str | None = None,
+    logical_source_key: str | None = None,
+    expected_config_generation: int | None = None,
+) -> dict:
+    """Atomically store OAuth org credentials and create/rotate the connector."""
+    result = cp.rpc_value(
+        "renew_oauth_org_and_connector",
+        {
+            "p_org_id": org_id,
+            "p_token_enc": token_enc,
+            "p_github_org": github_org,
+            "p_source_type": source_type,
+            "p_credential_enc": credential_enc,
+            "p_config": config,
+            "p_graph_id": graph_id,
+            "p_admission_scope": admission_scope,
+            "p_logical_source_key": logical_source_key,
+            "p_expected_config_generation": expected_config_generation,
+        },
+    )
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "renew_oauth_org_and_connector returned non-dict result: "
+            f"{result!r}")
+    return result
 
 
 def connector_delete(cp, org_id: str, connector_id: str) -> bool:
@@ -3431,7 +3471,7 @@ _SNAPSHOT_RUN_SELECT = [
     "run_id", "org_id", "graph_id", "connector_id", "config_generation",
     "provider", "period_start", "period_end", "observed_at",
     "definition_version", "status", "watermark_cursor_snapshot",
-    "payload_hash", "created_at",
+    "payload_hash", "error_summary", "completed_at", "created_at",
 ]
 
 _SNAPSHOT_ROW_SELECT = [
@@ -3456,17 +3496,26 @@ def _keyset_iter_all(
     select: list[str],
     base_filters: list[tuple[str, str, object]],
     page_size: int = _STAGING_PAGE_SIZE,
+    max_pages: int = 10_000,
 ) -> list[dict]:
     """Read EVERY matching row across keyset pages ordered by ``id_col`` ASC.
 
     Avoids silent 1,000-row truncation on PostgREST endpoints when a connector
-    accumulates more than one page of snapshot runs, rows, or tombstones.
+    accumulates more than one page of snapshot runs, rows, or tombstones,
+    stopping ONLY on an empty page so smaller server-side caps cannot drop rows.
     """
     if page_size < 1:
         raise ValueError(f"page_size must be >= 1, got {page_size!r}")
+    if max_pages < 1:
+        raise ValueError(f"max_pages must be >= 1, got {max_pages!r}")
     out: list[dict] = []
     cursor: str | None = None
+    pages = 0
     while True:
+        pages += 1
+        if pages > max_pages:
+            raise RuntimeError(
+                f"_keyset_iter_all exceeded max_pages={max_pages} on {table!r}")
         filters = list(base_filters)
         if cursor is not None:
             filters.append((id_col, "gt", cursor))
@@ -3482,9 +3531,15 @@ def _keyset_iter_all(
             break
         out.extend(page)
         last_id = page[-1].get(id_col)
-        if last_id is None or len(page) < page_size:
-            break
-        cursor = str(last_id)
+        if last_id is None:
+            raise RuntimeError(
+                f"_keyset_iter_all row missing {id_col!r} on {table!r}")
+        next_cursor = str(last_id)
+        if cursor is not None and next_cursor <= cursor:
+            raise RuntimeError(
+                f"_keyset_iter_all cursor did not advance on {table!r}: "
+                f"{next_cursor!r} <= {cursor!r}")
+        cursor = next_cursor
     return out
 
 
@@ -3606,6 +3661,27 @@ def snapshot_run_complete(cp, *, run_id: str, org_id: str, connector_id: str,
     return result
 
 
+def snapshot_run_fail(cp, *, run_id: str, org_id: str, connector_id: str,
+                      expected_config_generation: int,
+                      error: str = "") -> dict:
+    """Atomically mark a running snapshot run failed via RPC without clobbering newer commits."""
+    result = cp.rpc_value(
+        "fail_connector_snapshot_run",
+        {
+            "p_org_id": org_id,
+            "p_connector_id": connector_id,
+            "p_run_id": run_id,
+            "p_expected_config_generation": expected_config_generation,
+            "p_error": error,
+        },
+    )
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "fail_connector_snapshot_run returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
 def snapshot_row_insert(cp, *, run_id: str, org_id: str, connector_id: str,
                         provider: str, entity_kind: str,
                         external_coordinate: str, effective_at: str,
@@ -3632,24 +3708,6 @@ def snapshot_row_insert(cp, *, run_id: str, org_id: str, connector_id: str,
         json_body=body,
     )
     return rows[0] if rows else None
-
-
-def snapshot_rows_by_coordinate(cp, *, org_id: str, connector_id: str,
-                                external_coordinate: str,
-                                page_size: int = _STAGING_PAGE_SIZE) -> list[dict]:
-    """Every staging row for one external coordinate in one connector (paged)."""
-    return _keyset_iter_all(
-        cp,
-        "connector_snapshot_rows",
-        id_col="row_id",
-        select=_SNAPSHOT_ROW_SELECT,
-        base_filters=[
-            ("org_id", "eq", org_id),
-            ("connector_id", "eq", connector_id),
-            ("external_coordinate", "eq", external_coordinate),
-        ],
-        page_size=page_size,
-    )
 
 
 def snapshot_rows_delete_by_coordinate(cp, *, org_id: str, connector_id: str,
