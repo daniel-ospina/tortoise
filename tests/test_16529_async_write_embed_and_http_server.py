@@ -45,6 +45,15 @@ def _wait_until(predicate, timeout_s: float = 10.0) -> bool:
 def _fresh_repair_hint():
     embed_write_queue.reset_repair_hint()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _loaded_local_embedder_for_fake_seam(monkeypatch):
+    """These tests inject `embed_seam.encode_texts` while the default backing is
+    in-process; the shared encoder's in-process precheck must see a loaded
+    model (the real model is never used because encode_texts is patched)."""
+    monkeypatch.setattr(embeddings.EmbeddingModel, "get",
+                        classmethod(lambda cls: object()))
     embed_seam.reset_seam()
     embed_write_queue.reset_repair_hint()
 
@@ -1274,6 +1283,25 @@ def test_queue_default_encoder_uses_shared_deferred_helper(monkeypatch):
         q.stop(drain=False, timeout=2.0)
 
 
+def test_deferred_encode_records_skip_not_encode_when_local_model_absent(
+        monkeypatch):
+    """With an in-process backing and no loaded model, the deferred helper must
+    take compute_embeddings' skip path (not record a fake encode)."""
+    from tortoise import embed_seam, embeddings
+
+    monkeypatch.setattr(embed_seam, "resolve_write_backing",
+                        lambda: embed_seam.BACKING_INPROCESS)
+    monkeypatch.setattr(embeddings.EmbeddingModel, "get",
+                        classmethod(lambda cls: None))
+    counted: list[str] = []
+    monkeypatch.setattr(embeddings, "_note_embed_skip",
+                        lambda n: counted.append(f"skip:{n}"))
+    monkeypatch.setattr(embeddings, "_note_embed_encode",
+                        lambda texts, elapsed: counted.append("encode"))
+    assert embeddings.encode_deferred_texts(["hello"]) is None
+    assert counted == ["skip:1"]
+
+
 def test_sync_fallback_failure_is_not_silent(monkeypatch, caplog):
     """A queue decline answered by a synchronous encode that RAISES must log
     the repair hint instead of leaving the node vectorless in silence."""
@@ -1509,3 +1537,23 @@ def test_http_server_bounds_concurrent_handlers(monkeypatch):
         finally:
             gated.release.set()
             first.close()
+
+
+def test_http_server_rejects_partial_or_empty_vector_answers():
+    """An encoder answering fewer rows than texts, or an empty vector row, is
+    a 500 (fail-closed), never a 200 with a partial/malformed table."""
+    cases = (
+        lambda texts: [[1.0] for _ in texts[: max(0, len(texts) - 1)]],
+        lambda texts: [[] for _ in texts],
+    )
+    for encoder in cases:
+        with EmbedHttpServer(encoder=encoder, model="test-model",
+                             dim=1) as server:
+            req = urllib.request.Request(
+                server.embed_url,
+                data=json.dumps({"model": "test-model",
+                                 "texts": ["a", "b"]}).encode("utf-8"),
+                headers={"content-type": "application/json"})
+            with pytest.raises(urllib.error.HTTPError) as excinfo:
+                urllib.request.urlopen(req, timeout=5)
+            assert excinfo.value.code == 500, excinfo.value.code

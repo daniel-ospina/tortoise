@@ -169,7 +169,14 @@ class _State:
         for row in rows:
             if hasattr(row, "tolist"):
                 row = row.tolist()
-            out.append([float(x) for x in row])
+            vector = [float(x) for x in row]
+            if not vector:
+                raise RuntimeError("encoder returned an EMPTY vector row")
+            out.append(vector)
+        if len(out) != len(texts):
+            raise RuntimeError(
+                f"encoder returned {len(out)} row(s) for {len(texts)} "
+                f"text(s)")
         return out
 
 

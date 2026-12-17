@@ -2138,17 +2138,6 @@ def compute_embeddings(
     """
     if not texts:
         return []
-    # ⛔ #14186: only the IN-PROCESS backing needs the local model resolved here.
-    # It is the same singleton the seam's in-process backing will use, and the
-    # unavailability check below must keep the exact pre-#14186 shape (one
-    # ``get()``, one skip note, ``[None] * n``) so nothing about the default
-    # posture moved. A worker or external backing carries its OWN encoder, so
-    # demanding a local one would make the seam unable to move the embedder out
-    # of this process at all — the whole point of the issue.
-    if (embed_seam.resolve_write_backing() == embed_seam.BACKING_INPROCESS
-            and EmbeddingModel.get() is None):
-        _note_embed_skip(len(texts))
-        return [None] * len(texts)
     return _encode_truncated_batch(texts, max_tokens)
 
 
@@ -2162,6 +2151,17 @@ def _encode_truncated_batch(
     Shared so the synchronous fold and the opt-in async queue encode the SAME
     text with the SAME metering/refusal contract (#16529).
     """
+    # ⛔ #14186: only the IN-PROCESS backing needs the local model resolved here.
+    # It is the same singleton the seam's in-process backing will use, and the
+    # unavailability check below must keep the exact pre-#14186 shape (one
+    # ``get()``, one skip note, ``[None] * n``) so nothing about the default
+    # posture moved. A worker or external backing carries its OWN encoder, so
+    # demanding a local one would make the seam unable to move the embedder out
+    # of this process at all — the whole point of the issue.
+    if (embed_seam.resolve_write_backing() == embed_seam.BACKING_INPROCESS
+            and EmbeddingModel.get() is None):
+        _note_embed_skip(len(texts))
+        return [None] * len(texts)
     try:
         truncated = [_truncate_for_embedding(t, max_tokens) for t in texts]
     except Exception:
