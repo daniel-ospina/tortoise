@@ -19548,7 +19548,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        kind_classifier=None,
                        vet_arbiter=None,
                        extract_mode: str = "session",
-                       piece_chars: int = 6000) -> dict:
+                       piece_chars: int = 6000,
+                       source_url: str | None = None) -> dict:
     """The v2 production entry: conversation → S1 (chunked+compiled) → S2 →
     S3 (real-backend search) → S4 (gap review) → S5 (embed execution).
 
@@ -20481,7 +20482,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             _adm = admit_entities(
                 complete_list,
                 universe=declared_kind_universe(active=_installed),
-                source=f"session:{session_id}",
+                source=(source_url or f"session:{session_id}"),
                 edus=edus,
                 alias_origins=_alias_origins,
                 transcript_in_prompt=_transcript_in_prompt)
@@ -22059,6 +22060,14 @@ def _is_fatal_error(e: BaseException) -> bool:
     output budget into hidden reasoning and collapses again; it would only add
     spend to a call that already returned nothing."""
     if isinstance(e, _ReasoningCollapse):
+        return True
+    from tortoise.document_budget import DocumentBudgetStopped
+    if isinstance(e, DocumentBudgetStopped):
+        # #16034 review P2: a token-budget stop (pre-call exhaustion,
+        # unmeasurable usage, concurrent call) is a designed deferral /
+        # fail-closed stop, not a transient provider failure. Retrying resends
+        # the same prompt into the same refusal and only buys backoff sleeps
+        # and journal churn per document — stop on the first attempt.
         return True
     try:
         from tortoise.model_adapters import is_fatal
@@ -24270,6 +24279,16 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
                 stats=stage_stats, core_only=classify_later,
                 extract_mode="document"))
         except Exception as e:  # per-piece failure is non-fatal, like a chunk
+            from tortoise.document_budget import DocumentBudgetStopped
+            if isinstance(e, DocumentBudgetStopped):
+                # #16034 review P2: the document token budget stopped the
+                # call (allowance exhausted / usage unmeasurable / concurrent
+                # call). That is a designed deferral or fail-closed stop, NOT
+                # a provider or extraction failure: do not count it on
+                # pieces_failed, do not write a pseudo-error into ``errors``
+                # (which became ``failed_sections`` for direct callers), and
+                # stop the remaining pieces — the budget cannot resume.
+                break
             pieces_raised += 1
             pieces_failed += 1
             errors.append(

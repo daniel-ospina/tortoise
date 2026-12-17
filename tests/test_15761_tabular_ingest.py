@@ -37,7 +37,6 @@ import zipfile
 import pytest
 
 import tortoise.mcp_server as ms
-import tortoise.sdk as sdk_mod
 from tortoise.sdk import TortoiseSDK
 from tortoise.tabular_ingest import (
     MAX_BRIEF_BYTES,
@@ -69,14 +68,7 @@ def _install_sdk(monkeypatch, tmp_path, mode="http"):
 
 
 def _mock_extractor(monkeypatch):
-    from tortoise.extractor import MockModel
-
-    monkeypatch.setattr(
-        sdk_mod,
-        "_build_session_llm_extractor",
-        lambda: sdk_mod._session_llm_extractor(
-            MockModel("mock-point"), MockModel("mock-relation")),
-    )
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
 
 
 def _cell(ref: str, text: str) -> str:

@@ -27668,6 +27668,10 @@ class TortoiseSDK:
         document_fingerprint: bool | None = None,
         extract_mode: str = "session",
         piece_chars: int = 6000,
+        source_url: str | None = None,
+        model_override: object = None,
+        token_budget: int | None = None,
+        on_usage=None,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -27722,20 +27726,37 @@ class TortoiseSDK:
         S1 narrative) and merges the pieces' lists. It is a keyword with a
         default on purpose: this method has callers on both capture lanes, and a
         mode is a caller's choice, never something inferred here.
+
+        #16034: ``source_url`` carries the ORIGINAL document source through the
+        shared writer. When set, extracted points link ``extractedFrom`` to
+        that source (never a fabricated ``session:`` provenance), no
+        ``(Session)-[:CONTAINS]->(Point)`` edge is written, and the session
+        Rung-0 document fingerprint is disabled (document idempotency is
+        URL+contentHash in ``_ingest_document_text``).
         """
+        document_source = (source_url or "").strip() or None
+        is_document = bool(document_source)
+        source_key = document_source or f"session:{session_id}"
+        point_session_id = None if is_document else session_id
+        if is_document:
+            # Document idempotency is URL+contentHash in _ingest_document_text;
+            # the session Rung-0 fingerprint only restores Points and would
+            # skip typed entities/relations for a second document.
+            document_fingerprint = False
         # #1530: the inner gate checks exactly what the adapter consumes —
         # a routing-usable key (DEEPSEEK/OPENROUTER via resolve_extractor_provider)
         # or the mock seam. resolve_extractor_provider() itself raises ValueError
         # for an explicit-but-keyless provider (fail closed) — that propagates.
-        from tortoise.model_adapters import resolve_extractor_provider
-        if not _session_llm_mock_enabled() \
-                and resolve_extractor_provider()[0] is None:
-            raise ValueError(
-                "_extract_session_v2 requires a routing-usable LLM provider key "
-                "(DEEPSEEK_API_KEY / OPENROUTER_API_KEY — "
-                "TORTOISE_EXTRACTOR_PROVIDER selects the primary, default "
-                "deepseek-direct when both are set, #1530) or "
-                "TORTOISE_SESSION_LLM_MOCK=1")
+        if model_override is None:
+            from tortoise.model_adapters import resolve_extractor_provider
+            if not _session_llm_mock_enabled() \
+                    and resolve_extractor_provider()[0] is None:
+                raise ValueError(
+                    "_extract_session_v2 requires a routing-usable LLM provider key "
+                    "(DEEPSEEK_API_KEY / OPENROUTER_API_KEY — "
+                    "TORTOISE_EXTRACTOR_PROVIDER selects the primary, default "
+                    "deepseek-direct when both are set, #1530) or "
+                    "TORTOISE_SESSION_LLM_MOCK=1")
         # ── #15700 Rung 0 — the DOCUMENT FINGERPRINT fast-path ─────────────
         # Identical BYTES have already been extracted; re-running the S1→S5
         # pipeline over them costs a model call per stage and can only produce
@@ -27810,7 +27831,7 @@ class TortoiseSDK:
                     )
                     _hit = check_document_fingerprint(
                         self._get_proj().g, _fingerprint,
-                        source_key=f"session:{session_id}")
+                        source_key=source_key)
                     # ⛔ A SAME-SOURCE re-read is NOT this rung's case. When the
                     # fingerprint is already stamped on THIS session's own
                     # Source, the capture is an idempotent replay of the same
@@ -27822,7 +27843,7 @@ class TortoiseSDK:
                     # work the replay path was already not doing twice.
                     # Rung 0 exists for identical bytes reached from a NEW
                     # location, which is exactly the population this excludes.
-                    if _hit and f"session:{session_id}" not in (
+                    if _hit and source_key not in (
                             _hit.get("source_keys") or ()):
                         _fingerprint_hit = _hit
             except Exception:  # additive: never fails the capture
@@ -27855,7 +27876,7 @@ class TortoiseSDK:
         if _fp_sources_ok and _fingerprint_hit and _fingerprint_hit.get("points"):
             _folded = apply_document_fingerprint_hit(
                 _fingerprint_hit,
-                new_source_key=f"session:{session_id}",
+                new_source_key=source_key,
                 link_source=lambda pid, src: self._fold_source_evidence(
                     pid,
                     sorted(_fp_present_sources.get(str(pid), ())),
@@ -27891,8 +27912,12 @@ class TortoiseSDK:
             }
 
         from tortoise.extractor_v2 import extract_session_v2
-        if _session_llm_mock_enabled():
+        if model_override is not None:
+            model = model_override
+        elif _session_llm_mock_enabled():
             model = _V2SessionMock()
+            if is_document:
+                model.document_mode = True
         else:
             # _model_adapter (this module) is the in-module BYOK adapter.
             # The constructor default stays UNCAPPED (max_tokens=None — the
@@ -27909,6 +27934,11 @@ class TortoiseSDK:
             model = (_model_adapter(configured) if configured
                      else _model_adapter("deepseek/deepseek-v4-flash",
                                          max_tokens=None, temperature=0.0))
+        budget = None
+        if token_budget is not None:
+            from tortoise.document_budget import DocumentBudget
+            budget = DocumentBudget(model, token_budget, on_usage=on_usage)
+            model = budget
 
         # #4897 round 5: WINDOW FIRST, on the raw text — the same contract
         # ``_extract_session_llm`` carries. Production passes the capture loop's
@@ -27926,12 +27956,13 @@ class TortoiseSDK:
         # #4897: the v2 lane's turn view must not admit a cut turn whose only
         # content is the marker — the transcript lane already skips those.
         conversation = _blank_unextractable_marked_turns(conversation)
-        out = extract_session_v2(model, _redact_turn_contents(conversation)[0],
-                                 sdk=self,
-                                 session_id=session_id, master=master,
-                                 extract_mode=extract_mode,
-                                 piece_chars=piece_chars)
-        payload = out.get("payload") or {}
+        out = extract_session_v2(
+            model, _redact_turn_contents(conversation)[0],
+            sdk=self,
+            session_id=session_id, master=master,
+            extract_mode=extract_mode,
+            piece_chars=piece_chars,
+            source_url=document_source)
         # P1 #1529 (D1/D4): consult out["errors"]/out["warnings"] — the
         # issue's "_extract_session_v2 discards out[errors]" checklist item.
         # The class name is preserved (v2 pipeline errors already carry
@@ -27939,6 +27970,41 @@ class TortoiseSDK:
         errors = [e if isinstance(e, str) else f"{type(e).__name__}: {e}"
                   for e in (out.get("errors") or [])]
         warnings = list(out.get("warnings") or [])
+        if budget is not None and (budget.exhausted or budget.unmeasured):
+            # #16034: fail closed BEFORE any graph write. Measured usage was
+            # already recorded by `on_usage`; returning no writes keeps the
+            # document `needs_extraction=True` so a later call retries cleanly.
+            # #16034 review P2: a budget stop is NOT an extraction error —
+            # keep `errors` for real failures only (a synthetic message here
+            # became `failed_sections` and an `extraction_failures` count for
+            # direct callers and the hosted job) and report the budget reason
+            # on `warnings` beside the structured budget flags.
+            budget_warning = (
+                "document extraction paused: token usage unavailable"
+                if budget.unmeasured
+                else "document extraction deferred: token allowance exhausted"
+            )
+            budget_stats = _capture_stats_with_step_witness(out, 0)
+            return [], {
+                "provider": getattr(model, "provider", "mock"),
+                "route": getattr(model, "last_route", None)
+                or getattr(model, "route", "mock"),
+                "failover_used": bool(getattr(model, "failover_used", False)),
+                "errors": errors,
+                "warnings": [*warnings, budget_warning],
+                "mode": "error",
+                "stats": budget_stats,
+                "error_census": out.get("error_census") or {},
+                "source_change_notices": [],
+                "sources_attached": 0,
+                "operator_ids": [],
+                "entities_written": 0,
+                "budget_exhausted": bool(budget.exhausted),
+                "budget_unmeasured": bool(budget.unmeasured),
+                "admission": out.get("admission") or {},
+                "connection_dispatch": out.get("connection_dispatch") or {},
+            }
+        payload = out.get("payload") or {}
         # #5516: the write-time source-change notices produced by THIS capture's
         # point writes. Aggregated here (a dict key, not a warning string) so the
         # capture RECEIPT carries the structured notice — otherwise the notice
@@ -28443,12 +28509,12 @@ class TortoiseSDK:
 
                     _created = self._create_point(
                         kind, content,
-                        id=pid, dedup=True, session_id=session_id,
+                        id=pid, dedup=True, session_id=point_session_id,
                         is_episodic=False, status="draft",
-                        # #1350: link the extracted point to the session
-                        # Source (mirrors the M2 EventAPI provenance;
-                        # create_point wires the extractedFrom edge).
-                        extractedFrom=f"session:{session_id}",
+                        # #1350/#16034: link the extracted point to its real
+                        # source — the original document URL in document mode,
+                        # the session Source otherwise.
+                        extractedFrom=source_key,
                         # #2813: persist the whitelisted passthrough fields on
                         # the node (the `_CAPTURE_PASSTHROUGH_PROPS` E3 fields
                         # quote/when/search_keys/source_turn_id plus the E4
@@ -28601,10 +28667,11 @@ class TortoiseSDK:
                                     "AND (o.id IS NULL OR o.id = '') "
                                     "MERGE (p)-[:aboutObject]->(o)",
                                     params={"pid": pid, **_space_params})
-                proj.g.query(
-                    "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-                    "MERGE (s)-[:CONTAINS]->(p)",
-                    params={"sid": session_id, "pid": pid})
+                if not is_document:
+                    proj.g.query(
+                        "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
+                        "MERGE (s)-[:CONTAINS]->(p)",
+                        params={"sid": session_id, "pid": pid})
                 # #1370: write-time, confidence-gated, fail-closed subject
                 # binding. Only on a genuine create — a dedup hit resolved to
                 # a canonical whose binding was set when IT was created
@@ -28796,10 +28863,11 @@ class TortoiseSDK:
                     skipped_noops += 1
                     continue
                 content_txt, _event_id = row
-                proj.g.query(
-                    "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-                    "MERGE (s)-[:CONTAINS]->(p)",
-                    params={"sid": session_id, "pid": nid})
+                if not is_document:
+                    proj.g.query(
+                        "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
+                        "MERGE (s)-[:CONTAINS]->(p)",
+                        params={"sid": session_id, "pid": nid})
                 # #14910 stage 2 / #15700 Rung 3 — the SOURCE axis through the
                 # one service. `identity_outcome` no longer derives it here; it
                 # DELEGATES to `dedup_service._source_outcome`, so this seam, the
@@ -28810,7 +28878,7 @@ class TortoiseSDK:
                     decision={"decision": "NOOP", "prior_id": nid,
                               "reason": reason},
                     prior_sources=canonical_sources,
-                    source=f"session:{session_id}")
+                    source=source_key)
                 if _stage2["outcome"] == ATTACH_SOURCE:
                     try:
                         # ⛔ The ONE JOURNALED source-link writer (#7704), not a
@@ -28823,7 +28891,7 @@ class TortoiseSDK:
                         # already-held ref is a no-op, never a duplicate).
                         self._fold_source_evidence(
                             nid, sorted(canonical_sources.get(nid) or ()),
-                            [f"session:{session_id}"])
+                            [source_key])
                         sources_attached += 1
                     except Exception as e:  # noqa: BLE001, RUF100 — additive
                         warnings.append(
@@ -28891,7 +28959,8 @@ class TortoiseSDK:
             from tortoise.near_dup_merge import apply_merge_union
 
             for _m in merges:
-                _m_res = apply_merge_union(proj, _m, session_id=session_id,
+                _m_res = apply_merge_union(proj, _m, session_id=point_session_id,
+                                           source_url=document_source,
                                            sdk=self,
                                            subject_names=subject_entity_names)
                 for _w in (_m_res.get("warnings") or []):
@@ -29063,7 +29132,11 @@ class TortoiseSDK:
                 remap_supersession_point_refs(
                     payload.get("supersessions") or [],
                     capture_point_id_map),
-                session_id=session_id, warn=warnings.append)
+                # #16034 review P3: document mode carries no synthetic
+                # doc:<hash> session provenance into supersession records
+                # (ObjectSuperseded / EntityMutated); point_session_id is
+                # None there and the session id in session mode.
+                session_id=point_session_id, warn=warnings.append)
         except Exception as exc:  # pragma: no cover - defensive outer bound
             _logger.warning("supersession apply failed: %s", exc, exc_info=True)
         # ── S5 Job 1 remainder (#11237): the narrative's entity↔entity
@@ -29175,6 +29248,10 @@ class TortoiseSDK:
             # row reads the band/rung out of `connection_dispatch`.
             "admission": out.get("admission") or {},
             "connection_dispatch": out.get("connection_dispatch") or {},
+            # #16034: additive document-mode extraction surface.
+            "entities_written": len(entity_index),
+            "budget_exhausted": bool(budget and budget.exhausted),
+            "budget_unmeasured": bool(budget and budget.unmeasured),
         }
         # ── #15700 Rung 0: STAMP the fingerprint this extraction performed ──
         # Written only AFTER a successful extraction, so a crashed or refused
@@ -29185,7 +29262,7 @@ class TortoiseSDK:
         if document_fingerprint and _fingerprint and extracted:
             try:
                 record_document_fingerprint(
-                    self._get_proj().g, f"session:{session_id}", _fingerprint)
+                    self._get_proj().g, source_key, _fingerprint)
             except Exception as _fp_exc:  # additive, never fatal
                 warnings.append(
                     f"{type(_fp_exc).__name__}: document fingerprint not "
@@ -82046,20 +82123,28 @@ class TortoiseSDK:
         *,
         title: str | None = None,
         source_url: str | None = None,
+        doc_id: str | None = None,
         source_kind: str = "document",
+        document_kind: str | None = None,
         date: str | None = None,
         domain: str | None = None,
         summary: str | None = None,
         point_model: object = None,
-        relation_model: object = None,
+        piece_chars: int = 6000,
+        token_budget: int | None = None,
+        on_usage=None,
     ) -> dict:
-        """Ingest one raw text or Markdown document through the extractor (#15761 Slice 1).
+        """Ingest one raw text or Markdown document through extractor_v2 (#15761, #16034).
 
         Validates size against ``MAX_INGEST_TEXT_BYTES``, scrubs secrets via
         ``redact_secrets`` (#4911), materializes a D10 ``:Source`` via
         ``EventAPI.add_document``, deduplicates identical ``(source_url, contentHash)``
-        re-ingests, and extracts Points + IMPL/NAND operators via
-        ``extract_from_document(..., allow_plain_text=True)``. When no LLM
+        re-ingests, and extracts through ``extractor_v2`` in document mode
+        (``extract_mode="document"``) so typed ``:Object``/``:Subject``/``:Event``
+        nodes, structural ``relations[]``, ``IMPL``/``NAND`` operators, and
+        statement Points surface with ``extractedFrom`` provenance pointing at
+        the original document source. Minted Points and operators are promoted
+        draft -> live and calibrated by a bounded ingest EP pass. When no LLM
         provider key is configured (#3892), keeps the ``:Source`` registered and
         returns ``status="stored_no_extractor"`` honestly.
 
@@ -82069,7 +82154,7 @@ class TortoiseSDK:
         replay and feeds the ``:Source`` FTS text. Text callers omit it.
         """
         from tortoise.api import EventAPI
-        from tortoise.extractor import LLMExtractor
+        from tortoise.extractor import _document_sections
         from tortoise.ids import content_hash, ulid
         from tortoise.quota import MAX_INGEST_TEXT_BYTES
 
@@ -82119,6 +82204,11 @@ class TortoiseSDK:
             scrubbed_url = ""
         resolved_url = scrubbed_url or f"urn:tortoise:doc:{doc_hash[:16]}"
         resolved_kind = (source_kind or "document").strip() or "document"
+        # #16034 review P3: sourceKind (type axis) and documentKind (genre
+        # axis) are distinct (§4.4) — a caller preserving the file's genre
+        # passes it as ``document_kind`` without writing it as sourceKind.
+        resolved_document_kind = (
+            (document_kind or "").strip() or resolved_kind)
         resolved_domain = (domain or "").strip() or None
 
         from tortoise.source_identity import normalize_source_url, resolve_source_key
@@ -82130,24 +82220,33 @@ class TortoiseSDK:
         lookup_keys = list(dict.fromkeys(
             k for k in (resolved_url, canonical_url, effective_url) if k
         ))
+        requested_doc_id = (doc_id or "").strip()
+        doc_node_id = requested_doc_id or effective_url
 
         # Idempotency: if this exact (source_url, contentHash) was already extracted,
         # skip duplicate LLM calls and point writes. Matches both raw and canonical URLs.
         with _cache_fold_denial_scope() as _ingest_denial:
             if _ingest_denial is not None and self._get_event_log() is None:
                 _raise_cache_fold_quota_exceeded(_ingest_denial)
-            existing = proj.g.query(
-                "MATCH (s:Source) WHERE s.url IN $keys OR s.canonicalUrl IN $keys "
-                "RETURN s.url, s.contentHash, s.needs_extraction LIMIT 1",
-                params={"keys": lookup_keys},
-            ).result_set
+            if requested_doc_id:
+                existing = proj.g.ro_query(
+                    "MATCH (s:Source) WHERE s.id = $did OR s.url = $did "
+                    "RETURN s.url, s.contentHash, s.needs_extraction LIMIT 1",
+                    params={"did": doc_node_id},
+                ).result_set
+            else:
+                existing = proj.g.query(
+                    "MATCH (s:Source) WHERE s.url IN $keys OR s.canonicalUrl IN $keys "
+                    "RETURN s.url, s.contentHash, s.needs_extraction LIMIT 1",
+                    params={"keys": lookup_keys},
+                ).result_set
             if (not existing and (_ingest_denial is not None
                                   or self._pg_record_scope() is not None
                                   or self._has_unprojected_jsonl_writes())):
-                _rec_existing = self._lookup_source_by_url_in_record(effective_url)
+                _rec_existing = self._lookup_source_by_url_in_record(doc_node_id)
                 if _rec_existing is not None:
                     existing = [[
-                        _rec_existing.get("url") or effective_url,
+                        _rec_existing.get("url") or doc_node_id,
                         _rec_existing.get("contentHash") or _rec_existing.get("content_hash"),
                         _rec_existing.get("needs_extraction"),
                     ]]
@@ -82172,12 +82271,23 @@ class TortoiseSDK:
                         ],
                     }
 
-            extractor = (
-                LLMExtractor(point_model, relation_model or point_model)
-                if point_model is not None
-                else _build_session_llm_extractor()
+            from tortoise.model_adapters import resolve_extractor_provider
+            try:
+                provider_available = (
+                    resolve_extractor_provider()[0] is not None)
+            except Exception:
+                # An explicit-but-keyless/invalid TORTOISE_EXTRACTOR_PROVIDER
+                # raises ValueError; the documented degradation is
+                # `stored_no_extractor`, never an exception out of the SDK/MCP
+                # door (#16034 review P3; same guard as
+                # `hosted_api._v2_extractor_available`).
+                provider_available = False
+            has_extractor = (
+                point_model is not None
+                or _session_llm_mock_enabled()
+                or provider_available
             )
-            agent_ver = extractor.version if extractor is not None else "ingest@1"
+            agent_ver = "extractor_v2"
             # §17.1 durability: route through the SDK's real EventLog whenever configured
             # (including hosted HTTP and journal-backed graphs) so Source, Document,
             # Points, and Operators land in the durable JSONL journal + Postgres record
@@ -82193,18 +82303,18 @@ class TortoiseSDK:
             # coalesce(s.sourceKind, 'document')).
             self._create_source(effective_url, resolved_kind, sourceDate=date)
 
-            doc_event_id = str(ulid())
+            pending_event_id = str(ulid())
             api.add_document(
-                doc_id=effective_url,
+                doc_id=doc_node_id,
                 title=scrubbed_title,
-                document_kind=resolved_kind,
+                document_kind=resolved_document_kind,
                 document_knowledge_domain=resolved_domain or "",
                 domain=resolved_domain,
                 authored_by="mcp-ingest",
                 format="markdown",
                 content_hash=doc_hash,
                 createdAt=date,
-                event_id=doc_event_id,
+                event_id=pending_event_id,
                 needs_extraction=True,
                 source_url=effective_url,
                 summary=scrubbed_summary,
@@ -82213,7 +82323,7 @@ class TortoiseSDK:
             if _ingest_denial is not None:
                 self._mark_cache_skipped_write()
 
-            if extractor is None:
+            if not has_extractor:
                 return {
                     "source_url": effective_url,
                     "title": scrubbed_title,
@@ -82227,61 +82337,142 @@ class TortoiseSDK:
                     "warnings": [_INGEST_NO_EXTRACTOR_WARNING],
                 }
 
-            stats = extractor.extract_from_document(
-                scrubbed_text,
-                effective_url,
-                api,
-                authored_by="mcp-ingest",
-                skip_on_failure=True,
-                domain=resolved_domain,
-                allow_plain_text=True,
-                default_section_title=scrubbed_title,
+            if token_budget is not None and token_budget <= 0:
+                return {
+                    "source_url": effective_url,
+                    "title": scrubbed_title,
+                    "status": "stored_pending",
+                    "points": 0,
+                    "operators": 0,
+                    "sections": 0,
+                    "point_ids": [],
+                    "failed_sections": [],
+                    "capture_redactions": redaction_count,
+                    "warnings": [
+                        "document extraction deferred: token allowance exhausted"
+                    ],
+                }
+
+            from datetime import datetime
+
+            from tortoise.extractor_v2 import build_master_list
+            master = build_master_list(self)
+            doc_session_id = f"doc:{doc_hash[:16]}"
+            extracted, meta = self._extract_session_v2(
+                [{"role": "user", "content": scrubbed_text}],
+                session_id=doc_session_id,
+                now=datetime.now(UTC).isoformat(),
+                master=master,
+                extract_mode="document",
+                piece_chars=piece_chars,
+                source_url=effective_url,
+                model_override=point_model,
+                token_budget=token_budget,
+                on_usage=on_usage,
             )
-            failed = list(stats.get("failed_sections") or [])
-            n_points = int(stats.get("points") or 0)
-            n_sections = int(stats.get("sections") or 0)
+
             warnings: list[str] = []
-            if not failed:
+            v2_errors = list(meta.get("errors") or [])
+            v2_stats = meta.get("stats") or {}
+            pieces = int(
+                v2_stats.get("document_pieces")
+                or v2_stats.get("pieces") or 0)
+            pieces_failed = int(
+                v2_stats.get("document_pieces_failed")
+                or v2_stats.get("pieces_failed") or 0)
+            budget_exhausted = bool(meta.get("budget_exhausted"))
+            budget_unmeasured = bool(meta.get("budget_unmeasured"))
+
+            if v2_errors:
+                warnings.append(
+                    f"{len(v2_errors)} section(s) failed extraction: "
+                    + "; ".join(v2_errors[:5])
+                )
+            if (budget_unmeasured
+                    and "document extraction paused: token usage unavailable"
+                    not in warnings):
+                warnings.append(
+                    "document extraction paused: token usage unavailable")
+            elif (budget_exhausted
+                    and "document extraction deferred: token allowance exhausted"
+                    not in warnings):
+                warnings.append(
+                    "document extraction deferred: token allowance exhausted")
+
+            operator_ids = list(meta.get("operator_ids") or [])
+            ep_ids = _capture_ep_target_ids(extracted, proj) if extracted else []
+            if (ep_ids or operator_ids) and not budget_exhausted \
+                    and not budget_unmeasured:
+                _apply_capture_ingest_ep(
+                    self,
+                    ep_ids,
+                    promotion_ids=_capture_minted_ids(extracted),
+                    operator_ids=operator_ids,
+                    warn=warnings.append,
+                )
+
+            failed_sections = (
+                list(v2_errors) if (pieces_failed > 0 or v2_errors) else []
+            )
+            _is_doc, _sections = _document_sections(scrubbed_text)
+            n_sections = max(pieces, len(_sections) or 1)
+            point_ids = [p["id"] for p in extracted if p.get("id")]
+            n_points = len(point_ids)
+            n_operators = len(operator_ids)
+            wrote_any = bool(n_points or n_operators)
+            if (not v2_errors and pieces_failed == 0
+                    and not budget_exhausted and not budget_unmeasured):
                 # Record needs_extraction=False through the same journaled DocumentCreated
-                # event (inside _live_write_scope; same contentHash does not bump version)
-                # so replay reproduces needs_extraction=False without raw cache Cypher.
+                # event with a FRESH event_id (never reuse the pending event's id) so
+                # replay reproduces needs_extraction=False without raw cache Cypher.
                 api.add_document(
-                    doc_id=effective_url,
+                    doc_id=doc_node_id,
                     title=scrubbed_title,
-                    document_kind=resolved_kind,
+                    document_kind=resolved_document_kind,
                     document_knowledge_domain=resolved_domain or "",
                     domain=resolved_domain,
                     authored_by="mcp-ingest",
                     format="markdown",
                     content_hash=doc_hash,
                     createdAt=date,
-                    event_id=doc_event_id,
+                    event_id=str(ulid()),
                     needs_extraction=False,
                     source_url=effective_url,
                     summary=scrubbed_summary,
                     suppress_embedding=True,
                 )
                 status = "extracted"
+            elif budget_exhausted or budget_unmeasured:
+                status = "partial" if wrote_any else "stored_pending"
             else:
-                if n_points == 0 and n_sections > 0 and len(failed) >= n_sections:
+                if n_points == 0 and (
+                        pieces_failed >= max(pieces, 1) or v2_errors):
                     status = "failed"
                 else:
                     status = "partial"
-                warnings.append(
-                    f"{len(failed)} section(s) failed extraction: {', '.join(failed[:5])}"
-                )
-            point_ids = list(stats.get("point_ids") or [])
             return {
                 "source_url": effective_url,
                 "title": scrubbed_title,
                 "status": status,
                 "points": n_points,
-                "operators": int(stats.get("operators") or 0),
+                "operators": n_operators,
                 "sections": n_sections,
                 "point_ids": point_ids,
-                "failed_sections": failed,
+                "failed_sections": failed_sections,
                 "capture_redactions": redaction_count,
                 "warnings": warnings,
+                "extract_mode": "document",
+                "entities_written": int(meta.get("entities_written") or 0),
+                "operator_ids": operator_ids,
+                # #16034 review P2-2: structured budget outcome so a caller
+                # (e.g. the hosted docs job) can tell a METERING fault
+                # (`budget_unmeasured` — usage unreadable, fail closed) from
+                # a per-document extraction failure without parsing warning
+                # prose.
+                "budget_exhausted": budget_exhausted,
+                "budget_unmeasured": budget_unmeasured,
+                **({"relation_write": meta["relation_write"]}
+                   if meta.get("relation_write") is not None else {}),
             }
 
     def ingest_knowledge(self, *,
@@ -82999,6 +83190,25 @@ class _V2SessionMock:
 
     def complete(self, *, system: str, user: str,
                  max_tokens: int | None = None) -> str:
+        if getattr(self, "document_mode", False) and "GRAPH MAPPER" in system:
+            body = user.partition(">>>\n")[2].rpartition("\n<<<END-")[0] or user
+            points = [
+                {"content": line.strip(), "quote": line.strip(),
+                 "pointKind": "statement"}
+                for line in body.splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
+            if not points and body.strip():
+                line = body.strip().lstrip("#").strip()
+                if line:
+                    points = [{"content": line, "quote": line,
+                               "pointKind": "statement"}]
+            return _json.dumps({
+                "entities": [],
+                "events": [],
+                "operators": [],
+                "points": points,
+            }).replace("`", r"\u0060")
         if "STORY SUMMARIZER" in system:
             return "The session revealed a new strategy."
         if "ENTITY RESOLUTION" in system:
