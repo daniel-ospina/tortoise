@@ -729,3 +729,63 @@ def test_the_measure_tool_counts_a_telemetry_point(tmp_path) -> None:
     row = _measure_tier(path, corpus)
     assert row["points"] == 1, row
     assert row["standalone_minutiae_points"] == 1, row
+
+
+@pytest.mark.parametrize("head, plural_head, kind", [
+    ("rule", "rules", "core:rule"),
+    ("policy", "policies", "core:standard"),
+    ("guideline", "guidelines", "core:standard"),
+    ("protocol", "protocols", "core:workflow"),
+    ("procedure", "procedures", "core:workflow"),
+])
+def test_invented_wrapper_heads_demoted_unless_stated_in_source(
+    head: str, plural_head: str, kind: str,
+) -> None:
+    """#14691 T5: synthetic wrapper nouns (singular or plural) are demoted when the
+    head never appears in source, while source-stated singular or plural heads admit."""
+    sing_name = f"capital spend approval {head}"
+    plur_name = f"capital spend approval {plural_head}"
+    ungrounded = admit_entities(
+        _batch([
+            ("Dev Patel", "core:naturalPerson"),
+            ("capital spending approvals", "core:workflow"),
+            (sing_name, kind),
+            (plur_name, kind),
+        ]),
+        edus=_raw(
+            "Dev Patel (Finance Director): Dev Patel owns capital spending approvals. "
+            "No capital spend is approved unless Dev Patel approves it."
+        ),
+    )
+    admitted_names = {e["name"] for e in ungrounded["entities"]}
+    assert sing_name not in admitted_names, ungrounded
+    assert plur_name not in admitted_names, ungrounded
+    assert {"Dev Patel", "capital spending approvals"} <= admitted_names, ungrounded
+    demoted_names = {d.get("name") for d in ungrounded["demoted"]}
+    assert {sing_name, plur_name} <= demoted_names, ungrounded["demoted"]
+
+    # Plural and singular forms in source must each ground both singular and
+    # plural wrapper names via the stemmer (no false demotion from silent-e `-es` stripping).
+    plural_in_source = admit_entities(
+        _batch([
+            ("Dev Patel", "core:naturalPerson"),
+            (sing_name, kind),
+            (plur_name, kind),
+        ]),
+        edus=_raw(f"Dev Patel owns {plural_head} for capital spend approval."),
+    )
+    assert {sing_name, plur_name} <= {e["name"] for e in plural_in_source["entities"]}, (
+        plural_in_source
+    )
+
+    singular_in_source = admit_entities(
+        _batch([
+            ("Dev Patel", "core:naturalPerson"),
+            (sing_name, kind),
+            (plur_name, kind),
+        ]),
+        edus=_raw(f"Dev Patel owns a {head} for capital spend approval."),
+    )
+    assert {sing_name, plur_name} <= {e["name"] for e in singular_in_source["entities"]}, (
+        singular_in_source
+    )
