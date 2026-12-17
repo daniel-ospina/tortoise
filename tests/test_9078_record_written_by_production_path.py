@@ -4611,6 +4611,16 @@ def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tm
         apply_events([n3], start=1)
         assert state(sid) == ([[sid, 7]], [[sid, 7]])
 
+        # Scoped/portable exports omit the internal Session retry pins.
+        from tortoise.export import export_snapshot_from_record, serialize_export
+
+        snapshot = export_snapshot_from_record(app, org, graph)
+        for options in ({"live_only": True}, {"exclude_episodic": True},
+                        {"fmt": "jsonld"}, {"fmt": "turtle"}):
+            scoped, _ = serialize_export(snapshot, redact=False, **options)
+            assert b"skos:SessionState:" not in scoped
+            assert b"skos:SessionDelivery:" not in scoped
+
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""
