@@ -4527,7 +4527,7 @@ class _EntityHandlers:
         rows = self._exec_skos_cypher(
             self.g,
             "OPTIONAL MATCH (s:Meta {key:$key}) "
-            "RETURN s.state, s.seq, s.digest, s.positioned",
+            "RETURN s.state, s.seq, s.digest, s.positioned, s.unpositioned_seen",
             {"key": "skos:SessionState:" + sid},
         ).result_set
         state_seq = None
@@ -4538,6 +4538,8 @@ class _EntityHandlers:
             state_kind = rows[0][0]
             state_digest = rows[0][2]
             if len(rows[0]) > 3 and rows[0][3] is not None and not rows[0][3]:
+                state_unpositioned = True
+            if len(rows[0]) > 4 and rows[0][4]:
                 state_unpositioned = True
             if rows[0][1] is not None:
                 try:
@@ -4647,7 +4649,7 @@ class _EntityHandlers:
             self._exec_skos_cypher(
                 self.g,
                 "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.digest=$digest, "
-                "s.positioned=false",
+                "s.positioned=false, s.unpositioned_seen=true",
                 {"key": "skos:SessionState:" + sid, "kind": kind,
                  "digest": identity.digest},
             )

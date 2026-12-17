@@ -22055,7 +22055,8 @@ class FalkorProjection(
                         self.g,
                         "UNWIND $pins AS pin MERGE (b:Meta {key:pin.key}) "
                         "SET b.state=pin.state, b.seq=pin.seq, b.digest=pin.digest, "
-                        "b.positioned=pin.positioned",
+                        "b.positioned=pin.positioned, "
+                        "b.unpositioned_seen=pin.unpositioned_seen",
                         {"pins": states[start:start + 1000]},
                     )
             # Pin only ordinary nodes selected by this restore. Concept targets

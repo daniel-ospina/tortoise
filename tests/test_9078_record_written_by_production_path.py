@@ -4515,6 +4515,22 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         apply([dict(l1)], start=26)
         assert rows(sid_l) == ([], [])
 
+        # Unpositioned-applied evidence persists across later numbered folds.
+        sid_m = "sess-unpos-persist"
+        um = {"type": "SessionRecorded", "id": sid_m, "turn_count": 1}
+        dm = {"type": "SessionDeleted", "id": sid_m}
+        rm = {"type": "SessionRecorded", "id": sid_m, "turn_count": 5}
+        mm = {"type": "SessionRecorded", "id": sid_m, "turn_count": 9}
+        apply([um], position=False)
+        apply([dm], start=27)
+        apply([rm], start=28)
+        apply([mm], start=29)
+        assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
+        apply([dict(dm)], start=30)
+        assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
+        apply([dict(rm)], start=31)
+        assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
+
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""

@@ -4425,6 +4425,7 @@ def _session_binding_pins(
             props["digest"] = digest_val
         if sid in unpositioned_applied:
             props["positioned"] = False
+            props["unpositioned_seen"] = True
         elif info.get("seq") is not None:
             props["positioned"] = True
         states[token] = props
