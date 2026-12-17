@@ -40,9 +40,10 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+from cryptography.fernet import Fernet
+
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
-os.environ.setdefault(
-    "TORTOISE_ENCRYPTION_KEY", "I2n-E3K857hF9ENLgrOZ8YBPkEB4tu4jyrb1aJMUtnI=")
+os.environ.setdefault("TORTOISE_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 import pytest
 from fastapi import APIRouter, FastAPI
