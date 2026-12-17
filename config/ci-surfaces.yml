@@ -4629,6 +4629,7 @@ surfaces:
   # typed, so no DB and no network are touched.
   - test_15629_armed_capture_probe.py
   - test_15643_component_interface.py
+  - test_15750_strength_compat.py
   - test_15708_entity_aliases.py
   - test_capstone_census_credential_scrub.py
   - test_core_state_decls_11927.py

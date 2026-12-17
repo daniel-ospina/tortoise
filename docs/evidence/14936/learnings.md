@@ -343,8 +343,26 @@ operator's weight cannot depend on the graph's row order.
 
 **Elicitation.** `tortoise_mitigate_operator` and the `mitigate` arm of `tortoise_adjust_relationship`
 now take two closed `choice`s with the multiplier bracketed in the description, defaulting
-`decrease`/`moderate`; the free numeric `strength` is **gone from both** (that was the door the
-onboarding document taught). It still answers on the retired `tortoise_operator_action` shim and on
+`decrease`/`moderate`; the free numeric `strength` is **gone from the CONTAINER** — the one door the
+onboarding document taught, `tortoise_adjust_relationship`.
+⚠️ SOFTENED IN SHAPE ONLY, NEVER IN DIRECTION: an existing caller passing `strength=` to the
+container got a `TypeError`, so it accepts the number again as a DEPRECATED alias that RESOLVES to
+the closed pair — `charge='decrease'`, magnitude from `legacy_strength_grade` (graded on the
+clamped amount, band edges s ≤ 0.293 / 0.441, so `decisive` is unreachable, exactly as in the
+migration) — and never forwards it.
+⛔ THE POSITIVE ARM DOES NOT BOOST. The first cut of the alias read the SIGN (`s >= 0 → increase`),
+which turned every value a pre-#14936 caller could actually have sent ([0.10, 0.50], a
+NON-NEGATIVE dampening amount under `w_eff = w x (1 - strength)`) into the opposite write: a 0.5
+meaning "halve it" became ×2.00, silently, on the one door the shim exists for. The rule at
+`weights.py`'s `legacy_strength_grade` is the one the alias now obeys — a legacy number can only
+have meant "less relevant", so the charge is always `decrease` and a boost is a NEW declaration
+(`charge='increase'`). A negative `strength` was never legal pre-#14936 and is refused with the
+closed pair named. The RULING above stands — the closed pair is still what the door and the
+onboarding teach, the alias is marked deprecated in the served description an agent reads, and it
+cannot buy a boost, so it is not the free number #14936 removed.  The number still answers,
+UNCHANGED, on the retired
+`tortoise_mitigate_operator` (which always kept its own `strength` arm), on the retired
+`tortoise_operator_action` shim, and on
 `SDK._mitigate_operator`, because `INGEST_CONTRACT` §3.2 key 6 declares a numeric `strength` — and a
 declared pair also stores the **derived down-only projection** as `mitigation_strength`, so those
 strength-only readers keep a truthful answer (a boost projects onto the weakest dampening, never a
