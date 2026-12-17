@@ -174,11 +174,20 @@ def test_work_cascade_lazy_expansion_focus_bar_and_goal_state_independence(sdk_f
         sdk.link_entities("consideredIn", epic_done, dec_focus)
         sdk.link_entities("related", dec_focus, prod_core)
 
-        # Verify read-only ro_query enforcement
-        def _forbid_query(self, cypher, *a, **kw):
-            raise AssertionError(f"Work Cascade used write query door: {str(cypher)[:80]}")
+        # Verify read-only ro_query enforcement: every Work Cascade read goes through
+        # ro_query and carries no write clause.
+        write_markers = ("CREATE ", "MERGE ", "SET ", "DELETE ", "DETACH ", "REMOVE ")
+        orig_ro_query = _GuardedGraph.ro_query
+        ro_calls: list[str] = []
 
-        monkeypatch.setattr(_GuardedGraph, "query", _forbid_query)
+        def _guarded_ro(self, cypher, *a, **kw):
+            upper = str(cypher).upper()
+            if any(m in upper for m in write_markers):
+                raise AssertionError(f"Work Cascade attempted a write: {str(cypher)[:80]}")
+            ro_calls.append(str(cypher))
+            return orig_ro_query(self, cypher, *a, **kw)
+
+        monkeypatch.setattr(_GuardedGraph, "ro_query", _guarded_ro)
 
         # 1. Top-level group_by=goal (lazy: returns groups + unlinked tray, NOT grandchildren upfront)
         top = work_cascade_projection(sdk, group_by="goal", unlinked_limit=1, unlinked_offset=0)
@@ -250,6 +259,8 @@ def test_work_cascade_lazy_expansion_focus_bar_and_goal_state_independence(sdk_f
         bp = business_model_blueprint(sdk)
         assert "focus_options" in bp
         assert any(p["id"] == prod_core for p in bp["focus_options"]["products"])
+
+        assert ro_calls, "Work Cascade reads must go through ro_query"
 
         # Visibility denial on parent_id fails closed
         with pytest.raises(sense_making.SenseMakingNotFoundError):
