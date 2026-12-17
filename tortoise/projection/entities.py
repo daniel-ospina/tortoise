@@ -64,6 +64,7 @@ from tortoise.projection.nonfolded import (
     record_non_folded,
 )
 from tortoise.quantity import QUANTITY_VALUE_FIELDS
+from tortoise.skos_kind_resolver import kind_alias_spellings
 from tortoise.source_identity import (
     SourceEditIdentity,
     SourceKey,
@@ -3206,6 +3207,13 @@ class _EntityHandlers:
         "id",  # MERGE key (n:Point {id:$id}) — not a SET clause
         "content", "is_operator", "op_type", "pointKind", "status",
         "kindConceptId", "kind_concept_id",
+        # #16467: the snake_case kind alias spellings are NEVER node props on
+        # a Point, and a snapshot must not map them onto canonical keys either
+        # (only state patches accept the alias — #16191 pin). Keeping them here
+        # makes the open-set passthrough skip them, so a legacy
+        # PointAdded/PointPromoted snapshot cannot write or resurrect a stale
+        # `point_kind` beside the canonical property.
+        *kind_alias_spellings(),
         # #8488 scope 1 (schema A′): the enriched text a captured turn's vector
         # describes, stored on the node beside ``content`` (which stays raw and
         # keyword-searchable). Own clause in ``_upsert_point_props``, so the
@@ -4748,10 +4756,7 @@ class _EntityHandlers:
             {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
         ).result_set
         marker_info = self._session_marker_info(
-            markers, precise_keys, identified,
-            alias_ok_key=(
-                "skos:SessionDelivery:" + identity.undated_alias
-                if identified and identity.instant is None else None))
+            markers, precise_keys, identified)
         if any(not applied for _, applied in marker_info):
             return False, None
         if marker_info:
@@ -4768,7 +4773,6 @@ class _EntityHandlers:
     @staticmethod
     def _session_marker_info(
         rows: Any, precise_keys: set[str], identified: bool,
-        *, alias_ok_key: str | None = None,
     ) -> list[tuple[int | None, bool]]:
         """Seq and applied evidence from Session delivery markers.
 
@@ -4784,8 +4788,7 @@ class _EntityHandlers:
             key = row[0] if len(row) > 0 else None
             unbound = bool(row[2]) if len(row) > 2 else False
             applied = True if len(row) < 4 or row[3] is None else bool(row[3])
-            if (identified and key not in precise_keys and not unbound
-                    and not (key == alias_ok_key and applied)):
+            if identified and key not in precise_keys and not unbound:
                 continue
             try:
                 seq = (None if len(row) < 2 or row[1] is None

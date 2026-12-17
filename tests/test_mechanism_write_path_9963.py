@@ -105,11 +105,13 @@ def test_mechanism_map_is_ontology_s8s_table():
     assert set(SEMANTICS_MECHANISMS.values()) <= CORE_PREDICATES
     # ONTOLOGY §8 gives these NO mechanism (`—`): structural/neutral meanings,
     # over which either mechanism may be spelled. #15642 (owner ruling
-    # 2026-12-09) added the provisioning/use three, which are structural for the
-    # same reason — they describe who does what for whom, not whether a claim is
-    # more likely.
+    # 2026-12-09) added the provisioning/use three, and #14936 (Owner Decision 1,
+    # 2026-12-16) added `authoredBy` and `participatesIn` — all structural for
+    # the same reason: they describe who authored/attended/does what for whom,
+    # not whether a claim is more likely.
     assert SEMANTICS_VALUES - set(SEMANTICS_MECHANISMS) == {
         "related", "transacts", "ownedBy", "managedBy",
+        "authoredBy", "participatesIn",
         "realises", "serves", "access",
     }
 
