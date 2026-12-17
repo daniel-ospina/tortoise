@@ -4252,6 +4252,7 @@ def _session_binding_pins(
 
     delivery_pins: dict[str, Mapping[str, Any]] = {}
     latest: dict[str, dict[str, Any]] = {}
+    latest_applied: dict[str, dict[str, Any]] = {}
     refused_seqs: set[int] = set()
     unpositioned_applied: set[str] = set()
     has_binding_latest: set[str] = set()
@@ -4279,12 +4280,12 @@ def _session_binding_pins(
     try:
         rows = _rows(
             cur,
-            # No timestamp column exists; insertion order (xmin, then ctid
-            # within one transaction) is the delivery-order evidence, so a
-            # later unpositioned/numbered fold determines the restored digest.
-            "SELECT edit_key, digest, session_id, kind, seq, applied "
+            # `ordinal` records insertion order across positioned and
+            # unpositioned deliveries (see the binding migration), so a later
+            # unpositioned/numbered fold determines the restored state.
+            "SELECT edit_key, digest, session_id, kind, seq, applied, ordinal "
             "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s "
-            "ORDER BY xmin::text::bigint, ctid",
+            "ORDER BY ordinal",
             (org_id, graph_id),
         )
     except Exception as exc:  # noqa: BLE001, RUF100
@@ -4321,11 +4322,26 @@ def _session_binding_pins(
         # An allocated delivery also writes a seq-NULL receipt row
         # (``edit_key == digest``) beside its positioned copy; only a genuine
         # unpositioned delivery has no positioned binding for that digest.
-        is_unpositioned_main = (
+        is_unpositioned = (
             applied and seq is None and row.get("edit_key") == row["digest"]
             and row["digest"] not in positioned_digests)
-        if is_unpositioned_main:
+        if is_unpositioned:
             unpositioned_applied.add(sid)
+        # `ordinal` records application order across positioned and
+        # unpositioned deliveries: an unpositioned delivery is NOT older just
+        # because it carries no journal seq, and two unpositioned deliveries
+        # of one session are not ordered by their hash-shaped edit_key.
+        if applied and (is_main_positioned or is_unpositioned):
+            ordinal_value = row.get("ordinal")
+            ordinal_value = int(ordinal_value) if ordinal_value is not None else 0
+            current = latest_applied.get(sid)
+            if current is None or ordinal_value >= current["ordinal"]:
+                latest_applied[sid] = {
+                    "ordinal": ordinal_value,
+                    "seq": int(seq) if is_main_positioned else None,
+                    "digest": row["digest"],
+                    "unpositioned": is_unpositioned,
+                }
         for token_digest in session_delivery_binding_tokens(row["digest"]):
             token = "skos:SessionDelivery:" + token_digest
             candidate = {
@@ -4338,14 +4354,13 @@ def _session_binding_pins(
             }
             delivery_pins[token] = _prefer_pin(
                 delivery_pins.get(token), candidate)
-        if applied and (is_main_positioned or is_unpositioned_main):
-            latest[sid] = {
-                "seq": int(seq) if seq is not None else None,
-                "digest": row["digest"],
-                "kind": row.get("kind"),
-                "positioned": seq is not None,
-            }
+        if applied and (is_main_positioned or is_unpositioned):
             has_binding_latest.add(sid)
+        if applied and is_main_positioned:
+            seq_value = int(seq)
+            if sid not in latest or seq_value >= latest[sid]["seq"]:
+                latest[sid] = {"seq": seq_value, "digest": row["digest"],
+                               "kind": row.get("kind"), "positioned": True}
     history = _rows(
         cur,
         "SELECT seq, event_type, recorded_at, payload FROM public.journal_event "
@@ -4413,7 +4428,8 @@ def _session_binding_pins(
             latest[sid] = {"seq": int(seq), "digest": hist_digest,
                            "kind": kind, "positioned": True}
     states: dict[str, Mapping[str, Any]] = {}
-    for sid in set(latest) | set(unpositioned_applied) | present_sessions:
+    for sid in (set(latest) | set(latest_applied) | set(unpositioned_applied)
+                | present_sessions):
         info = latest.get(sid, {})
         state_kind = "recorded" if sid in present_sessions else "deleted"
         token = "skos:SessionState:" + sid
@@ -4423,10 +4439,20 @@ def _session_binding_pins(
         }
         if info.get("seq") is not None:
             props["seq"] = int(info["seq"]) - 1
-        if info.get("digest"):
-            props["digest"] = info["digest"]
-        if info:
-            props["positioned"] = bool(info.get("positioned"))
+        digest_val = info.get("digest")
+        positioned: bool | None = None
+        best = latest_applied.get(sid)
+        if best is not None:
+            digest_val = best["digest"]
+            positioned = not best["unpositioned"]
+        elif sid in unpositioned_applied:
+            positioned = False
+        elif info.get("seq") is not None:
+            positioned = True
+        if digest_val:
+            props["digest"] = digest_val
+        if positioned is not None:
+            props["positioned"] = positioned
         if sid in unpositioned_applied:
             props["unpositioned_seen"] = True
         states[token] = props

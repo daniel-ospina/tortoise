@@ -9,6 +9,7 @@ SET LOCAL statement_timeout = '3s';
 -- table keeps both the per-delivery decision and the per-session position
 -- evidence a later replay needs to avoid reviving a deleted Session or
 -- mutating a replacement.
+CREATE SEQUENCE IF NOT EXISTS public.session_delivery_binding_ordinal_seq;
 CREATE TABLE IF NOT EXISTS public.session_delivery_binding (
     org_id text NOT NULL,
     graph_id text NOT NULL,
@@ -18,6 +19,7 @@ CREATE TABLE IF NOT EXISTS public.session_delivery_binding (
     kind text NOT NULL CHECK (kind IN ('recorded', 'deleted')),
     seq bigint,
     applied boolean NOT NULL,
+    ordinal bigint NOT NULL DEFAULT nextval('public.session_delivery_binding_ordinal_seq'),
     PRIMARY KEY (org_id, graph_id, edit_key),
     FOREIGN KEY (org_id, graph_id) REFERENCES public.graphs (org_id, id) ON DELETE CASCADE
 );
@@ -40,6 +42,9 @@ CREATE POLICY session_delivery_binding_service_role_all ON public.session_delive
 REVOKE ALL ON public.session_delivery_binding FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.session_delivery_binding TO authenticated;
 GRANT ALL ON public.session_delivery_binding TO service_role;
+REVOKE ALL ON SEQUENCE public.session_delivery_binding_ordinal_seq
+    FROM PUBLIC, anon, authenticated;
+GRANT USAGE, SELECT ON SEQUENCE public.session_delivery_binding_ordinal_seq TO service_role;
 
 DO $$
 BEGIN
@@ -50,6 +55,8 @@ BEGIN
 END $$;
 
 GRANT SELECT, INSERT ON public.session_delivery_binding TO tortoise_record_app;
+GRANT USAGE, SELECT ON SEQUENCE public.session_delivery_binding_ordinal_seq
+    TO tortoise_record_app;
 DROP POLICY IF EXISTS session_delivery_binding_app_tenant ON public.session_delivery_binding;
 CREATE POLICY session_delivery_binding_app_tenant ON public.session_delivery_binding
     FOR ALL TO tortoise_record_app

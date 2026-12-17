@@ -5433,8 +5433,13 @@ def _session_replay_ok_sql(
         "AND b.seq IS NULL AND b.applied AND b.edit_key = b.digest "
         "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding c "
         "WHERE c.org_id = %s AND c.graph_id = %s "
-        "AND c.digest = b.digest AND c.seq IS NOT NULL AND c.applied))",
+        "AND c.digest = b.digest AND c.seq IS NOT NULL AND c.applied) "
+        "AND b.ordinal > COALESCE((SELECT cur.ordinal "
+        "FROM public.session_delivery_binding cur "
+        "WHERE cur.org_id = %s AND cur.graph_id = %s "
+        "AND cur.edit_key = 'seq:' || %s::bigint), 0))",
         org_id, graph_id, session_id, org_id, graph_id,
+        org_id, graph_id, position,
     )
     if positional_only:
         add(
@@ -5527,6 +5532,7 @@ def _session_binding_plan(
         # position and the narrative statement stays order-independent.
         sql = (
             "INSERT INTO public.session_delivery_binding "
+            "(org_id, graph_id, edit_key, digest, session_id, kind, seq, applied) "
             "SELECT s.o, s.g, s.ek, s.dg, s.sv, s.kd, s.sq, "
             "CASE WHEN set_config('app.session_apply', "
             "CASE WHEN EXISTS (SELECT 1 FROM public.session_delivery_binding b "
@@ -5553,6 +5559,7 @@ def _session_binding_plan(
             "WITH allow AS (SELECT (" + allow.sql + ") AS ok), "
             "ins AS ("
             "INSERT INTO public.session_delivery_binding "
+            "(org_id, graph_id, edit_key, digest, session_id, kind, seq, applied) "
             "SELECT %s, %s, %s, %s, %s, %s, %s, ok FROM allow "
             "ON CONFLICT DO NOTHING RETURNING applied), "
             "final AS ("

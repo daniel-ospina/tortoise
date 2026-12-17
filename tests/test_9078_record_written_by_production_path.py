@@ -4541,6 +4541,77 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
 
 
+def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tmp_path):
+    """Restored Session state pins follow application order, not edit_key."""
+    from tortoise.cache_projection import read_record_view
+    from tortoise.projection import FalkorProjection
+    from tortoise.source_identity import session_edit_identity
+
+    org, graph = tenant
+    sid = "sess-ord-mix"
+    u1 = {"type": "SessionRecorded", "id": sid, "turn_count": 1,
+          "ts": "2026-12-15T08:00:00Z"}
+    u2 = {"type": "SessionRecorded", "id": sid, "turn_count": 9,
+          "ts": "2026-12-15T08:00:01Z"}
+    n3 = {"type": "SessionRecorded", "id": sid, "turn_count": 7,
+          "ts": "2026-12-15T08:00:02Z"}
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "order.db"))) as proj:
+        def apply_events(events, *, start=None, position=True):
+            record_projection.replay(
+                [dict(e) for e in events], app, org_id=org, graph_id=graph,
+                position=position, start_seq=start if start is not None else 1)
+            app.commit()
+            first = start if position and start is not None else None
+            for i, event in enumerate(events):
+                proj.apply(dict(event),
+                           journal_seq=(first - 1 + i) if first is not None else None)
+
+        def state(target):
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute("SELECT id, turn_count FROM public.session "
+                            "WHERE org_id=%s AND graph_id=%s AND id=%s",
+                            (*tenant, target))
+                record = [list(r) for r in cur.fetchall()]
+            graph_rows = proj.g.ro_query(
+                "MATCH (s:Session {id:$id}) RETURN s.id, s.turn_count",
+                params={"id": target}).result_set
+            return record, graph_rows
+
+        # Two unpositioned deliveries of one kind: the second is the state.
+        apply_events([u1], position=False)
+        apply_events([u2], position=False)
+        assert state(sid) == ([[sid, 9]], [[sid, 9]])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid)
+        assert pin["digest"] == session_edit_identity(u2).digest, pin
+        assert pin["positioned"] is False, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply_events([u1], position=False)
+        assert state(sid) == ([[sid, 9]], [[sid, 9]])
+
+        # A genuinely new numbered delivery applies after an unpositioned one
+        # and becomes the restored state; neither old retry may win.
+        apply_events([n3], start=1)
+        assert state(sid) == ([[sid, 7]], [[sid, 7]])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid)
+        assert pin["digest"] == session_edit_identity(n3).digest, pin
+        assert pin["positioned"] is True and pin["seq"] == 0, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply_events([u1], position=False)
+        apply_events([u2], position=False)
+        assert state(sid) == ([[sid, 7]], [[sid, 7]])
+        # An own-position replay of the newer numbered delivery is idempotent.
+        apply_events([n3], start=1)
+        assert state(sid) == ([[sid, 7]], [[sid, 7]])
+
+
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""
     from tortoise import live_write
