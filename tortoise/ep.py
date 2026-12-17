@@ -595,8 +595,8 @@ class TortoiseEP:
         self._clamped_boundary: set[str] = set()
         # #16586: O(deg) incoming-edge adjacency indexes + scenario-reusable
         # committed/draft/boundary-cavity caches.
-        self._in_msgs_by_claim: dict[str, set[tuple[str, str, str]]] = {}
-        self._in_backs_by_claim: dict[str, set[tuple[str, str, str]]] = {}
+        self._in_msgs_by_claim: dict[str, dict[tuple[str, str, str], None]] = {}
+        self._in_backs_by_claim: dict[str, dict[tuple[str, str, str], None]] = {}
         self._clamped_cavity_cache: dict[tuple[str, float], float] = {}
         self._committed_cache: dict[str, tuple[float, float]] = {}
         self._draft_cache: set[str] = set()
@@ -771,7 +771,7 @@ class TortoiseEP:
             self._tilt_cache[_cid] = (0.0, 0.0)
         for _key, (_ma, _mb) in self._msg_cache.items():
             _cid = _key[1]
-            self._in_msgs_by_claim.setdefault(_cid, set()).add(_key)
+            self._in_msgs_by_claim.setdefault(_cid, {})[_key] = None
             _lam = float(_ma) - float(_mb)
             if _lam != 0.0:
                 _p, _n = self._tilt_cache.get(_cid, (0.0, 0.0))
@@ -781,7 +781,7 @@ class TortoiseEP:
                     self._tilt_cache[_cid] = (_p, _n - _lam)
         for _key, (_ma, _mb) in self._back_cache.items():
             _src = _key[0]
-            self._in_backs_by_claim.setdefault(_src, set()).add(_key)
+            self._in_backs_by_claim.setdefault(_src, {})[_key] = None
             _lam = float(_ma) - float(_mb)
             if _lam != 0.0:
                 _p, _n = self._tilt_cache.get(_src, (0.0, 0.0))
@@ -1229,7 +1229,7 @@ class TortoiseEP:
             if _is_new:
                 _im = getattr(self, "_in_msgs_by_claim", None)
                 if _im is not None:
-                    _im.setdefault(claim_id, set()).add(key)
+                    _im.setdefault(claim_id, {})[key] = None
             _tc = getattr(self, "_tilt_cache", None)
             if _tc is not None:
                 _p_tot, _n_tot = _tc.get(claim_id, (0.0, 0.0))
@@ -1323,7 +1323,7 @@ class TortoiseEP:
             if _is_new:
                 _ib = getattr(self, "_in_backs_by_claim", None)
                 if _ib is not None:
-                    _ib.setdefault(src_id, set()).add(key)
+                    _ib.setdefault(src_id, {})[key] = None
             _tc = getattr(self, "_tilt_cache", None)
             if _tc is not None:
                 _p_tot, _n_tot = _tc.get(src_id, (0.0, 0.0))
@@ -4394,8 +4394,9 @@ class TortoiseEP:
         """The belief the graph commits for each id, posterior-first.
 
         Mirrors `_read_node`'s preference (`posterior_*`, then `ep_*`, then the
-        uniform fallback) in ONE batched, id-anchored sweep. Used only by the
-        scenario arm's boundary clamp — a read, never a write.
+        uniform fallback) in ONE batched, id-anchored sweep. #16586 replaced
+        `scenario()`'s boundary-clamp call with `_committed_cache` populated in
+        `_load_cache`; kept for direct callers and existing seam tests.
         """
         out: dict[str, tuple[float, float]] = {}
         if not node_ids:

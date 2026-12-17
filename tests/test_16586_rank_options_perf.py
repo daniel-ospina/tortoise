@@ -5,7 +5,7 @@ Coarse-grained behavioral + invariant checks (no flaky wall-clock pins):
      emits zero `All Node Scan` / `Node By Label Scan` id-filtered queries,
      keeps total FalkorDB round-trips bounded, reuses cached Gauss-Jacobi
      quadrature rules (`tilted_beta_mean` == `tilted_beta_moments[0]`), and
-     preserves ONTOLOGY v3.47 P15 draft competition.
+     preserves ONTOLOGY v3.47 Property 15 (draft mutual-exclusion competition).
   2. Under Postgres record-reading mode (`reads_from_record() == True`),
      `_rank_options` reuses the single tenant-scoped Postgres connection owned
      by `_truth_snapshot_scope()` for `choice_sets.read_journal` instead of
