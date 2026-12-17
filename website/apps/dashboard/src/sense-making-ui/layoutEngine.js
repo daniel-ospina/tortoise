@@ -1175,9 +1175,22 @@ export function layoutGoalsOverview({ goals = [], edges = [], zoomMode = 'Balanc
   let connHeight = 0
 
   if (connectedGoals.length > 0) {
+    // Orient each edge parent -> child using the same predicate/direction
+    // semantics as layoutGoalCascade, so child->parent links (e.g. a sub-goal
+    // that `addresses` its parent) do not invert the hierarchy.
+    const orientedEdges = validEdges.map((e) => {
+      const dirReverse = e.direction === '<-'
+      const semanticFrom = dirReverse ? e.to_id : e.from_id
+      const semanticTo = dirReverse ? e.from_id : e.to_id
+      const rev = CHILD_TO_PARENT_PREDS.has(e.predicate) || CHILD_TO_PARENT_PREDS.has(e.mechanism)
+      const parent = rev ? semanticTo : semanticFrom
+      const child = rev ? semanticFrom : semanticTo
+      return { ...e, flowFrom: parent, flowTo: child }
+    })
+
     const inDeg = new Map(connectedGoals.map((g) => [g.id, 0]))
-    for (const e of validEdges) {
-      inDeg.set(e.to_id, (inDeg.get(e.to_id) || 0) + 1)
+    for (const e of orientedEdges) {
+      inDeg.set(e.flowTo, (inDeg.get(e.flowTo) || 0) + 1)
     }
     let roots = connectedGoals.filter((g) => (inDeg.get(g.id) || 0) === 0).map((g) => g.id)
     if (!roots.length) roots = [connectedGoals[0].id]
@@ -1185,7 +1198,7 @@ export function layoutGoalsOverview({ goals = [], edges = [], zoomMode = 'Balanc
     const acyclicConnected = breakCycles(
       roots,
       connectedGoals.map((g) => g.id),
-      validEdges.map((e) => ({ ...e, flowFrom: e.from_id, flowTo: e.to_id })),
+      orientedEdges,
     )
 
     const tierOf = new Map(connectedGoals.map((g) => [g.id, 0]))
@@ -1194,9 +1207,9 @@ export function layoutGoalsOverview({ goals = [], edges = [], zoomMode = 'Balanc
       let changed = false
       for (const e of acyclicConnected) {
         if (e.isBackEdge) continue
-        const nextT = Math.min(8, (tierOf.get(e.from_id) ?? 0) + 1)
-        if (nextT > (tierOf.get(e.to_id) ?? 0)) {
-          tierOf.set(e.to_id, nextT)
+        const nextT = Math.min(8, (tierOf.get(e.flowFrom) ?? 0) + 1)
+        if (nextT > (tierOf.get(e.flowTo) ?? 0)) {
+          tierOf.set(e.flowTo, nextT)
           changed = true
         }
       }
@@ -1358,17 +1371,22 @@ export function layoutDecisionGraph({
     return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
   }
 
-  const otherOptionIds = activeOption
+  const decisionId = decision ? decision.id || decision.decision_id : null
+  const excludedNodeIds = activeOption
     ? new Set(options.map((o) => o.id || o.option_id).filter((id) => id && id !== focusRootId))
     : new Set()
+  // The server excludes the Decision Event from `nodes` (it renders as the
+  // focus card, not a claim), so never let an argument edge promote it into a
+  // bogus raw-id claim card in the BFS below.
+  if (decisionId && decisionId !== focusRootId) excludedNodeIds.add(decisionId)
   const nodesById = new Map(nodes.map((n) => [n.id, n]))
 
   // Keep edges connected to focusRootId or to claims reachable from focusRootId (excluding sibling options)
   const directEdges = edges.filter(
     (e) =>
       (e.to_id === focusRootId || e.from_id === focusRootId) &&
-      !otherOptionIds.has(e.from_id) &&
-      !otherOptionIds.has(e.to_id),
+      !excludedNodeIds.has(e.from_id) &&
+      !excludedNodeIds.has(e.to_id),
   )
   const tier1Ids = new Set()
   const sideHint = new Map()
@@ -1390,7 +1408,7 @@ export function layoutDecisionGraph({
     const next = []
     const fSet = new Set(frontier)
     edges.forEach((e, i) => {
-      if (otherOptionIds.has(e.from_id) || otherOptionIds.has(e.to_id)) return
+      if (excludedNodeIds.has(e.from_id) || excludedNodeIds.has(e.to_id)) return
       if (e.from_id === focusRootId || e.to_id === focusRootId) return
       const touches = fSet.has(e.from_id) || fSet.has(e.to_id)
       if (!touches) return

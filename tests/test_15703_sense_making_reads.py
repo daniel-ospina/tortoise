@@ -893,7 +893,7 @@ def test_list_sense_making_goals_returns_inter_goal_edges_and_honours_visibility
         g1 = sdk.create_entity("object", "Goal Alpha", objectKind="core:goal")["node"]["id"]
         g2 = sdk.create_entity("object", "Goal Beta", objectKind="core:goal")["node"]["id"]
         g3 = sdk.create_entity("object", "Goal Gamma", objectKind="core:goal")["node"]["id"]
-        sdk.link_entities("IMPL", g1, g2, direction="->", operator=True, label="addresses")
+        op = sdk.link_entities("IMPL", g1, g2, direction="->", operator=True, label="addresses")
         sdk.link_entities("dependsOn", g2, g3)
         _write_cypher(sdk, "MATCH (a {id:$a}), (b {id:$b}) CREATE (a)-[:BROADER]->(b)", {"a": g1, "b": g3})
 
@@ -907,6 +907,13 @@ def test_list_sense_making_goals_returns_inter_goal_edges_and_honours_visibility
         filtered = list_sense_making_goals(sdk, visibility=_DenySetPolicy({g2}))
         assert [g["id"] for g in filtered["goals"]] == [g1, g3]
         assert all(g2 not in (e["from_id"], e["to_id"]) for e in filtered["edges"])
+
+        # Deny only the operator (both goals stay admitted): the operator-mediated
+        # edge must be dropped while the direct inter-goal edge survives.
+        op_hidden = list_sense_making_goals(sdk, visibility=_DenySetPolicy({op["id"]}))
+        assert [g["id"] for g in op_hidden["goals"]] == [g1, g2, g3]
+        assert not any(e["from_id"] == g1 and e["to_id"] == g2 for e in op_hidden["edges"])
+        assert any(e["from_id"] == g2 and e["to_id"] == g3 for e in op_hidden["edges"])
     finally:
         sdk.close()
 

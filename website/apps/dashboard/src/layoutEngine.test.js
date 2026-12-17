@@ -269,3 +269,38 @@ test('layoutDecisionGraph anchors on the Decision node when options is empty and
   assert.ok(decNode.y < claimNode.y)
   assert.equal(computeLayoutMetrics(layout).behind, 0)
 })
+
+test('layoutGoalsOverview orients child->parent goal edges so the parent sits above the child', () => {
+  const layout = layoutGoalsOverview({
+    goals: [
+      { id: 'g-parent', title: 'Platform Reliability', ep_state: 'measured', belief: 0.8 },
+      { id: 'g-child', title: 'Zero-downtime releases', ep_state: 'measured', belief: 0.72 },
+    ],
+    edges: [
+      { id: 'ge-1', from_id: 'g-child', to_id: 'g-parent', predicate: 'addresses', direction: '->', epistemic: true },
+    ],
+  })
+  const parent = layout.nodes.find((n) => n.id === 'g-parent')
+  const child = layout.nodes.find((n) => n.id === 'g-child')
+  assert.ok(parent && child)
+  assert.ok(parent.y < child.y, 'parent addressed by child goal must sit above the child')
+})
+
+test('layoutDecisionGraph does not promote the Decision id into a bogus claim card', () => {
+  const layout = layoutDecisionGraph({
+    decision: { id: 'dec-1', decision_id: 'dec-1', title: 'Pick option A', selected: [] },
+    options: [{ id: 'opt-1', option_id: 'opt-1', title: 'Option A', ep_state: 'measured', belief: 0.7 }],
+    activeOption: { id: 'opt-1', option_id: 'opt-1', title: 'Option A', ep_state: 'measured', belief: 0.7 },
+    nodes: [
+      { id: 'cl-1', title: 'Supporting claim', ep_state: 'measured', belief: 0.8 },
+    ],
+    edges: [
+      { id: 'e-1', from_id: 'cl-1', to_id: 'opt-1', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
+      { id: 'e-2', from_id: 'cl-1', to_id: 'dec-1', mechanism: 'NAND', display_label: 'Refutes', mitigations: [] },
+    ],
+    mode: 'graph',
+  })
+  assert.ok(layout.nodes.some((n) => n.id === 'opt-1'), 'focus option should render')
+  assert.ok(layout.nodes.some((n) => n.id === 'cl-1'), 'direct claim should render')
+  assert.ok(!layout.nodes.some((n) => n.id === 'dec-1' && n.role === 'claim'), 'decision must not become a bogus claim card')
+})
