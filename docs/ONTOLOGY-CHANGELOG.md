@@ -59,9 +59,9 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
-> **Changelog v3.46 (2026-12-13 — DRAFT awaiting owner approval — Unified SKOS Taxonomy: `ConceptScheme`, `Concept`, Topic Concepts, Six Core Type Schemes, Pack Manifest Migration — #15705 / #15781 / #15782 / #15783 / #15784):**
+> **Changelog v3.46 (2026-12-16 — Unified SKOS Taxonomy: `ConceptScheme`, `Concept`, Topic Concepts, Six Core Type Schemes, Pack Manifest Migration — #15705 / #15781 / #15782 / #15783 / #15784):**
 >
-> **Draft status:** Pending Daniel Ospina's explicit line-by-line approval of the exact `docs/ONTOLOGY.md` diff before un-drafting/merging.
+> **Owner approval of the exact changes:** Explicitly approved by Daniel Ospina (PR `#16187` merged **2026-12-16**, confirmed **2026-12-17**) and relayed onto **#15784** as comment `7824161491`.
 >
 > **What the model now says.**
 >
