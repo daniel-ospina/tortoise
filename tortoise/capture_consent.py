@@ -185,11 +185,6 @@ def set_request_capture_consent(granted: bool | None):
     return _request_capture_consent.set(granted)
 
 
-def request_capture_consent_granted() -> bool | None:
-    """The consent answer bound for THIS request, or ``None`` if unbound."""
-    return _request_capture_consent.get()
-
-
 @contextmanager
 def use_request_capture_consent(granted: bool | None) -> Iterator[None]:
     """Bind the request's consent answer for the duration of the block."""

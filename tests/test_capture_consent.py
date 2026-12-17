@@ -660,3 +660,39 @@ def test_sdk_capture_requires_consent_before_extraction_or_provider(tmp_path, mo
     out = sdk.ingest_knowledge(conversation=conv, session_id="s-consent")
     assert out["turns"] == 2
     assert built, "consented capture must reach the extractor seam"
+
+
+def test_mcp_client_carries_host_consent_header_on_its_transport(monkeypatch):
+    """The thin direct MCP client is the other host seam (#8547): with
+    `TORTOISE_CAPTURE=1` in the host environment it must construct its
+    StreamableHttpTransport with the consent header, and without it send none —
+    otherwise the server-side capture door would 403 even for an opted-in host."""
+    from fastmcp.client import Client as _RealClient
+    from fastmcp.client.transports import http as transport_http
+
+    from tortoise import mcp_client
+
+    seen: list[dict] = []
+    real_transport = transport_http.StreamableHttpTransport
+
+    def _spy_transport(*args, **kwargs):
+        seen.append(dict(kwargs.get("headers") or {}))
+        return real_transport(*args, **kwargs)
+
+    class _DummyClient:
+        def __init__(self, *args, **kwargs):
+            self.args = args
+            self.kwargs = kwargs
+
+    monkeypatch.setattr(transport_http, "StreamableHttpTransport", _spy_transport)
+    monkeypatch.setattr("fastmcp.client.Client", _DummyClient)
+    assert _RealClient is not None
+
+    provider = mcp_client._BearerProvider("http://127.0.0.1:9/mcp")
+    monkeypatch.delenv(CAPTURE_OPT_IN_ENV, raising=False)
+    mcp_client._client(provider)
+    assert seen and CAPTURE_CONSENT_HEADER not in seen[-1], seen
+
+    monkeypatch.setenv(CAPTURE_OPT_IN_ENV, "1")
+    mcp_client._client(provider)
+    assert seen[-1].get(CAPTURE_CONSENT_HEADER) == "1", seen[-1]
