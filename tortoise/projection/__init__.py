@@ -13076,10 +13076,16 @@ class FalkorProjection(
                     continue
                 tag_payload = p if "tags" in p else ev
                 wrote_tags, stated_tags = _stated_tags(tag_payload)
-                if not (wrote_tags and isinstance(stated_tags, (list, tuple))):
+                _tags_list: list | None = None
+                if wrote_tags and isinstance(stated_tags, (list, tuple)):
+                    _tags_list = list(stated_tags)
+                elif (t == "PointRevised" and "tags" in tag_payload
+                        and not tag_payload["tags"]):
+                    _tags_list = []
+                if _tags_list is None:
                     continue
                 _resolved_point_cids: set[str] = set()
-                for tag in stated_tags:
+                for tag in _tags_list:
                     if not isinstance(tag, (str, int, float, bool)):
                         continue
                     pref_label = str(tag).strip()
@@ -13127,7 +13133,8 @@ class FalkorProjection(
                         _speculative_placeholders.add(cid_det)
                     raw_point_tags.append((seq, pid, pref_label, rec))
                     _resolved_point_cids.add(rec.id)
-                _point_tag_cids[pid] = _resolved_point_cids
+                _point_tag_cids[pid] = set(_resolved_point_cids)
+                _entity_tag_cids[("Point", pid)] = set(_resolved_point_cids)
 
         hints: dict[str, list[tuple[int, str, Any]]] = {}
         for seq, eid, cid, lbl, _rt_meta in raw_tagged:
