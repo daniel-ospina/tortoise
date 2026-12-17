@@ -20600,6 +20600,7 @@ class FalkorProjection(
         # while one whose endpoint was not there yet is deferred and folds once
         # after every supersede.
         _concept_present_from: dict[str, int] = {}
+        _concept_created_seq: dict[str, int] = {}
 
         def _note_concept_present(_pcid, _pseq: int) -> None:
             if (isinstance(_pcid, str) and _pcid
@@ -20629,6 +20630,9 @@ class FalkorProjection(
                     ):
                         _pcid = _pres_cid_for_origin(str(_porig), str(_psch), _pslug)
                 _note_concept_present(_pcid, _pseq)
+                if isinstance(_pcid, str) and _pcid:
+                    _concept_created_seq[_pcid] = max(
+                        _concept_created_seq.get(_pcid, -1), _pseq)
         _snapshot_tag_types = (
             "PointAdded", "PointRevised", "PointPromoted",
             "OperatorAdded", "OperatorPromoted",
@@ -20786,7 +20790,27 @@ class FalkorProjection(
                     if (_concept_present_from.get(_sup_cid, _CONCEPT_ABSENT_AT)
                             > _seq):
                         continue
-                    self._fold_concept_superseded(_tev, repoint_edges=False)
+                    # A ConceptCreated ordering AFTER this supersede wins
+                    # (journal order): keep the created status, but the
+                    # supersedeBy MARK still lands (the live `_upsert_concept`
+                    # ON MATCH preserves supersededBy), and the repoint still
+                    # lands on the edges that existed at _seq.
+                    if _concept_created_seq.get(_sup_cid, -1) <= _seq:
+                        self._fold_concept_superseded(_tev, repoint_edges=False)
+                    else:
+                        _late_sup_by = (
+                            _tev.get("superseded_by", _tev.get("supersededBy"))
+                            or _tev.get("merged_into") or _tev.get("mergedInto")
+                        )
+                        if isinstance(_sup_cid, str) and _late_sup_by:
+                            _r = self._write_taxonomy(
+                                self.g,
+                                "MATCH (c:Concept {id:$id}) "
+                                "SET c.supersededBy=$sup RETURN c.id",
+                                {"id": _sup_cid, "sup": str(_late_sup_by)},
+                            )
+                            if _r.result_set:
+                                self._invalidate_graph_concept_cache()
                 _merged_into = _tev.get("merged_into") or _tev.get("mergedInto")
                 _sup_by = _tev.get("superseded_by", _tev.get("supersededBy")) or _merged_into
                 _has_merge = (

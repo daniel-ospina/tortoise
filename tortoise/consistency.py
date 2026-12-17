@@ -3994,6 +3994,8 @@ def _fold_journal_skos(
                 continue
             if (
                 (det_c.get("origin") or "runtime") == "runtime"
+                and (det_c.get("status") or "live") == "live"
+                and not det_c.get("supersededBy")
                 and not det_c.get("definition")
                 and not det_c.get("scopeNote")
                 and not det_c.get("altLabels")

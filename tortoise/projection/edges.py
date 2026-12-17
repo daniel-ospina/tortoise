@@ -3987,6 +3987,8 @@ class _EdgeHandlers:
                     src_match
                     + "MATCH (e)-[r:TAGGED]->(det:Concept {id:$det_cid}) "
                     + "WHERE coalesce(det.origin, 'runtime') = 'runtime' "
+                    + "AND coalesce(det.status, 'live') = 'live' "
+                    + "AND coalesce(det.supersededBy, '') = '' "
                     + "AND coalesce(det.definition, '') = '' "
                     + "AND coalesce(det.scopeNote, '') = '' "
                     + "AND size(coalesce(det.altLabels, [])) = 0 "
