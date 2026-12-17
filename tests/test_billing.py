@@ -2670,6 +2670,13 @@ class TestWebhook:
             ("evt_old_pf", "invoice.payment_failed",
              {"subscription": "sub_old", "customer": "cus_1",
               "lines": {"data": [{"period": {"end": 4102444800}}]}}),
+            # Basil (2025-03-31+) invoice shape: subscription under
+            # parent.subscription_details, no top-level `subscription`.
+            ("evt_old_pf_basil", "invoice.payment_failed",
+             {"customer": "cus_1",
+              "parent": {"type": "subscription_details",
+                         "subscription_details": {"subscription": "sub_old"}},
+              "lines": {"data": [{"period": {"end": 4102444800}}]}}),
         )
         for evt_id, etype, obj in stale_events:
             monkeypatch.setattr(bl.StripeClient, "verify_webhook_signature",
