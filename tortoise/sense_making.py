@@ -3959,6 +3959,7 @@ def model_kind_instances(
 
     title_expr = (
         f"(CASE WHEN 'Source' IN labels(n) THEN {_first_nonempty(('title', 'name', 'url', 'id', 'eventId'))} "
+        f"WHEN 'Point' IN labels(n) THEN {_first_nonempty(('content', 'name', 'id'))} "
         f"ELSE {_first_nonempty(('name', 'url', 'id', 'eventId'))} END)"
     )
     where_clause = (
@@ -3974,8 +3975,10 @@ def model_kind_instances(
     reported_total = int(count_rows[0][0] or 0) if count_rows else 0
     rows_query = (
         f"{match_stmt} {where_clause}"
-        f"RETURN {eid_expr} AS eid, labels(n), properties(n) "
-        f"ORDER BY toLower({title_expr}), {eid_expr}"
+        f"WITH {eid_expr} AS eid, n "
+        "WITH eid, collect(n)[0] AS n "
+        "RETURN eid, labels(n), properties(n) "
+        f"ORDER BY toLower({title_expr}), eid"
     )
     if visibility is None:
         row_params = {**kind_params, "skip": start, "limit": cap}
