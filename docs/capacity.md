@@ -351,7 +351,7 @@ frontier:
 That is why a **single-anchor** pass failed too: its floor is the whole graph's
 edge set plus one traversal per edge (`frontier=1` still cost 0.78 s on the
 fixture above), and it grows with every point the map gains. The barrier is now
-at **eleven** sites (seven in `ep.py`, four in `analyze.py`), and **whether it
+at **twelve** sites (eight in `ep.py`, four in `analyze.py`), and **whether it
 does the work differs per site** — that is why
 the invariant is the plan assertion, not a syntactic rule. Barriered and
 load-bearing (removing the barrier reddens the plan test): the seed
@@ -365,16 +365,20 @@ one `_bfs_select_operators` call took **1,507 ms** before them and **98 ms** now
 — best of 3, same 168 operators returned). Barriered but NOT load-bearing,
 kept as the engine-6.0.0 predicate-drop guard (#6976): the cache load's
 back-message sweep, the BFS undirected direct-edge sweep and Batch 3, whose two
-`MATCH` / undirected forms anchor on their own.
+`MATCH` / undirected forms anchor on their own. `#16586` also merged
+`_load_cache`'s forward-message sweep from 2 relations × 4 epistemic labels (8
+unbarriered statements on the `#9282` tree) into 1 combined `IMPL|NAND` query per
+epistemic label carrying a `WITH *` barrier (4 statements on a full-label pass,
+or pruned to `present_labels` under scenario `prune_labels=True`).
 
-Three sites in `ep.py` traverse and were already `Node By Index Scan` without a
-barrier on the pre-#9282 tree, so they carry none: `_load_cache`'s message sweep,
-`seed_operators` and `_affected_factors` Batch 2. Those three plus the three
-reads that do not traverse at all are the `ep.py` pass's **19 distinct
-unbarriered id-set statements on a `:Point` seed set** (20 / 21 / 22 when the
-seed lookup reaches `:Subject` / `:Object` / `:Event`) — the traversing sites at
-8 + 1 + 1 (the message sweep is 2 relations × 4 epistemic labels) and the
-single-node probes at 4 + 1 + 4: the cache's per-label node-params load (the
+Two sites in `ep.py` traverse and were already `Node By Index Scan` without a
+barrier on the pre-#9282 tree, so they carry none: `seed_operators` and
+`_affected_factors` Batch 2 (`_load_cache`'s forward-message sweep was the third
+before `#16586` consolidated it into the barriered `IMPL|NAND` sweep above). Those
+two plus the three reads that do not traverse at all are the `ep.py` pass's
+**11 distinct unbarriered id-set statements on a `:Point` seed set** (12 / 13 /
+14 when the seed lookup reaches `:Subject` / `:Object` / `:Event`) — the
+traversing sites at 1 + 1 and the single-node probes at 4 + 1 + 4: the cache's per-label node-params load (the
 `ep_alpha` / `ep_beta` probe), the seed lookup and the draft filter. The seed
 lookup is the one term that moves: it probes labels in `EPISTEMIC_LABELS` order
 and breaks only when every seed has RESOLVED (`ep.py:1203-1219`), so it emits
@@ -412,7 +416,7 @@ traversal `sdk.py` mirrors that `compute_confidence` also runs
 (`_window_closure`) are a separate, still-open leg of the same call (#9299) —
 `sdk.py`'s, not this census's.
 
-All eleven barriered sites, all six unbarriered ones (three traversing, three
+All twelve barriered sites, all five unbarriered ones (two traversing, three
 single-node probes) and the evidence pre-write's 4-statement journal sweep are
 in the pinned set: `tests/test_6211_ep_anchor.py`
 captures the statements the pass emits and asserts the PLAN of each (`Node By
@@ -428,9 +432,9 @@ sharing one of those ids, the #8879 value-collision shape and the only way a
 dedupe keyed on the `id` value can be told from one keyed on `id(n)`), because
 the pass's shared capture never calls `run()`. On this file's own
 fixture (`_build`: ~8.6k nodes, ~8k edges — NOT the 23k/160k PROFILE fixture
-above) that shared capture covers the pass's **49 distinct** id-set
-statements (95 emissions) — the journal sweep's 4 are the separate capture
-just described, so the pass totals 53 / 99 — and the operator selector's
+above) that shared capture covers the pass's **45 distinct** id-set
+statements (91 emissions) — the journal sweep's 4 are the separate capture
+just described, so the pass totals 49 / 95 — and the operator selector's
 **12 distinct** (37
 emissions across the two seeds the assertion uses — all seven of the selector's
 id-set legs: four barriered, three not) — zero unanchored in either.
