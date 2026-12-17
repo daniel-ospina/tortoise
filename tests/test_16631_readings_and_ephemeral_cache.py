@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import math
 import threading
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -609,10 +610,17 @@ def test_ephemeral_cache_async_and_sync_singleflight_coalescing():
         )
         for _ in range(6)
     ]
+    coalesced_before = cache.stats().coalesced_hits
     for th in threads:
         th.start()
     assert entered.wait(timeout=5.0)
-    # Give sibling threads a moment to attach to the in-flight slot
+    # Deterministically wait until every sibling has coalesced onto the
+    # owner's in-flight slot before releasing the upstream fetch.
+    deadline = time.monotonic() + 5.0
+    while cache.stats().coalesced_hits < coalesced_before + len(threads) - 1:
+        assert time.monotonic() < deadline, "sibling threads never attached to sync flight"
+        time.sleep(0.005)
+    assert cache.stats().inflight_sync == 1
     release.set()
     for th in threads:
         th.join(timeout=5.0)
@@ -628,3 +636,86 @@ def test_ephemeral_cache_async_and_sync_singleflight_coalescing():
         )
     assert cache.get(sync_err_key) is MISSING
     assert cache.get_or_fetch(sync_err_key, lambda: "ok-after-err", ttl_s=60.0) == "ok-after-err"
+
+
+# ── 5. EphemeralCache: store-failure cleanup & byte-accounting hardening ─────
+
+
+def test_ephemeral_cache_sync_store_error_releases_waiters():
+    """A post-fetch sizing/store failure must release sync waiters and clear the flight."""
+    clock = _FakeClock(1000.0)
+    cache = EphemeralCache(max_bytes=1024, max_entry_bytes=512, clock=clock)
+    key = EphemeralCache.make_key("sync-sf-store-error")
+    entered = threading.Event()
+    release = threading.Event()
+    observed: list[object] = []
+
+    class _BoomSize:
+        def __sizeof__(self) -> int:
+            raise RuntimeError("size boom")
+
+    def _owner_fetch() -> object:
+        entered.set()
+        assert release.wait(timeout=5.0)
+        return _BoomSize()
+
+    def _call(fetcher):
+        try:
+            observed.append(cache.get_or_fetch(key, fetcher, ttl_s=60.0))
+        except BaseException as exc:
+            observed.append(exc)
+
+    owner = threading.Thread(target=_call, args=(_owner_fetch,))
+    owner.start()
+    assert entered.wait(timeout=5.0)
+
+    sibling_started = threading.Event()
+    sibling = threading.Thread(
+        target=lambda: (sibling_started.set(), _call(lambda: "sibling-fetch")),
+        daemon=True,
+    )
+    sibling.start()
+    assert sibling_started.wait(timeout=5.0)
+    deadline = time.monotonic() + 5.0
+    while cache.stats().coalesced_hits < 1 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert cache.stats().coalesced_hits >= 1, "sibling never attached to sync flight"
+    release.set()
+
+    owner.join(timeout=5.0)
+    sibling.join(timeout=5.0)
+    assert not owner.is_alive()
+    assert not sibling.is_alive(), "sibling waiter hung after owner store failure"
+    assert len(observed) == 2
+    assert all(isinstance(o, RuntimeError) and "size boom" in str(o) for o in observed), observed
+    assert cache.stats().inflight_sync == 0
+    assert cache.get(key) is MISSING
+    assert cache.get_or_fetch(key, lambda: "healed", ttl_s=60.0) == "healed"
+    assert cache.get(key) == "healed"
+
+
+def test_ephemeral_cache_sizes_non_traversed_and_re_measures_mutations():
+    """Callables/code contribute bytes, and mutated cached containers are re-measured."""
+    cache = EphemeralCache(max_bytes=8192, max_entry_bytes=2000, clock=_FakeClock(0.0))
+    fn = lambda value: value  # noqa: E731
+    code = compile("x = 1", "<cache-test>", "exec")
+    assert estimate_size_bytes(fn) > 0
+    assert estimate_size_bytes(code) > 0
+
+    key = EphemeralCache.make_key("mutable-grow-beyond-entry-cap")
+    payload = {"chunks": ["a" * 10] * 3}
+    assert cache.set(key, payload, ttl_s=60.0) is True
+    assert cache.current_bytes > 0
+    payload["chunks"].extend([f"chunk-{i}-" + "b" * 100 for i in range(20)])
+    assert cache.get(key) is MISSING
+    assert cache.current_bytes == 0
+    assert cache.stats().oversized_skips == 1
+
+    key2 = EphemeralCache.make_key("mutable-grow-within-cap")
+    payload2 = {"a": "short"}
+    assert cache.set(key2, payload2, ttl_s=60.0) is True
+    bytes_before = cache.current_bytes
+    payload2["b"] = "y" * 20
+    assert cache.get(key2) is payload2
+    assert cache.current_bytes > bytes_before
+    assert cache.current_bytes <= cache.max_bytes

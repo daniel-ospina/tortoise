@@ -6,10 +6,14 @@ logging of cached values).
 
 Key invariants:
 
-* **Hard byte budget**: ``current_bytes <= max_bytes`` holds at all times
-  (default ``128 MiB``). Entries exceeding ``max_entry_bytes`` (default
-  ``256 KiB``) are returned to the caller without being cached and never evict
-  existing entries.
+* **Hard byte budget**: ``current_bytes <= max_bytes`` (default ``128 MiB``)
+  is enforced on every store and re-measured on every read, so a cached
+  container mutated past ``max_entry_bytes`` (default ``256 KiB``) or
+  ``max_bytes`` is evicted instead of being served. Entries exceeding
+  ``max_entry_bytes`` at insertion are returned to the caller without being
+  cached and never evict existing entries. Callers should still treat cached
+  payloads as snapshots: external mutation cannot be observed between cache
+  operations.
 * **Strict zero-TTL bypass**: ``ttl_s <= 0`` is a strict pass-through — it
   neither reads from nor writes to the cache, and does not join in-flight
   singleflight coalescing (preserving strict zero-storage connectors).
@@ -100,13 +104,15 @@ def estimate_size_bytes(value: Any) -> int:
             continue
         seen.add(obj_id)
 
-        if isinstance(obj, _NON_TRAVERSED_TYPES):
-            continue
-
         try:
             total += sys.getsizeof(obj)
         except TypeError:
             total += 64
+
+        if isinstance(obj, _NON_TRAVERSED_TYPES):
+            # Count the object's own footprint, but never traverse its internals
+            # (a module's dict or a function's globals would pull in the world).
+            continue
 
         if isinstance(obj, (str, bytes, bytearray, int, float, bool, type(None))):
             continue
@@ -362,12 +368,49 @@ class EphemeralCache:
             self._remove_entry_locked(k)
         return len(expired_keys)
 
+    def _reconcile_entry_size_locked(self, key: str, entry: _CacheEntry) -> bool:
+        """Re-measure a cached value and keep byte accounting honest.
+
+        Cached mutable containers can grow after insertion, which would
+        otherwise undercut the byte ceilings. If the growth pushes the entry
+        past ``max_entry_bytes``/``max_bytes`` the entry is evicted (never
+        served); otherwise its recorded size and the global byte total are
+        updated and LRU entries are evicted as needed to restore ``max_bytes``.
+        """
+        resized = (
+            estimate_size_bytes(key)
+            + estimate_size_bytes(entry.value)
+            + _ENTRY_OVERHEAD_BYTES
+        )
+        if resized == entry.size_bytes:
+            return True
+        if resized > self._max_entry_bytes or resized > self._max_bytes:
+            self._remove_entry_locked(key)
+            self._oversized_skips += 1
+            return False
+
+        self._current_bytes = max(0, self._current_bytes - entry.size_bytes + resized)
+        entry.size_bytes = resized
+
+        while self._current_bytes > self._max_bytes:
+            victim_key = next((k for k in self._entries if k != key), None)
+            if victim_key is None:
+                self._remove_entry_locked(key)
+                self._oversized_skips += 1
+                return False
+            _, evicted = self._entries.pop(victim_key)
+            self._current_bytes = max(0, self._current_bytes - evicted.size_bytes)
+            self._evictions += 1
+        return True
+
     def _get_locked(self, key: str, now: float) -> Any:
         entry = self._entries.get(key)
         if entry is None:
             return MISSING
         if now >= entry.expires_at:
             self._remove_entry_locked(key)
+            return MISSING
+        if not self._reconcile_entry_size_locked(key, entry):
             return MISSING
         self._entries.move_to_end(key)
         return entry.value
@@ -504,20 +547,19 @@ class EphemeralCache:
 
         try:
             value = fetcher()
+            flight.value = value
+            with self._lock:
+                self._store_locked(key, value, ttl_s=ttl, now=self._clock())
         except BaseException as exc:
             flight.exc = exc
+            raise
+        finally:
+            # Every exit path (fetch error, sizing/store/clock error, success)
+            # MUST clear the flight and wake waiters, or later calls deadlock.
             with self._lock:
                 if self._sync_inflight.get(key) is flight:
                     del self._sync_inflight[key]
             flight.event.set()
-            raise
-
-        flight.value = value
-        with self._lock:
-            self._store_locked(key, value, ttl_s=ttl, now=self._clock())
-            if self._sync_inflight.get(key) is flight:
-                del self._sync_inflight[key]
-        flight.event.set()
         return value
 
     async def get_or_fetch_async(
