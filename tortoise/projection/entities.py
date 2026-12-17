@@ -4282,7 +4282,8 @@ class _EntityHandlers:
                 frozenset(extras))
 
     def _upsert_point_edges(self, p: dict, contains_session: str | None = None, *,
-                            deferred_refs: list | None = None) -> None:
+                            deferred_refs: list | None = None,
+                            sync_tags: bool = True) -> None:
         """Wire all Point edges (provenance + about + operator + session).
 
         Single source of truth for Point edge parity between apply() and
@@ -4363,11 +4364,12 @@ class _EntityHandlers:
         # The `isinstance(..., list)` test is `_sync_tags`' own list-only rule
         # (the live rule too), so a payload that stated a scalar `tags` restores
         # the PROPERTY without inventing edges on either path.
-        _tag_row = self.g.query(
-            "MATCH (n:Point {id:$id}) RETURN n.tags", params={"id": p["id"]},
-        ).result_set
-        if _tag_row and isinstance(_tag_row[0][0], list):
-            self._sync_tags(p["id"], _tag_row[0][0])
+        if sync_tags:
+            _tag_row = self.g.query(
+                "MATCH (n:Point {id:$id}) RETURN n.tags", params={"id": p["id"]},
+            ).result_set
+            if _tag_row and isinstance(_tag_row[0][0], list):
+                self._sync_tags(p["id"], _tag_row[0][0])
         if p.get("operator"):
             self._create_edges(p)
 

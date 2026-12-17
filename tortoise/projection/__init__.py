@@ -12838,11 +12838,25 @@ class FalkorProjection(
                     if (isinstance(_del_id, str) and _del_id
                             and _known_del_lbl in (None, "Point")):
                         _alive_points.discard(_del_id)
+                    if isinstance(_del_id, str) and _del_id:
+                        if _known_del_lbl in (None, "Point"):
+                            _point_tag_cids.pop(_del_id, None)
+                        if _known_del_lbl is None:
+                            for _ek in [
+                                _k for _k in _entity_tag_cids
+                                if _k[1] == _del_id
+                            ]:
+                                _entity_tag_cids.pop(_ek, None)
+                        else:
+                            _entity_tag_cids.pop(
+                                (_known_del_lbl, _del_id), None)
                     continue
                 if _dt == "PointsMerged":
                     for _mid in _dev.get("merge_ids") or []:
                         if isinstance(_mid, str) and _mid:
                             _alive_points.discard(_mid)
+                            _point_tag_cids.pop(_mid, None)
+                            _entity_tag_cids.pop(("Point", _mid), None)
                     continue
             if _raw_t not in _hint_types:
                 pt = raw_ev.get("point")
@@ -20691,7 +20705,8 @@ class FalkorProjection(
                 with _fold_lane_for_event(seq, event_source):
                     self._upsert_point_edges(
                         p, contains_session=raw_contains_session,
-                        deferred_refs=deferred_refs.get(seq))
+                        deferred_refs=deferred_refs.get(seq),
+                        sync_tags=False)
 
         # ── Pass 2 entity-link sweep (#3664) ──────────────────────────────
         # Fold each deferred EntityLinked record into its idempotent about*

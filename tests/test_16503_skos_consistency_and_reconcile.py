@@ -3290,3 +3290,64 @@ def test_consistency_skos_dead_point_snapshots_mint_no_phantom_concepts(tmp_path
         _assert_parity("rebuild")
     finally:
         proj.close()
+
+
+def test_consistency_skos_deleted_point_cids_do_not_hold_placeholder_in_hints(tmp_path):
+    """#16580 re-review round 17: a deleted Point's stale tag set must not keep
+    the hint-vocabulary placeholder alive during EntityTagged reconciliation."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "deleted-cids-hints")
+
+    foo = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "foo")
+    other = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "other")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement",
+            "status": "live", "tags": ["Foo"]}},
+        {"type": "PointAdded", "point": {
+            "id": "p2", "content": "b", "pointKind": "statement",
+            "status": "live", "tags": ["foo"]}},
+        {"type": "ConceptCreated", "id": other, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "other",
+         "pref_label": "Other", "origin": "runtime", "status": "live"},
+        {"type": "EntityMutated", "op": "delete", "id": "p1", "label": "Point"},
+        {"type": "EntityTagged", "entity_label": "Point", "entity_id": "p2",
+         "concept_id": other, "tag_labels": ["foo"]},
+        {"type": "PointAdded", "point": {
+            "id": "p3", "content": "c", "pointKind": "statement",
+            "status": "live", "tags": ["foo"]}},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        row = proj.g.query(
+            "MATCH (c:Concept {id:$cid}) RETURN c.prefLabel",
+            params={"cid": foo},
+        ).result_set
+        assert row == [["foo"]], (label, row)
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()
