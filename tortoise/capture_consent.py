@@ -34,8 +34,14 @@ Consumers:
     transmission; that method (and its consent-first refusal) was deleted by
     #4282, so the primitive's own re-check is now the ONLY enforcement point
     on this path — kept so a future caller cannot bypass consent by calling it
-    directly. Two ENFORCEMENT points, one predicate — the verdict string comes
-    from ``capture_declined_reason`` below.
+    directly. The SDK's client-side session-CAPTURE lane
+    (``TortoiseSDK.ingest_knowledge(conversation=...)`` → the private
+    ``_capture_session``) is gated the same way (#8547): its public door refuses
+    FIRST and the primitive re-checks, because it runs where the host's switch
+    IS readable and egresses each turn to the configured BYOK extractor
+    provider (as well as writing the graph backend). Two ENFORCEMENT points
+    on each path, one predicate — the verdict string comes from
+    ``capture_declined_reason`` below.
 
 NOT gated here — the MCP door is SETTLED by owner ruling (#3662, Option 1),
 and this is NOT the complete list (the two Pi surfaces are ungated too; every
@@ -51,13 +57,6 @@ enumeration lives in the docs' seam lists, #3662):
     agent invocation IS the agreement, and the §6 disclosure obligation lives
     in the tool description the recording agent reads, not in this comment.
     OVERRIDES the per-session-opt-in default; the marker is on #3662.
-  * ``TortoiseSDK.capture_session`` wrote to the GRAPH (embedded, or
-    ``TORTOISE_DB_URI``) AND sent each turn to the configured BYOK extractor
-    provider. It was out of scope here because gating it would also refuse
-    pure local writes — but it was NOT egress-free: the provider leg transmits
-    regardless of which backend ``TORTOISE_DB_URI`` names. The method itself
-    was deleted by #4282; the shared capture primitive it used survives, so
-    this note still governs any future synchronous SDK capture lane.
   * the ambient INDEXER sweep (``tortoise index directory <corpus> --metadata``,
     which the Claude Code ``session-end.sh`` hook runs unconditionally, outside
     its ``TORTOISE_CAPTURE`` branch) sends conversation-derived text to the
@@ -66,10 +65,9 @@ enumeration lives in the docs' seam lists, #3662):
     test-only ``TORTOISE_INDEX_NO_NETWORK``, which forces metadata extraction off
     at the SDK boundary (``sdk.py`` honors it at both ``index_file`` and
     ``index_directory``).
-    All three seams can transmit, and this one egresses AMBIENTLY — with no user
-    action at all — so an absolute "no transcript leaves the machine" promise is
-    wrong for more than one surface, and only "on the consent-gated paths" is
-    true.
+    This seam egresses AMBIENTLY — with no user action at all — so an absolute
+    "no transcript leaves the machine" promise is wrong for more than one
+    surface, and only "on the consent-gated paths" is true.
 
 The truthy vocabulary is NOT declared here: it delegates to the tree's single
 declared contract, `tortoise/env_truthy.py` (#4097), so this module cannot drift

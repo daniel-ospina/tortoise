@@ -114,7 +114,7 @@ noticing:
 | `TortoiseSDK.commit_session` → `_post_commit` | client | **YES** (#3662) | POSTs the derived payload to `/v1/sessions/commit` |
 | `tortoise/mcp_server.py::tortoise_session_capture` | **server** | **NO** (decided — Option 1) | the client host's env is unreadable server-side; gate is the server policy `session_recording` (default-ON, #1927). Settled by owner ruling (#3662, Option 1, 2026-10-13): the explicit agent invocation IS the agreement, and the tool description carries the disclosure. A deliberate departure from the per-session-opt-in default (`OVERRIDES:` on #3662) — **not** an open question |
 | ambient indexer sweep (`tortoise index directory <corpus> --metadata`) | client (ambient) | **NO** | the `session-end.sh` hook runs it **unconditionally** (outside its capture branch), and `session_indexer.py` posts conversation-derived text to an OpenAI-compatible endpoint whenever a provider key is set — so it is a surface that EGRESSES with no user action |
-| `TortoiseSDK.capture_session` | client | **NO** (by design) | writes the graph backend named by `TORTOISE_DB_URI` **and** sends each turn to the configured BYOK extractor provider, so it is not egress-free; gating it would also refuse pure local writes |
+| `TortoiseSDK.ingest_knowledge(conversation=...)` → private `_capture_session` (the surviving body of the retired public `capture_session`, #4282) | client | **YES** (#8547) | writes the graph backend named by `TORTOISE_DB_URI` **and** sends each turn to the configured BYOK extractor provider; runs where the host switch is readable |
 | Pi `reflect-hook` (agent-infra) | client | **NO** (open) | keys capture on credential presence; agent-infra#1117 |
 | Pi capture extension (`tortoise/pi-hooks/tortoise-capture.ts`) | client | **NO** (by design) | POSTs the conversation on `session_shutdown` and reads no `TORTOISE_CAPTURE`; installing the extension IS the opt-in |
 
@@ -222,10 +222,11 @@ client paths*. The server's shared `_capture_session_impl` (`tortoise/hosted_api
 `session_recording`, deliberately default-ON (#1927 — a server change is out of #3615's scope), and
 agent-infra's `reflect-hook.ts` is a separate repo (companion issue
 daniel-ospina/agent-infra#1117). The in-repo
-MCP tool `tortoise_session_capture` (and a hosted-backend `TortoiseSDK.capture_session`) routes
-through that same server primitive and is likewise declared out of the client gate with its
-rationale recorded in the table above (companion issue #3662). The SDK's sibling
-`commit_session` → `POST /v1/sessions/commit` path (`tortoise/sdk.py::_post_commit`) WAS named
+MCP tool `tortoise_session_capture` (and its surfaced successor `tortoise_ingest_knowledge(conversation=...)`) routes through that same server primitive and is declared out of the client gate with its
+rationale recorded in the table above (companion issue #3662). The SDK's own client-side
+capture lane (`ingest_knowledge(conversation=...)` → private `_capture_session`) is gated
+(#8547), as is the SDK's sibling
+`commit_session` → `POST /v1/sessions/commit` path (`tortoise/sdk.py::_post_commit`), which WAS named
 here as a carve-out; **#3662 closed that carve-out** — `_post_commit` now refuses when consent is declined,
 so it is gated like the other in-repo client paths. #3615 therefore fixes the in-repo
 **automatic client paths** and declares every cross-layer dependency rather than claiming
