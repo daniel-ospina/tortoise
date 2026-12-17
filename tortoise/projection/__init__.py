@@ -12758,6 +12758,7 @@ class FalkorProjection(
         _speculative_placeholders: set[str] = set()
         _dropped_placeholder_seqs: dict[str, int] = {}
         _concept_has_catalogue_edge: set[str] = set()
+        _hint_edges: set[tuple[str, str, str]] = set()
         _point_tag_cids: dict[str, set[str]] = {}
         _entity_tag_cids: dict[tuple, set[str]] = {}
         raw_tagged: list[tuple[int, str, str, str]] = []
@@ -12954,10 +12955,35 @@ class FalkorProjection(
                 _lsrc = ev.get("src_id") or ev.get("srcId") or ev.get("src")
                 _ltgt = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
                 _lrel = ev.get("rel_type") or ev.get("relType") or ev.get("edge_type")
-                if _lrel in ("BROADER", "RELATED", "EXACT_MATCH"):
-                    for _ec in (_lsrc, _ltgt):
-                        if isinstance(_ec, str) and _ec:
-                            _concept_has_catalogue_edge.add(_ec)
+                # Only a link that actually LANDS (both endpoints in the
+                # vocabulary at this seq, non-self-loop, no BROADER cycle)
+                # creates a catalogue edge — mirroring `_fold_concept_linked`'s
+                # predicate — so a failed link cannot keep a placeholder the
+                # reconciliation should have retired.
+                if (
+                    _lrel in ("BROADER", "RELATED", "EXACT_MATCH")
+                    and isinstance(_lsrc, str) and _lsrc
+                    and isinstance(_ltgt, str) and _ltgt
+                    and _lsrc != _ltgt
+                    and _lsrc in concepts_meta and _ltgt in concepts_meta
+                ):
+                    _lands = True
+                    if _lrel == "BROADER":
+                        _stack = [_ltgt]
+                        _seen_b = {_ltgt}
+                        while _stack:
+                            _cur = _stack.pop()
+                            if _cur == _lsrc:
+                                _lands = False
+                                break
+                            for _bs, _bt, _br in _hint_edges:
+                                if _br == "BROADER" and _bs == _cur and _bt not in _seen_b:
+                                    _seen_b.add(_bt)
+                                    _stack.append(_bt)
+                    if _lands:
+                        _hint_edges.add((_lsrc, _lrel, _ltgt))
+                        _concept_has_catalogue_edge.add(_lsrc)
+                        _concept_has_catalogue_edge.add(_ltgt)
             elif t == "EntityTagged":
                 elbl = ev.get("entity_label") or ev.get("entityLabel")
                 eid = ev.get("entity_id") or ev.get("entityId")

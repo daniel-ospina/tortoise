@@ -3513,6 +3513,40 @@ def _fold_journal_skos(
         del_seq = entry.get(label)
         return isinstance(del_seq, int) and del_seq >= seq
 
+    # Chronological Point existence: (seq, alive) transitions from create /
+    # promote and from deletes / merges, so a snapshot folds only when the
+    # Point was materialised at-or-before its seq and not deleted before it
+    # (matching the graph engines' alive tracking; a later delete still lets a
+    # created Point's own snapshot mint its placeholder).
+    _point_alive_transitions: dict[str, list[tuple[int, bool]]] = {}
+    for _aseq, _araw in enumerate(events):
+        if not isinstance(_araw, dict):
+            continue
+        _aev = _norm(_araw)
+        _at = _aev.get("type")
+        if _at in ("PointAdded", "PointPromoted", "OperatorAdded", "OperatorPromoted"):
+            _ap = _aev.get("point") if isinstance(_aev.get("point"), Mapping) else _aev
+            _apid = _ap.get("id") or _aev.get("id")
+            if isinstance(_apid, str) and _apid:
+                _point_alive_transitions.setdefault(_apid, []).append((_aseq, True))
+        elif _at == "EntityMutated" and _aev.get("op") == "delete":
+            _dlbl = _aev.get("label")
+            _did = _aev.get("id")
+            if _dlbl in (None, "Point") and isinstance(_did, str) and _did:
+                _point_alive_transitions.setdefault(_did, []).append((_aseq, False))
+        elif _at == "PointsMerged":
+            for _mid in _aev.get("merge_ids") or []:
+                if isinstance(_mid, str) and _mid:
+                    _point_alive_transitions.setdefault(_mid, []).append((_aseq, False))
+
+    def _point_alive_at(pid: str, seq: int) -> bool:
+        _alive = False
+        for _tseq, _state in _point_alive_transitions.get(pid, ()):
+            if _tseq > seq:
+                break
+            _alive = _state
+        return _alive
+
     # Build ConceptCache including shipped vocabulary so kind resolution mirrors
     # the live/replay writers, while deciding separately whether shipped nodes
     # are materialized in the graph (matching `only_if_entities=True`).
@@ -3760,7 +3794,7 @@ def _fold_journal_skos(
             pid = p.get("id") or ev.get("id")
             if not isinstance(pid, str) or not pid or _is_suppressed("Point", pid, seq):
                 continue
-            if ("Point", pid) not in modeled_entities:
+            if not _point_alive_at(pid, seq):
                 continue
             explicit_kcid = explicit_type_ids(ev, ev.get("_skos_inferred")).get("kind")
             raw_kind = ev.get("pointKind") or ev.get("point_kind")
@@ -4117,13 +4151,7 @@ def _fold_journal_skos(
             pid = p.get("id") or ev.get("id")
             if not isinstance(pid, str) or not pid:
                 continue
-            _p_suppressed = _is_suppressed("Point", pid, seq)
-            if _p_suppressed:
-                # A hard delete at-or-after this seq: fold only when the Point
-                # was ALREADY materialised at this seq (never-created -> skip).
-                if _point_first_created.get(pid, len(events) + 1) > seq:
-                    continue
-            elif ("Point", pid) not in modeled_entities:
+            if not _point_alive_at(pid, seq):
                 continue
             tag_payload = p if "tags" in p else ev
             wrote_tags, stated_tags = entities._stated_tags(tag_payload)
