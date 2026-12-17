@@ -16896,9 +16896,22 @@ async def _drain_write_embed_queue(deadline: float) -> None:
     with suppress(Exception):
         from tortoise.embed_seam import shutdown_write_async
 
-        await asyncio.to_thread(
-            shutdown_write_async, drain=True,
-            timeout=max(0.0, deadline - time.monotonic()))
+        remaining = max(0.0, deadline - time.monotonic())
+
+        def _drain() -> None:
+            # Compute the drain budget INSIDE the worker so time spent queued
+            # behind a starved shared default executor does not eat the
+            # backing's own timeout (or hand it a stale, already-expired one).
+            shutdown_write_async(
+                drain=True,
+                timeout=max(0.0, deadline - time.monotonic()))
+
+        # Bound BOTH halves: the drain's own timeout AND the await for a
+        # default-executor worker (`asyncio.to_thread` submits to the shared
+        # pool documented above as a starvation point). A starved pool must not
+        # hold shutdown open past the shared deadline.
+        await asyncio.wait_for(
+            asyncio.to_thread(_drain), timeout=remaining + 0.25)
 
 
 async def _drain_shutdown_work(loop, *,

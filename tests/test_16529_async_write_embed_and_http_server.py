@@ -543,6 +543,36 @@ def test_sync_fold_write_invalidates_older_deferred_token(monkeypatch):
         release_deferred_generation("Subject", "sub-sync-inval")
 
 
+def test_sync_fold_without_vector_keeps_older_deferred_token(monkeypatch):
+    """A synchronous fold that writes NO vector (gate-refused text) must not
+    claim a newer token: the ALREADY-ACCEPTED deferred landing for the same
+    node is still the vector for the stored text."""
+    from tortoise.embed_write_queue import (
+        apply_deferred_embedding,
+        deferred_generation,
+        release_deferred_generation,
+    )
+    from tortoise.projection import entities
+
+    monkeypatch.delenv(embed_seam.ENV_WRITE_ASYNC, raising=False)
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(embeddings, "encode_for_row",
+                        lambda *a, **k: None, raising=True)
+    store = _fold_store()
+    proj = _fold_proj(store)
+    older = deferred_generation("Subject", "sub-sync-null")
+    try:
+        entities._EntityHandlers._upsert_subject(
+            proj, {"id": "sub-sync-null", "name": "#4716"})
+        assert apply_deferred_embedding(
+            proj.g, label="Subject", key_value="sub-sync-null",
+            vector=[0.25], generation=older) is True
+        assert any("RETURN count(n) AS landed" in c for c, _ in store.queries)
+    finally:
+        release_deferred_generation("Subject", "sub-sync-null")
+
+
 def test_concurrent_folds_for_same_key_are_serialized(monkeypatch):
     """Two concurrent deferred folds for the SAME :Object must not interleave
     their clear/MERGE: the per-key guard makes claim + clear + MERGE + enqueue
@@ -553,6 +583,9 @@ def test_concurrent_folds_for_same_key_are_serialized(monkeypatch):
     lock = threading.Lock()
     first_started = threading.Event()
     release_first = threading.Event()
+    b_attempted = threading.Event()
+    b_acquired = threading.Event()
+    t_b: threading.Thread
 
     class _Store:
         def query(self, cypher, params=None, timeout=None):
@@ -594,6 +627,36 @@ def test_concurrent_folds_for_same_key_are_serialized(monkeypatch):
         def _union_entity_aliases(self, *a, **k):
             return None
 
+    # Prove B is actually contending for the SAME key guard (a fixed sleep
+    # would let B merely arrive late and pass even with the guard removed).
+    real_guard = embed_write_queue.key_guard
+
+    def _spy_guard(label, key_value):
+        inner = real_guard(label, key_value)
+
+        class _Spy:
+            def acquire(self, *a, **k):
+                if threading.current_thread() is t_b:
+                    b_attempted.set()
+                got = inner.acquire(*a, **k)
+                if threading.current_thread() is t_b:
+                    b_acquired.set()
+                return got
+
+            def release(self):
+                return inner.release()
+
+            def __enter__(self):
+                self.acquire()
+                return self
+
+            def __exit__(self, *exc):
+                self.release()
+                return False
+
+        return _Spy()
+
+    monkeypatch.setattr(embed_write_queue, "key_guard", _spy_guard)
     monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
     monkeypatch.setattr(entities, "_derived_mirror_required",
                         lambda *a, **k: True)
@@ -613,7 +676,10 @@ def test_concurrent_folds_for_same_key_are_serialized(monkeypatch):
         t_a.start()
         assert first_started.wait(10.0)
         t_b.start()
-        time.sleep(0.05)
+        assert b_attempted.wait(10.0), (
+            "B never reached the per-key guard (is the guard wired?)")
+        assert not b_acquired.is_set(), (
+            "B acquired the per-key guard while A still held it")
         with lock:
             assert events == [("start", "A")], events
         release_first.set()
@@ -656,7 +722,8 @@ def test_stop_without_drain_declines_pending_and_is_prompt(caplog):
     assert "graph-scripts/backfill_embeddings.py" in caplog.text
     gated.release.set()
     assert _wait_until(lambda: q.stop(drain=False, timeout=2.0))
-    assert gone in (True, False)
+    assert gone is False, (
+        "stop() reported the consumer gone while it was still in flight")
 
 
 # ── seam wiring + /health shape ─────────────────────────────────────────────
@@ -1361,28 +1428,49 @@ def test_lifespan_async_queue_drain_is_off_loop_and_shares_deadline(monkeypatch)
 
 
 def test_http_server_handler_timeout_closes_stalled_connection(monkeypatch):
-    """A stalled client is closed by the handler socket timeout, not left
-    pinned to a handler thread."""
+    """A stalled OR slow-dripping client is closed by the whole-request
+    deadline, not left pinned to a handler thread."""
     from tortoise import embed_http_server as ehs
 
     # Pin the PRODUCTION default first, then shorten it for a fast test: deleting
     # or unbounding the class attribute must redden this assertion.
     assert (isinstance(ehs._Handler.timeout, (int, float))
             and 0 < ehs._Handler.timeout <= 60), ehs._Handler.timeout
-    monkeypatch.setattr(ehs._Handler, "timeout", 0.2)
+    monkeypatch.setattr(ehs._Handler, "timeout", 0.3)
     with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2) as server:
         parsed = urllib.parse.urlsplit(server.url)
+        # (a) fully idle socket after a partial request
         sock = socket.create_connection((parsed.hostname, parsed.port),
                                         timeout=2.0)
         try:
             sock.sendall(b"POST /embed HTTP/1.1\r\nHost: x\r\n")
-            time.sleep(0.5)
-            sock.settimeout(1.0)
-            data = sock.recv(1024)
-            assert data == b"", (
-                f"stalled connection was not closed: {data!r}")
+            sock.settimeout(3.0)
+            assert sock.recv(1024) == b"", "stalled connection was not closed"
         finally:
             sock.close()
+        # (b) slowloris: one byte per <timeout> resets a per-recv timeout, so
+        # only a whole-request deadline closes the connection.
+        drip = socket.create_connection((parsed.hostname, parsed.port),
+                                        timeout=2.0)
+        try:
+            started = time.monotonic()
+            closed_on_send = False
+            for byte in b"POST /embed HTTP/1.1\r\nHost: x\r\n\r\n":
+                try:
+                    drip.sendall(bytes([byte]))
+                except OSError:
+                    closed_on_send = True
+                    break
+                time.sleep(0.15)
+                if time.monotonic() - started > 2.0:
+                    break
+            if not closed_on_send:
+                drip.settimeout(3.0)
+                assert drip.recv(1024) == b"", (
+                    "slow-dripping connection was not closed by the deadline")
+            assert time.monotonic() - started < 2.0
+        finally:
+            drip.close()
 
 
 def test_http_server_bounds_concurrent_handlers(monkeypatch):
@@ -1390,15 +1478,26 @@ def test_http_server_bounds_concurrent_handlers(monkeypatch):
     spawning unbounded threads."""
     from tortoise import embed_http_server as ehs
 
-    monkeypatch.setattr(ehs._Handler, "timeout", 0.5)
+    gated = _GatedEmbed()
+    monkeypatch.setattr(ehs._Handler, "timeout", 5.0)
     monkeypatch.setattr(ehs._Server, "max_connections", 1)
-    with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2) as server:
-        parsed = urllib.parse.urlsplit(server.url)
-        first = socket.create_connection((parsed.hostname, parsed.port),
-                                         timeout=2.0)
+    with EmbedHttpServer(encoder=gated, model="test-model",
+                         dim=2) as server:
+        payload = json.dumps({"model": "test-model",
+                              "texts": ["a"]}).encode("utf-8")
+        first = socket.create_connection(
+            (urllib.parse.urlsplit(server.url).hostname,
+             urllib.parse.urlsplit(server.url).port), timeout=2.0)
         try:
-            first.sendall(b"POST /embed HTTP/1.1\r\nHost: x\r\n")
-            time.sleep(0.15)          # let the handler take the only slot
+            first.sendall(
+                b"POST /embed HTTP/1.1\r\nHost: x\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Content-Length: " + str(len(payload)).encode() + b"\r\n\r\n"
+                + payload)
+            # Deterministic: wait until the first handler is OBSERVABLY inside
+            # the encoder (which holds the only slot), not a fixed sleep.
+            assert gated.entered.wait(10.0), (
+                "first request never occupied the handler slot")
             refused = False
             try:
                 urllib.request.urlopen(server.url + "/health", timeout=2.0)
@@ -1408,4 +1507,5 @@ def test_http_server_bounds_concurrent_handlers(monkeypatch):
                 "a second concurrent connection was served despite "
                 "max_connections=1")
         finally:
+            gated.release.set()
             first.close()

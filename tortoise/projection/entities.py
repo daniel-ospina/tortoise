@@ -6042,6 +6042,13 @@ class _EntityHandlers:
         _embed_generation: int | None = None
         _embed_token_transferred = False
         _embed_key_guard = None
+        # Claim a write token only when this fold actually writes or defers a
+        # vector (#16529 review). A gate-refused / declined sync encode writes
+        # NO vector and leaves a stored name intact (`coalesce(s.name, $name)`),
+        # so claiming a newer token would make an ALREADY-ACCEPTED deferred
+        # landing for the same node skip — leaving a NULL vector with no
+        # failure and no repair hint even though the stored text is embeddable.
+        _writes_embedding = _deferred_text is not None or embedding is not None
         if _encode_attempted:
             # Serialize this fold's claim + clear + MERGE + enqueue with any
             # other fold or worker landing for the same node: claim order and
@@ -6052,7 +6059,7 @@ class _EntityHandlers:
             _embed_key_guard = key_guard("Subject", sid)
             _embed_key_guard.acquire()
         try:
-            if _encode_attempted:
+            if _writes_embedding:
                 # Claim the write token BEFORE the clear/MERGE: any older
                 # deferred landing then sees a newer token and skips, and the
                 # claim and landing's check+write share the per-key lock.
@@ -6357,13 +6364,17 @@ class _EntityHandlers:
         _embed_generation: int | None = None
         _embed_token_transferred = False
         _embed_key_guard = None
+        # Same scoping as the Subject fold above: only a fold that actually
+        # writes or defers a vector invalidates older pending vectors.
+        _writes_embedding = (
+            _deferred_text_obj is not None or embedding is not None)
         if _encode_attempted:
             from tortoise.embed_write_queue import key_guard
 
             _embed_key_guard = key_guard("Object", oid)
             _embed_key_guard.acquire()
         try:
-            if _encode_attempted:
+            if _writes_embedding:
                 from tortoise.embed_write_queue import deferred_generation
 
                 _embed_generation = deferred_generation("Object", oid)

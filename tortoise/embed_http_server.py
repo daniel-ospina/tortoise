@@ -41,13 +41,16 @@ forward pass (#10296 — the thread pin follows the calling thread).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hmac
 import http.server
+import io
 import json
 import logging
 import os
 import socket
 import threading
+import time
 import urllib.parse
 from typing import Any
 
@@ -114,7 +117,10 @@ class _State:
                 self._resolve_dim()
         except Exception as exc:
             with self._lock:
-                self.last_error = f"{type(exc).__name__}: {exc}"[:400]
+                # Exception TYPE only: `snapshot()` is served by the
+                # UNAUTHENTICATED `/health` route, so raw message text
+                # (paths, encoder internals) must not leave the process.
+                self.last_error = f"preload failed: {type(exc).__name__}"[:400]
             LOGGER.warning("embed_http_server: preload failed: %s", exc)
 
     def note_request(self) -> None:
@@ -167,10 +173,47 @@ class _State:
         return out
 
 
+class _DeadlineReader(io.RawIOBase):
+    """Socket reader enforcing a WHOLE-REQUEST wall-clock deadline.
+
+    `BaseHTTPRequestHandler.timeout` alone is a per-`recv` inactivity timeout:
+    a client trickling one byte per `<timeout>` resets it forever (slowloris)
+    and pins a handler slot. This reader re-checks the absolute deadline and
+    re-arms the socket timeout on EVERY recv, including the many reads inside
+    one `readline()` of a header line, so the whole request (headers + body)
+    is bounded.
+    """
+
+    def __init__(self, sock: Any, deadline: float) -> None:
+        super().__init__()
+        self._sock = sock
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: Any) -> int:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("request deadline exceeded")
+        self._sock.settimeout(remaining)
+        return self._sock.recv_into(b)
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     server_version = "TortoiseEmbedHTTP/1.0"
     # A slow/idle client must not pin a handler thread forever.
     timeout = 30
+
+    def setup(self) -> None:
+        # The `timeout` bound must cover the WHOLE request, not one idle recv:
+        # a byte-at-a-time client otherwise keeps resetting a per-recv timeout
+        # until all `max_connections` handler slots are held (slowloris).
+        super().setup()
+        deadline = time.monotonic() + float(self.timeout or 30.0)
+        with contextlib.suppress(Exception):
+            self.rfile.close()
+        self.rfile = io.BufferedReader(_DeadlineReader(self.connection, deadline))
 
     def log_message(self, *args: Any) -> None:
         return None
@@ -252,7 +295,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             body = json.loads(raw.decode("utf-8"))
         except Exception as exc:
-            state.note_error(f"invalid json: {exc}")
+            state.note_error(f"invalid json: {type(exc).__name__}")
             self._send_json(400, {"error": f"invalid JSON: {exc}"})
             return
         if not isinstance(body, dict):
@@ -279,7 +322,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             vectors = state.encode(texts)
         except Exception as exc:
-            state.note_error(f"encode failed: {exc}")
+            state.note_error(f"encode failed: {type(exc).__name__}")
             self._send_json(500, {"error": f"encode failed: {exc}"})
             return
         dim = len(vectors[0]) if vectors else state.dim
