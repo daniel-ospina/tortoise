@@ -13001,12 +13001,12 @@ class FalkorProjection(
                         for x in raw_lbls
                         if isinstance(x, (str, int, float, bool)) and str(x).strip()
                     ]
+                _rt_cid = cid
                 if elbl == "Point" and isinstance(eid, str) and isinstance(cid, str) and lbls:
                     # Resolve through the supersede chain using the vocabulary
                     # AS OF this seq (mirroring `_fold_entity_tagged`), and
                     # snapshot the meta here so a later ConceptUpdated /
                     # supersession cannot leak backwards into this hint.
-                    _rt_cid = cid
                     _rt_seen = {_rt_cid}
                     for _ in range(10):
                         _rt_meta = concepts_meta.get(_rt_cid)
@@ -13029,21 +13029,21 @@ class FalkorProjection(
                     if isinstance(elbl, str) and isinstance(eid, str)
                     else None
                 )
-                if _ent_key is not None and isinstance(cid, str) and cid:
-                    _entity_tag_cids.setdefault(_ent_key, set()).add(cid)
+                if _ent_key is not None and isinstance(_rt_cid, str) and _rt_cid:
+                    _entity_tag_cids.setdefault(_ent_key, set()).add(_rt_cid)
                 # Mirror the fold's reconciliation: an `EntityTagged` resolving a
                 # label to a REAL Concept deletes the speculative deterministic
                 # placeholder an earlier point tag minted — ONLY under the fold's
                 # full orphan predicate (runtime, live, not superseded, no alt
                 # labels/definition/scopeNote, no catalogue edge, and no other
                 # entity still TAGGED to it).
-                if isinstance(cid, str) and lbls:
+                if isinstance(_rt_cid, str) and _rt_cid and lbls:
                     for lbl in lbls:
                         _nlbl = normalize_tag_name(lbl)
                         if not _nlbl:
                             continue
                         _det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, _nlbl)
-                        if not _det_cid or _det_cid == cid:
+                        if not _det_cid or _det_cid == _rt_cid:
                             continue
                         _det_meta = concepts_meta.get(_det_cid)
                         if _det_meta is None:
@@ -20797,6 +20797,7 @@ class FalkorProjection(
         _concept_present_from: dict[str, int] = {}
         _concept_created_seq: dict[str, int] = {}
         _first_supersede_seq: dict[str, int] = {}
+        _supersede_steps: dict[str, list[tuple[int, str]]] = {}
         for _sseq, _sraw in enumerate(events):
             if not isinstance(_sraw, dict):
                 continue
@@ -20812,6 +20813,30 @@ class FalkorProjection(
                 _prev = _first_supersede_seq.get(_sid)
                 if _prev is None or _sseq < _prev:
                     _first_supersede_seq[_sid] = _sseq
+                _sup_by = (
+                    _sev.get("superseded_by") or _sev.get("supersededBy")
+                    or _sev.get("merged_into") or _sev.get("mergedInto")
+                )
+                if isinstance(_sup_by, str) and _sup_by:
+                    _supersede_steps.setdefault(_sid, []).append(
+                        (_sseq, _sup_by))
+
+        def _resolve_concept_as_of(_cid, _asof_seq):
+            _cur = _cid
+            _seen = {_cur}
+            for _ in range(10):
+                _steps = _supersede_steps.get(_cur)
+                if not _steps:
+                    break
+                _eligible = [s for s in _steps if s[0] <= _asof_seq]
+                if not _eligible:
+                    break
+                _sup = max(_eligible)[1]
+                if _sup in _seen:
+                    break
+                _seen.add(_sup)
+                _cur = _sup
+            return _cur
 
         def _note_concept_present(_pcid, _pseq: int) -> None:
             if (isinstance(_pcid, str) and _pcid
@@ -21106,7 +21131,8 @@ class FalkorProjection(
             if _inv is not None:
                 _inv()
 
-        def _sim_reconcile_labels(_elbl, _eid, _lbls, _event_seq=None) -> None:
+        def _sim_reconcile_labels(
+                _elbl, _eid, _lbls, _event_seq=None, _resolved_cid=None) -> None:
             from tortoise.concept_cache import (
                 DEFAULT_TOPIC_SCHEME_SLUG,
             )
@@ -21117,7 +21143,7 @@ class FalkorProjection(
                 if not _n:
                     continue
                 _det = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, _n)
-                if not _det:
+                if not _det or _det == _resolved_cid:
                     continue
                 if (_elbl, _eid, _det) not in _sim_tagged_edges:
                     continue
@@ -21133,11 +21159,19 @@ class FalkorProjection(
                 # for a LATER supersede seq, which made the graph fold's own
                 # reconciliation query skip it. Remove this entity's TAGGED
                 # edge and delete it under the as-of-seq live predicate.
-                self.g.query(
-                    "MATCH (e)-[r:TAGGED]->(d:Concept {id:$det}) "
-                    "WHERE e.id=$eid DELETE r",
-                    params={"eid": _eid, "det": _det},
-                )
+                if (isinstance(_elbl, str)
+                        and _elbl in _CANONICAL_ENTITY_LABELS):
+                    self.g.query(
+                        f"MATCH (e:{_elbl} {{id:$eid}})-"
+                        "[r:TAGGED]->(d:Concept {id:$det}) DELETE r",
+                        params={"eid": _eid, "det": _det},
+                    )
+                else:
+                    self.g.query(
+                        "MATCH (e)-[r:TAGGED]->(d:Concept {id:$det}) "
+                        "WHERE e.id=$eid DELETE r",
+                        params={"eid": _eid, "det": _det},
+                    )
                 if not any(e[2] == _det for e in _sim_tagged_edges):
                     _delete_orphan_placeholder(_det, treat_live=True)
                 else:
@@ -21290,6 +21324,10 @@ class FalkorProjection(
                           or _tev.get("id"))
                 _cid_t = _tev.get("concept_id") or _tev.get("conceptId")
                 _lbls_t = _tag_labels_of(_tev)
+                _resolved_cid_t = (
+                    _resolve_concept_as_of(_cid_t, _seq)
+                    if isinstance(_cid_t, str) and _cid_t else None
+                )
                 if _tm == 0 and _tr == "absent":
                     _target_exists = False
                     if isinstance(_cid_t, str) and _cid_t:
@@ -21300,15 +21338,16 @@ class FalkorProjection(
                     if (_target_exists and isinstance(_elbl_t, str)
                             and isinstance(_eid_t, str)):
                         _sim_reconcile_labels(
-                            _elbl_t, _eid_t, _lbls_t, _seq)
+                            _elbl_t, _eid_t, _lbls_t, _seq, _resolved_cid_t)
                     else:
                         _deferred_skos_tags.append((_seq, _kind, _tev))
                         if _sk_key is not None:
                             _pending_skos_entities.add(_sk_key)
                 elif (isinstance(_elbl_t, str) and isinstance(_eid_t, str)
                         and isinstance(_cid_t, str) and _cid_t):
-                    _sim_tagged_edges.add((_elbl_t, _eid_t, _cid_t))
-                    _sim_reconcile_labels(_elbl_t, _eid_t, _lbls_t, _seq)
+                    _sim_tagged_edges.add((_elbl_t, _eid_t, _resolved_cid_t))
+                    _sim_reconcile_labels(
+                        _elbl_t, _eid_t, _lbls_t, _seq, _resolved_cid_t)
             elif _kind == "untag":
                 _elbl_u = _tev.get("entity_label") or _tev.get("entityLabel")
                 _eid_u = (_tev.get("entity_id") or _tev.get("entityId")
