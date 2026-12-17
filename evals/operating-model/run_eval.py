@@ -1,0 +1,446 @@
+"""Runner for the operating-model eval (#15521).
+
+Tier 0 (deterministic, 0 LLM calls, PR-CI safe):
+    uv run python evals/operating-model/run_eval.py --tier 0 --json
+
+Tier 2 (live, NEVER auto-run in PR CI — gated behind the eval-keys wrapper):
+    tools/run-with-eval-keys.sh python3 evals/operating-model/run_eval.py \
+        --tier 2 --mode extractor --k 3 --json
+
+    tools/run-with-eval-keys.sh python3 evals/operating-model/run_eval.py \
+        --tier 2 --mode mcp-agent --k 3 --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import math
+import os
+import shlex
+import statistics
+import subprocess
+import sys
+import tempfile
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+FIXTURES = HERE / "fixtures"
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import grader  # noqa: E402
+
+PASS_THRESHOLD = 0.80
+_DASHBOARD_URL_DEFAULT = "https://app.premiselabs.co"
+_MANAGED_KEYS = ("OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "VENICE_API_KEY")
+
+
+def make_sdk_factory():
+    """Return a factory creating an isolated TortoiseSDK per call.
+
+    Embedded: a fresh temp DB file. Under TORTOISE_DB_URI (test_lane.py, the
+    docker lane): a unique per-call namespace, matching tests/conftest.py's
+    sdk_factory seam so graphs do not collide across lanes.
+    """
+    from tortoise.config import is_db_uri
+    from tortoise.sdk import TortoiseSDK
+
+    tmpdir = tempfile.mkdtemp(prefix="operating-model-eval-")
+
+    def factory() -> Any:
+        uri = os.environ.get("TORTOISE_DB_URI")
+        if is_db_uri(uri):
+            return TortoiseSDK(
+                os.path.join(tmpdir, f"uri-{uuid.uuid4().hex}.db"),
+                namespace=f"test_suite_{os.urandom(4).hex()}",
+            )
+        return TortoiseSDK(
+            os.path.join(tmpdir, f"operating-model-{uuid.uuid4().hex}.db"),
+            namespace=f"operating_model_{os.urandom(4).hex()}",
+        )
+
+    return factory
+
+
+def seed_scripted(sdk: Any, script: dict[str, Any]) -> dict[str, str]:
+    """Write a scripted fixture through the REAL SDK and return key -> node id."""
+    ids: dict[str, str] = {}
+    for node in script["nodes"]:
+        etype = node["type"]
+        name = node["name"]
+        kind = node.get("kind")
+        if etype == "object":
+            res = sdk.create_entity("object", name, objectKind=kind)
+        elif etype == "subject":
+            res = sdk.create_entity("subject", name, subjectKind=kind)
+        elif etype == "event":
+            res = sdk.create_entity("event", name, eventKind=kind)
+        elif etype == "point":
+            res = sdk.create_entity("point", name, pointKind=kind or "statement")
+        else:
+            raise ValueError(f"unknown scripted node type: {etype!r}")
+        ids[node["key"]] = res["node"]["id"]
+    for edge in script.get("edges", []):
+        kwargs: dict[str, Any] = {}
+        if edge.get("direction"):
+            kwargs["direction"] = edge["direction"]
+        result = sdk.link_entities(
+            edge["predicate"], ids[edge["from"]], ids[edge["to"]], **kwargs
+        )
+        if isinstance(result, dict) and result.get("error"):
+            raise RuntimeError(f"scripted edge failed: {edge}: {result}")
+
+    # Preserve any scripted nodes not in expected entities as noise.
+    return ids
+
+
+def collect_mcp_observations(
+    sdk: Any,
+    spec: dict[str, Any],
+    matched: dict[str, dict[str, Any] | None],
+) -> list[dict[str, Any]]:
+    """Call the real MCP enrichment path for the configured fixture entities."""
+    from tortoise import mcp_auth, mcp_server
+
+    saved_sdk = getattr(mcp_server, "sdk", None)
+    saved_cached = getattr(mcp_server, "_sdk", None)
+    saved_dashboard = os.environ.get("TORTOISE_DASHBOARD_URL")
+    tokens = [
+        (mcp_auth._transport_mode, mcp_auth._transport_mode.set("stdio")),
+        (mcp_auth._current_org_id, mcp_auth._current_org_id.set(None)),
+        (mcp_auth._current_graph_id, mcp_auth._current_graph_id.set(None)),
+        (mcp_auth._current_graph_namespace, mcp_auth._current_graph_namespace.set(None)),
+    ]
+    mcp_server.sdk = sdk
+    mcp_server._sdk = sdk
+    os.environ["TORTOISE_DASHBOARD_URL"] = _DASHBOARD_URL_DEFAULT
+    observations: list[dict[str, Any]] = []
+
+    async def _call(tool: str, arguments: dict[str, Any]) -> Any:
+        return await mcp_server._wrapped_call_tool(tool, arguments)
+
+    try:
+        for call in spec.get("mcp_calls", []):
+            node = matched.get(call["entity"])
+            if node is None:
+                observations.append({
+                    "tool": call["tool"],
+                    "expected_entity": call["entity"],
+                    "expected_route": call["route"],
+                    "expected_entity_id": None,
+                    "workspace_url": None,
+                })
+                continue
+            res = asyncio.run(_call(call["tool"], {"id": node["id"], "type": "entity"}))
+            payload = getattr(res, "structured_content", None)
+            if not isinstance(payload, dict):
+                content = getattr(res, "content", None) or []
+                if content and getattr(content[0], "type", None) == "text":
+                    try:
+                        parsed = json.loads(content[0].text)
+                        if isinstance(parsed, dict):
+                            payload = parsed
+                    except Exception:
+                        payload = None
+            workspace_url = payload.get("workspace_url") if isinstance(payload, dict) else None
+            observations.append({
+                "tool": call["tool"],
+                "expected_entity": call["entity"],
+                "expected_route": call["route"],
+                "expected_entity_id": node["id"],
+                "workspace_url": workspace_url,
+            })
+    finally:
+        for var, token in reversed(tokens):
+            with contextlib.suppress(Exception):
+                var.reset(token)
+        mcp_server.sdk = saved_sdk
+        mcp_server._sdk = saved_cached
+        if saved_dashboard is None:
+            os.environ.pop("TORTOISE_DASHBOARD_URL", None)
+        else:
+            os.environ["TORTOISE_DASHBOARD_URL"] = saved_dashboard
+    return observations
+
+
+def _evaluate_positive(sdk: Any, spec: dict[str, Any]) -> dict[str, Any]:
+    matched = grader.match_entities(grader.read_graph(sdk)["nodes"], spec)
+    observations = collect_mcp_observations(sdk, spec, matched)
+    return grader.grade_positive(sdk, spec, mcp_observations=observations)
+
+
+def run_tier0(
+    spec: dict[str, Any] | None = None,
+    *,
+    sdk_factory: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Deterministic scripted Tier-0 run against real SDK + MCP + projections."""
+    spec = spec or grader.load_spec()
+    factory = sdk_factory or make_sdk_factory()
+    positive_script = json.loads((FIXTURES / "scripted_positive.json").read_text())
+    negative_script = json.loads((FIXTURES / "scripted_negative.json").read_text())
+
+    sdk = factory()
+    try:
+        seed_scripted(sdk, positive_script)
+        positive = _evaluate_positive(sdk, spec)
+    finally:
+        sdk.close()
+
+    sdk = factory()
+    try:
+        seed_scripted(sdk, negative_script)
+        negative = grader.grade_negative(sdk, spec)
+    finally:
+        sdk.close()
+
+    return {
+        "tier": 0,
+        "llm_calls": 0,
+        "positive": positive,
+        "negative_control": negative,
+        "passed": bool(positive["passed"] and negative["passed"]),
+    }
+
+
+def _provider_key_present() -> bool:
+    return any(os.environ.get(key, "").strip() for key in _MANAGED_KEYS)
+
+
+def _refuse_unkeyed_tier2() -> None:
+    print(
+        "Tier-2 live eval refused: no provider key in the environment. "
+        "Run it through the eval-key wrapper so the key source is declared, e.g.\n"
+        "  tools/run-with-eval-keys.sh python3 evals/operating-model/run_eval.py "
+        "--tier 2 --mode extractor --k 3",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
+def _pass_at_k(n: int, c: int, k: int) -> float:
+    if k <= 0:
+        return 0.0
+    if n - c < k:
+        return 1.0
+    return 1.0 - math.comb(n - c, k) / math.comb(n, k)
+
+
+def _summarise_runs(runs: list[dict[str, Any]], k: int) -> dict[str, Any]:
+    scores = [float(r.get("positive", {}).get("overall", 0.0)) for r in runs]
+    passed = [
+        1 if (r.get("passed") and (r.get("negative_control") or {}).get("passed", True)) else 0
+        for r in runs
+    ]
+    n, c = len(runs), sum(passed)
+    return {
+        "n": n,
+        "k": k,
+        "passes": c,
+        "pass_rate": round(c / n, 4) if n else 0.0,
+        "pass_at_k": round(_pass_at_k(n, c, min(k, n)) if n else 0.0, 4),
+        "mean_score": round(statistics.fmean(scores), 4) if scores else 0.0,
+        "variance": round(statistics.pvariance(scores), 6) if len(scores) > 1 else 0.0,
+        "stdev": round(statistics.pstdev(scores), 4) if len(scores) > 1 else 0.0,
+        "scores": scores,
+        "runs": runs,
+    }
+
+
+def _run_extractor_once(sdk: Any, narrative: str, label: str) -> Any:
+    now = datetime.now(UTC).isoformat()
+    extracted, meta = sdk._extract_session_v2(
+        [{"role": "user", "content": narrative}],
+        f"operating-model-{label}-{uuid.uuid4().hex[:8]}",
+        now,
+        extract_mode="document",
+    )
+    return {"extracted": extracted, "meta": meta}
+
+
+def run_tier2_extractor(
+    spec: dict[str, Any],
+    *,
+    k: int = 3,
+    sdk_factory: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    _refuse_unkeyed_tier2()
+    factory = sdk_factory or make_sdk_factory()
+    positive_narrative = (FIXTURES / "positive_narrative.txt").read_text()
+    negative_narrative = (FIXTURES / "negative_control.txt").read_text()
+    runs: list[dict[str, Any]] = []
+    for idx in range(k):
+        sdk = factory()
+        try:
+            meta = _run_extractor_once(sdk, positive_narrative, f"pos-{idx}")
+            positive = _evaluate_positive(sdk, spec)
+        finally:
+            sdk.close()
+        sdk = factory()
+        try:
+            _run_extractor_once(sdk, negative_narrative, f"neg-{idx}")
+            negative = grader.grade_negative(sdk, spec)
+        finally:
+            sdk.close()
+        runs.append({
+            "run": idx,
+            "positive": positive,
+            "negative_control": negative,
+            "passed": bool(positive["passed"] and negative["passed"]),
+            "extractor_meta": {
+                "errors": (meta.get("meta") or {}).get("errors", []),
+                "warnings": (meta.get("meta") or {}).get("warnings", []),
+            },
+        })
+    return {
+        "tier": 2,
+        "mode": "extractor",
+        "summary": _summarise_runs(runs, k),
+    }
+
+
+def run_tier2_mcp_agent(
+    spec: dict[str, Any],
+    *,
+    k: int = 3,
+    agent_cmd: str | None = None,
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    """Live MCP-only agent mode.
+
+    Spawns an agent command with the narrative and a bare instruction to use
+    only the Tortoise MCP tools, then grades the graph it populated. The graph
+    target is the ambient TORTOISE_DB_URI/--db, or a fresh embedded DB path
+    handed to the child via TORTOISE_DB_PATH so the child's tortoise MCP server
+    writes the graph this runner opens for grading.
+    """
+    _refuse_unkeyed_tier2()
+    cmd = agent_cmd or os.environ.get("OPERATING_MODEL_MCP_AGENT_CMD") or "pi -p --no-session"
+    positive_narrative = (FIXTURES / "positive_narrative.txt").read_text()
+    negative_narrative = (FIXTURES / "negative_control.txt").read_text()
+    runs: list[dict[str, Any]] = []
+    tmpdir = tempfile.mkdtemp(prefix="operating-model-agent-")
+
+    from tortoise.sdk import TortoiseSDK
+
+    # Each repeat runs both positive and negative narratives on isolated graphs.
+    for rep in range(k):
+        run_rows = {}
+        for label, narrative in (("pos", positive_narrative), ("neg", negative_narrative)):
+            target_path = db_path or os.path.join(tmpdir, f"{label}-{rep}-{uuid.uuid4().hex}.db")
+            prompt = (
+                "You are graded on the GRAPH you leave behind. Use ONLY the Tortoise MCP "
+                "tools (tortoise_*); do not use any skill or external notes. Write the business "
+                "entities as typed Objects/Events and connect them with declared relations.\n\n"
+                + narrative
+            )
+            env = dict(os.environ)
+            if not db_path and not os.environ.get("TORTOISE_DB_URI"):
+                env["TORTOISE_DB_PATH"] = target_path
+            proc = subprocess.run(
+                [*shlex.split(cmd), prompt],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=1800,
+            )
+            sdk = TortoiseSDK(target_path, namespace=os.environ.get("OPERATING_MODEL_AGENT_NAMESPACE"))
+            try:
+                if proc.returncode != 0:
+                    result = {
+                        "mode": "positive" if label == "pos" else "negative_control",
+                        "overall": 0.0,
+                        "passed": False,
+                        "error": f"agent exit {proc.returncode}: {proc.stderr[-400:]}",
+                    }
+                elif label == "pos":
+                    result = _evaluate_positive(sdk, spec)
+                else:
+                    result = grader.grade_negative(sdk, spec)
+            finally:
+                sdk.close()
+            run_rows[label] = result
+        runs.append({
+            "run": rep,
+            "positive": run_rows["pos"],
+            "negative_control": run_rows["neg"],
+            "passed": bool(run_rows["pos"].get("passed") and run_rows["neg"].get("passed")),
+        })
+    return {
+        "tier": 2,
+        "mode": "mcp-agent",
+        "summary": _summarise_runs(runs, k),
+    }
+
+
+def _render_human(report: dict[str, Any]) -> str:
+    lines: list[str] = []
+    if report.get("tier") == 0:
+        pos = report["positive"]
+        neg = report["negative_control"]
+        lines.append(f"operating-model Tier-0  passed={report['passed']}  (0 LLM calls)")
+        lines.append(f"  positive overall={pos['overall']}  scores={json.dumps(pos['scores'])}")
+        lines.append(
+            f"  bridges passed={sum(1 for b in pos['details']['bridges'] if b['passed'])}"
+            f"/{len(pos['details']['bridges'])}  query_found={pos['details']['query']['answer']['found']}"
+        )
+        lines.append(
+            f"  negative abstention={neg['abstention']}  spine_entities={neg['spine_entity_count']}"
+        )
+    else:
+        summary = report["summary"]
+        lines.append(
+            f"operating-model Tier-2 mode={report['mode']} k={summary['k']} "
+            f"pass@{summary['k']}={summary['pass_at_k']} mean={summary['mean_score']} "
+            f"stdev={summary['stdev']} passes={summary['passes']}/{summary['n']}"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tier", type=int, choices=(0, 2), default=0)
+    parser.add_argument("--mode", choices=("scripted", "extractor", "mcp-agent"))
+    parser.add_argument("--k", type=int, default=None)
+    parser.add_argument("--spec", type=Path, default=None)
+    parser.add_argument("--db", default=None, help="embedded DB path (tier-2 mcp-agent target)")
+    parser.add_argument("--agent-cmd", default=None, help="agent command (tier-2 mcp-agent)")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    spec = grader.load_spec(args.spec)
+    if args.tier == 0:
+        report = run_tier0(spec)
+    else:
+        mode = args.mode or "extractor"
+        if mode == "scripted":
+            parser.error("--tier 2 needs --mode extractor or --mode mcp-agent")
+        k = args.k if args.k is not None else 3
+        if k < 1:
+            parser.error("--k must be >= 1")
+        if mode == "extractor":
+            report = run_tier2_extractor(spec, k=k)
+        else:
+            report = run_tier2_mcp_agent(
+                spec, k=k, agent_cmd=args.agent_cmd, db_path=args.db
+            )
+    if args.json:
+        print(json.dumps(report, indent=2, default=str))
+    else:
+        print(_render_human(report))
+    if args.tier == 0:
+        return 0 if report["passed"] else 1
+    summary = report["summary"]
+    return 0 if summary["passes"] > 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
