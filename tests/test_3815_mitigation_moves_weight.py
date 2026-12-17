@@ -11,7 +11,7 @@ gate is defeated by code that changes nothing observable.
 This module asserts the **resolved behaviour** instead. The mitigation's effect
 is an EP-weight delta on the operator it is attached to:
 
-    w_eff = w * (1 - strength)        # ontology §3.1; tortoise/weights.py
+    w_eff = w * prod(M ** eps)        # v3.47 P14; tortoise/weights.py
 
 Every assertion below therefore reads an observable the propagation path
 PRODUCES: the tuple ``TortoiseEP._affected_factors`` returns (the same list
@@ -512,7 +512,7 @@ class TestRetractionStopsTheDampener:
 
     The dampener is read from ``(op)-[:mitigated_by]->(m)``. Until #9962 that
     read had **no status predicate**, so ``retract_point(m)`` changed the node
-    and nothing else: the operator kept ``w_eff = w * (1 - strength)`` and only
+    and nothing else: the operator kept its mitigation modulator and only
     ``delete_point`` — the tool the terminal-state contract says NOT to use —
     restored the weight. A retracted mitigation that keeps dampening is worse
     than a missing one: the graph reports a confidence nobody can justify and
