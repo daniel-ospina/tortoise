@@ -64,26 +64,44 @@ def record_only_relink(monkeypatch):
     answer PARTIAL (the rows are still carried, the whole transcript is not).
     """
     org = f"test-1843-relink-{uuid.uuid4().hex[:10]}"
+    graph = "g_18430000abcdef01"
     state = {"answered": True, "mark": 0,
-             "text": "[user] ship github.com/test/repo/issues/42 today"}
+             "text": "[user] ship github.com/test/repo/issues/42 today",
+             "org": org, "graph": graph,
+             "record_reads": 0, "holds_turns_tenants": []}
 
-    monkeypatch.setattr(
-        ha, "_org_default_graph",
-        lambda org_id: (None, "g_18430000abcdef01"))
-    monkeypatch.setattr(
-        _record_writer, "record_holds_turns",
-        lambda *, journal_configured, durable=True, tenant=None,
-               consult_breaker=True: True)
+    monkeypatch.setattr(ha, "_org_default_graph",
+                        lambda org_id: (None, graph))
+
+    def _fake_holds_turns(*, journal_configured, durable=True, tenant=None,
+                          consult_breaker=True):
+        # The relink asks the ONE declaration the READ doors ask, with the
+        # tenant it resolved for this org and the breaker NOT consulted (a
+        # reader must not inherit a write-side breaker state).
+        assert consult_breaker is False, (
+            "a reader asks record_holds_turns with consult_breaker=False")
+        state["holds_turns_tenants"].append(tenant)
+        return True
+
+    monkeypatch.setattr(_record_writer, "record_holds_turns",
+                        _fake_holds_turns)
     monkeypatch.setattr(ha, "_open_record", lambda: _DummyConn())
 
     def _fake_session_turns(conn, *, org_id, graph_id, session_id,
                             turn_max_index=None):
+        # The read must be scoped to the resolved record tenant, or the record
+        # row-level security returns zero rows (the #10000 review P0-1).
+        assert (org_id, graph_id) == (state["org"], state["graph"]), (
+            f"the relink must scope the record read to the resolved tenant "
+            f"({state['org']!r}, {state['graph']!r}), got ({org_id!r}, "
+            f"{graph_id!r})")
         # The relink must hand the record read the `:Session`'s own mark —
         # inclusive, so a one-turn session (index 0) reads 0 here.
         assert turn_max_index == state["mark"], (
             f"the relink must read the `:Session` turn_max_index "
             f"({state['mark']!r} for this fixture's session), got "
             f"{turn_max_index!r}")
+        state["record_reads"] += 1
         turn = _record_read.Turn(
             turn_id=f"{session_id}_t{state['mark']}",
             index=state["mark"], content=state["text"])
@@ -237,13 +255,19 @@ def test_single_tenant_env_tenant_arms_the_record_read(record_only_relink,
     Mutation that reddens this: gating `_record_armed` on `tenant is not None`
     alone (reading only `_org_default_graph`) — the record_only session then
     never links."""
-    org, _state = record_only_relink
+    org, state = record_only_relink
     monkeypatch.setattr(ha, "_org_default_graph", lambda org_id: (None, None))
     monkeypatch.setattr(_record_writer, "record_tenant",
                         lambda: (org, "g_18430000abcdef01"))
     sdk, proj = _record_only_session(org)
     try:
         ha._relink_sessions_after_index(org)
+
+        assert state["record_reads"] == 1, (
+            "the env-armed single-tenant lane must read the record once")
+        assert state["holds_turns_tenants"] == [
+            (org, "g_18430000abcdef01")], (
+            "record_holds_turns must be asked with the env-resolved tenant")
 
         edges = proj.g.ro_query(
             "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
@@ -322,6 +346,8 @@ def test_record_text_supersedes_a_stale_graph_turn(record_only_relink):
 
         ha._relink_sessions_after_index(org)
 
+        assert state["record_reads"] == 1, (
+            "the record must be read even though the graph turns cover 0..mark")
         linked = sorted(row[0] for row in proj.g.ro_query(
             "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
             "RETURN o.name").result_set)
