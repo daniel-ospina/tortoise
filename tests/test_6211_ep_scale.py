@@ -193,6 +193,11 @@ def test_a_timed_out_hop_at_scale_names_the_real_frontier(scale_graph):
                 raise _re.ResponseError("Query timed out")
             return self._real.query(cypher, *args, **kwargs)
 
+        def ro_query(self, cypher, *args, **kwargs):
+            if "RETURN DISTINCT n.id, m.id" in cypher:
+                raise _re.ResponseError("Query timed out")
+            return self._real.ro_query(cypher, *args, **kwargs)
+
     ep = TortoiseEP(types.SimpleNamespace(g=_TimeoutGraph(scale_graph._get_proj().g)))
     with pytest.raises(EPSubgraphHopError) as excinfo:
         ep._affected_claims([anchor], 2)
