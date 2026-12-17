@@ -12756,11 +12756,15 @@ class FalkorProjection(
 
         concepts_meta: dict[str, dict] = {}
         _speculative_placeholders: set[str] = set()
+        _concept_has_catalogue_edge: set[str] = set()
+        _point_tag_cids: dict[str, set[str]] = {}
+        _entity_tag_cids: dict[tuple, set[str]] = {}
         raw_tagged: list[tuple[int, str, str, str]] = []
         raw_point_tags: list[tuple[int, str, str, ConceptRecord]] = []
         _hint_types = frozenset({
             "ConceptSchemeUpserted", "ConceptCreated", "ConceptUpdated",
-            "ConceptSuperseded", "EntityTagged", "PointAdded", "PointRevised",
+            "ConceptSuperseded", "ConceptLinked", "EntityTagged",
+            "EntityUntagged", "PointAdded", "PointRevised",
             "PointPromoted", "OperatorAdded", "OperatorPromoted",
         })
 
@@ -12858,6 +12862,8 @@ class FalkorProjection(
                         "status": ev.get("status") or "live",
                         "origin": ev.get("origin") or "runtime",
                         "superseded_by": ev.get("superseded_by") or ev.get("supersededBy"),
+                        "definition": ev.get("definition"),
+                        "scope_note": ev.get("scope_note") or ev.get("scopeNote"),
                     }
                     # A real ConceptCreated owns the id — no longer speculative.
                     _speculative_placeholders.discard(cid)
@@ -12877,6 +12883,10 @@ class FalkorProjection(
                         meta["status"] = ev["status"]
                     if ev.get("superseded_by") or ev.get("supersededBy"):
                         meta["superseded_by"] = ev.get("superseded_by") or ev.get("supersededBy")
+                    if "definition" in ev:
+                        meta["definition"] = ev.get("definition")
+                    if "scope_note" in ev or "scopeNote" in ev:
+                        meta["scope_note"] = ev.get("scope_note") or ev.get("scopeNote")
             elif t == "ConceptSuperseded":
                 cid = ev.get("id")
                 if isinstance(cid, str) and cid in concepts_meta:
@@ -12901,6 +12911,14 @@ class FalkorProjection(
                                     seen.add(norm)
                                     merged.append(lbl)
                             tgt["alt_labels"] = tuple(merged)
+            elif t == "ConceptLinked":
+                _lsrc = ev.get("src_id") or ev.get("srcId") or ev.get("src")
+                _ltgt = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
+                _lrel = ev.get("rel_type") or ev.get("relType") or ev.get("edge_type")
+                if _lrel in ("BROADER", "RELATED", "EXACT_MATCH"):
+                    for _ec in (_lsrc, _ltgt):
+                        if isinstance(_ec, str) and _ec:
+                            _concept_has_catalogue_edge.add(_ec)
             elif t == "EntityTagged":
                 elbl = ev.get("entity_label") or ev.get("entityLabel")
                 eid = ev.get("entity_id") or ev.get("entityId")
@@ -12921,12 +12939,19 @@ class FalkorProjection(
                 if elbl == "Point" and isinstance(eid, str) and isinstance(cid, str) and lbls:
                     for lbl in lbls:
                         raw_tagged.append((seq, eid, cid, lbl))
+                _ent_key = (
+                    (elbl, eid)
+                    if isinstance(elbl, str) and isinstance(eid, str)
+                    else None
+                )
+                if _ent_key is not None and isinstance(cid, str) and cid:
+                    _entity_tag_cids.setdefault(_ent_key, set()).add(cid)
                 # Mirror the fold's reconciliation: an `EntityTagged` resolving a
                 # label to a REAL Concept deletes the speculative deterministic
-                # placeholder an earlier point tag minted (orphan predicate:
-                # runtime origin, no alt labels, live, not superseded, and — the
-                # part this builder can track — minted by THIS builder, never a
-                # `ConceptCreated`), so later tag snapshots resolve to the target.
+                # placeholder an earlier point tag minted — ONLY under the fold's
+                # full orphan predicate (runtime, live, not superseded, no alt
+                # labels/definition/scopeNote, no catalogue edge, and no other
+                # entity still TAGGED to it).
                 if isinstance(cid, str) and lbls:
                     for lbl in lbls:
                         _nlbl = normalize_tag_name(lbl)
@@ -12941,12 +12966,37 @@ class FalkorProjection(
                         if _det_meta is None:
                             continue
                         if (
-                            (_det_meta.get("status") or "live") == "live"
+                            _det_meta.get("origin") == "runtime"
+                            and (_det_meta.get("status") or "live") == "live"
                             and not _det_meta.get("superseded_by")
                             and not _det_meta.get("alt_labels")
+                            and not _det_meta.get("definition")
+                            and not _det_meta.get("scope_note")
+                            and _det_cid not in _concept_has_catalogue_edge
                         ):
-                            concepts_meta.pop(_det_cid, None)
-                            _speculative_placeholders.discard(_det_cid)
+                            # The reconciliation removes THIS entity's edge to
+                            # the placeholder before checking for other holders.
+                            if _ent_key is not None:
+                                _entity_tag_cids.get(_ent_key, set()).discard(_det_cid)
+                                if elbl == "Point" and isinstance(eid, str):
+                                    _point_tag_cids.get(eid, set()).discard(_det_cid)
+                            _still_held = any(
+                                _det_cid in _s for _s in _point_tag_cids.values()
+                            ) or any(
+                                _det_cid in _s for _s in _entity_tag_cids.values()
+                            )
+                            if not _still_held:
+                                concepts_meta.pop(_det_cid, None)
+                                _speculative_placeholders.discard(_det_cid)
+            elif t == "EntityUntagged":
+                elbl = ev.get("entity_label") or ev.get("entityLabel")
+                eid = ev.get("entity_id") or ev.get("entityId")
+                cid = ev.get("concept_id") or ev.get("conceptId")
+                if (isinstance(cid, str) and cid
+                        and isinstance(elbl, str) and isinstance(eid, str)):
+                    _entity_tag_cids.get((elbl, eid), set()).discard(cid)
+                    if elbl == "Point":
+                        _point_tag_cids.get(eid, set()).discard(cid)
             elif t in (
                 "PointAdded", "PointRevised", "PointPromoted",
                 "OperatorAdded", "OperatorPromoted",
@@ -12959,6 +13009,7 @@ class FalkorProjection(
                 wrote_tags, stated_tags = _stated_tags(tag_payload)
                 if not (wrote_tags and isinstance(stated_tags, (list, tuple))):
                     continue
+                _resolved_point_cids: set[str] = set()
                 for tag in stated_tags:
                     if not isinstance(tag, (str, int, float, bool)):
                         continue
@@ -13001,9 +13052,13 @@ class FalkorProjection(
                             "status": "live",
                             "origin": "runtime",
                             "superseded_by": None,
+                            "definition": None,
+                            "scope_note": None,
                         })
                         _speculative_placeholders.add(cid_det)
                     raw_point_tags.append((seq, pid, pref_label, rec))
+                    _resolved_point_cids.add(rec.id)
+                _point_tag_cids[pid] = _resolved_point_cids
 
         hints: dict[str, list[tuple[int, str, Any]]] = {}
         for seq, eid, cid, lbl in raw_tagged:
@@ -20665,6 +20720,8 @@ class FalkorProjection(
         )
         _skos_timeline.sort(key=lambda item: (item[0], item[1]))
         _deferred_rebuild_links: list[dict] = []
+        _deferred_skos_tags: list[tuple[int, str, dict]] = []
+        _pending_skos_entities: set[tuple] = set()
         for _seq, _ord, _kind, _tev in _skos_timeline:
             if _kind == "point_tags":
                 _prev_in_replay = getattr(self, "_in_replay_log", False)
@@ -20698,8 +20755,22 @@ class FalkorProjection(
                     hard_delete_seqs, _eid, _elbl, _seq,
                 ):
                     continue
+                _sk_key = (_elbl, _eid)
+                if _sk_key in _pending_skos_entities:
+                    _deferred_skos_tags.append((_seq, _kind, _tev))
+                    continue
+                if _kind == "tag":
+                    _tag_cid = _tev.get("concept_id") or _tev.get("conceptId")
+                    if (isinstance(_tag_cid, str)
+                            and _concept_present_from.get(_tag_cid, -1) > _seq):
+                        _deferred_skos_tags.append((_seq, _kind, _tev))
+                        _pending_skos_entities.add(_sk_key)
+                        continue
             if _kind == "tag":
-                self._fold_entity_tagged(_tev)
+                _tm, _tr = self._fold_entity_tagged(_tev)
+                if _tm == 0 and _tr == "absent":
+                    _deferred_skos_tags.append((_seq, _kind, _tev))
+                    _pending_skos_entities.add((_elbl, _eid))
             elif _kind == "untag":
                 self._fold_entity_untagged(_tev)
             elif _kind in ("supersede", "supersede-miss"):
@@ -20740,6 +20811,15 @@ class FalkorProjection(
             except Exception:
                 logger.exception(
                     "rebuild_all: deferred ConceptLinked fold failed")
+        for _dtseq, _dtkind, _dtev in _deferred_skos_tags:
+            try:
+                if _dtkind == "tag":
+                    self._fold_entity_tagged(_dtev)
+                else:
+                    self._fold_entity_untagged(_dtev)
+            except Exception:
+                logger.exception(
+                    "rebuild_all: deferred %s fold failed", _dtkind)
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +
         # DirectEdgeRepoint descriptor replay — AFTER pass-2 rebuilt operator
