@@ -238,6 +238,7 @@ MIGRATIONS = [
     "20261216235959_record_skos_topics_backfill.sql",
     "20261217000000_record_session_delivery_binding.sql",
     "20261217010000_record_lexical_rls_search_rpc.sql",
+    "20261217030000_record_lifecycle_events_rls_rpc.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

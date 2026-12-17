@@ -72,7 +72,11 @@ class _TableCursor(_FakeCursor):
     def execute(self, sql, params=()):
         super().execute(sql, params)
         norm = " ".join(sql.split())
-        if "FROM public." in norm:
+        if "FROM public.record_lifecycle_events_for_batch" in norm:
+            # #16656: narrowed lifecycle reads route through the hardened
+            # SECURITY DEFINER RPC, not a `FROM public.<table>` query.
+            self._rows = list(self._conn.tables.get("journal_event", []))
+        elif "FROM public." in norm:
             table = norm.split("FROM public.", 1)[1].split(" ", 1)[0].strip()
             self._rows = list(self._conn.tables.get(table, []))
         return None
@@ -89,8 +93,14 @@ class _TableConn(_FakeConn):
         return _TableCursor(self)
 
     def table_statements(self):
-        return [(" ".join(s[0].split()).split("FROM public.", 1)[1].split(" ", 1)[0])
-                for s in self.row_statements()]
+        tables = []
+        for s in self.row_statements():
+            token = (" ".join(s[0].split())
+                     .split("FROM public.", 1)[1].split(" ", 1)[0])
+            if token.startswith("record_lifecycle_events_for_batch"):
+                continue
+            tables.append(token)
+        return tables
 
 
 class _UnionG:
@@ -237,8 +247,9 @@ def test_SDK_the_union_asks_each_labels_OWN_table_in_the_cache_order(armed):
     assert asked == ["point", "subject", "object"], (
         "the union must ask every served label's own table, in the cache "
         f"resolver's order — asked {conn.table_statements()}")
-    # The `journal_event` read is the `status` fold `read_node` applies to the
-    # label it HIT (`EVENT_STREAM_FOLDS`), not a fourth union branch.
+    # The lifecycle read (`journal_event` / `record_lifecycle_events_for_batch`)
+    # is the `status` fold `read_node` applies to the label it HIT
+    # (`EVENT_STREAM_FOLDS`), not a fourth union branch.
     assert conn.table_statements().count("object") == 1
 
 

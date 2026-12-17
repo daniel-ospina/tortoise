@@ -213,6 +213,7 @@ WHAT THIS MODULE DELIBERATELY IS NOT
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -3331,7 +3332,15 @@ _LIFECYCLE_EVENTS_SQL = (
 #: dropping it.
 _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
     _LIFECYCLE_EVENTS_SQL
-    + f" AND (({_PAYLOAD_EVENT} ->> 'object') = %s"
+    # The name/about/targetObjectId arms are `EventRecorded`-only, matching
+    # `_LIFECYCLE_EVENTS_FOR_BATCH_SQL` and the SECURITY DEFINER RPC (and their
+    # partial indexes, which are `WHERE event_type = 'EventRecorded'`). The
+    # other base event types are reached ONLY by the id coordinate below;
+    # without the event_type guard the single-row statement matched e.g. an
+    # `ObjectRegistered` by `about_entities` while the batch/RPC path did not,
+    # so a migrated and an unmigrated database answered differently.
+    + f" AND ((event_type = 'EventRecorded' AND ("
+      f"({_PAYLOAD_EVENT} ->> 'object') = %s"
       f" OR ({_PAYLOAD_EVENT} -> 'about_entities') @> to_jsonb(%s::text)"
       f" OR ({_PAYLOAD_EVENT} -> 'aboutEntities')  @> to_jsonb(%s::text)"
       # #16224: a connector event carries the stable Object id it targets
@@ -3340,7 +3349,7 @@ _LIFECYCLE_EVENTS_FOR_ONE_SQL = (
       # whose display name differs from the Object's current name is admitted
       # by THIS clause or it would be dropped here while the rebuild folds it
       # by id — the two-door disagreement this widening exists to prevent.
-      f" OR (({_PAYLOAD_EVENT} ->> 'targetObjectId') = %s)"
+      f" OR (({_PAYLOAD_EVENT} ->> 'targetObjectId') = %s)))"
       # #9974: a `restatus` names its target by ID, not by name, so the
       # single-row narrowing has to look at the second coordinate as well — a
       # name-only predicate would filter out the very record this widening
@@ -3416,6 +3425,101 @@ _LIFECYCLE_EVENTS_FOR_BATCH_SQL = (
       f"AND ({_PAYLOAD_EVENT} ->> 'id') = ANY(%s::text[])))"
 )
 
+#: #16656 — hardened SECURITY DEFINER batch lifecycle events RPC (`20261217030000`).
+#: Routes narrowed (`targets`/`target_ids` and single-row `target`/`target_id`)
+#: lifecycle reads through `public.record_lifecycle_events_for_batch(...)` so
+#: `tortoise_record_app` (`NOBYPASSRLS`) hits all five partial indexes on
+#: `public.journal_event` instead of full-scanning behind the non-LEAKPROOF
+#: jsonb RLS barrier. Tenant scope comes strictly from `app.current_org_id`
+#: (fail-closed 42501, zero `org_id` parameter).
+_LIFECYCLE_EVENTS_RPC_NAME = "record_lifecycle_events_for_batch"
+_LIFECYCLE_EVENTS_RPC_SQL = (
+    "SELECT seq, event_type, event_kind, object_name, target_object_id, "
+    "about_entities, about_entities_camel, label, node_id, "
+    "restatus_status, birth_status "
+    "FROM public.record_lifecycle_events_for_batch("
+    "%s::text, %s::text[], %s::text[], %s::integer)"
+)
+_LIFECYCLE_EVENTS_RPC_SAVEPOINT = "tortoise_lifecycle_events_rpc"
+
+
+def _is_lifecycle_rpc_missing_error(exc: BaseException) -> bool:
+    """True ONLY for PostgreSQL UndefinedFunction (42883) on the outer RPC call
+    (i.e. migration `20261217030000_record_lifecycle_events_rls_rpc.sql` is not
+    yet applied to this database).
+
+    Never returns True for 42501 (missing tenant GUC or missing EXECUTE grant),
+    or for a 42883 raised INSIDE the function body — psycopg2 reports that with
+    a `CONTEXT: PL/pgSQL function ...` line and a message that does not name
+    the outer function as missing. Those must fail closed rather than silently
+    falling back to the non-indexed direct query.
+    """
+    if getattr(exc, "pgcode", None) != "42883":
+        return False
+    missing_name = f"{_LIFECYCLE_EVENTS_RPC_NAME}("
+    diag = getattr(exc, "diag", None)
+    if diag is not None:
+        if getattr(diag, "context", None):
+            return False
+        primary = getattr(diag, "message_primary", None) or ""
+        return missing_name in primary and "does not exist" in primary
+    text = str(exc)
+    if "CONTEXT:" in text or "PL/pgSQL function" in text:
+        return False
+    return missing_name in text and "does not exist" in text
+
+
+def _query_lifecycle_rows_via_rpc(
+    cur: Any,
+    *,
+    graph_id: str,
+    names: list[str],
+    ids: list[str],
+    limit: int | None,
+    fallback_sql: str,
+    fallback_params: tuple[Any, ...],
+) -> list[dict[str, Any]]:
+    """Run the hardened lifecycle RPC with 42883-only migration-skew fallback.
+
+    Guards the RPC attempt with a SAVEPOINT when ``cur`` belongs to a
+    non-autocommit transaction so a 42883 fallback rolls back ONLY the failed
+    RPC call, preserving the caller's REPEATABLE READ snapshot, transaction-local
+    ``app.current_org_id`` GUC, and ``statement_timeout``. Never falls back on
+    42501 or any other error.
+    """
+    conn = getattr(cur, "connection", None)
+    use_savepoint = conn is not None and not bool(getattr(conn, "autocommit", False))
+    rpc_params: tuple[Any, ...] = (
+        graph_id, names, ids, None if limit is None else int(limit),
+    )
+    if use_savepoint:
+        cur.execute(f"SAVEPOINT {_LIFECYCLE_EVENTS_RPC_SAVEPOINT}")
+    try:
+        rows = _rows(cur, _LIFECYCLE_EVENTS_RPC_SQL, rpc_params)
+    except Exception as rpc_exc:
+        if not _is_lifecycle_rpc_missing_error(rpc_exc):
+            if use_savepoint:
+                with contextlib.suppress(Exception):
+                    cur.execute(
+                        f"ROLLBACK TO SAVEPOINT {_LIFECYCLE_EVENTS_RPC_SAVEPOINT}")
+                    cur.execute(
+                        f"RELEASE SAVEPOINT {_LIFECYCLE_EVENTS_RPC_SAVEPOINT}")
+            raise
+        if use_savepoint:
+            cur.execute(
+                f"ROLLBACK TO SAVEPOINT {_LIFECYCLE_EVENTS_RPC_SAVEPOINT}")
+            cur.execute(
+                f"RELEASE SAVEPOINT {_LIFECYCLE_EVENTS_RPC_SAVEPOINT}")
+        _logger.warning(
+            "record_lifecycle_events_for_batch RPC unavailable "
+            "(migration 20261217030000_record_lifecycle_events_rls_rpc.sql "
+            "not applied); falling back to direct RLS journal_event query"
+        )
+        return _rows(cur, fallback_sql, fallback_params)
+    if use_savepoint:
+        cur.execute(f"RELEASE SAVEPOINT {_LIFECYCLE_EVENTS_RPC_SAVEPOINT}")
+    return rows
+
 
 def _as_names(value: Any) -> tuple[str, ...]:
     """`about_entities`/`aboutEntities` as a tuple of names, whatever shape.
@@ -3448,20 +3552,26 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     target by id only).
 
     ``targets`` / ``target_ids`` are the BATCH spelling (#16472): a whole key
-    set's names and ids, folded in ONE read through
-    :data:`_LIFECYCLE_EVENTS_FOR_BATCH_SQL` instead of one
-    ``_LIFECYCLE_EVENTS_FOR_ONE_SQL`` round-trip per key. When either is given
-    they are deduped and filtered to non-empty strings; if the deduped set is
-    empty on BOTH axes the function returns ``()`` without touching the cursor
-    (an empty batch cannot name any event). The single-row ``target``/``target_id``
-    pair and the batch pair are mutually exclusive in practice — a caller passes
-    one or the other — and the batch arm takes precedence when ``targets`` or
-    ``target_ids`` is set.
+    set's names and ids in ONE read instead of one ``_LIFECYCLE_EVENTS_FOR_ONE_SQL``
+    round-trip per key. Both the batch and single-row narrowed reads route
+    through the hardened SECURITY DEFINER RPC
+    ``public.record_lifecycle_events_for_batch`` when migration
+    ``20261217030000_record_lifecycle_events_rls_rpc.sql`` is applied, falling
+    back to :data:`_LIFECYCLE_EVENTS_FOR_BATCH_SQL` /
+    :data:`_LIFECYCLE_EVENTS_FOR_ONE_SQL` ONLY on SQLSTATE ``42883`` naming the
+    RPC (migration skew). When either is given they are deduped and filtered to
+    non-empty strings; if the deduped set is empty on BOTH axes the function
+    returns ``()`` without touching the cursor (an empty batch cannot name any
+    event). The single-row ``target``/``target_id`` pair and the batch pair are
+    mutually exclusive in practice — a caller passes one or the other — and the
+    batch arm takes precedence when ``targets`` or ``target_ids`` is set.
 
     ``limit`` is a ROW bound for a caller that cannot afford the whole stream
     (`record_vector._folded_terminal_keys`, whose prefetch runs an uncancellable
     Python fold over every event it is handed). ``None`` — the DEFAULT, and every
-    pre-existing caller — reads the stream whole, byte-identically to before.
+    pre-existing caller — reads the stream whole. For the un-narrowed branch
+    that is byte-identical to before (same statement and params); narrowed
+    reads go through the RPC, with the direct statement as the 42883 fallback.
     ⚠️ A caller that passes one MUST handle
     :class:`LifecycleEventStreamTruncated`, which this function raises when the
     page came back FULL: a truncated stream folds to the WRONG answer — a
@@ -3472,9 +3582,12 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
     number of drops.
     """
     # ⛔the `LIMIT` is APPENDED, never substituted, and the params tuple is
-    # EXTENDED rather than rebuilt: with `limit=None` the statement and its
-    # parameters are byte-identical to what every pre-existing caller already
-    # sends, so this bound cannot change an unbounded read's plan or pin.
+    # EXTENDED rather than rebuilt: for the un-narrowed branch with `limit=None`
+    # the statement and its parameters are byte-identical to what every
+    # pre-existing caller already sends, so this bound cannot change an
+    # unbounded read's plan or pin. Narrowed (batch/single-row) reads route
+    # through the RPC, which takes the limit as its fourth argument; the direct
+    # statements remain the 42883 migration-skew fallback.
     tail = "" if limit is None else " LIMIT %s"
     if targets is not None or target_ids is not None:
         t_names = list(dict.fromkeys(
@@ -3491,18 +3604,49 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
         # cast, so a tuple would fail every batch read.
         # #16224: the SECOND `t_ids` bind serves the `targetObjectId` arm
         # (same stable-key coordinate as the id arm).
-        params = (org_id, graph_id, t_names, t_names, t_names, t_ids, t_ids)
-        sql = _LIFECYCLE_EVENTS_FOR_BATCH_SQL + " ORDER BY seq" + tail
+        fallback_params: tuple[Any, ...] = (
+            org_id, graph_id, t_names, t_names, t_names, t_ids, t_ids,
+        )
+        fallback_sql = _LIFECYCLE_EVENTS_FOR_BATCH_SQL + " ORDER BY seq" + tail
+        rows = _query_lifecycle_rows_via_rpc(
+            cur,
+            graph_id=graph_id,
+            names=t_names,
+            ids=t_ids,
+            limit=limit,
+            fallback_sql=fallback_sql,
+            fallback_params=(
+                fallback_params if limit is None
+                else (*fallback_params, int(limit))
+            ),
+        )
     elif target is None and target_id is None:
         params: tuple[Any, ...] = (org_id, graph_id)
         sql = _LIFECYCLE_EVENTS_SQL + " ORDER BY seq" + tail
+        rows = _rows(cur, sql, params if limit is None else (*params, int(limit)))
     else:
+        t_names = [target] if isinstance(target, str) and target else []
+        t_ids = [target_id] if isinstance(target_id, str) and target_id else []
+        if not t_names and not t_ids:
+            return ()
         # #16224: the trailing `target_id` bind serves the id clause AND the
         # targetObjectId clause (same stable key coordinate).
-        params = (org_id, graph_id, target, target, target, target_id,
-                  target_id)
-        sql = _LIFECYCLE_EVENTS_FOR_ONE_SQL + " ORDER BY seq" + tail
-    rows = _rows(cur, sql, params if limit is None else (*params, int(limit)))
+        fallback_params = (
+            org_id, graph_id, target, target, target, target_id, target_id,
+        )
+        fallback_sql = _LIFECYCLE_EVENTS_FOR_ONE_SQL + " ORDER BY seq" + tail
+        rows = _query_lifecycle_rows_via_rpc(
+            cur,
+            graph_id=graph_id,
+            names=t_names,
+            ids=t_ids,
+            limit=limit,
+            fallback_sql=fallback_sql,
+            fallback_params=(
+                fallback_params if limit is None
+                else (*fallback_params, int(limit))
+            ),
+        )
     # ⛔ THE TRUNCATION WITNESS IS TAKEN HERE, ON THE RAW ROWS, AND NOWHERE ELSE.
     # `_rows` already applied `LIMIT` to the ROWS; the loop below then DROPS the
     # rows it cannot parse. So a caller comparing `len(events) > budget` is
@@ -3628,16 +3772,14 @@ def read_lifecycle_events(conn: Any, *, org_id: str, graph_id: str,
     :func:`_lifecycle_events` for why the witness is the row count and not the
     number of events returned.
 
-    ⚠️ What that buys is bounded, and it is not "avoids a scan": the
-    single-row `target`/`target_id` predicate is on `payload` expressions
-    (`@>` / `= %s`) that the partial `journal_event` indexes
-    (`2026121603000{0,1}`) do NOT serve — those match only the BATCH form's
-    `= ANY(%s::text[])` / `?| %s::text[]` arms. The single-row narrowing
-    therefore filters rows AFTER the scope scan (over `idx_journal_event_node`,
-    keyed on the event's OWN subject, not on the Objects it names); it narrows
-    the Python fold, not the read. Worth saying plainly because the
-    cheaper-sounding claim invites the next reader to raise the single-row
-    `LIMIT` or drop the predicate believing either is an index win.
+    Since #16656, both batch (``targets``/``target_ids``) and single-row
+    (``target``/``target_id``) narrowed reads route through the hardened
+    ``SECURITY DEFINER`` RPC ``public.record_lifecycle_events_for_batch``
+    (migration ``20261217030000_record_lifecycle_events_rls_rpc.sql``), so
+    ``tortoise_record_app`` (``NOBYPASSRLS``) seeks all five partial
+    ``journal_event`` indexes instead of scanning behind the non-LEAKPROOF
+    jsonb RLS barrier; unmigrated databases fall back to the direct SQL on
+    SQLSTATE ``42883`` only.
     """
     cur = _rp.scope_connection(conn, org_id)
     return _lifecycle_events(cur, org_id=org_id, graph_id=graph_id,

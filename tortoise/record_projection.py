@@ -483,6 +483,13 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # Contributes no COLUMN or table; listed for the registry closure pinned by
     # `tests/test_9231_record_migrations_trigger.py`.
     "20261217010000_record_lexical_rls_search_rpc.sql",
+    # #16656 — partial `targetObjectId` index (`idx_journal_event_recorded_target_object_id`)
+    # plus hardened SECURITY DEFINER `record_lifecycle_events_for_batch` RPC so
+    # `tortoise_record_app` (NOBYPASSRLS) hits all five partial indexes on
+    # `public.journal_event` instead of full-scanning behind the non-LEAKPROOF
+    # jsonb RLS barrier. Contributes no COLUMN or table; listed for registry
+    # closure pinned by `tests/test_9231_record_migrations_trigger.py`.
+    "20261217030000_record_lifecycle_events_rls_rpc.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

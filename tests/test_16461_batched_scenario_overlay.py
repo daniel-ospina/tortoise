@@ -152,7 +152,7 @@ class _FakeRecordCur:
         elif "pg_roles" in norm or "bypassing" in norm:
             self._rows = [{"tenant": conn.tenant, "bypassing": False}]
             self._one = {"tenant": conn.tenant, "bypassing": False}
-        elif "journal_event" in norm:
+        elif "journal_event" in norm or "record_lifecycle_events_for_batch" in norm:
             conn.lifecycle_scans += 1
             self._rows = list(conn.lifecycle_rows)
             self._one = None

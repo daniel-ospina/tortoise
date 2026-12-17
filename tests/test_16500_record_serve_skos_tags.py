@@ -147,8 +147,14 @@ class _FakePgCur:
             return
 
         store.query_count += 1
-        org_id = str(params[0]) if len(params) >= 1 else ""
-        graph_id = str(params[1]) if len(params) >= 2 else ""
+        if "FROM public.record_lifecycle_events_for_batch" in sql:
+            # #16656: SECURITY DEFINER RPC has ZERO org_id param; tenant comes
+            # strictly from the transaction-local GUC (`self._conn.tenant_org_id`).
+            org_id = str(self._conn.tenant_org_id or "")
+            graph_id = str(params[0]) if len(params) >= 1 else ""
+        else:
+            org_id = str(params[0]) if len(params) >= 1 else ""
+            graph_id = str(params[1]) if len(params) >= 2 else ""
 
         if not self._rls_allowed(org_id, graph_id):
             self._rows = []
@@ -283,7 +289,7 @@ class _FakePgCur:
             self._rows = sorted(seen)
             return
 
-        if "FROM public.journal_event" in sql:
+        if "FROM public.journal_event" in sql or "FROM public.record_lifecycle_events_for_batch" in sql:
             cols = (
                 "seq", "event_type", "event_kind", "object_name", "target_object_id",
                 "about_entities", "about_entities_camel", "label", "node_id",
