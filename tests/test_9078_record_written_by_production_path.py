@@ -4357,12 +4357,12 @@ def test_session_refusal_markers_preserve_prior_state_and_clear_upgrade_binding(
             confirm_destructive=True)
         assert state(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
         apply([bd_old], start=11)
-        # An undated identified delete keeps the anonymous payload spelling,
-        # so the later delete is a retry of the old anonymous one in BOTH
-        # stores (record refuses; the graph must not delete the replacement).
+        # The old row is now bound in the record, so a fresh identified delete
+        # is accepted by both stores; a stale journal_only graph marker must
+        # not refuse it.
         bd_new = {"type": "SessionDeleted", "id": sid_b, "event_id": "evt-new"}
         apply([bd_new], start=13)
-        assert state(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
+        assert state(sid_b) == ([], [])
 
         # The sibling (dated) journal spelling captured at restore must also
         # stop being unbound upgrade evidence after the refusal binds its seq.

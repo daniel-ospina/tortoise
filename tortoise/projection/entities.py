@@ -4685,10 +4685,7 @@ class _EntityHandlers:
                 {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
             ).result_set
             marker_info = self._session_marker_info(
-                marked, precise_keys, identified,
-                alias_ok_key=(
-                    "skos:SessionDelivery:" + identity.undated_alias
-                    if identified and identity.instant is None else None))
+                marked, precise_keys, identified)
             marker_seqs = [ms for ms, _ in marker_info]
             refused_markers = [ms for ms, applied in marker_info if not applied]
             if positional_only:
@@ -4786,15 +4783,15 @@ class _EntityHandlers:
         for row in rows or []:
             key = row[0] if len(row) > 0 else None
             unbound = bool(row[2]) if len(row) > 2 else False
-            if (identified and key not in precise_keys
-                    and not unbound and key != alias_ok_key):
+            applied = True if len(row) < 4 or row[3] is None else bool(row[3])
+            if (identified and key not in precise_keys and not unbound
+                    and not (key == alias_ok_key and applied)):
                 continue
             try:
                 seq = (None if len(row) < 2 or row[1] is None
                        else int(row[1]))
             except (TypeError, ValueError):
                 seq = None
-            applied = True if len(row) < 4 or row[3] is None else bool(row[3])
             info.append((seq, applied))
         return info
 
