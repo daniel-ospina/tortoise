@@ -1417,13 +1417,19 @@ def _has_driver_identity(conn: Any) -> bool:
             or module.startswith(("tests.", "test_", "tests_"))):
         return False
     # A test helper imported under another name (e.g. ``tests/conftest.py``
-    # loaded as ``conftest``) is still a test module: its source file lives
-    # under a ``tests`` directory.
+    # loaded as ``conftest``) is still a test module: its source file lives in
+    # THIS repo's ``tests`` directory. (Not just any ancestor named ``test`` —
+    # a production driver installed under e.g. ``/tmp/test/.venv`` is not a
+    # test double.)
     mod = sys.modules.get(module)
     mod_file = getattr(mod, "__file__", None) or ""
     if mod_file:
-        parts = Path(mod_file).parts
-        if "tests" in parts or "test" in parts:
+        try:
+            rel = Path(mod_file).resolve().relative_to(
+                Path(__file__).resolve().parents[1])
+        except ValueError:
+            rel = None
+        if rel is not None and rel.parts and rel.parts[0] == "tests":
             return False
     return True
 

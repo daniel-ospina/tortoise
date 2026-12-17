@@ -27,7 +27,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from types import SimpleNamespace
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 import yaml
@@ -563,6 +565,27 @@ def test_record_writer_seeds_explicit_conn_custom_connect_rollback_retry_and_dri
         position=False, defer_seed_mark=False,
     )
     assert len(replay_calls) == calls_after_success
+
+
+
+def test_has_driver_identity_test_module_detection_by_source_path(
+        monkeypatch, tmp_path) -> None:
+    """A double in a module whose source is under this repo's tests/ is a test
+    double even when its module name matches no test prefix; a production
+    driver whose path merely contains a directory named `test` is not."""
+    helper = ModuleType("conftest")
+    helper.__file__ = str(Path(__file__).resolve().parent / "_helper.py")
+    monkeypatch.setitem(sys.modules, "conftest", helper)
+
+    fake = type("FakeConn", (), {"__module__": "conftest"})()
+    assert seeder._has_driver_identity(fake) is False
+
+    prod = ModuleType("acme_prod_driver")
+    prod.__file__ = str(tmp_path / "test" / "acme_prod_driver.py")
+    monkeypatch.setitem(sys.modules, "acme_prod_driver", prod)
+
+    driver = type("ProdConn", (), {"__module__": "acme_prod_driver"})()
+    assert seeder._has_driver_identity(driver) is True
 
 
 def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(

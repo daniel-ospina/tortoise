@@ -452,8 +452,11 @@ def _seed_tenant_manifest_skos(
 
     Seeds the custom manifest's concepts/links into BOTH the FalkorDB hot cache
     (after core schemes are ensured) and the Postgres record (after core schemes
-    are ensured, with ``HAS_KIND``/``HAS_GENRE`` backfilled).  Failures are
-    logged, never raised: the manifest install itself has already landed.
+    are ensured, with ``HAS_KIND``/``HAS_GENRE`` backfilled).  Graph and
+    writer-owned Postgres failures are logged, never raised: the manifest
+    install itself has already landed.  A CALLER-owned ``record_conn`` seeding
+    failure DOES propagate, because the caller's transaction may now be aborted
+    and must not mistake that for a successful seed (#16537).
     """
     import contextlib
 
@@ -566,13 +569,11 @@ def _seed_tenant_manifest_skos(
                 )
             except Exception:
                 # A real core-seed failure may have aborted the transaction.
-                # Rolling back an OWNED connection is ours; a caller-owned
-                # transaction is left to the caller, and the error propagates
-                # so the caller knows it is aborted rather than getting a
-                # success that fails on its next statement (25P02).
-                if owns_conn:
-                    with contextlib.suppress(Exception):
-                        conn.rollback()
+                # The outer except rolls back an OWNED connection; a
+                # caller-owned transaction is left to the caller, and the
+                # error propagates so the caller knows it is aborted rather
+                # than getting a success that fails on its next statement
+                # (25P02).
                 raise
             seed_custom_manifest_to_store(
                 manifest_data, record_conn=conn, org_id=org_id,
@@ -625,7 +626,10 @@ def upsert_tenant_manifest(
     Returns the record.
 
     Raises ValueError on validation failure (caller maps to 422) — the
-    graph is never touched on a failed validation.
+    graph is never touched on a failed validation.  With a caller-owned
+    ``record_conn``, a SKOS seeding error propagates AFTER the graph writes
+    have landed (the caller's transaction may be aborted); writer-owned and
+    graph seeding failures are only logged.
 
     ``status`` (#1936) is the ``:PackInstall`` activation state to write, and
     defaults to ``active`` — the upload/provision routes' behaviour, unchanged.
