@@ -61365,6 +61365,7 @@ def _webhook_apply_event(sdk, org_id: str, event: dict) -> tuple[str | None, str
         StripeClient,
         _subscription_items,
         apply_limits,
+        org_billing_identity,
         subscription_period_bounds,
     )
     from tortoise.supabase_control import (
@@ -61387,6 +61388,45 @@ def _webhook_apply_event(sdk, org_id: str, event: dict) -> tuple[str | None, str
             "MATCH (t:Team {id:$id}) SET t += $props",
             params={"id": org_id, "props": updates},
         )
+
+    def _stored_subscription_id() -> str | None:
+        """The org's STORED ``subscription_id`` — authoritative for IDENTITY.
+
+        #8940: Stripe webhooks are at-least-once and unordered, so an event
+        for a superseded subscription can arrive AFTER the org moved to a
+        newer one (the ordinary cancel-and-resubscribe flow delivers
+        ``customer.subscription.deleted`` for the old sub at period end).
+        The stored id is what ``billing.reconcile_org`` already treats as
+        authoritative (#8904); this is the same rule at the webhook writer.
+        Read through ``billing.org_billing_identity`` so both stores (the
+        Supabase ``organizations`` row and the registry ``:Team`` node) keep
+        one reader. Raises on a store failure — the route 500s and Stripe
+        redelivers, rather than an unreadable store passing as "no stored id".
+        """
+        return (org_billing_identity(sdk, org_id) or {}).get("subscription_id")
+
+    def _event_subscription_id() -> str | None:
+        """The subscription id a subscription-scoped event names, if any.
+
+        Invoice events carry it at the top level before Stripe's 2025-03-31
+        (Basil) shape, and under ``parent.subscription_details`` after — both
+        shapes are read; an unrecognised shape yields ``None`` and the event
+        is applied as before (fail-open on the parse, never on the write).
+        """
+        if etype in ("customer.subscription.updated",
+                     "customer.subscription.deleted"):
+            sub = data.get("id")
+        elif etype == "invoice.payment_failed":
+            sub = data.get("subscription")
+            if not isinstance(sub, str):
+                parent = data.get("parent")
+                details = (parent.get("subscription_details")
+                           if isinstance(parent, dict) else None)
+                sub = (details.get("subscription")
+                       if isinstance(details, dict) else None)
+        else:
+            return None
+        return sub if isinstance(sub, str) and sub else None
 
     def _price_id_from(sub: dict) -> str | None:
         """Extract items[0].price.id handling BOTH Stripe shapes: items may be
@@ -61544,6 +61584,26 @@ def _webhook_apply_event(sdk, org_id: str, event: dict) -> tuple[str | None, str
             # window write, instead of acking an org left unmeterable.
             raise window_error
         return notify_kind, org_id
+
+    if etype in ("customer.subscription.updated",
+                 "customer.subscription.deleted",
+                 "invoice.payment_failed"):
+        # #8940: the stored ``subscription_id`` is authoritative for IDENTITY.
+        # An event for a SUPERSEDED subscription must not move the pointer
+        # back, re-price the org, or demote a paying one to free — Stripe
+        # delivers a cancelled old subscription's events at period end, after
+        # the org has resubscribed. Ack and record the skip (200, no write);
+        # an org with no stored id, or an event that names no subscription,
+        # is applied as before.
+        event_sub_id = _event_subscription_id()
+        stored_sub_id = _stored_subscription_id()
+        if stored_sub_id and event_sub_id and event_sub_id != stored_sub_id:
+            _logger.warning(
+                "webhook: ignoring %s (event %s) for superseded subscription "
+                "%s — team %s is on %s",
+                etype, event.get("id") or "?", event_sub_id, org_id,
+                stored_sub_id)
+            return None, org_id
 
     if etype == "invoice.payment_failed":
         from datetime import datetime, timedelta
