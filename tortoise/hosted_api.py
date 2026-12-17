@@ -13136,18 +13136,19 @@ async def get_current_org(request: Request) -> dict:
             "RETURN t.tier, t.max_users, t.max_graphs, "
             "t.max_points, t.max_api_keys, t.max_sessions, t.suspended_at, "
             "t.flagged_at, t.email, t.subscription_status, t.customer_email, "
+            "t.grace_until, "
             "t.graph_name, t.backup_enabled, t.auto_inject, dg.auto_inject",
             params={"id": org_id},
         )
         row = org.result_set[0] if org.result_set else None
         if row:
             (tier, mu, mg, mp, mak, _ms, t_suspended, t_flagged, t_email,
-             t_sub_status, t_customer_email, t_graph_name,
+             t_sub_status, t_customer_email, t_grace_until, t_graph_name,
              t_backup_enabled, t_auto_inject, dg_auto_inject) = row
         else:
             tier, mu, mg, mp, mak, _ms = ("free", None, None, None, None, None)
             t_suspended = t_flagged = t_email = None
-            t_sub_status = t_customer_email = None
+            t_sub_status = t_customer_email = t_grace_until = None
             t_graph_name = None
             t_backup_enabled = None
             t_auto_inject = None
@@ -13176,9 +13177,18 @@ async def get_current_org(request: Request) -> dict:
             graph_auto_inject = g_rows[0][1] if g_rows else None
         # D2 (epic key model): legacy full-access = deleg NULL + empty scopes.
         legacy_full_access = (delegation_depth is None) and (scopes == [])
+        from tortoise.billing import effective_tier
         from tortoise.pricing import tier_limits
+        base_tier = tier or "free"
+        # #8893: lazy grace resolution (plan 310 §2) — past_due past
+        # grace_until resolves to free and ignores the paid-tier stored caps.
+        tier = effective_tier({"tier": base_tier,
+                               "subscription_status": t_sub_status,
+                               "grace_until": t_grace_until})
+        if tier != base_tier:
+            mu = mg = mp = mak = None
         request.state.org_id = org_id
-        request.state.tier = tier or "free"
+        request.state.tier = tier
         # `graph_id` MUST ride along: it is the whole of
         # `_publish_default_namespace`'s ORG-WIDE-ONLY guard. Omit it and the
         # guard cannot fire, so a GRAPH-BOUND registry key publishes its own
@@ -13192,10 +13202,10 @@ async def get_current_org(request: Request) -> dict:
         _publish_default_namespace({"org_id": org_id,
                                     "graph_namespace": graph_namespace,
                                     "graph_id": graph_id})
-        lim = tier_limits(tier or "free")
+        lim = tier_limits(tier)
         # max_orgs removed: multi-org is a USER capability, not a tier field
         # (per-org billing; tier limits come from pricing.json)
-        org_dict = {"org_id": org_id, "key_id": key_id, "tier": tier or "free",
+        org_dict = {"org_id": org_id, "key_id": key_id, "tier": tier,
                 # max_users: preserve None from pricing (Team tier = unlimited)
                 "max_users": mu if mu is not None else lim["max_users_per_team"],
                 "max_graphs": mg if mg is not None else lim["max_graphs_per_team"],
@@ -13555,8 +13565,16 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     # column → None → passes, never a 500).
     if (row or {}).get("suspended_at") is not None:
         raise HTTPException(status_code=403, detail=_suspended_detail())
+    from tortoise.billing import effective_tier
     from tortoise.pricing import tier_limits
-    lim = tier_limits(row.get("tier") or "free")
+    base_tier = row.get("tier") or "free"
+    # #8893: lazy grace resolution — expired past_due grace degrades the
+    # effective tier to free and ignores the paid-tier stored caps.
+    _eff_tier = effective_tier({"tier": base_tier,
+                                "subscription_status": row.get("subscription_status"),
+                                "grace_until": row.get("grace_until")})
+    _grace_degraded = _eff_tier != base_tier
+    lim = tier_limits(_eff_tier)
     # #1859 P3-2: honor the max_points column (points-cap override,
     # migration 20260817000001) with graph_size_cap fallback — mirror the
     # import_org precedence instead of reading graph_size_cap only.
@@ -13575,13 +13593,17 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     _gate_limits = await _cp_offload(
         lambda: _org_node_sync_limits(org_id), op="org_node_limits")
     org = {
-        "org_id": org_id, "tier": row.get("tier") or "free", "membership_role": _membership_role_for(memberships, org_id),
-        "max_users": row.get("max_users") or lim["max_users_per_team"],
-        "max_graphs": row.get("max_graphs") or lim["max_graphs_per_team"],
-        "max_points": int(_mp) if _mp is not None else lim["max_graph_nodes"],
-        "max_api_keys": (_gate_limits["max_api_keys"]
-                         if _gate_limits.get("max_api_keys") is not None
-                         else lim["max_api_keys"]),
+        "org_id": org_id, "tier": _eff_tier, "membership_role": _membership_role_for(memberships, org_id),
+        "max_users": (lim["max_users_per_team"] if _grace_degraded
+                      else (row.get("max_users") or lim["max_users_per_team"])),
+        "max_graphs": (lim["max_graphs_per_team"] if _grace_degraded
+                       else (row.get("max_graphs") or lim["max_graphs_per_team"])),
+        "max_points": (int(lim["max_graph_nodes"]) if _grace_degraded
+                       else (int(_mp) if _mp is not None else lim["max_graph_nodes"])),
+        "max_api_keys": (lim["max_api_keys"] if _grace_degraded
+                         else (_gate_limits["max_api_keys"]
+                               if _gate_limits.get("max_api_keys") is not None
+                               else lim["max_api_keys"])),
         # #4010: sessions are unlimited for every tier — no cap of any kind,
         # so the resolved value is always the explicit None (the pre-#4010
         # `DEFAULT_MAX_SESSIONS` fallback is deleted, not relocated).
@@ -36198,14 +36220,20 @@ def _org_limits_from_node(org_node: dict) -> dict:
     invite_to_org) rather than via get_current_org. Falls back to
     tier_limits from pricing.json when a stored value is None/missing.
     """
+    from tortoise.billing import effective_tier
     from tortoise.pricing import tier_limits
-    tier = org_node.get("tier", "free")
+    base_tier = org_node.get("tier", "free")
+    # #8893: lazy grace resolution — a past_due org past grace_until resolves
+    # to free limits even though its stored caps were written at the paid tier.
+    tier = effective_tier(org_node)
     lim = tier_limits(tier)
     # Fetch each field; use `is None` to preserve None (unlimited) and explicit 0.
     mu = org_node.get("max_users")
     mg = org_node.get("max_graphs")
     mp = org_node.get("max_points")
     mak = org_node.get("max_api_keys")
+    if tier != base_tier:
+        mu = mg = mp = mak = None
     return {
         "org_id": org_node["id"],
         "tier": tier,

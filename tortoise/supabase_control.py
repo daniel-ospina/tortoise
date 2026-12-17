@@ -132,7 +132,9 @@ _ORG_ADDITIVE_SELECT = [
     "last_import_pack_failed_sha256", "max_points",
     # #1623: Stripe billing state (0012 migration — the webhook's store) so
     # /v1/team can render plan state + the dashboard Billing page.
-    "subscription_status", "customer_email",
+    # #8893: grace_until is the lazy-grace read side (billing.effective_tier)
+    # — without it the degrade could never see the expiry the webhook writes.
+    "subscription_status", "customer_email", "grace_until",
     # #2406: onboarding-call offer email marker (20260907000001).
     "onboarding_email_sent_at",
     # #13998: the capacity-notice high-water mark (20261120000001).
@@ -163,7 +165,8 @@ _ORG_ADDITIVE_0015_TIER = ["suspended_at", "flagged_at"]  # 0015
 # ladder (newest migration is dropped first), so a schema missing only 0015
 # still reads real billing state and a pre-0012 schema degrades to safe
 # defaults (None) rather than taking down auth. #1623.
-_ORG_ADDITIVE_BILLING_TIER = ["subscription_status", "customer_email"]
+_ORG_ADDITIVE_BILLING_TIER = ["subscription_status", "customer_email",
+                              "grace_until"]
 
 # #2406 signup-email marker (20260907000001 — the NEWEST additive migration):
 # its OWN tier, dropped FIRST by the #1096 ladder, so a schema missing ONLY
@@ -1167,13 +1170,23 @@ def resolve_api_key(cp, token: str) -> dict | None:
     # unclaimed zero-email org resolves to the reduced ``anon`` tier until
     # claimed (owner user_id linked). Fail-open to stored tier on error.
     from tortoise.quota import derived_tier
-    tier = derived_tier({**org_row, "id": org_id})
+    base_tier = derived_tier({**org_row, "id": org_id})
+    # #8893: lazy grace resolution at the auth boundary (plan 310 §2):
+    # past_due past grace_until degrades the effective tier to free. The
+    # stored caps were written at the paid tier by apply_limits, so a
+    # degraded read must override them with the free tier's limits (same
+    # read-time shape as the anon ceiling below) or the degrade would be
+    # inert.
+    from tortoise.billing import effective_tier
+    tier = effective_tier({**org_row, "tier": base_tier})
+    grace_degraded = tier != base_tier
     from tortoise.pricing import tier_limits
     lim = tier_limits(tier)
     anon_override = tier == "anon"  # #1082 PR2: stored caps were minted at
     # free values (agent_signup provisions tier='free' columns); when the
     # unclaimed-owner predicate derives anon, override read-time with the
     # reduced anon tier values — never leave free caps on an anon org.
+    cap_override = anon_override or grace_degraded
     max_users = org_row.get("max_users")
     max_graphs = org_row.get("max_graphs")
     # #1859 P3-2: honor the max_points column (points-cap override,
@@ -1209,14 +1222,14 @@ def resolve_api_key(cp, token: str) -> dict | None:
         # max_users/max_graphs: preserve None (unlimited, Team tier) and fall
         # back to pricing when the column is missing (mirrors registry path).
         # anon tier overrides BOTH stored and pricing (reduced caps bind).
-        "max_users": (lim["max_users_per_team"] if anon_override
+        "max_users": (lim["max_users_per_team"] if cap_override
                       else (max_users if max_users is not None else lim["max_users_per_team"])),
-        "max_graphs": (lim["max_graphs_per_team"] if anon_override
+        "max_graphs": (lim["max_graphs_per_team"] if cap_override
                        else (max_graphs if max_graphs is not None else lim["max_graphs_per_team"])),
         # points counter counts graph nodes → max_points override with
-        # graph_size_cap fallback (#310 GAP-B; #1859 P3-2); anon tier
-        # forces the reduced node cap.
-        "max_points": (int(lim["max_graph_nodes"]) if anon_override
+        # graph_size_cap fallback (#310 GAP-B; #1859 P3-2); anon tier and
+        # an expired past_due grace both force the reduced node cap.
+        "max_points": (int(lim["max_graph_nodes"]) if cap_override
                        else (int(max_points) if max_points is not None else lim["max_graph_nodes"])),
         # 0006 orgs has no max_api_keys column — pricing resolves it.
         # #4010: sessions are UNLIMITED for every tier; max_sessions has no

@@ -2550,6 +2550,83 @@ class TestWebhook:
         _, status, _, _, grace = self._mirror(billing_client)
         assert status == "past_due" and grace
 
+    def test_past_due_past_grace_is_enforced_at_free_and_updated_restores(
+            self, monkeypatch, billing_client):
+        """#8893: the read path enforces the lazy grace ladder.
+
+        Drives the REAL production row shape — ``subscription_status=past_due``
+        and ``grace_until`` as the ISO-8601 string the webhook writes — with a
+        stored ``pro`` tier/limits. Past grace the resolved entitlement and its
+        enforcement gate must be FREE; inside the window they stay PRO; a later
+        ``customer.subscription.updated`` restores the paid entitlement.
+        """
+        from datetime import UTC, datetime, timedelta
+
+        import tortoise.quota as quota
+        from tortoise import billing as bl
+        from tortoise.pricing import tier_limits
+        from tortoise.quota import (
+            QuotaExceededError,
+            enforce_org_limit,
+            resolve_org_limits,
+        )
+
+        org_id = billing_client["org_id"]
+        sdk = billing_client["sdk"]
+        bl.apply_limits(sdk, org_id, "pro")
+        free_mp = int(tier_limits("free")["max_graph_nodes"])
+        pro_mp = int(tier_limits("pro")["max_graph_nodes"])
+        past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.subscription_status='past_due', "
+            "t.grace_until=$g",
+            params={"id": org_id, "g": past})
+
+        # Enforcement resolver: expired grace resolves to FREE limits, and the
+        # gate refuses a write the paid tier would have admitted.
+        limits = resolve_org_limits(org_id)
+        assert limits["tier"] == "free"
+        assert limits["max_points"] == free_mp
+        monkeypatch.setattr(quota, "_count_resource", lambda *a, **k: free_mp + 1)
+        with pytest.raises(QuotaExceededError) as exc_info:
+            enforce_org_limit(limits, "points", sdk=object())
+        assert exc_info.value.limit == free_mp
+
+        # The auth read path (/v1/team) shows the same degraded entitlement.
+        r = billing_client["client"].get(
+            "/v1/team", headers=billing_client["headers"])
+        assert r.status_code == 200, r.text
+        assert r.json()["tier"] == "free"
+        assert r.json()["max_nodes"] == free_mp
+
+        # Inside the grace window the paid tier stays (no false-downgrade).
+        sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.grace_until=$g",
+            params={"id": org_id, "g": future})
+        assert resolve_org_limits(org_id)["tier"] == "pro"
+        assert resolve_org_limits(org_id)["max_points"] == pro_mp
+        enforce_org_limit(resolve_org_limits(org_id), "points", sdk=object())
+
+        # Past grace again, then the later subscription.updated restores it.
+        sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.grace_until=$g",
+            params={"id": org_id, "g": past})
+        assert resolve_org_limits(org_id)["tier"] == "free"
+        self._bind_customer(billing_client, "cus_8893")
+        monkeypatch.setattr(bl.StripeClient, "verify_webhook_signature", self._verify({
+            "type": "customer.subscription.updated", "id": "evt_8893_restore",
+            "data": {"object": {
+                "id": "sub_8893", "customer": "cus_8893",
+                "status": "active", "current_period_end": 4102444800,
+                "items": {"data": [{"price": {"id": "price_200proMM"}}]},
+            }}}))
+        r = self._post(billing_client["client"], {})
+        assert r.status_code == 200, r.text
+        restored = resolve_org_limits(org_id)
+        assert restored["tier"] == "pro"
+        assert restored["max_points"] == pro_mp
+
     def test_webhook_cancel_at_period_end_keeps_tier(self, monkeypatch, billing_client):
         from tortoise import billing as bl
         org_id = billing_client["org_id"]

@@ -1601,9 +1601,15 @@ def _quota_fields(cp, org_row: dict) -> dict:
     (#329): preserve None (unlimited, Team tier), fall back to pricing.
     #1859 P3-2: max_points column (points-cap override) takes precedence
     over graph_size_cap, then pricing — mirrors resolve_api_key."""
+    from tortoise.billing import effective_tier
     from tortoise.pricing import tier_limits
     from tortoise.quota import derived_tier
-    tier = derived_tier({**org_row, "id": org_row.get("id")})
+    base_tier = derived_tier({**org_row, "id": org_row.get("id")})
+    # #8893: lazy grace resolution — past_due past grace_until degrades the
+    # effective tier to free and ignores the paid-tier stored caps, matching
+    # resolve_api_key so OAuth MCP credentials enforce the same limits.
+    tier = effective_tier({**org_row, "tier": base_tier})
+    grace_degraded = tier != base_tier
     lim = tier_limits(tier)
     mp = org_row.get("max_points")
     if mp is None:
@@ -1611,15 +1617,16 @@ def _quota_fields(cp, org_row: dict) -> dict:
     return {
         "org_id": org_row.get("id"),
         "tier": tier,
-        "max_users": (org_row.get("max_users")
-                      if org_row.get("max_users") is not None
-                      else lim["max_users_per_team"]),
-        "max_graphs": (org_row.get("max_graphs")
-                       if org_row.get("max_graphs") is not None
-                       else lim["max_graphs_per_team"]),
-        "max_points": (int(mp)
-                       if mp is not None
-                       else int(lim["max_graph_nodes"])),
+        "max_users": (lim["max_users_per_team"] if grace_degraded else
+                      (org_row.get("max_users")
+                       if org_row.get("max_users") is not None
+                       else lim["max_users_per_team"])),
+        "max_graphs": (lim["max_graphs_per_team"] if grace_degraded else
+                       (org_row.get("max_graphs")
+                        if org_row.get("max_graphs") is not None
+                        else lim["max_graphs_per_team"])),
+        "max_points": (int(lim["max_graph_nodes"]) if grace_degraded else
+                       (int(mp) if mp is not None else int(lim["max_graph_nodes"]))),
         "max_api_keys": lim["max_api_keys"],
         # #4010: sessions are unlimited for every tier — no cap of any kind
         # (the pre-#4010 DEFAULT_MAX_SESSIONS fallback is deleted).
@@ -1643,15 +1650,22 @@ def _owner_email_or(cp, org_id: str, fallback) -> str | None:
 
 
 def _org_row(cp, org_id: str) -> dict | None:
-    from tortoise.supabase_control import _orgs_row_fail_soft
+    from tortoise.supabase_control import (
+        _ORG_ADDITIVE_BILLING_TIER,
+        _orgs_row_fail_soft,
+    )
     return _orgs_row_fail_soft(
         cp, org_id,
         select=[
             "id", "tier", "max_users", "max_graphs", "graph_size_cap",
             "max_points", "suspended_at", "flagged_at", "email",
             "graph_name", "auto_inject",
+            # #8893: lazy grace inputs (0012) so OAuth credentials resolve the
+            # same effective tier as resolve_api_key.
+            "subscription_status", "grace_until",
         ],
-        additive_tiers=[["auto_inject"]],
+        # newest-first: auto_inject (20261210000001), then billing (0012)
+        additive_tiers=[["auto_inject"], _ORG_ADDITIVE_BILLING_TIER],
     )
 
 

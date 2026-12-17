@@ -800,6 +800,64 @@ class TestResolveApiKeyFailSoft:
         assert state["subscription_status"] is None
         assert state["customer_email"] is None
 
+    def test_past_due_expired_grace_degrades_resolved_limits(self, monkeypatch, fake):
+        """#8893: Supabase production auth seam enforces the lazy grace ladder.
+
+        The real row shape — ``past_due`` + ISO-8601 ``grace_until`` stored by
+        the webhook + paid ``pro`` tier/limits — must resolve to FREE limits
+        once grace expires, refuse at the free cap, keep PRO inside the window,
+        and match ``quota.resolve_org_limits``.
+        """
+        from datetime import UTC, datetime, timedelta
+
+        import tortoise.quota as quota
+        import tortoise.supabase_control as sc
+        from tortoise.pricing import tier_limits
+        from tortoise.quota import QuotaExceededError, enforce_org_limit
+
+        fake.seed("api_keys", [_key_row()])
+        free = tier_limits("free")
+        pro = tier_limits("pro")
+        free_mp = int(free["max_graph_nodes"])
+        pro_mp = int(pro["max_graph_nodes"])
+        past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        row = fake.tables["organizations"][0]
+        row.update({
+            "tier": "pro",
+            "max_users": pro["max_users_per_team"],
+            "max_graphs": pro["max_graphs_per_team"],
+            "max_points": pro_mp,
+            "graph_size_cap": pro_mp,
+            "subscription_status": "past_due",
+            "grace_until": past,
+        })
+
+        team = resolve_api_key(fake, TOKEN)
+        assert team is not None
+        assert team["tier"] == "free"
+        assert team["max_points"] == free_mp
+        monkeypatch.setattr(quota, "_count_resource", lambda *a, **k: free_mp + 1)
+        with pytest.raises(QuotaExceededError) as exc_info:
+            enforce_org_limit(team, "points", sdk=object())
+        assert exc_info.value.limit == free_mp
+
+        # Inside the grace window the paid tier stays.
+        row["grace_until"] = future
+        team = resolve_api_key(fake, TOKEN)
+        assert team["tier"] == "pro"
+        assert team["max_points"] == pro_mp
+        enforce_org_limit(team, "points", sdk=object())
+
+        # quota.resolve_org_limits agrees in the Supabase lane.
+        monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "supabase")
+        monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+        monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
+        row["grace_until"] = past
+        limits = quota.resolve_org_limits("team-free-001")
+        assert limits["tier"] == "free"
+        assert limits["max_points"] == free_mp
+
     def test_resolve_api_key_carries_suspension_state(self, fake):
         """O/I/T target 2: with the columns PRESENT, suspension state still
         resolves (enforcement is unchanged — REST 403 / MCP -32006 consume
