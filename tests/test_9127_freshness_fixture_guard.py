@@ -315,6 +315,157 @@ def _stamp_argument(call: ast.Call) -> ast.expr | None:
     return None
 
 
+def _manifest_argument(call: ast.Call) -> ast.expr | None:
+    """The durations-map argument of a manifest render/refresh call."""
+    if call.args:
+        return call.args[0]
+    for kw in call.keywords:
+        if kw.arg in {"manifest", "text", "durations", "surfaces"}:
+            return kw.value
+    return None
+
+
+def _raw_bindings_in(stmts: list[ast.stmt]) -> dict[str, list[ast.expr | None]]:
+    """Assignment/loop-target bindings in one scope as `name -> values`.
+
+    Stops at nested function/class bodies (their own scopes). Loop targets over
+    a literal tuple of tuples keep their matching element, and a tuple target
+    unpacked from a call keeps the call, so a render's output can be followed to
+    its call site (#9127 review P2-2).
+    """
+    raw: dict[str, list[ast.expr | None]] = {}
+
+    def record(target: ast.expr, value: ast.expr | None) -> None:
+        if isinstance(target, ast.Name):
+            raw.setdefault(target.id, []).append(value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            if (
+                isinstance(value, (ast.Tuple, ast.List))
+                and len(value.elts) == len(target.elts)
+            ):
+                for sub_target, sub_value in zip(
+                    target.elts, value.elts, strict=True
+                ):
+                    record(sub_target, sub_value)
+            elif isinstance(value, ast.Call):
+                for sub_target in target.elts:
+                    record(sub_target, value)
+            else:
+                for sub_target in target.elts:
+                    record(sub_target, None)
+        elif isinstance(target, ast.Starred):
+            record(target.value, None)
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                record(target, node.value)
+        elif (
+            (isinstance(node, ast.AnnAssign) and node.value is not None)
+            or isinstance(node, ast.NamedExpr)
+        ):
+            record(node.target, node.value)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            if (
+                isinstance(node.target, (ast.Tuple, ast.List))
+                and isinstance(node.iter, (ast.Tuple, ast.List))
+            ):
+                for item in node.iter.elts:
+                    if (
+                        isinstance(item, (ast.Tuple, ast.List))
+                        and len(item.elts) == len(node.target.elts)
+                    ):
+                        for sub_target, sub_value in zip(
+                            node.target.elts, item.elts, strict=True
+                        ):
+                            record(sub_target, sub_value)
+                    else:
+                        for sub_target in node.target.elts:
+                            record(sub_target, None)
+            else:
+                record(node.target, None)
+        for child in ast.iter_child_nodes(node):
+            if isinstance(
+                child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                continue
+            visit(child)
+
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        visit(stmt)
+    return raw
+
+
+def _node_has_committed_marker(node: ast.AST) -> bool:
+    for part in ast.walk(node):
+        if (
+            isinstance(part, ast.Constant)
+            and isinstance(part.value, str)
+            and "ci-surfaces.yml" in part.value
+        ):
+            return True
+        if isinstance(part, ast.Attribute) and part.attr == "MANIFEST":
+            return True
+    return False
+
+
+def _committed_tainted(
+    node: ast.expr | None,
+    chain: list[ast.AST],
+    raw_cache: dict[int, dict[str, list[ast.expr | None]]],
+    module_raw: dict[str, list[ast.expr | None]],
+    depth: int = 0,
+) -> bool:
+    """True when `node` may derive from the COMMITTED durations map.
+
+    Follows name bindings (innermost enclosing scope outward to module scope),
+    render outputs and tuple/loop unpacks so a committed map bound to an alias,
+    passed to a helper parameter, or returned by a render is still recognized
+    (#9127 review P2-2). Scope-aware so a same-named synthetic fixture in a
+    different test is not mistaken for the committed map.
+    """
+    if node is None or depth > 8:
+        return False
+    if _node_has_committed_marker(node):
+        return True
+    if isinstance(node, ast.Name):
+        values = None
+        for fn in chain:
+            scope = raw_cache.get(id(fn))
+            if scope and node.id in scope:
+                values = scope[node.id]
+                break
+        if values is None:
+            values = module_raw.get(node.id, ())
+        return any(
+            _committed_tainted(value, chain, raw_cache, module_raw, depth + 1)
+            for value in values
+        )
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return any(
+            _committed_tainted(elt, chain, raw_cache, module_raw, depth + 1)
+            for elt in node.elts
+        )
+    if isinstance(node, ast.Call):
+        if _call_name(node.func) in MANIFEST_RENDER_CALLS:
+            return _committed_tainted(
+                _manifest_argument(node), chain, raw_cache, module_raw,
+                depth + 1)
+        return any(
+            _committed_tainted(arg, chain, raw_cache, module_raw, depth + 1)
+            for arg in node.args
+        )
+    if isinstance(node, ast.Subscript):
+        return _committed_tainted(
+            node.value, chain, raw_cache, module_raw, depth + 1)
+    if isinstance(node, ast.Attribute):
+        return _committed_tainted(
+            node.value, chain, raw_cache, module_raw, depth + 1)
+    return False
+
+
 def violations_in_source(source: str, *, filename: str = "<source>") -> list[str]:
     """Every #9127-shaped literal in `source`, each with its reason and fix."""
     with warnings.catch_warnings():
@@ -458,9 +609,52 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
         return calls_cache[key]
 
     module_calls = _collect_module_calls(tree.body)
-    for call in ast.walk(tree):
-        if not isinstance(call, ast.Call):
+    module_raw = _raw_bindings_in(tree.body)
+    raw_cache: dict[int, dict[str, list[ast.expr | None]]] = {
+        id(node): _raw_bindings_in(node.body)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    all_calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    # A helper whose render draws its manifest from a PARAMETER is a
+    # committed-map render when any call site passes a committed-tainted value
+    # (e.g. `_assert_...(text)` called with a committed render's output).
+    helper_committed: set[int] = set()
+    for candidate in all_calls:
+        if _call_name(candidate.func) not in MANIFEST_RENDER_CALLS:
             continue
+        candidate_chain = enclosing_chain(candidate)
+        if not candidate_chain:
+            continue
+        fn = candidate_chain[0]
+        args_node = getattr(fn, "args", None)
+        manifest = _manifest_argument(candidate)
+        if args_node is None or not isinstance(manifest, ast.Name):
+            continue
+        positional = [*args_node.posonlyargs, *args_node.args]
+        names = [arg.arg for arg in positional]
+        if manifest.id not in names:
+            continue
+        index = names.index(manifest.id)
+        fn_name = getattr(fn, "name", None)
+        for site in all_calls:
+            if fn_name is None or _call_name(site.func) != fn_name:
+                continue
+            arg = None
+            if len(site.args) > index:
+                arg = site.args[index]
+            else:
+                for kw in site.keywords:
+                    if kw.arg == manifest.id:
+                        arg = kw.value
+                        break
+            if arg is not None and _committed_tainted(
+                arg, enclosing_chain(site), raw_cache, module_raw
+            ):
+                helper_committed.add(id(fn))
+                break
+
+    for call in all_calls:
         if _call_name(call.func) not in MANIFEST_RENDER_CALLS:
             continue
         chain = enclosing_chain(call)
@@ -489,6 +683,9 @@ def violations_in_source(source: str, *, filename: str = "<source>") -> list[str
                 re.search(rf"\b{re.escape(map_name)}\b", segment)
                 for map_name in map_path_names
             )
+            or _committed_tainted(
+                _manifest_argument(call), chain, raw_cache, module_raw)
+            or any(id(fn) in helper_committed for fn in chain)
         )
         stamp = _resolved_text(_stamp_argument(call), literal_names)
         if stamp and ISO_INSTANT_RE.search(stamp):
@@ -891,6 +1088,36 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
         "    obj.stamp = '2026-12-17T00:00:00Z'\n"
         "    record_graph_storage_reading(org, measured_at=obj.stamp)\n"
     )
+    # A committed map reached through an alias, a helper parameter, or a
+    # render-output/loop-flow is still a committed-map render (P2-2).
+    bad_committed_alias = (
+        "COMMITTED = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
+        "def test_ca():\n"
+        "    sub, _ = ci_timing.render_refreshed_manifest(\n"
+        "        COMMITTED, {}, '2026-09-28T00:00:00Z')\n"
+        "    return sub\n"
+    )
+    bad_committed_helper_param = (
+        "def helper(text):\n"
+        "    sub, _ = ci_timing.render_refreshed_manifest(\n"
+        "        text, {}, '2026-09-28T00:00:00Z')\n"
+        "    return sub\n"
+        "def test_ch():\n"
+        "    committed = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
+        "    return helper(committed)\n"
+    )
+    bad_committed_helper_flow = (
+        "def helper(text):\n"
+        "    sub, _ = ci_timing.render_refreshed_manifest(\n"
+        "        text, {}, '2026-09-28T00:00:00Z')\n"
+        "    return sub\n"
+        "def test_cf():\n"
+        "    text = (REPO_ROOT / 'config' / 'ci-surfaces.yml').read_text()\n"
+        "    adopted, _ = ci_timing.render_refreshed_manifest(\n"
+        "        text, {}, fresh_utc_z())\n"
+        "    for swept, outcome in ((adopted, 'ADOPT'),):\n"
+        "        helper(swept)\n"
+    )
     assert violations_in_source(bad_mask_then_literal)
     assert violations_in_source(bad_parametrize)
     assert violations_in_source(bad_parametrize_kw)
@@ -898,6 +1125,9 @@ def test_the_guard_recognizes_each_bad_shape_and_accepts_the_fixes() -> None:
     assert violations_in_source(bad_comprehension)
     assert violations_in_source(bad_chained_alias_mask)
     assert violations_in_source(bad_attr_write_alias)
+    assert violations_in_source(bad_committed_alias)
+    assert violations_in_source(bad_committed_helper_param)
+    assert violations_in_source(bad_committed_helper_flow)
 
 
 def test_the_guard_selects_files_by_its_prefilter(monkeypatch, tmp_path) -> None:
