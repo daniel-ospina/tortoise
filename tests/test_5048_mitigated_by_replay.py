@@ -230,8 +230,8 @@ class TestMitigatedBySurvivesRebuild:
         """``w_eff`` before the rebuild == ``w_eff`` after it.
 
         Failing state (pre-fix): post-rebuild weight reads the undecayed base
-        (1.0) instead of ``base * (1 - strength)`` — 0.5 at strength=0.50 is
-        the first parametrisation to RED.
+        (4.0) instead of ``base * M(strength)**0.5`` — ~2.828 at
+        strength=0.50 is the first parametrisation to RED.
         """
         sdk, events = _fresh_sdk(tmp_path)
         try:
@@ -293,7 +293,8 @@ class TestMitigatedBySurvivesRebuild:
 
         Failing state (without the ``_revise_point`` fold): the ``PointRevised``
         payload carries the new strength but replay ignores it, so post-rebuild
-        ``w_eff`` reverts to the FIRST strength — 0.9 instead of 0.5.
+        ``w_eff`` reverts to the FIRST strength — ~3.578 (0.10) instead of
+        ~2.828 (0.50).
         """
         sdk, events = _fresh_sdk(tmp_path)
         try:
@@ -475,7 +476,8 @@ class TestMitigatedBySurvivesRebuild:
         time (#6151), an out-of-band value is one the writer itself rejects, and a
         value past float range must not be allowed to abort the rebuild).
         Minting ``mitigated_by`` for any of them dampens the operator by the
-        fallback strength (measured 1.0 -> 0.7) — a silent belief change.
+        0.30 fallback strength (measured 4.0 -> ~3.162) — a silent belief
+        change.
         """
         sdk, _events = _fresh_sdk(tmp_path)
         try:
@@ -927,9 +929,11 @@ def test_a_re_mitigated_point_carries_the_graph_vector_in_the_record(tmp_path):
         sdk.close()
 
 
-def test_a_re_mitigation_encodes_its_new_content_ONCE(tmp_path, monkeypatch):
+def test_a_re_mitigation_encodes_the_remitigated_content_ONCE(tmp_path, monkeypatch):
     """#15975 review P2 — the graph encode and the record derivation of the
-    same revised text share ONE model call (the memo). Without the graph door
+    re-mitigated content share ONE model call (the memo). Under v3.47 §3.9 a
+    same-reason re-mitigation keeps the content and revises the strength; the
+    `PointRevised` path still re-encodes that content. Without the graph door
     going through `derived_embedding.encode`, the record derivation paid a
     second call for the same text."""
     from tortoise import embeddings
@@ -958,7 +962,8 @@ def test_a_re_mitigation_encodes_its_new_content_ONCE(tmp_path, monkeypatch):
         text = "[MITIGATION] exactly once please"
         sdk._mitigate_operator(op_id, "exactly once please", 0.80)
         assert seen.count(text) == 1, (
-            f"the revised text was encoded {seen.count(text)} times — the graph "
-            f"encode and the record derive did not share the one-encode memo")
+            f"the re-mitigated content was encoded {seen.count(text)} times — "
+            f"the graph encode and the record derive did not share the "
+            f"one-encode memo")
     finally:
         sdk.close()

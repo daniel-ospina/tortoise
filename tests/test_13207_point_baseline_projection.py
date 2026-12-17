@@ -22,8 +22,8 @@ over the whole producer→record→cache loop, not one assertion per key:
 
 1. an author-set point is produced under the names the record stores, and the
    statement the projection builds binds the COMPLETE triple;
-2. a system-default point produces NO storable triple (the outage half), while
-   the graph still carries its EP provision;
+2. an unsourced point stores NO baseline triple in graph or record (v3.47 P1:
+   the universal Beta(1,1) default is the ABSENCE of a baseline);
 3. a record-sourced rebuild re-derives the EP pair from the record's truth, so a
    rebuilt point is calibrated instead of silently EP-inert (#8699's class, one
    lane over);
@@ -115,8 +115,10 @@ def test_a_system_default_point_produces_no_storable_triple(armed):
     ONTOLOGY v3.47 P1 (#16525): the universal 50% (Beta(1,1)) unsourced default
     is the ABSENCE of a baseline — the DECIDE_PART_KINDS exception, the
     `system-default` token and the `baseline_system_default` birth marker are
-    gone. A point created with no credibility therefore carries no baseline
-    triple in the graph, journals none, and binds no record column.
+    gone from a newly-created unsourced Point (legacy record rows and
+    credibility-stamped mitigation Points may still carry them). A point
+    created with no credibility therefore carries no baseline triple in the
+    graph, journals none, and binds no record column.
     """
     sdk, log = armed
     point = sdk._create_point("decision", "ship the cache fix or not")

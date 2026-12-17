@@ -144,9 +144,10 @@ class TestBatchWeightParity:
         # mitigations query carries the SAME canonical `_live_only('m.status')`
         # predicate the single form's `_mitigation_modulators` uses, so a
         # retracted neighbour is filtered before the rows reach the arithmetic.
-        # Asserted as a WEIGHT (the live mitigation alone modulates → ×2.0;
-        # a re-admitted retracted row would multiply on top and move it off
-        # 2.0), plus the predicate that produces it — the batch arithmetic
+        # Asserted as a WEIGHT (the live mitigation alone modulates by
+        # 2.0**0.5 → ~5.657 on the 4.0 base; a re-admitted retracted row
+        # would multiply on top and move it to ~8.0), plus the predicate that
+        # produces it — the batch arithmetic
         # reads only strength/charge/magnitude/confidence and has NO status
         # field, so the query predicate is the sole filter.
         proj, queries = _batch_proj(

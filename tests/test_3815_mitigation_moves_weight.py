@@ -185,15 +185,17 @@ class TestWeightMovesByDeclaredDecay:
 
     @pytest.mark.parametrize("strength", SANCTIONED_STRENGTHS)
     def test_resolved_weight_equals_computed_decay(self, strength):
-        """w_eff == w * (1 - strength) on the path EP consumes.
+        """w_eff == w * M(strength)**0.5 on the path EP consumes.
 
-        Failing state: the resolved weight equals the undecayed base (1.0)
-        instead of ``base * (1 - strength)`` — i.e. 1.0 != 0.90 at the weakest
-        sanctioned strength (the first parametrisation to RED).
+        Failing state: the resolved weight equals the undecayed base (4.0)
+        instead of ``base * M**0.5`` — i.e. 4.0 != 3.578 (0.10 grades ×0.80,
+        sqrt ≈ 0.894) at the weakest sanctioned strength (the first
+        parametrisation to RED).
         Reachable: ``mitigate_operator`` writes a real
         ``(op)-[:mitigated_by]->(m)`` edge with ``mitigation_strength`` on a
         real operator; ``_affected_factors`` reads it on this graph.
-        Mutation (RED): neuter ``w *= mitigation_factor_for_strength(...)`` in
+        Mutation (RED): neutralize the mitigation modulator
+        (``mitigation_modulator_for_row``/``_combine_modulators``) in
         ``tortoise/weights.py`` — the edge remains, the weight does not move.
         """
         sdk = fresh_sdk()
@@ -332,7 +334,7 @@ class TestBatchComposition:
     def test_batch_of_mitigated_operators_each_keeps_its_decay(self):
         """3 mitigated operators in one graph: each resolves to its own decay.
 
-        Failing state: every operator resolves to the undecayed base (1.0)
+        Failing state: every operator resolves to the undecayed base (4.0)
         because the strengths were never applied in the batch.
         Reachable: three independent IMPL chains, each with a real
         ``mitigated_by`` edge at a distinct sanctioned strength; one
@@ -415,7 +417,8 @@ class TestBatchComposition:
         arrive together — the overwrite/nuke failure.
         Reachable: three mitigated operators propagate in one ``run_ep`` pass.
         Mutation (RED): neuter the strength application → the resolved weights
-        return to 1.0, so the "keeps at least half" pin still passes but the
+        return to the undecayed base (4.0), so the "keeps at least half" pin
+        still passes but the
         per-operator decay pin in the sibling test fails; this test REDs when
         the batch collapses the weights below the band floor.
         """
@@ -479,8 +482,8 @@ class TestSingleWriterReadOnlyInstrument:
         """A mitigation with no stored strength falls back to the mid-band default.
 
         Failing state: a legacy mitigation Point (no ``mitigation_strength``)
-        leaves the weight undecayed (1.0) instead of the documented default
-        (0.30 → 0.70).
+        leaves the weight undecayed (4.0) instead of the documented default
+        (0.30 → ×0.625, sqrt ≈ 0.791 → ~3.162 on the 4.0 base).
         Reachable: a real ``mitigated_by`` edge from a Point that carries no
         strength property, read by the real path.
         Mutation (RED): drop the ``MITIGATION_STRENGTH_DEFAULT`` fallback in
@@ -531,7 +534,7 @@ class TestRetractionStopsTheDampener:
 
     MUTATIONS THAT MUST RED:
     * drop the status predicate from the ``mitigated_by`` read → the
-      retracted/draft arms keep the damped weight (1.0 != 0.5);
+      retracted/draft arms keep the damped weight (4.0 != ~2.828 at 0.50);
     * replace the canonical predicate with ``m.status <> 'retracted'`` → the
       draft arm still dampens (a hand-rolled subset is the defect class
       ``tortoise/live.py`` exists to stop);
@@ -807,7 +810,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
 
     MUTATIONS THAT MUST RED:
     * drop the terminal arm from ``_apply_ingest_mitigation``'s ``prior`` read
-      → the redelivery re-mints a live mitigation (2 rows, weight 0.5, silent);
+      → the redelivery re-mints a live mitigation (2 rows, weight ~2.828, silent);
     * make the guard fire on "everything attached is terminal" alone (round 2's
       defect) → a DIFFERENT assertion is swallowed and
       ``test_a_new_assertion_on_a_withdrawn_operator_is_written`` reds;
@@ -838,7 +841,7 @@ class TestTheRetractionIsDurableOnEveryRoute:
 
         Failing state (measured pre-fix): after ``retract_point``, a second
         ``ingest`` of the same bundle minted a second, LIVE mitigation — the
-        operator was damped back to 0.5 by a machine retry, with
+        operator was damped back to ~2.828 by a machine retry, with
         ``warnings == []`` because the change-warning compares against the
         (identical) retracted row. That also falsified INGEST_CONTRACT §3.2
         key 6's "never duplicated".
