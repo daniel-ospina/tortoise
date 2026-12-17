@@ -2617,6 +2617,19 @@ class TestWebhook:
         assert node_limits["max_users"] == free_lim["max_users_per_team"]
         assert node_limits["max_graphs"] == free_lim["max_graphs_per_team"]
         assert node_limits["max_points"] == free_mp
+        # #8893: the seat-cap door (invitation accept) resolves the effective
+        # cap — free once grace expires, stored while inside the window.
+        from tortoise.hosted_api import _effective_max_users
+        assert _effective_max_users({
+            "tier": "pro",
+            "max_users": tier_limits("pro")["max_users_per_team"],
+            "subscription_status": "past_due", "grace_until": past,
+        }) == free_lim["max_users_per_team"]
+        assert _effective_max_users({
+            "tier": "pro",
+            "max_users": tier_limits("pro")["max_users_per_team"],
+            "subscription_status": "past_due", "grace_until": future,
+        }) == tier_limits("pro")["max_users_per_team"]
 
         # Inside the grace window the paid tier stays (no false-downgrade).
         sdk._get_registry().query(

@@ -36213,6 +36213,19 @@ def _ensure_not_suspended(org_row: dict | None) -> None:
         raise HTTPException(status_code=403, detail=_suspended_detail())
 
 
+def _effective_max_users(org: dict) -> int | None:
+    """Stored ``max_users``, or the effective tier's cap once the lazy
+    past_due grace degrade applies (#8893). ``None`` still means unlimited
+    (Team tier) in the registry contract when the org is not degraded."""
+    from tortoise.billing import effective_tier
+    from tortoise.pricing import tier_limits
+    base_tier = org.get("tier") or "free"
+    tier = effective_tier({**org, "tier": base_tier})
+    if tier != base_tier:
+        return tier_limits(tier).get("max_users_per_team")
+    return org.get("max_users")
+
+
 def _org_limits_from_node(org_node: dict) -> dict:
     """Convert raw Org node properties → limits dict for _check_org_limit.
 
@@ -37379,7 +37392,8 @@ async def _provision_preflight(org: dict) -> None:
     helper so a future provisioning consumer (C5 child graphs, C7
     dashboard) cannot re-copy the ordering wrong."""
     _ensure_not_suspended(org)
-    if org.get("tier", "free") in _GRAPH_TIER_BLOCKED:
+    from tortoise.billing import effective_tier
+    if effective_tier(org) in _GRAPH_TIER_BLOCKED:
         raise HTTPException(
             status_code=402,
             detail=with_limit_contact("Custom graphs require the Builder plan. Upgrade to create " "multiple graphs."),
@@ -41159,7 +41173,8 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
             # (the authoritative invitations source — never
             # org_memberships(status='invited'), which supabase never
             # writes).
-            tier = org.get("tier") or "free"
+            from tortoise.billing import effective_tier
+            tier = effective_tier(org)
             if tier in ("free", "solo"):
                 raise HTTPException(status_code=402,
                                     detail=with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"))
@@ -41234,7 +41249,8 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
         if not org_row:
             raise HTTPException(status_code=404, detail="Unknown organization")
         org_node = org_row[0][0]
-        tier = org_node.get("tier", "free")
+        from tortoise.billing import effective_tier
+        tier = effective_tier(org_node)
         # #1875: tier gate matches pricing. Free/Solo → upgrade gate; Builder →
         # capacity = active members + PENDING invitations (authoritative
         # Invitation nodes — not the fake invite-{iid} membership rows, which
@@ -41632,7 +41648,9 @@ async def accept_invite(body: dict, request: Request,
             "MATCH (t:Team {id:$id}) RETURN properties(t)",
             params={"id": invite["org_id"]},
         ).result_set
-        _org_tier = (_org_row[0][0].get("tier") if _org_row else None) or "free"
+        from tortoise.billing import effective_tier as _effective_tier
+        _org_tier = (_effective_tier(_org_row[0][0])
+                     if _org_row else "free")
         if _org_tier == "free" and await _count_active_free_memberships(user["user_id"]) >= 1:
             raise HTTPException(
                 status_code=402,
@@ -41653,7 +41671,7 @@ async def accept_invite(body: dict, request: Request,
             "MATCH (t:Team {id:$id}) RETURN properties(t)",
             params={"id": invite["org_id"]},
         ).result_set
-        _cap_max = (_cap_row[0][0].get("max_users") if _cap_row else None)
+        _cap_max = (_effective_max_users(_cap_row[0][0]) if _cap_row else None)
         if _cap_max is not None:
             _cap_active = reg.query(
                 "MATCH (m:Membership {org_id:$tid, status:'active'}) RETURN count(m)",
@@ -42114,7 +42132,9 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
         _org_row = reg.query(
             "MATCH (t:Team {id:$id}) RETURN properties(t)", params={"id": org_id},
         ).result_set
-        _org_tier = (_org_row[0][0].get("tier") if _org_row else None) or "free"
+        from tortoise.billing import effective_tier as _effective_tier
+        _org_tier = (_effective_tier(_org_row[0][0])
+                     if _org_row else "free")
         if _org_tier == "free" and await _count_active_free_memberships(user["user_id"]) >= 1:
             raise HTTPException(
                 status_code=402,
@@ -42124,7 +42144,7 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
             "MATCH (t:Team {id:$id}) RETURN properties(t)",
             params={"id": org_id},
         ).result_set
-        _cap_max = (_cap_row[0][0].get("max_users") if _cap_row else None)
+        _cap_max = (_effective_max_users(_cap_row[0][0]) if _cap_row else None)
         if _cap_max is not None:
             _cap_active = reg.query(
                 "MATCH (m:Membership {org_id:$tid, status:'active'}) RETURN count(m)",
@@ -42664,7 +42684,8 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
         org_row = reg.query(
             "MATCH (t:Team {id:$id}) RETURN properties(t)", params={"id": org_id},
         ).result_set
-        org_tier = (org_row[0][0].get("tier") if org_row else None) or "free"
+        from tortoise.billing import effective_tier as _effective_tier
+        org_tier = (_effective_tier(org_row[0][0]) if org_row else "free")
         if org_tier == "free" and await _count_active_free_memberships(user["user_id"]) >= 1:
             raise HTTPException(
                 status_code=402,
@@ -42680,7 +42701,7 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
             "MATCH (t:Team {id:$id}) RETURN properties(t)",
             params={"id": org_id},
         ).result_set
-        _cap_max = (_cap_row[0][0].get("max_users") if _cap_row else None)
+        _cap_max = (_effective_max_users(_cap_row[0][0]) if _cap_row else None)
         if _cap_max is not None:
             _cap_active = reg.query(
                 "MATCH (m:Membership {org_id:$tid, status:'active'}) RETURN count(m)",
@@ -43955,8 +43976,9 @@ async def export_org(
             filtered_summary["events_truncated"] = True
     summary = filtered_summary
 
+    from tortoise.billing import effective_tier
     from tortoise.pricing import tier_limits
-    tier = org_node.get("tier", "free")
+    tier = effective_tier(org_node)
     plan = {"tier": tier, "limits": tier_limits(tier)}
     members = await asyncio.to_thread(_org_members_sync, org_id)
     await _async_audit(
@@ -45140,12 +45162,15 @@ async def import_org(org_id: str, request: Request,
     sha = parsed["payload_sha256"]
     # Size cap vs the org's plan (graph_size_cap / max_points) — a legitimate
     # artifact that is simply too big for the org's graph must 413, not 422.
+    from tortoise.billing import effective_tier
+    from tortoise.pricing import tier_limits as _tier_limits
+    _base_tier = org_node.get("tier") or "free"
+    _eff_tier = effective_tier(org_node)
     max_points = org_node.get("max_points")
     if max_points is None:
         max_points = org_node.get("graph_size_cap")
-    if max_points is None:
-        from tortoise.pricing import tier_limits as _tier_limits
-        max_points = _tier_limits(org_node.get("tier", "free")).get("max_graph_nodes")
+    if _eff_tier != _base_tier or max_points is None:
+        max_points = _tier_limits(_eff_tier).get("max_graph_nodes")
     if max_points is not None and parsed["payload"].get("node_count", 0) > max_points:
         raise HTTPException(
             status_code=413,
@@ -46957,7 +46982,9 @@ async def _agent_recover_flow(request: Request, signup_token: str) -> dict:
             raise HTTPException(status_code=422, detail=_INVALID_SIGNUP_TOKEN_DETAIL)
         if row.get("suspended_at") is not None:
             raise HTTPException(status_code=403, detail=_suspended_detail())
-        lim = tier_limits(row.get("tier") or "free")
+        from tortoise.billing import effective_tier
+        _eff_tier = effective_tier(row)
+        lim = tier_limits(_eff_tier)
         api_key = f"tt_{_uuid.uuid4().hex}"
         lookup_hash = _lookup_hash(api_key)
         try:
@@ -46994,7 +47021,7 @@ async def _agent_recover_flow(request: Request, signup_token: str) -> dict:
         return {"key": api_key, "org_id": org_id,
                 "org_name": row.get("name") or org_id,
                 "graph_name": row.get("graph_name") or f"org_{org_id}",
-                "tier": row.get("tier") or "free"}
+                "tier": _eff_tier}
 
     # ── Registry lane (selfhost) ──
     from tortoise.exceptions import ControlPlaneError
@@ -48705,9 +48732,14 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
         raise HTTPException(status_code=403, detail="No membership in team")
 
     org_row = reg.query(
-        "MATCH (t:Team {id:$id}) RETURN t.tier, t.suspended_at", params={"id": tid},
+        "MATCH (t:Team {id:$id}) RETURN t.tier, t.suspended_at, "
+        "t.subscription_status, t.grace_until", params={"id": tid},
     ).result_set
-    tier = org_row[0][0] if org_row else "free"
+    from tortoise.billing import effective_tier
+    tier = (effective_tier({"tier": org_row[0][0],
+                            "subscription_status": org_row[0][2],
+                            "grace_until": org_row[0][3]})
+            if org_row else "free")
     # #308 (R5): a suspended org cannot re-mint keys (scoping delta 12).
     if org_row and org_row[0][1] is not None:
         raise HTTPException(status_code=403, detail=_suspended_detail())
@@ -49079,7 +49111,8 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
 
     org_row = await _cp_offload(
         lambda: org_by_id(cp, tid), op="org_by_id")
-    tier = (org_row or {}).get("tier") or "free"
+    from tortoise.billing import effective_tier
+    tier = effective_tier(org_row or {})
     # #308 (R5): a suspended org cannot re-mint keys (scoping delta 12).
     if (org_row or {}).get("suspended_at") is not None:
         raise HTTPException(status_code=403, detail=_suspended_detail())

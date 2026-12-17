@@ -875,6 +875,31 @@ class TestResolveApiKeyFailSoft:
         assert oauth_limits["tier"] == "pro"
         assert oauth_limits["max_points"] == pro_mp
 
+        # Session-JWT auth lane (_session_user_org) applies the same degrade.
+        import asyncio
+
+        from starlette.datastructures import Headers
+        from starlette.requests import Request
+
+        from tortoise.hosted_api import _session_user_org
+        monkeypatch.setenv("TORTOISE_ABUSE_DISABLED", "1")
+        fake.seed("org_memberships", [{
+            "user_id": "9f2c1a40-0000-4a00-8000-000000000001",
+            "org_id": "team-free-001", "role": "owner",
+            "status": "active", "org_name": "free-team",
+        }])
+        row["grace_until"] = past
+        sess = asyncio.run(_session_user_org(
+            Request({
+                "type": "http", "method": "GET", "path": "/v1/team",
+                "query_string": b"",
+                "headers": Headers({"cf-ipcountry": "MX"}).raw,
+            }),
+            {"user_id": "9f2c1a40-0000-4a00-8000-000000000001"}))
+        assert sess["tier"] == "free"
+        assert sess["max_points"] == free_mp
+        assert sess["max_users"] == free["max_users_per_team"]
+
         # grace_until rides the 0012 billing ladder: a schema missing that
         # column degrades the billing fields rather than failing auth.
         fake.missing_columns = {"organizations": {"grace_until"}}

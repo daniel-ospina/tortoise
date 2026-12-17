@@ -2479,10 +2479,17 @@ def invitation_accept(cp, token: str, user_id: str,
         # dead on arrival (every subsequent call 403s). Parity with the
         # deleted_at kill-switch above.
         raise InvitationError("Team is suspended", status=403)
+    # #8893: lazy grace degrade — past_due past grace_until resolves to free,
+    # so both the join-side free-cap and the seat cap use the effective tier.
+    from tortoise.billing import effective_tier
+    from tortoise.pricing import tier_limits
+    tier = effective_tier(org)
+    grace_degraded = tier != (org.get("tier") or "free")
     # #1875/#1877 (P1 cycle-2): join-side free-cap on the TOKEN entry point
     # too — a free-capped invitee must not join a free (or downgraded-window)
     # org via the email link. Non-consuming (before the single-use PATCH).
-    if org.get("subscription_status") not in _BILLING_ACTIVE_STATUSES \
+    if (org.get("subscription_status") not in _BILLING_ACTIVE_STATUSES
+            or grace_degraded) \
             and count_active_free_memberships(cp, user_id) >= 1:
         from tortoise.quota import with_limit_contact
         raise InvitationError(
@@ -2490,10 +2497,9 @@ def invitation_accept(cp, token: str, user_id: str,
                 "You already have a free team — this team "
                 "requires a paid plan to join"),
             status=402)
-    from tortoise.pricing import tier_limits
-    tier = org.get("tier") or "free"
     lim = tier_limits(tier)
-    max_users = org.get("max_users")
+    max_users = (lim.get("max_users_per_team") if grace_degraded
+                 else org.get("max_users"))
     if max_users is None:
         max_users = lim.get("max_users_per_team")
     if max_users is not None:
@@ -7097,10 +7103,15 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
         raise InvitationError("Team is scheduled for deletion", status=410)
     if org.get("suspended_at"):
         raise InvitationError("Team is suspended", status=403)
+    # #8893: lazy grace degrade — past_due past grace_until resolves to free,
+    # so both the seat cap and the free-cap use the effective tier.
+    from tortoise.billing import effective_tier
     from tortoise.pricing import tier_limits
-    tier = org.get("tier") or "free"
+    tier = effective_tier(org)
+    grace_degraded = tier != (org.get("tier") or "free")
     lim = tier_limits(tier)
-    max_users = org.get("max_users")
+    max_users = (lim.get("max_users_per_team") if grace_degraded
+                 else org.get("max_users"))
     if max_users is None:
         max_users = lim.get("max_users_per_team")
     if max_users is not None:
@@ -7119,7 +7130,8 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
     # active paid subscription AND the invitee already holds a free org →
     # blocked BEFORE the single-use PATCH (non-consuming; re-acceptable).
     from tortoise.supabase_control import _BILLING_ACTIVE_STATUSES
-    if org.get("subscription_status") not in _BILLING_ACTIVE_STATUSES \
+    if (org.get("subscription_status") not in _BILLING_ACTIVE_STATUSES
+            or grace_degraded) \
             and count_active_free_memberships(cp, user_id) >= 1:
         from tortoise.quota import with_limit_contact
         raise InvitationError(
