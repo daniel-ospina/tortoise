@@ -50,6 +50,7 @@ import tempfile
 
 import pytest
 
+from tests._freshness import fresh_iso
 from tortoise.graph_storage import GraphStorageReading
 from tortoise.projection_eviction import (
     ProjectionPolicyError,
@@ -168,7 +169,7 @@ def _by_node_count(proj, per_node_mb: float):
         return GraphStorageReading(
             graph_name=proj.graph_name, total_mb=total, indices_mb=0.0,
             samples=1, repeats=1, readings_mb=(total,), min_mb=total,
-            max_mb=total, spread_mb=0.0, measured_at="2026-12-03T00:00:00Z",
+            max_mb=total, spread_mb=0.0, measured_at=fresh_iso(),
             ok=True, error=None)
 
     return measure
@@ -964,7 +965,7 @@ def _reading(mb: float, *, ok: bool = True, error: str | None = None):
     return GraphStorageReading(
         graph_name="sha13989a", total_mb=total, indices_mb=0.0, samples=1,
         repeats=1, readings_mb=(total,) if ok else (), min_mb=total,
-        max_mb=total, spread_mb=0.0, measured_at="2026-12-03T00:00:00Z",
+        max_mb=total, spread_mb=0.0, measured_at=fresh_iso(),
         ok=ok, error=error)
 
 

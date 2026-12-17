@@ -27,6 +27,7 @@ import threading
 import time
 from datetime import UTC, datetime
 
+from tests._freshness import fresh_iso
 from tortoise import (
     allowance_gate,
     cache_projection,
@@ -339,7 +340,7 @@ def test_graph_storage_reading_ttl_memo_caches_invalidates_and_never_caches_faul
     # 2. Recording a fresh gauge reading invalidates cache immediately.
     metering.record_graph_storage_reading(
         "org-memo", total_mb=42.5, samples=100,
-        measured_at="2026-12-17T00:00:00+00:00")
+        measured_at=fresh_iso())
     r3 = metering.get_graph_storage_reading("org-memo")
     assert r3["measured"] is True and r3["graph_storage_mb"] == 42.5
     assert read_calls == 2

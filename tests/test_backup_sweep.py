@@ -8,6 +8,8 @@ import os
 import tempfile
 from datetime import datetime, timedelta, UTC
 
+from tests._freshness import fresh_iso
+
 import pytest
 
 import tortoise.backup_sweep as backup_sweep
@@ -6285,7 +6287,7 @@ def test_sweep_records_one_summed_storage_reading_per_org_5331(shared_proj, monk
                 graph_name=name, total_mb=total, samples=100, repeats=1,
                 readings_mb=(total,), min_mb=total, max_mb=total,
                 spread_mb=0.0, indices_mb=None, node_attributes_mb={},
-                ok=True, error=None, measured_at="2026-10-07T00:00:00Z")
+                ok=True, error=None, measured_at=fresh_iso())
 
         recorded: list = []
         monkeypatch.setattr(bs_mod, "measure_projection_storage", _fake_measure)
@@ -6340,7 +6342,7 @@ def test_sweep_logs_and_survives_a_failed_storage_reading_5331(
         def _fail(p, **kw):
             return _failed_reading(
                 getattr(p, "graph_name", ""), 100, 1,
-                "2026-10-07T00:00:00Z", "injected measurement failure")
+                fresh_iso(), "injected measurement failure")
 
         recorded: list = []
         monkeypatch.setattr(bs_mod, "measure_projection_storage", _fail)
@@ -6404,13 +6406,13 @@ def test_sweep_writes_nothing_when_ONE_graph_of_the_org_fails_5331(
             name = getattr(p, "graph_name", "")
             measured.append(name)
             if name == _team_graph("team_pt"):  # the DEFAULT graph fails
-                return _failed_reading(name, 100, 1, "2026-10-07T00:00:00Z",
+                return _failed_reading(name, 100, 1, fresh_iso(),
                                        "injected default-graph failure")
             return GraphStorageReading(
                 graph_name=name, total_mb=100.0, samples=100, repeats=1,
                 readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
                 spread_mb=0.0, indices_mb=None, node_attributes_mb={},
-                ok=True, error=None, measured_at="2026-10-07T00:00:00Z")
+                ok=True, error=None, measured_at=fresh_iso())
 
         recorded: list = []
         monkeypatch.setattr(bs_mod, "measure_projection_storage", _default_fails)
@@ -6470,7 +6472,7 @@ def test_every_skip_path_fails_the_aggregate_unit_5331(monkeypatch):
             graph_name=name, total_mb=total, samples=100, repeats=1,
             readings_mb=(total,), min_mb=total, max_mb=total, spread_mb=0.0,
             indices_mb=None, node_attributes_mb={}, ok=True, error=None,
-            measured_at="2026-10-07T00:00:00Z")
+            measured_at=fresh_iso())
 
     class _Db:
         """`select_graph` raises only for the name the case under test injects."""
@@ -6573,7 +6575,7 @@ def test_combine_graph_storage_readings_unit_5331():
             graph_name=name, total_mb=total, samples=samples, repeats=1,
             readings_mb=(total,), min_mb=lo, max_mb=hi, spread_mb=hi - lo,
             indices_mb=indices, node_attributes_mb={}, ok=ok,
-            error=None if ok else "boom", measured_at="2026-10-07T00:00:00Z")
+            error=None if ok else "boom", measured_at=fresh_iso())
 
     # Two graphs each reporting [90, 110]. The honest aggregate is [180, 220] —
     # NOT min(mins)=90 (which would publish a 55% understatement).

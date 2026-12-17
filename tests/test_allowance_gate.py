@@ -14,10 +14,11 @@ exception reaching the caller as a 500).
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tests._freshness import fresh_iso
 from tortoise import cost_dimensions, pricing
 from tortoise.allowance_gate import (
     ALLOWANCE_GATED_RESOURCES,
@@ -145,7 +146,7 @@ def test_a_stale_reading_is_refused():
     with pytest.raises(QuotaCheckError) as caught:
         _reading(bounded, ORG,
                  {"capture_extraction": _meter(
-                     1, measured_at="2020-01-01T00:00:00+00:00")},
+                     1, measured_at=fresh_iso(age=timedelta(days=3650)))},
                  observed_only=False)
     assert "older than" in str(caught.value)
 

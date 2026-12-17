@@ -7429,6 +7429,21 @@ _BASIS_LABEL_RE = re.compile(
     r"ci-timing (?:junit-census\+top-15|top-15) \d{4}-\d{2}-\d{2}")
 
 
+def _next_sweep_date(text: str) -> tuple[str, str]:
+    """A sweep stamp + basis label STRICTLY NEWER than every basis `text` cites.
+
+    Derived from the committed map, never a hard-coded calendar date: a fixed
+    date collides with a row's real basis once a weekly sweep reaches it, which
+    reddens the guard on a healthy map (#11602). A year past the newest committed
+    basis can never collide (#9127).
+    """
+    bases = _BASIS_LABEL_RE.findall(text)
+    year = max((int(b.rsplit(" ", 1)[-1][:4]) for b in bases),
+               default=datetime.now(UTC).year) + 1
+    return (f"{year}-01-02T00:00:00Z",
+            f"ci-timing junit-census+top-15 {year}-01-01 (run 41379999999)")
+
+
 def _durations_row_note(text: str, key: str) -> str:
     """`key`'s note in map `text`, joined across its continuations.
 
@@ -7862,6 +7877,7 @@ def test_the_maps_indented_blocks_are_preamble_shaped_not_wrap_shaped() -> None:
     wraps — while the committed half passes. That is the false red the clause caused.
     """
     text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
+    sweep_at, sweep_label = _next_sweep_date(text)
     wrapped, preamble, column0 = _indented_block_shape(text)
     _assert_preamble_shape(wrapped, preamble)
     assert column0 > 100, (
@@ -7880,9 +7896,9 @@ def test_the_maps_indented_blocks_are_preamble_shaped_not_wrap_shaped() -> None:
     reading = float(ci_timing._DURATION_LINE_RE.match(
         lines[entries[key]]).group("value")) + 5.0
     rendered, _ = ci_timing.render_refreshed_manifest(
-        text, {key: reading}, "2026-11-09T00:00:00Z",
+        text, {key: reading}, sweep_at,
         coverage={key: (34, 34)},
-        sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+        sample_label=sweep_label)
     after_wrapped, after_preamble, _after_column0 = _indented_block_shape(rendered)
     assert after_wrapped <= wrapped, (
         f"a re-base of {key} CREATED a wrapped note ({wrapped} → {after_wrapped}); "
@@ -7910,9 +7926,10 @@ def test_a_re_base_keeps_a_live_count_outside_the_stale_basis_claim() -> None:
     """
     text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
     key = "test_ci_catch_history.py"
+    sweep_at, sweep_label = _next_sweep_date(text)
     rebased, _ = ci_timing.render_refreshed_manifest(
-        text, {key: 1.5}, "2026-11-09T00:00:00Z",
-        sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+        text, {key: 1.5}, sweep_at,
+        sample_label=sweep_label)
     lines = rebased.split("\n")
     index = next(i for i, ln in enumerate(lines) if ln.startswith(f"  {key}: "))
     match = ci_timing._DURATION_LINE_RE.match(lines[index])
@@ -8187,6 +8204,7 @@ def test_the_real_maps_cap_is_a_declared_floor_and_is_never_lowered(
     readings the notes cite would leave the row contradicting its own note.
     """
     text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
+    sweep_at, sweep_label = _next_sweep_date(text)
     floors = ci_timing._declared_floors(text)
     assert floors, "the committed map declares no floors any more"
     assert floors["test_lane_stash.py"].value == 355.0
@@ -8197,9 +8215,9 @@ def test_the_real_maps_cap_is_a_declared_floor_and_is_never_lowered(
                     {"test_lane_stash.py": 366.4, "test_calibration.py": 390.0,
                      "eval/write_path/test_write_path_operator_lane.py": 386.2}):
         rendered, stats = ci_timing.render_refreshed_manifest(
-            text, weights, "2026-11-09T00:00:00Z",
+            text, weights, sweep_at,
             coverage={key: (400, 400) for key in floors},
-            sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+            sample_label=sweep_label)
         durations = yaml.safe_load(rendered)["durations"]
         for key, declared in floors.items():
             assert durations[key] == declared.value, (key, durations[key], declared)
@@ -8282,10 +8300,14 @@ def test_a_cap_read_from_BELOW_still_states_the_CAP_rule(tmp_path: Path) -> None
     """
     path = _bridge_manifest(tmp_path, _CAP_MANIFEST)
     text = path.read_text()
+    # Derive the sweep from the committed map so this test cannot collide with
+    # a date a real refresh has already written into a row (#11602, #9127).
+    committed_text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
+    sweep_at, sweep_label = _next_sweep_date(committed_text)
     lowered, down = ci_timing.render_refreshed_manifest(
-        text, {"test_capped.py": 25.4}, "2026-11-09T00:00:00Z",
+        text, {"test_capped.py": 25.4}, sweep_at,
         coverage={"test_capped.py": (115, 115)},
-        sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+        sample_label=sweep_label)
     assert yaml.safe_load(lowered)["durations"]["test_capped.py"] == 355.0
     row = _row_inside_the_block(lowered, "test_capped.py")
     assert "DECLARED CAP (355.0)" in row, row
@@ -8297,14 +8319,13 @@ def test_a_cap_read_from_BELOW_still_states_the_CAP_rule(tmp_path: Path) -> None
     assert ci_timing.validate_refreshed_manifest(lowered) == []
     # …and the COMMITTED map's caps render that sentence too, so the next sweep
     # reproduces the hand-corrected prose instead of replacing it.
-    committed_text = (REPO_ROOT / "config" / "ci-surfaces.yml").read_text()
     floors = ci_timing._declared_floors(committed_text)
     below = {"test_lane_stash.py": 25.4, "test_calibration.py": 23.0}
     assert set(below) <= set(floors), floors
     rendered, stats = ci_timing.render_refreshed_manifest(
-        committed_text, below, "2026-11-09T00:00:00Z",
+        committed_text, below, sweep_at,
         coverage={key: (115, 115) for key in below},
-        sample_label="ci-timing junit-census+top-15 2026-11-09 (run 41379999999)")
+        sample_label=sweep_label)
     for key in below:
         committed_row = _row_inside_the_block(rendered, key)
         assert f"DECLARED CAP ({floors[key].value:.1f})" in committed_row, committed_row
