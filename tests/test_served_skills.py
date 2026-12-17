@@ -60,52 +60,11 @@ SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding
 # `tools/served_skills_parity.py` syncs) — the two #1652 skills are authored
 # HERE, so their rows can only shrink by an edit in this repo.
 KNOWN_STALE_TOOL_NAMES = {
-    "analyse-for-contradictions": {
-        # #4282 — THREE of the six served skills are MIRRORS of
-        # `daniel-ospina/tortoise-skills-and-integrations`, whose canonical text this repo
-        # does not own; all three are sha-pinned in `config/served-skills-upstream.yml`
-        # (how-to-use-tortoise, tortoise-decide, tortoise-file-finding).
-        # ⛔ THIS NOTE USED TO SAY FIVE — that `analyse-for-contradictions` and
-        # `research-domain` were "equally upstream-authored though unpinned". MEASURED
-        # FALSE 2026-11-18: the pinned MIT repo's `skills/` tree contains exactly three
-        # entries (how-to-use-tortoise, tortoise-decide, tortoise-file-finding — `gh api
-        # repos/daniel-ospina/tortoise-skills-and-integrations/contents/skills`), and
-        # `docs/license-notes.md` §7.1's ownership table lists the same three plus
-        # `tortoise-onboarding` and the installer, NOT the #1652 pair. So FIVE skills are
-        # authored HERE and only three are mirrors — which is why the pair's references
-        # were RE-POINTED in this batch rather than ratcheted: there is no upstream copy
-        # to re-cut, so a ratchet row for them could never shrink. The remaining names
-        # mostly still RESOLVE through the #3883 warning shim and each warning names the
-        # container, so an agent following a MIRROR is redirected rather than broken —
-        # EXCEPT the archived doors (`tortoise_query`, `tortoise_ingest`) and
-        # `tortoise_fts_query`, which resolve nowhere and were BROKEN.
-        # Re-cutting those three mirrors from upstream SHRINKS this map; the ratchet must
-        # never grow for any other reason. ⛔ THE ROWS THAT SAID SO ARE GONE: the `#15762`
-        # re-cut shrank the `how-to-use-tortoise` entry (which carried the archived-door
-        # rows for `tortoise_query`, `tortoise_ingest` and `tortoise_fts_query`) out of
-        # this map entirely, so NO served skill names those doors any more — the note
-        # above is the history of why they were once here, not a pointer to rows below.
-        "tortoise_audit",           # #4282 → tortoise_graph_overview(section="audit")
-        # #11609 Phase 2 retired these three into containers; the mirror still
-        # names them and they still RESOLVE through the #3883 warning shim, which
-        # names the container — the same documented state as the row above, entered
-        # here because the retirement is what made them non-advertised.
-        "tortoise_belief_timeline",      # → tortoise_check_confidence(topic=...)
-        "tortoise_get_confidence",       # → tortoise_check_confidence(claim_id=...)
-        "tortoise_review_connections",   # → tortoise_review_link_candidates(kind="connections")
-    },
-    # #15762: all three upstream MIT skills (`how-to-use-tortoise`, `tortoise-decide`,
-    # `tortoise-file-finding`) were re-cut in `daniel-ospina/tortoise-skills-and-integrations#17`
-    # and synced via `tools/served_skills_parity.py --sync` to use only live advertised
-    # MCP tools — all three entries shrink out of this stale-tool ratchet completely.
-    "research-domain": {
-        # #4282 → tortoise_graph_overview(section=...) — see the note above.
-        "tortoise_audit",
-        "tortoise_review_connections",
-    },
+    # #16642: `analyse-for-contradictions` and `research-domain` (authored in this repo)
+    # were updated to use only live advertised MCP tools, shrinking both entries out of
+    # this stale-tool ratchet completely.
     # #4282: `tortoise/onboarding/SKILL.md` is authored in THIS repo. `tortoise_health`
-    # remains solely in its ChatGPT retirement disclosure (explaining why ChatGPT cannot
-    # call the retired name).
+    # remains solely in its ChatGPT retirement disclosure (tracked separately in #16653).
     "tortoise-onboarding": {"tortoise_health"},
 }
 
