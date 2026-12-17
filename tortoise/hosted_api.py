@@ -56917,15 +56917,6 @@ def _relink_sessions_after_index(org_id: str) -> None:
         # did not sweep may hold text the record has since superseded), and a
         # connect that fails is paid ONCE here rather than once per session at
         # the full connect bound (#10067 / #10000).
-        _record_conn = None
-        if _record_armed:
-            try:
-                _record_conn = _open_record()
-            except Exception:
-                _logger.warning(
-                    "record connection for the relink pass failed (team=%s) — "
-                    "linking from the graph turn Points only", org_id,
-                    exc_info=True)
 
         # Graph-resident turn points: the pre-arming population and any capture
         # whose record write was refused. Linked exactly as before (Session +
@@ -56946,6 +56937,19 @@ def _relink_sessions_after_index(org_id: str) -> None:
         # needs to tell a COMPLETE record from a split store.
         all_sessions = proj.g.ro_query(
             "MATCH (s:Session) RETURN s.id, s.turn_max_index").result_set
+
+        # Opened HERE — after both graph reads — so the `finally` below covers
+        # the whole lifetime of the borrowed connection: an exception from a
+        # graph query can never leak it.
+        _record_conn = None
+        if _record_armed:
+            try:
+                _record_conn = _open_record()
+            except Exception:
+                _logger.warning(
+                    "record connection for the relink pass failed (team=%s) — "
+                    "linking from the graph turn Points only", org_id,
+                    exc_info=True)
 
         try:
             for sid, mark in all_sessions:
@@ -57027,11 +57031,14 @@ def _relink_record_turn_texts(conn, org_id: str, tenant: str,
     ``"[role] body"`` text the graph path feeds the linker from ``t.content``,
     so ``extract_refs`` sees identical input on both lanes.
 
-    Called for a session with ZERO graph turn ``:Point``s (a ``record_only``
-    session, where the record rows are the ONLY evidence) and for a SPLIT
-    session whose graph turn Points do not cover every index ``0..turn_max_index``
-    (where the CALLER merges these rows with the graph-side texts, the union the
-    serving read door serves — ``record_read.merge_turn_payloads``).
+    Called for EVERY session while the record is armed: for a session with
+    zero graph turn ``:Point``s (a ``record_only`` session) the record rows are
+    the ONLY evidence, and for a graph-resident or SPLIT session the CALLER
+    merges them with the graph-side rows — the union the serving read door
+    serves (``record_read.merge_turn_payloads``), the record's row superseding
+    the graph's for a turn id BOTH hold. There is NO coverage gate that skips a
+    fully graph-covered session: a graph turn Point a re-capture did not sweep
+    can hold stale text while the record holds the current turn.
 
     A PARTIAL answer (``answered=False``, ``kind=PARTIAL``) still CARRIES the
     turn rows the record holds: on a ``record_only`` session they are the only
