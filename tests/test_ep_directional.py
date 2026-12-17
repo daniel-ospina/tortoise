@@ -479,14 +479,12 @@ def test_cascade_magnitude_and_nary_conservation_regression():
     assert 0.0 <= c2_drop <= c1_drop * 0.5, \
         f"C2 should be partially isolated (drop={c2_drop:.4f} vs C1={c1_drop:.4f})"
 
-    # N-ary conservation guard at unified ONTOLOGY v3.47 NAND_BASE_WEIGHT (4.0).
-    from tortoise.weights import NAND_BASE_WEIGHT
-    assert NAND_BASE_WEIGHT == 4.0, \
-        f"NAND_BASE_WEIGHT changed: {NAND_BASE_WEIGHT} — n-ary conservation may need recalibration"
+    # N-ary Noisy-OR rival-competition guard at unified ONTOLOGY v3.47
+    # OPERATOR_BASE_WEIGHT (4.0, P4/P15). Matches test_ep_nary_falsification.
+    from tortoise.weights import OPERATOR_BASE_WEIGHT
+    assert OPERATOR_BASE_WEIGHT == 4.0, \
+        f"OPERATOR_BASE_WEIGHT changed: {OPERATOR_BASE_WEIGHT}"
 
-    # Verify the n-ary conservation at w=8.0: a 4-input NAND must conserve
-    # total pull vs binary pair at same weight. Uses the same pattern as
-    # test_ep_nary_falsification.test_nary_nand_weight_not_overcounted.
     import types  # noqa: I001
     from tortoise.ep import TortoiseEP
 
@@ -499,19 +497,18 @@ def test_cascade_magnitude_and_nary_conservation_regression():
         ep._msg_cache = {}
         return ep
 
-    def _total_local(ep):
-        return sum(abs(v[0]) + abs(v[1]) for v in ep._msg_cache.values())
-
-    w = NAND_BASE_WEIGHT  # 8.0
+    w = OPERATOR_BASE_WEIGHT  # 4.0
     ep_bin = _make_ep_local(["a", "b"])
     ep_bin._update_factor("op", "NAND", ["a", "b"], weight=w)
     ep_nary = _make_ep_local(["a", "b", "c", "d"])
     ep_nary._update_factor("op", "NAND", ["a", "b", "c", "d"], weight=w)
-    total_ratio = _total_local(ep_nary) / _total_local(ep_bin)
-    assert 0.90 <= total_ratio <= 1.10, \
-        f"n-ary conservation broken at w={w}: ratio={total_ratio:.4f}"
-    # Per-claim: n=4 → each claim gets 2/4 = 0.5× the binary per-claim pull.
     msg_bin = abs(ep_bin._msg_cache[("op", "a", "NAND")][0]) + abs(ep_bin._msg_cache[("op", "a", "NAND")][1])
     msg_nary = abs(ep_nary._msg_cache[("op", "a", "NAND")][0]) + abs(ep_nary._msg_cache[("op", "a", "NAND")][1])
-    assert 0.40 * msg_bin <= msg_nary <= 0.65 * msg_bin, \
-        f"per-claim nary pull drifted at w={w}: {msg_nary:.4f} vs binary {msg_bin:.4f}"
+    # Under v3.47 P15 O(N) Noisy-OR rival competition, 4-way rival pressure is
+    # strictly stronger than binary (0.875*w vs 0.5*w) and bounded by w.
+    assert msg_bin < msg_nary <= w, \
+        f"per-claim Noisy-OR pull {msg_nary:.4f} out of (binary {msg_bin:.4f}, w={w}]"
+    for cid in ("a", "b", "c", "d"):
+        pull = abs(ep_nary._msg_cache[("op", cid, "NAND")][0]) + abs(ep_nary._msg_cache[("op", cid, "NAND")][1])
+        assert abs(pull - msg_nary) < 1e-6, \
+            f"n-ary NAND pull asymmetric on {cid}: {pull:.4f} vs {msg_nary:.4f}"

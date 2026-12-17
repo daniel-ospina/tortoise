@@ -532,7 +532,7 @@ def test_edge_density_penalty_removed():
 
         sdk.close()
 
-    print(f"\n  ✅ All operator weights are ~1.0 — edge density penalty confirmed removed")  # noqa: F541
+    print(f"\n  ✅ All operator weights are ~4.0 — edge density penalty confirmed removed")  # noqa: F541
 
 
 # ═══════════════════════════════════════════════════════════════════
