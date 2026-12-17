@@ -116,6 +116,7 @@ structural (label ``CONTAINS``), so it needs no record leg.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -615,6 +616,156 @@ _KIND_CONCEPT_COLUMNS = {
     "document": "t.genre_concept_id",
 }
 
+#: #16614 — hardened SECURITY DEFINER lexical search RPCs (`20261217010000`).
+#: All five GIN-indexed record tables suffer the same PostgreSQL RLS barrier:
+#: `to_tsvector`, `@@` (`ts_match_vq`), and `->>` (`jsonb_object_field_text`)
+#: are `proleakproof = false`, so under `tortoise_record_app` (`NOBYPASSRLS`)
+#: the planner refuses to push FTS predicates into the GIN indexes and scans
+#: every row of the tenant. Each RPC enforces `SET search_path = pg_catalog,
+#: public`, reads tenant strictly from `app.current_org_id` (fail-closed
+#: 42501, zero `org_id` parameter), grants EXECUTE only to
+#: `tortoise_record_app`, and runs static parameterized SQL matching its GIN
+#: index expression byte-for-byte.
+RPC_FUNCTION_FOR_LABEL: dict[str, str] = {
+    "point": "record_lexical_search_point",
+    "object": "record_lexical_search_object",
+    "subject": "record_lexical_search_subject",
+    "event": "record_lexical_search_event",
+    "source": "record_lexical_search_source",
+    "document": "record_lexical_search_source",
+}
+
+_RPC_LOG = logging.getLogger(LOG_NAME)
+
+
+def _point_status_rpc_args(
+    excluded_statuses: tuple | None,
+) -> tuple[list[str] | None, bool, bool]:
+    """Translate ``excluded_statuses`` to the Point RPC's static filter args."""
+    if excluded_statuses == ():
+        return None, False, False
+    from .search_engine import _status_vocab_for
+
+    vocabulary, include_outdated = _status_vocab_for("Point")
+    statuses = sorted(excluded_statuses or vocabulary)
+    return statuses, bool(include_outdated), True
+
+
+def rpc_text_statement(
+    entity_type: str,
+    scope: Any,
+    query: str,
+    limit: int,
+    *,
+    excluded_keys: Sequence[str] | None = None,
+    excluded_statuses: tuple | None = None,
+    kinds: Sequence[str] | None = None,
+    kind_concept_ids: Sequence[str] | None = None,
+    excluded_kinds: Sequence[str] | None = None,
+    excluded_kind_concept_ids: Sequence[str] | None = None,
+    include_hit_props: bool = False,
+    keep_numeric: bool = False,
+    expansion_terms: Sequence[str] | None = None,
+) -> tuple[str, tuple[Any, ...]] | None:
+    """The hardened SECURITY DEFINER RPC lexical SELECT as ``(sql, params)`` (#16614).
+
+    Never passes ``org_id`` to the RPC — tenant scope comes strictly from the
+    transaction-local ``app.current_org_id`` GUC set by ``scope_connection``.
+    When ``include_hit_props`` is True, joins the bounded RPC hit set (at most
+    ``limit`` rows) back to ``public.<table>`` by its primary key under the
+    caller's RLS policy for defense-in-depth property hydration.
+    """
+    mapping = LABEL_SERVED.get(entity_type)
+    fn_name = RPC_FUNCTION_FOR_LABEL.get(entity_type)
+    if mapping is None or fn_name is None or limit <= 0:
+        return None
+    table = mapping[0]
+    terms, _degenerate = or_query_terms(
+        query, keep_numeric=keep_numeric,
+        expansion_terms=list(expansion_terms) if expansion_terms else None)
+    kinds_arg = list(kinds) if kinds else None
+    kcids_arg = list(kind_concept_ids) if kind_concept_ids else None
+    ex_keys_arg = list(excluded_keys) if excluded_keys else None
+    ex_kinds_arg = list(excluded_kinds) if excluded_kinds else None
+    ex_kcids_arg = list(excluded_kind_concept_ids) if excluded_kind_concept_ids else None
+
+    if entity_type == "point":
+        ex_statuses, ex_outdated, ex_terminal = _point_status_rpc_args(excluded_statuses)
+        call_sql = (
+            "public.record_lexical_search_point("
+            "%s::text, %s::text, %s::text[], %s::integer, "
+            "%s::text[], %s::boolean, %s::boolean, %s::text[], %s::text[])"
+        )
+        call_params: tuple[Any, ...] = (
+            scope.graph_id, query, list(terms), int(limit),
+            ex_statuses, ex_outdated, ex_terminal, kinds_arg, kcids_arg,
+        )
+    elif entity_type in ("object", "subject"):
+        call_sql = (
+            f"public.{fn_name}("
+            "%s::text, %s::text, %s::text[], %s::integer, "
+            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[])"
+        )
+        call_params = (
+            scope.graph_id, query, list(terms), int(limit),
+            ex_keys_arg, kinds_arg, kcids_arg, ex_kinds_arg, ex_kcids_arg,
+        )
+    elif entity_type == "event":
+        call_sql = (
+            "public.record_lexical_search_event("
+            "%s::text, %s::text, %s::text[], %s::integer, "
+            "%s::text[], %s::text[], %s::text[])"
+        )
+        call_params = (
+            scope.graph_id, query, list(terms), int(limit),
+            ex_keys_arg, kinds_arg, kcids_arg,
+        )
+    else:  # source / document
+        call_sql = (
+            "public.record_lexical_search_source("
+            "%s::text, %s::text, %s::text[], %s::integer, "
+            "%s::boolean, %s::text[], %s::text[])"
+        )
+        call_params = (
+            scope.graph_id, query, list(terms), int(limit),
+            entity_type == "document", kinds_arg, kcids_arg,
+        )
+
+    if include_hit_props:
+        fields = _HIT_FIELDS.get(entity_type)
+        detail = f", {', '.join(fields.values())}" if fields else ""
+        if entity_type in ("object", "subject"):
+            detail = ", t.created_at"
+        sql = (
+            f"SELECT r.hit_key AS key, r.score AS score{detail} "
+            f"FROM {call_sql} WITH ORDINALITY AS r(node_key, hit_key, score, ord) "
+            f"JOIN public.{table} AS t "
+            f"ON t.org_id = %s AND t.graph_id = %s AND t.node_key = r.node_key "
+            f"ORDER BY r.ord"
+        )
+        return sql, (*call_params, scope.org_id, scope.graph_id)
+
+    sql = (
+        f"SELECT r.hit_key AS key, r.score AS score "
+        f"FROM {call_sql} WITH ORDINALITY AS r(node_key, hit_key, score, ord) "
+        f"ORDER BY r.ord"
+    )
+    return sql, call_params
+
+
+def _is_rpc_missing_error(exc: BaseException) -> bool:
+    """True ONLY for PostgreSQL UndefinedFunction (42883) on our lexical RPCs.
+
+    Never returns True for 42501 (missing tenant GUC or missing EXECUTE grant)
+    or any other failure — those must fail closed.
+    """
+    cause = exc.__cause__ if isinstance(exc, RecordTextError) else exc
+    if cause is None:
+        return False
+    if getattr(cause, "pgcode", None) != "42883":
+        return False
+    return "record_lexical_search_" in str(cause)
+
 
 def text_statement(
     entity_type: str,
@@ -864,8 +1015,129 @@ def text_search(
         raise RecordTextError(
             f"the record could not be opened ({type(e).__name__}) — the lexical "
             "fault-in leg did not answer") from e
+    def _combine_nominate(
+        primary: tuple[str, tuple[Any, ...]],
+        secondary: tuple[str, tuple[Any, ...]] | None,
+        tie: str,
+    ) -> tuple[str, tuple[Any, ...]]:
+        if secondary is None:
+            return primary
+        sql, params = primary
+        # A retyped Object or Subject can be the only match.
+        # The SDK checks these IDs before deciding graph fallback.
+        require_hit = "" if named else "WHERE EXISTS (SELECT 1 FROM wanted)"
+        return (
+            f"WITH wanted AS ({sql}) SELECT * FROM ("
+            f"SELECT * FROM wanted UNION ALL SELECT * FROM ({secondary[0]}) AS prior "
+            f"{require_hit}) AS hits "
+            f"ORDER BY score DESC, {tie}",
+            (*params, *secondary[1]),
+        )
+
+    def _build_rpc_stmt(
+        terminal_keys: list[str] | None,
+    ) -> tuple[str, tuple[Any, ...]] | None:
+        stmt = rpc_text_statement(
+            entity_type, scope, query, limit,
+            excluded_keys=terminal_keys,
+            excluded_statuses=excluded_statuses,
+            kinds=kinds,
+            kind_concept_ids=kind_concept_ids,
+            include_hit_props=hit_props is not None,
+            keep_numeric=keep_numeric,
+            expansion_terms=expansion_terms,
+        )
+        if stmt is None:
+            return None
+        if (nominate_resident_tiers and (kinds or kind_concept_ids) and hit_props is not None
+                and entity_type in _KIND_COLUMNS and (named or entity_type == "source")):
+            secondary = None
+            tie = ""
+            if named:
+                secondary = rpc_text_statement(
+                    entity_type, scope, query, limit,
+                    excluded_keys=terminal_keys,
+                    excluded_kinds=kinds,
+                    excluded_kind_concept_ids=kind_concept_ids,
+                    include_hit_props=True,
+                    keep_numeric=keep_numeric,
+                    expansion_terms=expansion_terms,
+                )
+                tie = "coalesce(created_at, '') DESC, key DESC"
+            elif kinds:
+                from .source_credibility import TIER_PRIORS
+
+                others = TIER_PRIORS.keys() - set(kinds)
+                if others and len(others) < len(TIER_PRIORS):
+                    secondary = rpc_text_statement(
+                        entity_type, scope, query, limit,
+                        kinds=sorted(others),
+                        excluded_statuses=excluded_statuses,
+                        include_hit_props=True,
+                        keep_numeric=keep_numeric,
+                        expansion_terms=expansion_terms,
+                    )
+                tie = "coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key"
+            stmt = _combine_nominate(stmt, secondary, tie)
+        return stmt
+
+    def _build_direct_stmt(
+        cur_where: list[str] | None,
+        cur_key_params: Sequence[Any],
+    ) -> tuple[str, tuple[Any, ...]] | None:
+        stmt = text_statement(
+            entity_type, scope, query, limit,
+            where=cur_where, key_params=cur_key_params,
+            excluded_statuses=excluded_statuses,
+            kinds=kinds,
+            kind_concept_ids=kind_concept_ids,
+            include_hit_props=hit_props is not None,
+            keep_numeric=keep_numeric,
+            expansion_terms=expansion_terms,
+        )
+        if stmt is None:
+            return None
+        if (nominate_resident_tiers and (kinds or kind_concept_ids) and hit_props is not None
+                and entity_type in _KIND_COLUMNS and (named or entity_type == "source")):
+            # A resident can have a newer kind than the record. Give these
+            # candidates a separate bounded window so they cannot crowd out
+            # matching cold rows. The SDK verifies residency before fusion.
+            secondary = None
+            tie = ""
+            if named:
+                column = _KIND_COLUMNS[entity_type]
+                kcid_col = _KIND_CONCEPT_COLUMNS.get(entity_type)
+                neg_preds: list[str] = []
+                neg_params: list[Any] = []
+                if kinds:
+                    neg_preds.append(f"{column} <> ALL(%s)")
+                    neg_params.append(list(kinds))
+                if kind_concept_ids and kcid_col:
+                    neg_preds.append(f"({kcid_col} IS NULL OR {kcid_col} <> ALL(%s))")
+                    neg_params.append(list(kind_concept_ids))
+                if neg_preds:
+                    secondary = text_statement(
+                        entity_type, scope, query, limit,
+                        where=[*(cur_where or []), *neg_preds],
+                        key_params=(*cur_key_params, *neg_params), include_hit_props=True,
+                        keep_numeric=keep_numeric, expansion_terms=expansion_terms)
+                tie = "coalesce(created_at, '') DESC, key DESC"
+            elif kinds:
+                from .source_credibility import TIER_PRIORS
+
+                others = TIER_PRIORS.keys() - set(kinds)
+                if others and len(others) < len(TIER_PRIORS):
+                    secondary = text_statement(
+                        entity_type, scope, query, limit, kinds=sorted(others),
+                        excluded_statuses=excluded_statuses, include_hit_props=True,
+                        keep_numeric=keep_numeric, expansion_terms=expansion_terms)
+                tie = "coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key"
+            stmt = _combine_nominate(stmt, secondary, tie)
+        return stmt
+
     try:
         cur = scope_connection(conn, scope.org_id)
+        terminal_keys: list[str] | None = None
         if folded:
             # ⛔ `object`/`subject` cannot answer a status COLUMN predicate (§2.6
             # refuses `status` as a column); the cage comes from the record's own
@@ -884,63 +1156,44 @@ def text_search(
             if terminal_keys:
                 where = [f"{key_column} <> ALL(%s)"]
                 key_params = (terminal_keys,)
-        statement = text_statement(entity_type, scope, query, limit,
-                                  where=where, key_params=key_params,
-                                  excluded_statuses=excluded_statuses,
-                                  kinds=kinds,
-                                  kind_concept_ids=kind_concept_ids,
-                                  include_hit_props=hit_props is not None,
-                                  keep_numeric=keep_numeric,
-                                  expansion_terms=expansion_terms)
-        if statement is None:  # unreachable — LABEL_SERVED was checked above
+        rpc_stmt = _build_rpc_stmt(terminal_keys)
+        if rpc_stmt is None:  # unreachable — LABEL_SERVED was checked above
             return []
-        if (nominate_resident_tiers and (kinds or kind_concept_ids) and hit_props is not None
-                and entity_type in _KIND_COLUMNS and (named or entity_type == "source")):
-            # A resident can have a newer kind than the record. Give these
-            # candidates a separate bounded window so they cannot crowd out
-            # matching cold rows. The SDK verifies residency before fusion.
-            secondary = None
-            if named:
-                column = _KIND_COLUMNS[entity_type]
-                kcid_col = _KIND_CONCEPT_COLUMNS.get(entity_type)
-                neg_preds: list[str] = []
-                neg_params: list[Any] = []
-                if kinds:
-                    neg_preds.append(f"{column} <> ALL(%s)")
-                    neg_params.append(list(kinds))
-                if kind_concept_ids and kcid_col:
-                    neg_preds.append(f"({kcid_col} IS NULL OR {kcid_col} <> ALL(%s))")
-                    neg_params.append(list(kind_concept_ids))
-                if neg_preds:
-                    secondary = text_statement(
-                        entity_type, scope, query, limit,
-                        where=[*(where or []), *neg_preds],
-                        key_params=(*key_params, *neg_params), include_hit_props=True,
-                        keep_numeric=keep_numeric, expansion_terms=expansion_terms)
-                tie = "coalesce(created_at, '') DESC, key DESC"
-            elif kinds:
-                from .source_credibility import TIER_PRIORS
-
-                others = TIER_PRIORS.keys() - set(kinds)
-                if others and len(others) < len(TIER_PRIORS):
-                    secondary = text_statement(
-                        entity_type, scope, query, limit, kinds=sorted(others),
-                        excluded_statuses=excluded_statuses, include_hit_props=True,
-                        keep_numeric=keep_numeric, expansion_terms=expansion_terms)
-                tie = "coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key"
-            if secondary is not None:
-                sql, params = statement
-                # A retyped Object or Subject can be the only match.
-                # The SDK checks these IDs before deciding graph fallback.
-                require_hit = "" if named else "WHERE EXISTS (SELECT 1 FROM wanted)"
-                statement = (
-                    f"WITH wanted AS ({sql}) SELECT * FROM ("
-                    f"SELECT * FROM wanted UNION ALL SELECT * FROM ({secondary[0]}) AS prior "
-                    f"{require_hit}) AS hits "
-                    f"ORDER BY score DESC, {tie}",
-                    (*params, *secondary[1]),
-                )
-        rows = _search_rows(cur, *statement)
+        try:
+            rows = _search_rows(cur, *rpc_stmt)
+        except RecordTextError as rpc_err:
+            if not _is_rpc_missing_error(rpc_err):
+                raise
+            # Invariant 5 (#16614): graceful migration-skew fallback ONLY on
+            # UndefinedFunction (42883) for our lexical RPCs (older DB before
+            # `20261217010000_record_lexical_rls_search_rpc.sql` is applied).
+            # Never falls back on 42501 (missing GUC / privilege refusal).
+            _RPC_LOG.warning(
+                "record_lexical RPC unavailable for %s (migration "
+                "20261217010000_record_lexical_rls_search_rpc.sql not applied); "
+                "falling back to direct RLS table query",
+                entity_type,
+            )
+            if hasattr(conn, "rollback"):
+                conn.rollback()
+            cur = scope_connection(conn, scope.org_id)
+            if folded:
+                folded_props.clear()
+                fold = _rv._folded_terminal_keys(
+                    conn, cur, scope, entity_type,
+                    excluded_statuses,
+                    folded_props=folded_props if named and hit_props is not None else None)
+                if fold is None:
+                    raise RecordTextDeclined(
+                        f"the `{entity_type}` fold prefetch is over its row/event "
+                        "budget") from rpc_err
+                terminal_keys, _available = fold
+                where = [f"{key_column} <> ALL(%s)"] if terminal_keys else None
+                key_params = (terminal_keys,) if terminal_keys else ()
+            direct_stmt = _build_direct_stmt(where, key_params)
+            if direct_stmt is None:
+                return []
+            rows = _search_rows(cur, *direct_stmt)
     finally:
         # a failed close is not a read failure
         with contextlib.suppress(Exception):
