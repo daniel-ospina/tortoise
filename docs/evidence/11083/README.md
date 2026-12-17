@@ -33,41 +33,39 @@ is a GRAPH fact, so it is compared by `tests/test_pack_logic_writeprobe_11083.py
 instead — a check that needs a database is run rarely, and that is how an
 artifact rots.
 
-## Baseline at this stamp — 7 packs, 51 declared (45 relations + 6 hierarchies), 47 distinct connections, 0 load errors
+## Baseline at this stamp — 7 packs, 50 declared (44 relations + 6 hierarchies), 45 distinct connections, 0 load errors
 
 ⚠️ **Rows ≠ connections.** `pack_hierarchy` calls a `hierarchies[]` entry and a
 `relations[]` row over the same pack + pair + meaning *"one declaration spelled
-twice"*, and **4 of the 6 hierarchy rows are exactly that** (`dev` theme→epic,
+twice"*, and **5 of the 6 hierarchy rows are exactly that** (`dev` theme→epic,
 `dev` epic→issue, `marketing` campaign→content, `product-strategy`
-product→feature). The artifact derives both numbers from each hierarchy row's own
-`restates_relation` (`population.declared` / `population.restated_hierarchy_rows`
-/ `population.distinct_connections`) rather than leaving the subtraction to a
-paragraph: 51 rows are 47 distinct connections, and the 2 that no `relations[]`
-row declares **in the same direction** are venture's.
+product→feature, `venture` Investment→Program). The artifact derives both numbers
+from each hierarchy row's own `restates_relation` (`population.declared` /
+`population.restated_hierarchy_rows` / `population.distinct_connections`) rather
+than leaving the subtraction to a paragraph: 50 rows are 45 distinct connections,
+and the 1 that no `relations[]` row declares **in the same direction** is
+venture's `Program → Asset`.
 
 ⚠️ **The join is ORDERED** — `pack_hierarchy._matching_row` matches the same
 `(fromKind, toKind)` in that order, plus the same predicate or the same semantics
-— and the order is load-bearing rather than incidental: venture's
-`Investment → Program` (`hasPart`) states the same FACT as its `relations[]`
-`partOf` (`program → investment`, `semantics: hasPart`) in the **inverse**
-direction, so the ordered join does not count it. Counting inverse-named ranks
-would need a predicate-inversion table, i.e. a second parser this artifact
-deliberately does not have, so the rule is STATED (here and in
+— so an inverse-spelling row would not join its forward hierarchy. Counting
+inverse-named ranks would need a predicate-inversion table, i.e. a second parser
+this artifact deliberately does not have, so the rule is STATED (here and in
 `population.note`) instead of the number being widened — and the note states the
 RULE only, because only a computed cell may carry a count.
 
 | | before #11083 | after #11083 | at this stamp |
 |---|---|---|---|
-| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev:addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **43** (`#15684` added `product-strategy:realises` (`feature → capability`), and `#15643` added the two that make its replacement kinds connectable — `product-strategy:realises` (`component → capability`) + `product-strategy:hasPart`; the 2026-12-08 collapse had already been measured at the base) |
+| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev:addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) | **42** (`#15684` added `product-strategy:realises` (`feature → capability`), `#15643` added `product-strategy:realises` (`component → capability`) + `product-strategy:hasPart`, and `#16665` retired the duplicate `dev:doraMetric —addresses→ core:goal` row while repairing venture's inverted `partOf` into `investment —hasPart→ program`) |
 | `declaration-only` | 0 | **1** (`pm:onBoard`) | **2** (`pm:onBoard`, `product-strategy:mutuallyExclusive`) |
 | `predicate-not-in-allowlist` | 4 (all `pm`) | **0** | **0** |
-| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **51** (`#15195`'s six-to-three collapse replaced `competesWith` + `options` with the one `mutuallyExclusive` row, leaving 48; `#15684` added `realises` (`feature → capability`); `#15643` added `component —realises→ capability` and `component —hasPart→ interface`) |
+| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) | **50** (`#15195`'s six-to-three collapse replaced `competesWith` + `options` with the one `mutuallyExclusive` row, leaving 48; `#15684` added `realises` (`feature → capability`); `#15643` added `component —realises→ capability` and `component —hasPart→ interface`; `#16665` retired one duplicate `dev` relation) |
 
-⚠️ **The three verdict rows count the 45 `relations[]` rows only**, while `declared
-population` counts **51** rows over BOTH surfaces: the census's `verdicts` filters
-`surface == "relations"` (`tools/pack_relation_census.py`). Over all 51 rows it is
-**49 `writable` / 2 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
-they never appear in the verdict rows at all. Do not read `43 + 2 = 45` against the `51`
+⚠️ **The three verdict rows count the 44 `relations[]` rows only**, while `declared
+population` counts **50** rows over BOTH surfaces: the census's `verdicts` filters
+`surface == "relations"` (`tools/pack_relation_census.py`). Over all 50 rows it is
+**48 `writable` / 2 `declaration-only`** — the 6 `hierarchies[]` rows are all `writable`, so
+they never appear in the verdict rows at all. Do not read `42 + 2 = 44` against the `50`
 two rows below it as a gap: the gap is the 6 hierarchies.
 
 `written`, measured by the write probe (one node per declared KIND, cached and
@@ -77,8 +75,8 @@ the row's own write path invoked, the graph read back):
 
 | shape | rows | what it means |
 |---|---|---|
-| `direct` | 12 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 6 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`, `product-strategy:realises` twice — `feature → capability` from `#15684` and `component → capability` from `#15643` — and `#15643`'s `product-strategy:hasPart`) + 6 declared hierarchies |
-| `mediated` | 37 | the relation IS persisted and the two ends ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)` (the destination is `(:Object)` or `->(:Subject)`, same as the `direct` row). A different graph from a direct edge, which is why this column exists |
+| `direct` | 13 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 7 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`, `product-strategy:realises` twice — `feature → capability` from `#15684` and `component → capability` from `#15643` — `#15643`'s `product-strategy:hasPart`, and `#16665`'s `venture:hasPart` `investment → program`) + 6 declared hierarchies |
+| `mediated` | 35 | the relation IS persisted and the two ends ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)` (the destination is `(:Object)` or `->(:Subject)`, same as the `direct` row). A different graph from a direct edge, which is why this column exists |
 | `none` | 2 | `pm:onBoard`, `product-strategy:mutuallyExclusive` — `declaration-only`, reason printed in the row |
 
 ⚠️ **A census that asked only "written?" would collapse the column to one
@@ -149,7 +147,7 @@ one named a view. Population stays four.
 | declared word | disposition | reason |
 |---|---|---|
 | `blocks` | stays the LABEL; `semantics: dependsOn` + `direction: "<-"` (`pm:card → pm:card`) | "A blocks B" means B depends on A — a `blocks` row carrying `dependsOn`'s `->` would transfer confidence blocker → blocked. The ruled direction flip, carried by the row's own `direction` |
-| `partOfSprint` | stays the LABEL; `semantics: hasPart` (`pm:sprint → pm:card`) | ONTOLOGY §3.7's *"no separate `partOf` edge"* is about the STRUCTURAL edge type; the label rides the operator path, which is exactly what `venture:partOf` already ships |
+| `partOfSprint` | stays the LABEL; `semantics: hasPart` (`pm:sprint → pm:card`) | ONTOLOGY §3.7's *"no separate `partOf` edge"* is about the STRUCTURAL edge type; the label rides the operator path; the former `venture:partOf` row was repaired to `venture:hasPart` (`investment → program`) in #16665 |
 | `assignedTo` | keeps its label, `semantics: managedBy` | §3.6: `managedBy` = operational responsibility (RACI Responsible), `ownedBy` = accountability. The same three-layer shape `venture` already ships |
 | `onBoard` | `declarationOnly: true` + reason, declaration KEPT | a board is a **view** over cards, recomputed from `cardMoved` events; storing `card → board` is a second source of truth for one fact and goes stale on the next move (owner ruling 2026-11-08) |
 

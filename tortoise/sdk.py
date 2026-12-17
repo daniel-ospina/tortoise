@@ -37967,6 +37967,12 @@ class TortoiseSDK:
         if label:
             extra_props.append("label:$label")
             params["label"] = label
+        # The Layer-2 meaning the caller declared rides the node beside the
+        # direction it resolved, so readers (e.g. domain_validators) can match
+        # a declared relation's semantics without re-deriving it from a label.
+        if semantics:
+            extra_props.append("semantics:$sem")
+            params["sem"] = semantics
         extra_props.append("status:$st")
         params["st"] = _op_status
         props_clause = ", " + ", ".join(extra_props) if extra_props else ""
@@ -37985,6 +37991,8 @@ class TortoiseSDK:
         }
         if label:
             _intended["label"] = label
+        if semantics:
+            _intended["semantics"] = semantics
         result = dict(_intended)
         # #1934: merge the structured warnings into the result (warn-not-block
         # contract — consumers may surface or ignore; the shape is stable).

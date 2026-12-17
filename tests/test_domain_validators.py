@@ -678,6 +678,84 @@ class TestGraphValidators:
         orphans = [v for v in res["violations"] if v["rule"] == "orphan_use_case"]
         assert not any(v["ref"] == uc["id"] for v in orphans), orphans
 
+    def test_operator_declared_semantics_parents_a_use_case(self, graph_sdk):
+        """A coherence operator created with ``semantics='hasPart'`` and no
+        label is a parent link: the meaning is persisted on the operator node and
+        read by the validator (an unlabeled semantics-only operator used to be
+        silently reported orphan)."""
+        jtbd = graph_sdk.create_entity(
+            "object", "semantics JTBD", objectKind="product-strategy:jobToBeDone",
+            jtbd_id="JTBD-SEM-405",
+        )["node"]
+        uc = graph_sdk.create_entity(
+            "object", "semantics-parented use case",
+            objectKind="product-strategy:useCase", uc_id="UC-SEM-405",
+        )["node"]
+        graph_sdk._create_operator(
+            "coherence", jtbd["id"], [uc["id"]], semantics="hasPart")
+        res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        orphans = [v for v in res["violations"] if v["rule"] == "orphan_use_case"]
+        assert not any(v["ref"] == uc["id"] for v in orphans), orphans
+
+    def test_declared_chain_rules_keep_legacy_refs_and_all_sentinel(
+            self, graph_sdk, monkeypatch):
+        """Rules 3–4 keep BOTH the legacy dangling-ref check and the declared
+        graph-link check when the manifest declares a relation, and the
+        `enabled_workflow='ALL'` sentinel is not flagged."""
+        from tortoise import domain_validators as dv
+
+        declared = {
+            ("workflow", "jobToBeDone"): [{
+                "predicate": "supports", "semantics": "supports",
+                "fromKind": "product-strategy:workflow",
+                "toKind": "product-strategy:jobToBeDone",
+            }],
+            ("requirement", "workflow"): [{
+                "predicate": "dependsOn", "semantics": "dependsOn",
+                "fromKind": "product-strategy:requirement",
+                "toKind": "workflow",
+            }],
+        }
+        real = dv._declared_chain_relations
+
+        def fake(a, b, **kw):
+            rel = declared.get((a, b))
+            return rel if rel is not None else real(a, b, **kw)
+
+        monkeypatch.setattr(dv, "_declared_chain_relations", fake)
+        jtbd = graph_sdk.create_entity(
+            "object", "declared JTBD", objectKind="product-strategy:jobToBeDone",
+            jtbd_id="JTBD-DECL-405",
+        )["node"]
+        wf_ok = graph_sdk.create_entity(
+            "object", "declared workflow", objectKind="workflow",
+        )["node"]
+        wf_dangling = graph_sdk.create_entity(
+            "object", "legacy dangling workflow", objectKind="workflow",
+            enables_jtbd="JTBD-MISSING-405",
+        )["node"]
+        graph_sdk._create_operator(
+            "IMPL", wf_ok["id"], [jtbd["id"]],
+            label="supports", semantics="supports")
+        req_all = graph_sdk.create_entity(
+            "object", "requirement ALL", objectKind="product-strategy:requirement",
+            enabled_workflow="ALL",
+        )["node"]
+        req_dangling = graph_sdk.create_entity(
+            "object", "requirement dangling",
+            objectKind="product-strategy:requirement",
+            enabled_workflow="WF-MISSING-405",
+        )["node"]
+        res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        dangling_jtbd = [v for v in res["violations"]
+                         if v["rule"] == "dangling_jtbd_ref"]
+        assert not any(v["ref"] == wf_ok["id"] for v in dangling_jtbd), dangling_jtbd
+        assert any(v["ref"] == wf_dangling["id"] for v in dangling_jtbd), dangling_jtbd
+        dangling_wf = [v for v in res["violations"]
+                       if v["rule"] == "dangling_workflow_ref"]
+        assert not any(v["ref"] == req_all["id"] for v in dangling_wf), dangling_wf
+        assert any(v["ref"] == req_dangling["id"] for v in dangling_wf), dangling_wf
+
     def test_a_declared_chain_relation_checks_graph_links(self, graph_sdk, monkeypatch):
         """#16665: when the manifest declares a relation for a chain pair, the
         rule validates the graph against that declared predicate/semantics
