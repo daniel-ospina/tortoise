@@ -138,6 +138,7 @@ export function MapView({
   const autoSelectedTargetRef = useRef(null)
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
+  const blueprintFetchKeyRef = useRef(null)
 
   // Registry mode assigns the default graph a generated `g_…` id rather than
   // the literal 'default'. Resolve it BEFORE any workspace read so a mount does
@@ -416,11 +417,16 @@ export function MapView({
     }
 
     try {
+      const blueprintKey = `${orgId}:${resolvedGraphId}:${modelIncludeEmpty}:${reloadNonce}`
+      const shouldFetchBlueprint =
+        mode === 'model' || blueprintFetchKeyRef.current !== blueprintKey
       const [gRes, dRes, fRes, bpRes] = await Promise.all([
         api.listGoals(),
         api.listDecisions(),
         api.getFeeds().catch(() => ({ connected: [], catalog: [] })),
-        api.getModelBlueprint({ includeEmpty: modelIncludeEmpty, includeDrafts: true }).catch(() => null),
+        shouldFetchBlueprint
+          ? api.getModelBlueprint({ includeEmpty: modelIncludeEmpty, includeDrafts: true }).catch(() => null)
+          : Promise.resolve(null),
       ])
       if (loadSeqRef.current !== seq) return
       const gList = Array.isArray(gRes?.goals) ? gRes.goals : []
@@ -429,7 +435,10 @@ export function MapView({
       setGoalEdges(Array.isArray(gRes?.edges) ? gRes.edges : [])
       setDecisions(dList)
       setFeeds(fRes)
-      if (bpRes !== null) setBlueprint(bpRes)
+      if (bpRes !== null) {
+        setBlueprint(bpRes)
+        blueprintFetchKeyRef.current = blueprintKey
+      }
 
       const caps = gRes?.capabilities || dRes?.capabilities || bpRes?.capabilities
       if (caps && typeof caps.can_write === 'boolean') {
@@ -557,6 +566,7 @@ export function MapView({
     neighborhoodFilters.limit,
     neighborhoodFilters.neighborKinds,
     neighborFilterKey,
+    reloadNonce,
   ])
 
   useEffect(() => {
@@ -618,6 +628,7 @@ export function MapView({
     setDecisions([])
     setFeeds(null)
     setBlueprint(null)
+    blueprintFetchKeyRef.current = null
     setModelInstances(null)
     setEntityNeighborhood(null)
     setNeighborhoodFilters({ limit: 36, neighborKinds: null })
@@ -627,12 +638,12 @@ export function MapView({
     setFirstGoalTitle('')
   }, [orgId, resolvedGraphId])
 
-  function syncRoute(nextKind, nextId, nextGraph = resolvedGraphId) {
+  const syncRoute = useCallback((nextKind, nextId, nextGraph = resolvedGraphId) => {
     if (typeof onNavigateHash !== 'function') return
     const nextHash = buildMapHash({ kind: nextKind, id: nextId, graphId: nextGraph })
     lastSyncedHashRef.current = nextHash
     onNavigateHash(nextHash)
-  }
+  }, [onNavigateHash, resolvedGraphId])
 
   function clearGraphView() {
     autoSelectedTargetRef.current = null
@@ -649,6 +660,7 @@ export function MapView({
     setBlueprint(null)
     setModelInstances(null)
     setEntityNeighborhood(null)
+    blueprintFetchKeyRef.current = null
     setNeighborhoodFilters({ limit: 36, neighborKinds: null })
     setConnectState(null)
     setPickModeActive(false)
@@ -720,7 +732,7 @@ export function MapView({
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     syncRoute('model', null)
-  }, [])
+  }, [syncRoute])
 
   const handleOpenKind = useCallback((slug) => {
     autoSelectedTargetRef.current = null
@@ -731,7 +743,7 @@ export function MapView({
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     syncRoute('model', slug || 'all')
-  }, [])
+  }, [syncRoute])
 
   const handleOpenAllEntities = useCallback(() => {
     autoSelectedTargetRef.current = null
@@ -742,7 +754,7 @@ export function MapView({
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     syncRoute('model', 'all')
-  }, [])
+  }, [syncRoute])
 
   const handleOpenEntity = useCallback((entityId) => {
     if (!entityId) return
@@ -754,7 +766,7 @@ export function MapView({
     setSelectedDecisionId(null)
     setSelectedModelKind(null)
     syncRoute('entity', entityId)
-  }, [])
+  }, [syncRoute])
 
   const handleOpenGoal = useCallback((goalId) => {
     if (!goalId) return
@@ -765,7 +777,7 @@ export function MapView({
     setSelectedEntityId(null)
     setSelectedModelKind(null)
     syncRoute('goal', goalId)
-  }, [])
+  }, [syncRoute])
 
   const handleOpenDecision = useCallback((decisionId) => {
     if (!decisionId) return
@@ -776,7 +788,7 @@ export function MapView({
     setSelectedEntityId(null)
     setSelectedModelKind(null)
     syncRoute('decision', decisionId)
-  }, [])
+  }, [syncRoute])
 
   const handleSelectSearchResult = useCallback(
     (action) => {
@@ -847,9 +859,7 @@ export function MapView({
       if (loadSeqRef.current !== seq) return
       setActionError(err?.message || 'Could not load more items.')
     } finally {
-      if (loadSeqRef.current === seq) {
-        setLoadingMoreModel(false)
-      }
+      setLoadingMoreModel(false)
     }
   }, [api, modelInstances, loadingMoreModel, selectedModelKind])
 

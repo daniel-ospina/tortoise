@@ -692,12 +692,22 @@ def _edge_signal_label(
     src_belief: float | None,
     mitigations: Sequence[Mapping[str, Any]],
     predicate: str | None = None,
+    semantics: str | None = None,
+    qualifier: str | None = None,
 ) -> tuple[str, float]:
     """Weighted epistemic signal label (NEVER raw +2/-1 counts)."""
     if mechanism == "related":
         return "Related", 0.0
     if predicate and predicate not in _ARGUMENT_PREDICATES and mechanism != "coherence":
-        return _edge_display_label(predicate, mechanism=mechanism), 0.0
+        return (
+            _edge_display_label(
+                predicate,
+                mechanism=mechanism,
+                semantics=semantics,
+                qualifier=qualifier,
+            ),
+            0.0,
+        )
     if not isinstance(src_belief, (int, float)):
         # EP-state honesty: an unmeasured/absent source has no belief to
         # weigh. Never fabricate the neutral 0.5 as a support/refute weight.
@@ -3280,7 +3290,7 @@ def _collect_owners_for_entities(
         "AND type(r) <> 'INPUT' "
         "AND coalesce(s.is_operator, false) = false "
         "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
-        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, coalesce(s.id, s.eventId) AS sid, "
+        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, coalesce(s.id, s.eventId, s.url) AS sid, "
         "       labels(s), properties(s), coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id",
         params={"ids": ids},
     ).result_set
@@ -3294,7 +3304,7 @@ def _collect_owners_for_entities(
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND r.idx >= 1 AND coalesce(s.is_operator, false) = false "
         "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
-        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, coalesce(s.id, s.eventId) AS sid, "
+        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, coalesce(s.id, s.eventId, s.url) AS sid, "
         "       labels(s), properties(s), coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
         "       coalesce(op.direction, r.direction) AS dir, op.id AS op_id",
         params={"ids": ids},
@@ -3365,7 +3375,7 @@ def _collect_model_edges_between(
         f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND a <> b "
         "RETURN coalesce(a.id, a.eventId, a.url) AS aid, coalesce(b.id, b.eventId, b.url) AS bid, "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.qualifier AS qual, r.direction AS dir",
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir",
         params={"ids": ids},
     ).result_set
     for aid, bid, rtype, pred, qual, direction in dir_rows:
@@ -3394,7 +3404,7 @@ def _collect_model_edges_between(
         "RETURN coalesce(a.id, a.eventId, a.url) AS aid, coalesce(b.id, b.eventId, b.url) AS bid, "
         "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, "
         "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-        "       coalesce(r.qualifier, op.qualifier) AS qual, coalesce(op.direction, r.direction) AS dir",
+        "       null AS qual, coalesce(op.direction, r.direction) AS dir",
         params={"ids": ids},
     ).result_set
     for aid, bid, op_id, mech, pred, qual, direction in op_rows:
@@ -3453,6 +3463,8 @@ def _collect_model_edges_between(
             src_belief=src_belief,
             mitigations=mits,
             predicate=rec["predicate"],
+            semantics=cls["semantics"],
+            qualifier=cls["qualifier"],
         )
         edges.append({
             "id": rec["operator_id"] or f"{rec['from_id']}::{rec['predicate']}::{rec['to_id']}",
@@ -3554,7 +3566,7 @@ def business_model_blueprint(
         obj_nodes = g.ro_query(
             "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            "RETURN n.id AS eid, coalesce(n.objectKind, 'Object') AS rk, coalesce(n.status, 'live') AS st, "
+            "RETURN coalesce(n.id, n.eventId, n.url) AS eid, coalesce(n.objectKind, 'Object') AS rk, coalesce(n.status, 'live') AS st, "
             "       coalesce(n.outdated, false) AS outd, n.isClosed AS cls, n.pipelineSlot AS slot"
         ).result_set
         for eid, rk, st, outd, cls, slot in obj_nodes:
@@ -3566,7 +3578,7 @@ def business_model_blueprint(
         subj_nodes = g.ro_query(
             "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            "RETURN n.id AS eid, coalesce(n.subjectKind, 'Subject') AS rk, coalesce(n.status, 'live') AS st, "
+            "RETURN coalesce(n.id, n.eventId, n.url) AS eid, coalesce(n.subjectKind, 'Subject') AS rk, coalesce(n.status, 'live') AS st, "
             "       coalesce(n.outdated, false) AS outd, n.isClosed AS cls, n.pipelineSlot AS slot"
         ).result_set
         for eid, rk, st, outd, cls, slot in subj_nodes:
@@ -3671,7 +3683,7 @@ def business_model_blueprint(
             "       coalesce(a.outdated, false), a.isClosed, a.pipelineSlot, "
             "       labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
             "       coalesce(b.outdated, false), b.isClosed, b.pipelineSlot, "
-            "       type(r), coalesce(r.label, type(r)), r.qualifier, r.direction, count(r)"
+            "       type(r), coalesce(r.label, type(r)), null, r.direction, count(r)"
         ).result_set
         for row in dir_bp_rows:
             _accumulate_kind_edge(
@@ -3695,7 +3707,7 @@ def business_model_blueprint(
             "       labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
             "       coalesce(b.outdated, false), b.isClosed, b.pipelineSlot, "
             "       coalesce(op.op_type, type(r)), coalesce(op.label, r.label, op.op_type, type(r)), "
-            "       coalesce(r.qualifier, op.qualifier), coalesce(op.direction, r.direction), count(op)"
+            "       null, coalesce(op.direction, r.direction), count(op)"
         ).result_set
         for row in op_bp_rows:
             _accumulate_kind_edge(
@@ -3712,11 +3724,11 @@ def business_model_blueprint(
             f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] AND a <> b "
             "AND NOT a:Concept AND NOT a:ConceptScheme AND NOT a:Tag AND NOT a:GraphEvent "
             "AND NOT b:Concept AND NOT b:ConceptScheme AND NOT b:Tag AND NOT b:GraphEvent "
-            "RETURN coalesce(a.id, a.eventId), labels(a), a.objectKind, a.subjectKind, coalesce(a.status, 'live'), "
+            "RETURN coalesce(a.id, a.eventId, a.url), labels(a), a.objectKind, a.subjectKind, coalesce(a.status, 'live'), "
             "       coalesce(a.outdated, false), a.isClosed, a.pipelineSlot, "
-            "       coalesce(b.id, b.eventId), labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
+            "       coalesce(b.id, b.eventId, b.url), labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
             "       coalesce(b.outdated, false), b.isClosed, b.pipelineSlot, "
-            "       type(r), coalesce(r.label, type(r)), r.qualifier, r.direction"
+            "       type(r), coalesce(r.label, type(r)), null, r.direction"
         ).result_set
         for row in dir_vis_rows:
             if not _admit_edge(visibility, row[0], row[8]):
@@ -3737,12 +3749,12 @@ def business_model_blueprint(
             "AND r.idx >= 1 AND a <> b "
             "AND NOT a:Concept AND NOT a:ConceptScheme AND NOT a:Tag AND NOT a:GraphEvent "
             "AND NOT b:Concept AND NOT b:ConceptScheme AND NOT b:Tag AND NOT b:GraphEvent "
-            "RETURN coalesce(a.id, a.eventId), labels(a), a.objectKind, a.subjectKind, coalesce(a.status, 'live'), "
+            "RETURN coalesce(a.id, a.eventId, a.url), labels(a), a.objectKind, a.subjectKind, coalesce(a.status, 'live'), "
             "       coalesce(a.outdated, false), a.isClosed, a.pipelineSlot, "
-            "       coalesce(b.id, b.eventId), labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
+            "       coalesce(b.id, b.eventId, b.url), labels(b), b.objectKind, b.subjectKind, coalesce(b.status, 'live'), "
             "       coalesce(b.outdated, false), b.isClosed, b.pipelineSlot, "
             "       op.id, coalesce(op.op_type, type(r)), coalesce(op.label, r.label, op.op_type, type(r)), "
-            "       coalesce(r.qualifier, op.qualifier), coalesce(op.direction, r.direction)"
+            "       null, coalesce(op.direction, r.direction)"
         ).result_set
         for row in op_vis_rows:
             if not _admit_edge(visibility, row[0], row[8], operator_id=row[16]):
@@ -3878,12 +3890,12 @@ def model_kind_instances(
         obj_rows = g.ro_query(
             "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            "RETURN n.id AS eid, labels(n), properties(n)"
+            "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000"
         ).result_set
         subj_rows = g.ro_query(
             "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            "RETURN n.id AS eid, labels(n), properties(n)"
+            "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000"
         ).result_set
         combined_rows = [*obj_rows, *subj_rows]
     else:
@@ -3908,13 +3920,13 @@ def model_kind_instances(
             combined_rows = g.ro_query(
                 "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
                 "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-                "RETURN n.id AS eid, labels(n), properties(n)"
+                "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000"
             ).result_set
         elif kind_meta["canonical_slug"] in ("core:Subject", "Subject"):
             combined_rows = g.ro_query(
                 "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
                 "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-                "RETURN n.id AS eid, labels(n), properties(n)"
+                "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000"
             ).result_set
         else:
             match_slugs: set[str] = {cleaned_kind, kind_meta["canonical_slug"], *kind_meta["exact_matches"]}
@@ -3936,14 +3948,14 @@ def model_kind_instances(
                 "MATCH (n:Object) WHERE coalesce(n.objectKind, 'Object') IN $kinds "
                 "AND coalesce(n.is_operator, false) = false "
                 "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-                "RETURN n.id AS eid, labels(n), properties(n)",
+                "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000",
                 params={"kinds": match_list},
             ).result_set
             subj_rows = g.ro_query(
                 "MATCH (n:Subject) WHERE coalesce(n.subjectKind, 'Subject') IN $kinds "
                 "AND coalesce(n.is_operator, false) = false "
                 "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-                "RETURN n.id AS eid, labels(n), properties(n)",
+                "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) LIMIT 2000",
                 params={"kinds": match_list},
             ).result_set
             combined_rows = [*obj_rows, *subj_rows]
@@ -4035,7 +4047,7 @@ def entity_neighborhood_projection(
         "AND coalesce(m.is_operator, false) = false "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND n <> m "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.qualifier AS qual, r.direction AS dir",
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir LIMIT 400",
         params={"eid": canonical_id},
     ).result_set
     for mid, mlbls, mprops, rtype, pred, qual, direction in dir_out:
@@ -4054,7 +4066,7 @@ def entity_neighborhood_projection(
         "AND coalesce(m.is_operator, false) = false "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND m <> n "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.qualifier AS qual, r.direction AS dir",
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir LIMIT 400",
         params={"eid": canonical_id},
     ).result_set
     for mid, mlbls, mprops, rtype, pred, qual, direction in dir_in:
@@ -4075,7 +4087,7 @@ def entity_neighborhood_projection(
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND n <> m "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), op.id AS op_id, "
         "       coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-        "       coalesce(r.qualifier, op.qualifier) AS qual, coalesce(op.direction, r.direction) AS dir",
+        "       null AS qual, coalesce(op.direction, r.direction) AS dir LIMIT 400",
         params={"eid": canonical_id},
     ).result_set
     for mid, mlbls, mprops, op_id, mech, pred, qual, direction in op_out:
@@ -4095,7 +4107,7 @@ def entity_neighborhood_projection(
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND m <> n "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), op.id AS op_id, "
         "       coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-        "       coalesce(r.qualifier, op.qualifier) AS qual, coalesce(op.direction, r.direction) AS dir",
+        "       null AS qual, coalesce(op.direction, r.direction) AS dir LIMIT 400",
         params={"eid": canonical_id},
     ).result_set
     for mid, mlbls, mprops, op_id, mech, pred, qual, direction in op_in:
