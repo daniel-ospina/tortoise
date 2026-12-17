@@ -80,6 +80,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import statistics
 import time
 from pathlib import Path
@@ -124,15 +125,10 @@ def _resident_text(i: int) -> str:
 #: own window and the record mints exactly the one row holding the whole sentence.
 SATURATED_QUERY = NEEDLE_TEXT
 RESIDENT_COUNT = 400
-#: Active `:Point` GIN full-text index (`20261211000001_record_text_aliases.sql`),
-#: which superseded `point_text_fts_13103` and `point_text_fts_15597` to include
-#: `quote` and `props->>'_aliasText'`.
-POINT_FTS_INDEX_NAME = "point_text_fts_15708"
-_POINT_FTS_SUPERSEDED = (
-    "point_text_fts_13103",
-    "point_text_fts_15597",
-    POINT_FTS_INDEX_NAME,
-)
+#: The committed migration chain that owns the record text indexes, ending at
+#: `20261211000001_record_text_aliases.sql`. The active `:Point` index NAME is
+#: derived from this chain rather than re-spelled here, so a later rename cannot
+#: leave `_measure_index` dropping or expecting a stale name (#16597 review).
 _TEXT_INDEX_MIGRATIONS = (
     "supabase/migrations/20261206000001_record_text_search_index.sql",
     "supabase/migrations/20261209000002_record_point_text_includes_quote.sql",
@@ -152,6 +148,41 @@ def _index_ddl_statements(path: Path) -> list[str]:
         if stmt.upper().startswith(("DROP INDEX", "CREATE INDEX", "ANALYZE")):
             statements.append(stmt)
     return statements
+
+
+def _derive_point_fts_index_names() -> tuple[str, tuple[str, ...]]:
+    """Read the `:Point` GIN index names from the committed migration chain.
+
+    Returns the ACTIVE name (the last `CREATE INDEX` on `public.point`) and every
+    name the chain touches, so the `no_index` arm drops a superseded index too.
+    """
+    root = Path(__file__).resolve().parent.parent
+    names: list[str] = []
+    active = ""
+    for rel_path in _TEXT_INDEX_MIGRATIONS:
+        for stmt in _index_ddl_statements(root / rel_path):
+            if not stmt.upper().startswith(("DROP INDEX", "CREATE INDEX")):
+                continue
+            if "public.point" not in stmt.lower():
+                continue
+            match = re.search(
+                r"INDEX(?:\s+IF\s+(?:NOT\s+)?EXISTS)?\s+(?:public\.)?(\w+)",
+                stmt, re.IGNORECASE,
+            )
+            if not match:
+                continue
+            name = match.group(1)
+            if name not in names:
+                names.append(name)
+            if stmt.upper().startswith("CREATE INDEX"):
+                active = name
+    if not active or not names:
+        raise RuntimeError(
+            "no CREATE INDEX on public.point found in the text-index migrations")
+    return active, tuple(names)
+
+
+POINT_FTS_INDEX_NAME, _POINT_FTS_INDEX_NAMES = _derive_point_fts_index_names()
 
 
 def _fail(msg: str) -> None:
@@ -198,6 +229,46 @@ def _seed_record(dsn: str, org: str, gid: str) -> dict:
             id text, name text, subject_kind text, superseded_by text,
             superseded_at text, props jsonb NOT NULL DEFAULT '{}'::jsonb,
             PRIMARY KEY (org_id, graph_id, node_key));
+    """)
+    # A fixture created by an earlier version has no `quote` column, and the
+    # index migration chain below names it — add it before the DDL runs (#16597
+    # review). Idempotent on a migrated deployment, where it already exists.
+    cur.execute("ALTER TABLE public.point ADD COLUMN IF NOT EXISTS quote text")
+    # The tenancy boundary the read door measures under: without RLS enabled and
+    # the tenant policy, `tortoise_record_app` is not scoped and the EXPLAIN
+    # below is not measuring an RLS-enforced plan (#16597). Mirrors
+    # `20261025000001_record_tenancy_role_and_guc.sql` idempotently so the
+    # self-contained bare-Postgres fixture is faithful to the deployment.
+    cur.execute("""
+        ALTER TABLE public.node_identity ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS node_identity_app_tenant ON public.node_identity;
+        CREATE POLICY node_identity_app_tenant ON public.node_identity
+            FOR ALL TO tortoise_record_app
+            USING (org_id = current_setting('app.current_org_id', true))
+            WITH CHECK (org_id = current_setting('app.current_org_id', true));
+        ALTER TABLE public.point ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS point_app_tenant ON public.point;
+        CREATE POLICY point_app_tenant ON public.point
+            FOR ALL TO tortoise_record_app
+            USING (org_id = current_setting('app.current_org_id', true))
+            WITH CHECK (org_id = current_setting('app.current_org_id', true));
+        ALTER TABLE public.object ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS object_app_tenant ON public.object;
+        CREATE POLICY object_app_tenant ON public.object
+            FOR ALL TO tortoise_record_app
+            USING (org_id = current_setting('app.current_org_id', true))
+            WITH CHECK (org_id = current_setting('app.current_org_id', true));
+        ALTER TABLE public.subject ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS subject_app_tenant ON public.subject;
+        CREATE POLICY subject_app_tenant ON public.subject
+            FOR ALL TO tortoise_record_app
+            USING (org_id = current_setting('app.current_org_id', true))
+            WITH CHECK (org_id = current_setting('app.current_org_id', true));
+        GRANT USAGE ON SCHEMA public TO tortoise_record_app;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public.node_identity TO tortoise_record_app;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public.point TO tortoise_record_app;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public.object TO tortoise_record_app;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public.subject TO tortoise_record_app;
     """)
     # The GIN indexes, verbatim from the committed migration chain (ending at
     # `point_text_fts_15708` in `20261211000001_record_text_aliases.sql`).
@@ -692,7 +763,7 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
         _table, _key, _expr, _recency, _extra = rt.LABEL_SERVED["point"]
         _index_expr = _expr.replace("t.", "")
         _drop_all = [
-            f"DROP INDEX IF EXISTS public.{name}" for name in _POINT_FTS_SUPERSEDED
+            f"DROP INDEX IF EXISTS public.{name}" for name in _POINT_FTS_INDEX_NAMES
         ]
         for arm, statements in (
             ("with_index", ["ANALYZE public.point"]),
