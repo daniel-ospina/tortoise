@@ -11373,48 +11373,48 @@ def _item_nested_event_declares(item: dict, key: str, depth: int) -> bool:
     Reads the map and its inner key the way the writer renders them, so a
     `str`-subclass key cannot hide `sourceObjectId` from Phase 1 (#16527).
 
-    ⛔ Inspect EVERY `event`-matching key, not one last-rendered winner.
-    ``_item_prop_at_depth`` collapses a scope to its LAST rendered value (its
-    renderer union keeps one winner), while the Phase-2 writer
-    (``_refuse_connector_coords_in_event_maps``) refuses a connector
-    coordinate nested under EVERY key that renders as `event`. Two DISTINCT
-    keys that both render as `event` — e.g. ``"event"`` alongside
-    ``_SneakyKey("event")`` at one level, or ``_SneakyKey("event")`` at the
-    top with ``"event"`` inside ``props`` — both SURVIVE ``_coerce_props``
-    (``dict.update`` merges by RAW key identity, not rendered string), so
-    Phase 1 reading one winner could pick the benign map and miss the
-    malicious one: the bundle passed Phase 1 and the writer raised mid-bundle
-    after earlier items committed (measured, #16527 review P2).
+    ⛔ Inspect EVERY `event`-matching key at EVERY door-flattened scope — not
+    one last-rendered winner. ``_item_prop_at_depth`` collapses a scope to its
+    LAST rendered value (its renderer union keeps one winner), while Phase 2
+    (``_refuse_connector_coords_in_event_maps``) refuses a coordinate nested
+    under EVERY key that renders as `event`. Two DISTINCT keys that both
+    render as `event` (e.g. ``"event"`` + ``_SneakyKey("event")`` at one
+    level, or a benign ``_SneakyKey("event")`` atop ``"props": {"event":
+    {...}}``) both survive ``_coerce_props``' merge-by-raw-key-identity, so a
+    reader that picks one winner can miss the malicious map and let the bundle
+    abort mid-write after earlier items committed (measured, #16527 review).
 
-    Rather than re-derive the merge (a raw-key fold mis-models
-    ``_coerce_props``' DROP-IF-PRESENT semantics — an inner aliasing key the
-    writer drops could bridge two distinct outer `event` keys and collapse a
-    malicious map into a benign one), materialise the props the writer WILL
-    see by running the SAME ``_coerce_props`` the door applies ``depth``
-    times on a copy, then inspect every surviving `event` map. Phase 1 and
-    Phase 2 then read the same dict, and no key can make them disagree.
+    The scan walks the SAME scopes the door flattens (``item`` plus up to
+    ``depth`` nested ``dict.get(cur, "props")`` levels) and checks every
+    `event`-matching key DIRECTLY, without re-deriving ``_coerce_props``'s
+    merge. Re-deriving the merge has repeatedly failed open (measured in
+    review: a raw-key fold lets an inner aliasing key bridge two distinct
+    outer `event` keys; a ``_coerce_props``-on-the-full-item fold drops a
+    nested aliasing key against a top-level key the write loop POPS — e.g.
+    ``ref`` — that the writer no longer holds). Walking the scopes directly is
+    therefore DELIBERATELY fail-closed over-rejection: it inspects a superset
+    of the `event` maps the writer refuses, so a coordinate the writer would
+    refuse is always caught in Phase 1, and the only spelling it rejects that
+    the writer would accept is a coordinate nested in an `event` map an
+    identical outer key shadows — a server-managed coordinate no legitimate
+    caller may set at all, so over-rejecting it is the safe side.
     """
     from .live import _event_state_key_names
 
-    # A shallow copy built from the RAW items, so a dict subclass's
-    # ``__iter__``/``keys``/``items`` overrides cannot hide entries the fold
-    # still reads.
-    flat: dict = {}
-    for raw, val in _raw_items(item):
-        flat[raw] = val
-
-    for _ in range(depth):
-        _coerce_props(flat)
-
-    for _event_key, _nested in _raw_items(flat):
-        if not ("event" in _event_state_key_names(_event_key)
-                or _key_matches(_event_key, "event")):
-            continue
-        if not isinstance(_nested, dict):
-            continue
-        found, _ = _item_rendered_prop(_nested, key)
-        if found:
-            return True
+    cur: object = item
+    for _ in range(depth + 1):
+        if not isinstance(cur, dict):
+            return False
+        for _event_key, _nested in _raw_items(cur):
+            if not ("event" in _event_state_key_names(_event_key)
+                    or _key_matches(_event_key, "event")):
+                continue
+            if not isinstance(_nested, dict):
+                continue
+            found, _ = _item_rendered_prop(_nested, key)
+            if found:
+                return True
+        cur = dict.get(cur, "props")
     return False
 
 

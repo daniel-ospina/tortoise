@@ -367,6 +367,12 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
                 "props": {_AliasKey("harmless", "event"):
                           {"payload": "benign"}},
             }),
+            ("shadowed-event-key-popped-ref", {
+                "type": "event", "name": "E", "eventKind": "x",
+                "ref": "e1",
+                "props": {_AliasKey("event", "ref"):
+                          {"id": "e", "sourceObjectId": victim}},
+            }),
         ):
             leading_content = f"leading point before {label} bundle"
             with pytest.raises(BundleValidationError, match="sourceObjectId"):
