@@ -188,7 +188,9 @@ def _seed_api_key(cp: FakeControlPlane, *, key_id: str, plaintext: str,
                   scopes: list[str] | None = None,
                   delegation_depth: int | None = None,
                   created_by_key_id: str | None = None,
-                  graph_id: str | None = None) -> None:
+                  graph_id: str | None = None,
+                  created_by: str = OWNER_UID,
+                  created_at: str | None = None) -> None:
     from tortoise.auth import lookup_hash
 
     cp.tables["api_keys"].append({
@@ -197,10 +199,11 @@ def _seed_api_key(cp: FakeControlPlane, *, key_id: str, plaintext: str,
         "lookup_hash": lookup_hash(plaintext),
         "key_prefix": plaintext[:10],
         "created_via": "dashboard",
-        "created_by": OWNER_UID,
+        "created_by": created_by,
         "enabled": True,
         "revoked_at": None,
         "expires_at": None,
+        "created_at": created_at,
         "graph_id": graph_id,
         "scopes": scopes or [],
         "delegation_depth": delegation_depth,
@@ -357,3 +360,251 @@ def test_oauth_revoke_and_cross_worker_epoch_immediately_evict_warm_cache(env):
     epochs[ORG_ID] = 2
 
     assert mcp_tc.post("/mcp", headers=remote_hdr).status_code == 401
+
+
+def test_supabase_session_mint_and_recovery_revokes_evict_warm_cache(env):
+    """#16444 P2: the two Supabase recovery/rotation writers that revoke a
+    key inside an RPC (`session_key_mint`, `recover_team_key`) evict the
+    victim's warm MCP auth entry immediately — next request 401, 0s elapsed."""
+    import tortoise.supabase_control as sc
+
+    api_tc, mcp_tc, cp = env
+
+    # ── Leg 1: POST /v1/session/key (purpose=recovery at cap) ──
+    # Cap the org at `free` (max_api_keys=2) so the recovery mint revokes the
+    # oldest OTHER key inside session_key_mint.
+    org_row = next(o for o in cp.tables["organizations"] if o["id"] == ORG_ID)
+    org_row["tier"] = "free"
+    victim_key = "tt_" + "a" * 40
+    own_key = "tt_" + "b" * 40
+    _seed_api_key(cp, key_id="key-sk-victim", plaintext=victim_key,
+                  created_by=MEMBER_UID,
+                  created_at="2026-01-01T00:00:00+00:00")
+    _seed_api_key(cp, key_id="key-sk-own", plaintext=own_key,
+                  created_by=OWNER_UID,
+                  created_at="2026-01-02T00:00:00+00:00")
+    victim_hdr = {"Authorization": f"Bearer {victim_key}"}
+    own_hdr = {"Authorization": f"Bearer {own_key}"}
+    assert mcp_tc.post("/mcp", headers=victim_hdr).status_code == 200
+    assert mcp_tc.post("/mcp", headers=own_hdr).status_code == 200
+
+    res = api_tc.post("/v1/session/key",
+                      json={"purpose": "recovery", "org_id": ORG_ID})
+    assert res.status_code == 200, res.text
+    victim_row = next(k for k in cp.tables["api_keys"]
+                      if k["id"] == "key-sk-victim")
+    assert victim_row["revoked_at"] is not None
+    assert mcp_tc.post("/mcp", headers=victim_hdr).status_code == 401
+    assert mcp_tc.post("/mcp", headers=own_hdr).status_code == 200
+
+    # ── Leg 2: recover_team_key RPC (keyless signup recovery at cap) ──
+    # Fresh org key state: undo the tier cap mutation and seed ONE victim so
+    # the cap-1 recovery should pick it.
+    org_row["tier"] = "team"
+    cp.tables["api_keys"] = []
+    rvk_key = "tt_" + "c" * 40
+    _seed_api_key(cp, key_id="key-rk-victim", plaintext=rvk_key,
+                  created_by=MEMBER_UID,
+                  created_at="2026-01-03T00:00:00+00:00")
+    cp.tables.setdefault("agent_signup_tokens", []).append({
+        "token_hash": "th-16444-recover",
+        "org_id": ORG_ID,
+        "revoked_at": None,
+    })
+    rvk_hdr = {"Authorization": f"Bearer {rvk_key}"}
+    assert mcp_tc.post("/mcp", headers=rvk_hdr).status_code == 200
+
+    sc.recover_org_key(cp, token_hash="th-16444-recover", org_id=ORG_ID,
+                       lookup_hash="lu16444recover0001",
+                       key_prefix="tt_recover", max_api_keys=1)
+    rvk_row = next(k for k in cp.tables["api_keys"]
+                   if k["id"] == "key-rk-victim")
+    assert rvk_row["revoked_at"] is not None
+    assert mcp_tc.post("/mcp", headers=rvk_hdr).status_code == 401
+
+
+class _FakeResult:
+    def __init__(self, rows):
+        self.result_set = rows
+
+
+class _FakeRegistry:
+    """Minimal in-memory registry for the registry-mode revocation writers."""
+
+    def __init__(self, keys: list[dict]):
+        self.keys = keys
+
+    def query(self, sql: str, params: dict | None = None) -> _FakeResult:
+        p = params or {}
+        if "RETURN m.org_id, m.role" in sql:
+            return _FakeResult([[ORG_ID, "owner"]])
+        if "RETURN m.role" in sql:
+            return _FakeResult([["owner"]])
+        if "RETURN t.tier, t.suspended_at" in sql:
+            return _FakeResult([["free", None]])
+        if "RETURN t.suspended_at" in sql:
+            return _FakeResult([[None]])
+        if "RETURN count(k)" in sql:
+            live = [k for k in self.keys
+                    if k["org_id"] == p.get("tid")
+                    and k.get("revoked_at") is None]
+            return _FakeResult([[len(live)]])
+        if "ORDER BY k.created_at ASC LIMIT 1" in sql:
+            others = [k for k in self.keys
+                      if k["org_id"] == p.get("tid")
+                      and k.get("revoked_at") is None
+                      and k.get("created_by") is not None
+                      and k.get("created_by") != p.get("uid")
+                      and k.get("created_via") != "bootstrap"]
+            others.sort(key=lambda k: k.get("created_at") or "")
+            return _FakeResult([[others[0]["id"]]] if others else [])
+        if "RETURN k.id, k.last_used_at, k.created_at" in sql:
+            live = [k for k in self.keys
+                    if k["org_id"] == p.get("tid")
+                    and k.get("revoked_at") is None
+                    and k.get("created_via") != "bootstrap"]
+            return _FakeResult([(k["id"], k.get("last_used_at"),
+                                 k.get("created_at")) for k in live])
+        if "SET k.revoked_at = $now RETURN k.id" in sql:
+            row = next((k for k in self.keys if k["id"] == p.get("id")
+                        and k.get("revoked_at") is None), None)
+            if row is None:
+                return _FakeResult([])
+            row["revoked_at"] = p.get("now")
+            return _FakeResult([[row["id"]]])
+        if "SET k.revoked_at = $now" in sql:
+            row = next((k for k in self.keys if k["id"] == p.get("id")), None)
+            if row is not None:
+                row["revoked_at"] = p.get("now")
+            return _FakeResult([])
+        if "CREATE (k:APIKey" in sql:
+            self.keys.append({
+                "id": p.get("id"),
+                "org_id": p.get("tid") or ORG_ID,
+                "key_prefix": p.get("kp"),
+                "created_by": p.get("cb"),
+                "created_via": p.get("cv") or "recovery",
+                "created_at": p.get("now"),
+                "expires_at": p.get("exp"),
+                "revoked_at": None,
+            })
+            return _FakeResult([])
+        return _FakeResult([])
+
+
+class _FakeRegistrySdk:
+    def __init__(self, reg: _FakeRegistry, token_to_key: dict[str, str]):
+        self._reg = reg
+        self._token_to_key = token_to_key
+
+    def _get_registry(self) -> _FakeRegistry:
+        return self._reg
+
+    def _apikey_verify(self, token: str) -> dict | None:
+        kid = self._token_to_key.get(token)
+        if kid is None:
+            return None
+        row = next(k for k in self._reg.keys if k["id"] == kid)
+        if row.get("revoked_at") is not None:
+            return None
+        return {
+            "org_id": ORG_ID,
+            "key_id": kid,
+            "user_id": OWNER_UID,
+            "scopes": [],
+            "delegation_depth": None,
+            "legacy_full_access": True,
+            "tier": "free",
+            "suspended_at": None,
+        }
+
+
+def _registry_mcp_app(fake_sdk: _FakeRegistrySdk):
+    from tortoise.mcp_auth import OrgResolutionMiddleware, _current_org_id
+
+    async def _mcp_ok(request):
+        return JSONResponse({"ok": True, "org_id": _current_org_id.get()})
+
+    app = Starlette(routes=[Route("/mcp", _mcp_ok, methods=["POST"])])
+    app.add_middleware(OrgResolutionMiddleware, registry_sdk=fake_sdk)
+    return app
+
+
+def test_registry_revocation_writers_evict_warm_mcp_cache(env, monkeypatch):
+    """#16444 P2: the two registry-mode writers that revoke a key with raw
+    Cypher (`POST /v1/session/key` recovery, `_signup_token_recover` at cap)
+    evict the victim's warm MCP auth entry immediately."""
+    import tortoise.hosted_api as ha
+    import tortoise.supabase_control as sc
+    from tortoise.sdk import TortoiseSDK
+
+    api_tc, _supabase_mcp_tc, _cp = env
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: False)
+
+    async def _noop_async(*args, **kwargs):
+        return None
+
+    async def _owner_admin(user_id, org_id):
+        return {"org_id": org_id, "role": "owner"}
+
+    monkeypatch.setattr(ha, "_async_audit", _noop_async)
+    monkeypatch.setattr(ha, "_abuse_evaluate_keys", _noop_async)
+    monkeypatch.setattr(ha, "_require_owner_admin", _owner_admin)
+
+    # ── Leg 1: registry POST /v1/session/key (recovery at cap) ──
+    victim_key = "tt_" + "d" * 40
+    own_key = "tt_" + "e" * 40
+    reg = _FakeRegistry([
+        {"id": "key-reg-victim", "org_id": ORG_ID,
+         "created_by": MEMBER_UID, "created_via": "dashboard",
+         "revoked_at": None, "created_at": "2026-01-01T00:00:00+00:00"},
+        {"id": "key-reg-own", "org_id": ORG_ID,
+         "created_by": OWNER_UID, "created_via": "dashboard",
+         "revoked_at": None, "created_at": "2026-01-02T00:00:00+00:00"},
+    ])
+    fake_sdk = _FakeRegistrySdk(reg, {
+        victim_key: "key-reg-victim",
+        own_key: "key-reg-own",
+    })
+    monkeypatch.setattr(ha, "_make_sdk",
+                        lambda *a, **k: fake_sdk)
+    victim_hdr = {"Authorization": f"Bearer {victim_key}"}
+    own_hdr = {"Authorization": f"Bearer {own_key}"}
+    with TestClient(_registry_mcp_app(fake_sdk)) as mcp_tc:
+        assert mcp_tc.post("/mcp", headers=victim_hdr).status_code == 200
+        assert mcp_tc.post("/mcp", headers=own_hdr).status_code == 200
+
+        res = api_tc.post("/v1/session/key",
+                          json={"purpose": "recovery", "org_id": ORG_ID})
+        assert res.status_code == 200, res.text
+        assert next(k for k in reg.keys if k["id"] == "key-reg-victim")[
+            "revoked_at"] is not None
+        assert mcp_tc.post("/mcp", headers=victim_hdr).status_code == 401
+        assert mcp_tc.post("/mcp", headers=own_hdr).status_code == 200
+
+        # ── Leg 2: registry _signup_token_recover cap eviction ──
+        rec_victim_key = "tt_" + "f" * 40
+        reg.keys.clear()
+        reg.keys.append({
+            "id": "key-rec-victim", "org_id": ORG_ID,
+            "created_by": MEMBER_UID, "created_via": "dashboard",
+            "revoked_at": None, "created_at": "2026-01-03T00:00:00+00:00",
+        })
+        fake_sdk._token_to_key[rec_victim_key] = "key-rec-victim"
+        rec_hdr = {"Authorization": f"Bearer {rec_victim_key}"}
+        assert mcp_tc.post("/mcp", headers=rec_hdr).status_code == 200
+
+        rec_sdk = TortoiseSDK.__new__(TortoiseSDK)
+        rec_sdk._get_registry = lambda: reg
+        rec_sdk._signup_token_lookup = (
+            lambda token: {"org_id": ORG_ID, "revoked_at": None})
+        rec_sdk._org_get = lambda oid: {
+            "id": ORG_ID, "org_id": ORG_ID, "name": "Org 16444",
+            "tier": "free", "deleted_at": None, "max_api_keys": 1,
+        }
+        rec_sdk._default_max_api_keys = lambda: 1
+        rec_sdk._audit = lambda *a, **k: None
+        rec_sdk._signup_token_recover("st_" + "9" * 64)
+        assert next(k for k in reg.keys
+                    if k["id"] == "key-rec-victim")["revoked_at"] is not None
+        assert mcp_tc.post("/mcp", headers=rec_hdr).status_code == 401

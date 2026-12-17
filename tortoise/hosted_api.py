@@ -48785,6 +48785,10 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
                         "SET k.revoked_at = $now RETURN k.id",
                         params={"id": oldest[0][0], "now": now},
                     ).result_set)
+                    # #16444: the revoked key may hold a warm MCP auth cache
+                    # entry — evict it immediately (also covers a lost claim:
+                    # whichever writer revoked it, the entry must not serve).
+                    _invalidate_mcp_auth_cache(key_id=oldest[0][0])
                     # #1879: FAIL-CLOSED RE-CHECK (parity with the rotation
                     # branch below). The revoke above frees a slot ONLY if the
                     # count did not move underneath it: this lane's lock is
@@ -48903,6 +48907,10 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
                             "MATCH (k:APIKey {id:$id}) SET k.revoked_at = $now",
                             params={"id": rotate_id, "now": now},
                         )
+                        # #16444: evict the rotated key's warm MCP auth cache
+                        # entry immediately (before the re-check so a 402
+                        # refusal still leaves the revoke evicted).
+                        _invalidate_mcp_auth_cache(key_id=rotate_id)
                         # P2-1: only mint when a persistent slot actually opened
                         # (legacy rotation frees one; a modern bootstrap never
                         # counted against max_api_keys). #2426: the recheck
@@ -49130,6 +49138,12 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
                 status_code=402, detail=_key_limit_refusal()) from None
         rotated = bool(minted.get("rotated"))
         rotated_key_prefix = minted.get("rotated_key_prefix")
+        if purpose == "recovery":
+            # #16444: the recovery branch of `session_key_mint` may have
+            # revoked another key (oldest-OTHER at cap, or a rotation) inside
+            # the RPC and does not return the victim id — evict the org's
+            # warm MCP auth entries so the revoked key cannot ride the cache.
+            _invalidate_mcp_auth_cache(org_id=tid)
 
     # #2446: the destructive leg runs AFTER the mint lock — its claim is a
     # separate request/transaction by design (the rotate lane's ordering,

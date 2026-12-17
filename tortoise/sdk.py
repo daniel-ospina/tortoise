@@ -66055,6 +66055,11 @@ class TortoiseSDK:
                         "MATCH (k:APIKey {id:$id}) SET k.revoked_at = $now",
                         params={"id": victims[0][0], "now": now_iso},
                     )
+                    # #16444: evict the evicted key's warm MCP auth cache entry.
+                    import sys
+                    _ma = sys.modules.get("tortoise.mcp_auth")
+                    if _ma is not None:
+                        _ma.invalidate_auth_cache(key_id=victims[0][0])
         self._audit(org_id, "st_" + token_hash[:12], "apikey_create",
                      resource_type="apikey", resource_id=kid)
         return {"api_key": api_key, "org_id": org_id,

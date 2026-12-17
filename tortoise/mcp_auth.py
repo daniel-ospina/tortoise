@@ -1680,6 +1680,13 @@ def _unauthorized_challenge(request: Request,
 #      supply a shared per-org revocation epoch reader `(org_id) -> int`. Any
 #      increase beyond the epoch recorded when the entry was cached forces a
 #      fresh resolution (fail-closed if the reader raises).
+#      ⚠️ RESIDUAL (#16444): NO production caller installs a reader yet — the
+#      only callers of `set_auth_revocation_epoch_reader` are tests. On a
+#      multi-worker / multi-machine deployment, a revocation performed by
+#      worker A therefore leaves worker B serving a warm cached entry for up
+#      to AUTH_CACHE_TTL_S (60s); the durable DB row is authoritative and
+#      fails the NEXT resolution, but the cross-worker stale window remains
+#      the cache TTL until a shared epoch producer/reader is wired at startup.
 AUTH_CACHE_TTL_S = 60
 _AUTH_EPOCH_PRUNE_AGE_S = AUTH_CACHE_TTL_S * 2
 _AUTH_EPOCH_PRUNE_THRESHOLD = 1024

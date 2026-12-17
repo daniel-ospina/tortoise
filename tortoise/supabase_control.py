@@ -3954,6 +3954,10 @@ def recover_org_key(cp, *, token_hash: str, org_id: str,
                     msg, status=status, code=detail_code) from e
         _logger.warning("recover_team_key RPC failed (%s) — fail-closed", e)
         raise
+    # #16444: recover_team_key may revoke a key at the cap inside the RPC and
+    # does not return the victim id — evict the org's warm MCP auth entries
+    # immediately so the revoked key cannot keep authenticating from cache.
+    _invalidate_mcp_auth_cache(org_id=org_id)
     rows = cp.query(
         "api_keys",
         select=["org_id"],
