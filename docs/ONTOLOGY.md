@@ -1,5 +1,5 @@
 ---
-title: "Tortoise — Canonical Ontology v3.47"
+title: "Tortoise — Canonical Ontology v3.48"
 type: data
 domain: data
 status: live
@@ -11,7 +11,7 @@ aboutObjects: tortoise
 doc_status: live
 ---
 
-# Tortoise — Canonical Ontology v3.47
+# Tortoise — Canonical Ontology v3.48
 
 > **Status:** LIVE — canonical. Co-located with the code it governs (tortoise repo).
 > **Supersedes:** ONTOLOGY_v2.5.md (eldato repo, deprecated).
@@ -193,17 +193,20 @@ Connector entities (GitHub/Linear/Slack) get Source nodes at the projection chok
 
 | Predicate | From → To | Direction | Cardinality | Standard alignment | Meaning |
 |-----------|-----------|-----------|-------------|--------------------|---------|
-| `participatesIn` | Subject → Event | unidirectional | N-ary | `schema:attendee` | Subjects involved in an event, from the event's participant list — falling back to its `subject` when no explicit participants are given. |
-| `memberOf` | Subject → Subject | unidirectional | N-ary | `org:membership` | Membership in team/group/organization. **Canonical** — generalizable to teams, orgs, any hierarchy. `hasMember` (org→member) remains valid for backward compatibility. `holdsRole` is a distinct concept (person→role is not membership). |
+| `participatesIn` | Subject → Event | unidirectional (`->`) | N-ary | `schema:attendee` | Subjects involved in an event, from the event's participant list — falling back to its `subject` when no explicit participants are given. Also promoted to Layer-2 semantics (§8). |
+| `authoredBy` | Entity → Subject | unidirectional (`->`) | N-ary | `dc:creator` | Authorship — the target Subject created or authored the source entity or claim (§3.5–§3.6, §8). |
+| `memberOf` / `hasMember` *(aligned onto `hasPart`)* | Subject → Subject *(normalised to `group -[:hasPart]-> member`)* | `hasPart` (`<-` coherence / `group -> member`) | N-ary | `org:membership` / `dcterms:hasPart` | Organisational membership in a team/group/organization aligns onto `hasPart` with defined direction (`group -[:hasPart]-> member`): narrative `memberOf` (`member -> group`) reverses endpoints onto `group -[:hasPart]-> member`, and `hasMember` (`group -> member`) normalises directly onto `group -[:hasPart]-> member`. `holdsRole` stays a distinct concept (person→role is not membership). (`memberOf` remains accepted on legacy/onboarding structural surfaces and `hasMember` remains the choice-set structural carrier.) |
 | `managedBy` | Entity → Subject | unidirectional | N-ary | RACI Responsible | Operational responsibility. |
 | `ownedBy` | Entity → (**Subject \| Object**) | unidirectional (per edge) | N-ary | RACI Accountable | Accountability, data boundary. The target is a Subject or an Object, so the predicate alone cannot say which end owns which — **the per-edge `direction` carries the sense**: `->` = the TARGET owns the source; `<-` = the SOURCE owns the target, read as a stake in it. No code validates endpoint kinds by semantics: the ruling is carried per declaration and reported, not enforced. |
+
+> **OVERRIDES:** prior `ONTOLOGY.md` §3.6 standalone `memberOf` / `hasMember` split — folds organisational membership onto canonical `hasPart` containment/composition with explicit direction (`group -[:hasPart]-> member`) rather than expanding core Layer-2 vocabulary with structural synonyms (Owner Decision 1, 2026-12-16, `#14936`).
 
 ### §3.7 Object ↔ Object
 
 | Predicate | From → To | Direction | Cardinality | Standard alignment | Meaning |
 |-----------|-----------|-----------|-------------|--------------------|---------|
 | `wasDerivedFrom` | Object → Object | unidirectional | N-ary | `prov:wasDerivedFrom` | Derivation. |
-| `hasPart` | Object → Object | `<->` | N-ary | `dcterms:hasPart` | Composition. Inverse traversal (`<-[:hasPart]-`) covers "part of" — no separate `partOf` edge. |
+| `hasPart` | Object/Subject → Object/Subject | `<-` (whole/group → part/member) | N-ary | `dcterms:hasPart` / `org:hasMember` | Composition and organisational membership (`Whole/Group -[:hasPart]-> Part/Member`). Inverse traversal (`<-[:hasPart]-`) covers "part of" and "member of" — no separate `partOf` edge, and narrative `memberOf`/`hasMember` normalise here (§3.6, §8). |
 
 ### §3.8 Event Edges
 
@@ -785,6 +788,11 @@ Membership/inheritance walks `BROADER` **upward** (`expand_kind("dev:issue")` in
 
 ## §7. Equivalence Model
 
+**Kind identity rule (`#15664`, owner ruling 2026-12-09):** Two kinds declared by different packs are the **same concept** or **different concepts** by their **definitions**, not their names:
+
+- **Same definition → collapse into one kind.** One name survives; the other becomes an alias / `equivalentTo` folded out of the extractor menu so the model is never asked to choose between two names for one thing.
+- **Different definitions → keep both, even when bare names match.** A shared bare name is not evidence of a shared concept — packs stay self-sufficient and the definitions carry the distinction (for example, `dev:issue` *"A tracked unit of work"* vs `pm:issue` *"A tracked work item (GitHub Issue, Linear issue, Asana task)"* stay separate in the menu).
+
 Packs declare cross-pack or cross-scheme concept identity via SKOS `exactMatch` inside `ontology.concepts` (legacy spellings moved across namespaces live in `altLabels` on the successor Concept, e.g., `dev:requirement` on `product-strategy:requirement` and `product-strategy:architecture`/`architecture` on `product-strategy:component`):
 
 ```yaml
@@ -848,7 +856,7 @@ Operator:      (op-123)                                   ← relevance modifier
 | Layer | Where | What |
 |-------|-------|------|
 | **Mechanism + direction** | operator (`IMPL`/`NAND`/`coherence`) + the recorded direction | How it acts, and which way it runs: `->` `<-` `<->` `-` |
-| **Semantics** | `semantics` field | The meaning: `addresses`, `supports`, `mutuallySupportive`, `mutuallyExclusive`, `refutes`, `causes`, `produces`, `hasPart`, `dependsOn`, `transacts`, `related`, `ownedBy`, `managedBy`, `realises`, `serves`, `access` |
+| **Semantics** | `semantics` field | The meaning: `addresses`, `supports`, `mutuallySupportive`, `mutuallyExclusive`, `refutes`, `causes`, `produces`, `hasPart`, `dependsOn`, `transacts`, `related`, `ownedBy`, `managedBy`, `authoredBy`, `participatesIn`, `realises`, `serves`, `access` |
 | **Predicate + tags** | `operator.label` | The specific verb: `fixes`, `implements`, `deploysTo`, `bearsOn`… plus an optional free tag/note |
 | Epistemic | operator / epistemic edges | Confidence via EP (0-1 continuum) |
 | Operator | Point (`is_operator:true`) | Relevance modifier target |
@@ -864,18 +872,20 @@ Operator:      (op-123)                                   ← relevance modifier
 | `refutes` | NAND | `->` | Negative evidence, one way — the directed attack: the attacker's truth penalizes the target, with no back-pressure. |
 | `mutuallySupportive` | IMPL | `<->` | Each end reinforces the other. |
 | `mutuallyExclusive` | NAND | `<->` | They rule each other out — a mutual restatement. |
-| `hasPart` | `coherence` | `<-` | Composition — the whole requires its parts (`Whole hasPart Part`). Neutral when parts sit at default `50%` or above (never inflates the whole); pulls the whole down when a part is weakened below `50%`. |
+| `hasPart` | `coherence` | `<-` | Composition and organisational membership — the whole/group contains its part/member (`Whole/Group hasPart Part/Member`). Narrative `memberOf` (`member -> group`, endpoints reversed) and `hasMember` (`group -> member`) normalise onto `hasPart` (§3.6). Neutral when parts sit at default `50%` or above (never inflates the whole); pulls the whole down when a part is weakened below `50%`. |
 | `causes` | IMPL | `->` | *A brought B about* — **untyped, any kind to any kind**. ⛔ Not the same assertion as `produces`: W3C PROV states that generation does **not** assert a general causal relation. `causes` is the Layer-3-preferred spelling for a happening → the artifact it created, aligned to `schema:result` / `prov:wasGeneratedBy` (§3.8's structural Event→Object `produces` is a separate layer and does not conflict). |
 | `produces` | IMPL | `<-` | **Production, entity → entity** — *the TARGET brought the source into existence.* Direction `<-` because the declared edge is `asset → program` while production runs producer → product. ⛔ Not a rename of `causes`: a produced thing may be unrelated to the producer causally, and a cause need not produce anything. |
 | `dependsOn` | `coherence` | `<-` | **Prerequisite** — *the target must exist, or must have happened, for this to work* (`A dependsOn B`). Not a generic "needs": provision is `serves` and use is `access`, and this one is requirement. Neutral when the prerequisite sits at default `50%` or above; pulls the dependent down when the prerequisite is weakened below `50%`. |
 | `transacts` | — | `-` | A trade or exchange — association only; no confidence either way. |
 | `related` | — | `-` | The deliberately ambiguous generic association, kept rare. **OVERRIDES:** the common practice of typing every association — a deliberate owner ruling; no belief path reads it. |
 | `ownedBy` / `managedBy` | — | `->` | The core structural rows (§3.6) a pack may name as a relation's meaning. ⚠️ `ownedBy`'s `->` is only the DEFAULT: with its target left open a declaration carries the sense per edge. |
+| `authoredBy` | — | `->` | **Authorship** — the target (Subject) authored or created the source entity or claim (`Entity -> Subject`, §3.5–§3.6). Structural, mechanism-free. |
+| `participatesIn` | — | `->` | **Event participation** — the source (Subject) takes part in the target (Event) (`Subject -> Event`, §3.6). Structural, mechanism-free. |
 | `realises` | — | `->` | **Realisation** — a concrete thing → the capability/requirement it EMBODIES. ⛔ Not `produces` (that makes the target an output) and not `addresses` (too weak): the capability OUTLIVES the thing that implements it. |
 | `serves` | — | `->` | **Provision, ACTIVE → ACTIVE** — one doer PROVIDES something to another. ⛔ **DIRECTION IS PINNED: the edge is `provider -> consumer`, one edge.** The consumer's dependency is IMPLIED and never written — *"Y serves X"* and *"X dependsOn Y"* are the SAME fact, so `dependsOn` must not be used as the inverse spelling; the write planner refuses a stated `dependsOn` that is the inverse of a stated `serves` over one pair. |
 | `access` | — | `->` | **Use, ACTIVE → PASSIVE** — one doer READS or WRITES a thing, **and REQUIRES a qualifier**: `read` / `write` / `read-write`. The qualifier IS the point — it is the information `dependsOn` silently lost, and a read is a different fact from a write on the same pair. ⛔ An unqualified `access` is REFUSED, not written with a default. **Writable surfaces:** generic bare-edge doors (`link_entities`, `tortoise_create_edge`, onboarding seed surfaces) carry no qualifier slot and **refuse `access` outright**; qualified writes go through the relation record (extraction/narrative) or pack declarations. |
 
-**`realises`, `serves` and `access` are STRUCTURAL** — they say what a connection IS, not which way belief moves — so their Mechanism cell is `—` for the same reason `related`/`transacts`/`ownedBy`/`managedBy` are. That is a decision, not an omission: they describe the operating model (who does what for whom), and pricing them as evidence would make an org chart move beliefs. **The `access` qualifier vocabulary is CLOSED** — `read`, `write`, `read-write` — a second axis BESIDE the meaning, never merged into the predicate spelling; **a qualifier on a meaning that takes none is REFUSED rather than stored as decoration.** **Direction rule — one fact, one edge:** `"X dependsOn Y"` and `"Y serves X"` state the same reality from opposite ends; once both spellings exist, writing both counts the fact twice in retrieval AND in belief propagation. **`realises` vs `produces` (`#15674`, owner decision 2026-12-10):** `realises` runs concrete thing → the capability it embodies (`->`), while `produces` runs target→source (`<-`, the target brought the source into existence); `"A realises B"` and `"B produces A"` are ONE fact from opposite ends, so only `realises` is written (when a stated `produces` is the inverse spelling of a planned `realises`, the planner drops it and names the reason). `uses` is an alias of `access(read)`, never a second edge on the same pair (legacy `:uses` records replay as `:access` and a re-upserted Event retires its old `:uses` edge for the pair; a stored graph never replayed or re-captured keeps its old `:uses` edges — no destructive in-place migration in this change).
+**`authoredBy`, `participatesIn`, `realises`, `serves` and `access` are STRUCTURAL** — they say what a connection IS, not which way belief moves — so their Mechanism cell is `—` for the same reason `related`/`transacts`/`ownedBy`/`managedBy` are. That is a decision, not an omission: they describe the operating model (who authored, attended, or does what for whom), and pricing them as evidence would make an org chart move beliefs. **Organisational membership (`#14936`, Owner Decision 1, 2026-12-16):** `memberOf` and `hasMember` align onto `hasPart` with defined direction (`group -[:hasPart]-> member`; `memberOf` reverses `member -> group`, `hasMember` keeps `group -> member`) so narrative extraction and relation planning write one canonical edge rather than splitting membership across synonyms. **The `access` qualifier vocabulary is CLOSED** — `read`, `write`, `read-write` — a second axis BESIDE the meaning, never merged into the predicate spelling; **a qualifier on a meaning that takes none is REFUSED rather than stored as decoration.** **Direction rule — one fact, one edge:** `"X dependsOn Y"` and `"Y serves X"` state the same reality from opposite ends; once both spellings exist, writing both counts the fact twice in retrieval AND in belief propagation. **`realises` vs `produces` (`#15674`, owner decision 2026-12-10):** `realises` runs concrete thing → the capability it embodies (`->`), while `produces` runs target→source (`<-`, the target brought the source into existence); `"A realises B"` and `"B produces A"` are ONE fact from opposite ends, so only `realises` is written (when a stated `produces` is the inverse spelling of a planned `realises`, the planner drops it and names the reason). `uses` is an alias of `access(read)`, never a second edge on the same pair (legacy `:uses` records replay as `:access` and a re-upserted Event retires its old `:uses` edge for the pair; a stored graph never replayed or re-captured keeps its old `:uses` edges — no destructive in-place migration in this change).
 
 **Not adopted as core kinds (negative modeling boundaries):**
 

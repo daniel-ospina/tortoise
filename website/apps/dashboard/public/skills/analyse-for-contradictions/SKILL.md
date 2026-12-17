@@ -156,7 +156,7 @@ CONFIRMS
 - ⛔ **Never treat a low-confidence claim as a contradiction.** The graph
   already discounts it; report it as contested or novel instead.
 - ⛔ **Never NAND a plan's claim to express "bad fit".** Contradiction is about
-  truth; relevance is a mitigation on the operator (`[0.10, 0.50]`). Filing a
+  truth; relevance is a relevance modifier on the operator (`charge="decrease"|"increase"`, `[0.10, 2.00]`, neutral `1.0`). Filing a
   NAND for a disagreement about emphasis corrupts the graph's belief state.
 - ⛔ **Never supersede the conflicting decision as part of the analysis.** That
   is a separate, deliberate write through `how-to-use-tortoise`, and the human

@@ -162,7 +162,7 @@ test('layoutDecisionGraph renders depth-2 claims and wing mitigations hitting ed
         to_id: 'opt-1',
         mechanism: 'IMPL',
         display_label: 'Supports',
-        mitigations: [{ id: 'mit-1', action_label: 'Mitigates relevance', magnitude: 'moderate', reason: 'DNS TTL delays detection' }],
+        mitigations: [{ id: 'mit-1', action_label: 'Lowers relevance', magnitude: 'moderate', reason: 'DNS TTL delays detection' }],
       },
       {
         id: 'e2',
@@ -170,7 +170,7 @@ test('layoutDecisionGraph renders depth-2 claims and wing mitigations hitting ed
         to_id: 'opt-1',
         mechanism: 'NAND',
         display_label: 'Refutes',
-        mitigations: [{ id: 'mit-2', action_label: 'Mitigates relevance', magnitude: 'slight', reason: 'Helm handles CRDs automatically' }],
+        mitigations: [{ id: 'mit-2', action_label: 'Lowers relevance', magnitude: 'slight', reason: 'Helm handles CRDs automatically' }],
       },
       {
         id: 'e-sub',

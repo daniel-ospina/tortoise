@@ -2386,12 +2386,18 @@ class RecordWriter:
             )
 
             seed_cache_key = dsn
-            effective_defer_mark = True if conn is not None else defer_seed_mark
+            # Always defer the cache mark out of the seeder itself: marking
+            # before replay/commit left a failed or rolled-back seed cached as
+            # seeded. The mark lands either in write_live_record AFTER its
+            # commit (via seed_cache_key), by the caller for an injected conn,
+            # or right below once this write succeeds when a direct caller
+            # explicitly passed defer_seed_mark=False on a writer-owned conn.
+            mark_on_success = conn is None and not defer_seed_mark
             try:
                 ensure_record_type_schemes_seeded(
                     target, org_id=org_id, graph_id=graph_id,
                     cache_key=seed_cache_key,
-                    defer_mark=effective_defer_mark,
+                    defer_mark=True,
                 )
                 seeded_cache_key = seed_cache_key
             except _SeedConnectionUnsupported as seed_exc:
@@ -2420,6 +2426,13 @@ class RecordWriter:
                 carried_positions=carried_positions,
                 derived=derived or None,
             )
+            if mark_on_success and seeded_cache_key:
+                from .skos_type_seeder import mark_record_type_schemes_seeded
+
+                mark_record_type_schemes_seeded(
+                    org_id=org_id, graph_id=graph_id,
+                    cache_key=seeded_cache_key,
+                )
         except Exception as exc:
             # Totality (an undeclared/refused record type raises before the
             # first statement) and execution failures share one catchable class
@@ -3737,11 +3750,22 @@ def provision_graph_record(*, org_id: str, graph_id: str,
         # the transaction-local `statement_timeout` GUC (`seed_quiet_record_tenants`
         # installs `app.current_org_id` via `scope_connection`).
         try:
-            from .skos_type_seeder import seed_quiet_record_tenants
+            from .skos_type_seeder import (
+                mark_record_type_schemes_seeded,
+                seed_quiet_record_tenants,
+            )
 
             _bound_provision_statements(connection)
-            seed_quiet_record_tenants(connection, org_id=org_id)
+            quiet_summary = seed_quiet_record_tenants(connection, org_id=org_id)
             connection.commit()
+            # The quiet seed just persisted core vocabulary for these tenant
+            # graphs; mark them seeded AFTER the commit so the first live write
+            # does not re-run the whole core seed in-process.
+            for seeded_org, seeded_graph in quiet_summary.get("seeded", ()):
+                with contextlib.suppress(Exception):
+                    mark_record_type_schemes_seeded(
+                        org_id=seeded_org, graph_id=seeded_graph, cache_key=dsn,
+                    )
         except Exception as seed_exc:
             with contextlib.suppress(Exception):
                 connection.rollback()

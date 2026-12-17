@@ -7315,7 +7315,7 @@ def _cmd_inject(args) -> int:
             status_str = "restricting" if resolved.repo_restricted else "present (no stricter bounds)"
             print(f"  repo settings:  {resolved.repo_settings_path} ({status_str})")
         print(f"  user settings:  {resolved.user_settings_path or f'{default_settings_path()} (defaults)'}")
-        print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Memory sources")
+        print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Data sources")
         return 0
 
     if sub == "on":
@@ -8857,8 +8857,8 @@ def _cmd_record(args) -> int:
         print("The MCP connection was not touched. Automatic memory injection "
               "was not touched (disable separately with `tortoise inject off`)."
               + " To stop capture for the WHOLE Organization instead, turn off "
-              "Agent session recording in Settings → Memory sources."
-              + " If Settings → Memory sources still shows a session this machine "
+              "Agent session recording in Settings → Data sources."
+              + " If Settings → Data sources still shows a session this machine "
               "filed, that row keeps showing the last session the server saw — "
               "this verb made no API call, so nothing you ran here clears it; the "
               "Organization's recording switch (or deleting those sessions) is "
@@ -21689,7 +21689,7 @@ def main(argv: list[str] | None = None) -> int:
     rec = sp.add_parser(
         "record",
         help="Start or stop recording Tortoise sessions on THIS machine "
-             "(the Organization-wide switch is Settings → Memory sources)")
+             "(the Organization-wide switch is Settings → Data sources)")
     rec.add_argument(
         "state", choices=["on", "off"],
         help="on = install the recorder for this harness; off = remove it")

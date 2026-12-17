@@ -33,6 +33,18 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.48 (2026-12-16 — Compact Layer-2 Semantics: promote `authoredBy` & `participatesIn`, align `memberOf`/`hasMember` onto `hasPart`, and record `#15664` kind-identity rule — `#14936`, `#15664`):**
+>
+> **Owner approval of the exact changes:** Decision 1 (Option A — compact core `SEMANTICS_VALUES`) was approved by Daniel Ospina on **2026-12-16** and relayed onto `#14936` (`comment-7787853059`). The kind-identity rule was ruled by Daniel Ospina on **2026-12-09** and recorded on `#15664`.
+>
+> **What changed in `ONTOLOGY.md` (and what it overrides):**
+>
+> - **§8 Layer-2 Semantics (`#14936`):** Promoted only the two genuine non-overlapping gaps — `authoredBy` (`—`, `->`, `Entity -> Subject`) and `participatesIn` (`—`, `->`, `Subject -> Event`) — into `SEMANTICS_VALUES` (`16 → 18` values), `SEMANTICS_DIRECTIONS`, `SEMANTICS_DESCRIPTIONS`, `OUTPUT_CONTRACT`, and §8. Both are structural and mechanism-free, mirroring `ownedBy`/`managedBy`.
+> - **§3.6 / §3.7 / §8 Organisational Membership (`#14936`):** **OVERRIDES** prior `ONTOLOGY.md` §3.6 standalone `memberOf` / `hasMember` split — folds organisational membership onto canonical `hasPart` containment/composition with explicit direction (`group -[:hasPart]-> member`) rather than expanding core Layer-2 vocabulary with structural synonyms. Both doors (`extractor_v2._assemble_relations` and `relation_write.plan_relation_edges`) normalise `memberOf` (reversing `member -> group` onto `group -[:hasPart]-> member`) and `hasMember` (`group -> member` directly onto `group -[:hasPart]-> member`), preserving `stated_predicate` on receipts and folding duplicates onto one edge. `uses` continues to alias onto `access(read)` (`#15674` / `#16445`).
+> - **§7 Kind Identity Rule (`#15664`, owner ruling 2026-12-09):** Recorded the canonical kind-identity rule in `docs/ONTOLOGY.md` §7: same definition collapses into one kind (one name survives, the other becomes an alias/`equivalentTo` folded out of the extractor menu); different definitions stay separate even when bare names match (e.g., `dev:issue` vs `pm:issue`). Completes `#15664`'s remaining documentation deliverable alongside the committed inventory (`docs/evidence/14936/kind-identity-inventory.md`) and guard (`tests/test_15664_kind_identity.py`).
+
+---
+
 > **Changelog v3.47 (2026-12-16 — Holistic Epistemic Properties P1–P16: symmetric support/attack, neutral-at-50% dependency, cancelling relevance modifiers, universal 50% unsourced default, and retrieval conflict visibility — #16507, #16525, #15638, #12067, #15195):**
 >
 > **Owner approval of the exact changes:** Properties `P1`–`P16` (including `P13a–d`) and the black-box contract test suite were approved by Daniel Ospina on **2026-12-16** and relayed onto `#16507` (`comment-7778781489`), `#16525` (`comment-7778782147`), `#15638` (`comment-7778782815`), `#15195` (`comment-7778783476`), and `#12067` (`comment-7778784302`). The canonical terminology rename from "mitigation" to **relevance modifier** and the exact `docs/ONTOLOGY.md` + `docs/ONTOLOGY-CHANGELOG.md` v3.47 text are recorded as owner-approved on `#16534` (2026-12-16) and pinned by the black-box behavioral test suite `tests/test_epistemic_properties.py`.
