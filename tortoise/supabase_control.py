@@ -1179,6 +1179,9 @@ def resolve_api_key(cp, token: str) -> dict | None:
     # inert.
     from tortoise.billing import effective_tier
     tier = effective_tier({**org_row, "tier": base_tier})
+    if base_tier == "anon" and tier == "free":
+        # #8893: the grace degrade must never lift the anon ceiling.
+        tier = base_tier
     grace_degraded = tier != base_tier
     from tortoise.pricing import tier_limits
     lim = tier_limits(tier)

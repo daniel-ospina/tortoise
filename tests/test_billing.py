@@ -2585,9 +2585,14 @@ class TestWebhook:
 
         # Enforcement resolver: expired grace resolves to FREE limits, and the
         # gate refuses a write the paid tier would have admitted.
+        free_lim = tier_limits("free")
         limits = resolve_org_limits(org_id)
         assert limits["tier"] == "free"
         assert limits["max_points"] == free_mp
+        # #8893 P2: in the registry contract None means UNLIMITED — a degrade
+        # must install the FREE values, never null the caps.
+        assert limits["max_users"] == free_lim["max_users_per_team"]
+        assert limits["max_graphs"] == free_lim["max_graphs_per_team"]
         monkeypatch.setattr(quota, "_count_resource", lambda *a, **k: free_mp + 1)
         with pytest.raises(QuotaExceededError) as exc_info:
             enforce_org_limit(limits, "points", sdk=object())
@@ -2599,6 +2604,19 @@ class TestWebhook:
         assert r.status_code == 200, r.text
         assert r.json()["tier"] == "free"
         assert r.json()["max_nodes"] == free_mp
+        # The direct-node limits builder used by create_graph/key-cap doors.
+        from tortoise.hosted_api import _org_limits_from_node
+        node_limits = _org_limits_from_node({
+            "id": org_id, "tier": "pro",
+            "max_users": tier_limits("pro")["max_users_per_team"],
+            "max_graphs": tier_limits("pro")["max_graphs_per_team"],
+            "max_points": pro_mp,
+            "subscription_status": "past_due", "grace_until": past,
+        })
+        assert node_limits["tier"] == "free"
+        assert node_limits["max_users"] == free_lim["max_users_per_team"]
+        assert node_limits["max_graphs"] == free_lim["max_graphs_per_team"]
+        assert node_limits["max_points"] == free_mp
 
         # Inside the grace window the paid tier stays (no false-downgrade).
         sdk._get_registry().query(

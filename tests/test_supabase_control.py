@@ -837,6 +837,8 @@ class TestResolveApiKeyFailSoft:
         assert team is not None
         assert team["tier"] == "free"
         assert team["max_points"] == free_mp
+        assert team["max_users"] == free["max_users_per_team"]
+        assert team["max_graphs"] == free["max_graphs_per_team"]
         monkeypatch.setattr(quota, "_count_resource", lambda *a, **k: free_mp + 1)
         with pytest.raises(QuotaExceededError) as exc_info:
             enforce_org_limit(team, "points", sdk=object())
@@ -857,6 +859,28 @@ class TestResolveApiKeyFailSoft:
         limits = quota.resolve_org_limits("team-free-001")
         assert limits["tier"] == "free"
         assert limits["max_points"] == free_mp
+        assert limits["max_users"] == free["max_users_per_team"]
+        assert limits["max_graphs"] == free["max_graphs_per_team"]
+
+        # OAuth MCP credential resolver uses the same composition.
+        import tortoise.oauth as oauth
+        oauth_limits = oauth._quota_fields(
+            fake, {"id": "team-free-001", **row})
+        assert oauth_limits["tier"] == "free"
+        assert oauth_limits["max_points"] == free_mp
+        assert oauth_limits["max_users"] == free["max_users_per_team"]
+        row["grace_until"] = future
+        oauth_limits = oauth._quota_fields(
+            fake, {"id": "team-free-001", **row})
+        assert oauth_limits["tier"] == "pro"
+        assert oauth_limits["max_points"] == pro_mp
+
+        # grace_until rides the 0012 billing ladder: a schema missing that
+        # column degrades the billing fields rather than failing auth.
+        fake.missing_columns = {"organizations": {"grace_until"}}
+        drift_team = resolve_api_key(fake, TOKEN)
+        assert drift_team is not None
+        assert drift_team["tier"] == "pro"
 
     def test_resolve_api_key_carries_suspension_state(self, fake):
         """O/I/T target 2: with the columns PRESENT, suspension state still

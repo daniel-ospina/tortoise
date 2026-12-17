@@ -829,6 +829,9 @@ def resolve_org_limits(org_id: str) -> dict:
         # or the degrade would never bind.
         from tortoise.billing import effective_tier
         tier = effective_tier({**row, "tier": base_tier})
+        if base_tier == "anon" and tier == "free":
+            # #8893: the grace degrade must never lift the anon ceiling.
+            tier = base_tier
         grace_degraded = tier != base_tier
         from tortoise.pricing import tier_limits
         lim = tier_limits(tier)
@@ -886,11 +889,16 @@ def resolve_org_limits(org_id: str) -> dict:
     tier = effective_tier({"tier": base_tier,
                            "subscription_status": sub_status,
                            "grace_until": grace_until})
-    if tier != base_tier:
-        # #8893: lazy grace degrade — ignore the paid-tier stored caps.
-        mu = mg = mp = mak = None
     from tortoise.pricing import tier_limits
     lim = tier_limits(tier)
+    if tier != base_tier:
+        # #8893: lazy grace degrade — replace the paid-tier stored caps with
+        # the degraded tier's caps (None here means UNLIMITED in the registry
+        # contract, so an explicit free-tier value is required — never None).
+        mu = lim["max_users_per_team"]
+        mg = lim["max_graphs_per_team"]
+        mp = lim["max_graph_nodes"]
+        mak = lim["max_api_keys"]
     out = {
         "org_id": org_id,
         "tier": tier,

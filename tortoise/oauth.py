@@ -1609,6 +1609,9 @@ def _quota_fields(cp, org_row: dict) -> dict:
     # effective tier to free and ignores the paid-tier stored caps, matching
     # resolve_api_key so OAuth MCP credentials enforce the same limits.
     tier = effective_tier({**org_row, "tier": base_tier})
+    if base_tier == "anon" and tier == "free":
+        # #8893: the grace degrade must never lift the anon ceiling.
+        tier = base_tier
     grace_degraded = tier != base_tier
     lim = tier_limits(tier)
     mp = org_row.get("max_points")
