@@ -20574,8 +20574,28 @@ class FalkorProjection(
                     ):
                         _pcid = _pres_cid_for_origin(str(_porig), str(_psch), _pslug)
                 _note_concept_present(_pcid, _pseq)
+        _snapshot_tag_types = (
+            "PointAdded", "PointRevised", "PointPromoted",
+            "OperatorAdded", "OperatorPromoted",
+        )
         for _hlist in (self._replay_tag_concept_hints or {}).values():
             for _hseq, _hlbl, _hrec in _hlist:
+                # Only a point-snapshot tag hint mints/holds a Concept node;
+                # an `EntityTagged` hint never creates a Concept (its fold only
+                # MERGEs an edge to an existing one), so it must not make a
+                # later ConceptSuperseded look like it had a live target.
+                _hev = (
+                    events[_hseq]
+                    if isinstance(_hseq, int) and 0 <= _hseq < len(events)
+                    else None
+                )
+                _htype = _hev.get("type") if isinstance(_hev, dict) else None
+                if _htype not in _snapshot_tag_types and isinstance(_hev, dict):
+                    _hp = _hev.get("point")
+                    if isinstance(_hp, dict):
+                        _htype = _hp.get("type")
+                if _htype not in _snapshot_tag_types:
+                    continue
                 _note_concept_present(getattr(_hrec, "id", None), _hseq)
         _CONCEPT_ABSENT_AT = len(events) + 1
         # ONE seq-ordered SKOS sweep: `ConceptLinked`, `EntityTagged`,
@@ -20584,6 +20604,54 @@ class FalkorProjection(
         # whose endpoint was not in the vocabulary at its own seq is deferred
         # and folded once after the sweep — the same contract as
         # `recover_from_log`, `rebuild(log)` and `_fold_journal_skos`.
+        # Point-snapshot tag syncs are materialised from the node's FINAL
+        # `tags` value (pass 1b has folded every revision) but positioned at
+        # the LAST tag-affecting snapshot event for that Point, so the sweep
+        # orders them against EntityTagged/EntityUntagged in journal order —
+        # without resurrecting a dead incarnation's tags or a value a later
+        # revision cleared.
+        _point_last_tag_seq: dict[str, int] = {}
+        _point_has_tag_list: set[str] = set()
+        for _pt_seq, _pt_raw in enumerate(events):
+            if not isinstance(_pt_raw, dict):
+                continue
+            _pt_ev = self._norm(_pt_raw)
+            _pt_t = _pt_ev.get("type")
+            if _pt_t not in _snapshot_tag_types:
+                continue
+            _pt_p = (
+                _pt_ev.get("point")
+                if isinstance(_pt_ev.get("point"), dict) else _pt_ev
+            )
+            _pt_pid = _pt_p.get("id") or _pt_ev.get("id")
+            if not isinstance(_pt_pid, str) or not _pt_pid:
+                continue
+            _pt_payload = _pt_p if "tags" in _pt_p else _pt_ev
+            _pt_wrote, _pt_stated = _stated_tags(_pt_payload)
+            if _pt_wrote and isinstance(_pt_stated, (list, tuple)):
+                _point_has_tag_list.add(_pt_pid)
+            if _pt_t in ("PointAdded", "OperatorAdded"):
+                _point_last_tag_seq[_pt_pid] = _pt_seq
+            elif _pt_t == "PointRevised":
+                if ("tags" in _pt_payload
+                        and (not _pt_payload["tags"] or _pt_wrote)):
+                    _point_last_tag_seq[_pt_pid] = _pt_seq
+            elif (
+                (_pt_wrote and isinstance(_pt_stated, (list, tuple)))
+                or ("tags" in _pt_payload and not _pt_payload["tags"])
+            ):
+                _point_last_tag_seq[_pt_pid] = _pt_seq
+        _point_tag_timeline: list[tuple[int, dict]] = []
+        for _pt_pid, _pt_seq in _point_last_tag_seq.items():
+            if _pt_pid not in _point_has_tag_list:
+                continue
+            _pt_rows = self.g.query(
+                "MATCH (n:Point {id:$id}) RETURN n.tags",
+                params={"id": _pt_pid},
+            ).result_set
+            if _pt_rows and isinstance(_pt_rows[0][0], list):
+                _point_tag_timeline.append(
+                    (_pt_seq, {"pid": _pt_pid, "tags": list(_pt_rows[0][0])}))
         _skos_timeline: list[tuple[int, int, str, Any]] = [
             (_lseq, 0, "link", _lcev) for _lseq, _lcev in concept_link_events
         ]
@@ -20591,9 +20659,24 @@ class FalkorProjection(
             (_tseq, 1, _tkind, _tev)
             for _tseq, _tkind, _tev in concept_tag_timeline
         )
+        _skos_timeline.extend(
+            (_pt_seq, 1, "point_tags", _pt_payload)
+            for _pt_seq, _pt_payload in _point_tag_timeline
+        )
         _skos_timeline.sort(key=lambda item: (item[0], item[1]))
         _deferred_rebuild_links: list[dict] = []
         for _seq, _ord, _kind, _tev in _skos_timeline:
+            if _kind == "point_tags":
+                _prev_in_replay = getattr(self, "_in_replay_log", False)
+                _prev_replay_seq = getattr(self, "_replay_seq", -1)
+                self._in_replay_log = True
+                self._replay_seq = _seq
+                try:
+                    self._sync_tags(_tev["pid"], _tev["tags"])
+                finally:
+                    self._in_replay_log = _prev_in_replay
+                    self._replay_seq = _prev_replay_seq
+                continue
             if _kind == "link":
                 _lsrc = _tev.get("src_id") or _tev.get("srcId") or _tev.get("src")
                 _ltgt = _tev.get("tgt_id") or _tev.get("tgtId") or _tev.get("tgt")

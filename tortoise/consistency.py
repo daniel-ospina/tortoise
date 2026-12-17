@@ -4145,9 +4145,8 @@ def _fold_journal_skos(
             ):
                 continue
             _tag_key = _entity_tag_key(ev)
-            if _tag_key in pending_tag_entities or cid not in concepts:
+            if _tag_key in pending_tag_entities:
                 deferred_entity_tag_ops.append((seq, "untag", ev))
-                pending_tag_entities.add(_tag_key)
                 continue
             _fold_entity_untagged_ev(seq, ev)
 
