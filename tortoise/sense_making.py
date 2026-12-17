@@ -3948,7 +3948,7 @@ def model_kind_instances(
         match_stmt = "MATCH (n)"
         label_pred = f"{node_match} AND "
     where_clause = (
-        f"WHERE {label_pred}coalesce(n.is_operator, false) = false "
+        f"WHERE {label_pred}{_NON_OPERATOR_CLAUSE} "
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
         f"AND {alive_filter}{kind_clause} "
     )
@@ -3960,7 +3960,8 @@ def model_kind_instances(
     rows_query = (
         f"{match_stmt} {where_clause}"
         "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), properties(n) "
-        "ORDER BY coalesce(n.name, n.url, n.id, n.eventId, '')"
+        "ORDER BY toLower(coalesce(n.name, n.url, n.id, n.eventId, '')), "
+        "coalesce(n.id, n.eventId, n.url, '')"
     )
     if visibility is None:
         row_params = {**kind_params, "skip": start, "limit": cap}
@@ -3986,11 +3987,11 @@ def model_kind_instances(
         seen_ids.add(eid)
         all_nodes.append(node)
 
-    all_nodes.sort(key=lambda item: ((item.get("title") or "").lower(), item["id"]))
     if visibility is None:
         total_count = reported_total
         page_nodes = all_nodes if len(all_nodes) <= cap else all_nodes[:cap]
     else:
+        all_nodes.sort(key=lambda item: ((item.get("title") or "").lower(), item["id"]))
         total_count = len(all_nodes)
         page_nodes = all_nodes[start : start + cap]
     page_by_id = {n["id"]: n for n in page_nodes}
