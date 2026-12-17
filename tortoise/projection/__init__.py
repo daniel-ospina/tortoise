@@ -20905,6 +20905,12 @@ class FalkorProjection(
                 _point_alive.add(_pt_pid)
                 _point_eff_tags.setdefault(_pt_pid, None)
             if _pt_t == "PointRevised":
+                # A revision of a Point that does not exist at this seq (never
+                # created, or hard-deleted) is a forward reference the live and
+                # chronological engines skip — it contributes no timeline entry
+                # (and mints nothing) here either.
+                if _pt_pid not in _point_alive:
+                    continue
                 if "tags" in _pt_payload:
                     _pt_val = _pt_payload["tags"]
                     if _pt_wrote and isinstance(_pt_stated, (list, tuple)):

@@ -3532,6 +3532,11 @@ def _fold_journal_skos(
     # assignments (including EntityMutated state ops, re-upserts, EntityKindSet,
     # PointAdded/PointPromoted/PointRevised, and URL-only SourceCreated).
     modeled_entities: set[tuple[str, str]] = set()
+    # First seq each Point was MATERIALISED at (create/promote, not suppressed):
+    # a snapshot folds only when the Point existed at its own seq, so a
+    # `PointRevised` for a never-created Point (even one that is deleted later)
+    # mints nothing.
+    _point_first_created: dict[str, int] = {}
     entity_kind_ids: dict[tuple[str, str], str] = {}
     pinned_kinds: dict[tuple[str, str], str] = {}
     source_genre_ids: dict[str, str] = {}
@@ -3735,7 +3740,13 @@ def _fold_journal_skos(
         elif t in ("PointAdded", "PointPromoted", "OperatorAdded", "OperatorPromoted"):
             p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
             pid = p.get("id") or ev.get("id")
-            if not isinstance(pid, str) or not pid or _is_suppressed("Point", pid, seq):
+            if not isinstance(pid, str) or not pid:
+                continue
+            # Record the materialisation seq BEFORE the suppression filter: a
+            # Point that is later hard-deleted was still materialised here, so
+            # its own tag snapshot folds (mints its placeholder).
+            _point_first_created.setdefault(pid, seq)
+            if _is_suppressed("Point", pid, seq):
                 continue
             modeled_entities.add(("Point", pid))
             explicit_kcid = explicit_type_ids(p, ev.get("_skos_inferred")).get("kind")
@@ -4107,7 +4118,12 @@ def _fold_journal_skos(
             if not isinstance(pid, str) or not pid:
                 continue
             _p_suppressed = _is_suppressed("Point", pid, seq)
-            if not _p_suppressed and ("Point", pid) not in modeled_entities:
+            if _p_suppressed:
+                # A hard delete at-or-after this seq: fold only when the Point
+                # was ALREADY materialised at this seq (never-created -> skip).
+                if _point_first_created.get(pid, len(events) + 1) > seq:
+                    continue
+            elif ("Point", pid) not in modeled_entities:
                 continue
             tag_payload = p if "tags" in p else ev
             wrote_tags, stated_tags = entities._stated_tags(tag_payload)
