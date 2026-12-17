@@ -14847,6 +14847,7 @@ class FalkorProjection(
             # Session or mutate its replacement.
             _allowed, _q = self._session_delivery_decide(ev, "recorded")
             if not _allowed:
+                self._session_delivery_refuse(ev, "recorded", _q)
                 return _skip()
             _session = self._fold_session_recorded(ev)
             # #12943 (review cycle 4, P2): 0 = a malformed record (an
@@ -14869,6 +14870,7 @@ class FalkorProjection(
                 return _skip()
             _allowed, _q = self._session_delivery_decide(ev, "deleted")
             if not _allowed:
+                self._session_delivery_refuse(ev, "deleted", _q)
                 return _skip()
             _deleted = self._fold_session_deleted(ev)
             self._session_delivery_mark(ev, "deleted", _q)
@@ -18679,7 +18681,9 @@ class FalkorProjection(
                 # #3664: the :Session node must exist before any deferred
                 # EntityLinked fold FROM it runs (the sweep below).
                 _allowed, _q = self._session_delivery_decide(ev, "recorded")
-                if _allowed and self._fold_session_recorded(ev):
+                if not _allowed:
+                    self._session_delivery_refuse(ev, "recorded", _q)
+                elif self._fold_session_recorded(ev):
                     self._session_delivery_mark(ev, "recorded", _q)
             elif t == "SessionDeleted":
                 # #7951: replay the :Session hard delete (see
@@ -18692,6 +18696,8 @@ class FalkorProjection(
                     session_delete_folds.append((seq, ev))
                     self._fold_session_deleted(ev)
                     self._session_delivery_mark(ev, "deleted", _q)
+                else:
+                    self._session_delivery_refuse(ev, "deleted", _q)
             elif t == "SourceCreated":
                 # #330 parity with apply(): SourceCreated was dropped by rebuild.
                 self._upsert_source(ev)

@@ -4663,6 +4663,23 @@ def test_session_restore_pin_orders_mixed_and_unpositioned_deliveries(tenant, tm
         apply_events([p1], start=5)
         assert state(sid_p) == ([[sid_p, 9]], [[sid_p, 9]])
 
+        # A refused old delivery stays refused on a retry at a new position
+        # and on its own-position replay after restore.
+        sid_q = "sess-refused-retry"
+        qnew = {"type": "SessionRecorded", "id": sid_q, "turn_count": 5,
+                "ts": "2026-12-15T11:00:00Z"}
+        qold = {"type": "SessionRecorded", "id": sid_q, "turn_count": 1,
+                "ts": "2026-12-15T10:00:00Z"}
+        apply_events([qnew], start=8)
+        apply_events([qold], start=7)
+        assert state(sid_q) == ([[sid_q, 5]], [[sid_q, 5]])
+        apply_events([qold], start=10)
+        assert state(sid_q) == ([[sid_q, 5]], [[sid_q, 5]])
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        proj.apply(dict(qold), journal_seq=9)
+        assert state(sid_q) == ([[sid_q, 5]], [[sid_q, 5]])
+
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""

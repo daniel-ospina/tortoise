@@ -4561,11 +4561,13 @@ class _EntityHandlers:
             marked = self._exec_skos_cypher(
                 self.g,
                 "MATCH (d:Meta) WHERE d.key IN $keys "
-                "RETURN d.key, d.seq, d.journal_only",
+                "RETURN d.key, d.seq, d.journal_only, d.applied",
                 {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
             ).result_set
-            marker_seqs = self._session_marker_seqs(
+            marker_info = self._session_marker_info(
                 marked, precise_keys, identified)
+            marker_seqs = [ms for ms, _ in marker_info]
+            refused_markers = [ms for ms, applied in marker_info if not applied]
             if positional_only:
                 # An anonymous undated payload has no identity beyond its
                 # position: a later position is a legitimate re-capture
@@ -4574,6 +4576,8 @@ class _EntityHandlers:
                 # older than it — a renumbered retry is refused. A sticky
                 # unpositioned_seen refuses only a renumbered retry (a marker
                 # at another position), never the own-position replay.
+                if any(ms == seq for ms in refused_markers):
+                    return False, seq
                 if state_unpositioned and marker_seqs:
                     return False, seq
                 if any(ms is None for ms in marker_seqs):
@@ -4583,6 +4587,10 @@ class _EntityHandlers:
                                 for ms in marker_seqs)):
                     return False, seq
                 return True, seq
+            # A previously refused delivery stays refused (the record keeps
+            # its binding row at applied=false).
+            if refused_markers:
+                return False, seq
             # The latest fold was unpositioned: a delivery already seen is
             # older than it, never a new numbered incarnation. A sticky
             # unpositioned_seen refuses a marker at another position, not the
@@ -4601,10 +4609,14 @@ class _EntityHandlers:
         markers = self._exec_skos_cypher(
             self.g,
             "MATCH (d:Meta) WHERE d.key IN $keys "
-            "RETURN d.key, d.seq, d.journal_only",
+            "RETURN d.key, d.seq, d.journal_only, d.applied",
             {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
         ).result_set
-        if self._session_marker_seqs(markers, precise_keys, identified):
+        marker_info = self._session_marker_info(
+            markers, precise_keys, identified)
+        if any(not applied for _, applied in marker_info):
+            return False, None
+        if marker_info:
             # A repeated delivery of the operation the session already
             # records is idempotent (and still runs its cleanup); a retry that
             # would switch state — revive a delete or remove a replacement —
@@ -4616,29 +4628,63 @@ class _EntityHandlers:
         return True, None
 
     @staticmethod
-    def _session_marker_seqs(
+    def _session_marker_info(
         rows: Any, precise_keys: set[str], identified: bool,
-    ) -> list[int | None]:
-        """Seq evidence from Session delivery markers.
+    ) -> list[tuple[int | None, bool]]:
+        """Seq and applied evidence from Session delivery markers.
 
         An identified delivery trusts its precise digest markers; a journal-
         only (pre-binding, unbound) alias marker is also evidence because the
         journal dropped event_id before any binding row existed. A binding-
         backed alias marker belongs to a known event and must not refuse a
-        genuinely new identified incarnation.
+        genuinely new identified incarnation. A missing `applied` property is
+        treated as applied (markers written before refusal evidence existed).
         """
-        seqs: list[int | None] = []
+        info: list[tuple[int | None, bool]] = []
         for row in rows or []:
             key = row[0] if len(row) > 0 else None
             unbound = bool(row[2]) if len(row) > 2 else False
             if identified and key not in precise_keys and not unbound:
                 continue
             try:
-                seqs.append(None if len(row) < 2 or row[1] is None
-                            else int(row[1]))
+                seq = (None if len(row) < 2 or row[1] is None
+                       else int(row[1]))
             except (TypeError, ValueError):
-                seqs.append(None)
-        return seqs
+                seq = None
+            applied = True if len(row) < 4 or row[3] is None else bool(row[3])
+            info.append((seq, applied))
+        return info
+
+    def _session_delivery_refuse(self, ev: dict, kind: str, seq: int | None) -> None:
+        """Persist refusal evidence without overwriting an applied marker."""
+        if not isinstance(ev, dict):
+            return
+        sid = ev.get("id")
+        if not isinstance(sid, str) or not sid:
+            return
+        from tortoise.source_identity import _session_delivery
+
+        identity = session_edit_identity(ev)
+        receipt = _session_delivery.get()
+        if (receipt is not None and receipt.projection is self
+                and receipt.applied is False
+                and receipt.digest == identity.digest):
+            # A record-side refusal (a transient write failure included) owns
+            # the decision; persisting a graph refusal would poison a later
+            # successful retry that the record did not refuse.
+            return
+        tokens = session_delivery_tokens(identity)
+        self._exec_skos_cypher(
+            self.g,
+            "UNWIND $keys AS k MERGE (d:Meta {key:k}) "
+            "SET d.applied = coalesce(d.applied, false), "
+            "d.session = coalesce(d.session, $sid), "
+            "d.kind = coalesce(d.kind, $kind), "
+            "d.seq = coalesce(d.seq, $seq), "
+            "d.journal_only = coalesce(d.journal_only, false)",
+            {"keys": ["skos:SessionDelivery:" + t for t in tokens],
+             "sid": sid, "kind": kind, "seq": seq},
+        )
 
     def _session_delivery_mark(self, ev: dict, kind: str, seq: int | None) -> None:
         """Persist the delivery evidence and the session's latest tombstone."""
