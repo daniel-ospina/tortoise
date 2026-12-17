@@ -889,6 +889,16 @@ def _partial_reply(
 _MAX_LATE_EVENT_LINES = 32
 
 
+#: How many transport chunks may arrive past the deadline while an SSE line or a
+#: non-SSE body is still incomplete before the clock cuts it. The transport-chunk
+#: analogue of `_MAX_LATE_EVENT_LINES`: without it a reply's fate depended on how
+#: TCP/HTTP happened to split its bytes — the same bytes in one chunk were relayed,
+#: split across two became a fabricated timeout (#16606 review). A trickle is still
+#: bounded in CHUNKS, not in time: one byte per read interval is cut at this many
+#: reads after the deadline.
+_MAX_LATE_CHUNKS = 16
+
+
 def _read_body(response: httpx.Response, deadline: float | None) -> bytes:
     """Read a non-SSE response body chunk-by-chunk under the caller's wall clock.
 
@@ -896,18 +906,24 @@ def _read_body(response: httpx.Response, deadline: float | None) -> bytes:
     resets on every incoming chunk — so a body trickled slowly outlives the
     bridge budget indefinitely (#15593). Partial bytes are discarded rather than
     relayed: a partial JSON or HTTP error body is never a complete reply.
+
+    Up to `_MAX_LATE_CHUNKS` chunks arriving past `deadline` may still complete a
+    late body (a complete reply split across transport chunks is delivered the
+    same as a single-chunk one); past that the stream is a trickle and is cut.
     """
     chunks: list[bytes] = []
+    late_chunks = 0
     for chunk in response.iter_bytes():
-        # Evaluate only once bytes are STILL arriving beyond the first chunk past
-        # `deadline`, so a complete single-chunk reply arriving right at the wire
-        # and closing at EOF is not discarded for a trickle cut.
-        if chunks and deadline is not None and time.monotonic() > deadline:
-            raise _BudgetExpired(
-                [],
-                "the response body was still arriving after the budget "
-                f"({sum(len(part) for part in chunks) + len(chunk)} bytes read)",
-            )
+        if deadline is not None and time.monotonic() > deadline:
+            late_chunks += 1
+            if late_chunks > _MAX_LATE_CHUNKS:
+                raise _BudgetExpired(
+                    [],
+                    "the response body was still arriving after the budget "
+                    f"({sum(len(part) for part in chunks) + len(chunk)} bytes read)",
+                )
+        else:
+            late_chunks = 0
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -953,13 +969,16 @@ def _iter_sse_lines(
     without `\\n`/`\\r` never enters the line loop's deadline checks and grows
     unbounded while re-arming httpx's per-read timeout (#15593). Complete lines
     extracted from a chunk are yielded first so an event completing right on
-    arrival can still satisfy `pending`; if bytes remain unterminated (or a chunk
-    produces no line) after the deadline passes, `_BudgetExpired` fires
-    immediately with whatever `messages` already completed.
+    arrival can still satisfy `pending`. If bytes remain unterminated (or a chunk
+    produces no line) after the deadline passes, up to `_MAX_LATE_CHUNKS` such
+    chunks are allowed to complete the line — a reply split mid-line across
+    transport chunks must behave like the same reply in one chunk — and then
+    `_BudgetExpired` fires with whatever `messages` already completed.
     """
     decoder = _sse_decoder(response)
     buf = ""
     pending_cr = False
+    late_chunks = 0
     for chunk in response.iter_bytes():
         text = decoder.decode(chunk, final=False)
         consumed_cr_lf = False
@@ -973,12 +992,13 @@ def _iter_sse_lines(
         lines, buf, pending_cr = _drain_lines(buf, pending_cr)
         for line in lines:
             yield line
-        if (
-            (buf or (not lines and not consumed_cr_lf))
-            and deadline is not None
-            and time.monotonic() > deadline
-        ):
-            raise _BudgetExpired(messages, _BYTES_WITHOUT_NEWLINE_PAST_DEADLINE)
+        incomplete = bool(buf or (not lines and not consumed_cr_lf))
+        if incomplete and deadline is not None and time.monotonic() > deadline:
+            late_chunks += 1
+            if late_chunks > _MAX_LATE_CHUNKS:
+                raise _BudgetExpired(messages, _BYTES_WITHOUT_NEWLINE_PAST_DEADLINE)
+        else:
+            late_chunks = 0
     tail = decoder.decode(b"", final=True)
     if tail and pending_cr and tail.startswith("\n"):
         tail = tail[1:]
