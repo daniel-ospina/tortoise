@@ -1218,19 +1218,23 @@ def test_presence_normalises_the_EXPECTED_direction_too(monkeypatch, map_doc):
 
     Mutant: `want = want` — this reds.
     """
-    edge_rows, op_rows = _edge_rows(map_doc)
     # the STORED row must carry the alias-normalised spelling, so this needs an
     # edge whose declared direction resolves to `<->` (a `->` edge would red for
-    # the wrong reason)
-    declared = next(e for e in map_doc["edges"]
-                    if "op" in e and filer.direction_of(e) == "<->")
+    # the wrong reason). #16545 moved `hasPart`/`dependsOn` onto `<-`, so the
+    # map's own edges no longer supply one; add a mutual-semantic edge to a copy.
+    anchor = map_doc["edges"][0]
+    declared = {"from": anchor["from"], "to": anchor["to"],
+                "op": "IMPL", "label": "mutuallyExclusive"}
+    doc = {**map_doc, "edges": [*map_doc["edges"], declared]}
+    assert filer.direction_of(declared) == "<->"
+    edge_rows, op_rows = _edge_rows(doc)
     triple = (declared["op"], declared["from"], declared["to"])
     assert triple not in filer.presence(
-        map_doc, _node_rows(map_doc), edge_rows, op_rows)[1]
+        doc, _node_rows(doc), edge_rows, op_rows)[1]
 
     monkeypatch.setattr(filer, "direction_of", lambda _e: "bidirectional")
     assert triple not in filer.presence(
-        map_doc, _node_rows(map_doc), edge_rows, op_rows)[1], (
+        doc, _node_rows(doc), edge_rows, op_rows)[1], (
         "the model spelling `bidirectional` was not normalised to the stored one")
 
 
@@ -3574,7 +3578,7 @@ def test_the_direction_expectation_is_the_DOOR_s_OWN_resolution(map_doc):
         ({"op": "IMPL", "direction": "->"}, "->"),             # verbatim
         ({"op": "IMPL", "label": "supports"}, "->"),           # semantics resolves
         ({"op": "NAND", "label": "refutes"}, "->"),
-        ({"op": "IMPL", "label": "hasPart"}, "<->"),
+        ({"op": "IMPL", "label": "hasPart"}, "<-"),
         ({"op": "IMPL", "label": "produces"}, "<-"),           # #11083's `<-`
         ({"op": "IMPL", "label": "related"}, "-"),             # neutral transfers none
         ({"op": "IMPL", "direction": "->", "label": "hasPart"}, "->"),

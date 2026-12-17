@@ -94,7 +94,7 @@ def sdk(tmp_path):
     ("addresses", "->"),
     ("supports", "->"),
     ("refutes", "->"),
-    ("hasPart", "<->"),
+    ("hasPart", "<-"),
     ("mutuallyExclusive", "<->"),
     ("mutuallySupportive", "<->"),
 ])
