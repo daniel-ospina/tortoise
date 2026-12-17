@@ -10718,6 +10718,12 @@ class _EntityHandlers:
 
         if not _writable_id(source_id) or not _writable_id(target_id) or source_id == target_id:
             return
+        _t_row = self.g.ro_query(
+            "MATCH (t:Concept {id:$tid}) RETURN count(t)",
+            params={"tid": target_id},
+        ).result_set
+        if not _t_row or not _t_row[0][0]:
+            return
         extra_alts = self._skos_alt_labels(absorbed_alt_labels)
         # Update target altLabels if explicit absorbed_alt_labels are provided.
         if extra_alts:

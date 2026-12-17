@@ -3867,3 +3867,61 @@ def test_consistency_skos_supersede_repoint_requires_target_present_at_seq(tmp_p
         _assert_parity("rebuild")
     finally:
         proj.close()
+
+
+def test_consistency_skos_supersede_broader_repoint_requires_target_present(tmp_path):
+    """#16580 re-review round 23: a supersede whose target Concept is created
+    later must not delete the source's BROADER edges in any engine."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "supersede-broader-target-later")
+
+    a_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "a-r23")
+    b_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "b-r23")
+    z_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "z-r23")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "ConceptCreated", "id": a_cid, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "a-r23",
+         "pref_label": "A", "origin": "runtime", "status": "live"},
+        {"type": "ConceptCreated", "id": b_cid, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "b-r23",
+         "pref_label": "B", "origin": "runtime", "status": "live"},
+        {"type": "ConceptLinked", "src_id": a_cid, "tgt_id": b_cid,
+         "rel_type": "BROADER"},
+        {"type": "ConceptSuperseded", "id": a_cid, "merged_into": z_cid},
+        {"type": "ConceptCreated", "id": z_cid, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "z-r23",
+         "pref_label": "Z", "origin": "runtime", "status": "live"},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        assert proj.g.query(
+            "MATCH (:Concept {id:$a})-[:BROADER]->(:Concept {id:$b}) RETURN count(*)",
+            params={"a": a_cid, "b": b_cid},
+        ).result_set == [[1]], label
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()
