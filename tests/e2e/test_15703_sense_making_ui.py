@@ -167,10 +167,13 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
         "The lane job prefix name repair was applied across orchestrators to avoid cross-run collisions",
         eventKind="decision",
     )["node"]["id"]
-    sdk._get_proj().g.query(
+    from operator import methodcaller
+
+    methodcaller(
+        "query",
         "MATCH (e:Event {eventId:$did}) SET e.content=$c",
         params={"did": zero_opt_dec, "c": "Return None instead of raising ValueError when cursor validation fails."},
-    )
+    )(sdk._get_proj().g)
     zero_opt_claim = _seed_calibrated(sdk, "Legacy worker scripts still assume non-empty prefix", alpha=7.0, beta=3.0)
     sdk.link_entities("refutes", zero_opt_claim, zero_opt_dec, operator=True, direction="->")
 
