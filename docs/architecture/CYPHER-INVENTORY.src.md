@@ -36,19 +36,19 @@ this document classifies **statements**.
 |---|---|
 | product surface (`tortoise/**/*.py`, test modules excluded) | **365** files scanned |
 | files carrying at least one statement site | **114** |
-| **statement sites (this census)** | **1524** |
+| **statement sites (this census)** | **1527** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **986** (679 read, 307 write) |
 | **`plain` READS — the migration candidates** | **679** |
-| `adjacency` (edge pattern, fixed length) | 373 |
+| `adjacency` (edge pattern, fixed length) | 376 |
 | `ep` (the epistemic scalars) | 31 |
 | `traversal` (variable length) | 6 |
 | `fulltext` | 2 |
 | `ddl` | 17 |
 | `unresolved` (statement not statically resolvable) | 109 |
 | non-Cypher door calls (excluded from every shape total) | 340 |
-| **AST door calls** = census + non-Cypher | **1864** |
+| **AST door calls** = census + non-Cypher | **1867** |
 
-> **The finding, with its count: 679 of 1524 product statements (44.6 %) need none of the
+> **The finding, with its count: 679 of 1527 product statements (44.5 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
 > and they are served from a store that costs ~584× as much per GB as the record (`#13082`). That is
 > not an adjective; it is 679 statements.
@@ -248,7 +248,7 @@ placement table — or, for a shape §3 names explicitly, a reopen argued on `#4
 | shape | total | roles |
 |---|---|---|
 | `plain` | **986** | read=679, write=307 |
-| `adjacency` | **373** | read=250, write=123 |
+| `adjacency` | **376** | read=253, write=123 |
 | `ep` | **31** | read=20, write=11 |
 | `ddl` | **17** | ddl=17 |
 | `traversal` | **6** | read=6 |
@@ -365,7 +365,7 @@ The order a campaign should take, derived from §3 rather than chosen:
 | 2 | `plain` reads by id-list (`WHERE n.id IN $ids`) | same simplicity, one predicate more; needs an IN-list corpus | a large share of the 679 |
 | 3 | `plain` aggregates / counts | no traversal, but a fan-out difference is easy to get wrong → needs a larger corpus and a variance check | a subset of the 679 |
 | 4 | `plain` writes | **not a Cypher→SQL move** — these disappear with the node when `#13083` makes the shape `record_only` | 307 |
-| — | `adjacency` / `traversal` / `ep` / `fulltext` | **do not flip without a reopen on `#4051`** | 412 |
+| — | `adjacency` / `traversal` / `ep` / `fulltext` | **do not flip without a reopen on `#4051`** | 415 |
 
 ### The first candidate, measured
 
@@ -1287,7 +1287,7 @@ remain outside the static count, as tracked in #16039.
 
 ⛔ **MERGE RESOLUTION (`#16503` × `origin/main` `1972e6e5b9`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree.** Composes `#16503`'s six static SKOS read sites (`tortoise/consistency.py::_graph_skos_view` two `plain` + one `adjacency`, `tortoise/record_reconcile.py` three `adjacency`) onto `origin/main`'s `#16456` / `#16538` / `#16534` baseline.
 
-⛔ **FOLLOW-UP CUT (`fix/15703-map-all-goals-and-zero-option-decisions`) — +3 `adjacency` READ sites in `tortoise/sense_making.py` (`list_sense_making_goals` inter-goal operators & direct links, `list_sense_making_decisions` `option_count` rollup).** Re-cut by running `tools/cypher_inventory.py --check` on top of `origin/main` (`sites` 1512→**1515**, `shape_adjacency` 373→**376**, `shape_adjacency_read` 250→**253**, `ast_door_calls` 1845→**1848**, `partial` 379→**380**).
+⛔ **FOLLOW-UP CUT (`fix/15703-map-all-goals-and-zero-option-decisions`) — +3 `adjacency` READ sites in `tortoise/sense_making.py` (`list_sense_making_goals` inter-goal operators & direct links, `list_sense_making_decisions` `option_count` rollup).** Re-cut by running `tools/cypher_inventory.py --check` on the merged tree (`sites` 1524→**1527**, `shape_adjacency` 373→**376**, `shape_adjacency_read` 250→**253**, `ast_door_calls` 1864→**1867**, `partial` 379→**380**).
 
 ⛔ **MERGE RESOLUTION (`#16378` Slice 2, `feat/16378-session-retry-durability` × `origin/main` `45c07375abd9`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree.** The Session retry durability fold adds eleven `_exec_skos_cypher` lookups/writes: nine in `tortoise/projection/entities.py` (delivery markers, refusal markers, the positioned-marker guard, the payload-prefix retry lookup and session state, including the seq-wide refusal cleanup that clears stale upgrade evidence) and two in `tortoise/projection/__init__.py` (restored Session delivery/state pins); `tortoise/record_projection.py` adds no Cypher. Composed with `main`'s `#16565` and `#16569` cuts (`sites` 1512, `candidates`/`shape_plain_read` 674, `shape_plain` 974 = 674/300, `non_cypher_door_calls` 333, `ast_door_calls` 1845): `sites` **1524**, `candidates`/`shape_plain_read` **679**, `shape_plain` **986** (read **679** + write **307**), `non_cypher_door_calls` **341** (the branch's Postgres reads/statements), `ast_door_calls` **1865** (= 1524 + 341); `files` **114**, `files_scanned` **365**, `unresolved` **109**, `partial` **379**, `adjacency` **373** (250/123), `ep` **31** (20/11), `ddl` **17**, `traversal` **6**, `fulltext` **2** hold. Re-measured by the tool at this head (**25 pinned counts match**).
 
