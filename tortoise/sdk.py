@@ -71389,6 +71389,12 @@ class TortoiseSDK:
         Event→Event), and ``idless_object_probes`` are live-only
         ``(where_clause, params)`` probes for legacy id-less ``:Object`` stubs.
 
+        Liveness is the canonical ``live._terminal_excluded`` predicate on BOTH
+        axes — the label's own status vocabulary plus the position axis
+        (``isClosed`` / a ``terminal`` pipeline slot, #13034) — applied to the
+        name paths AND to the direct-id path (Step A), so a terminal/closed
+        target is never linked as a topic.
+
         Topic-only (#8653 / #15676): this NEVER infers selection
         (``selectedIn``/``consideredIn``), agency (``performs``/
         ``participatesIn``), or decision conclusion — it only names what the
@@ -71442,11 +71448,36 @@ class TortoiseSDK:
             except Exception:  # noqa: BLE001, RUF100
                 return [h for h in raw_ids if isinstance(h, str) and h]
 
-        subject_dead = list(_SUBJECT_TERMINAL_STATUSES)
-        object_dead = list(_OBJECT_TERMINAL_STATUSES)
+        subj_live = _terminal_excluded(
+            "s.status", _SUBJECT_TERMINAL_STATUSES,
+            include_outdated_flag=False)
+        obj_live = _terminal_excluded(
+            "o.status", _OBJECT_TERMINAL_STATUSES,
+            include_outdated_flag=False)
+
+        def _hit_is_live(h: dict) -> bool:
+            """Python mirror of ``_terminal_excluded`` for a resolved hit."""
+            props = h.get("properties") or {}
+            family = (_SUBJECT_TERMINAL_STATUSES
+                      if h.get("label") == "Subject"
+                      else _OBJECT_TERMINAL_STATUSES)
+            if (props.get("status") or "") in family:
+                return False
+            return not ending_axes(
+                None, False,
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"))
+
+        def _record_id_is_live(label: str, rec_id: str) -> bool:
+            for h in self._resolve_entity_in_record(rec_id):
+                if h.get("label") == label:
+                    return _hit_is_live(h)
+            return False
 
         for entry in entries:
-            # Step A — direct id lookup (Subject/Object only).
+            # Step A — direct id lookup (Subject/Object only). Liveness uses
+            # the same canonical predicate as the name paths, so a terminal or
+            # position-closed target is never linked as a topic.
             id_hits: list[dict] = []
             if scope_denial is None:
                 id_hits = [
@@ -71460,6 +71491,8 @@ class TortoiseSDK:
                 ]
             if id_hits:
                 for h in id_hits:
+                    if not _hit_is_live(h):
+                        continue
                     tid = ((h.get("properties") or {}).get("id")
                            or h.get("value"))
                     if isinstance(tid, str) and tid:
@@ -71474,11 +71507,11 @@ class TortoiseSDK:
             # Step B — live-graph name resolution (resolve-only; never mint).
             if scope_denial is None:
                 # B1: exact live :Subject
-                rows = proj.g.query(
+                rows = proj.g.ro_query(
                     "MATCH (s:Subject {name: $name}) "
-                    "WHERE NOT coalesce(s.status, '') IN $dead "
+                    f"WHERE {subj_live} "
                     "RETURN s.id",
-                    params={"name": entry, "dead": subject_dead},
+                    params={"name": entry},
                 ).result_set
                 holder_ids = [r[0] if r else None for r in rows]
                 for sid in _collapse_ids("Subject", holder_ids):
@@ -71487,11 +71520,11 @@ class TortoiseSDK:
                 if matched:
                     continue
                 # B2: exact live :Object
-                rows = proj.g.query(
+                rows = proj.g.ro_query(
                     "MATCH (o:Object {name: $name}) "
-                    "WHERE NOT coalesce(o.status, '') IN $dead "
+                    f"WHERE {obj_live} "
                     "RETURN o.id",
-                    params={"name": entry, "dead": object_dead},
+                    params={"name": entry},
                 ).result_set
                 holder_ids = [r[0] if r else None for r in rows]
                 for oid in _collapse_ids("Object", holder_ids):
@@ -71501,18 +71534,17 @@ class TortoiseSDK:
                     if any(not (isinstance(h, str) and h)
                            for h in holder_ids):
                         idless_object_probes.append((
-                            "o.name = $name AND NOT coalesce(o.status, '') "
-                            "IN $dead",
-                            {"name": entry, "dead": object_dead}))
+                            f"o.name = $name AND {obj_live}",
+                            {"name": entry}))
                     continue
                 # B3: folded/alias live :Subject
                 s_space, s_params = name_key_space_same_entity("s", entry)
                 if s_space:
-                    rows = proj.g.query(
+                    rows = proj.g.ro_query(
                         f"MATCH (s:Subject) WHERE ({s_space}) "
-                        "AND NOT coalesce(s.status, '') IN $dead "
+                        f"AND {subj_live} "
                         "RETURN s.id",
-                        params={**s_params, "dead": subject_dead},
+                        params=s_params,
                     ).result_set
                     holder_ids = [r[0] if r else None for r in rows]
                     for sid in _collapse_ids("Subject", holder_ids):
@@ -71523,11 +71555,11 @@ class TortoiseSDK:
                 # B4: folded/alias live :Object
                 o_space, o_params = name_key_space_same_entity("o", entry)
                 if o_space:
-                    rows = proj.g.query(
+                    rows = proj.g.ro_query(
                         f"MATCH (o:Object) WHERE ({o_space}) "
-                        "AND NOT coalesce(o.status, '') IN $dead "
+                        f"AND {obj_live} "
                         "RETURN o.id",
-                        params={**o_params, "dead": object_dead},
+                        params=o_params,
                     ).result_set
                     holder_ids = [r[0] if r else None for r in rows]
                     for oid in _collapse_ids("Object", holder_ids):
@@ -71537,20 +71569,19 @@ class TortoiseSDK:
                         if any(not (isinstance(h, str) and h)
                                for h in holder_ids):
                             idless_object_probes.append((
-                                f"({o_space}) AND NOT coalesce(o.status, '') "
-                                "IN $dead",
-                                {**o_params, "dead": object_dead}))
+                                f"({o_space}) AND {obj_live}",
+                                o_params))
                         continue
             # Step C — truth-store record fallback (only when B missed).
             if use_record:
                 rec_sid = self._lookup_entity_id_by_name_in_record(
                     "Subject", entry)
-                if rec_sid:
+                if rec_sid and _record_id_is_live("Subject", rec_sid):
                     _add_rel("Subject", rec_sid)
                     continue
                 rec_oid = self._lookup_entity_id_by_name_in_record(
                     "Object", entry)
-                if rec_oid:
+                if rec_oid and _record_id_is_live("Object", rec_oid):
                     _add_rel("Object", rec_oid)
                     continue
             # Step D — unresolved: do nothing (never mint, never raise).
@@ -71558,7 +71589,7 @@ class TortoiseSDK:
 
     def _wire_event_about_entities(
         self, proj, eid: str, resolved, idless_object_probes, *,
-        scope_denial=None, skip_pairs: set[tuple[str, str]] | None = None,
+        scope_denial=None,
     ) -> None:
         """Write resolved Event ``about_entities`` topic edges via EntityLinked (#8653).
 
@@ -71566,22 +71597,22 @@ class TortoiseSDK:
         (``session_link.link_entity``, or ``emit_entity_linked`` when the
         published cache fold is denied) so the edge is live AND durable across
         JSONL rebuild and Postgres ``public.relation`` projection.
+
+        No explicit ``about*``-prop dedup is needed here: ``link_entity``'s own
+        pre-probe returns 0 (and emits no record) when the edge already exists.
         """
         from .session_link import emit_entity_linked, link_entity
 
-        skip = skip_pairs or set()
         if scope_denial is None:
             # §17.1: the EventRecorded record is already journaled by
             # `_create_entity`; declare the live-edge writes that follow it.
             with _live_write_scope("create_entity"):
                 for tlabel, tid, rel in resolved:
-                    if (rel, tid) in skip:
-                        continue
                     link_entity(
                         proj, "Event", eid, tid, edge_type=rel,
                         target_label=tlabel, sdk=self)
                 for where_clause, where_params in idless_object_probes:
-                    proj.g.query(
+                    proj.g._query(
                         "MATCH (e:Event {id:$eid}), (o:Object) "
                         f"WHERE ({where_clause}) "
                         "AND (o.id IS NULL OR o.id = '') "
@@ -71590,8 +71621,6 @@ class TortoiseSDK:
                     )
         else:
             for tlabel, tid, rel in resolved:
-                if (rel, tid) in skip:
-                    continue
                 emit_entity_linked(
                     self, source_label="Event", source_id=eid,
                     target_id=tid, target_label=tlabel, edge_type=rel)
@@ -72343,21 +72372,13 @@ class TortoiseSDK:
                     else:
                         _wire_about_value(proj, eid, _val, _rel_or_link)
             # #8653: wire resolved `about_entities` as topic-only
-            # aboutSubject/aboutObject edges, skipping any pair the explicit
-            # about* props above already wired (idempotent anyway, but this
-            # keeps one resolution per target).
+            # aboutSubject/aboutObject edges. An explicit about* prop that
+            # already wired the same pair is idempotent through
+            # `link_entity`'s own pre-probe.
             if _about_entity_targets or _about_idless_probes:
-                _explicit_about_pairs = {
-                    (lk["rel"], tgt)
-                    for lk in about_links
-                    for tgt in (lk.get("targets") or ())
-                    if isinstance(lk.get("rel"), str)
-                    and isinstance(tgt, str)
-                }
                 self._wire_event_about_entities(
                     proj, eid, _about_entity_targets, _about_idless_probes,
                     scope_denial=_scope_denial,
-                    skip_pairs=_explicit_about_pairs,
                 )
         elif t == "document":
             documentKind = props.pop("documentKind", None)

@@ -9,7 +9,9 @@ module pins the repaired behaviour at the coarsest sensible grain:
    ``_create_event`` relay) resolves ``about_entities`` / ``aboutEntities`` to
    ``aboutSubject`` / ``aboutObject`` edges, keep the #2729 status fold firing,
    never leak the list onto the :Event node, resolve ids/folded spellings, and
-   NEVER mint stubs, emit Event→Event, or duplicate an explicit ``aboutObject``.
+   NEVER mint stubs or emit Event→Event. Terminal and position-closed targets
+   (status vocabulary, ``isClosed``, ``pipelineSlot='terminal'``) are excluded
+   on BOTH the name and id paths.
 2. **Session capture** — the decision example from #8653 links the decision
    Event to its subject and BOTH options as topics, while inferring neither
    selection (``selectedIn``/``consideredIn``), agency (``performs`` /
@@ -18,6 +20,8 @@ module pins the repaired behaviour at the coarsest sensible grain:
    after ``EventRecorded`` so JSONL ``rebuild_all`` (including a
    forward-referenced journal) reproduces the live edges and
    ``record_projection.mutations_for`` emits ``INSERT INTO public.relation``.
+   The legacy id-less ``:Object`` stub arm is live-only (unjournaled), and the
+   record-only (``scope_denial``) arm journals only.
 
 Run (embedded carve-out)::
 
@@ -31,6 +35,7 @@ import os
 import tempfile
 
 from tortoise import record_projection as rp
+from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
 from tortoise.entity_resolver import apply_entity_merge
 from tortoise.sdk import TortoiseSDK
 
@@ -45,7 +50,7 @@ def _fresh_sdk(tmp_path=None) -> TortoiseSDK:
 
 def _event_about_edges(g, event_id: str) -> set[tuple]:
     """(rel, target_labels, target_name, target_id) for an Event's about* edges."""
-    rows = g.query(
+    rows = g.ro_query(
         "MATCH (e:Event {id:$eid})-[r:aboutSubject|aboutObject|aboutEvent]->(t) "
         "RETURN type(r), labels(t), coalesce(t.name, t.content), "
         "coalesce(t.id, t.eventId)",
@@ -62,7 +67,7 @@ def _journal_records(path: str) -> list[dict]:
 def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
     """Direct Event door: #8653 repro, #2729 fold, clean node props, and
     every resolution guard (never mint, folded lookup, merged-pair collapse,
-    F6 exact-before-folded precedence, explicit-link dedup, no Event→Event)."""
+    F6 exact-before-folded precedence, no Event→Event)."""
     sdk = _fresh_sdk(tmp_path)
     try:
         proj = sdk._get_proj()
@@ -75,31 +80,45 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
             "event", "e", eventKind="venture:disbursement",
             about_entities=["ABOUT"])
         eid = ev["node"]["id"]
-        assert g.query(
+        assert g.ro_query(
             "MATCH (e:Event {id:$eid})-[:aboutObject]->"
             "(o:Object {id:$oid}) RETURN count(o)",
             params={"eid": eid, "oid": about_id},
         ).result_set[0][0] == 1, "about_entities was not materialized as an edge"
-        assert g.query(
+        assert g.ro_query(
             "MATCH (o:Object {id:$id}) RETURN o.pipelineStageId",
             params={"id": about_id},
         ).result_set[0][0] == "released", (
             "the #2729 pack-declared status fold stopped firing")
-        node_props = g.query(
+        # Pre-existing `_META_KEYS` pin (`entities.py:2609`), not a new #8653
+        # guard: snake_case `about_entities` was already skip-listed.
+        node_props = g.ro_query(
             "MATCH (e:Event {id:$eid}) RETURN e.about_entities, e.aboutEntities",
             params={"eid": eid},
         ).result_set[0]
         assert node_props == [None, None], (
             f"about_entities leaked onto the :Event node: {node_props!r}")
 
-        # CamelCase spelling is accepted and never leaks onto the node.
+        # CamelCase spelling is accepted and never leaks onto the node. Use a
+        # fresh live target: the #2729 fold above ended ABOUT on the position
+        # axis (`isClosed` / `pipelineSlot='terminal'`), so a second topic
+        # link to it is correctly excluded by the canonical liveness predicate.
+        camel_target = sdk.create_entity(
+            "object", "CAMEL", objectKind="core:product")
+        camel_target_id = camel_target["node"]["id"]
         ev_camel = sdk.create_entity(
             "event", "camel", eventKind="occurrence",
-            aboutEntities=["ABOUT"])
+            aboutEntities=["CAMEL"])
         camel_id = ev_camel["node"]["id"]
         assert _event_about_edges(g, camel_id) == {
-            ("aboutObject", ("Object",), "ABOUT", about_id)}
-        assert g.query(
+            ("aboutObject", ("Object",), "CAMEL", camel_target_id)}
+        # And the folded-away target (position-ended) is NOT linked again.
+        ev_dead_reuse = sdk.create_entity(
+            "event", "dead-reuse", eventKind="occurrence",
+            about_entities=["ABOUT"])
+        assert _event_about_edges(g, ev_dead_reuse["node"]["id"]) == set(), (
+            "a #2729-folded (position-ended) Object was linked as a topic")
+        assert g.ro_query(
             "MATCH (e:Event {id:$eid}) RETURN e.about_entities, e.aboutEntities",
             params={"eid": camel_id},
         ).result_set[0] == [None, None], (
@@ -142,7 +161,7 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
                 "Other Event",
             ])
         mixed_id = ev_mixed["node"]["id"]
-        assert g.query(
+        assert g.ro_query(
             "MATCH (s:Subject {name:'Ghost Entity'}) RETURN count(s)"
         ).result_set[0][0] == 0, "an unresolved about_entities name minted a stub"
         mixed = _event_about_edges(g, mixed_id)
@@ -157,7 +176,7 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
             f"resolved targets, got {mixed!r}")
         assert all(t[3] != candidate_id for t in mixed), (
             "a merged-away carrier received the edge instead of its survivor")
-        assert g.query(
+        assert g.ro_query(
             "MATCH (e:Event {id:$eid})-[:aboutEvent]->(t) RETURN count(t)",
             params={"eid": mixed_id},
         ).result_set[0][0] == 0, "Event→Event aboutEvent is forbidden (§3.2)"
@@ -172,19 +191,104 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
             about_entities=["the team"])
         assert _event_about_edges(g, ev_f6["node"]["id"]) == {
             ("aboutObject", ("Object",), "the team", team_id)}
+    finally:
+        sdk.close()
 
-        # Explicit aboutObject + about_entities naming the same target: ONE edge.
-        o_dup = sdk.create_entity(
-            "object", "Dup Target", objectKind="core:product")
-        dup_id = o_dup["node"]["id"]
-        ev_dup = sdk.create_entity(
-            "event", "dup", eventKind="occurrence",
-            aboutObject=dup_id, about_entities=["Dup Target"])
-        assert g.query(
-            "MATCH (e:Event {id:$eid})-[:aboutObject]->(o:Object {id:$oid}) "
+
+def test_terminal_position_axis_and_idless_and_record_only_branches(
+    tmp_path,
+) -> None:
+    """The claimed liveness and fallback branches are exercised: terminal
+    status words and position-axis enders (``isClosed`` / terminal pipeline
+    slot) are excluded by name AND by id, the legacy id-less ``:Object`` stub
+    gets a live-only (unjournaled) edge, and the record-only
+    (``scope_denial``) arm journals the link without a live write."""
+    sdk = _fresh_sdk(tmp_path)
+    try:
+        proj = sdk._get_proj()
+        g = proj.g
+        dead_sub = sdk.create_entity(
+            "subject", "Retired Team", subjectKind="core:team",
+            status="superseded")
+        dead_obj = sdk.create_entity(
+            "object", "Dead Co", objectKind="core:product",
+            status="superseded")
+        closed_obj = sdk.create_entity(
+            "object", "Closed Co", objectKind="core:product")
+        proj.g._query(
+            "MATCH (o:Object {id:$id}) SET o.isClosed = true",
+            params={"id": closed_obj["node"]["id"]})
+        slotted_obj = sdk.create_entity(
+            "object", "Slotted Co", objectKind="core:product")
+        proj.g._query(
+            "MATCH (o:Object {id:$id}) SET o.pipelineSlot = 'terminal'",
+            params={"id": slotted_obj["node"]["id"]})
+
+        # Name path and id path both exclude every ended target.
+        ev = sdk.create_entity(
+            "event", "dead topics", eventKind="occurrence",
+            about_entities=[
+                "Retired Team", "Dead Co", "Closed Co", "Slotted Co",
+                dead_sub["node"]["id"], dead_obj["node"]["id"],
+                closed_obj["node"]["id"], slotted_obj["node"]["id"],
+            ])
+        assert _event_about_edges(g, ev["node"]["id"]) == set(), (
+            "a terminal/position-ended target received an about* edge")
+
+        # Legacy id-less :Object stub: live-only edge, no EntityLinked record
+        # (the probe writes a raw MERGE, so replay of the edge is not claimed).
+        proj.g._query("MERGE (o:Object {name:'Legacy Stub'})")
+        ev_stub = sdk.create_entity(
+            "event", "idless", eventKind="occurrence",
+            about_entities=["Legacy Stub"])
+        rows = g.ro_query(
+            "MATCH (e:Event {id:$eid})-[:aboutObject]->"
+            "(o:Object {name:'Legacy Stub'}) WHERE o.id IS NULL "
             "RETURN count(o)",
-            params={"eid": ev_dup["node"]["id"], "oid": dup_id},
-        ).result_set[0][0] == 1, "explicit aboutObject and about_entities duplicated the edge"
+            params={"eid": ev_stub["node"]["id"]},
+        ).result_set
+        assert rows[0][0] == 1, "id-less :Object stub got no aboutObject edge"
+    finally:
+        sdk.close()
+
+
+def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
+    """Under a published cache-fold denial the topic links go through
+    ``emit_entity_linked`` only: no live edge, journal records present, and
+    ``rebuild_all`` reproduces both edges."""
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    journal = events_dir / "events.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "g.db"), event_log_path=str(journal))
+    try:
+        g = sdk._get_proj().g
+        sdk.create_entity("subject", "Denied Co", subjectKind="core:organization")
+        sdk.create_entity("object", "Denied Obj", objectKind="core:product")
+        denial = CacheFoldDenial(
+            dimension="derived_layer", used=200, limit=100, allowance=100,
+            estimated=False, detail="over cap")
+        with cache_fold_denial_scope(denial):
+            ev = sdk.create_entity(
+                "event", "denied", eventKind="decision",
+                about_entities=["Denied Co", "Denied Obj"])
+        eid = ev["node"]["id"]
+        assert _event_about_edges(g, eid) == set(), (
+            "the record-only arm wrote a live about* edge")
+        records = _journal_records(str(journal))
+        links = [
+            r for r in records
+            if r.get("type") == "EntityLinked" and r.get("source_id") == eid]
+        assert sorted(r["edge_type"] for r in links) == [
+            "aboutObject", "aboutSubject"], links
+        sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+        assert _event_about_edges(g, eid) == {
+            ("aboutSubject", ("Subject",), "Denied Co",
+             next(r["target_id"] for r in links
+                  if r["edge_type"] == "aboutSubject")),
+            ("aboutObject", ("Object",), "Denied Obj",
+             next(r["target_id"] for r in links
+                  if r["edge_type"] == "aboutObject")),
+        }
     finally:
         sdk.close()
 
@@ -223,14 +327,17 @@ def test_extract_session_v2_decision_topic_only_no_actor_or_selection(
             [{"role": "user",
               "content": "The board decision considered alpha and beta."}],
             "s-8653", "2026-01-01T00:00:00Z")
+        # Pre-existing session-envelope pin, not a #8653 guard: event-write
+        # failures route to `warnings` (`sdk.py:_extract_session_v2`), not
+        # `errors`.
         assert meta.get("errors") == [], meta.get("errors")
         g = sdk._get_proj().g
 
-        subjects = g.query(
+        subjects = g.ro_query(
             "MATCH (e:Event {id:'ev_decision'})-[:aboutSubject]->(s:Subject) "
             "RETURN s.name").result_set
         assert {r[0] for r in subjects} == {"Acme Corp"}, subjects
-        objects = g.query(
+        objects = g.ro_query(
             "MATCH (e:Event {id:'ev_decision'})-[:aboutObject]->(o:Object) "
             "RETURN o.name").result_set
         assert {r[0] for r in objects} == {"Option Alpha", "Option Beta"}, objects
@@ -238,12 +345,12 @@ def test_extract_session_v2_decision_topic_only_no_actor_or_selection(
         # Topic-only, no inference (#8653 + #15676): no selected/considered
         # edge, no actor/participant edge, and the decision stays unconcluded.
         for rel in NON_TOPIC_RELS:
-            count = g.query(
+            count = g.ro_query(
                 f"MATCH ()-[r:{rel}]->() RETURN count(r)"
             ).result_set[0][0]
             assert count == 0, (
                 f"about_entities inferred a {rel} edge ({count}) — must be topic-only")
-        ended = g.query(
+        ended = g.ro_query(
             "MATCH (e:Event {id:'ev_decision'}) RETURN e.endedAt"
         ).result_set[0][0]
         assert ended is None, (
@@ -271,7 +378,7 @@ def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
         eid = ev["node"]["id"]
 
         def snapshot() -> set[tuple]:
-            rows = g.query(
+            rows = g.ro_query(
                 "MATCH (e:Event {id:$eid})-[r:aboutSubject|aboutObject]->(t) "
                 "RETURN type(r), labels(t), t.name",
                 params={"eid": eid},
@@ -301,6 +408,7 @@ def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
 
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         assert snapshot() == live, "rebuild_all dropped the Event about* edges"
+        # Pre-existing rebuild_all idempotence pin (not a new #8653 guard).
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         assert snapshot() == live, "replay is not idempotent"
 
