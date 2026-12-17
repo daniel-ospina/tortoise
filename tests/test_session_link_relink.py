@@ -102,7 +102,8 @@ def record_only_relink(monkeypatch):
              "text": "[user] ship github.com/test/repo/issues/42 today",
              "org": org, "graph": graph,
              "record_reads": 0, "holds_turns_tenants": [],
-             "fail_sessions": set(), "conn_opens": 0, "conn_closes": 0}
+             "fail_calls": set(), "calls": 0,
+             "conn_opens": 0, "conn_closes": 0}
 
     monkeypatch.setattr(ha, "_org_default_graph",
                         lambda org_id: (None, graph))
@@ -127,6 +128,8 @@ def record_only_relink(monkeypatch):
 
     def _fake_session_turns(conn, *, org_id, graph_id, session_id,
                             turn_max_index=None):
+        call = state["calls"]
+        state["calls"] += 1
         if getattr(conn, "aborted", False):
             # A previous read failed without a savepoint: Postgres refuses
             # every statement until ROLLBACK (25P02).
@@ -145,7 +148,7 @@ def record_only_relink(monkeypatch):
             f"the relink must read the `:Session` turn_max_index "
             f"({state['mark']!r} for this fixture's session), got "
             f"{turn_max_index!r}")
-        if session_id in state["fail_sessions"]:
+        if call in state["fail_calls"]:
             # A statement-level failure on the shared connection: without a
             # savepoint the enclosing transaction is ABORTED (25P02) and every
             # later session's read on this handle fails too.
@@ -438,20 +441,22 @@ def test_a_failed_record_read_does_not_poison_the_rest_of_the_pass(
     org, state = record_only_relink
     state["mark"] = 0
     state["text"] = "[user] ship github.com/test/repo/issues/42 today"
-    state["fail_sessions"] = {"s-fail"}
-    sdk, proj = _record_only_session(org, sid="s-fail")
-    sdk_ok, _ = _record_only_session(org, sid="s-ok", create_object=False)
+    # The FIRST read fails, whichever session that is (the session scan has no
+    # ORDER BY) — so the assertion is order-independent.
+    state["fail_calls"] = {0}
+    sdk, proj = _record_only_session(org, sid="s-a")
+    sdk_b, _ = _record_only_session(org, sid="s-b", create_object=False)
     try:
-        sdk_ok.close()
+        sdk_b.close()
         ha._relink_sessions_after_index(org)
 
         linked = sorted(row[0] for row in proj.g.ro_query(
-            "MATCH (s:Session {id: 's-ok'})-[:aboutObject]->(o:Object) "
-            "RETURN o.name").result_set)
-        assert linked == ["test/repo#42"], (
-            "a failed record read for one session must not poison the shared "
-            "connection — the second record-only session must still relink; "
-            f"linked={linked}")
+            "MATCH (s:Session)-[:aboutObject]->(o:Object) "
+            "RETURN s.id").result_set)
+        assert len(linked) == 1, (
+            "one session's read failed mid-pass; the OTHER record-only "
+            "session must still relink — without the savepoint recovery "
+            f"neither does; linked={linked}")
         assert state["conn_opens"] == 1, "one connection for the whole pass"
         assert state["conn_closes"] == 1, "the shared connection must close"
     finally:

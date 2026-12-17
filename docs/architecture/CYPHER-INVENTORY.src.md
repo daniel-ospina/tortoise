@@ -45,8 +45,8 @@ this document classifies **statements**.
 | `fulltext` | 2 |
 | `ddl` | 17 |
 | `unresolved` (statement not statically resolvable) | 108 |
-| non-Cypher door calls (excluded from every shape total) | 329 |
-| **AST door calls** = census + non-Cypher | **1841** |
+| non-Cypher door calls (excluded from every shape total) | 333 |
+| **AST door calls** = census + non-Cypher | **1845** |
 
 > **The finding, with its count: 674 of 1512 product statements (44.6 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
@@ -1309,8 +1309,8 @@ remain outside the static count, as tracked in #16039.
 <!-- cypher-inventory:shape_traversal_read = 6 -->
 <!-- cypher-inventory:shape_fulltext_read = 2 -->
 <!-- cypher-inventory:shape_unresolved_unresolved = 108 -->
-<!-- cypher-inventory:non_cypher_door_calls = 329 -->
-<!-- cypher-inventory:ast_door_calls = 1841 -->
+<!-- cypher-inventory:non_cypher_door_calls = 333 -->
+<!-- cypher-inventory:ast_door_calls = 1845 -->
 <!-- cypher-inventory:partial = 380 -->
 
 **Re-cut by PR #16552's review-P2 fix — TWO `adjacency` WRITEs, no other shape moves.** The retraction half of the journaled about* link carrier adds `session_link.unlink_entity` (the live DELETE) and `FalkorProjection._fold_entity_linked_reason`'s `op="unlink"` DELETE leg, both edge-pattern statements (`shape_adjacency` 371→**373**, `shape_adjacency_write` 121→**123**), so `sites` 1509→**1511**, `ast_door_calls` 1838→**1840** (= 1511 + unchanged 329 non-Cypher) and `partial` 378→**380** (both statements interpolate a label/type); `plain` **974**, `candidates` **673**, `unresolved` **108**, `files` **114**, `files_scanned` **363** and `non_cypher_door_calls` **329** are unchanged. Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**).
@@ -1346,4 +1346,4 @@ remain outside the static count, as tracked in #16039.
 > never a census row. Both `--render` and `--check` REFUSE a source that carries
 > one, so the table is the generator's output at the tree you render.
 
-**The cut this PR (#16569, `feat/1843-relink-record-only-sessions`) makes — ONE `plain` READ added by the record-only session relink, so five pins move.** `tortoise/hosted_api.py::_relink_sessions_after_index` enumerates every `:Session` (`MATCH (s:Session) RETURN s.id, s.turn_max_index`) — one node label, no traversal, no adjacency, no fulltext, no EP, so §2's precedence makes it `plain` and §3 calls it a `plain` READ (a migration candidate). `sites` 1511→**1512**, `shape_plain` 974→**975**, `shape_plain_read` 673→**674**, `candidates` 673→**674**, and `ast_door_calls` 1840→**1841** (= 1512 + the unchanged `non_cypher_door_calls` **329**); `files` **114**, `files_scanned` **363**, `unresolved` **108**, `partial` **380**, every `adjacency`/`ep`/`ddl`/`traversal`/`fulltext` pin and every shape-role pin hold. The other statements the diff adds (`_relink_record_turn_texts`'s record read, the Session-link counter write reusing the existing site) move no pin. Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**), never by arithmetic on the markers.
+**The cut this PR (#16569, `feat/1843-relink-record-only-sessions`) makes — ONE `plain` READ added by the record-only session relink, so five pins move.** `tortoise/hosted_api.py::_relink_sessions_after_index` enumerates every `:Session` (`MATCH (s:Session) RETURN s.id, s.turn_max_index`) — one node label, no traversal, no adjacency, no fulltext, no EP, so §2's precedence makes it `plain` and §3 calls it a `plain` READ (a migration candidate). `sites` 1511→**1512**, `shape_plain` 974→**975**, `shape_plain_read` 673→**674**, `candidates` 673→**674**, and `ast_door_calls` 1840→**1841** (= 1512 + the unchanged `non_cypher_door_calls` **329**); `files` **114**, `files_scanned` **363**, `unresolved` **108**, `partial` **380**, every `adjacency`/`ep`/`ddl`/`traversal`/`fulltext` pin and every shape-role pin hold. The other statements the diff adds (`_relink_record_turn_texts`'s record read, the Session-link counter write reusing the existing site) move no pin. ⛔ **RE-CUT AT THIS HEAD — the SAVEPOINT recovery that keeps the shared record connection usable adds FOUR non-Cypher door calls, so two pins move and NO statement pin does.** Each session's `_record_read.session_turns` read runs under `SAVEPOINT relink_session_turns` / `ROLLBACK TO SAVEPOINT` / `RELEASE SAVEPOINT` (two releases: the failure and success arms — `tortoise/hosted_api.py`'s four `_sp.execute(...)` statements), and the census folds Postgres `execute` calls into `non_cypher_door_calls`: `non_cypher_door_calls` 329→**333** and `ast_door_calls` 1841→**1845** (= the unchanged 1512 + 333), while `sites` **1512**, `files` **114**, `files_scanned` **363**, `unresolved` **108**, `partial` **380**, `non_cypher`'s sibling pins and every shape and shape-role pin hold — the four statements are not Cypher. Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**), never by arithmetic on the markers.

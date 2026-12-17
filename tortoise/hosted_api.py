@@ -57086,7 +57086,7 @@ def _relink_record_turn_texts(conn, org_id: str, tenant: str,
                 session_id=session_id, turn_max_index=_mark)
         except Exception:
             if _savepoint:
-                with contextlib.suppress(Exception):
+                try:
                     _sp = conn.cursor()
                     try:
                         _sp.execute(
@@ -57094,14 +57094,31 @@ def _relink_record_turn_texts(conn, org_id: str, tenant: str,
                         _sp.execute("RELEASE SAVEPOINT relink_session_turns")
                     finally:
                         _sp.close()
+                except Exception:
+                    # The recovery IS the safety property (the same rule
+                    # `record_projection._export_statement` carries): its own
+                    # failure must not look like the harmless one the caller
+                    # already logs — name that the shared handle is now
+                    # unusable for the rest of this pass.
+                    _logger.warning(
+                        "savepoint recovery for the relink record read failed "
+                        "(session=%s, team=%s) — the shared record connection's "
+                        "transaction is now unusable for the rest of this pass",
+                        session_id, org_id, exc_info=True)
             raise
         if _savepoint:
-            with contextlib.suppress(Exception):
+            try:
                 _sp = conn.cursor()
                 try:
                     _sp.execute("RELEASE SAVEPOINT relink_session_turns")
                 finally:
                     _sp.close()
+            except Exception:
+                _logger.warning(
+                    "RELEASE SAVEPOINT after the relink record read failed "
+                    "(session=%s, team=%s) — the shared record connection may "
+                    "be unusable for the rest of this pass", session_id,
+                    org_id, exc_info=True)
         turns = tuple(getattr(answer, "turns", ()) or ())
         # ⛔ A ROW ABOVE THE SESSION'S LIVE ID-SPACE END IS RESIDUE — a shorter
         # re-capture whose record delete was refused. `_shortfall` reports that
