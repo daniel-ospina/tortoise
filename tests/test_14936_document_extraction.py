@@ -221,6 +221,25 @@ class TestTypedBucketRouting:
         # that render DELETES: naming `PACK KINDS` there sends the model after
         # vocabulary that is not in its prompt.
         assert "PACK KINDS" not in core
+        verbose_preamble = verbose.split("\nMASTER LIST", 1)[0]
+        core_preamble = core.split("\nMASTER LIST", 1)[0]
+        core_doc_preamble = v2.render_s2_prompt(
+            core_only=True, extract_mode="document",
+        ).split("\nMASTER LIST", 1)[0]
+        assert "declared pack kind" not in " ".join(core_preamble.split())
+        assert "declared pack kind" not in " ".join(core_doc_preamble.split())
+        assert "pack kind" not in " ".join(
+            core_preamble.split("TYPED BUCKET ROUTING", 1)[1].split()
+        ).lower()
+        for pack_ns in ("product-strategy:", "venture:", "portfolio:"):
+            assert pack_ns not in core_preamble, pack_ns
+            assert pack_ns not in core_doc_preamble, pack_ns
+            assert pack_ns not in verbose_preamble, pack_ns
+        assert "core:document" not in core
+        assert "core:document" not in core_doc_preamble
+        assert "core:document" not in verbose
+        assert "core:agreement" in core and "core:rule" in core
+        assert "core:agreement" in verbose and "core:rule" in verbose
         assert "PACK KINDS" in verbose
         assert "CHAIN ENFORCEMENT IS DETERMINISTIC" in core
         assert "CHAIN ENFORCEMENT IS DETERMINISTIC" not in verbose
