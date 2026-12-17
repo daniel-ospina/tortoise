@@ -1024,7 +1024,7 @@ def test_deferred_landing_and_moved_text_decline_on_real_embedded_graph(
                             lambda *a, **k: [0.5, 0.5, 0.5, 0.5], raising=True)
         proj._upsert_object({"id": "obj-real-1", "name": "widget",
                              "title": "A"})
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (n:Object {id: $k}) RETURN n.embedding",
             params={"k": "obj-real-1"}).result_set
         assert rows and rows[0][0] is not None
@@ -1037,7 +1037,7 @@ def test_deferred_landing_and_moved_text_decline_on_real_embedded_graph(
         proj._upsert_object({"id": "obj-real-1", "name": "widget",
                              "title": "B"})
         embed_seam.shutdown_write_async(drain=True, timeout=10.0)
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (n:Object {id: $k}) RETURN n.embedding",
             params={"k": "obj-real-1"}).result_set
         assert rows and rows[0][0] is not None
@@ -1052,7 +1052,7 @@ def test_deferred_landing_and_moved_text_decline_on_real_embedded_graph(
                             lambda *a, **k: None, raising=True)
         proj._upsert_object({"id": "obj-real-1", "name": "widget",
                              "title": "C"})
-        rows = proj.g.query(
+        rows = proj.g.ro_query(
             "MATCH (n:Object {id: $k}) RETURN n.embedding",
             params={"k": "obj-real-1"}).result_set
         assert not rows or rows[0][0] is None, (

@@ -6051,12 +6051,14 @@ class _EntityHandlers:
                 _embed_generation = deferred_generation("Subject", sid)
             clear_embedding(self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
                             {"key": merge_value}, embedding)
-            if _encode_attempted:
-                # #16529/#13451: if this write moves the encoded text (or the encode
-                # declines/is deferred), clear the old vector now so a
+            if _deferred_text is not None:
+                # #16529/#13451: ONLY on the deferred (opt-in) arm — the sync
+                # default must stay byte-for-byte unchanged (its stored vector
+                # is preserved on a declined encode). If this deferred write
+                # moves the encoded text, clear the old vector now so a
                 # failed/abandoned deferred item leaves the node at NULL (the
-                # population the shipped repair reads) instead of holding a stale
-                # vector for the old text.
+                # population the shipped repair reads) instead of holding a
+                # stale vector for the old text.
                 clear_stale_embedding(
                     self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
                     {"key": merge_value, "name": name}, embedding,
@@ -6349,10 +6351,11 @@ class _EntityHandlers:
                 _embed_generation = deferred_generation("Object", oid)
             clear_embedding(self.g, f"(o:Object {{{merge_key}:$key}})", "o",
                             {"key": merge_value}, embedding)
-            if _encode_attempted:
-                # #16529/#13451: the Object twin of the Subject move-clear — a
-                # re-write can move `title` (`o.title=coalesce($title, o.title)`),
-                # so clear the old vector before the deferred item is queued.
+            if _deferred_text_obj is not None:
+                # #16529/#13451: the Object twin of the Subject move-clear, on
+                # the deferred (opt-in) arm only — a re-write can move `title`
+                # (`o.title=coalesce($title, o.title)`), so clear the old vector
+                # before the deferred item is queued; sync default untouched.
                 clear_stale_embedding(
                     self.g, f"(o:Object {{{merge_key}:$key}})", "o",
                     {"key": merge_value, "name": name, "title": title},
