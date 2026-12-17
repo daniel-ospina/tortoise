@@ -21798,17 +21798,21 @@ class TortoiseSDK:
         if pg_scope is not None:
             org_id, graph_id = pg_scope
             with self._open_pg_record() as conn, conn.cursor() as cur:
-                cur.execute(
-                    "SELECT node_key, name, props FROM public.subject "
-                    "WHERE %s = 'Subject' AND org_id = %s AND graph_id = %s "
-                    "AND (name = %s OR props->>'canonical_name' = %s) "
-                    "UNION ALL "
-                    "SELECT node_key, name, props FROM public.object "
-                    "WHERE %s = 'Object' AND org_id = %s AND graph_id = %s "
-                    "AND (name = %s OR props->>'canonical_name' = %s)",
-                    (label, org_id, graph_id, name, folded,
-                     label, org_id, graph_id, name, folded),
-                )
+                if label == "Subject":
+                    cur.execute(
+                        "SELECT node_key, name, props FROM public.subject "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND (name = %s OR props->>'canonical_name' = %s)",
+                        (org_id, graph_id, name, folded),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT node_key, name, props FROM public.object "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND (name = %s OR canonical_name = %s "
+                        "OR props->>'canonical_name' = %s)",
+                        (org_id, graph_id, name, folded, folded),
+                    )
                 rows = cur.fetchall()
             live_ids: list[str] = []
             for nkey, _nm, props_val in rows:

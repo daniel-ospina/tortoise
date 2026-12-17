@@ -996,9 +996,11 @@ def text_search(
     folded_props: dict[str, dict] = {}
     folded = (status_source is not None
               and status_source[0] == _rv._FOLDED_STATUS)
+    props_status = (status_source is not None
+                    and status_source[0] == _rv._PROPS_STATUS)
 
     try:
-        snapshot = {"consistent_read": True} if folded else {}
+        snapshot = {"consistent_read": True} if (folded or props_status) else {}
         if timeout_ms is None:
             conn = open_record(record_dsn, **snapshot)
         else:
@@ -1153,6 +1155,19 @@ def text_search(
                     f"the `{entity_type}` fold prefetch is over its row/event "
                     "budget")
             terminal_keys, _available = fold
+            if terminal_keys:
+                where = [f"{key_column} <> ALL(%s)"]
+                key_params = (terminal_keys,)
+        elif props_status:
+            # Event stores status/isClosed/pipelineSlot directly in `props`
+            # (not in EVENT_STREAM_FOLDS): fetch only terminal keys from
+            # `public.event` without scanning `public.journal_event` (#16675).
+            terminal_keys = _rv._props_terminal_keys(
+                cur, scope, entity_type, excluded_statuses)
+            if terminal_keys is None:
+                raise RecordTextDeclined(
+                    f"the `{entity_type}` terminal-key set is over its bind "
+                    "budget")
             if terminal_keys:
                 where = [f"{key_column} <> ALL(%s)"]
                 key_params = (terminal_keys,)

@@ -105,6 +105,8 @@ could win on wall time — and "could" is not a reason to ship it.
 from __future__ import annotations
 
 import collections
+import contextlib
+import contextvars
 import json
 import logging
 import math
@@ -128,6 +130,36 @@ from .query_refusal import current_read_signal as _current_read_signal
 from .read_stages import current_encode_operation as _current_encode_operation
 
 _logger = logging.getLogger(__name__)
+
+
+class WriteEmbedBudgetExceeded(TimeoutError):
+    """Raised when a bounded DERIVED write encode exceeds its wait budget (#16675).
+
+    Distinct from an unbounded write timeout (``DEFAULT_TIMEOUT_S``): only raised
+    when a caller opts into :func:`write_encode_budget` (or passes ``max_wait_s``
+    to :func:`encode_texts`), so record-truth Point writes (``bounded=False``,
+    #5004) and journal replays are never affected.
+    """
+
+
+#: Per-call write-lane wait budget set by ``embeddings.encode_for_row(..., bounded=True)``
+#: so a contended write lane or host CPU steal cannot stall interactive creates past
+#: ``_TRANSPORT_WAIT_BOUND_S`` (#16675). Read inside :func:`encode_texts` so test
+#: doubles patching ``compute_embedding`` or ``encode_texts`` with single-arg lambdas
+#: keep working unchanged.
+_WRITE_ENCODE_MAX_WAIT_S: contextvars.ContextVar[float | None] = (
+    contextvars.ContextVar("tortoise_write_embed_max_wait_s", default=None)
+)
+
+
+@contextlib.contextmanager
+def write_encode_budget(max_wait_s: float | None):
+    """Bound ``encode_texts`` total wait (queue + encode) within this block (#16675)."""
+    token = _WRITE_ENCODE_MAX_WAIT_S.set(max_wait_s)
+    try:
+        yield
+    finally:
+        _WRITE_ENCODE_MAX_WAIT_S.reset(token)
 
 
 def _observe_timing(method, *args) -> None:
@@ -2233,7 +2265,8 @@ class _Collector:
         return bound + self._write_yield_budget_s(), seq
 
     def submit_write(self, texts: Sequence[str], *,
-                     timeout_s: float) -> list[list[float]] | None:
+                     timeout_s: float,
+                     max_wait_s: float | None = None) -> list[list[float]] | None:
         """Queue one low-priority write chunk and block until it is answered.
 
         Unlike :meth:`submit`, a write chunk carries no query timing/refusal
@@ -2243,6 +2276,12 @@ class _Collector:
         Once FIRED, the backing call owns its own budget: worker/external enforce
         ``timeout_s`` inside ``encode``, and the in-process forward pass is
         uninterruptible and deliberately NOT abandoned by a client timer (#5004).
+
+        When ``max_wait_s`` is set (live ``bounded=True`` DERIVED entity writes,
+        #16675), BOTH pre-fire queue wait and post-fire wait are capped to
+        ``max_wait_s``: an unfired ticket is removed from ``_write_queue`` cleanly
+        and :class:`WriteEmbedBudgetExceeded` is raised so the interactive create
+        returns its ID within the transport wait bound instead of 504ing.
         """
         ticket = _WriteTicket(texts, timeout_s=timeout_s)
         with self._wakeup:
@@ -2253,6 +2292,42 @@ class _Collector:
             self._wakeup.notify()
         if not started:
             raise RuntimeError(_COLLECTOR_CLOSED)
+        if max_wait_s is not None:
+            wait_budget = max(0.0, float(max_wait_s))
+            deadline = time.monotonic() + wait_budget
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                if ticket.fired.wait(min(remaining, self._PHASE_POLL_S)):
+                    break
+            if not ticket.fired.is_set():
+                removed = False
+                with self._lock:
+                    try:
+                        self._write_queue.remove(ticket)
+                        removed = True
+                    except ValueError:
+                        pass
+                if removed:
+                    timed_out = WriteEmbedBudgetExceeded(
+                        "embed seam: bounded write chunk did not fire within "
+                        f"{wait_budget:.2f}s (write lane contended)")
+                    self._write_stats.note_decline()
+                    _note_decline(timed_out)
+                    raise timed_out
+            remaining = deadline - time.monotonic()
+            if not ticket.done.is_set() and (
+                    remaining <= 0.0 or not ticket.done.wait(remaining)):
+                timed_out = WriteEmbedBudgetExceeded(
+                    "embed seam: bounded write chunk did not finish within "
+                    f"{wait_budget:.2f}s (write lane slow)")
+                self._write_stats.note_decline()
+                _note_decline(timed_out)
+                raise timed_out
+            if ticket.error is not None:
+                raise ticket.error
+            return ticket.rows
         fired_by, seen_seq = self._write_fire_bound(timeout_s)
         deadline = time.monotonic() + fired_by
         # A write chunk may be extended for at most ONE query batch that was not
@@ -3336,7 +3411,8 @@ def encode_query(text: str) -> list[float] | None:
 
 
 def _encode_texts_direct_write(
-        incoming: list[str], timeout_s: float | None
+        incoming: list[str], timeout_s: float | None, *,
+        max_wait_s: float | None = None,
 ) -> list[list[float]] | None:
     """#16528 — independent write backing served off the shared query collector.
 
@@ -3369,11 +3445,29 @@ def _encode_texts_direct_write(
             _write_stats.note_decline()
             _note_decline(exc)
             raise
+        deadline = (
+            time.monotonic() + max(0.0, float(max_wait_s))
+            if max_wait_s is not None else None
+        )
         for offset in range(0, len(incoming), chunk_size):
             chunk = incoming[offset:offset + chunk_size]
             started = time.perf_counter()
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    timed_out = WriteEmbedBudgetExceeded(
+                        "embed seam: bounded direct write exceeded "
+                        f"{float(max_wait_s):.2f}s budget")
+                    _write_stats.note_chunk(
+                        size=len(chunk), queue_ms=0.0, encode_ms=0.0)
+                    _write_stats.note_decline()
+                    _note_decline(timed_out)
+                    raise timed_out
+                chunk_timeout = min(budget, remaining)
+            else:
+                chunk_timeout = budget
             try:
-                rows = backing.encode(chunk, timeout_s=budget)
+                rows = backing.encode(chunk, timeout_s=chunk_timeout)
                 if rows is not None and len(rows) != len(chunk):
                     raise ValueError(
                         f"backing returned {len(rows)} row(s) for "
@@ -3383,6 +3477,12 @@ def _encode_texts_direct_write(
                     size=len(chunk), queue_ms=0.0,
                     encode_ms=(time.perf_counter() - started) * 1000.0)
                 _write_stats.note_decline()
+                if deadline is not None and isinstance(exc, TimeoutError):
+                    wrapped = WriteEmbedBudgetExceeded(
+                        "embed seam: bounded direct write timed out within "
+                        f"{float(max_wait_s):.2f}s budget")
+                    _note_decline(wrapped)
+                    raise wrapped from exc
                 _note_decline(exc)
                 raise
             _write_stats.note_chunk(
@@ -3397,7 +3497,8 @@ def _encode_texts_direct_write(
 
 
 def encode_texts(texts: Sequence[str], *,
-                 timeout_s: float | None = None) -> list[list[float]] | None:
+                 timeout_s: float | None = None,
+                 max_wait_s: float | None = None) -> list[list[float]] | None:
     """Encode a write batch on the LOW-PRIORITY lane (#16528).
 
     The entry point for work that is ALREADY batched (the store/write funnel,
@@ -3442,11 +3543,15 @@ def encode_texts(texts: Sequence[str], *,
     # injected. An external write (HTTP) and an independent worker write (a
     # separate process) do not share the local query collector's forward pass,
     # so they run directly instead of blocking live queries behind a boot.
+    effective_max_wait = (
+        max_wait_s if max_wait_s is not None else _WRITE_ENCODE_MAX_WAIT_S.get()
+    )
     if _injected is None and (
             write_name == BACKING_EXTERNAL
             or (write_name == BACKING_WORKER
                 and query_name != BACKING_WORKER)):
-        return _encode_texts_direct_write(incoming, timeout_s)
+        return _encode_texts_direct_write(
+            incoming, timeout_s, max_wait_s=effective_max_wait)
     # Resolve BEFORE taking the collector, mirroring encode_query's F3 ordering:
     # a first resolution deliberately retires the collector it replaced, and
     # doing that from inside the collector's own fire would stop itself.
@@ -3455,10 +3560,19 @@ def encode_texts(texts: Sequence[str], *,
     collector = _collector_for()
     chunk_size = resolve_write_chunk_size()
     budget = resolve_timeout_s() if timeout_s is None else timeout_s
+    deadline = (
+        time.monotonic() + max(0.0, float(effective_max_wait))
+        if effective_max_wait is not None else None
+    )
     rows: list[list[float]] = []
     for offset in range(0, len(incoming), chunk_size):
         chunk = incoming[offset:offset + chunk_size]
-        chunk_rows = collector.submit_write(chunk, timeout_s=budget)
+        chunk_max_wait = (
+            max(0.0, deadline - time.monotonic())
+            if deadline is not None else None
+        )
+        chunk_rows = collector.submit_write(
+            chunk, timeout_s=budget, max_wait_s=chunk_max_wait)
         if chunk_rows is None:
             return None
         rows.extend(chunk_rows)

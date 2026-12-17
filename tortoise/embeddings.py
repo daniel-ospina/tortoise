@@ -2176,6 +2176,11 @@ def _encode_truncated_batch(
         # or external backing answers from its own encoder and ``model`` is
         # never consulted.
         vecs = embed_seam.encode_texts(truncated)
+    except embed_seam.WriteEmbedBudgetExceeded:
+        # Bounded live DERIVED write exceeded WRITE_EMBED_ENCODE_BUDGET_S
+        # (#16675): propagate to `encode_for_row` so the decline is recorded
+        # once on all three channels without tripping `#5275` `_unavailable`.
+        raise
     except Exception as exc:
         # An encode that RAISED produced no model work, so it is counted as
         # ``skipped`` rather than silently counted as neither — otherwise the
@@ -2350,6 +2355,17 @@ def encode_for_store(
 #: wait; never by an operator (a bigger number just moves the stall back).
 WRITE_EMBED_BUDGET_S = 0.25
 
+#: #16675: how long a LIVE ``bounded=True`` DERIVED entity write may wait inside
+#: ``embed_seam.encode_texts`` (write-lane queue wait + encode) once the model is
+#: warm before storing the row without a vector. Steady-state warm encodes take
+#: 25-43 ms (~35-60x below this bound), whereas under host CPU steal / capture
+#: write-lane contention on live-v4 (queue_ms p95 5.5s, encode_ms p95 22.6s) an
+#: unbounded synchronous write encode stalled every ``tortoise_create_entity``
+#: past the 10 s transport wait bound (504). Only applies to ``bounded=True``
+#: non-replay callers; Point truth vectors (``bounded=False``, #5004) and replays
+#: remain unbounded.
+WRITE_EMBED_ENCODE_BUDGET_S = 1.5
+
 #: #13229 review F2 — the DISTINCT reasons a bounded write declines.
 #: They are not interchangeable: a designed absence needs the extra installed, a
 #: failed load needs the cause repaired, a spent attempt needs a later write,
@@ -2365,6 +2381,9 @@ _WRITE_DECLINE_BUDGET_EXPIRED = "budget_expired"
 #: row is declined so the create keeps #13224's promise, and the vector is
 #: recomputed by `graph-scripts/backfill_embeddings.py` once the backing answers.
 _WRITE_DECLINE_BACKING_COLD = "backing_cold"
+#: #16675: the encoder IS warm, and a live ``bounded=True`` DERIVED write hit
+#: ``WRITE_EMBED_ENCODE_BUDGET_S`` waiting on a contended/throttled write lane.
+_WRITE_DECLINE_ENCODE_BUDGET_EXPIRED = "encode_budget_expired"
 
 #: Poll interval for the bounded wait above — small enough that a model that
 #: becomes ready mid-budget is used, coarse enough not to spin (<= 25 wakeups).
@@ -2617,6 +2636,24 @@ def encode_for_row(
             _note_vectorless_write(bounded_scope, decline)
             _note_cold_write(WRITE_EMBED_BUDGET_S, reason=decline)
             return None
+        try:
+            with embed_seam.write_encode_budget(WRITE_EMBED_ENCODE_BUDGET_S):
+                return encode_for_store(content, expected_dim)
+        except embed_seam.WriteEmbedBudgetExceeded:
+            _note_embed_skip(1)
+            _note_vectorless_write(
+                bounded_scope, _WRITE_DECLINE_ENCODE_BUDGET_EXPIRED)
+            _note_cold_write(
+                WRITE_EMBED_ENCODE_BUDGET_S,
+                reason=_WRITE_DECLINE_ENCODE_BUDGET_EXPIRED)
+            try:
+                from .derived_embedding import _ENCODE_BUDGET_DECLINED
+                declined_set = _ENCODE_BUDGET_DECLINED.get()
+                if declined_set is not None:
+                    declined_set.add(content)
+            except Exception:
+                pass
+            return None
     return encode_for_store(content, expected_dim)
 
 
@@ -2742,6 +2779,19 @@ def _note_cold_write(budget: float, *, reason: str) -> None:
             "Further occurrences are counted on embed metering's `skipped` "
             "term, not logged.",
             _seam.resolve_write_backing(),
+        )
+        return
+    if reason == _WRITE_DECLINE_ENCODE_BUDGET_EXPIRED:
+        logger.warning(
+            "embed write lane exceeded its %.2fs budget — this DERIVED entity "
+            "row was stored WITHOUT a vector (#16675) so the write could "
+            "return within the transport wait bound. The row is visible to "
+            "lexical and direct reads; re-encode missing vectors with "
+            "`graph-scripts/backfill_embeddings.py` / "
+            "`tools/record_vector_backfill.py`. Further occurrences are "
+            "counted on embed metering's `skipped` term and "
+            "`derived_embed_declines`, not logged.",
+            budget,
         )
         return
     logger.warning(

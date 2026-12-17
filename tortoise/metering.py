@@ -146,6 +146,7 @@ import logging
 import math
 import os
 import tempfile
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -2732,6 +2733,7 @@ def _record_graph_storage_reading_locked(org_id: str, period: MeteringPeriod,
                 total_mb=total, indices_mb=indices, samples=samples,
                 repeats=repeats, min_mb=min_mb, max_mb=max_mb,
                 spread_mb=spread, measured_at=measured_at)
+            reset_graph_storage_reading_cache(org_id)
             return _graph_storage_row(period, total, indices, samples, repeats,
                                       min_mb, max_mb, spread, measured_at)
         sdk = _reg_sdk()
@@ -2755,6 +2757,7 @@ def _record_graph_storage_reading_locked(org_id: str, period: MeteringPeriod,
                     "spread": spread, "measured": measured_at,
                     "now": now_iso},
         )
+        reset_graph_storage_reading_cache(org_id)
         return _graph_storage_row(period, total, indices, samples, repeats,
                                   min_mb, max_mb, spread, measured_at)
     except Exception as e:
@@ -2815,6 +2818,94 @@ def _graph_storage_state(view: dict) -> dict:
         view["measured"] = False
         view.setdefault("unmeasured_reason", "absent")
     return view
+
+
+#: #13105 — process-local TTL (seconds) for ``get_graph_storage_reading``.
+#: The durable graph-storage gauge is written by a periodic sweep (24 h
+#: staleness bound), so re-reading it from Supabase / registry on every gated
+#: write adds 1-2 network round trips per write for a figure that changes at
+#: most once per sweep. 60 s matches ``graph_storage.LIVE_STORAGE_CACHE_TTL_S``
+#: and is invalidated immediately by :func:`record_graph_storage_reading`.
+#: Fault readings (``read_error``, ``period_error``, ``unreported``) are NEVER
+#: cached, so recovery is immediate on the next call.
+GRAPH_STORAGE_READING_CACHE_TTL_S = 60.0
+_GRAPH_STORAGE_CACHE_CAPACITY = 4096
+_GRAPH_STORAGE_CACHE_LOCK = _threading.Lock()
+_GRAPH_STORAGE_CACHE: dict[tuple[str, str, object], tuple[float, dict]] = {}
+
+
+def reset_graph_storage_reading_cache(org_id: str | None = None) -> None:
+    """Clear the process-local ``get_graph_storage_reading`` TTL memo (#13105)."""
+    with _GRAPH_STORAGE_CACHE_LOCK:
+        if org_id is None:
+            _GRAPH_STORAGE_CACHE.clear()
+            return
+        for key in [k for k in _GRAPH_STORAGE_CACHE if k[0] == org_id]:
+            _GRAPH_STORAGE_CACHE.pop(key, None)
+
+
+def _graph_storage_cache_key(org_id: str) -> tuple[str, str, object] | None:
+    """Scope the cache entry to ``(org_id, active backend)`` so tests never bleed."""
+    try:
+        if _supabase_mode():
+            from tortoise.supabase_control import get_control_plane
+
+            return (org_id, "supabase", id(get_control_plane()))
+        return (
+            org_id,
+            "registry",
+            os.environ.get("TORTOISE_DB_URI")
+            or os.environ.get("TORTOISE_DB_PATH")
+            or "/data/tortoise.db",
+        )
+    except Exception:
+        return None
+
+
+def _graph_storage_cache_get(
+    cache_key: tuple[str, str, object] | None,
+) -> dict | None:
+    if cache_key is None or GRAPH_STORAGE_READING_CACHE_TTL_S <= 0:
+        return None
+    now = time.monotonic()
+    with _GRAPH_STORAGE_CACHE_LOCK:
+        entry = _GRAPH_STORAGE_CACHE.get(cache_key)
+        if entry is None:
+            return None
+        cached_at, view = entry
+        if now - cached_at >= GRAPH_STORAGE_READING_CACHE_TTL_S:
+            _GRAPH_STORAGE_CACHE.pop(cache_key, None)
+            return None
+        end_iso = view.get("period_end")
+        if end_iso:
+            parsed_end = _anchor_instant(end_iso)
+            if parsed_end is not None and datetime.now(UTC) >= parsed_end:
+                _GRAPH_STORAGE_CACHE.pop(cache_key, None)
+                return None
+        return dict(view)
+
+
+def _graph_storage_cache_put(
+    cache_key: tuple[str, str, object] | None,
+    view: dict,
+) -> None:
+    if cache_key is None or GRAPH_STORAGE_READING_CACHE_TTL_S <= 0:
+        return
+    # Never cache faults (`read_error`, `period_error`, `unreported`), so a
+    # transient store error or freshly fixed gauge recovers immediately.
+    if view.get("unmeasured_reason") not in (None, "absent"):
+        return
+    now = time.monotonic()
+    with _GRAPH_STORAGE_CACHE_LOCK:
+        if len(_GRAPH_STORAGE_CACHE) >= _GRAPH_STORAGE_CACHE_CAPACITY:
+            for stale_key in [
+                k for k, (ts, _) in _GRAPH_STORAGE_CACHE.items()
+                if now - ts >= GRAPH_STORAGE_READING_CACHE_TTL_S
+            ]:
+                _GRAPH_STORAGE_CACHE.pop(stale_key, None)
+            if len(_GRAPH_STORAGE_CACHE) >= _GRAPH_STORAGE_CACHE_CAPACITY:
+                _GRAPH_STORAGE_CACHE.clear()
+        _GRAPH_STORAGE_CACHE[cache_key] = (now, dict(view))
 
 
 def get_graph_storage_reading(org_id: str) -> dict:
@@ -2897,6 +2988,10 @@ def get_graph_storage_reading(org_id: str) -> dict:
     if not org_id:
         # No org ⇒ no row is even looked for. Mirrors ``get_capture_usage``.
         return _zero_view(_display_period_label(), reason="absent")
+    cache_key = _graph_storage_cache_key(org_id)
+    cached = _graph_storage_cache_get(cache_key)
+    if cached is not None:
+        return cached
     try:
         period = _current_period(org_id)
     except Exception as e:
@@ -2917,7 +3012,9 @@ def get_graph_storage_reading(org_id: str) -> dict:
             out.update({"period": period.label,
                         "period_start": period.start_iso,
                         "period_end": period.end_iso})
-            return _graph_storage_state(out)
+            result = _graph_storage_state(out)
+            _graph_storage_cache_put(cache_key, result)
+            return result
         sdk = _reg_sdk()
         reg = sdk._get_registry()
         rows = reg.query(
@@ -2931,9 +3028,11 @@ def get_graph_storage_reading(org_id: str) -> dict:
         if not rows:
             # A SUCCESSFUL read that found no row: the one state that must not
             # be read as a fault (see the docstring).
-            return _zero_view(period.label, period, reason="absent")
+            result = _zero_view(period.label, period, reason="absent")
+            _graph_storage_cache_put(cache_key, result)
+            return result
         r = rows[0]
-        return _graph_storage_state({
+        result = _graph_storage_state({
             "graph_storage_mb": float(r[0] or 0.0),
             "graph_storage_indices_mb": (float(r[1])
                                          if r[1] is not None else None),
@@ -2947,6 +3046,8 @@ def get_graph_storage_reading(org_id: str) -> dict:
             "period_start": period.start_iso,
             "period_end": period.end_iso,
         })
+        _graph_storage_cache_put(cache_key, result)
+        return result
     except Exception as e:
         _logger.warning(
             "graph storage usage query failed (degrading to zero view): "

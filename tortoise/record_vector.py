@@ -1503,6 +1503,15 @@ def _resolve_scope(carried: tuple[str, str] | None = None) -> _Scope | None:
 #: if it ever reaches a statement.
 _FOLDED_STATUS = "\x00folded"
 
+#: The sentinel `_STATUS_COLUMN` uses for a label whose lifecycle status and
+#: position fields (`status`, `isClosed`, `pipelineSlot`) live directly in its
+#: record row's `props` jsonb rather than in a top-level column or in
+#: `EVENT_STREAM_FOLDS` (#16675). `event` is this shape: `public.event` has no
+#: `status` column and `"Event"` is NOT in `cache_projection.EVENT_STREAM_FOLDS`,
+#: so scanning `public.journal_event` via `_folded_terminal_keys` was pure waste
+#: (5-15s full scan over 1.84M journal rows on live-v4) whose fold always no-oped.
+_PROPS_STATUS = "\x00props"
+
 #: ``entity_type -> (status column, carries the legacy `outdated` flag)`` for the
 #: labels whose dense leg must not leak TERMINAL rows (`#689`).
 #:
@@ -1555,7 +1564,7 @@ _STATUS_COLUMN: dict[str, tuple[str, bool]] = {
     "operator": ("status", True),
     "object": (_FOLDED_STATUS, False),
     "subject": (_FOLDED_STATUS, False),
-    "event": (_FOLDED_STATUS, False),
+    "event": (_PROPS_STATUS, False),
 }
 
 
@@ -1599,6 +1608,15 @@ def _status_predicates(entity_type: str,
         "Point" if entity_type == "operator" else entity_type.capitalize())
     literal = ", ".join(_sql_literal(value) for value in sorted(
         excluded_statuses or vocabulary))
+    if column == _PROPS_STATUS:
+        # Status and position fields live directly in `props` jsonb (e.g.
+        # `public.event`); cage both axes in SQL without scanning `journal_event`.
+        from .record_projection import _terminal_position_sql
+
+        return [
+            f"coalesce(t.props->>'status', '') NOT IN ({literal})",
+            f"NOT ({_terminal_position_sql('t')})",
+        ]
     predicates = [f"coalesce(t.{column}, '') NOT IN ({literal})"]
     if has_outdated_flag and include_outdated:
         # The legacy flag conjunct, same polarity as the graph clause: a row is
@@ -1899,6 +1917,8 @@ def _folded_terminal_keys(conn: Any, cur: Any, scope: _Scope, entity_type: str,
         # See _FOLDED_PREFETCH_ROW_BUDGET: a bounded decline, never a truncated
         # fold (a dropped row is a terminal key this leg would serve).
         return None
+    if not rows:
+        return [], 0
     # ⛔ THE PROBE COLUMN IS POPPED BEFORE THE PROJECTION. `node_from_row` refuses
     # an unclassified column by design
     # (`object.has_embedding_vec is not classified by the placement table, not
@@ -1908,11 +1928,22 @@ def _folded_terminal_keys(conn: Any, cur: Any, scope: _Scope, entity_type: str,
     # row the projection sees is the record's own.
     has_vector = {row.get(id_column): bool(row.pop("has_embedding_vec"))
                   for row in rows}
+    target_ids = [key for key in has_vector if isinstance(key, str) and key]
+    targets = ([row.get("name") for row in rows
+                if isinstance(row.get("name"), str) and row.get("name")]
+               if label == "Object" else None)
     nodes = [node_from_row(label, row) for row in rows]
     try:
-        events = read_lifecycle_events(conn, org_id=scope.org_id,
-                                       graph_id=scope.graph_id,
-                                       limit=_FOLDED_PREFETCH_EVENT_BUDGET + 1)
+        # Narrow by the prefetched rows' ids (and display names for Object
+        # connector folds) so `read_lifecycle_events` routes through the
+        # indexed `record_lifecycle_events_for_batch` SECURITY DEFINER RPC
+        # (#16656, #16675) rather than full-scanning `public.journal_event`
+        # under RLS.
+        events = read_lifecycle_events(
+            conn, org_id=scope.org_id, graph_id=scope.graph_id,
+            targets=targets or None,
+            target_ids=target_ids or None,
+            limit=_FOLDED_PREFETCH_EVENT_BUDGET + 1)
     except LifecycleEventStreamTruncated:
         # Same bound, same direction: the replay is Python and uncancellable, and
         # a truncated stream would leave terminal folds unapplied.
@@ -1977,6 +2008,48 @@ def _folded_terminal_keys(conn: Any, cur: Any, scope: _Scope, entity_type: str,
         if has_vector.get(node.key):
             available += 1
     return keys, available
+
+
+def _props_terminal_keys(
+    cur: Any,
+    scope: _Scope,
+    entity_type: str,
+    excluded_statuses: tuple | None,
+) -> list[str] | None:
+    """Terminal keys for a ``_PROPS_STATUS`` label (e.g. ``event``) (#16675).
+
+    Reads ONLY the terminal row keys directly from ``public.<table>.props``
+    (status word + position axis), never transferring live rows and never
+    scanning ``public.journal_event``. Used by callers whose RPC takes an
+    explicit ``p_excluded_keys`` array (``record_lexical_search_event``).
+
+    Returns ``[]`` with zero queries when ``excluded_statuses == ()`` (the
+    audit opt-in), or ``None`` if the terminal-key set exceeds
+    :data:`_FOLDED_TERMINAL_KEY_BUDGET`.
+    """
+    if excluded_statuses == ():
+        return []
+    from .record_projection import _terminal_position_sql
+    from .search_engine import _status_vocab_for
+
+    table, id_column = LABEL_SERVED[entity_type][0], LABEL_SERVED[entity_type][1]
+    vocabulary, _include_outdated = _status_vocab_for(entity_type.capitalize())
+    literal = ", ".join(_sql_literal(value) for value in sorted(
+        excluded_statuses or vocabulary))
+    cur.execute(
+        f"SELECT t.{id_column} "
+        f"FROM public.{table} AS t "
+        f"WHERE t.org_id = %s AND t.graph_id = %s "
+        f"  AND t.{id_column} IS NOT NULL AND t.{id_column} <> '' "
+        f"  AND (coalesce(t.props->>'status', '') IN ({literal}) "
+        f"       OR ({_terminal_position_sql('t')})) "
+        f"LIMIT %s",
+        (scope.org_id, scope.graph_id, _FOLDED_TERMINAL_KEY_BUDGET + 1),
+    )
+    rows = cur.fetchall()
+    if len(rows) > _FOLDED_TERMINAL_KEY_BUDGET:
+        return None
+    return [row[0] for row in rows if isinstance(row[0], str) and row[0]]
 
 
 def _recency_sql(columns: tuple[str | None, str | None], alias: str = "t") -> str:
