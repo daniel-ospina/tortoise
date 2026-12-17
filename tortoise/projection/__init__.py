@@ -15618,7 +15618,7 @@ class FalkorProjection(
         # engine. Retry ONLY those after the pass — the same observation-based
         # deferral `recover_from_log` uses, so the four replay engines agree
         # without folding a link that already matched a second time.
-        deferred_concept_links: list[dict] = []
+        deferred_concept_links: list[tuple[int, str, dict]] = []
         # #3585 re-review (cycle 2, FIX A): the whole-journal surviving Object
         # keys + the ids it hard-deletes, so ``apply()`` can refuse a supersede
         # whose target the journal never leaves in place while NOT refusing a
@@ -15680,11 +15680,18 @@ class FalkorProjection(
                 if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
                     entity_link_events.append((seq, ev))
                     continue
-                if isinstance(ev, dict) and ev.get("type") == "ConceptLinked":
-                    _cl_matched, _cl_reason = self._fold_concept_linked(self._norm(ev))
-                    if _cl_matched == 0 and _cl_reason == "absent":
-                        deferred_concept_links.append(ev)
-                    continue
+                if isinstance(ev, dict) and ev.get("type") in (
+                        "ConceptLinked", "EntityTagged", "EntityUntagged"):
+                    _sk_fold = getattr(self, {
+                        "ConceptLinked": "_fold_concept_linked",
+                        "EntityTagged": "_fold_entity_tagged",
+                        "EntityUntagged": "_fold_entity_untagged",
+                    }[ev["type"]], None)
+                    if callable(_sk_fold):
+                        _cl_matched, _cl_reason = _sk_fold(self._norm(ev))
+                        if _cl_matched == 0 and _cl_reason == "absent":
+                            deferred_concept_links.append((seq, ev["type"], ev))
+                        continue
                 # Key the dispatch on the PLAN, not the raw envelope type: the plan
                 # selects by the NORMALIZED type (``_norm`` splices a nested
                 # payload), so a ``type``-in-``point`` record is planned here but
@@ -15728,13 +15735,22 @@ class FalkorProjection(
                     "rebuild: deferred CORRECTS fold failed; %d edge(s) not "
                     "replayed", len(deferred_corrects))
         self.fold_deferred_entity_links(entity_link_events, hard_delete_seqs)
-        for _cl_ev in deferred_concept_links:
+        _sk_fold_names = {
+            "ConceptLinked": "_fold_concept_linked",
+            "EntityTagged": "_fold_entity_tagged",
+            "EntityUntagged": "_fold_entity_untagged",
+        }
+        for _cl_seq, _cl_kind, _cl_ev in sorted(
+                deferred_concept_links, key=lambda item: item[0]):
+            _sk_fold = getattr(self, _sk_fold_names[_cl_kind], None)
+            if not callable(_sk_fold):
+                continue
             try:
-                self._fold_concept_linked(self._norm(_cl_ev))
+                _sk_fold(self._norm(_cl_ev))
             except Exception:
                 # post-wipe: a failed retry must not abort the replay
                 logger.exception(
-                    "rebuild: deferred ConceptLinked fold failed")
+                    "rebuild: deferred %s fold failed", _cl_kind)
 
         # #8398: re-wire the journaled Event→entity about* links now that every
         # endpoint the journal can restore exists. Reported, never raised — the
@@ -18968,8 +18984,17 @@ class FalkorProjection(
             elif t == "ConceptUpdated":
                 self._update_concept(ev)
             elif t == "ConceptSuperseded":
-                self._fold_concept_superseded(ev, repoint_edges=False)
-                concept_tag_timeline.append((seq, "supersede", ev))
+                # `supersede-miss` records a 0-row fold: the Concept is not
+                # materialised yet (a tag-minted placeholder is minted in pass 2,
+                # or a ConceptCreated orders after this supersede). ONLY those
+                # get the node mark re-applied in the pass-2 sweep below —
+                # re-applying an ALREADY-matched supersede would overwrite a
+                # later ConceptCreated's `status` that pass 1b already folded.
+                _supseq_kind = (
+                    "supersede" if self._fold_concept_superseded(ev, repoint_edges=False) else
+                    "supersede-miss"
+                )
+                concept_tag_timeline.append((seq, _supseq_kind, ev))
             elif t == "ConceptLinked":
                 concept_link_events.append((seq, ev))
             elif t == "EntityKindSet":
@@ -20465,11 +20490,80 @@ class FalkorProjection(
         # from the restored :PackManifest nodes before materialising HAS_KIND.
         with _replay_write_scope():
             seed_tenant_manifest_type_schemes(self)
-        for _seq, _cev in concept_link_events:
-            self._fold_concept_linked(_cev)
         if _needs_shipped:
             self._materialize_rebuild_kind_concept_edges()
-        for _seq, _kind, _tev in sorted(concept_tag_timeline, key=lambda item: item[0]):
+        # Chronological Concept vocabulary the journal fold (`_fold_journal_skos`)
+        # holds at each seq: shipped baseline (seeded above), every
+        # `ConceptCreated` (deriving the id like `_upsert_concept`), and every
+        # Concept the replay's tag hints resolve to at their own seq. Used to
+        # decide whether a `ConceptLinked` was present at ITS seq: one folded
+        # chronologically must be repointed by a LATER supersede (journal order),
+        # while one whose endpoint was not there yet is deferred and folds once
+        # after every supersede.
+        _concept_present_from: dict[str, int] = {}
+
+        def _note_concept_present(_pcid, _pseq: int) -> None:
+            if (isinstance(_pcid, str) and _pcid
+                    and (_pcid not in _concept_present_from
+                         or _pseq < _concept_present_from[_pcid])):
+                _concept_present_from[_pcid] = _pseq
+
+        if _needs_shipped:
+            from tortoise.skos_type_seeder import build_type_scheme_seed_events
+
+            for _sev in build_type_scheme_seed_events():
+                if isinstance(_sev, dict) and _sev.get("type") == "ConceptCreated":
+                    _note_concept_present(_sev.get("id"), -1)
+        from tortoise.ids import concept_id_for_origin as _pres_cid_for_origin
+
+        for _pseq, _pev in enumerate(events):
+            if isinstance(_pev, dict) and _pev.get("type") == "ConceptCreated":
+                _pcid = _pev.get("id")
+                if not _pcid:
+                    _pslug = _pev.get("slug")
+                    _psch = _pev.get("scheme_slug") or _pev.get("schemeSlug") or ""
+                    _porig = _pev.get("origin") or "runtime"
+                    if (
+                        str(_porig) in ("core", "pack")
+                        and isinstance(_pslug, str) and _pslug.strip()
+                        and isinstance(_psch, str) and _psch.strip()
+                    ):
+                        _pcid = _pres_cid_for_origin(str(_porig), str(_psch), _pslug)
+                _note_concept_present(_pcid, _pseq)
+        for _hlist in (self._replay_tag_concept_hints or {}).values():
+            for _hseq, _hlbl, _hrec in _hlist:
+                _note_concept_present(getattr(_hrec, "id", None), _hseq)
+        _CONCEPT_ABSENT_AT = len(events) + 1
+        # ONE seq-ordered SKOS sweep: `ConceptLinked`, `EntityTagged`,
+        # `EntityUntagged` and the `ConceptSuperseded` repoint land in journal
+        # order (a link after a supersede must NOT be repointed by it); a link
+        # whose endpoint was not in the vocabulary at its own seq is deferred
+        # and folded once after the sweep — the same contract as
+        # `recover_from_log`, `rebuild(log)` and `_fold_journal_skos`.
+        _skos_timeline: list[tuple[int, int, str, Any]] = [
+            (_lseq, 0, "link", _lcev) for _lseq, _lcev in concept_link_events
+        ]
+        _skos_timeline.extend(
+            (_tseq, 1, _tkind, _tev)
+            for _tseq, _tkind, _tev in concept_tag_timeline
+        )
+        _skos_timeline.sort(key=lambda item: (item[0], item[1]))
+        _deferred_rebuild_links: list[dict] = []
+        for _seq, _ord, _kind, _tev in _skos_timeline:
+            if _kind == "link":
+                _lsrc = _tev.get("src_id") or _tev.get("srcId") or _tev.get("src")
+                _ltgt = _tev.get("tgt_id") or _tev.get("tgtId") or _tev.get("tgt")
+                if any(
+                    not isinstance(_x, str)
+                    or _concept_present_from.get(_x, _CONCEPT_ABSENT_AT) > _seq
+                    for _x in (_lsrc, _ltgt)
+                ):
+                    _deferred_rebuild_links.append(_tev)
+                    continue
+                _lm, _lr = self._fold_concept_linked(_tev)
+                if _lm == 0 and _lr == "absent":
+                    _deferred_rebuild_links.append(_tev)
+                continue
             if _kind in ("tag", "untag"):
                 _elbl = _tev.get("entity_label") or _tev.get("entityLabel")
                 _eid = _tev.get("entity_id") or _tev.get("entityId") or _tev.get("id")
@@ -20481,12 +20575,13 @@ class FalkorProjection(
                 self._fold_entity_tagged(_tev)
             elif _kind == "untag":
                 self._fold_entity_untagged(_tev)
-            elif _kind == "supersede":
-                # The node mark too (`status`/`supersededBy`): pass 1b folded this
-                # supersede when a tag-minted placeholder Concept did not exist
-                # yet (it is minted in pass 2), so the 0-row fold left the mark
-                # unapplied while the repoint below still ran. Idempotent.
-                self._fold_concept_superseded(_tev, repoint_edges=False)
+            elif _kind in ("supersede", "supersede-miss"):
+                if _kind == "supersede-miss":
+                    # The node mark too (`status`/`supersededBy`): pass 1b's
+                    # fold matched 0 rows because the node did not exist yet
+                    # (a tag-minted placeholder is minted in pass 2), while the
+                    # repoint below still ran.
+                    self._fold_concept_superseded(_tev, repoint_edges=False)
                 _merged_into = _tev.get("merged_into") or _tev.get("mergedInto")
                 _sup_by = _tev.get("superseded_by", _tev.get("supersededBy")) or _merged_into
                 _has_merge = (
@@ -20502,6 +20597,15 @@ class FalkorProjection(
                             "absorbed_alt_labels", _tev.get("absorbedAltLabels")
                         ),
                     )
+        # Forward-referenced links (endpoint absent at their seq) fold ONCE,
+        # after every tag/untag/supersede in seq order — the same contract as
+        # `recover_from_log`, `rebuild(log)` and `_fold_journal_skos`.
+        for _lcev_retry in _deferred_rebuild_links:
+            try:
+                self._fold_concept_linked(_lcev_retry)
+            except Exception:
+                logger.exception(
+                    "rebuild_all: deferred ConceptLinked fold failed")
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +
         # DirectEdgeRepoint descriptor replay — AFTER pass-2 rebuilt operator

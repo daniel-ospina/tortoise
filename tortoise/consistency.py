@@ -1380,7 +1380,15 @@ _PROJECTION_STATE_SUFFIX = ".projection-state.json"
 # ``EXACT_MATCH``) joined ``_graph_fingerprint`` so unrecorded SKOS graph writes
 # move ``db_hash``. Append format 7 so existing healthy v6 sidecars auto-migrate
 # cleanly as ``state_superseded_format=6`` rather than false ``unrecorded-mutation``.
-_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7)
+# v7 → v8 (#16580): ``optional_shipped_skos`` in the fingerprint is derived from
+# the GRAPH (a graph that holds only the shipped SKOS baseline) instead of from
+# the journal's ``optional_shipped_skos`` flag, so a healthy graph whose
+# journal fold says False and whose graph holds only the baseline (or the
+# reverse) moves its digest on BOTH sides of the comparison. Append format 8
+# so a v7 sidecar is a KNOWN predecessor and re-baselines once instead of
+# reading a healthy graph as ``unrecorded-mutation`` (which is sticky because
+# `record_projection_state` is gated on `ok`).
+_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 _PROJECTION_STATE_FORMAT: int = _PROJECTION_STATE_FORMAT_HISTORY[-1]
 _PROJECTION_STATE_SUPERSEDED_FORMATS: frozenset[int] = frozenset(
     _PROJECTION_STATE_FORMAT_HISTORY[:-1])
@@ -3944,7 +3952,68 @@ def _fold_journal_skos(
         candidates.sort()
         return _resolve_superseded_concept_id(concepts, candidates[0][2])
 
+    def _fold_entity_tagged_ev(seq: int, ev: dict) -> bool:
+        """Fold one ``EntityTagged``; False means DEFER (its Concept is not yet in
+        the folded vocabulary — it is created LATER in the journal, the same
+        forward-reference contract ``ConceptLinked`` gets)."""
+        elbl = ev.get("entity_label") or ev.get("entityLabel")
+        eid = ev.get("entity_id") or ev.get("entityId")
+        cid = ev.get("concept_id") or ev.get("conceptId")
+        if (
+            not isinstance(elbl, str) or elbl not in TOPIC_ENTITY_LABELS
+            or not isinstance(eid, str) or not _writable_id(eid)
+            or not isinstance(cid, str) or not _writable_id(cid)
+        ):
+            return True
+        if elbl == "Event" and eid in event_id_aliases:
+            eid = event_id_aliases[eid]
+        elif elbl == "Source" and eid in source_url_to_id:
+            eid = source_url_to_id[eid]
+        if _is_suppressed(elbl, eid, seq) or (elbl, eid) not in modeled_entities:
+            return True
+        resolved_cid = _resolve_superseded_concept_id(concepts, cid)
+        if resolved_cid not in concepts:
+            return False
+        edges[skos_edge_key("TAGGED", elbl, eid, "Concept", resolved_cid)] = {}
+        # Reconcile speculative deterministic placeholder Concept minted by PointAdded/Revised.
+        raw_labels = ev.get("tag_labels") or ev.get("tagLabels") or ev.get("tag_label") or ev.get("tagLabel")
+        labels_list: list[str] = []
+        if isinstance(raw_labels, str) and raw_labels.strip():
+            labels_list = [raw_labels.strip()]
+        elif isinstance(raw_labels, (list, tuple)):
+            labels_list = [str(x).strip() for x in raw_labels if isinstance(x, str) and x.strip()]
+        for lbl in labels_list:
+            norm_lbl = normalize_tag_name(lbl)
+            if not norm_lbl:
+                continue
+            det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_lbl)
+            if not det_cid or det_cid == resolved_cid:
+                continue
+            det_c = concepts.get(det_cid)
+            if not det_c:
+                continue
+            if (
+                (det_c.get("origin") or "runtime") == "runtime"
+                and not det_c.get("definition")
+                and not det_c.get("scopeNote")
+                and not det_c.get("altLabels")
+                and not any(
+                    ek.startswith(("BROADER:", "RELATED:", "EXACT_MATCH:"))
+                    and (f":Concept:{det_cid}->" in ek or ek.endswith(f"->Concept:{det_cid}"))
+                    for ek in edges
+                )
+            ):
+                edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", det_cid), None)
+                still_tagged = any(
+                    ek.startswith("TAGGED:") and ek.endswith(f"->Concept:{det_cid}")
+                    for ek in edges
+                )
+                if not still_tagged:
+                    concepts.pop(det_cid, None)
+        return True
+
     deferred_concept_links: list[tuple[dict, dict]] = []
+    deferred_entity_tags: list[tuple[int, dict]] = []
     for seq, raw in enumerate(events):
         if not isinstance(raw, dict):
             continue
@@ -4031,60 +4100,8 @@ def _fold_journal_skos(
                     if tgt_cid not in wanted_cids:
                         edges.pop(ek, None)
         elif t == "EntityTagged":
-            elbl = ev.get("entity_label") or ev.get("entityLabel")
-            eid = ev.get("entity_id") or ev.get("entityId")
-            cid = ev.get("concept_id") or ev.get("conceptId")
-            if (
-                not isinstance(elbl, str) or elbl not in TOPIC_ENTITY_LABELS
-                or not isinstance(eid, str) or not _writable_id(eid)
-                or not isinstance(cid, str) or not _writable_id(cid)
-            ):
-                continue
-            if elbl == "Event" and eid in event_id_aliases:
-                eid = event_id_aliases[eid]
-            elif elbl == "Source" and eid in source_url_to_id:
-                eid = source_url_to_id[eid]
-            if _is_suppressed(elbl, eid, seq) or (elbl, eid) not in modeled_entities:
-                continue
-            resolved_cid = _resolve_superseded_concept_id(concepts, cid)
-            if resolved_cid not in concepts:
-                continue
-            edges[skos_edge_key("TAGGED", elbl, eid, "Concept", resolved_cid)] = {}
-            # Reconcile speculative deterministic placeholder Concept minted by PointAdded/Revised.
-            raw_labels = ev.get("tag_labels") or ev.get("tagLabels") or ev.get("tag_label") or ev.get("tagLabel")
-            labels_list: list[str] = []
-            if isinstance(raw_labels, str) and raw_labels.strip():
-                labels_list = [raw_labels.strip()]
-            elif isinstance(raw_labels, (list, tuple)):
-                labels_list = [str(x).strip() for x in raw_labels if isinstance(x, str) and x.strip()]
-            for lbl in labels_list:
-                norm_lbl = normalize_tag_name(lbl)
-                if not norm_lbl:
-                    continue
-                det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_lbl)
-                if not det_cid or det_cid == resolved_cid:
-                    continue
-                det_c = concepts.get(det_cid)
-                if not det_c:
-                    continue
-                if (
-                    (det_c.get("origin") or "runtime") == "runtime"
-                    and not det_c.get("definition")
-                    and not det_c.get("scopeNote")
-                    and not det_c.get("altLabels")
-                    and not any(
-                        ek.startswith(("BROADER:", "RELATED:", "EXACT_MATCH:"))
-                        and (f":Concept:{det_cid}->" in ek or ek.endswith(f"->Concept:{det_cid}"))
-                        for ek in edges
-                    )
-                ):
-                    edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", det_cid), None)
-                    still_tagged = any(
-                        ek.startswith("TAGGED:") and ek.endswith(f"->Concept:{det_cid}")
-                        for ek in edges
-                    )
-                    if not still_tagged:
-                        concepts.pop(det_cid, None)
+            if not _fold_entity_tagged_ev(seq, ev):
+                deferred_entity_tags.append((seq, ev))
         elif t == "EntityUntagged":
             elbl = ev.get("entity_label") or ev.get("entityLabel")
             eid = ev.get("entity_id") or ev.get("entityId")
@@ -4108,6 +4125,9 @@ def _fold_journal_skos(
     # recover_from_log / rebuild_all's forward-reference contract (#16499).
     for _lraw, _lev in deferred_concept_links:
         _apply_skos_concept_linked(_lraw, _lev, concepts, edges)
+    # Forward-referenced EntityTagged (Concept created later) retried the same way.
+    for _dseq, _dev in deferred_entity_tags:
+        _fold_entity_tagged_ev(_dseq, _dev)
 
     # Materialize HAS_KIND and HAS_GENRE for surviving modeled entities whose
     # target Concept exists in the final folded vocabulary.
@@ -5653,7 +5673,7 @@ def recover_from_log(events_dir: str, projection) -> dict:
         # only under `only_if_entities`), and every prediction error either
         # dropped the edge or folded it twice (a supersede in between repoints
         # the early edge and the retry re-creates it on the superseded node).
-        deferred_concept_links: list[dict] = []
+        deferred_concept_links: list[tuple[int, str, dict]] = []
         _fold_concept_linked_callable = callable(getattr(projection, "_fold_concept_linked", None))
         if _has_concept_events and _needs_shipped and _fold_concept_linked_callable:
             from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
@@ -5704,27 +5724,37 @@ def recover_from_log(events_dir: str, projection) -> dict:
             if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
                 entity_link_events.append((seq, ev))
                 continue
-            if (isinstance(ev, dict) and ev.get("type") == "ConceptLinked"
-                    and _fold_concept_linked_callable):
-                # Fold the link AT ITS OWN SEQ; defer it to the post-loop sweep
-                # ONLY when the fold reports `absent` (an endpoint is not
-                # materialised yet). Every other outcome — folded, malformed,
-                # cycle — is final and must not be folded a second time.
-                try:
-                    with _replay_write_scope():
-                        _lmatched, _lreason = projection._fold_concept_linked(_norm(ev))
-                except UnrepresentableNumberError as exc:
-                    refused += 1
-                    if not first_refusal:
-                        first_refusal = str(exc)
-                except Exception:
-                    torn += 1
-                else:
-                    if _lmatched == 0 and _lreason == "absent":
-                        deferred_concept_links.append(ev)
+            if (isinstance(ev, dict) and ev.get("type") in (
+                    "ConceptLinked", "EntityTagged", "EntityUntagged")):
+                # Fold the SKOS edge record AT ITS OWN SEQ; defer it to the
+                # post-loop sweep ONLY when its fold reports `absent` (an
+                # endpoint is not materialised yet). Every other outcome —
+                # folded, malformed, cycle — is final and must not be folded a
+                # second time. The retry preserves seq order across the three
+                # kinds, so a deferred EntityUntagged still lands after the
+                # deferred EntityTagged it follows.
+                _evt_kind = ev.get("type")
+                _skos_folder = getattr(projection, {
+                    "ConceptLinked": "_fold_concept_linked",
+                    "EntityTagged": "_fold_entity_tagged",
+                    "EntityUntagged": "_fold_entity_untagged",
+                }[_evt_kind], None)
+                if callable(_skos_folder):
+                    try:
+                        with _replay_write_scope():
+                            _tmatched, _treason = _skos_folder(_norm(ev))
+                    except UnrepresentableNumberError as exc:
+                        refused += 1
+                        if not first_refusal:
+                            first_refusal = str(exc)
+                    except Exception:
+                        torn += 1
                     else:
-                        applied += 1
-                continue
+                        if _tmatched == 0 and _treason == "absent":
+                            deferred_concept_links.append((seq, _evt_kind, ev))
+                        else:
+                            applied += 1
+                    continue
             try:
                 # Keyed on the PLAN, not the raw envelope type — the plan selects
                 # by the NORMALIZED type (``_norm`` splices a nested payload), so a
@@ -5817,14 +5847,23 @@ def recover_from_log(events_dir: str, projection) -> dict:
                     entity_link_events, hard_delete_seqs)
             except Exception:
                 torn += len(entity_link_events)
-        if deferred_concept_links and callable(getattr(projection, "_fold_concept_linked", None)):
+        if deferred_concept_links:
+            _skos_fold_names = {
+                "ConceptLinked": "_fold_concept_linked",
+                "EntityTagged": "_fold_entity_tagged",
+                "EntityUntagged": "_fold_entity_untagged",
+            }
             with _replay_write_scope():
-                for _lev in deferred_concept_links:
+                for _dseq, _dkind, _dev in sorted(
+                        deferred_concept_links, key=lambda item: item[0]):
+                    _dfold = getattr(projection, _skos_fold_names[_dkind], None)
+                    if not callable(_dfold):
+                        continue
                     try:
-                        projection._fold_concept_linked(_norm(_lev))
+                        _dfold(_norm(_dev))
                     except Exception:
                         logger.exception(
-                            "recover_from_log: deferred ConceptLinked fold failed")
+                            "recover_from_log: deferred %s fold failed", _dkind)
                         torn += 1
                     else:
                         applied += 1
