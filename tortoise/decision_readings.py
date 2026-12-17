@@ -663,10 +663,16 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
             # addressable from the option is reported instead of written as an
             # edge that lands nowhere (#3586's handle arm).
             unlinked.append(option_id)
+        # #16631: pass `sourceUrl=source_url` on the EventRecorded payload so
+        # `_upsert_event` -> `_materialize_connector_source` wires
+        # `(Source {url: decision:<id>})-[:references]->(Event)` both live AND
+        # across `rebuild_all` (the second-write `link_entities("references")`
+        # alone was live-only and vanished on journal rebuild).
         event = sdk._create_event(
             _reading_name(resolved, option_id),
             READING_EVENT_KIND,
             startedAt=ended_at,
+            sourceUrl=source_url,
             **about,
             **props,
         )

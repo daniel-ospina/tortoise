@@ -132,6 +132,8 @@ __all__ = [
     "DEFINITION_BOUNDARY_PROP",
     "GOAL_STATE_CACHE",
     "JUDGEMENT_STATES",
+    "REASON_STALE_READING",
+    "REASON_UNIT_MISMATCH",
     "Judgement",
     "Reading",
     "Target",
@@ -139,14 +141,25 @@ __all__ = [
     "compare_values",
     "definition_boundary",
     "instant_at_or_after",
+    "is_reading_stale",
     "judge",
     "judge_and_record",
     "latest_judgement",
     "latest_readings",
     "live_judgements",
+    "normalize_unit",
     "prior_for",
     "record_judgement",
+    "units_compatible",
 ]
+
+#: Structured fail-closed reason when a reading's declared unit conflicts with
+#: (or is missing against) a target's declared unit (#16631).
+REASON_UNIT_MISMATCH = "unit_mismatch"
+
+#: Structured fail-closed reason when a reading is older than ``max_age_s`` or
+#: lacks a parseable timestamp under an active freshness window (#16631).
+REASON_STALE_READING = "stale_reading"
 
 #: The three states a comparison can yield. ``unknown`` is a real answer — a
 #: target with no reading, or a reading whose value is not a number — and never a
@@ -548,24 +561,112 @@ def compare_values(value: float, comparator: str, threshold: float) -> bool:
     )
 
 
+def normalize_unit(unit: Any) -> str | None:
+    """Normalize a unit token (trimmed, case-folded) or ``None`` when absent."""
+    if unit is None or not isinstance(unit, str):
+        return None
+    cleaned = unit.strip().lower()
+    return cleaned or None
+
+
+def units_compatible(reading_unit: Any, target_unit: Any) -> bool:
+    """Return True iff ``reading_unit`` may be compared against ``target_unit``.
+
+    Backwards compatibility: when the target declares no unit (``None`` or
+    blank), any reading unit is accepted. When the target declares a non-empty
+    unit, the reading MUST declare a matching unit (case-insensitive, trimmed);
+    a conflicting or missing reading unit fails closed (returns ``False``).
+    """
+    t_norm = normalize_unit(target_unit)
+    if t_norm is None:
+        return True
+    r_norm = normalize_unit(reading_unit)
+    if r_norm is None:
+        return False
+    return r_norm == t_norm
+
+
+def _parse_max_age_s(raw: Any, *, field_name: str = "max_age_s") -> float | None:
+    """Validate an optional non-negative finite freshness window in seconds."""
+    if raw is None:
+        return None
+    num = _num(raw)
+    if num is None or num < 0.0:
+        raise ValueError(
+            f"{field_name} must be a non-negative finite number of seconds, "
+            f"got {raw!r}."
+        )
+    return float(num)
+
+
+def _resolve_clock_epoch(now: datetime | str | float | int | None) -> float:
+    """Resolve an optional clock reading to POSIX seconds (UTC)."""
+    if now is None:
+        return datetime.now(UTC).timestamp()
+    if isinstance(now, datetime):
+        dt = now.replace(tzinfo=UTC) if now.tzinfo is None else now
+        return float(dt.timestamp())
+    if isinstance(now, (int, float)) and not isinstance(now, bool):
+        val = float(now)
+        if not math.isfinite(val):
+            raise ValueError(f"now must be a finite timestamp, got {now!r}")
+        return val
+    if isinstance(now, str):
+        from .search_engine import _created_sort_key
+
+        bucket, measure = _created_sort_key(now)
+        if bucket != 0:
+            raise ValueError(f"now must be a parseable ISO instant, got {now!r}")
+        return float(measure)
+    raise ValueError(f"now must be datetime, ISO string, or epoch seconds, got {now!r}")
+
+
+def is_reading_stale(
+    reading: Reading,
+    max_age_s: float,
+    *,
+    now: datetime | str | float | int | None = None,
+) -> bool:
+    """True when ``reading`` is older than ``max_age_s`` relative to ``now``.
+
+    Fail-closed: a reading with no parseable ``started_at`` cannot prove it is
+    within the freshness window, so it is treated as stale.
+    """
+    limit = _parse_max_age_s(max_age_s)
+    if limit is None:
+        raise ValueError("max_age_s must be a non-negative finite number, got None.")
+    now_epoch = _resolve_clock_epoch(now)
+    from .search_engine import _created_sort_key
+
+    bucket, measure = _created_sort_key(reading.started_at)
+    if bucket != 0:
+        return True
+    return (now_epoch - float(measure)) > limit
+
+
 @dataclass(frozen=True)
 class Target:
-    """A declared target: ``comparator`` + ``threshold`` (+ ``dwell``).
+    """A declared target: ``comparator`` + ``threshold`` (+ ``dwell``, ``unit``, ``max_age_s``).
 
     This is the *judging* half of a target Object (§6 of the design of record
-    lists the full Layer-2 field set, of which only these three are used to
-    produce a state). ``dwell`` is the number of most-recent consecutive readings
+    lists the full Layer-2 field set, of which these fields govern state
+    derivation). ``dwell`` is the number of most-recent consecutive readings
     that must agree before the state FLIPS — the SRE/Prometheus ``for:``
     discipline, counted in readings rather than wall-clock so the result is
     computable from the graph alone and testable without a clock. ``dwell=1``
     (the default) flips on the first reading that disagrees; a larger value makes
     a flapping indicator cost several consistent readings before the goal moves.
+    ``unit`` pins the expected measurement unit (case-insensitive/trimmed);
+    ``max_age_s`` sets a freshness window in seconds beyond which readings fail
+    closed as ``stale_reading``.
     """
 
     comparator: str
     threshold: float
     dwell: int = 1
     target_id: str | None = None
+    unit: str | None = None
+    max_age_s: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "comparator", canonical_comparator(self.comparator))
@@ -581,11 +682,23 @@ class Target:
             raise ValueError(
                 f"Target dwell must be an integer >= 1 (readings), got {dwell!r}."
             )
+        if self.unit is not None:
+            if not isinstance(self.unit, str):
+                raise ValueError(
+                    f"Target unit must be a string or None, got {self.unit!r}."
+                )
+            object.__setattr__(self, "unit", self.unit.strip() or None)
+        object.__setattr__(
+            self,
+            "max_age_s",
+            _parse_max_age_s(self.max_age_s, field_name="Target max_age_s"),
+        )
 
     @classmethod
     def from_node(cls, node: Mapping[str, Any]) -> Target:
         """Build from a ``target`` Object's properties (``comparator``,
-        ``threshold``, ``dwell``). Missing ``comparator``/``threshold`` is a
+        ``threshold``, ``dwell``, optional ``unit``, optional ``maxAgeSeconds`` /
+        ``max_age_s``). Missing ``comparator``/``threshold`` is a
         ``ValueError``: a target that declares no comparison is not a target this
         module can judge, and inventing one would be the hardcoded-comparator
         failure §5 rejected.
@@ -597,6 +710,11 @@ class Target:
                     f"{key!r} — a target must state its comparison (§6 of the "
                     "goal-measurement design of record)."
                 )
+        raw_max_age = (
+            node["maxAgeSeconds"]
+            if ("maxAgeSeconds" in node and node["maxAgeSeconds"] is not None)
+            else node.get("max_age_s")
+        )
         return cls(
             comparator=node["comparator"],
             threshold=node["threshold"],
@@ -608,6 +726,8 @@ class Target:
             # honour.
             dwell=_declared_dwell(node.get("dwell")),
             target_id=node.get("id"),
+            unit=node.get("unit"),
+            max_age_s=raw_max_age,
         )
 
 
@@ -753,12 +873,18 @@ DECISION_TABLE: tuple[_Row, ...] = (
 
 
 def _dwell_satisfied(
-    readings: Sequence[Reading], target: Target, candidate: str
+    readings: Sequence[Reading],
+    target: Target,
+    candidate: str,
+    *,
+    max_age_s: float | None = None,
+    now_epoch: float | None = None,
 ) -> bool:
     """Have the last ``dwell`` readings all agreed with ``candidate``?
 
-    ``readings`` is newest-first. A reading that is unavailable breaks the run —
-    an unreadable measurement is not agreement.
+    ``readings`` is newest-first. A reading that is unavailable, carries an
+    incompatible unit, or exceeds ``max_age_s`` breaks the run — an unusable
+    measurement is not agreement.
     """
     if target.dwell <= 1:
         return True
@@ -767,6 +893,10 @@ def _dwell_satisfied(
     want = candidate == "met"
     for r in readings[: target.dwell]:
         if not r.available:
+            return False
+        if not units_compatible(r.unit, target.unit):
+            return False
+        if max_age_s is not None and is_reading_stale(r, max_age_s, now=now_epoch):
             return False
         if compare_values(r.value, target.comparator, target.threshold) != want:
             return False
@@ -778,30 +908,76 @@ def compare(
     target: Target,
     *,
     previous_state: str = "unknown",
+    max_age_s: float | None = None,
+    now: datetime | str | float | int | None = None,
 ) -> Judgement:
     """``indicator`` readings + a ``target`` → a :class:`Judgement` (pure).
 
-    No graph, no clock, no I/O: the decision table is a function of the newest
-    reading, the target, and the state the last judgement reached. ``readings``
-    is newest-first (as :func:`latest_readings` returns it).
+    No graph, no I/O: the decision table is a function of the newest reading,
+    the target, and the state the last judgement reached. ``readings`` is
+    newest-first (as :func:`latest_readings` returns it).
+
+    Unit compatibility (#16631): when ``target.unit`` is declared, a reading
+    with a conflicting or missing unit fails closed as
+    ``Judgement(state="unknown", reason="unit_mismatch")`` without comparing
+    raw numbers.
+
+    Freshness (#16631): when ``max_age_s`` (or ``target.max_age_s``) is set, a
+    reading older than ``max_age_s`` relative to ``now`` (or missing a
+    parseable timestamp) fails closed as
+    ``Judgement(state="unknown", reason="stale_reading")``.
     """
     if previous_state not in JUDGEMENT_STATES:
         raise ValueError(
             f"previous_state must be one of {JUDGEMENT_STATES}, got {previous_state!r}"
         )
+    effective_max_age = (
+        _parse_max_age_s(max_age_s) if max_age_s is not None else target.max_age_s
+    )
+    now_epoch: float | None = None
+    if effective_max_age is not None or now is not None:
+        now_epoch = _resolve_clock_epoch(now)
+
     latest = readings[0] if readings else None
     candidate: str | None
     if latest is None or not latest.available:
         comparable, candidate = False, None
         dwell_ok = False
     else:
+        if not units_compatible(latest.unit, target.unit):
+            return Judgement(
+                state="unknown",
+                reason=REASON_UNIT_MISMATCH,
+                reading=latest,
+                target=target,
+                comparison=None,
+                dwell_satisfied=False,
+                flipped=False,
+                previous_state=previous_state,
+            )
+        if effective_max_age is not None and is_reading_stale(
+            latest, effective_max_age, now=now_epoch
+        ):
+            return Judgement(
+                state="unknown",
+                reason=REASON_STALE_READING,
+                reading=latest,
+                target=target,
+                comparison=None,
+                dwell_satisfied=False,
+                flipped=False,
+                previous_state=previous_state,
+            )
         comparable = True
         candidate = (
             "met"
             if compare_values(latest.value, target.comparator, target.threshold)
             else "unmet"
         )
-        dwell_ok = _dwell_satisfied(readings, target, candidate)
+        dwell_ok = _dwell_satisfied(
+            readings, target, candidate,
+            max_age_s=effective_max_age, now_epoch=now_epoch,
+        )
 
     inputs = _Inputs(
         comparable=comparable,
@@ -1479,6 +1655,8 @@ def judge(
     target: Target,
     goal_id: str | None = None,
     event_kind: str | None = "measurement",
+    max_age_s: float | None = None,
+    now: datetime | str | float | int | None = None,
 ) -> Judgement:
     """Read the latest readings + the previous judgement, then :func:`compare`.
 
@@ -1520,6 +1698,11 @@ def judge(
     :data:`BOUNDARY_UNREADABLE`), which is exactly the "wrong number rather than a
     stale one" hazard capability 9 exists to remove.
     """
+    effective_max_age = (
+        _parse_max_age_s(max_age_s) if max_age_s is not None else target.max_age_s
+    )
+    if effective_max_age is not None or now is not None:
+        _resolve_clock_epoch(now)
     boundary = definition_boundary(sdk, indicator_id)
     previous = latest_judgement(sdk, goal_id=goal_id, indicator_id=indicator_id,
                                target_id=target.target_id)
@@ -1534,7 +1717,10 @@ def judge(
         limit=max(100, target.dwell),
         since=boundary,
     )
-    return compare(readings, target, previous_state=previous_state)
+    return compare(
+        readings, target, previous_state=previous_state,
+        max_age_s=effective_max_age, now=now,
+    )
 
 
 # ── the effect: one writer, engine-owned ─────────────────────────────────────
@@ -2325,11 +2511,16 @@ def judge_and_record(
     event_kind: str | None = "measurement",
     strength: float = DEFAULT_STRENGTH,
     subject: str | None = None,
+    max_age_s: float | None = None,
+    now: datetime | str | float | int | None = None,
 ) -> dict:
     """Read, decide, and write — the one call a trigger (once #7860 D13 rules
     one) would make. Still explicit: nothing here fires on its own."""
-    judgement = judge(sdk, indicator_id=indicator_id, target=target,
-                      goal_id=goal_id, event_kind=event_kind)
+    judgement = judge(
+        sdk, indicator_id=indicator_id, target=target,
+        goal_id=goal_id, event_kind=event_kind,
+        max_age_s=max_age_s, now=now,
+    )
     result = record_judgement(
         sdk, goal_id=goal_id, judgement=judgement, target=target,
         indicator_id=indicator_id, strength=strength, subject=subject,

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import threading
 from collections.abc import Collection
@@ -1035,6 +1036,30 @@ class CommitEvent(BaseModel):
     captured_at: str | None = None
     started_at: str | None = Field(default=None, max_length=40)  # valid time (E1, #1533) — matches captured_at convention
     slots: ParticipantSlots | None = None  # #1418: typed participant slots
+    # #16631: typed reading value & unit on Event commit payloads (additive-optional;
+    # pre-#16631 payloads omit both and keep byte-identical canonical hashes).
+    value: float | None = None
+    unit: str | None = Field(default=None, max_length=60)
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _finite_numeric_value(cls, v: Any) -> float | None:
+        if v is None:
+            return None
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError("value must be a finite real number (not bool)")
+        out = float(v)
+        if not math.isfinite(out):
+            raise ValueError("value must be a finite real number")
+        return out
+
+    @field_validator("unit")
+    @classmethod
+    def _trimmed_unit(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned or None
 
     @field_validator("started_at")
     @classmethod
@@ -1930,7 +1955,7 @@ def _point_canonical(p: Any) -> dict:
 
 
 def _event_canonical(e: Any) -> dict:
-    """Canonical event entry — slots folded in only when present (#1418)."""
+    """Canonical event entry — slots and typed reading value/unit folded in only when present (#1418, #16631)."""
     out = {
         "id": _f(e, "id"),
         "eventKind": _f(e, "eventKind"),
@@ -1940,6 +1965,12 @@ def _event_canonical(e: Any) -> dict:
     slots = _slots_canonical(_f(e, "slots"))
     if slots:
         out["slots"] = slots
+    val = _f(e, "value", None)
+    if val is not None:
+        out["value"] = val
+    unit = _f(e, "unit", None)
+    if unit is not None:
+        out["unit"] = unit
     return out
 
 
