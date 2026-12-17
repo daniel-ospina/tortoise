@@ -5219,7 +5219,7 @@ def _source_bound_id(org_id: str, graph_id: str, edit_key: str) -> _SqlExpr:
 
 def _session_allow_new_sql(
     org_id: str, graph_id: str, record: Mapping[str, Any], session_id: str,
-    digest: str, kind: str, position: int | _SourceAllocation | None,
+    digest: str, position: int | _SourceAllocation | None,
 ) -> _SqlExpr:
     """SQL predicate: may this delivery apply the first time it is recorded?
 
@@ -5230,7 +5230,6 @@ def _session_allow_new_sql(
     any binding for that digest exists.
     """
     numbered = isinstance(position, int)
-    identified = bool(record.get("event_id"))
     if not numbered:
         from tortoise.source_identity import session_edit_identity
 
@@ -5253,32 +5252,30 @@ def _session_allow_new_sql(
         "AND b.seq IS NOT NULL AND b.seq > %s)",
     ]
     params: list[Any] = [org_id, graph_id, session_id, position]
-    if kind == "recorded":
-        clauses.append(
-            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
-            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
-            "AND j.event_type = 'SessionDeleted' "
-            "AND (j.payload->>'id') = %s)")
-        params.extend((org_id, graph_id, position, session_id))
-    else:
-        clauses.append(
-            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
-            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
-            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
-            "AND (j.payload->>'id') = %s)")
-        params.extend((org_id, graph_id, position, session_id))
-    if identified:
-        edit_key = f"seq:{position}"
-        clauses.append(
-            "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
-            "WHERE b.org_id = %s AND b.graph_id = %s AND b.digest = %s "
-            "AND b.edit_key <> %s)")
-        params.extend((org_id, graph_id, digest, edit_key))
+    # Any later lifecycle delivery for the session supersedes an earlier one,
+    # whatever its kind: an old numbered record cannot overwrite a later
+    # incarnation during the pre-binding upgrade window.
+    clauses.append(
+        "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+        "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+        "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+        "AND (j.payload->>'id') = %s)")
+    params.extend((org_id, graph_id, position, session_id))
+    # A repeated delivery of the same identity at ANY other position is a
+    # retry, not a new incarnation.  This applies to anonymous records too:
+    # on a numbered graph a retry is appended at a fresh seq, so position
+    # ordering alone would let it revive/delete the latest state.
+    edit_key = f"seq:{position}"
+    clauses.append(
+        "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+        "WHERE b.org_id = %s AND b.graph_id = %s AND b.digest = %s "
+        "AND b.edit_key <> %s)")
+    params.extend((org_id, graph_id, digest, edit_key))
     return _SqlExpr(" AND ".join(clauses), tuple(params))
 
 
 def _session_replay_ok_sql(
-    org_id: str, graph_id: str, session_id: str, kind: str, position: int,
+    org_id: str, graph_id: str, session_id: str, position: int,
 ) -> _SqlExpr:
     """SQL predicate: re-applying the latest numbered delivery is idempotent."""
     clauses: list[str] = [
@@ -5287,20 +5284,12 @@ def _session_replay_ok_sql(
         "AND b.seq IS NOT NULL AND b.seq > %s)",
     ]
     params: list[Any] = [org_id, graph_id, session_id, position]
-    if kind == "recorded":
-        clauses.append(
-            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
-            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
-            "AND j.event_type = 'SessionDeleted' "
-            "AND (j.payload->>'id') = %s)")
-        params.extend((org_id, graph_id, position, session_id))
-    else:
-        clauses.append(
-            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
-            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
-            "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
-            "AND (j.payload->>'id') = %s)")
-        params.extend((org_id, graph_id, position, session_id))
+    clauses.append(
+        "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+        "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
+        "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
+        "AND (j.payload->>'id') = %s)")
+    params.extend((org_id, graph_id, position, session_id))
     return _SqlExpr(" AND ".join(clauses), tuple(params))
 
 
@@ -5355,7 +5344,7 @@ def _session_binding_plan(
     offset = position.offset if isinstance(position, _SourceAllocation) else None
     seq_value = position if numbered else None
     allow = _session_allow_new_sql(
-        org_id, graph_id, record, session_id, digest, kind, position,
+        org_id, graph_id, record, session_id, digest, position,
     )
     statements: list[Statement] = []
     if numbered:
@@ -5368,7 +5357,7 @@ def _session_binding_plan(
              *allow.params),
         ))
         replay_ok = _session_replay_ok_sql(
-            org_id, graph_id, session_id, kind, position,
+            org_id, graph_id, session_id, position,
         )
         gate = _SqlExpr(
             "(SELECT b.applied AND (" + replay_ok.sql + ") "
@@ -5384,9 +5373,6 @@ def _session_binding_plan(
             "INSERT INTO public.session_delivery_binding "
             "SELECT %s, %s, %s, %s, %s, %s, %s, ok FROM allow "
             "ON CONFLICT DO NOTHING RETURNING applied), "
-            "stored AS ("
-            "SELECT applied FROM public.session_delivery_binding "
-            "WHERE org_id = %s AND graph_id = %s AND edit_key = %s), "
             "final AS ("
             "SELECT CASE WHEN EXISTS (SELECT 1 FROM ins) THEN (SELECT applied FROM ins) "
             "ELSE false END AS apply) "
@@ -5398,7 +5384,6 @@ def _session_binding_plan(
         params = (
             *allow.params,
             org_id, graph_id, edit_key, digest, session_id, kind, seq_value,
-            org_id, graph_id, edit_key,
             offset, digest, session_id, kind,
         )
         statements.append(_SessionDecision(sql, params))

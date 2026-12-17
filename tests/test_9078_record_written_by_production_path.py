@@ -4200,12 +4200,25 @@ def test_session_retries_never_revive_or_mutate_replacement(tenant, tmp_path):
         apply([rec1], start=1)
         apply([rec1], position=False)
         assert record_sessions() == graph_sessions() == [[sid, 5]]
+        # A retry appended at a NEW numbered position is the same anonymous
+        # delivery: it cannot revive the delete or remove/mutate the replacement.
+        apply([rec1], start=5)
+        apply([delete], start=6)
+        assert record_sessions() == graph_sessions() == [[sid, 5]]
 
         # Eviction + record-sourced rebuild restores the retry evidence too.
         proj._delete_typed_entity("Session", "id", sid, delete_missing=True)
         assert graph_sessions() == []
         view = read_record_view(app, org_id=org, graph_id=graph)
+        # The refused retries at seq 5/6 must not advance the restored state
+        # watermark past the applied recapture at seq 4 (0-based 3).
+        assert next(pin["seq"] for pin in view.session_state_pins
+                    if pin["key"] == "skos:SessionState:" + sid) == 3
         proj.rebuild_from_record(view, confirm_destructive=True)
+        assert graph_sessions() == [[sid, 5]]
+        # Replaying the applied recapture at its OWN position is idempotent,
+        # not skipped as an older delivery.
+        proj.apply(dict(recapture), journal_seq=3)
         assert graph_sessions() == [[sid, 5]]
         for event, seq in ((rec1, 0), (delete, 2)):
             proj.apply(dict(event), journal_seq=seq)
@@ -4233,6 +4246,12 @@ def test_session_retries_never_revive_or_mutate_replacement(tenant, tmp_path):
             assert cur.rowcount > 0
         record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
                                  position=False)
+        app.commit()
+        assert record_sessions() == [[sid, 5]]
+        # Upgrade numbered replay of an old record must see the later
+        # SessionRecorded incarnation, not only a later delete.
+        record_projection.replay([dict(rec1)], app, org_id=org, graph_id=graph,
+                                 position=True, start_seq=1)
         app.commit()
         assert record_sessions() == [[sid, 5]]
         proj.rebuild_from_record(read_record_view(app, org_id=org, graph_id=graph),

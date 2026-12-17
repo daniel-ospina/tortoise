@@ -69,6 +69,7 @@ from tortoise.source_identity import (
     deterministic_source_id,
     normalize_source_url,
     resolve_source,
+    session_delivery_tokens,
     session_edit_identity,
 )
 
@@ -4534,16 +4535,30 @@ class _EntityHandlers:
                 state_seq = int(rows[0][1])
             except (TypeError, ValueError):
                 state_seq = None
+        tokens = session_delivery_tokens(identity)
         if has_seq:
             if state_seq is not None and seq < state_seq:
                 return False, seq
+            # A delivery already marked at another position is a retry of
+            # that delivery: position ordering alone would let it revive a
+            # deleted Session or remove a later incarnation.
+            marked = self._exec_skos_cypher(
+                self.g,
+                "MATCH (d:Meta) WHERE d.key IN $keys RETURN d.seq LIMIT 1",
+                {"keys": ["skos:SessionDelivery:" + t for t in tokens]},
+            ).result_set
+            if marked:
+                try:
+                    marked_seq = (
+                        None if marked[0][0] is None else int(marked[0][0])
+                    )
+                except (TypeError, ValueError):
+                    marked_seq = None
+                if marked_seq != seq:
+                    return False, seq
             return True, seq
         if receipt is not None and receipt.applied is True:
             return True, None
-        tokens = [digest]
-        if identity.journal_alias:
-            tokens.append(identity.journal_alias)
-        tokens.append(identity.undated_alias)
         markers = self._exec_skos_cypher(
             self.g,
             "MATCH (d:Meta) WHERE d.key IN $keys RETURN d.key LIMIT 1",
@@ -4561,10 +4576,7 @@ class _EntityHandlers:
         if not isinstance(sid, str) or not sid:
             return
         identity = session_edit_identity(ev)
-        tokens = [identity.digest]
-        if identity.journal_alias:
-            tokens.append(identity.journal_alias)
-        tokens.append(identity.undated_alias)
+        tokens = session_delivery_tokens(identity)
         self._exec_skos_cypher(
             self.g,
             "UNWIND $keys AS k MERGE (d:Meta {key:k}) "

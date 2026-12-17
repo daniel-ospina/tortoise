@@ -4243,10 +4243,31 @@ def _session_binding_pins(
     applied, which Sessions were deleted, and how far their delivery order got,
     so a later retry cannot revive a deleted Session or mutate a replacement.
     """
-    from tortoise.source_identity import session_edit_identity
+    from tortoise.source_identity import (
+        session_delivery_tokens,
+        session_edit_identity,
+    )
 
     delivery_pins: dict[str, Mapping[str, Any]] = {}
     latest: dict[str, dict[str, Any]] = {}
+    refused_seqs: set[int] = set()
+
+    def _prefer_pin(
+        existing: Mapping[str, Any] | None, candidate: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        if existing is None:
+            return candidate
+        existing_applied, candidate_applied = (
+            bool(existing.get("applied")), bool(candidate.get("applied")))
+        if candidate_applied != existing_applied:
+            return candidate if candidate_applied else existing
+        existing_seq, candidate_seq = existing.get("seq"), candidate.get("seq")
+        if existing_seq is None:
+            return candidate
+        if candidate_seq is not None and candidate_seq < existing_seq:
+            return candidate
+        return existing
+
     try:
         rows = _rows(
             cur,
@@ -4267,16 +4288,21 @@ def _session_binding_pins(
         if not isinstance(row, Mapping) or not row.get("digest") or not row.get("session_id"):
             continue
         sid = row["session_id"]
+        seq = row.get("seq")
+        applied = bool(row.get("applied"))
+        if seq is not None and not applied:
+            refused_seqs.add(int(seq))
         token = "skos:SessionDelivery:" + row["digest"]
-        delivery_pins[token] = {
+        candidate = {
             "key": token,
             "session": sid,
             "kind": row.get("kind"),
-            "seq": None if row.get("seq") is None else int(row["seq"]) - 1,
+            "seq": None if seq is None else int(seq) - 1,
             "applied": row.get("applied"),
         }
-        if row.get("applied") and row.get("seq") is not None:
-            seq = int(row["seq"])
+        delivery_pins[token] = _prefer_pin(delivery_pins.get(token), candidate)
+        if applied and seq is not None:
+            seq = int(seq)
             if sid not in latest or seq >= latest[sid]["seq"]:
                 latest[sid] = {"seq": seq, "digest": row["digest"],
                                "kind": row.get("kind")}
@@ -4293,23 +4319,26 @@ def _session_binding_pins(
         sid = (row["payload"] or {}).get("id")
         if not isinstance(sid, str) or not sid:
             continue
+        seq = row.get("seq")
+        if seq is not None and int(seq) in refused_seqs:
+            # A refused delivery's journal row is evidence of the refusal,
+            # not a state watermark: advancing the restored pin to it would
+            # make the graph skip the delivery that DID apply.
+            continue
         event = dict(row["payload"], type=row.get("event_type"))
         recorded_at = row.get("recorded_at")
         if recorded_at is not None:
             event.setdefault("ts", recorded_at.isoformat())
         identity = session_edit_identity(event)
-        tokens = [identity.digest]
-        if identity.journal_alias:
-            tokens.append(identity.journal_alias)
-        tokens.append(identity.undated_alias)
-        seq = row.get("seq")
+        tokens = session_delivery_tokens(identity)
         kind = "recorded" if row.get("event_type") == "SessionRecorded" else "deleted"
         for token_digest in tokens:
             token = "skos:SessionDelivery:" + token_digest
-            delivery_pins.setdefault(token, {
+            candidate = {
                 "key": token, "session": sid, "kind": kind,
                 "seq": None if seq is None else int(seq) - 1, "applied": True,
-            })
+            }
+            delivery_pins[token] = _prefer_pin(delivery_pins.get(token), candidate)
         if seq is not None and (sid not in latest or int(seq) >= latest[sid]["seq"]):
             latest[sid] = {"seq": int(seq), "digest": identity.digest, "kind": kind}
     states: dict[str, Mapping[str, Any]] = {}
