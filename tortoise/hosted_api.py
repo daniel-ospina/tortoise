@@ -55767,6 +55767,13 @@ class ConnectorCreateRequest(BaseModel):
     def _validate_config(cls, v):
         return _reject_non_finite_json(v, "config")
 
+    @field_validator("admission_scope")
+    @classmethod
+    def _validate_admission_scope(cls, v):
+        if v is not None and (not isinstance(v, str) or not v.strip()):
+            raise ValueError("admission_scope must be non-empty when provided")
+        return v.strip() if v is not None else None
+
 
 class ConnectorUpdateRequest(BaseModel):
     config: dict | None = None
@@ -55801,6 +55808,13 @@ class ConnectorUpdateRequest(BaseModel):
     def _validate_json_fields(cls, v, info):
         return _reject_non_finite_json(v, info.field_name)
 
+    @field_validator("admission_scope")
+    @classmethod
+    def _validate_admission_scope(cls, v):
+        if v is not None and (not isinstance(v, str) or not v.strip()):
+            raise ValueError("admission_scope must be non-empty when provided")
+        return v.strip() if v is not None else None
+
 
 def _connector_visible_to_caller(org: dict, row: dict) -> bool:
     """Enforce R3 application-level connector scoping (graph binding + admission scope)."""
@@ -55821,8 +55835,12 @@ def _connector_visible_to_caller(org: dict, row: dict) -> bool:
     elif row_scope != "org:default":
         caller_scope = org.get("admission_scope")
         caller_role = org.get("membership_role") or org.get("role")
-        if isinstance(caller_scope, str) and caller_scope == row_scope:
-            pass
+        if isinstance(caller_scope, str) and caller_scope:
+            if caller_scope != row_scope and caller_role not in ("owner", "admin"):
+                return False
+        elif org.get(_SESSION_USER_ID_KEY) is not None or org.get("auth_lane") == "session":
+            if caller_role not in ("owner", "admin"):
+                return False
         elif caller_role not in (None, "owner", "admin"):
             return False
     return True

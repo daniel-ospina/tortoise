@@ -74797,6 +74797,7 @@ class TortoiseSDK:
 
     def _create_object(self, name: str, objectKind: str | None = None,
                       *, intent: str | None = None,
+                      _server_id: str | None = None,
                       _record_sink: list | None = None,
                       _write_sink: list | None = None,
                       _strict_durable: bool = False, **props) -> dict:
@@ -74833,7 +74834,7 @@ class TortoiseSDK:
             _write_sink, _record_sink, strict_durable=_strict_durable
         ):
             return self._flat_entity_result(
-                self.create_entity("object", name, **_kw))
+                self.create_entity("object", name, _server_id=_server_id, **_kw))
 
     def _create_event(self, name: str, eventKind: str, *, is_episodic: bool | None = None,
                       _server_id: str | None = None,

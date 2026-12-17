@@ -1019,6 +1019,62 @@ def test_hosted_api_connector_patch_forgery_guard_and_oauth_rollback(tmp_path, m
                 caller_org["role"] = "admin"
                 adm_ids = {r["id"] for r in tc.get("/v1/connectors").json()["connectors"]}
                 assert {cid, c_default["id"], c_other_graph["id"]} <= adm_ids
+
+                # Scope-pinned roleless caller (team:alpha) is denied on team:beta across list/get/post/patch
+                c_team_alpha = _seed_connector(
+                    cp, source_type="confluence", graph_id=GRAPH_A, admission_scope="team:alpha",
+                    logical_source_key="confluence:alpha",
+                )
+                c_team_beta = _seed_connector(
+                    cp, source_type="linear", graph_id=GRAPH_A, admission_scope="team:beta",
+                    logical_source_key="linear:beta",
+                )
+                caller_org.clear()
+                caller_org["org_id"] = ORG_A
+                caller_org["admission_scope"] = "team:alpha"
+                pinned_ids = {r["id"] for r in tc.get("/v1/connectors").json()["connectors"]}
+                assert c_team_alpha["id"] in pinned_ids and c_default["id"] in pinned_ids
+                assert c_team_beta["id"] not in pinned_ids
+                assert tc.get(f"/v1/connectors/{c_team_beta['id']}").status_code == 404
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "google_drive",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "team:beta",
+                }).status_code == 403
+                assert tc.patch(
+                    f"/v1/connectors/{c_team_alpha['id']}",
+                    json={"admission_scope": "team:beta"},
+                ).status_code == 403
+
+                # Session-lane caller missing membership_role fails closed on non-default scopes
+                caller_org.clear()
+                caller_org["org_id"] = ORG_A
+                caller_org["auth_lane"] = "session"
+                sess_ids = {r["id"] for r in tc.get("/v1/connectors").json()["connectors"]}
+                assert c_default["id"] in sess_ids
+                assert c_team_beta["id"] not in sess_ids and cid not in sess_ids
+                assert tc.get(f"/v1/connectors/{cid}").status_code == 404
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "google_drive",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "team:finance",
+                }).status_code == 403
+                assert tc.patch(
+                    f"/v1/connectors/{c_default['id']}",
+                    json={"admission_scope": "team:finance"},
+                ).status_code == 403
+
+                # Blank / whitespace-only admission_scope is refused with HTTP 422 on POST & PATCH
+                caller_org["membership_role"] = "owner"
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "google_drive",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "   ",
+                }).status_code == 422
+                assert tc.patch(
+                    f"/v1/connectors/{c_default['id']}",
+                    json={"admission_scope": ""},
+                ).status_code == 422
         finally:
             app.dependency_overrides.clear()
 
@@ -1317,6 +1373,17 @@ def test_ontology_supersession_rotation_precision_and_dwell_invalidation(sdk_fac
         )
         indicator_id = r1["indicator_id"]
 
+        # find_live_reading_for_key normalizes default logical_source_key=None to this connector's binding
+        looked_up_r2 = feed.find_live_reading_for_key(
+            SnapshotKey(
+                connector_id=conn["id"],
+                metric_key=ind_key,
+                window_start="2026-12-02T00:00:00Z",
+                window_end="2026-12-03T00:00:00Z",
+            )
+        )
+        assert looked_up_r2 is not None and looked_up_r2["event_id"] == r2["event_id"]
+
         # Rotation gen 1 -> gen 2 MUST NOT duplicate live reading or inflate dwell
         assert sc.connector_update(cp, ORG_A, conn["id"], config_generation=2, expected_config_generation=1)
         feed_gen2 = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=2)
@@ -1457,6 +1524,32 @@ def test_ontology_supersession_rotation_precision_and_dwell_invalidation(sdk_fac
         assert j_recovered["written"] is True and j_recovered["goalState"] == "met"
         assert r4_flap["created"] is True and r1_corr["created"] is True
 
+        # Healthy dwell>=2 continuity: intervening qualifying pair [R4, R3] after anchor R2 OR sliced >100-reading anchor
+        five_readings = [
+            gj.Reading(value=80.0, reading_id="r5", started_at="2026-12-05T00:00:00Z"),
+            gj.Reading(value=130.0, reading_id="r4", started_at="2026-12-04T00:00:00Z"),
+            gj.Reading(value=120.0, reading_id="r3", started_at="2026-12-03T00:00:00Z"),
+            gj.Reading(value=110.0, reading_id="r2", started_at="2026-12-02T00:00:00Z"),
+            gj.Reading(value=70.0, reading_id="r1-corr", started_at="2026-12-01T00:00:00Z"),
+        ]
+        j_five = gj._evaluate_readings_against_previous(
+            five_readings, target,
+            previous={"judgementState": "met", "readingId": "r2", "readingAsOf": "2026-12-02T00:00:00Z"},
+        )
+        assert j_five.state == "met" and j_five.reason == "dwell-holding"
+
+        sliced_readings = [
+            gj.Reading(value=80.0, reading_id="r105", started_at="2026-12-10T00:00:00Z"),
+            gj.Reading(value=140.0, reading_id="r104", started_at="2026-12-09T00:00:00Z"),
+            gj.Reading(value=135.0, reading_id="r103", started_at="2026-12-08T00:00:00Z"),
+            gj.Reading(value=120.0, reading_id="r102", started_at="2026-12-07T00:00:00Z"),
+        ]
+        j_sliced = gj._evaluate_readings_against_previous(
+            sliced_readings, target,
+            previous={"judgementState": "met", "readingId": "r1-aged-out", "readingAsOf": "2026-12-01T00:00:00Z"},
+        )
+        assert j_sliced.state == "met" and j_sliced.reason == "dwell-holding"
+
         # End-to-end 2**53 vs 2**53+1 judgement across real project_reading_event
         big_lo = 2 ** 53
         big_hi = big_lo + 1
@@ -1530,17 +1623,19 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
     ):
         if event.get("type") == target_event_type["name"]:
             if target_event_type["mode"] == "deferred":
+                seq = log.append(event) if log is not None else 1
                 return LiveWrite(
-                    event=event, seq=1, appended=True, record=None,
+                    event=event, seq=seq, appended=True, record=None,
                     folded=False, refusal=None, unprojected=1, deferred=True,
                 )
             rec = RecordWrite(outcome=RecordWriteOutcome.REFUSED, refusal="write_failed")
             if record_sink is not None:
                 record_sink.append(rec)
             appended = bool(target_event_type["appended"])
+            seq = (log.append(event) if log is not None else 1) if appended else None
             return LiveWrite(
                 event=event,
-                seq=1 if appended else None,
+                seq=seq,
                 appended=appended,
                 record=rec,
                 folded=False,
@@ -1792,6 +1887,14 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
     # zero duplicate Event IDs, len(latest_readings) == 1 per coordinate, and idempotent subsequent project_reading_event!
     sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
     for reading, ok_res in converged_creates:
+        assert int(sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) WHERE o.objectKind = 'indicator' AND o.slug = $s RETURN count(o)",
+            params={"s": reading.indicator_slug},
+        ).result_set[0][0]) == 1
+        assert int(sdk._get_proj().g.ro_query(
+            "MATCH (s:Source {url: $u}) RETURN count(s)",
+            params={"u": reading.source_uri},
+        ).result_set[0][0]) == 1
         readings = gj.latest_readings(sdk, ok_res["indicator_id"])
         assert [r.reading_id for r in readings] == [ok_res["event_id"]]
         assert int(sdk._get_proj().g.ro_query(
@@ -1801,6 +1904,10 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
         again = feed.project_reading_event(reading=reading, snapshot_run_id="run-post-rebuild")
         assert again["created"] is False and again["event_id"] == ok_res["event_id"]
     for r2_reading, old_id, converged in converged_retires:
+        assert int(sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) WHERE o.objectKind = 'indicator' AND o.slug = $s RETURN count(o)",
+            params={"s": r2_reading.indicator_slug},
+        ).result_set[0][0]) == 1
         readings = gj.latest_readings(sdk, converged["indicator_id"])
         assert [r.reading_id for r in readings] == [converged["event_id"]]
         assert sdk.get_entity(old_id, cache_only=True).get("status") == "superseded"

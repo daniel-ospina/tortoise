@@ -1251,6 +1251,12 @@ def _has_durable_store(sdk: Any) -> bool:
     return bool(has_log or has_rec)
 
 
+def _indicator_object_id(slug: str) -> str:
+    """Deterministic Object ID for analytic indicator creation retries."""
+    digest = hashlib.sha256(slug.encode("utf-8")).hexdigest()[:32]
+    return f"ind:{digest}"
+
+
 def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
     """Resolve a live indicator Object by slug, creating it durably on first use."""
     rows = sdk._get_proj().g.ro_query(
@@ -1268,6 +1274,7 @@ def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
         spec.indicator_name,
         objectKind="indicator",
         slug=spec.indicator_slug,
+        _server_id=_indicator_object_id(spec.indicator_slug),
         _write_sink=ws,
         _record_sink=rs,
         _strict_durable=True,
@@ -1771,6 +1778,9 @@ class AnalyticFeedConnector:
 
     def find_live_reading_for_key(self, snapshot_key: SnapshotKey) -> dict | None:
         """The live reading Event for a snapshot coordinate, or ``None``."""
+        if not snapshot_key.logical_source_key:
+            snapshot_key = replace(
+                snapshot_key, logical_source_key=self.logical_source_key)
         props = self._live_reading_props(snapshot_key.coordinate())
         if props is None:
             return None
@@ -2470,7 +2480,7 @@ def erase_customer_pii(
         logical_source_key=logical_source_key,
         connector_row=connector,
     )
-    expected_scope = (connector or {}).get("admission_scope")
+    expected_scope = (connector or {}).get("admission_scope") or None
 
     requested_ids = sorted({str(eid) for eid in graph_entity_ids if eid})
     if requested_ids and sdk is None:

@@ -1680,16 +1680,29 @@ def _evaluate_readings_against_previous(
             ),
             None,
         )
-        prior_window = readings[anchor_idx:anchor_idx + target.dwell] if anchor_idx is not None else ()
-    elif anchor_idx is not None:
-        prior_window = readings[anchor_idx:anchor_idx + target.dwell]
-    else:
-        prior_window = readings[:target.dwell]
 
-    if not (
-        len(prior_window) >= target.dwell
-        and _dwell_satisfied(prior_window, target, previous_state)
-    ):
+    supported = False
+    if len(readings) >= target.dwell:
+        if anchor_idx is not None:
+            max_start = min(anchor_idx, len(readings) - target.dwell)
+            supported = any(
+                _dwell_satisfied(readings[i : i + target.dwell], target, previous_state)
+                for i in range(0, max_start + 1)
+            )
+        elif (
+            isinstance(prev_as_of, str)
+            and prev_as_of
+            and readings[-1].started_at
+            and not instant_at_or_after(prev_as_of, readings[-1].started_at)
+        ):
+            supported = any(
+                _dwell_satisfied(readings[i : i + target.dwell], target, previous_state)
+                for i in range(0, len(readings) - target.dwell + 1)
+            )
+        else:
+            supported = _dwell_satisfied(readings[:target.dwell], target, previous_state)
+
+    if not supported:
         latest_r = readings[0]
         comp = (
             compare_values(latest_r.value, target.comparator, target.threshold)

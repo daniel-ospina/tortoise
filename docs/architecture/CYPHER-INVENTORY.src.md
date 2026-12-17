@@ -34,24 +34,24 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **366** files scanned |
-| files carrying at least one statement site | **115** |
-| **statement sites (this census)** | **1542** |
-| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **997** (690 read, 307 write) |
-| **`plain` READS — the migration candidates** | **690** |
-| `adjacency` (edge pattern, fixed length) | 383 |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **367** files scanned |
+| files carrying at least one statement site | **116** |
+| **statement sites (this census)** | **1569** |
+| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **1011** (701 read, 310 write) |
+| **`plain` READS — the migration candidates** | **701** |
+| `adjacency` (edge pattern, fixed length) | 395 |
 | `ep` (the epistemic scalars) | 30 |
 | `traversal` (variable length) | 6 |
 | `fulltext` | 2 |
 | `ddl` | 17 |
 | `unresolved` (statement not statically resolvable) | 108 |
 | non-Cypher door calls (excluded from every shape total) | 337 |
-| **AST door calls** = census + non-Cypher | **1880** |
+| **AST door calls** = census + non-Cypher | **1906** |
 
-> **The finding, with its count: 690 of 1542 product statements (44.7 %) need none of the
+> **The finding, with its count: 701 of 1569 product statements (44.7 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
 > and they are served from a store that costs ~584× as much per GB as the record (`#13082`). That is
-> not an adjective; it is 690 statements.
+> not an adjective; it is 701 statements.
 
 ---
 
@@ -247,13 +247,13 @@ placement table — or, for a shape §3 names explicitly, a reopen argued on `#4
 
 | shape | total | roles |
 |---|---|---|
-| `plain` | **997** | read=690, write=307 |
-| `adjacency` | **383** | read=260, write=123 |
+| `plain` | **1011** | read=701, write=310 |
+| `adjacency` | **395** | read=267, write=128 |
 | `ep` | **30** | read=19, write=11 |
 | `ddl` | **17** | ddl=17 |
 | `traversal` | **6** | read=6 |
 | `fulltext` | **2** | read=2 |
-| `unresolved` | **107** | unresolved=107 |
+| `unresolved` | **108** | unresolved=108 |
 
 ⛔ **RE-CUT AT THIS HEAD, because the row had drifted TWICE: it read `875` / `read=589`
 at an earlier base (a table summing to 1,327 against that base's `sites` pin of `1,332`),
@@ -1301,22 +1301,24 @@ remain outside the static count, as tracked in #16039.
 
 ⛔ **MERGE RESOLUTION (`#16444` × `origin/main` `f1949dedd604`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree, never from either side's markers.** `sites` **1543**, `unresolved` / `shape_unresolved` / `shape_unresolved_unresolved` **108**, `non_cypher_door_calls` **337**, `ast_door_calls` **1880** (= 1543 + 337); all other pins hold. Re-measured at this head (**25 pinned counts match**).
 
-<!-- cypher-inventory:sites = 1543 -->
-<!-- cypher-inventory:files = 115 -->
-<!-- cypher-inventory:files_scanned = 366 -->
+⛔ **REBASE CUT (`#16575` × `origin/main` `243fe10b2e`) — re-cut by RUNNING `tools/cypher_inventory.py --json` / `--check` at the rebased tree.** Adds `tortoise/connectors/analytic_base.py` (+1 scanned file, 1 carrying file with static literal `.ro_query(...)` reads), the `goal_judgement.py` supersession sweeps, strict-durable `sdk.py` object/subject alias reads, and `origin/main`'s `#16633` Cypher updates: `sites` **1569**, `files` **116**, `files_scanned` **367**, `unresolved`/`shape_unresolved`/`shape_unresolved_unresolved` **108**, `candidates`/`shape_plain_read` **701**, `shape_plain` **1011** (701/310), `shape_adjacency` **395** (267/128), `ep` **30** (19/11), `ddl` **17**, `traversal` **6**, `fulltext` **2**, `non_cypher_door_calls` **337**, `ast_door_calls` **1906** (= 1569 + 337), `partial` **389**.
+
+<!-- cypher-inventory:sites = 1569 -->
+<!-- cypher-inventory:files = 116 -->
+<!-- cypher-inventory:files_scanned = 367 -->
 <!-- cypher-inventory:unresolved = 108 -->
-<!-- cypher-inventory:candidates = 690 -->
-<!-- cypher-inventory:shape_adjacency = 383 -->
+<!-- cypher-inventory:candidates = 701 -->
+<!-- cypher-inventory:shape_adjacency = 395 -->
 <!-- cypher-inventory:shape_ddl = 17 -->
 <!-- cypher-inventory:shape_ep = 30 -->
 <!-- cypher-inventory:shape_fulltext = 2 -->
-<!-- cypher-inventory:shape_plain = 997 -->
+<!-- cypher-inventory:shape_plain = 1011 -->
 <!-- cypher-inventory:shape_traversal = 6 -->
 <!-- cypher-inventory:shape_unresolved = 108 -->
-<!-- cypher-inventory:shape_plain_read = 690 -->
-<!-- cypher-inventory:shape_plain_write = 307 -->
-<!-- cypher-inventory:shape_adjacency_read = 260 -->
-<!-- cypher-inventory:shape_adjacency_write = 123 -->
+<!-- cypher-inventory:shape_plain_read = 701 -->
+<!-- cypher-inventory:shape_plain_write = 310 -->
+<!-- cypher-inventory:shape_adjacency_read = 267 -->
+<!-- cypher-inventory:shape_adjacency_write = 128 -->
 <!-- cypher-inventory:shape_ep_read = 19 -->
 <!-- cypher-inventory:shape_ep_write = 11 -->
 <!-- cypher-inventory:shape_ddl_ddl = 17 -->
@@ -1324,8 +1326,8 @@ remain outside the static count, as tracked in #16039.
 <!-- cypher-inventory:shape_fulltext_read = 2 -->
 <!-- cypher-inventory:shape_unresolved_unresolved = 108 -->
 <!-- cypher-inventory:non_cypher_door_calls = 337 -->
-<!-- cypher-inventory:ast_door_calls = 1880 -->
-<!-- cypher-inventory:partial = 387 -->
+<!-- cypher-inventory:ast_door_calls = 1906 -->
+<!-- cypher-inventory:partial = 389 -->
 
 **Re-cut by PR #16565 (#16529, bounded async write-embedding queue + HTTP embed server) — TWO scanned product modules, no new statement site.** `files_scanned` 363→**365**; the deferred landing's statement is built in `tortoise/embed_write_queue.py::apply_deferred_embedding` and issued through `tortoise/vector_write.py::_embedding_door` (the module's single `store.query(` door, which keeps the `sdk_privatise` untyped-receiver ratchet flat at 12074), so the one door site's statement is now built by the caller and re-classifies ONE `plain` WRITE → `unresolved`: `sites` **1511**, `files` **114**, `shape_plain` 974→**973** (read **673**, write 301→**300**), `unresolved` / `shape_unresolved` / `shape_unresolved_unresolved` 108→**109**, `partial` 380→**379**, `ast_door_calls` **1840** (= 1511 + 329 non-Cypher). Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**).
 **Re-cut by PR #16552's review-P2 fix — TWO `adjacency` WRITEs, no other shape moves.** The retraction half of the journaled about* link carrier adds `session_link.unlink_entity` (the live DELETE) and `FalkorProjection._fold_entity_linked_reason`'s `op="unlink"` DELETE leg, both edge-pattern statements (`shape_adjacency` 371→**373**, `shape_adjacency_write` 121→**123**), so `sites` 1509→**1511**, `ast_door_calls` 1838→**1840** (= 1511 + unchanged 329 non-Cypher) and `partial` 378→**380** (both statements interpolate a label/type); `plain` **974**, `candidates` **673**, `unresolved` **108**, `files` **114**, `files_scanned` **363** and `non_cypher_door_calls` **329** are unchanged. Re-derived by RUNNING `tools/cypher_inventory.py --check` at this tree (**25 pinned counts match**).
