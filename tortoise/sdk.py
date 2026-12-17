@@ -28397,8 +28397,9 @@ class TortoiseSDK:
                 # lifecycle event carries `about_entities` and no `object` prop).
                 # `about_entities` is a #228 meta key — the projection handles it
                 # as a fold input and `_persist_extra_props` never stores it.
-                # NOTE: it is NOT materialized as an `about*` edge on this path
-                # (a separate, pre-existing gap — #8653).
+                # #8653: `create_entity("event", ...)` also resolves it into
+                # topic-only aboutSubject/aboutObject edges via EntityLinked
+                # (never inferring actor or chosen option — #15676).
                 self._create_event(
                     content[:80],
                     str(ev.get("eventKind", "core:occurrence")).rsplit(":", 1)[-1],
@@ -71263,6 +71264,226 @@ class TortoiseSDK:
                 self._journal_entity_mutation(label, journal_id, "delete")
         return bool(total)
 
+    def _resolve_event_about_entities(
+        self, proj, raw_about, *, scope_denial=None,
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, dict]]]:
+        """Resolve an Event's ``about_entities`` to topic-only about* targets (#8653).
+
+        Resolution is RESOLVE-ONLY: a mention is a LINK, never a creation
+        (#3590 D1), so an unresolved name mints nothing and wires nothing.
+        Returns ``(resolved, idless_object_probes)`` where ``resolved`` is an
+        ordered, deduplicated list of ``(target_label, target_id, edge_type)``
+        triples restricted to ``Subject``/``Object`` (ONTOLOGY §3.2 forbids
+        Event→Event), and ``idless_object_probes`` are live-only
+        ``(where_clause, params)`` probes for legacy id-less ``:Object`` stubs.
+
+        Topic-only (#8653 / #15676): this NEVER infers selection
+        (``selectedIn``/``consideredIn``), agency (``performs``/
+        ``participatesIn``), or decision conclusion — it only names what the
+        Event is about.
+        """
+        from .entity_identity import (
+            attachment_target_ids,
+            name_key_space_same_entity,
+        )
+        from .projection import _writable_id
+
+        if isinstance(raw_about, str):
+            raw_items = [raw_about]
+        elif isinstance(raw_about, (list, tuple)):
+            raw_items = list(raw_about)
+        else:
+            return [], []
+        entries: list[str] = []
+        seen_entries: set[str] = set()
+        for item in raw_items:
+            if not isinstance(item, str):
+                continue
+            entry = item.strip()
+            if (not entry or not _writable_id(entry)
+                    or entry in seen_entries):
+                continue
+            seen_entries.add(entry)
+            entries.append(entry)
+        if not entries:
+            return [], []
+
+        use_record = (
+            scope_denial is not None
+            or self._has_unprojected_jsonl_writes()
+            or self._pg_record_scope() is not None
+        )
+        resolved: list[tuple[str, str, str]] = []
+        seen_resolved: set[tuple[str, str, str]] = set()
+        idless_object_probes: list[tuple[str, dict]] = []
+
+        def _add_rel(label: str, tid: str) -> None:
+            rel = "aboutSubject" if label == "Subject" else "aboutObject"
+            key = (label, tid, rel)
+            if key not in seen_resolved:
+                seen_resolved.add(key)
+                resolved.append(key)
+
+        def _collapse_ids(label: str, raw_ids) -> list[str]:
+            try:
+                return list(attachment_target_ids(proj.g, label, raw_ids))
+            except Exception:  # noqa: BLE001, RUF100
+                return [h for h in raw_ids if isinstance(h, str) and h]
+
+        subject_dead = list(_SUBJECT_TERMINAL_STATUSES)
+        object_dead = list(_OBJECT_TERMINAL_STATUSES)
+
+        for entry in entries:
+            # Step A — direct id lookup (Subject/Object only).
+            id_hits: list[dict] = []
+            if scope_denial is None:
+                id_hits = [
+                    h for h in proj._resolve_entity(entry, by_id=True)
+                    if h.get("label") in ("Subject", "Object")
+                ]
+            if not id_hits and use_record:
+                id_hits = [
+                    h for h in self._resolve_entity_in_record(entry)
+                    if h.get("label") in ("Subject", "Object")
+                ]
+            if id_hits:
+                for h in id_hits:
+                    tid = ((h.get("properties") or {}).get("id")
+                           or h.get("value"))
+                    if isinstance(tid, str) and tid:
+                        _add_rel(h["label"], tid)
+                continue
+            if _is_entity_id(entry):
+                # #3586: a handle-shaped unresolvable reference never falls
+                # through to name resolution or stubbing.
+                continue
+
+            matched = False
+            # Step B — live-graph name resolution (resolve-only; never mint).
+            if scope_denial is None:
+                # B1: exact live :Subject
+                rows = proj.g.query(
+                    "MATCH (s:Subject {name: $name}) "
+                    "WHERE NOT coalesce(s.status, '') IN $dead "
+                    "RETURN s.id",
+                    params={"name": entry, "dead": subject_dead},
+                ).result_set
+                holder_ids = [r[0] if r else None for r in rows]
+                for sid in _collapse_ids("Subject", holder_ids):
+                    _add_rel("Subject", sid)
+                    matched = True
+                if matched:
+                    continue
+                # B2: exact live :Object
+                rows = proj.g.query(
+                    "MATCH (o:Object {name: $name}) "
+                    "WHERE NOT coalesce(o.status, '') IN $dead "
+                    "RETURN o.id",
+                    params={"name": entry, "dead": object_dead},
+                ).result_set
+                holder_ids = [r[0] if r else None for r in rows]
+                for oid in _collapse_ids("Object", holder_ids):
+                    _add_rel("Object", oid)
+                    matched = True
+                if rows:
+                    if any(not (isinstance(h, str) and h)
+                           for h in holder_ids):
+                        idless_object_probes.append((
+                            "o.name = $name AND NOT coalesce(o.status, '') "
+                            "IN $dead",
+                            {"name": entry, "dead": object_dead}))
+                    continue
+                # B3: folded/alias live :Subject
+                s_space, s_params = name_key_space_same_entity("s", entry)
+                if s_space:
+                    rows = proj.g.query(
+                        f"MATCH (s:Subject) WHERE ({s_space}) "
+                        "AND NOT coalesce(s.status, '') IN $dead "
+                        "RETURN s.id",
+                        params={**s_params, "dead": subject_dead},
+                    ).result_set
+                    holder_ids = [r[0] if r else None for r in rows]
+                    for sid in _collapse_ids("Subject", holder_ids):
+                        _add_rel("Subject", sid)
+                        matched = True
+                    if matched:
+                        continue
+                # B4: folded/alias live :Object
+                o_space, o_params = name_key_space_same_entity("o", entry)
+                if o_space:
+                    rows = proj.g.query(
+                        f"MATCH (o:Object) WHERE ({o_space}) "
+                        "AND NOT coalesce(o.status, '') IN $dead "
+                        "RETURN o.id",
+                        params={**o_params, "dead": object_dead},
+                    ).result_set
+                    holder_ids = [r[0] if r else None for r in rows]
+                    for oid in _collapse_ids("Object", holder_ids):
+                        _add_rel("Object", oid)
+                        matched = True
+                    if rows:
+                        if any(not (isinstance(h, str) and h)
+                               for h in holder_ids):
+                            idless_object_probes.append((
+                                f"({o_space}) AND NOT coalesce(o.status, '') "
+                                "IN $dead",
+                                {**o_params, "dead": object_dead}))
+                        continue
+            # Step C — truth-store record fallback (only when B missed).
+            if use_record:
+                rec_sid = self._lookup_entity_id_by_name_in_record(
+                    "Subject", entry)
+                if rec_sid:
+                    _add_rel("Subject", rec_sid)
+                    continue
+                rec_oid = self._lookup_entity_id_by_name_in_record(
+                    "Object", entry)
+                if rec_oid:
+                    _add_rel("Object", rec_oid)
+                    continue
+            # Step D — unresolved: do nothing (never mint, never raise).
+        return resolved, idless_object_probes
+
+    def _wire_event_about_entities(
+        self, proj, eid: str, resolved, idless_object_probes, *,
+        scope_denial=None, skip_pairs: set[tuple[str, str]] | None = None,
+    ) -> None:
+        """Write resolved Event ``about_entities`` topic edges via EntityLinked (#8653).
+
+        Each resolved target goes through the shared journaled writer
+        (``session_link.link_entity``, or ``emit_entity_linked`` when the
+        published cache fold is denied) so the edge is live AND durable across
+        JSONL rebuild and Postgres ``public.relation`` projection.
+        """
+        from .session_link import emit_entity_linked, link_entity
+
+        skip = skip_pairs or set()
+        if scope_denial is None:
+            # §17.1: the EventRecorded record is already journaled by
+            # `_create_entity`; declare the live-edge writes that follow it.
+            with _live_write_scope("create_entity"):
+                for tlabel, tid, rel in resolved:
+                    if (rel, tid) in skip:
+                        continue
+                    link_entity(
+                        proj, "Event", eid, tid, edge_type=rel,
+                        target_label=tlabel, sdk=self)
+                for where_clause, where_params in idless_object_probes:
+                    proj.g.query(
+                        "MATCH (e:Event {id:$eid}), (o:Object) "
+                        f"WHERE ({where_clause}) "
+                        "AND (o.id IS NULL OR o.id = '') "
+                        "MERGE (e)-[:aboutObject]->(o)",
+                        params={"eid": eid, **where_params},
+                    )
+        else:
+            for tlabel, tid, rel in resolved:
+                if (rel, tid) in skip:
+                    continue
+                emit_entity_linked(
+                    self, source_label="Event", source_id=eid,
+                    target_id=tid, target_label=tlabel, edge_type=rel)
+
     def create_entity(self, type: str, name: str, *, is_episodic: bool | None = None,
                        _server_id: str | None = None, intent: str | None = None,
                        **props) -> dict:
@@ -71977,6 +72198,22 @@ class TortoiseSDK:
             # the same degrade ``EventAPI.add_event`` has always had, and it is
             # written down in ``entity_identity.resolve_fold_name`` and in the
             # `unfolded-mention` exemption.
+            # #8653: `about_entities` is the extracted Event's loose topic
+            # list. Resolve it BEFORE the fold (so a #2729 status fold that
+            # transitions one of the targets cannot hide the pre-fold carrier)
+            # and KEEP it in `props` (the #2729 status fold and the record's
+            # lifecycle reader consume it on EventRecorded). Resolution is
+            # resolve-only (never mints a stub, #3590 D1) and topic-only
+            # (never infers actor or selected option, #15676).
+            _raw_about_entities = props.get("about_entities")
+            if not _raw_about_entities:
+                _raw_about_entities = props.get("aboutEntities")
+            if _raw_about_entities:
+                (_about_entity_targets, _about_idless_probes
+                 ) = self._resolve_event_about_entities(
+                    proj, _raw_about_entities, scope_denial=_scope_denial)
+            else:
+                _about_entity_targets, _about_idless_probes = [], []
             node = self._create_entity("Event", eid, {
                 "eventId": eid, "name": name, "eventKind": eventKind,
                 "eventStatus": "pending", **props}, "EventRecorded",
@@ -71993,6 +72230,23 @@ class TortoiseSDK:
                         proj.wire_about_link(eid, _rel_or_link, _val)
                     else:
                         _wire_about_value(proj, eid, _val, _rel_or_link)
+            # #8653: wire resolved `about_entities` as topic-only
+            # aboutSubject/aboutObject edges, skipping any pair the explicit
+            # about* props above already wired (idempotent anyway, but this
+            # keeps one resolution per target).
+            if _about_entity_targets or _about_idless_probes:
+                _explicit_about_pairs = {
+                    (lk["rel"], tgt)
+                    for lk in about_links
+                    for tgt in (lk.get("targets") or ())
+                    if isinstance(lk.get("rel"), str)
+                    and isinstance(tgt, str)
+                }
+                self._wire_event_about_entities(
+                    proj, eid, _about_entity_targets, _about_idless_probes,
+                    scope_denial=_scope_denial,
+                    skip_pairs=_explicit_about_pairs,
+                )
         elif t == "document":
             documentKind = props.pop("documentKind", None)
             if not documentKind:
