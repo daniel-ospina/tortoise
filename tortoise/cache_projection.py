@@ -3436,14 +3436,29 @@ _LIFECYCLE_EVENTS_RPC_SAVEPOINT = "tortoise_lifecycle_events_rpc"
 
 
 def _is_lifecycle_rpc_missing_error(exc: BaseException) -> bool:
-    """True ONLY for PostgreSQL UndefinedFunction (42883) naming our lifecycle RPC.
+    """True ONLY for PostgreSQL UndefinedFunction (42883) on the outer RPC call
+    (i.e. migration `20261217030000_record_lifecycle_events_rls_rpc.sql` is not
+    yet applied to this database).
 
-    Never returns True for 42501 (missing tenant GUC or missing EXECUTE grant)
-    or any other failure — those must fail closed.
+    Never returns True for 42501 (missing tenant GUC or missing EXECUTE grant),
+    or for a 42883 raised INSIDE the function body — psycopg2 reports that with
+    a `CONTEXT: PL/pgSQL function ...` line and a message that does not name
+    the outer function as missing. Those must fail closed rather than silently
+    falling back to the non-indexed direct query.
     """
     if getattr(exc, "pgcode", None) != "42883":
         return False
-    return _LIFECYCLE_EVENTS_RPC_NAME in str(exc)
+    missing_name = f"{_LIFECYCLE_EVENTS_RPC_NAME}("
+    diag = getattr(exc, "diag", None)
+    if diag is not None:
+        if getattr(diag, "context", None):
+            return False
+        primary = getattr(diag, "message_primary", None) or ""
+        return missing_name in primary and "does not exist" in primary
+    text = str(exc)
+    if "CONTEXT:" in text or "PL/pgSQL function" in text:
+        return False
+    return missing_name in text and "does not exist" in text
 
 
 def _query_lifecycle_rows_via_rpc(

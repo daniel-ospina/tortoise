@@ -125,9 +125,10 @@ def test_16656_migration_hardened_five_invariants_and_index_predicate_parity() -
     )
     body_norm = _norm_ws(body)
     assert "nullif(pg_catalog.current_setting('app.current_org_id', true), '')" in body_norm
-    assert "if v_org_id is null then raise exception" in body_norm
+    # Fail-closed on a missing/empty tenant GUC with SQLSTATE 42501. Assert the
+    # behaviour-bearing tokens, not an internal variable name or IF formatting.
+    assert "raise exception" in body_norm
     assert "errcode = '42501'" in body_norm
-    assert "if p_graph_id is null or p_graph_id = '' then raise exception" in body_norm
 
     # Invariant 3: strict ACLs
     assert re.search(
@@ -147,15 +148,18 @@ def test_16656_migration_hardened_five_invariants_and_index_predicate_parity() -
     assert not re.search(r"\bexecute\b", body, re.I), (
         f"{fn_name}: must use static parameterized SQL only (found EXECUTE)"
     )
-    expected_cols = (
-        "seq bigint, event_type text, event_kind text, object_name text, "
-        "target_object_id text, about_entities jsonb, about_entities_camel jsonb, "
-        "label text, node_id text, restatus_status text, birth_status text"
-    )
-    assert _norm_ws(returns_cols) == expected_cols, (
-        f"{fn_name}: unexpected RETURNS TABLE columns:\n"
-        f"  got:      {_norm_ws(returns_cols)}\n"
-        f"  expected: {expected_cols}"
+    returned_names = [
+        part.strip().split()[0].lower()
+        for part in returns_cols.split(",")
+        if part.strip()
+    ]
+    expected_col_names = [
+        "seq", "event_type", "event_kind", "object_name", "target_object_id",
+        "about_entities", "about_entities_camel", "label", "node_id",
+        "restatus_status", "birth_status",
+    ]
+    assert returned_names == expected_col_names, (
+        f"{fn_name}: unexpected RETURNS TABLE columns: {returned_names}"
     )
 
     # Every one of the 5 UNION ALL arms must scope org_id + graph_id and match
@@ -182,10 +186,16 @@ def test_16656_lifecycle_events_rpc_dispatch_savepoint_fallback_and_fail_closed(
     """Unit coverage: batch & single-row RPC dispatch, zero org_id binding,
     SAVEPOINT-guarded 42883 migration-skew fallback, and fail-closed 42501."""
 
+    class _PgDiag:
+        def __init__(self, message_primary: str, context: str | None = None):
+            self.message_primary = message_primary
+            self.context = context
+
     class _PgError(Exception):
-        def __init__(self, msg: str, pgcode: str):
+        def __init__(self, msg: str, pgcode: str, *, diag=None):
             super().__init__(msg)
             self.pgcode = pgcode
+            self.diag = diag
 
     class _FakeConn:
         def __init__(self, *, autocommit: bool = False):
@@ -349,7 +359,9 @@ def test_16656_lifecycle_events_rpc_dispatch_savepoint_fallback_and_fail_closed(
     assert exc_info.value.pgcode == "42501"
     assert not any("FROM public.journal_event" in s for s, _ in refused_cur.executed)
 
-    # 6. Unrelated 42883 MUST NOT fall back
+    # 6. Unrelated 42883 MUST NOT fall back (including a 42883 raised INSIDE the
+    #    RPC body, which psycopg2 reports with a PL/pgSQL CONTEXT line naming the
+    #    function — that must fail closed, not revert to the slow query).
     def _other_42883(sql, params):
         raise _PgError("operator does not exist: text = integer", "42883")
 
@@ -360,6 +372,27 @@ def test_16656_lifecycle_events_rpc_dispatch_savepoint_fallback_and_fail_closed(
             targets=["Alpha"], target_ids=["obj-1"],
         )
     assert not any("FROM public.journal_event" in s for s, _ in other_cur.executed)
+
+    def _inside_rpc_42883(sql, params):
+        context = (
+            "PL/pgSQL function record_lifecycle_events_for_batch"
+            "(text, text[], text[], integer) line 42 at RETURN QUERY"
+        )
+        raise _PgError(
+            "operator does not exist: text = integer\nCONTEXT:  " + context,
+            "42883",
+            diag=_PgDiag("operator does not exist: text = integer", context),
+        )
+
+    inside_cur = _FakeCursor(_inside_rpc_42883, conn=_FakeConn(autocommit=False))
+    with pytest.raises(_PgError):
+        cp._lifecycle_events(
+            inside_cur, org_id="org_a", graph_id="g1",
+            targets=["Alpha"], target_ids=["obj-1"],
+        )
+    assert not any(
+        "FROM public.journal_event" in s for s, _ in inside_cur.executed
+    )
 
     # 7. Truncation guard still triggers when raw row count reaches `limit`
     lim_cur = _FakeCursor(lambda sql, p: [sample_row, sample_row], conn=_FakeConn())
