@@ -48,7 +48,9 @@ GRANT SELECT ON public.session_delivery_binding TO authenticated;
 GRANT ALL ON public.session_delivery_binding TO service_role;
 REVOKE ALL ON SEQUENCE public.session_delivery_binding_ordinal_seq
     FROM PUBLIC, anon, authenticated;
-GRANT USAGE, SELECT ON SEQUENCE public.session_delivery_binding_ordinal_seq TO service_role;
+-- record_backup restores with pg_restore --data-only, which replays the
+-- identity sequence's setval(); setval requires UPDATE, not only USAGE/SELECT.
+GRANT USAGE, SELECT, UPDATE ON SEQUENCE public.session_delivery_binding_ordinal_seq TO service_role;
 
 DO $$
 BEGIN
