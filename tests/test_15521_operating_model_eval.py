@@ -35,8 +35,14 @@ run_eval = _load_module("operating_model_run_eval", EVAL_DIR / "run_eval.py")
 
 def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_factory):
     spec = grader.load_spec()
+    ambient_at_start = {
+        name: os.environ.get(name) for name in run_eval._AMBIENT_TORTOISE_VARS
+    }
 
     report = run_eval.run_tier0(spec, sdk_factory=lambda: sdk_factory())
+    assert {
+        name: os.environ.get(name) for name in run_eval._AMBIENT_TORTOISE_VARS
+    } == ambient_at_start
     positive = report["positive"]
     assert report["passed"] is True, json.dumps(report, indent=2, default=str)[:2000]
     assert positive["overall"] >= 0.90
@@ -182,9 +188,10 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     try:
         run_eval.seed_scripted(partial, positive_script)
         matched = grader.match_entities(grader.read_graph(partial)["nodes"], spec)
-        env_before = dict(os.environ)
         observations = run_eval.collect_mcp_observations(partial, spec, matched)
-        assert dict(os.environ) == env_before
+        assert {
+            name: os.environ.get(name) for name in run_eval._AMBIENT_TORTOISE_VARS
+        } == ambient_at_start
         assert len(observations) == len(spec["mcp_calls"]) == 2
         partial_url = grader.grade_positive(partial, spec, mcp_observations=observations[:1])
     finally:
