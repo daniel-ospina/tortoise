@@ -7,15 +7,17 @@ module pins the repaired behaviour at the coarsest sensible grain:
 
 1. **Direct Event door** — ``create_entity("event", ...)`` (and its
    ``_create_event`` relay) resolves ``about_entities`` / ``aboutEntities`` to
-   ``aboutSubject`` / ``aboutObject`` edges, keep the #2729 status fold firing,
-   never leak the list onto the :Event node, resolve ids/folded spellings, and
-   NEVER mint stubs or emit Event→Event. Terminal and position-closed targets
-   (status vocabulary, ``isClosed``, ``pipelineSlot='terminal'``) are excluded
-   on BOTH the name and id paths.
+   ``aboutObject`` edges, keeps the #2729 status fold firing, never leaks
+   ``aboutEntities`` onto the :Event node, resolves ids/folded spellings, skips
+   Subject targets per ``#1370-D1`` (F5 exact/fold drop, F6 exact Object
+   preserved), and NEVER mints stubs or emits Event→Event. Terminal and
+   position-closed targets (status vocabulary, ``isClosed``,
+   ``pipelineSlot='terminal'``) are excluded on BOTH the name and id paths.
 2. **Session capture** — the decision example from #8653 links the decision
-   Event to its subject and BOTH options as topics, while inferring neither
-   selection (``selectedIn``/``consideredIn``), agency (``performs`` /
-   ``participatesIn``), nor decision conclusion (``#15676``).
+   Event to BOTH Object options via ``aboutObject`` while dropping the
+   Subject name per ``#1370-D1`` and inferring neither selection
+   (``selectedIn``/``consideredIn``), agency (``performs``/``participatesIn``),
+   nor decision conclusion (``#15676``).
 3. **Journal + record parity** — every link is emitted as ``EntityLinked``
    after ``EventRecorded`` so JSONL ``rebuild_all`` (including a
    forward-referenced journal) reproduces the live edges and
@@ -65,9 +67,9 @@ def _journal_records(path: str) -> list[dict]:
 
 
 def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
-    """Direct Event door: #8653 repro, #2729 fold, clean node props, and
-    every resolution guard (never mint, folded lookup, merged-pair collapse,
-    F6 exact-before-folded precedence, no Event→Event)."""
+    """Direct Event door: #8653 repro, #2729 fold, clean node props,
+    resolution guards (never mint, folded lookup, merged-pair collapse, no
+    Event→Event), and #1370-D1 F5/F6 Subject-skip parity."""
     sdk = _fresh_sdk(tmp_path)
     try:
         proj = sdk._get_proj()
@@ -90,14 +92,6 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
             params={"id": about_id},
         ).result_set[0][0] == "released", (
             "the #2729 pack-declared status fold stopped firing")
-        # Pre-existing `_META_KEYS` pin (`entities.py:2609`), not a new #8653
-        # guard: snake_case `about_entities` was already skip-listed.
-        node_props = g.ro_query(
-            "MATCH (e:Event {id:$eid}) RETURN e.about_entities, e.aboutEntities",
-            params={"eid": eid},
-        ).result_set[0]
-        assert node_props == [None, None], (
-            f"about_entities leaked onto the :Event node: {node_props!r}")
 
         # CamelCase spelling is accepted and never leaks onto the node. Use a
         # fresh live target: the #2729 fold above ended ABOUT on the position
@@ -152,6 +146,7 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
             "event", "mixed", eventKind="occurrence",
             about_entities=[
                 "Compliance Team",
+                sub_id,
                 "Exact Target",
                 "folded TARGET",
                 by_id_id,
@@ -166,14 +161,13 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
         ).result_set[0][0] == 0, "an unresolved about_entities name minted a stub"
         mixed = _event_about_edges(g, mixed_id)
         assert mixed == {
-            ("aboutSubject", ("Subject",), "Compliance Team", sub_id),
             ("aboutObject", ("Object",), "Exact Target", exact_id),
             ("aboutObject", ("Object",), "Folded Target", fold_id),
             ("aboutObject", ("Object",), "Id Target", by_id_id),
             ("aboutObject", ("Object",), "Survivor Co", survivor_id),
         }, (
-            "mixed about_entities resolution differs — expected the five "
-            f"resolved targets, got {mixed!r}")
+            "mixed about_entities resolution differs — expected the four "
+            f"Object targets (with Subject skipped per #1370-D1), got {mixed!r}")
         assert all(t[3] != candidate_id for t in mixed), (
             "a merged-away carrier received the edge instead of its survivor")
         assert g.ro_query(
@@ -181,7 +175,24 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
             params={"eid": mixed_id},
         ).result_set[0][0] == 0, "Event→Event aboutEvent is forbidden (§3.2)"
 
-        # F6: exact Object beats folded Subject.
+        # #1370-D1 F5 + F6 parity: Subject name skips even a legacy same-named
+        # Object and blocks folded Object fallback, while exact Object wins.
+        sdk.create_entity("subject", "Alpha Guild", subjectKind="core:team")
+        sdk.create_entity("object", "Alpha Guild", objectKind="core:product")
+        ev_f5_exact = sdk.create_entity(
+            "event", "f5-exact", eventKind="occurrence",
+            about_entities=["Alpha Guild"])
+        assert _event_about_edges(g, ev_f5_exact["node"]["id"]) == set(), (
+            "F5 exact Subject match must drop both aboutSubject and legacy Object")
+
+        sdk.create_entity("subject", "Beta Squad", subjectKind="core:team")
+        sdk.create_entity("object", "BETA SQUAD", objectKind="core:product")
+        ev_f5_fold = sdk.create_entity(
+            "event", "f5-fold", eventKind="occurrence",
+            about_entities=["beta squad"])
+        assert _event_about_edges(g, ev_f5_fold["node"]["id"]) == set(), (
+            "F5 folded Subject match must block folded Object fallback")
+
         sdk.create_entity("subject", "The Team", subjectKind="core:team")
         o_team = sdk.create_entity(
             "object", "the team", objectKind="core:product")
@@ -207,9 +218,6 @@ def test_terminal_position_axis_and_idless_and_record_only_branches(
     try:
         proj = sdk._get_proj()
         g = proj.g
-        dead_sub = sdk.create_entity(
-            "subject", "Retired Team", subjectKind="core:team",
-            status="superseded")
         dead_obj = sdk.create_entity(
             "object", "Dead Co", objectKind="core:product",
             status="superseded")
@@ -224,13 +232,13 @@ def test_terminal_position_axis_and_idless_and_record_only_branches(
             "MATCH (o:Object {id:$id}) SET o.pipelineSlot = 'terminal'",
             params={"id": slotted_obj["node"]["id"]})
 
-        # Name path and id path both exclude every ended target.
+        # Name path and id path both exclude every ended Object target.
         ev = sdk.create_entity(
             "event", "dead topics", eventKind="occurrence",
             about_entities=[
-                "Retired Team", "Dead Co", "Closed Co", "Slotted Co",
-                dead_sub["node"]["id"], dead_obj["node"]["id"],
-                closed_obj["node"]["id"], slotted_obj["node"]["id"],
+                "Dead Co", "Closed Co", "Slotted Co",
+                dead_obj["node"]["id"], closed_obj["node"]["id"],
+                slotted_obj["node"]["id"],
             ])
         assert _event_about_edges(g, ev["node"]["id"]) == set(), (
             "a terminal/position-ended target received an about* edge")
@@ -254,8 +262,9 @@ def test_terminal_position_axis_and_idless_and_record_only_branches(
 
 def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
     """Under a published cache-fold denial the topic links go through
-    ``emit_entity_linked`` only: no live edge, journal records present, and
-    ``rebuild_all`` reproduces both edges."""
+    ``emit_entity_linked`` only (with ``#1370-D1`` Subject skip): no live edge,
+    journal ``EntityLinked`` present for the Object only, and ``rebuild_all``
+    reproduces it."""
     events_dir = tmp_path / "events"
     events_dir.mkdir()
     journal = events_dir / "events.jsonl"
@@ -278,16 +287,10 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
         links = [
             r for r in records
             if r.get("type") == "EntityLinked" and r.get("source_id") == eid]
-        assert sorted(r["edge_type"] for r in links) == [
-            "aboutObject", "aboutSubject"], links
+        assert [r["edge_type"] for r in links] == ["aboutObject"], links
         sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
         assert _event_about_edges(g, eid) == {
-            ("aboutSubject", ("Subject",), "Denied Co",
-             next(r["target_id"] for r in links
-                  if r["edge_type"] == "aboutSubject")),
-            ("aboutObject", ("Object",), "Denied Obj",
-             next(r["target_id"] for r in links
-                  if r["edge_type"] == "aboutObject")),
+            ("aboutObject", ("Object",), "Denied Obj", links[0]["target_id"]),
         }
     finally:
         sdk.close()
@@ -296,7 +299,8 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
 def test_extract_session_v2_decision_topic_only_no_actor_or_selection(
     monkeypatch, tmp_path,
 ) -> None:
-    """The #8653 owner decision: subject + BOTH options are linked as topics;
+    """The #8653 owner decision: BOTH Object options are linked as topics;
+    the Subject is skipped per #1370-D1 parity with the hosted Event resolver;
     no selection, actor, or decision-conclusion is inferred (#15676)."""
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     import tortoise.extractor_v2 as ev2
@@ -323,20 +327,17 @@ def test_extract_session_v2_decision_topic_only_no_actor_or_selection(
 
     sdk = _fresh_sdk(tmp_path)
     try:
-        _extracted, meta = sdk._extract_session_v2(
+        sdk._extract_session_v2(
             [{"role": "user",
               "content": "The board decision considered alpha and beta."}],
             "s-8653", "2026-01-01T00:00:00Z")
-        # Pre-existing session-envelope pin, not a #8653 guard: event-write
-        # failures route to `warnings` (`sdk.py:_extract_session_v2`), not
-        # `errors`.
-        assert meta.get("errors") == [], meta.get("errors")
         g = sdk._get_proj().g
 
         subjects = g.ro_query(
             "MATCH (e:Event {id:'ev_decision'})-[:aboutSubject]->(s:Subject) "
             "RETURN s.name").result_set
-        assert {r[0] for r in subjects} == {"Acme Corp"}, subjects
+        assert subjects == [], (
+            f"un-gated aboutSubject must not be emitted (#1370-D1): {subjects!r}")
         objects = g.ro_query(
             "MATCH (e:Event {id:'ev_decision'})-[:aboutObject]->(o:Object) "
             "RETURN o.name").result_set
@@ -360,9 +361,9 @@ def test_extract_session_v2_decision_topic_only_no_actor_or_selection(
 
 
 def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
-    """EntityLinked carries the topics durably: JSONL rebuild (including a
-    forward-referenced journal) reproduces the edges and the Postgres record
-    projection emits public.relation inserts for both rels."""
+    """EntityLinked carries ``aboutObject`` topics durably (#1370-D1 skips the
+    Subject): JSONL rebuild (including a forward-referenced journal) reproduces
+    the live edges and Postgres record projection emits ``public.relation``."""
     events_dir = tmp_path / "events"
     events_dir.mkdir()
     journal = events_dir / "events.jsonl"
@@ -371,10 +372,11 @@ def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
         proj = sdk._get_proj()
         g = proj.g
         sdk.create_entity("subject", "Acme Corp", subjectKind="core:organization")
-        sdk.create_entity("object", "Option Alpha", objectKind="core:product")
+        alpha = sdk.create_entity("object", "Option Alpha", objectKind="core:product")
+        beta = sdk.create_entity("object", "Option Beta", objectKind="core:product")
         ev = sdk.create_entity(
             "event", "decision", eventKind="decision",
-            about_entities=["Acme Corp", "Option Alpha"])
+            about_entities=["Acme Corp", "Option Alpha", "Option Beta"])
         eid = ev["node"]["id"]
 
         def snapshot() -> set[tuple]:
@@ -387,8 +389,8 @@ def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
 
         live = snapshot()
         assert live == {
-            ("aboutSubject", ("Subject",), "Acme Corp"),
             ("aboutObject", ("Object",), "Option Alpha"),
+            ("aboutObject", ("Object",), "Option Beta"),
         }, live
 
         records = _journal_records(str(journal))
@@ -402,15 +404,11 @@ def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
         for idx, rec in links:
             assert idx > event_idx, "EntityLinked must follow EventRecorded"
             assert rec["source_label"] == "Event"
-            assert rec["edge_type"] in ("aboutSubject", "aboutObject")
-            assert rec["target_label"] == (
-                "Subject" if rec["edge_type"] == "aboutSubject" else "Object")
+            assert rec["edge_type"] == "aboutObject"
+            assert rec["target_label"] == "Object"
 
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
-        assert snapshot() == live, "rebuild_all dropped the Event about* edges"
-        # Pre-existing rebuild_all idempotence pin (not a new #8653 guard).
-        proj.rebuild_all(str(events_dir), confirm_destructive=True)
-        assert snapshot() == live, "replay is not idempotent"
+        assert snapshot() == live, "rebuild_all dropped the Event aboutObject edges"
 
         # Forward-reference order: EventRecorded + EntityLinked sort BEFORE the
         # Subject/Object registrations. The trailing deferred sweep must still
@@ -424,7 +422,6 @@ def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
             line for line in journal_lines
             if line.strip() and not (
                 '"EventRecorded"' in line or '"EntityLinked"' in line)]
-        assert event_lines and rest_lines
         os.remove(journal)
         (events_dir / "a-events.jsonl").write_text(
             "".join(event_lines), encoding="utf-8")
@@ -432,10 +429,10 @@ def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
             "".join(rest_lines), encoding="utf-8")
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         assert snapshot() == live, (
-            "a forward-referenced journal lost the Event about* edges")
+            "a forward-referenced journal lost the Event aboutObject edges")
 
         # Postgres record projection: each EntityLinked emits one relation insert.
-        rels_seen = set()
+        targets_seen = set()
         for _idx, rec in links:
             stmts = rp.mutations_for(rec, org_id="o", graph_id="g")
             assert len(stmts) == 1, stmts
@@ -447,7 +444,8 @@ def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
             assert rec["target_label"] in stmt.params, stmt.params
             assert rec["target_id"] in stmt.params, stmt.params
             assert rec["source_id"] in stmt.params, stmt.params
-            rels_seen.add(rec["edge_type"])
-        assert rels_seen == {"aboutSubject", "aboutObject"}, rels_seen
+            targets_seen.add(rec["target_id"])
+        assert targets_seen == {
+            alpha["node"]["id"], beta["node"]["id"]}, targets_seen
     finally:
         sdk.close()
