@@ -232,7 +232,10 @@ def test_backing_failure_declines_and_names_the_repair(caplog):
             assert _wait_until(lambda: q.stats()["failed"] == 1)
         stats = q.stats()
         assert stats["completed"] == 0
-        assert "backing exploded" in (stats["last_error"] or "")
+        # `/health` publishes `last_error` unauthenticated: exception TYPE only,
+        # while `on_decline` (in-process) still carries the detail.
+        assert "RuntimeError" in (stats["last_error"] or "")
+        assert "backing exploded" not in (stats["last_error"] or "")
         assert any("backing exploded" in d for d in declines), declines
         # The worker's own decline emits the latched repair hint (no manual
         # `_note_repair_hint` call): an ACCEPTED item that fails is vectorless.
@@ -944,6 +947,13 @@ def test_http_server_round_trip_through_real_encode_texts(monkeypatch):
 def test_http_server_fail_closed_arms():
     with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2,
                          token="secret", max_batch=2) as server:
+        big = json.dumps({"model": "test-model",
+                          "texts": ["x" * 4000]}).encode("utf-8")
+        status, body = _post_embed(server, None, token="wrong", raw=big)
+        assert status == 401, body
+        status, body = _post_embed(server, None, token="secret",
+                                   raw=b"{" + b" " * 4000)
+        assert status == 400, body
         status, body = _post_embed(server, {"model": "test-model",
                                             "texts": ["a"]})
         assert status == 401, body
@@ -951,9 +961,9 @@ def test_http_server_fail_closed_arms():
                                              "texts": ["a"]}, token="wrong")
         assert status == 401, body
         status, body = _post_embed(server, {"model": "test-model",
-                                             "texts": ["a"]}, token="secret")
+                                            "texts": ["a"]},
+                                   token="secret")
         assert status == 200 and body["vectors"] == [[1.0, 97.0]], body
-
         status, body = _post_embed(server, None, token="secret",
                                    raw=b"{not json")
         assert status == 400, body
@@ -977,7 +987,20 @@ def test_http_server_fail_closed_arms():
                                              "texts": ["a"]},
                                    token="secret")
         assert status == 500, body
-        assert server.state.snapshot()["errors"] == 7
+        assert server.state.snapshot()["errors"] == 9
+
+
+def test_http_server_over_cap_body_answers_400_not_broken_pipe(monkeypatch):
+    """A body over MAX_BODY_BYTES is answered with the documented 400 even
+    though the client has already uploaded it (drain before close, no RST)."""
+    from tortoise import embed_http_server as ehs
+
+    monkeypatch.setattr(ehs, "MAX_BODY_BYTES", 4096)
+    with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2,
+                         token="secret") as server:
+        status, body = _post_embed(server, None, token="secret",
+                                   raw=b"x" * 8192)
+        assert status == 400, body
 
 
 def test_http_server_non_ascii_bearer_token_answers_401():

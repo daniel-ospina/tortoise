@@ -467,8 +467,13 @@ class WriteEmbedQueue:
             rows = self._embed(item.texts)
         except BaseException as exc:
             reason = f"encode raised {type(exc).__name__}: {exc}"
+            # `last_error` is published on the UNAUTHENTICATED `/health` (via
+            # `write_lane.async_queue.last_error`): keep raw exception text in
+            # the log/decline reason, publish the exception TYPE only.
             self._record_decline(item, reason, error=True,
-                                 hint_key="encode_raised")
+                                 hint_key="encode_raised",
+                                 public_reason=(
+                                     f"encode raised {type(exc).__name__}"))
             return
         if rows is None:
             self._record_decline(
@@ -483,7 +488,10 @@ class WriteEmbedQueue:
                 item,
                 f"encode result could not be normalised: "
                 f"{type(exc).__name__}: {exc}",
-                error=True, hint_key="encode_result_fault")
+                error=True, hint_key="encode_result_fault",
+                public_reason=(
+                    "encode result could not be normalised: "
+                    f"{type(exc).__name__}"))
             return
         if row_count != len(item.texts):
             self._record_decline(
@@ -506,7 +514,9 @@ class WriteEmbedQueue:
             self._record_decline(
                 item,
                 f"on_vectors raised {type(exc).__name__}: {exc}",
-                error=True, hint_key="callback_failed")
+                error=True, hint_key="callback_failed",
+                public_reason=(
+                    f"on_vectors raised {type(exc).__name__}"))
             return
         with self._cond:
             self._completed += 1
@@ -515,13 +525,14 @@ class WriteEmbedQueue:
                         error: bool = False,
                         count_dropped: bool = False,
                         hint_key: str | None = None,
-                        hint: bool = True) -> None:
+                        hint: bool = True,
+                        public_reason: str | None = None) -> None:
         with self._cond:
             if error:
                 self._failed += 1
             elif count_dropped:
                 self._dropped_full += 1
-            self._last_error = reason[:400]
+            self._last_error = (public_reason or reason)[:400]
         # ⛔ NOT `_note_vectorless_write` / `_note_embed_skip`: those channels
         # are documented as single-writer (`embeddings.encode_for_row`'s BOUNDED
         # decline only, with an `await_write_ready_reason` value) and explicitly

@@ -242,6 +242,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _drain_request_body(self) -> None:
+        """Consume an uploaded body BEFORE answering an early error.
+
+        `finish()` closes the socket, and the kernel RSTs a connection closed
+        with unread data in its receive buffer — so a client uploading a legal
+        body never reads the 400/401/503 answer and reports a transport error
+        instead (indistinguishable from an unreachable endpoint). Drain up to
+        twice the documented body cap: bounded work, and the whole-request
+        deadline still bounds a slow upload.
+        """
+        try:
+            length = int(self.headers.get("content-length", "0") or "0")
+        except (TypeError, ValueError):
+            return
+        if length <= 0:
+            return
+        remaining = min(length, 2 * MAX_BODY_BYTES)
+        while remaining > 0:
+            try:
+                chunk = self.rfile.read(min(65536, remaining))
+            except Exception:
+                return
+            if not chunk:
+                return
+            remaining -= len(chunk)
+
     def _authorized(self) -> bool:
         token = self._state.token
         if not token:
@@ -276,16 +302,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
         if path != "/embed":
+            self._drain_request_body()
             self._send_json(404, {"error": "not found"})
             return
         state = self._state
         state.note_request()
         if not self._authorized():
+            self._drain_request_body()
             state.note_error("unauthorized")
             self._send_json(401, {"error": "unauthorized"},
                             headers={"WWW-Authenticate": "Bearer"})
             return
         if not state.ready:
+            self._drain_request_body()
             state.note_error("encoder not ready")
             self._send_json(503, {"error": "encoder not ready",
                                   "status": "cold"})
@@ -295,6 +324,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if length <= 0 or length > MAX_BODY_BYTES:
+            self._drain_request_body()
             state.note_error("invalid content-length")
             self._send_json(400, {"error": "invalid body length"})
             return
