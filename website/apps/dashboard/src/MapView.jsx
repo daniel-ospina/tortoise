@@ -615,6 +615,15 @@ export function MapView({
           setCascade(null)
           setDecisionGraph(null)
         }
+      } else if (nextLoggedNotesCount > 0) {
+        // A graph whose only decisions are 0-option logged notes lands on the
+        // Decisions lens so the honest empty state ("No decisions with compared
+        // options yet" + "View N logged notes") renders instead of a blank canvas.
+        setMode('decision')
+        setCascade(null)
+        setDecisionGraph(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
       } else if (Number(bpRes?.total_entities || 0) > 0) {
         await loadModelDetail(bpRes, { autoSelected: true })
       } else {

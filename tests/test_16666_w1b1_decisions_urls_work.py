@@ -173,6 +173,12 @@ def test_work_cascade_lazy_expansion_focus_bar_and_goal_state_independence(sdk_f
         dec_focus = sdk.create_entity("event", "Approve canary vendor", eventKind="decision")["node"]["id"]
         sdk.link_entities("consideredIn", epic_done, dec_focus)
         sdk.link_entities("related", dec_focus, prod_core)
+        # A Decision Event addressing the Goal is NOT an execution item: it must not
+        # appear as a Work Cascade child or inflate work_progress/child_count.
+        dec_addressing_goal = sdk.create_entity(
+            "event", "Pause risky deploy window", eventKind="decision"
+        )["node"]["id"]
+        sdk.link_entities("addresses", dec_addressing_goal, goal_active, direction="->")
 
         # Verify read-only ro_query enforcement: every Work Cascade read goes through
         # ro_query and carries no write clause.
@@ -219,6 +225,8 @@ def test_work_cascade_lazy_expansion_focus_bar_and_goal_state_independence(sdk_f
         assert [i["id"] for i in goal_kids_active["items"]] == [epic_done]
         goal_kids_with_done = work_cascade_projection(sdk, parent_id=goal_active, lifecycle="include_completed")
         assert {i["id"] for i in goal_kids_with_done["items"]} == {epic_done, task_done_1}
+        assert dec_addressing_goal not in {i["id"] for i in goal_kids_with_done["items"]}
+        assert goal_kids_with_done["parent"]["work_progress"] == {"done": 1, "active": 1, "draft": 0, "total": 2}
         done_row = next(i for i in goal_kids_with_done["items"] if i["id"] == task_done_1)
         assert done_row["is_done"] is True
         assert done_row["lifecycle_badge"] == "Done"

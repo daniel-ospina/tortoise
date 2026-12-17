@@ -1247,4 +1247,36 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: 'Decision overview node' })).toBeTruthy())
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('include_logged_notes=true'))).toBe(true)
   })
+
+  test('lands on the Decisions empty state instead of a blank canvas when a graph has only 0-option logged notes', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [],
+          structured_count: 0,
+          logged_notes_count: 1,
+          include_logged_notes: false,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-notes-only"
+        graphs={[{ graph_id: 'g-notes', name: 'Notes Graph', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText(/No decisions with compared options yet/i)).toBeTruthy())
+    expect(screen.getByText(/This graph has 1 logged note/i)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /View 1 logged note/i })).toBeTruthy()
+  })
 })

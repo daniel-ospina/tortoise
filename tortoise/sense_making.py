@@ -4972,6 +4972,34 @@ def _work_kinds_for_registry(registry: Any) -> set[str]:
     return kinds
 
 
+def _work_cascade_child_kinds(registry: Any) -> frozenset[str]:
+    """Lower-cased kinds admissible as Work Cascade children.
+
+    Work kinds plus the pivot root kinds (goals, features/capabilities). A linked
+    non-work node (e.g. a Decision Event that ``addresses`` a Goal) is not an
+    execution item: it must not appear as a Work child, inflate ``work_progress``
+    or ``child_count``. The unlinked tray already restricts to work kinds, so this
+    keeps both halves consistent.
+    """
+    kinds = set(_work_kinds_for_registry(registry))
+    kinds |= _expand_filter_kinds(
+        registry,
+        ("goal", "product-strategy:feature", "product-strategy:capability"),
+        _FALLBACK_FEATURE_KINDS | frozenset({"goal", "core:goal"}),
+    )
+    if registry is not None:
+        with contextlib.suppress(Exception):
+            kinds |= set(registry.read_filter_kinds("goal"))
+    return frozenset(str(k).strip().lower() for k in kinds if isinstance(k, str) and k.strip())
+
+
+def _kind_admitted(kind: str | None, allowed_lower: frozenset[str]) -> bool:
+    if not isinstance(kind, str) or not kind.strip():
+        return False
+    low = kind.strip().lower()
+    return low in allowed_lower or low.split(":", 1)[-1] in allowed_lower
+
+
 def _work_hierarchy_predicates(
     registry: Any,
     *,
@@ -4994,6 +5022,7 @@ def _batch_work_children(
     structural_in: set[str],
     registry: Any = None,
     visibility: ReadVisibilityPolicy | None = None,
+    allowed_kinds: frozenset[str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Batch-fetch 1-level structural children for ``parent_ids`` via ``ro_query``."""
     ids = [pid for pid in dict.fromkeys(parent_ids) if isinstance(pid, str) and pid]
@@ -5009,6 +5038,10 @@ def _batch_work_children(
             return
         props_dict = dict(cprops or {})
         if is_operator_node(props_dict) or _is_work_retracted(props_dict):
+            return
+        if allowed_kinds is not None and not _kind_admitted(
+            _raw_kind_of(props_dict, list(clbls or [])), allowed_kinds
+        ):
             return
         seen_pairs.add((pid, cid))
         by_parent.setdefault(pid, []).append({
@@ -5219,6 +5252,7 @@ def work_cascade_projection(
         lifecycle, include_drafts=include_drafts, include_completed=include_completed
     )
     structural_out, structural_in = _work_hierarchy_predicates(registry, group_by=clean_group)
+    allowed_child_kinds = _work_cascade_child_kinds(registry)
     focus_allowed = _focus_filter_allowed_ids(
         g, product=product, segment=segment, owner=owner, visibility=visibility
     )
@@ -5249,6 +5283,7 @@ def work_cascade_projection(
             structural_in=structural_in,
             registry=registry,
             visibility=visibility,
+            allowed_kinds=allowed_child_kinds,
         ).get(canonical_pid, [])
 
         parent_matches_focus = focus_allowed is None or canonical_pid in focus_allowed
@@ -5278,6 +5313,7 @@ def work_cascade_projection(
             structural_in=structural_in,
             registry=registry,
             visibility=visibility,
+            allowed_kinds=allowed_child_kinds,
         )
         owners_map = _collect_owners_for_entities(
             g,
@@ -5394,6 +5430,7 @@ def work_cascade_projection(
         structural_in=structural_in,
         registry=registry,
         visibility=visibility,
+        allowed_kinds=allowed_child_kinds,
     )
 
     linked_to_root_ids: set[str] = set()
@@ -5459,6 +5496,7 @@ def work_cascade_projection(
         structural_in=structural_in,
         registry=registry,
         visibility=visibility,
+        allowed_kinds=allowed_child_kinds,
     )
     nested_work_ids: set[str] = set()
     for children in work_children_map.values():
