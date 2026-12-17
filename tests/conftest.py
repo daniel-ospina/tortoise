@@ -1218,6 +1218,24 @@ def _capture_consent_default_on(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _mcp_capture_consent_default_on():
+    """#8547: mirror the suite-wide consent grant for the SERVER-side MCP door.
+
+    The MCP capture tool now requires the client-carried consent assertion
+    (``X-Tortoise-Capture``), bound per request by the HTTP middleware. Tests
+    that call the tool function directly have no HTTP request, so the suite
+    default binds the consented answer; the decline tests in
+    ``tests/test_capture_consent.py`` opt back out explicitly (the fixture is a
+    dependency there, so ordering is deterministic). The PRODUCT default stays
+    fail-closed (an unbound request context is DECLINED).
+    """
+    from tortoise.capture_consent import use_request_capture_consent
+
+    with use_request_capture_consent(True):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_ambient_dispatch_escalate(monkeypatch):
     """`#15629`: the escalate rung is PRODUCT-default-ON and TEST-default-OFF.
 

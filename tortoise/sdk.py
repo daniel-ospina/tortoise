@@ -25915,6 +25915,31 @@ class TortoiseSDK:
         """
         from datetime import datetime, timezone
 
+        # #8547: this client-side capture body egresses each turn to the
+        # configured BYOK extractor provider (and writes the graph). The
+        # consent switch IS readable here — unlike the server-executed MCP
+        # door — so the capture fails closed before any extraction or egress.
+        # #4282 deleted the public ``capture_session`` name; the surviving
+        # public caller is ``ingest_knowledge(conversation=...)``.
+        from tortoise.capture_consent import capture_declined_reason
+
+        _consent_declined = capture_declined_reason()
+        if _consent_declined is not None:
+            return {
+                "session_id": session_id,
+                "turns": 0,
+                "extracted": 0,
+                "points": [],
+                "extraction_mode": "empty",
+                "ok": False,
+                "errors": [_consent_declined],
+                "diagnostics": [_consent_declined],
+                "stats": {},
+                "warnings": [],
+                "capture_redactions": 0,
+                "filing": _capture_filing_block(None, session_id, [], {}),
+            }
+
         # #9599: the same door rule as ``commit_session``'s, in the SAME ORDER —
         # the caller's RAW argument is diagnosed first, then the mint — so the
         # two doors cannot disagree about any input shape (a review finding: an

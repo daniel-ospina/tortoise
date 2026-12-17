@@ -26,13 +26,18 @@ import pytest
 from tests._signal_hygiene import harness_safe_sigalrm
 from tortoise.__main__ import main
 from tortoise.capture_consent import (
+    CAPTURE_CONSENT_HEADER,
     CAPTURE_DECLINED_HINT,
+    CAPTURE_MCP_CONSENT_HINT,
     CAPTURE_OPT_IN_ENV,
     capture_consent_enabled,
+    capture_consent_from_headers,
     capture_declined_reason,
     capture_notice_path,
     capture_notice_shown_path,
     pending_capture_notice,
+    set_request_capture_consent,
+    use_request_capture_consent,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +49,8 @@ GLOBAL_CFG = {
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path, _capture_consent_default_on):
+def _isolated(monkeypatch, tmp_path, _capture_consent_default_on,
+              _mcp_capture_consent_default_on):
     """Never read the developer's real ~/.tortoise credentials, cwd config, or
     an ambient capture opt-in (a stray TORTOISE_CAPTURE in the shell would
     silently flip the negative tests).
@@ -60,6 +66,9 @@ def _isolated(monkeypatch, tmp_path, _capture_consent_default_on):
     monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_API_URL", raising=False)
     monkeypatch.delenv(CAPTURE_OPT_IN_ENV, raising=False)
+    # The MCP request-consent ContextVar is granted suite-wide too; this file
+    # is the decline matrix, so opt it back out explicitly (#8547).
+    set_request_capture_consent(False)
     monkeypatch.chdir(tmp_path)
 
 
@@ -483,16 +492,14 @@ def test_install_probe_is_not_capture_gated(tmp_path):
     assert urlopen.called
 
 
-# ── #3662: the SDK client TRANSMISSION path is consent-gated ──────────────
-# The defect this pins: #3615's confirmed problem statement said "no in-repo
-# path requires an explicit non-credential opt-in", but `TortoiseSDK`'s
-# `_post_commit` (POST `/v1/sessions/commit`) shipped session-derived content
-# with no consent check — the in-repo, CLIENT-side transmission primitive
-# the predicate did not reach. The hosted MCP tool
-# (`mcp_server.tortoise_session_capture`) is deliberately NOT gated here: it
-# executes server-side, so the client host's `TORTOISE_CAPTURE` is unreadable
-# there (its gate is the server policy `session_recording`, #1927). See the
-# consumer inventory in `tortoise/capture_consent.py`.
+# ── #3662 / #8547: the SDK transmission + MCP capture doors are gated ──────
+# #3662 gated `TortoiseSDK`'s client transmission primitive `_post_commit`
+# (POST `/v1/sessions/commit`). #8547 closes the two residuals: the hosted MCP
+# capture tool (`mcp_server.tortoise_session_capture`) requires the client
+# host's affirmative consent header `X-Tortoise-Capture: 1` (the server cannot
+# read the client's `TORTOISE_CAPTURE`), and the client-side SDK capture body
+# (`_capture_session`, reachable through `ingest_knowledge(conversation=...)`)
+# fails closed on `capture_declined_reason()` before any provider egress.
 
 
 def test_capture_declined_reason_is_none_when_opted_in(monkeypatch):
@@ -560,3 +567,82 @@ def test_sdk_post_commit_transmits_when_consented(monkeypatch):
     assert out == {"duplicate": False}
     assert calls == ["http://unused.example/v1/sessions/commit"], calls
 
+
+
+# ── #8547: MCP capture consent header + SDK capture egress gate ────────────
+
+def test_mcp_capture_consent_header_is_the_one_client_carried_signal():
+    """The MCP door runs server-side, so the client host's affirmative consent
+    must travel in the request. Only an explicit truthy header clears it —
+    an absent, blank or falsy header is DECLINED (fail closed)."""
+    for value in ("1", "true", "TRUE", "yes", "on", " 1 "):
+        assert capture_consent_from_headers({CAPTURE_CONSENT_HEADER: value}), value
+        assert capture_consent_from_headers(
+            {CAPTURE_CONSENT_HEADER.lower(): value}), value
+    for headers in (
+        {},
+        None,
+        {CAPTURE_CONSENT_HEADER: ""},
+        {CAPTURE_CONSENT_HEADER: "0"},
+        {CAPTURE_CONSENT_HEADER: "false"},
+        {CAPTURE_CONSENT_HEADER: "maybe"},
+        {"Authorization": "Bearer tt_key"},
+    ):
+        assert capture_consent_from_headers(headers) is False, headers
+
+
+def test_mcp_capture_gate_refuses_unbound_or_declined_and_clears_on_yes():
+    from tortoise.capture_consent import mcp_capture_declined_reason
+
+    with use_request_capture_consent(None):
+        assert mcp_capture_declined_reason() == CAPTURE_MCP_CONSENT_HINT
+    with use_request_capture_consent(False):
+        assert mcp_capture_declined_reason() == CAPTURE_MCP_CONSENT_HINT
+    with use_request_capture_consent(True):
+        assert mcp_capture_declined_reason() is None
+
+
+def test_sdk_capture_refuses_without_consent_before_any_provider_egress(
+        tmp_path, monkeypatch):
+    """#8547: the client-side capture body (reachable via the public
+    `ingest_knowledge(conversation=...)`) used to send each turn to the
+    configured BYOK extractor with no consent check. It must now refuse BEFORE
+    the extractor is built or any turn leaves the machine."""
+    import tortoise.sdk as sdk_mod
+    from tortoise.sdk import TortoiseSDK
+
+    extractor_calls: list[int] = []
+
+    def _must_not_build_extractor():
+        extractor_calls.append(1)
+        raise AssertionError("extractor built for an unconsented capture")
+
+    monkeypatch.setattr(sdk_mod, "_build_session_llm_extractor",
+                        _must_not_build_extractor)
+    sdk = TortoiseSDK(db_path=str(tmp_path / "unconsented.db"))
+    out = sdk._capture_session(
+        [{"role": "user", "content": "a secret the user never agreed to send"}])
+    assert out["ok"] is False, out
+    assert out["extracted"] == 0, out
+    assert CAPTURE_OPT_IN_ENV in out["errors"][0], out
+    assert extractor_calls == [], "provider extractor was built before consent"
+
+
+def test_mcp_bridge_forwards_host_consent_header(monkeypatch):
+    """The stdio bridge IS the host seam: with `TORTOISE_CAPTURE=1` in its
+    environment (user config) it carries the consent assertion on the wire;
+    without it, it sends nothing and the server declines."""
+    from tortoise.mcp_bridge import _headers
+    from tortoise.mcp_client import Connection
+
+    conn = Connection(url="https://api.premiselabs.co/mcp/", key="tt_k",
+                      source="env", sources=("env",))
+    state = {"session_id": "mcp-1", "protocol_version": "2025-06-18"}
+    payload = {"method": "tools/call"}
+
+    monkeypatch.delenv(CAPTURE_OPT_IN_ENV, raising=False)
+    assert CAPTURE_CONSENT_HEADER not in _headers(conn, state, payload)
+
+    monkeypatch.setenv(CAPTURE_OPT_IN_ENV, "1")
+    hdrs = _headers(conn, state, payload)
+    assert hdrs.get(CAPTURE_CONSENT_HEADER) == "1", hdrs

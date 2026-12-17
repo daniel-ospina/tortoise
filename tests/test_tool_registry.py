@@ -915,26 +915,21 @@ class TestDescriptionImprovements:
                 "DEFAULT is a different operation, so the migrating caller gets another "
                 f"answer with no error — {entry.retired_use_instead!r}")
 
-    def test_session_capture_description_states_the_settled_consent_contract(self):
-        """#3662 (Option 1): the hosted MCP capture tool's ``tools/list``
-        description is the surface the recording agent reads, so the consent
-        basis and the disclosure obligation must live there — the owner's own
-        remedy was to move them "where the agent actually reads it … rather
-        than a code comment".
-
-        Option 1 ("connecting the agent is the agreement") is a deliberate
-        departure from the per-session-opt-in default (``OVERRIDES:`` on
-        #3662); this test is what stops it silently regressing into an
-        undocumented behaviour.
-        """
-        # The LIVE surface is now the row-16 container, so it carries the contract
+    def test_session_capture_description_states_the_consent_header_contract(self):
+        """#8547: the hosted MCP capture tool reads caller-supplied
+        ``conversation=`` content on the SERVER, so the agent-facing
+        ``tools/list`` description must name the client-carried consent header
+        (the host's config signal, not the model's) and still tell the agent to
+        warn the user before calling."""
+        # The LIVE surface is the row-16 container, so it carries the contract
         # too: the shim keeps answering, but it is no longer ADVERTISED, and a
-        # consent basis that only ships on a retired name is a basis the next agent
-        # never sees (#11609 batch 2 review).
+        # consent basis that only ships on a retired name is a basis the next
+        # agent never sees (#11609 batch 2 review).
         for name in ("tortoise_ingest_knowledge", "tortoise_session_capture"):
             d = self._desc(name)
             assert "consent" in d.lower(), (name, d)
-            assert "agreement" in d.lower(), (name, d)
+            assert "x-tortoise-capture: 1" in d.lower(), (
+                f"{name}: must name the client-carried consent header (#8547)")
             assert "before you call" in d.lower(), (
                 f"{name}: the disclosure obligation must be stated where the agent "
                 f"reads it (#3662)")

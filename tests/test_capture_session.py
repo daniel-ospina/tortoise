@@ -6698,6 +6698,26 @@ def test_session_capture_tool_registered_and_invokeable(tmp_path, monkeypatch):
         "MCP capture must set the per-harness receipt"
 
 
+def test_session_capture_tool_refuses_without_client_consent(tmp_path, monkeypatch):
+    """#8547: the caller supplies ``conversation=`` and the tool runs
+    server-side, so an absent client-carried consent assertion is DECLINED —
+    a prompt-injected/confused agent cannot file arbitrary content without the
+    host's explicit config consent."""
+    from tortoise.capture_consent import use_request_capture_consent
+    from tortoise.mcp_server import tortoise_session_capture
+    with _mcp_team_context(tmp_path, monkeypatch):
+        with use_request_capture_consent(False):
+            result = tortoise_session_capture(
+                conversation=_CONV, harness="claude",
+                session_id="s-mcp-no-consent")
+        st = _ha._get_onboarding_state("team-1727-mcp")
+    assert result.get("code") == "capture_consent_required", result
+    assert result.get("status") == 403, result
+    assert "capture declined" in str(result.get("error", "")).lower(), result
+    assert not st.get("session_capture_receipt_claude"), \
+        "an unconsented MCP capture must not set a receipt"
+
+
 def test_session_capture_tool_fresh_team_captures(tmp_path, monkeypatch):
     """#1927: the MCP tool has NO consent gate — a fresh (default-on,
     provision-only — NO explicit flag seed) team captures through the MCP
