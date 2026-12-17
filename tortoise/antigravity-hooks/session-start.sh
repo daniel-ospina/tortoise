@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 2
+# tortoise-hook-version: 3
 # Tortoise session capture for Google Antigravity — SessionStart hook (#15607).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -444,7 +444,31 @@ _probe() {
   # channel and carried the notice of a failed probe nowhere. Both streams go
   # to /dev/null: stdout because this half never writes to it, stderr because a
   # failed beacon is not worth a user-visible line.
-  ARGS=(session probe --harness antigravity)
+  # #16076 (Slice 2b): the probe CARRIES its scope, so a workspace seam and a
+  # global seam stamp different rows. The seam root is the directory CONTAINING
+  # the hook's `hooks/` dir — `<repo>/.agents` for a workspace install,
+  # `~/.gemini/config` for a global one (two levels above this script) —
+  # RESOLVED FROM THE HOOK'S OWN PATH, never from the payload. The `.agents`
+  # name is checked on that path BEFORE any `cd`, so a seam dir that vanished
+  # cannot fall through and claim the machine-wide `global` scope over a
+  # workspace seam; and `global` is claimed ONLY for the layout's own home
+  # root (`$HOME/.gemini/config`). Any other / unclassifiable path keeps the
+  # legacy UNSCOPED probe — it never asserts a machine-wide scope it cannot
+  # prove.
+  _HOOK_PATH="${BASH_SOURCE[0]}"
+  _SEAM_NAME="$(basename "$(dirname "$(dirname "$_HOOK_PATH")")" 2>/dev/null || true)"
+  _SEAM_ROOT="$(cd "$(dirname "$_HOOK_PATH")/.." 2>/dev/null && pwd || true)"
+  [ "$_SEAM_NAME" = ".agents" ] \
+    || _SEAM_NAME="$(basename "$_SEAM_ROOT" 2>/dev/null || true)"
+  _GLOBAL_SEAM="$(cd "${HOME:-/nonexistent}/.gemini/config" 2>/dev/null && pwd || true)"
+  if [ "$_SEAM_NAME" = ".agents" ] && [ -n "$_SEAM_ROOT" ]; then
+    ARGS=(session probe --harness antigravity --scope workspace --dir "$_SEAM_ROOT")
+  elif [ -n "$_SEAM_ROOT" ] && [ -n "$_GLOBAL_SEAM" ] \
+    && [ "$_SEAM_ROOT" = "$_GLOBAL_SEAM" ]; then
+    ARGS=(session probe --harness antigravity --scope global)
+  else
+    ARGS=(session probe --harness antigravity)
+  fi
   if [ -n "$TORTOISE_BIN" ]; then
     "$TORTOISE_BIN" "${ARGS[@]}" >/dev/null 2>&1 || true
   else

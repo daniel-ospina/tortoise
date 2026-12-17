@@ -112,6 +112,9 @@ class _FakePgCursor:
     def __init__(self, conn: _FakePgConn) -> None:
         self._conn = conn
         self._rows: list[tuple] = []
+        # DB-API cursor contract: `_rows` (cache_projection) zips rows by the
+        # column names the cursor exposes in `description`.
+        self.description: list[tuple] = []
 
     def execute(self, sql: str, params=()) -> None:
         params = tuple(params or ())
@@ -134,6 +137,7 @@ class _FakePgCursor:
         flat = " ".join(sql.split())
         store = self._conn.store
         if "LEFT JOIN public.relation" in flat:
+            self.description = [("id",), ("src_label",), ("src_key",)]
             _org, _graph, scheme_id = params
             for c in store.concepts:
                 if c["scheme_id"] != scheme_id or c.get("status", "live") != "live":
@@ -146,6 +150,7 @@ class _FakePgCursor:
                         self._rows.append((c["id"], src_label, src_key))
             return
         if "SELECT id, embedding FROM public.concept" in flat:
+            self.description = [("id",), ("embedding",)]
             _org, _graph, scheme_id = params
             self._rows = [
                 (c["id"], c.get("embedding"))
@@ -156,6 +161,10 @@ class _FakePgCursor:
             ]
             return
         if "FROM public.concept_scheme" in flat:
+            self.description = [
+                ("id",), ("slug",), ("role",), ("governance_mode",),
+                ("title",), ("description",),
+            ]
             self._rows = [
                 (
                     s["id"], s["slug"], s["role"], s.get("governance_mode", "open"),
@@ -165,9 +174,15 @@ class _FakePgCursor:
             ]
             return
         if "SELECT src_key, rel_type, tgt_key FROM public.relation" in flat:
+            self.description = [("src_key",), ("rel_type",), ("tgt_key",)]
             self._rows = list(store.relations)
             return
         if "FROM public.concept WHERE org_id" in flat:
+            self.description = [
+                ("id",), ("scheme_id",), ("slug",), ("pref_label",),
+                ("alt_labels",), ("definition",), ("status",), ("origin",),
+                ("pack_id",), ("behavior",), ("superseded_by",), ("props",),
+            ]
             for c in sorted(store.concepts, key=lambda c: c["id"]):
                 self._rows.append((
                     c["id"], c["scheme_id"], c["slug"], c["pref_label"],
