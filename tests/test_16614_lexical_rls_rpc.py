@@ -477,6 +477,14 @@ def test_16614_live_pg16_gin_index_restored_under_rls_and_tenant_isolated() -> N
             finally:
                 app_conn.close()
         finally:
+            # Delete children before parents: `graphs.org_id` references
+            # `organizations(id)` with no ON DELETE CASCADE.
+            for table in ("point", "node_identity"):
+                cur.execute(
+                    f"DELETE FROM public.{table} WHERE org_id IN (%s, %s)",
+                    (org1, org2),
+                )
+            cur.execute("DELETE FROM public.graphs WHERE id IN (%s, %s)", (g1, g2))
             cur.execute("DELETE FROM public.organizations WHERE id IN (%s, %s)", (org1, org2))
     finally:
         owner_conn.close()
