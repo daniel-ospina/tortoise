@@ -3097,6 +3097,44 @@ def test_no_newline_sse_byte_trickle_hits_the_wall_clock_and_decodes_chunks():
         "jsonrpc": "2.0", "id": 5, "result": {"split": True},
     }], split_late
 
+    # 5. A multi-line event past deadline whose chunks EACH end mid-line (more
+    # than `_MAX_LATE_CHUNKS` chunks with no complete line at a chunk boundary)
+    # is still relayed: chunks that yield complete lines reset the late-chunk
+    # counter, and `_MAX_LATE_EVENT_LINES` remains the line-level bound.
+    parts = [b'data: {"jsonrpc": "2.0", "id": 6, "result": {"note": "']
+    parts += [f'data: piece-{i}-'.encode() for i in range(18)]
+    parts += [b'data: end"}}']
+    halves = [(p[: len(p) // 2], p[len(p) // 2:]) for p in parts]
+
+    def _many_lines_split_mid_line():
+        time.sleep(budget + 0.05)
+        yield halves[0][0]
+        for i in range(len(parts) - 1):
+            yield halves[i][1] + b"\n" + halves[i + 1][0]
+        yield halves[-1][1] + b"\n\n"
+
+    many = mcp_bridge.forward(_client(_many_lines_split_mid_line), {}, [
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
+    expected_note = "".join(f"piece-{i}-" for i in range(18)) + "end"
+    assert many == [{
+        "jsonrpc": "2.0", "id": 6, "result": {"note": expected_note},
+    }], many
+
+    # 6. The late-chunk grace is bounded in WALL TIME too: a slow no-newline
+    # drip is cut around the grace, not after `_MAX_LATE_CHUNKS` * slow reads.
+    def _slow_no_newline():
+        for _ in range(100):
+            yield b"z"
+            time.sleep(0.2)
+
+    started = time.monotonic()
+    slow = mcp_bridge.forward(_client(_slow_no_newline), {}, [
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
+    assert time.monotonic() - started < 1.4, (time.monotonic() - started)
+    assert mcp_bridge._BYTES_WITHOUT_NEWLINE_PAST_DEADLINE in slow[0]["error"]["message"]
+
 
 def test_trickled_non_sse_and_status_bodies_hit_the_wall_clock(
     upstream, home, monkeypatch,
@@ -3204,6 +3242,36 @@ def test_trickled_non_sse_and_status_bodies_hit_the_wall_clock(
     assert split_body == [
         {"jsonrpc": "2.0", "id": 100, "result": {"split": True}}
     ], split_body
+
+    # The late-chunk grace is bounded in WALL TIME for non-SSE bodies too.
+    class _SlowDripChunk:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "application/json"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_bytes(self):
+            for _ in range(100):
+                yield b"x"
+                time.sleep(0.2)
+
+    class _SlowDripClient:
+        def stream(self, *_args, **_kwargs):
+            return _SlowDripChunk()
+
+    started = time.monotonic()
+    slow_body = mcp_bridge.forward(
+        _SlowDripClient(),
+        {},
+        {"jsonrpc": "2.0", "id": 101, "method": "tools/list"},
+        {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT},
+    )
+    assert time.monotonic() - started < 1.4, (time.monotonic() - started)
+    assert "still arriving after the budget" in slow_body[0]["error"]["message"]
 
 
 # ── Interop: the real MCP daemon, through the bridge ────────────────────────

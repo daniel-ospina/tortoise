@@ -893,10 +893,12 @@ _MAX_LATE_EVENT_LINES = 32
 #: non-SSE body is still incomplete before the clock cuts it. The transport-chunk
 #: analogue of `_MAX_LATE_EVENT_LINES`: without it a reply's fate depended on how
 #: TCP/HTTP happened to split its bytes — the same bytes in one chunk were relayed,
-#: split across two became a fabricated timeout (#16606 review). A trickle is still
-#: bounded in CHUNKS, not in time: one byte per read interval is cut at this many
-#: reads after the deadline.
+#: split across two became a fabricated timeout (#16606 review). Bounded in BOTH
+#: ways so a trickle cannot stretch it: at most this many chunks AND no later than
+#: `_LATE_COMPLETION_GRACE_S` after the deadline (a slow drip of one byte per read
+#: interval would otherwise push the diagnosis past the client's 60 s ceiling).
 _MAX_LATE_CHUNKS = 16
+_LATE_COMPLETION_GRACE_S = 0.5
 
 
 def _read_body(response: httpx.Response, deadline: float | None) -> bytes:
@@ -907,23 +909,29 @@ def _read_body(response: httpx.Response, deadline: float | None) -> bytes:
     bridge budget indefinitely (#15593). Partial bytes are discarded rather than
     relayed: a partial JSON or HTTP error body is never a complete reply.
 
-    Up to `_MAX_LATE_CHUNKS` chunks arriving past `deadline` may still complete a
-    late body (a complete reply split across transport chunks is delivered the
-    same as a single-chunk one); past that the stream is a trickle and is cut.
+    Up to `_MAX_LATE_CHUNKS` chunks arriving `<= _LATE_COMPLETION_GRACE_S` past
+    `deadline` may still complete a late body (a complete reply split across
+    transport chunks is delivered the same as a single-chunk one); past those
+    bounds the stream is a trickle and is cut.
     """
     chunks: list[bytes] = []
     late_chunks = 0
     for chunk in response.iter_bytes():
-        if deadline is not None and time.monotonic() > deadline:
-            late_chunks += 1
-            if late_chunks > _MAX_LATE_CHUNKS:
-                raise _BudgetExpired(
-                    [],
-                    "the response body was still arriving after the budget "
-                    f"({sum(len(part) for part in chunks) + len(chunk)} bytes read)",
-                )
-        else:
-            late_chunks = 0
+        if deadline is not None:
+            now = time.monotonic()
+            if now > deadline:
+                late_chunks += 1
+                if (
+                    late_chunks > _MAX_LATE_CHUNKS
+                    or now > deadline + _LATE_COMPLETION_GRACE_S
+                ):
+                    raise _BudgetExpired(
+                        [],
+                        "the response body was still arriving after the budget "
+                        f"({sum(len(part) for part in chunks) + len(chunk)} bytes read)",
+                    )
+            else:
+                late_chunks = 0
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -993,12 +1001,22 @@ def _iter_sse_lines(
         for line in lines:
             yield line
         incomplete = bool(buf or (not lines and not consumed_cr_lf))
-        if incomplete and deadline is not None and time.monotonic() > deadline:
-            late_chunks += 1
-            if late_chunks > _MAX_LATE_CHUNKS:
-                raise _BudgetExpired(messages, _BYTES_WITHOUT_NEWLINE_PAST_DEADLINE)
-        else:
+        # A chunk that yielded complete line(s) is PROGRESS even if it also ends
+        # mid-line; the consumer already bounds late data lines (`late_lines`).
+        # Count only consecutive chunks that produced NO complete line.
+        if not incomplete or lines:
             late_chunks = 0
+        elif deadline is not None:
+            now = time.monotonic()
+            if now > deadline:
+                late_chunks += 1
+                if (
+                    late_chunks > _MAX_LATE_CHUNKS
+                    or now > deadline + _LATE_COMPLETION_GRACE_S
+                ):
+                    raise _BudgetExpired(messages, _BYTES_WITHOUT_NEWLINE_PAST_DEADLINE)
+            else:
+                late_chunks = 0
     tail = decoder.decode(b"", final=True)
     if tail and pending_cr and tail.startswith("\n"):
         tail = tail[1:]
