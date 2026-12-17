@@ -265,6 +265,24 @@ def test_queue_callbacks_run_in_the_submitters_context():
         assert q.stop(drain=True)
 
 
+def test_callback_failure_last_error_is_type_only():
+    """The on_vectors (landed-0) failure branch publishes only the exception
+    TYPE on /health — never the raised message."""
+    def _boom_cb(rows):
+        raise RuntimeError("secret node id obj-123")
+
+    q = WriteEmbedQueue(max_queue=2,
+                        embed_fn=lambda texts: [[1.0] for _ in texts])
+    try:
+        assert q.submit(["x"], on_vectors=_boom_cb, label="cb")
+        assert _wait_until(lambda: q.stats()["failed"] == 1)
+        last_error = q.stats()["last_error"] or ""
+        assert "RuntimeError" in last_error
+        assert "secret node id" not in last_error
+    finally:
+        q.stop(drain=False, timeout=2.0)
+
+
 def test_shutdown_drains_accepted_items_before_exiting():
     def _slow(texts):
         time.sleep(0.05)
@@ -947,12 +965,14 @@ def test_http_server_round_trip_through_real_encode_texts(monkeypatch):
 def test_http_server_fail_closed_arms():
     with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2,
                          token="secret", max_batch=2) as server:
-        big = json.dumps({"model": "test-model",
-                          "texts": ["x" * 4000]}).encode("utf-8")
+        # Body must exceed the kernel/BufferedReader buffers, else an unread
+        # body is absorbed before close and the RST (Broken pipe) never
+        # surfaces — a 4 KB body leaves the drain mutant green (review).
+        big = b"x" * (8 * 1024 * 1024)
         status, body = _post_embed(server, None, token="wrong", raw=big)
         assert status == 401, body
         status, body = _post_embed(server, None, token="secret",
-                                   raw=b"{" + b" " * 4000)
+                                   raw=b"{" + b" " * (8 * 1024 * 1024))
         assert status == 400, body
         status, body = _post_embed(server, {"model": "test-model",
                                             "texts": ["a"]})
@@ -995,11 +1015,14 @@ def test_http_server_over_cap_body_answers_400_not_broken_pipe(monkeypatch):
     though the client has already uploaded it (drain before close, no RST)."""
     from tortoise import embed_http_server as ehs
 
-    monkeypatch.setattr(ehs, "MAX_BODY_BYTES", 4096)
+    # Drain is capped at 2x MAX_BODY_BYTES: pick a cap large enough that an
+    # 8 MB over-cap body is fully drained (and its unread-buffer RST is
+    # observable when the drain is removed), small enough to stay a fast test.
+    monkeypatch.setattr(ehs, "MAX_BODY_BYTES", 4 * 1024 * 1024)
     with EmbedHttpServer(encoder=_encoder, model="test-model", dim=2,
                          token="secret") as server:
         status, body = _post_embed(server, None, token="secret",
-                                   raw=b"x" * 8192)
+                                   raw=b"x" * (8 * 1024 * 1024))
         assert status == 400, body
 
 
