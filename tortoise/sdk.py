@@ -299,14 +299,15 @@ from .projection.entities import (
     flatten_search_keys_prop as _flatten_search_keys_prop,
     revise_identifier_aliases as _revise_identifier_aliases,
 )
-# #15707 slice 2 — `Subject.externalIds`'s list→JSON encode, its door-level AX
-# refusal and its read-side decode. Same ONE-HOME rule as the `mentions` pair
-# above: the SDK doors, the generic update door and the replay fold all call the
-# projection's own helpers rather than re-spelling the rule (#7369's silent drop
-# is the failure mode; a second copy is how the next door re-introduces it).
+# #15707 slice 2 & #16632 — `Subject.externalIds` / `Object.externalIds`'s
+# list→JSON encode, door-level AX refusal, and read-side decode. Same ONE-HOME
+# rule as the `mentions` pair above: the SDK doors, the generic update door and
+# the replay fold all call the projection's own helpers rather than re-spelling
+# the rule (#7369's silent drop is the failure mode; a second copy is how the
+# next door re-introduces it).
 from .projection.entities import (
-    decode_subject_json_record_props as _decode_subject_json_record_props,
-    encode_subject_json_record_props as _encode_subject_json_record_props,
+    decode_entity_json_record_props as _decode_entity_json_record_props,
+    encode_entity_json_record_props as _encode_entity_json_record_props,
     validate_external_ids as _validate_external_ids,
 )
 # #8933 Stage 2 — the write half at the CREATE door. Both are the SAME helpers
@@ -36936,6 +36937,8 @@ class TortoiseSDK:
                 # receipt uses everywhere else.
                 **({"dependents_repointed": result["dependents_repointed"]}
                    if result.get("dependents_repointed") else {}),
+                **({"externalIds": result["externalIds"]}
+                   if result.get("externalIds") else {}),
                 "aliases": result["aliases"],
                 "method": pair["method"],
                 "similarity": pair["similarity"],
@@ -67735,16 +67738,18 @@ class TortoiseSDK:
                     "property name(s) %s — WITHHELD from the read (#3998: the "
                     "graph indexes the raw, it is not the raw store). Run "
                     "`rebuild_all` to scrub them.", id_val, len(_denied), _denied)
-        # #15707 slice 2 — the READ half of the `externalIds` encode. The node
-        # holds ONE compact JSON scalar (an array of maps is silently dropped by
-        # the store, #7369); a caller asking for a Subject's external identity
-        # map means the `{provider, id, permanence?}` records, not a string it
-        # has to know how to parse. Non-mutating (a copy is returned only when a
-        # key was actually decoded), and a value that will not parse is left as
-        # stored rather than dropped. Graded on the WHOLE label set, like the
-        # publishability test above: a hybrid `(:Subject:Object)` is a Subject.
-        if "Subject" in (_labs or [resolved[0].get("label") or ""]):
-            _props = _decode_subject_json_record_props(_props)
+        # #15707 slice 2 & #16632 — the READ half of the `externalIds` encode
+        # for both `:Subject` and `:Object`. The node holds ONE compact JSON
+        # scalar (an array of maps is silently dropped by the store, #7369); a
+        # caller asking for an entity's external identity map means the
+        # `{provider, id, permanence?}` records, not a string it has to know how
+        # to parse. Non-mutating (a copy is returned only when a key was actually
+        # decoded), and a value that will not parse is left as stored rather than
+        # dropped. Graded on the WHOLE label set, like the publishability test
+        # above.
+        if any(lab in ("Subject", "Object")
+               for lab in (_labs or [resolved[0].get("label") or ""])):
+            _props = _decode_entity_json_record_props(_props)
         return _props
 
     def _stored_source_document_kinds(self, g, id_val: str):
@@ -69112,14 +69117,15 @@ class TortoiseSDK:
         # maps (see `projection.entities.encode_json_record_props`). Idempotent
         # for an already-canonical string.
         _encode_json_record_props(props)
-        # #15707 slice 2: the `:Subject` layer's own counterpart, for exactly the
-        # same reason — `externalIds` is a list of identity records and the node
-        # holds one compact JSON scalar (an array of maps is silently dropped,
-        # #7369). The door-level refusal runs FIRST so a malformed map is refused
-        # loudly here rather than degraded into a stored string the reader cannot
-        # trust; both calls are no-ops when the key is absent.
+        # #15707 slice 2 & #16632: the `:Subject` / `:Object` counterpart, for
+        # exactly the same reason — `externalIds` is a list of identity records
+        # and the node holds one compact JSON scalar (an array of maps is
+        # silently dropped, #7369). The door-level refusal runs FIRST so a
+        # malformed map is refused loudly here rather than degraded into a stored
+        # string the reader cannot trust; both calls are no-ops when the key is
+        # absent.
         _validate_external_ids(props.get("externalIds"), door="update_entity")
-        _encode_subject_json_record_props(props)
+        _encode_entity_json_record_props(props)
         # E4 (#5007, re-review P2): the span invariant has to hold HERE too.
         # This is the generic tenant surface (`tortoise_update_entity`) and
         # its Point branch below writes caller props straight through
@@ -72725,14 +72731,15 @@ class TortoiseSDK:
                         _lifecycle_value, kind=f":{t.capitalize()}")
                     for _lifecycle_key in _lifecycle_keys:
                         props[_lifecycle_key] = _lifecycle_word
-        if t == "subject":
-            # #15707 slice 2 — `externalIds` is a list of RECORDS on the payload
-            # and ONE compact JSON scalar on the node (FalkorDB drops an array of
-            # maps, #7369). Validate at the DOOR, where a caller can still act on
-            # the refusal, and encode before the write so the graph, the journal
-            # payload and the replay fold all carry the same spelling.
+            # #15707 slice 2 & #16632 — `externalIds` is a list of RECORDS on the
+            # payload and ONE compact JSON scalar on both `:Subject` and `:Object`
+            # nodes (FalkorDB drops an array of maps, #7369). Validate at the
+            # DOOR before any lock/write so a refusal leaves no node behind, and
+            # encode before the write so the graph, the journal payload and the
+            # replay fold all carry the same spelling.
             _validate_external_ids(props.get("externalIds"), door="create_entity")
-            _encode_subject_json_record_props(props)
+            _encode_entity_json_record_props(props)
+        if t == "subject":
             # #12047: a role Subject may DECLARE who holds it. The prop is a write
             # SHORTHAND for the sanctioned ``holdsRole`` edge (ONTOLOGY §3.6 —
             # deliberately distinct from ``memberOf``, ``:206``), following the
@@ -79130,7 +79137,7 @@ class TortoiseSDK:
         # invariant is that both sides are compared through one reader; this is
         # that reader's other arm. Idempotent when the cache side already
         # answered in record form.
-        return {**_decode_subject_json_record_props(dict(answer.props)),
+        return {**_decode_entity_json_record_props(dict(answer.props)),
                 **answer.as_wire()}
 
     def _update_entity_any(self, id_val: str, **props) -> dict:
