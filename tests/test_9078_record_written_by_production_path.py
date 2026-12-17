@@ -4665,9 +4665,11 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         # the new anonymous undated record; both stores recreate the session.
         assert rows(sid_r) == ([[sid_r, 1]], [[sid_r, 1]])
 
+        from tortoise.source_identity import _session_delivery, _SessionDelivery
+
         # Upgrade with live markers (bindings deleted, warm graph not rebuilt):
         # an undated identified retry of an old anonymous delivery is refused
-        # in both the record and the graph.
+        # via the record's real receipt decision in both stores.
         sid_y = "sess-upgrade-live-markers"
         y1 = {"type": "SessionRecorded", "id": sid_y, "turn_count": 2}
         ydel = {"type": "SessionDeleted", "id": sid_y}
@@ -4679,12 +4681,106 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
             cur.execute("DELETE FROM public.session_delivery_binding "
                         "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
                         (*tenant, sid_y))
-        apply([y2], position=False)
+        receipt_y = _SessionDelivery(
+            tenant, session_edit_identity(y2).digest, session_id=sid_y,
+            kind="recorded")
+        token_y = _session_delivery.set(receipt_y)
+        try:
+            record_projection.replay([dict(y2)], app, org_id=org,
+                                     graph_id=graph, position=False)
+            app.commit()
+            assert receipt_y.persisted is True and receipt_y.applied is False
+            receipt_y.projection = proj
+            proj.apply(dict(y2))
+        finally:
+            _session_delivery.reset(token_y)
         assert rows(sid_y) == ([], [])
 
-        # An applied receipt is authoritative over stale unpositioned markers.
-        from tortoise.source_identity import _session_delivery, _SessionDelivery
+        # Dated identified retry in the same binding-loss window: the bound
+        # journal row is the record's refusal evidence, and its receipt carries
+        # that refusal to the graph instead of a bound alias marker.
+        sid_y_dated = "sess-upgrade-live-dated"
+        d1 = {"type": "SessionRecorded", "id": sid_y_dated, "turn_count": 2,
+              "ts": "2026-12-15T12:00:00Z"}
+        dd = {"type": "SessionDeleted", "id": sid_y_dated,
+              "ts": "2026-12-15T12:00:01Z"}
+        d2 = {"type": "SessionRecorded", "id": sid_y_dated,
+              "turn_count": 2, "ts": "2026-12-15T12:00:00Z",
+              "event_id": "evt-yd2"}
+        apply([d1, dd], start=38)
+        assert rows(sid_y_dated) == ([], [])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_y_dated))
+        receipt_d = _SessionDelivery(
+            tenant, session_edit_identity(d2).digest, session_id=sid_y_dated,
+            kind="recorded")
+        token_d = _session_delivery.set(receipt_d)
+        try:
+            record_projection.replay([dict(d2)], app, org_id=org,
+                                     graph_id=graph, position=False)
+            app.commit()
+            assert receipt_d.persisted is True and receipt_d.applied is False
+            receipt_d.projection = proj
+            proj.apply(dict(d2))
+        finally:
+            _session_delivery.reset(token_d)
+        assert rows(sid_y_dated) == ([], [])
 
+        # Restored from the record with bindings absent, the graph markers are
+        # unbound (journal_only=true) upgrade evidence: standalone unpositioned
+        # retries of both the dated and undated deliveries are refused in both
+        # stores.
+        proj._delete_typed_entity("Session", "id", sid_y_dated,
+                                  delete_missing=True)
+        proj.rebuild_from_record(
+            read_record_view(app, org_id=org, graph_id=graph),
+            confirm_destructive=True)
+        d_retry = {"type": "SessionRecorded", "id": sid_y_dated,
+                   "turn_count": 2, "ts": "2026-12-15T12:00:00Z",
+                   "event_id": "evt-yd-retry"}
+        apply([d_retry], position=False)
+        assert rows(sid_y_dated) == ([], [])
+        d_und = {"type": "SessionRecorded", "id": sid_y_dated,
+                 "turn_count": 2, "event_id": "evt-yd-und"}
+        apply([d_und], position=False)
+        assert rows(sid_y_dated) == ([], [])
+
+        # Fresh identified incarnation of an undated session: a bound undated
+        # delete followed by a record must not refuse a new identified delete
+        # via the bound alias marker. Both stores delete the session.
+        sid_und_fresh = "sess-und-fresh"
+        fdel1 = {"type": "SessionDeleted", "id": sid_und_fresh}
+        frec = {"type": "SessionRecorded", "id": sid_und_fresh,
+                "turn_count": 3}
+        fdel2 = {"type": "SessionDeleted", "id": sid_und_fresh,
+                 "event_id": "evt-und-fresh-del"}
+        apply([fdel1, frec], start=40)
+        assert rows(sid_und_fresh) == (
+            [[sid_und_fresh, 3]], [[sid_und_fresh, 3]])
+        apply([fdel2], position=False)
+        assert rows(sid_und_fresh) == ([], [])
+
+        # Fresh identified incarnation of a dated session with the same
+        # payload+ts as the deleted bound one: the record's bound journal row
+        # does not refuse it and the bound dated alias marker does not refuse
+        # it either. Both stores recreate the session.
+        sid_dated_fresh = "sess-dated-fresh"
+        grec = {"type": "SessionRecorded", "id": sid_dated_fresh,
+                "turn_count": 2, "ts": "2026-12-15T13:00:00Z"}
+        gdel = {"type": "SessionDeleted", "id": sid_dated_fresh,
+                "ts": "2026-12-15T13:00:01Z"}
+        grec2 = {"type": "SessionRecorded", "id": sid_dated_fresh,
+                 "turn_count": 2, "ts": "2026-12-15T13:00:00Z",
+                 "event_id": "evt-dated-fresh"}
+        apply([grec, gdel], start=42)
+        assert rows(sid_dated_fresh) == ([], [])
+        apply([grec2], position=False)
+        assert rows(sid_dated_fresh) == (
+            [[sid_dated_fresh, 2]], [[sid_dated_fresh, 2]])
+
+        # An applied receipt is authoritative over stale unpositioned markers.
         sid_z = "sess-receipt-authority"
         zu2 = {"type": "SessionDeleted", "id": sid_z}
         zu3 = {"type": "SessionRecorded", "id": sid_z, "turn_count": 1}
@@ -4697,15 +4793,15 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
                         (*tenant, sid_z))
         zdel = {"type": "SessionDeleted", "id": sid_z}
         record_projection.replay([dict(zdel)], app, org_id=org, graph_id=graph,
-                                 position=True, start_seq=38)
+                                 position=True, start_seq=44)
         app.commit()
         receipt = _SessionDelivery(
             tenant, session_edit_identity(zdel).digest, session_id=sid_z,
-            kind="deleted", position=37, applied=True, persisted=True,
+            kind="deleted", position=43, applied=True, persisted=True,
             projection=proj)
         token = _session_delivery.set(receipt)
         try:
-            proj.apply(dict(zdel), journal_seq=37)
+            proj.apply(dict(zdel), journal_seq=43)
         finally:
             _session_delivery.reset(token)
         assert rows(sid_z) == ([], [])
