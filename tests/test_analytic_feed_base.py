@@ -1916,27 +1916,38 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
 
     # R4 regression: caller-supplied _write_sink / _record_sink / _strict_durable must
     # never splat-bind internal SDK outcome hooks or abort mid-write before edges land,
-    # and nested props={"_server_id": ...} on _create_object must raise ValueError.
+    # even when each door's record write returns REFUSED (which _strict_durable=True would
+    # raise on if splat-bound), and nested props={"_server_id": ...} must raise ValueError.
     caller_bag: list = []
     fail_before = sdk._journal_write_failures
-    sdk.register_source(
-        "https://example.com/splat-guard", "document",
-        _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
-    )
-    splat_obj = sdk._create_object(
-        "splat_guard_obj", objectKind="indicator",
-        _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
-    )
-    splat_ev = sdk._create_event(
-        "splat_guard_ev", "measurement", aboutObject=splat_obj["id"],
-        _write_sink="forged", _record_sink="forged", _strict_durable=True,
-    )
-    sdk.update_knowledge(
-        splat_ev["id"], notes="updated-safely",
-        _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
-    )
+    target_event_type["mode"] = "refused"
+    target_event_type["appended"] = True
+    try:
+        target_event_type["name"] = "SourceCreated"
+        sdk.register_source(
+            "https://example.com/splat-guard", "document",
+            _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
+        )
+        target_event_type["name"] = "ObjectRegistered"
+        splat_obj = sdk._create_object(
+            "splat_guard_obj", objectKind="indicator",
+            _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
+        )
+        target_event_type["name"] = "EventRecorded"
+        splat_ev = sdk._create_event(
+            "splat_guard_ev", "measurement", aboutObject=splat_obj["id"],
+            _write_sink="forged", _record_sink="forged", _strict_durable=True,
+        )
+        target_event_type["name"] = "EntityMutated"
+        sdk.update_knowledge(
+            splat_ev["id"], notes="updated-safely",
+            _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
+        )
+    finally:
+        target_event_type["name"] = None
     assert caller_bag == []
     assert sdk._journal_write_failures == fail_before
+    assert sdk.get_entity(splat_ev["id"], cache_only=True).get("notes") == "updated-safely"
     assert int(sdk._get_proj().g.ro_query(
         "MATCH (e:Event {id: $eid})-[:aboutObject]->(o:Object {id: $oid}) RETURN count(o)",
         params={"eid": splat_ev["id"], "oid": splat_obj["id"]},
