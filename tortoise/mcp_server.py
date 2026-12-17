@@ -5083,8 +5083,11 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
     # entries from __iter__/keys cannot slip them past this boundary while
     # JSON still serializes them (#16527 review round 5).
     def _items(mapping):
-        return (dict.items(mapping) if isinstance(mapping, dict)
-                else getattr(mapping, "items", lambda: ())())
+        if isinstance(mapping, dict):
+            return dict.items(mapping)
+        if isinstance(mapping, Mapping):
+            return Mapping.items(mapping)
+        return ()
 
     bad = set()
     for k, _ in _items(props or {}):
