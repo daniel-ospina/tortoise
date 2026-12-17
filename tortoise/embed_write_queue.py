@@ -139,6 +139,17 @@ def reset_repair_hint() -> None:
         _REPAIR_HINT_LATCH.clear()
 
 
+def note_repair_hint(label: str, reason: str, *,
+                     hint_key: str | None = None) -> None:
+    """Public entry point for a caller-side deferred-encode failure hint.
+
+    A fold that declines the queue (or whose synchronous fallback fails) has
+    still left a row without a vector; reuse the queue's own latched wording
+    so the repair tools are named once rather than duplicated in the fold.
+    """
+    _note_repair_hint(label, reason, hint_key=hint_key)
+
+
 def _note_repair_hint(label: str, reason: str, *,
                       hint_key: str | None = None) -> None:
     """Log ONE repair hint per (label, failure category) naming the tools."""
@@ -331,9 +342,20 @@ class WriteEmbedQueue:
             thread.join(remaining)
         gone = thread is None or not thread.is_alive()
         abandoned: list[PendingWriteEmbed] = []
+        inflight_timed_out: PendingWriteEmbed | None = None
         with self._cond:
             if gone:
                 self._thread = None
+                if self._inflight is not None:
+                    # The consumer died with an item in flight: it never
+                    # reached ``on_vectors`` and is genuinely abandoned.
+                    abandoned.append(self._inflight)
+                    self._inflight = None
+            elif self._inflight is not None:
+                # The consumer is still alive (bounded drain timed out). It may
+                # still finish the item, so do not double-decline it, but a
+                # process exiting now would lose it silently — say so once.
+                inflight_timed_out = self._inflight
             while self._pending:
                 abandoned.append(self._pending.popleft())
         # A timed-out drain or a non-draining stop never loses items silently:
@@ -342,6 +364,12 @@ class WriteEmbedQueue:
             self._record_decline(
                 item, "queue_stopped_before_encode", error=True,
                 hint_key="queue_stopped_before_encode")
+        if inflight_timed_out is not None:
+            _note_repair_hint(
+                inflight_timed_out.label,
+                "shutdown timed out while an item was in flight — if the "
+                "process exits before it lands the row remains without a vector",
+                hint_key="queue_stop_timed_out_inflight")
         # A live consumer must keep its reference: a replacement would be a
         # second consumer on the same deque.
         return gone

@@ -323,6 +323,9 @@ class EmbedHttpServer:
         self._thread: threading.Thread | None = None
         self._preload_thread: threading.Thread | None = None
         self._serve_loop_started = False
+        self._stop_requested = threading.Event()
+        self._loop_decided = threading.Event()
+        self._server_entered = threading.Event()
 
     @property
     def state(self) -> _State:
@@ -333,6 +336,8 @@ class EmbedHttpServer:
         host, port = self._server.server_address[:2]
         if isinstance(host, bytes):
             host = host.decode("utf-8", "replace")
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"          # IPv6 literal (e.g. ::1) needs brackets
         return f"http://{host}:{port}"
 
     @property
@@ -341,6 +346,9 @@ class EmbedHttpServer:
 
     def start(self, *, preload: bool = True) -> EmbedHttpServer:
         """Start serving; cold (503) until an injected/preloaded model is ready."""
+        self._stop_requested.clear()
+        self._loop_decided.clear()
+        self._server_entered.clear()
         if preload and self._state.encoder is None:
             self._preload_thread = threading.Thread(
                 target=self._state.preload, name="embed-http-preload",
@@ -353,23 +361,40 @@ class EmbedHttpServer:
 
     def _serve_loop(self) -> None:
         self._serve_loop_started = True
+        # Decide ONCE whether this loop will enter serve_forever before
+        # shutdown() can race it: a stop requested during start() must not let
+        # the thread call serve_forever() on a socket that was already closed.
+        will_serve = not self._stop_requested.is_set()
+        if will_serve:
+            self._server_entered.set()
+        self._loop_decided.set()
+        if not will_serve:
+            return
         self._server.serve_forever()
 
     def serve_forever(self) -> None:
         self._serve_loop_started = True
+        self._stop_requested.clear()
+        self._loop_decided.set()
+        self._server_entered.set()
         self._server.serve_forever()
 
     def shutdown(self) -> None:
-        # `BaseServer.shutdown()` blocks until `serve_forever()` sets its
-        # internal flag: calling it on a server that was never started (or
-        # whose start raised after binding) would hang shutdown forever, so it
-        # is called only once the loop was actually entered. `server_close()`
-        # always runs to release the bound socket.
-        if self._serve_loop_started:
+        # `BaseServer.shutdown()` blocks until `serve_forever()` exits: calling
+        # it on a server whose loop never entered would hang shutdown forever,
+        # so coordinate with the loop's own start decision (`_loop_decided`) and
+        # call `shutdown()` only when `serve_forever()` was (or is about to be)
+        # entered. `server_close()` always runs to release the bound socket.
+        self._stop_requested.set()
+        thread = self._thread
+        if thread is not None:
+            self._loop_decided.wait(timeout=5)
+        if (self._server_entered.is_set()
+                and (thread is None or thread.is_alive())):
             self._server.shutdown()
         self._server.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=5)
+        if thread is not None:
+            thread.join(timeout=5)
             self._thread = None
         self._serve_loop_started = False
 

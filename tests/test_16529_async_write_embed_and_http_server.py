@@ -730,3 +730,143 @@ def test_http_server_refuses_empty_token_and_open_bind_without_auth():
     with pytest.raises(ValueError):
         EmbedHttpServer(encoder=_encoder, model="test-model",
                         host="0.0.0.0", token=None)
+
+
+def _fold_store():
+    class _Store:
+        def __init__(self) -> None:
+            self.queries: list[tuple[str, dict]] = []
+
+        def query(self, cypher, params=None, timeout=None):
+            self.queries.append((cypher, dict(params or {})))
+
+            class _R:
+                result_set = ([[1]] if "RETURN count(n) AS landed" in cypher
+                              else [])
+
+            return _R()
+
+    return _Store()
+
+
+def _fold_proj(store):
+    class _Proj:
+        required_embedding_dim = None
+        _SUBJECT_HANDLED = frozenset()
+        _OBJECT_HANDLED = frozenset()
+
+        def __init__(self) -> None:
+            self.g = store
+
+        def _resolve_live_kind_concept_id(self, *a, **k):
+            return None
+
+        def _sync_entity_kind_concept_edges(self, *a, **k):
+            return None
+
+        def _persist_extra_props(self, *a, **k):
+            return None
+
+        def _union_entity_aliases(self, *a, **k):
+            return None
+
+    return _Proj()
+
+
+def test_deferred_fold_clears_stale_vector_when_text_moves(monkeypatch):
+    """A deferred re-write that MOVES the composed text clears the old vector
+    before the MERGE, so a failed deferred item lands at NULL (repairable) not
+    on a stale vector for the previous text."""
+    from tortoise.projection import entities
+
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: [[1.5, 2.5, 3.5, 4.5] for _ in texts])
+    store = _fold_store()
+    proj = _fold_proj(store)
+    try:
+        entities._EntityHandlers._upsert_object(
+            proj, {"id": "obj-move-1", "name": "widget", "title": "new"})
+        remove_idx = next(
+            i for i, (c, _) in enumerate(store.queries)
+            if "REMOVE o.embedding" in c)
+        merge_idx = next(
+            i for i, (c, _) in enumerate(store.queries)
+            if "MERGE (o:Object" in c)
+        assert remove_idx < merge_idx, store.queries
+        cypher, params = store.queries[remove_idx]
+        assert "coalesce($title, o.title, '')" in cypher
+        assert params["title"] == "new"
+    finally:
+        embed_seam.shutdown_write_async(drain=True)
+
+
+def test_sync_fallback_failure_is_not_silent(monkeypatch, caplog):
+    """A queue decline answered by a synchronous encode that RAISES must log
+    the repair hint instead of leaving the node vectorless in silence."""
+    import logging
+
+    from tortoise.projection import entities
+
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(embed_seam, "submit_write_async",
+                        lambda *a, **k: False)
+
+    def _boom(*a, **k):
+        raise RuntimeError("encoder exploded")
+
+    monkeypatch.setattr(embeddings, "encode_for_row", _boom, raising=True)
+    proj = _fold_proj(_fold_store())
+    with caplog.at_level(logging.WARNING):
+        entities._EntityHandlers._upsert_subject(
+            proj, {"id": "sub-fallback-boom", "name": "erin"})
+    assert "remain without a vector" in caplog.text
+    assert "tools/record_vector_backfill.py" in caplog.text
+
+
+def test_timed_out_shutdown_warns_about_in_flight_item(caplog):
+    """A bounded drain timeout with an item still in flight names the risk once
+    (the row may remain vectorless if the process exits)."""
+    import logging
+
+    gated = _GatedEmbed()
+    q = WriteEmbedQueue(max_queue=4, embed_fn=gated)
+    assert q.submit(["first"], on_vectors=lambda rows: None,
+                    on_decline=lambda _r: None, label="inflight")
+    assert gated.entered.wait(10.0)
+    try:
+        with caplog.at_level(logging.WARNING,
+                             logger="tortoise.embed_write_queue"):
+            gone = q.stop(drain=False, timeout=0.2)
+        assert gone is False
+        assert "shutdown timed out while an item was in flight" in caplog.text
+        assert "tools/record_vector_backfill.py" in caplog.text
+    finally:
+        gated.release.set()
+        assert _wait_until(lambda: q.stop(drain=False, timeout=2.0))
+
+
+def test_http_server_start_then_immediate_shutdown_is_clean():
+    """A shutdown racing the serve-loop start must not hang or raise in the
+    serve thread."""
+    for _ in range(5):
+        server = EmbedHttpServer(encoder=_encoder, model="test-model", dim=2)
+        server.start(preload=False)
+        started = time.monotonic()
+        server.shutdown()
+        assert time.monotonic() - started < 6.0
+
+
+def test_http_server_ipv6_url_is_bracketed():
+    server = EmbedHttpServer(encoder=_encoder, model="test-model", dim=2)
+    try:
+        server._server.server_address = ("::1", 8765)
+        assert server.url == "http://[::1]:8765"
+        assert server.embed_url == "http://[::1]:8765/embed"
+    finally:
+        server.shutdown()

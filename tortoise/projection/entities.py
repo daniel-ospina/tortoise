@@ -6021,6 +6021,17 @@ class _EntityHandlers:
         merge_value = sid
         clear_embedding(self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
                         {"key": merge_value}, embedding)
+        if _deferred_text is not None:
+            # #16529: the deferred encode is NOT a vector write yet — if this
+            # write moves the encoded text, clear the old vector now so a
+            # failed/abandoned deferred item leaves the node at NULL (the
+            # population the shipped repair reads) instead of holding a stale
+            # vector for the old text (#13451's false-PASS shape).
+            clear_stale_embedding(
+                self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
+                {"key": merge_value, "name": name}, embedding,
+                moved="coalesce(s.name, $name, '') "
+                      "<> coalesce(s.name, '')")
         _set_emb = set_embedding_clause("s")
         _sk = ev.get("subject_kind") or ev.get("subjectKind")
         _sk_cid = self._resolve_live_kind_concept_id(
@@ -6109,9 +6120,12 @@ class _EntityHandlers:
                     "embedding": embedding},
         )
         if _deferred_text is not None:
-            with contextlib.suppress(Exception):
+            try:
                 from tortoise import derived_embedding
-                from tortoise.embed_write_queue import apply_deferred_embedding
+                from tortoise.embed_write_queue import (
+                    apply_deferred_embedding,
+                    note_repair_hint,
+                )
                 from tortoise.embeddings import _degrade_to_width
                 from tortoise.projection import _CACHE_WRITE_AUTHORIZED
 
@@ -6134,6 +6148,23 @@ class _EntityHandlers:
                             vector=list(_vec), bump_generation=True,
                             scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
                                           or "derived-entity-fold"))
+                    else:
+                        note_repair_hint(
+                            "Subject",
+                            "synchronous fallback encode produced no vector",
+                            hint_key="sync_fallback_empty")
+            except Exception as exc:
+                logger.warning(
+                    "#16529: async Subject embedding deferral failed for %s "
+                    "(%s: %s) — the node may remain without a vector",
+                    sid, type(exc).__name__, exc, exc_info=True)
+                with contextlib.suppress(Exception):
+                    from tortoise.embed_write_queue import note_repair_hint
+
+                    note_repair_hint(
+                        "Subject",
+                        f"synchronous fallback raised {type(exc).__name__}",
+                        hint_key="sync_fallback_failed")
         _subj_rows = getattr(_subj_res, "result_set", None) or ()
         _eff_sk_cid = _subj_rows[0][0] if _subj_rows and _subj_rows[0] else _sk_cid
         self._sync_entity_kind_concept_edges(
@@ -6269,6 +6300,18 @@ class _EntityHandlers:
         merge_value = oid
         clear_embedding(self.g, f"(o:Object {{{merge_key}:$key}})", "o",
                         {"key": merge_value}, embedding)
+        if _deferred_text_obj is not None:
+            # #16529: the Object twin of the Subject deferred-move clear — a
+            # re-write can move `title` (`o.title=coalesce($title, o.title)`),
+            # so clear the old vector before the deferred item is queued.
+            clear_stale_embedding(
+                self.g, f"(o:Object {{{merge_key}:$key}})", "o",
+                {"key": merge_value, "name": name, "title": title},
+                embedding,
+                moved="(coalesce($title, o.title, '') "
+                      "<> coalesce(o.title, '')) "
+                      "OR (coalesce(o.name, $name, '') "
+                      "<> coalesce(o.name, ''))")
         _set_emb = set_embedding_clause("o")
         _ok_eff = ok if ok is not None else ev.get("objectKind")
         _ok_cid = self._resolve_live_kind_concept_id(
@@ -6325,9 +6368,12 @@ class _EntityHandlers:
                     "embedding": embedding},
         )
         if _deferred_text_obj is not None:
-            with contextlib.suppress(Exception):
+            try:
                 from tortoise import derived_embedding
-                from tortoise.embed_write_queue import apply_deferred_embedding
+                from tortoise.embed_write_queue import (
+                    apply_deferred_embedding,
+                    note_repair_hint,
+                )
                 from tortoise.embeddings import _degrade_to_width
                 from tortoise.projection import _CACHE_WRITE_AUTHORIZED
 
@@ -6348,6 +6394,23 @@ class _EntityHandlers:
                             vector=list(_vec), bump_generation=True,
                             scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
                                           or "derived-entity-fold"))
+                    else:
+                        note_repair_hint(
+                            "Object",
+                            "synchronous fallback encode produced no vector",
+                            hint_key="sync_fallback_empty")
+            except Exception as exc:
+                logger.warning(
+                    "#16529: async Object embedding deferral failed for %s "
+                    "(%s: %s) — the node may remain without a vector",
+                    oid, type(exc).__name__, exc, exc_info=True)
+                with contextlib.suppress(Exception):
+                    from tortoise.embed_write_queue import note_repair_hint
+
+                    note_repair_hint(
+                        "Object",
+                        f"synchronous fallback raised {type(exc).__name__}",
+                        hint_key="sync_fallback_failed")
         _obj_rows = getattr(_obj_res, "result_set", None) or ()
         _eff_ok_cid = _obj_rows[0][0] if _obj_rows and _obj_rows[0] else _ok_cid
         self._sync_entity_kind_concept_edges(

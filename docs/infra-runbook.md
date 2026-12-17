@@ -1419,7 +1419,10 @@ default (`enabled: false`, the synchronous write path is byte-for-byte untouched
 `TORTOISE_EMBED_WRITE_ASYNC=1` the derived `:Subject` / `:Object` folds defer their encode
 to one daemon consumer draining through `encode_texts` (so queries still preempt, chunks
 stay bounded, the host-overload yield still applies, and `TORTOISE_EMBED_WRITE_BACKING=external`
-still serves writes off the shared query collector). The deferred submission happens AFTER the
+still serves writes off the shared query collector). ⚠️ **Scope — the derived graph fold only.**
+When the record is armed, the record's own derived `object`/`subject` column
+(`record_writer.derived_embedding_columns`) is NOT deferred by this slice: it still encodes on
+the live record write. The async hook defers the derived graph fold only. The deferred submission happens AFTER the
 derived fold's `MERGE`, so the deferred write finds its node; a process-local per-node write
 generation lets a synchronous fallback bump the counter so an older deferred vector skips the
 overwrite rather than clobbering it (cross-process writes are not covered by that guard). The queue is
@@ -1499,7 +1502,7 @@ module altogether, `_embed_seam_health` publishes every key as `null`, `injected
 | `TORTOISE_EMBED_WRITE_CHUNK_SIZE` | `8` | Max texts per write chunk, clamped `1..TORTOISE_EMBED_MAX_BATCH`. |
 | `TORTOISE_EMBED_WRITE_HOST_BACKPRESSURE` | on | Yield the write lane under host CPU starvation (`cpu-steal`, `cgroup-throttled`, `load-above-cpus`); never throttles queries. Monitoring errors fail open. |
 | `TORTOISE_EMBED_WRITE_YIELD_MS` | `250` | Bounded per-chunk host-overload yield; an arriving query wakes it immediately. |
-| `TORTOISE_EMBED_WRITE_ASYNC` | off | `1` arms the bounded async write-embedding queue (#16529); unset/falsy preserves the synchronous write default. Only derived `:Subject`/`:Object` folds defer; record-truth vectors are never deferred. |
+| `TORTOISE_EMBED_WRITE_ASYNC` | off | `1` arms the bounded async write-embedding queue (#16529); unset/falsy preserves the synchronous write default. Only derived `:Subject`/`:Object` folds defer; record-truth vectors are never deferred, and the record's derived object/subject column still encodes inline when the record is armed. |
 | `TORTOISE_EMBED_WRITE_QUEUE_MAX` | `1024` | Bounded queue depth for the async write-embedding queue; a full queue declines non-silently (`dropped_full`, `on_decline`) and the fold answers with a synchronous encode (no repair hint for that submit-time decline — §4.1.1e). |
 
 All of them are re-read **per call**, so a test or an in-process bulk job can retarget the seam
