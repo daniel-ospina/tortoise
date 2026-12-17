@@ -4532,6 +4532,32 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
         apply([dict(rm)], start=31)
         assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
+
+        # An anonymous undated retry of an unpositioned identified delivery is
+        # refused in both stores (its undated alias binding/marker is seen).
+        sid_q = "sess-und-alias"
+        q1 = {"type": "SessionRecorded", "id": sid_q, "turn_count": 1,
+              "event_id": "evt-q1"}
+        qd = {"type": "SessionDeleted", "id": sid_q, "event_id": "evt-qd"}
+        q2 = {"type": "SessionRecorded", "id": sid_q, "turn_count": 1}
+        apply([q1], position=False)
+        apply([qd], start=32)
+        apply([q2], start=33)
+        assert rows(sid_q) == ([], [])
+
+        # A dated identified record + unpositioned delete, then an anonymous
+        # undated record of the same payload: the record's journal-payload
+        # guard and the graph's payload-prefix guard both refuse.
+        sid_r = "sess-dated-unpos-und"
+        r1 = {"type": "SessionRecorded", "id": sid_r, "turn_count": 1,
+              "ts": "2026-12-15T11:00:00Z", "event_id": "evt-r1"}
+        rd = {"type": "SessionDeleted", "id": sid_r,
+              "ts": "2026-12-15T11:00:02Z"}
+        r2 = {"type": "SessionRecorded", "id": sid_r, "turn_count": 1}
+        apply([r1], start=34)
+        apply([rd], position=False)
+        apply([r2], start=35)
+        assert rows(sid_r) == ([], [])
         # Restore keeps the latest numbered delivery's digest, so an old
         # unpositioned retry still cannot mutate the newer incarnation.
         view = read_record_view(app, org_id=org, graph_id=graph)

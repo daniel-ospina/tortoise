@@ -4586,6 +4586,20 @@ class _EntityHandlers:
                         and any(ms is not None and ms != seq
                                 for ms in marker_seqs)):
                     return False, seq
+                if ((state_unpositioned or state_unpositioned_seen)
+                        and not any(ms == seq for ms in marker_seqs)):
+                    # Mirror the record's earlier-journal-with-unpositioned
+                    # guard: the journal drops ts/event_id, so an anonymous
+                    # undated payload matching ANY earlier delivery of this
+                    # session after an unpositioned delivery is a retry.
+                    payload_marker = self._exec_skos_cypher(
+                        self.g,
+                        "MATCH (d:Meta) WHERE d.key STARTS WITH $prefix "
+                        "RETURN d.key LIMIT 1",
+                        {"prefix": "skos:SessionDelivery:" + identity.prefix},
+                    ).result_set
+                    if payload_marker:
+                        return False, seq
                 return True, seq
             # A previously refused delivery stays refused (the record keeps
             # its binding row at applied=false).

@@ -5482,6 +5482,14 @@ def _bind_session_journal_time(
                        "WHERE org_id = %s AND graph_id = %s AND seq = %s), now())")
             params += (org_id, graph_id, position)
         alias = f"%s || to_char({instant} AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US')"
+    elif (position is None and not record.get("ts")
+            and identity.undated_alias != identity.digest):
+        # An unpositioned undated identified delivery: keep its anonymous
+        # journal spelling as a binding row too, so digest-based record guards
+        # refuse an anonymous retry of the same delivery (matching the graph
+        # markers written for it).
+        alias = "%s::text"
+        params = (identity.undated_alias,)
     else:
         return
     statements.append(Statement(
