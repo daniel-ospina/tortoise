@@ -150,7 +150,7 @@
         <li><code>draft</code> — staged without participating in confidence computation (opt-in)</li>
         <li><code>live</code> — active and participating in confidence computation (default)</li>
         <li><code>deprecated</code> — ended with nothing replacing it</li>
-        <li><code>superseded</code> — replaced by a newer entity linked via <code>CORRECTS</code>, keeping history intact</li>
+        <li><code>superseded</code> — replaced by a newer entity, keeping history intact</li>
       </ul>
       <p>Every Point also stores a content hash. Over MCP, deduplication is enabled by default so writing identical text returns the existing Point instead of duplicating it; on <code>POST /v1/points</code>, <code>dedup</code> defaults to <code>false</code>.</p>
     </div>
