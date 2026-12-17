@@ -312,3 +312,76 @@ def test_background_capture_point_truth_writes_remain_unbounded(monkeypatch):
     finally:
         embed_seam.install_backing(None)
         embed_seam.reset_seam()
+
+
+def test_aged_background_backlog_does_not_starve_interactive_traffic(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_WRITE_CHUNK_SIZE, "1")
+    monkeypatch.setenv(embed_seam.ENV_WRITE_PRIORITY_BURST, "10")
+    monkeypatch.setenv(embed_seam.ENV_WRITE_BACKGROUND_AGE_S, "0.01")
+    backing = _GateBacking()
+    embed_seam.install_backing(backing)
+    try:
+        blocker_out: dict = {}
+        blocker = _queue_query("blocker", blocker_out, "blocker")
+        assert backing.first_entered.wait(5.0)
+        collector = embed_seam._collector
+        assert collector is not None
+
+        out: dict = {}
+        bg_threads = [
+            _queue_write([f"bg{i}"], out, f"bg{i}",
+                         lane="background_capture")
+            for i in range(3)
+        ]
+        assert _wait_until(lambda: len(collector._write_queue) >= 3)
+        # Let all queued background tickets age past the 0.01s fairness limit.
+        time.sleep(0.03)
+
+        query_thread = _queue_query("interactive-query", out, "query")
+        iw_threads = [
+            _queue_write([f"iw{i}"], out, f"iw{i}",
+                         lane="interactive_write")
+            for i in range(2)
+        ]
+        assert _wait_until(
+            lambda: len(collector._query_queue) >= 1
+            and len(collector._write_queue) >= 5)
+
+        backing.release_first.set()
+        for thread in [blocker, query_thread, *iw_threads, *bg_threads]:
+            thread.join(timeout=5.0)
+            assert not thread.is_alive()
+
+        assert not any(k.endswith("_error") for k in out), out
+        served = [call[0] for call in backing.calls[1:]]
+        # Interactive query runs first (not starved behind the 3 aged bg items).
+        assert served[0] == "interactive-query", served
+        # Aged background is interleaved 1:1 after an interactive batch, never
+        # draining the whole aged backlog ahead of waiting interactive writes.
+        assert served[1].startswith("bg"), served
+        assert served[2].startswith("iw"), served
+        assert served[3].startswith("bg"), served
+        assert served[4].startswith("iw"), served
+
+        priority = embed_seam.seam_status()["write_lane"]["priority"]
+        assert priority["background_fairness_promotions"] >= 2, priority
+    finally:
+        backing.release_first.set()
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()
+
+
+def test_mark_interactive_write_preserves_enclosing_background_capture_lane():
+    @embed_seam.mark_interactive_write
+    def _sample_write() -> str:
+        return embed_seam.current_write_priority_lane()
+
+    assert _sample_write() == embed_seam.PRIORITY_LANE_INTERACTIVE_WRITE
+    with embed_seam.background_capture_lane():
+        assert _sample_write() == embed_seam.PRIORITY_LANE_BACKGROUND
+        assert (
+            embed_seam.current_write_priority_lane()
+            == embed_seam.PRIORITY_LANE_BACKGROUND
+        )
+    assert _sample_write() == embed_seam.PRIORITY_LANE_INTERACTIVE_WRITE

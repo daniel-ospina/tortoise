@@ -214,9 +214,11 @@ def interactive_write_lane():
 
 
 def mark_interactive_write(fn):
-    """Decorator: run ``fn`` in the ``interactive_write`` priority lane (#16684)."""
+    """Decorator: run ``fn`` in ``interactive_write`` unless already in background (#16684)."""
     @functools.wraps(fn)
     def _wrapped(*args, **kwargs):
+        if current_write_priority_lane() == PRIORITY_LANE_BACKGROUND:
+            return fn(*args, **kwargs)
         with write_priority_lane(PRIORITY_LANE_INTERACTIVE_WRITE):
             return fn(*args, **kwargs)
     return _wrapped
@@ -2835,8 +2837,12 @@ class _Collector:
                     background_age = now - oldest_background.submitted_at
                     promote_background = interactive_waiting and (
                         self._consecutive_interactive_batches >= burst_limit
-                        or (age_limit >= 0.0
-                            and background_age >= age_limit))
+                        or (
+                            self._consecutive_interactive_batches > 0
+                            and age_limit >= 0.0
+                            and background_age >= age_limit
+                        )
+                    )
                 else:
                     self._consecutive_interactive_batches = 0
                 if promote_background and oldest_background is not None:
