@@ -47,14 +47,19 @@ Two conventions are not optional:
 | eval | items | question |
 |---|---|---|
 | [`business-mapping/`](business-mapping/README.md) | 98 | turning statements about a business into entities, declared relations, and incompatible statements under a declared rule |
-| [`claim-relations/`](claim-relations/README.md) | 54 | given two statements, is it a conflict, a replacement, or nothing? |
-| [`mcp-surface/`](mcp-surface/README.md) | 28 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
+| [`claim-relations/`](claim-relations/README.md) | 83 | given two statements, is it a conflict, a replacement, or nothing? |
+| [`mcp-surface/`](mcp-surface/README.md) | 29 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
 | [`mcp-selection/`](mcp-selection/README.md) | 32 items × ≥2 wordings | given a real query and ~30 foreign tools loaded, does an agent pick the right door — and does trimming the description cost accuracy? |
 | [`injection-ax/`](injection-ax/README.md) | 7 E0 + 11 L2 + 60 L3 + 9 E1 items | does automatic memory injection surface epistemic signal cleanly on clean & CURATION-11469 noisy graphs, beat Arm 1 on coding/planning/coordination, and route accurately? |
+| [`operating-model/`](operating-model/README.md) | 1 positive + 1 negative-control corpus (19 bridge edges) | does an agent build a connected, ontology-typed operating model of a business, keep Daily Ops chatter out of the Business Spine, and abstain on pure engineering chatter? |
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
-`claim-relations/` is the narrow one this issue is about. It is no longer the only
+`claim-relations/` is the narrow one: given two statements, is it a conflict, a replacement, or nothing?
+`operating-model/` is the behavioural graph-level eval: it grades a populated
+Tortoise graph plus the shipped `sense_making.py` read projections and MCP
+`workspace_url` enrichment, with deterministic Tier 0 (0 LLM calls) and live
+Tier 2 (`run-with-eval-keys.sh`) modes. `claim-relations/` is no longer the only
 one whose runner exercises the **shipped** legs rather than a prototype —
 `mcp-surface/`'s runner drives the real `TOOL_REGISTRY` through the authenticated
 tenant transport, over the same seed the capstone suite uses, and
@@ -81,6 +86,8 @@ python3 evals/mcp-selection/run.py                   # deterministic ranker, no 
 python3 evals/mcp-selection/run.py --transport pi     # the graded selection number
 python3 evals/injection-ax/l2_routing.py --check --transport scripted  # deterministic L2 routing proxy, no cost
 python3 evals/injection-ax/l2_routing.py --transport pi --json         # graded L2 live routing
+uv run python evals/operating-model/run_eval.py --tier 0 --json        # deterministic operating-model Tier 0 (no LLM)
+tools/run-with-eval-keys.sh uv run python evals/operating-model/run_eval.py --tier 2 --mode extractor --k 3 --json  # live Tier 2
 ```
 
 `claim-relations` runs the PRODUCTION decision path (`triage_pairs`) with the mechanism

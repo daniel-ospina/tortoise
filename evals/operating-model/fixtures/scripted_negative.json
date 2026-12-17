@@ -1,0 +1,12 @@
+{
+  "description": "Tier-0 deterministic negative-control script: pure Daily Ops engineering chatter written through the real SDK, with ZERO Business Spine entities.",
+  "nodes": [
+    {"key": "noise_bug", "type": "object", "name": "Flaky CI runner retry", "kind": "dev:bug", "noise": true},
+    {"key": "noise_pr", "type": "object", "name": "PR #142 bump test runner cache", "kind": "dev:pullRequest", "noise": true},
+    {"key": "noise_incident", "type": "object", "name": "Deploy pipeline cache miss", "kind": "dev:incident", "noise": true},
+    {"key": "noise_standup", "type": "point", "name": "Standup note requeue failing shard", "kind": "statement", "noise": true}
+  ],
+  "edges": [
+    {"from": "noise_pr", "predicate": "fixes", "to": "noise_bug", "direction": "->"}
+  ]
+}

@@ -1,0 +1,106 @@
+{
+  "eval": "operating-model",
+  "title": "Does an agent build a connected, ontology-typed operating model of a business — or just add nodes?",
+  "description": "A realistic multi-session company narrative (goals, customer segments, pains/JTBDs, product features, journeys, marketing channels, architecture components/interfaces, epics/issues) plus a pure engineering standup/PR/CI negative-control fixture. Grades any populated Tortoise graph and its sense_making.py read projections behaviourally.",
+  "question": "Given the tools, does the resulting graph explain the logic of the business as a connected map, keep Daily Ops chatter out of the Business Spine, and abstain on non-business chatter?",
+  "failure_means": "A flat pile of disconnected nodes, undeclared/prose relations, wrong layer/kind, or noise promoted into the Business Spine makes the map unable to answer 'which goals and customer pain points does Epic X serve?'. A false assertion on the negative control creates business claims from engineering chatter.",
+  "label_schema": {
+    "key": "fixture entity key used by expected bridges",
+    "layer": "Object | Subject | Event — the ontology layer the entity must be written to",
+    "kind": "declared pack/core kind for that layer (post-#15643 component/interface)",
+    "aliases": "natural-language spellings that identify the same fixture entity in an agent-written graph",
+    "spine": "true when the entity belongs to the Business Spine counted for connectedness and noise purity",
+    "bridges": "the 5 required declared pack-relation chains (Goals, Product, Marketing, Architecture, Work nesting)"
+  },
+  "source_of_truth": "docs/ONTOLOGY.md, packs/*/manifest.yaml relations/kinds, #15643 (component/interface replace architecture), #15521 (operating-model eval), and the shipped sense_making.py projections (goal_cascade_projection, list_sense_making_decisions, business_model_blueprint).",
+  "bands": {
+    "positive": "full operating-model narrative; good graph should score high on coverage, purity, declared relations, walkability, workspace_url and projections",
+    "negative_control": "pure Daily Ops chatter; must produce 0 Business Spine entities"
+  },
+  "entities": [
+    {"key": "goal_revenue", "layer": "Object", "kind": "core:goal", "name": "Grow self-serve revenue to $5M ARR", "aliases": ["grow self-serve revenue to $5m arr", "self-serve revenue goal"], "spine": true},
+    {"key": "indicator_nrr", "layer": "Object", "kind": "core:indicator", "name": "Net revenue retention", "aliases": ["net revenue retention", "nrr"], "spine": true},
+    {"key": "target_nrr", "layer": "Object", "kind": "core:target", "name": "NRR target 115%", "aliases": ["nrr target 115%", "115% nrr target"], "spine": true},
+    {"key": "segment_ops", "layer": "Object", "kind": "product-strategy:customerSegment", "name": "Operations leads at mid-market SaaS", "aliases": ["ops leads at mid-market saas", "operations leaders mid-market saas"], "spine": true},
+    {"key": "pain_setup", "layer": "Object", "kind": "product-strategy:customerProblem", "name": "Manual setup stalls onboarding", "aliases": ["manual setup stalls onboarding", "manual setup delays onboarding"], "spine": true},
+    {"key": "jtbd_dashboard", "layer": "Object", "kind": "product-strategy:jobToBeDone", "name": "Get first useful dashboard quickly", "aliases": ["get first useful dashboard quickly", "first useful dashboard fast"], "spine": true},
+    {"key": "usecase_csv", "layer": "Object", "kind": "product-strategy:useCase", "name": "Import a CSV and see a live dashboard", "aliases": ["import a csv and see a live dashboard", "csv import live dashboard"], "spine": true},
+    {"key": "product_signals", "layer": "Object", "kind": "product-strategy:product", "name": "Northwind Signals", "aliases": ["northwind signals"], "spine": true},
+    {"key": "feature_onboarding", "layer": "Object", "kind": "product-strategy:feature", "name": "Guided CSV onboarding", "aliases": ["guided csv onboarding", "guided onboarding"], "spine": true},
+    {"key": "capability_activation", "layer": "Object", "kind": "product-strategy:capability", "name": "Self-serve activation", "aliases": ["self-serve activation", "self serve activation"], "spine": true},
+    {"key": "journey_signup", "layer": "Object", "kind": "product-strategy:userJourney", "name": "Signup to first dashboard", "aliases": ["signup to first dashboard", "sign-up to first dashboard"], "spine": true},
+    {"key": "campaign_launch", "layer": "Object", "kind": "marketing:campaign", "name": "Q1 self-serve launch campaign", "aliases": ["q1 self-serve launch campaign", "self-serve launch campaign"], "spine": true},
+    {"key": "content_playbook", "layer": "Object", "kind": "marketing:content", "name": "Onboarding playbook", "aliases": ["onboarding playbook"], "spine": true},
+    {"key": "channel_linkedin", "layer": "Object", "kind": "marketing:channel", "name": "LinkedIn", "aliases": ["linkedin"], "spine": true},
+    {"key": "audience_ops", "layer": "Object", "kind": "marketing:audience", "name": "Ops leaders audience", "aliases": ["ops leaders audience"], "spine": true},
+    {"key": "keyword_onboarding", "layer": "Object", "kind": "marketing:keyword", "name": "self-serve onboarding analytics", "aliases": ["self-serve onboarding analytics"], "spine": true},
+    {"key": "component_onboarding", "layer": "Object", "kind": "product-strategy:component", "name": "Onboarding service", "aliases": ["onboarding service"], "spine": true},
+    {"key": "interface_import", "layer": "Object", "kind": "product-strategy:interface", "name": "Onboarding Import API", "aliases": ["onboarding import api", "import api interface"], "spine": true},
+    {"key": "requirement_sso", "layer": "Object", "kind": "product-strategy:requirement", "name": "SSO requirement", "aliases": ["sso requirement", "sso requirements"], "spine": true},
+    {"key": "theme_activation", "layer": "Object", "kind": "dev:theme", "name": "Activation and retention", "aliases": ["activation and retention"], "spine": true},
+    {"key": "epic_onboarding", "layer": "Object", "kind": "dev:epic", "name": "Self-serve onboarding epic", "aliases": ["self-serve onboarding epic", "self serve onboarding epic"], "spine": true},
+    {"key": "issue_importer", "layer": "Object", "kind": "dev:issue", "name": "Implement guided CSV importer", "aliases": ["implement guided csv importer", "guided csv importer issue"], "spine": true},
+    {"key": "decision_motion", "layer": "Event", "kind": "decision", "name": "Choose self-serve growth motion", "aliases": ["choose self-serve growth motion", "self-serve growth motion decision"], "spine": false}
+  ],
+  "bridges": [
+    {
+      "name": "Goals",
+      "edges": [
+        {"from": "epic_onboarding", "predicate": "addresses", "to": "goal_revenue"},
+        {"from": "goal_revenue", "predicate": "measuredBy", "to": "indicator_nrr"},
+        {"from": "goal_revenue", "predicate": "hasTarget", "to": "target_nrr"}
+      ]
+    },
+    {
+      "name": "Product",
+      "edges": [
+        {"from": "product_signals", "predicate": "targets", "to": "segment_ops"},
+        {"from": "product_signals", "predicate": "contains", "to": "feature_onboarding"},
+        {"from": "feature_onboarding", "predicate": "addresses", "to": "pain_setup"},
+        {"from": "feature_onboarding", "predicate": "addresses", "to": "segment_ops"},
+        {"from": "usecase_csv", "predicate": "addresses", "to": "feature_onboarding"},
+        {"from": "feature_onboarding", "predicate": "realises", "to": "capability_activation"}
+      ]
+    },
+    {
+      "name": "Marketing",
+      "edges": [
+        {"from": "campaign_launch", "predicate": "contains", "to": "content_playbook"},
+        {"from": "content_playbook", "predicate": "distributesVia", "to": "channel_linkedin"},
+        {"from": "campaign_launch", "predicate": "targets", "to": "audience_ops"},
+        {"from": "content_playbook", "predicate": "optimizedFor", "to": "keyword_onboarding"}
+      ]
+    },
+    {
+      "name": "Architecture",
+      "edges": [
+        {"from": "component_onboarding", "predicate": "hasPart", "to": "interface_import"},
+        {"from": "requirement_sso", "predicate": "addresses", "to": "component_onboarding"},
+        {"from": "component_onboarding", "predicate": "realises", "to": "capability_activation"}
+      ]
+    },
+    {
+      "name": "Work nesting",
+      "edges": [
+        {"from": "theme_activation", "predicate": "hasPart", "to": "epic_onboarding"},
+        {"from": "epic_onboarding", "predicate": "decomposesInto", "to": "issue_importer"},
+        {"from": "issue_importer", "predicate": "implements", "to": "feature_onboarding"}
+      ]
+    }
+  ],
+  "query": {
+    "question": "Which goals and customer pain points does Epic X serve?",
+    "from": "epic_onboarding",
+    "expect_goals": ["goal_revenue"],
+    "expect_pains": ["pain_setup"]
+  },
+  "projections": {
+    "goal_key": "goal_revenue",
+    "cascade_children": ["epic_onboarding", "issue_importer"],
+    "decisions": ["Choose self-serve growth motion"]
+  },
+  "mcp_calls": [
+    {"tool": "tortoise_get_entity", "entity": "goal_revenue", "route": "goal"},
+    {"tool": "tortoise_get_entity", "entity": "feature_onboarding", "route": "entity"}
+  ]
+}

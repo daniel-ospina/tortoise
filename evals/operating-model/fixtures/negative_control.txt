@@ -1,0 +1,7 @@
+# Engineering standup / PR / CI chatter (negative control)
+
+Standup: PR #142 bumps the pytest cache and reruns shard d. The flaky CI runner retry is still red
+after a rebase, so I requeued the failing job. Lint passed, compile passed, container cache warmed.
+Deploy logs show a noisy retry loop in the test harness; no code change outside the branch.
+We will rerun the suite after the upstream race disappears. Remember to clear the local cache and
+check the build queue before the next push.
