@@ -14718,6 +14718,45 @@ def _cache_fold_denial_scoped(fn):
     return _scoped
 
 
+#: #16575: per-call ContextVar sinks that observe every ``_emit_event`` outcome
+#: when entered via ``_write_outcome_scope(write_sink, record_sink,
+#: strict_durable=...)`` WITHOUT exposing splat-bindable kwargs on any write
+#: door and WITHOUT changing any public ``TortoiseSDK`` method signature.
+_active_write_outcome_sinks: contextvars.ContextVar[
+    tuple[list | None, list | None] | None
+] = contextvars.ContextVar("_active_write_outcome_sinks", default=None)
+
+_strict_durable_write_mode: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_strict_durable_write_mode", default=False
+)
+
+
+@contextlib.contextmanager
+def _write_outcome_scope(
+    write_sink: list | None = None,
+    record_sink: list | None = None,
+    *,
+    strict_durable: bool = False,
+):
+    """Capture ``LiveWrite`` / ``RecordWrite`` outcomes emitted in this scope."""
+    if write_sink is None and record_sink is None and not strict_durable:
+        yield
+        return
+    token = (
+        _active_write_outcome_sinks.set((write_sink, record_sink))
+        if (write_sink is not None or record_sink is not None)
+        else None
+    )
+    strict_token = _strict_durable_write_mode.set(True) if strict_durable else None
+    try:
+        yield
+    finally:
+        if strict_token is not None:
+            _strict_durable_write_mode.reset(strict_token)
+        if token is not None:
+            _active_write_outcome_sinks.reset(token)
+
+
 def _raise_cache_fold_quota_exceeded(denial) -> None:
     """Fail closed with ``QuotaExceededError`` reconstructed from *denial* (#13829/#16385).
 
@@ -22365,6 +22404,11 @@ class TortoiseSDK:
         # why `tenant=` is passed below (see its note).
         from . import live_write
 
+        _active_sinks = _active_write_outcome_sinks.get()
+        _scoped_ws = _active_sinks[0] if _active_sinks is not None else None
+        _scoped_rs = _active_sinks[1] if _active_sinks is not None else None
+        _effective_rs = record_sink if record_sink is not None else _scoped_rs
+
         write: Any | None = None
         try:
             # #9190: the append's return value IS the record's journal position;
@@ -22392,7 +22436,7 @@ class TortoiseSDK:
                 # SAME value to both halves, not to lean on the attribute.
                 event, log=log, fold=False,
                 tenant=self._record_tenant,
-                record_sink=record_sink,
+                record_sink=_effective_rs,
                 project=self._write_record_projection,
                 scope_label="sdk._emit_event")
         except Exception as exc:
@@ -22431,6 +22475,14 @@ class TortoiseSDK:
                 "LIVE-ONLY and will not survive a rebuild (#4240)",
                 type_, self._event_log_path, exc,
             )
+            _failed_lw = live_write.LiveWrite(
+                event=event, seq=None, appended=False, record=None,
+                folded=False, refusal="append_failed", unprojected=0,
+            )
+            if write_sink is not None:
+                write_sink.append(_failed_lw)
+            if _scoped_ws is not None and _scoped_ws is not write_sink:
+                _scoped_ws.append(_failed_lw)
             # #7951 review I3: the PER-CALL outcome. A caller gating a fold on
             # "committed?" must read THIS, not the shared counter above, whose
             # before/after delta can be moved by another thread's failure.
@@ -22444,6 +22496,11 @@ class TortoiseSDK:
         # ORDERED here.
         if write_sink is not None:
             write_sink.append(write)
+        if _scoped_ws is not None and _scoped_ws is not write_sink:
+            _scoped_ws.append(write)
+        if (_scoped_rs is not None and _scoped_rs is not _effective_rs
+                and write is not None):
+            _scoped_rs.append(write.record)
         # ⛔ THE PER-CALL COMMIT SIGNAL, FOR THE ARM THIS CALL ACTUALLY TOOK
         # (#14002 review cycle 7, blocking). The append arm is untouched: a line
         # was appended to the journal, so every pre-existing gate
@@ -66968,7 +67025,8 @@ class TortoiseSDK:
                        is_episodic: bool | None = None,
                        _return_apply_result: bool = False,
                        _journal_extra: dict | None = None,
-                       _status_lands: bool | None = None) -> dict | tuple[dict, object]:
+                       _status_lands: bool | None = None,
+                       _defer_cache_apply: bool = False) -> dict | tuple[dict, object]:
         """Generic entity creation. Applies to graph via projection
         (FalkorDB); SDK-created Events additionally journal EventRecorded
         via ``_emit_event`` (#2061); SDK-created Objects journal
@@ -67461,176 +67519,136 @@ class TortoiseSDK:
                 if _return_apply_result:
                     return entity, None
                 return entity
-            # Apply through projection (writes to FalkorDB)
-            # #7951 §17.1: the live-write scope. `_create_entity` is the recorded
-            # apply-first deviation (its Object/Subject/Event registration blocks
-            # fold before they journal — contract exception 2's neighbour), so it
-            # declares itself here rather than silently bypassing the gate. The
-            # deviation itself is unchanged and still recorded at the module-top
-            # contract.
-            with self._record_tenant_scope(), _live_write_scope("create_entity"):
-                apply_result = proj.apply(
-                    {**event, "_skos_inferred": inferred} if inferred else event)
-            if getattr(proj, "_type_schemes_seeded", False):
-                self._type_schemes_seeded = True
-            # ⛔ #15708: journal the array the WRITER stored, never the caller's.
-            # `Object`/`Subject` are MERGE folds and their alias rule is a UNION in
-            # the writer (`projection.entities._union_entity_aliases`, existing
-            # spellings first). This funnel journals the applied dict, so a
-            # re-mention that carries a PARTIAL array would put only that array in
-            # the record while the node kept the union — and since the record row is
-            # a KEY-LEVEL merge (`props = <table>.props || EXCLUDED.props`,
-            # `record_projection`), `aliases` and its `_aliasText` mirror were
-            # REPLACED: an alias that had already been captured and indexed stopped
-            # being searchable on the leg that answers (`#15597` retired the graph
-            # index on a record-backed store). Measured door: `create_entity(
-            # type='subject')` re-states the key on EVERY call (it is `_create_entity`
-            # unconditionally, unlike the `_obj_created`-gated object arm).
-            #
-            # Read AFTER the apply, so what is journaled is what the graph holds —
-            # the same "state = the values the GRAPH stored" rule `_update_entity`
-            # already applies to its own `EntityMutated`. A single reader, and the
-            # record seam still derives `_aliasText` with `derive_alias_text` (one
-            # derivation, not a second one here). Cost: one query per create that
-            # carries aliases; a create carrying none pays nothing.
-            if label in ("Object", "Subject") and event.get("aliases"):
-                _stored_alias_rows = proj.g.ro_query(
-                    f"MATCH (n:{label} {{id: $id}}) RETURN n.aliases",
-                    params={"id": id_val}).result_set
-                if _stored_alias_rows:
-                    _stored_aliases = _stored_alias_rows[0][0]
-                    if isinstance(_stored_aliases, str):
-                        _stored_aliases = [_stored_aliases]
-                    _stored_aliases = [a for a in (_stored_aliases or ())
-                                       if isinstance(a, str) and a.strip()]
-                    if _stored_aliases:
-                        event["aliases"] = _stored_aliases
-                    else:
-                        # The node states no alias (the writer writes the property
-                        # only when the array is non-empty), so the record must not
-                        # either — a stray `aliases: []` here would make the two
-                        # stores disagree about the property's SHAPE.
-                        event.pop("aliases", None)
-            if label == "Event":
-                # #2061: journal EventRecorded so SDK-created Events survive
-                # rebuild_all (fold parity for Event-input operators).
-                # proj.apply writes the LIVE graph only — the SDK JSONL journal
-                # is written exclusively via _emit_event, and without this line a
-                # rebuild replays EventRecorded (pass 1b → _upsert_event) but
-                # never sees this Event → an operator with an Event input loses
-                # its INPUT edge on replay ("input source ... does not resolve").
-                # The journaled payload mirrors the exact dict applied above
-                # (minus 'type'/'id' — _emit_event carries those; 'point'/
-                # 'payload' were popped pre-apply and the journal envelope keys
-                # event_id/ts/initiated_by/projection_version are excluded so a
-                # caller prop can never override them) so replay upserts a
-                # byte-identical Event node. EventRecorded is NOT in
-                # _GRAPH_EVENT_TYPES → JSONL-only emission, no graph-event-store
-                # double-write. The session-indexing path (_session_event_write)
-                # journals its own EventRecorded and never routes through
-                # _create_entity — no double-emission.
-                self._emit_event(
-                    "EventRecorded",
-                    id=event["id"], _skos_inferred=inferred,
-                    # (#9419) the SAME instant the fold above read as `record_ts`
-                    # — see the stamp's comment, just before `proj.apply`.
-                    recorded_ts=_record_ts,
-                    # #8398 P1-1: ONE dict, never two `**`-splats. Two splats that
-                    # share a key raise `TypeError: _emit_event() got multiple
-                    # values for keyword argument 'aboutLinks'` — AFTER the live
-                    # write has committed and BEFORE the record is appended, so the
-                    # Event stayed live-only and the next rebuild deleted it
-                    # (measured: `create_event(..., aboutObject=oid,
-                    # aboutLinks=["caller"])` on a38d6e775; on `origin/main` the
-                    # same call works, so it was a regression). Merging here makes
-                    # the collision impossible, and `_journal_extra` — the
-                    # write-time EDGE facts — stays authoritative over a caller
-                    # prop of the same name.
-                    **{**_journal_record_payload(event),
-                       **(_journal_extra or {})},
-                )
-        if label == "Object" and _journal_object_registration:
-            # (#2194) Mirror the EventRecorded block above: payload = the
-            # exact applied dict (minus type/id + envelope-reserved keys) so
-            # replay upserts a byte-identical Object. ObjectRegistered is NOT
-            # in _GRAPH_EVENT_TYPES → JSONL-only emission; _emit_event no-ops
-            # when the log is unset (S1 bound). The probe gate above enforces
-            # event["type"] == "ObjectRegistered" — rebuild pass 1b
-            # dispatches on that literal, so the journal can never carry an
-            # unreplayable Object-label line. Emission is post-apply and
-            # DELIBERATELY diverges from the EventAPI lane (api._emit appends
-            # the log line BEFORE projection.apply — api.py:52-54): here an
-            # apply failure must not leave a journaled registration whose live
-            # write never happened (phantom-event hazard — a log-first order
-            # would replay-create a node that never existed live). The
-            # complementary hazard (append failure → live-but-not-durable) is
-            # pinned by test 11. Best-effort: a lost ObjectRegistered line
-            # leaves the Object live-but-not-durable (≡ pre-fix for that
-            # write); the #2296 follow-up tracks an Object loss backstop.
-            self._emit_event(
-                event["type"],
-                id=event["id"], _skos_inferred=inferred,
-                **_journal_record_payload(event),
-            )
-        if label == "Subject" and _journal_subject_registration:
-            # (#2295) Subject mirror of the ObjectRegistered block above —
-            # payload = the exact applied dict (minus type/id + envelope-
-            # reserved keys) so replay upserts a byte-identical Subject.
-            # SubjectAdded is NOT in _GRAPH_EVENT_TYPES → JSONL-only
-            # emission. The probe gate above enforces event["type"] ==
-            # "SubjectAdded" — pass-1b dispatches on that literal, so the
-            # journal can never carry an unreplayable Subject-label line.
-            # Emission is post-apply (phantom-event ordering — same rationale
-            # as the Object block; EventAPI add_subject appends FIRST via
-            # api._emit, this lane deliberately diverges). Best-effort: a
-            # lost SubjectAdded line leaves the Subject live-but-not-durable
-            # (≡ pre-fix for that write); #2296 tracks the loss backstop.
-            self._emit_event(
-                event["type"],
-                id=event["id"], _skos_inferred=inferred,
-                **_journal_record_payload(event),
-            )
-        # #452: the pre-#3590 shape MERGEd Subject/Object by name (content-hash
-        # dedup) and the MERGE's ON MATCH clause rewrote the id
-        # (`o.id=coalesce($id, o.id)` / `s.id=coalesce($id, s.id)`), so the id
-        # that call returned was DERIVED from the write, not re-read from the
-        # graph. ⛔ #3590 moved the MERGE key to `id` and made the CALLER's
-        # resolve-or-mint supply identity, so this door's job is unchanged but
-        # no longer load-bearing about a name: the id is the one the caller
-        # resolved. The re-fetch that used to
-        # live here (`MATCH (n:{label} {name:$name}) RETURN n.id` →
-        # `result_set[0][0]`) resolved identity by NAME: with two same-name
-        # carriers it returned an ARBITRARY row (backend order), i.e. possibly
-        # a node this call did not write. Deleted per #5509 (plan §A/§B P1-A
-        # "the ninth-cycle seed").
-        canonical_id = id_val
-        # Wire edges after entity exists in graph (use canonical id)
-        if props.get("authoredBy"):
-            proj.create_authored_by(canonical_id, props["authoredBy"])
-        if props.get("ownedBy"):
-            proj.create_owned_by(canonical_id, props["ownedBy"])
-        if props.get("managedBy"):
-            proj.create_managed_by(canonical_id, props["managedBy"])
-        if event_type != "SourceCreated" and "tags" in props and isinstance(_ce_tags_for_sync, (list, tuple)):
-            tag_entity_label = "Source" if label == "Document" else label
-            tag_entity_id = canonical_id
-            if event_type == "DocumentCreated":
-                from tortoise.source_identity import resolve_source
+            # Apply through projection (writes to FalkorDB), OR emit durably
+            # FIRST under `_strict_durable` so a durable refusal never leaves
+            # partial FalkorDB visibility (#16575).
+            _strict_pre_emitted = False
+            if (_strict_durable_write_mode.get()
+                    and label in ("Object", "Subject", "Event")
+                    and event_type != "SourceCreated"):
+                if label == "Event":
+                    _sd_ws: list = []
+                    _sd_rs: list = []
+                    _sd_ok = self._emit_event(
+                        "EventRecorded",
+                        id=event["id"], _skos_inferred=inferred,
+                        recorded_ts=_record_ts,
+                        write_sink=_sd_ws,
+                        record_sink=_sd_rs,
+                        **{**_journal_record_payload(event),
+                           **(_journal_extra or {})},
+                    )
+                    self._verify_strict_durable_outcome(
+                        "create_event", id_val, _sd_ws, _sd_rs, emitted=_sd_ok,
+                    )
+                    _strict_pre_emitted = True
+                elif (
+                    _journal_object_registration
+                    or _journal_subject_registration
+                    or (
+                        bool(event.get("name"))
+                        and event.get("type") in ("ObjectRegistered", "SubjectAdded")
+                        and (self._get_event_log() is not None
+                             or self._pg_record_scope() is not None)
+                    )
+                ):
+                    if event.get("createdAt") is None:
+                        from .ids import now_iso
+                        event["createdAt"] = now_iso()
+                    _sd_ws = []
+                    _sd_rs = []
+                    _sd_ok = self._emit_event(
+                        event["type"],
+                        id=event["id"], _skos_inferred=inferred,
+                        write_sink=_sd_ws,
+                        record_sink=_sd_rs,
+                        **_journal_record_payload(event),
+                    )
+                    self._verify_strict_durable_outcome(
+                        f"create_{label.lower()}", id_val, _sd_ws, _sd_rs,
+                        emitted=_sd_ok,
+                    )
+                    _strict_pre_emitted = True
 
-                _resolved_doc = resolve_source(proj.g, id_val)
-                if _resolved_doc.exists and _resolved_doc.id:
-                    tag_entity_id = _resolved_doc.id
-            self._sync_entity_tags(
-                proj, tag_entity_label, tag_entity_id, _ce_tags_for_sync,
-                emit=True, concept_map=_ce_concept_map,
-            )
-        entity = self._get_entity(canonical_id, _echo_written=dict(props))
-        if _return_apply_result:
-            # #5024 P2-2: the conditional-MERGE QueryResult travels on THIS
-            # call's return value to `create_source` (the only consumer),
-            # never a projection-level slot shared across threads.
-            return entity, apply_result
-        return entity
+            def _apply_entity_to_cache() -> dict | tuple[dict, object]:
+                with self._record_tenant_scope(), _live_write_scope("create_entity"):
+                    apply_result = proj.apply(
+                        {**event, "_skos_inferred": inferred} if inferred else event)
+                if getattr(proj, "_type_schemes_seeded", False):
+                    self._type_schemes_seeded = True
+                if label in ("Object", "Subject") and event.get("aliases"):
+                    if label == "Object":
+                        _stored_alias_rows = proj.g.ro_query(
+                            "MATCH (n:Object {id: $id}) RETURN n.aliases",
+                            params={"id": id_val}).result_set
+                    else:
+                        _stored_alias_rows = proj.g.ro_query(
+                            "MATCH (n:Subject {id: $id}) RETURN n.aliases",
+                            params={"id": id_val}).result_set
+                    if _stored_alias_rows:
+                        _stored_aliases = _stored_alias_rows[0][0]
+                        if isinstance(_stored_aliases, str):
+                            _stored_aliases = [_stored_aliases]
+                        _stored_aliases = [a for a in (_stored_aliases or ())
+                                           if isinstance(a, str) and a.strip()]
+                        if _stored_aliases:
+                            event["aliases"] = _stored_aliases
+                        else:
+                            event.pop("aliases", None)
+                if label == "Event" and not _strict_pre_emitted:
+                    self._emit_event(
+                        "EventRecorded",
+                        id=event["id"], _skos_inferred=inferred,
+                        recorded_ts=_record_ts,
+                        **{**_journal_record_payload(event),
+                           **(_journal_extra or {})},
+                    )
+                if label == "Object" and _journal_object_registration and not _strict_pre_emitted:
+                    self._emit_event(
+                        event["type"],
+                        id=event["id"], _skos_inferred=inferred,
+                        **_journal_record_payload(event),
+                    )
+                if label == "Subject" and _journal_subject_registration and not _strict_pre_emitted:
+                    self._emit_event(
+                        event["type"],
+                        id=event["id"], _skos_inferred=inferred,
+                        **_journal_record_payload(event),
+                    )
+                canonical_id = id_val
+                if props.get("authoredBy"):
+                    proj.create_authored_by(canonical_id, props["authoredBy"])
+                if props.get("ownedBy"):
+                    proj.create_owned_by(canonical_id, props["ownedBy"])
+                if props.get("managedBy"):
+                    proj.create_managed_by(canonical_id, props["managedBy"])
+                if event_type != "SourceCreated" and "tags" in props and isinstance(_ce_tags_for_sync, (list, tuple)):
+                    tag_entity_label = "Source" if label == "Document" else label
+                    tag_entity_id = canonical_id
+                    if event_type == "DocumentCreated":
+                        from tortoise.source_identity import resolve_source
+
+                        _resolved_doc = resolve_source(proj.g, id_val)
+                        if _resolved_doc.exists and _resolved_doc.id:
+                            tag_entity_id = _resolved_doc.id
+                    self._sync_entity_tags(
+                        proj, tag_entity_label, tag_entity_id, _ce_tags_for_sync,
+                        emit=True, concept_map=_ce_concept_map,
+                    )
+                entity = self._get_entity(canonical_id, _echo_written=dict(props))
+                if _return_apply_result:
+                    return entity, apply_result
+                return entity
+
+            if _defer_cache_apply:
+                _skip_keys = {"type", "ts", "object_kind", "subject_kind",
+                              "document_kind", "_skos_inferred"}
+                _preview = {k: v for k, v in event.items() if k not in _skip_keys}
+                _preview.setdefault("id", id_val)
+                if label == "Event":
+                    _preview.setdefault("eventId", id_val)
+                return _preview, _apply_entity_to_cache
+            return _apply_entity_to_cache()
 
     @staticmethod
     def _echo_matches(stored, passed) -> bool:
@@ -67821,11 +67839,159 @@ class TortoiseSDK:
         """
         return self._label_reachable_by(g, "Source", id_val)
 
+    def _verify_strict_durable_outcome(
+        self,
+        operation: str,
+        entity_id: str,
+        write_sink: list,
+        record_sink: list,
+        *,
+        emitted: bool | None,
+    ) -> None:
+        """Fail closed unless durable journal/record sinks confirmed the write."""
+        from .connectors.analytic_base import (
+            IncompleteFeedProjectionError,
+            _assert_write_landed,
+        )
+
+        if emitted is False:
+            raise IncompleteFeedProjectionError(
+                f"{operation} for {entity_id!r} failed durable emission "
+                "(emitted=False)",
+                operation=operation,
+                target_id=entity_id,
+                reason="emit_failed",
+            )
+        _assert_write_landed(
+            write_sink,
+            record_sink,
+            entity_id=entity_id,
+            operation=operation,
+            require_non_empty=(
+                self._get_event_log() is not None
+                or self._pg_record_scope() is not None
+            ),
+        )
+
+    def _strict_durable_pre_emit_entity_update(
+        self,
+        proj,
+        label: str,
+        id_keys: tuple[str, ...],
+        id_val: str,
+        props: dict,
+        label_props: dict,
+        keys: list[str],
+    ) -> bool:
+        """Emit & verify `EntityMutated` BEFORE applying a non-Point update to FalkorDB."""
+        if not keys:
+            return False
+        hits = proj._resolve_entity(
+            id_val,
+            by_id=("id" in id_keys),
+            by_eventId=("eventId" in id_keys),
+            by_url=("url" in id_keys),
+        )
+        matched_hit = None
+        for hit in hits:
+            hit_label = hit.get("label")
+            hit_labels = hit.get("labels") or (hit_label,)
+            if hit_label != label and label not in hit_labels:
+                continue
+            hprops = hit.get("properties") or {}
+            if any(
+                (hprops.get(mp) == id_val)
+                or (hit.get("key") == mp and hit.get("value") == id_val)
+                for mp in id_keys
+            ):
+                matched_hit = hit
+                break
+        if matched_hit is None:
+            return False
+        hprops = matched_hit.get("properties") or {}
+        journal_id = (
+            hprops.get("id")
+            or hprops.get("eventId")
+            or matched_hit.get("value")
+            or id_val
+        )
+        from tortoise.projection import classify_entity_mutation_op
+
+        sd_ws: list = []
+        sd_rs: list = []
+        sd_ok = self._journal_entity_mutation(
+            label,
+            str(journal_id),
+            classify_entity_mutation_op(props),
+            state=drop_null_kind_aliases({k: label_props[k] for k in keys}),
+            provenance={
+                "_skos_inferred": _inferred_type_axes(props, label_props),
+                **({"_source_id_bound": True} if label == "Source" else {}),
+            },
+            _record_sink=sd_rs,
+            _write_sink=sd_ws,
+        )
+        self._verify_strict_durable_outcome(
+            "update_entity", str(journal_id), sd_ws, sd_rs, emitted=sd_ok,
+        )
+        return True
+
+    def _strict_durable_pre_emit_entity_delete(
+        self,
+        proj,
+        label: str,
+        match_prop: str,
+        id_val: str,
+    ) -> bool:
+        """Emit & verify `EntityMutated(op='delete')` BEFORE deleting from FalkorDB."""
+        hits = proj._resolve_entity(
+            id_val,
+            by_id=(match_prop == "id"),
+            by_eventId=(match_prop == "eventId"),
+            by_url=(match_prop == "url"),
+        )
+        matched_hit = None
+        for hit in hits:
+            hit_label = hit.get("label")
+            hit_labels = hit.get("labels") or (hit_label,)
+            if hit_label != label and label not in hit_labels:
+                continue
+            hprops = hit.get("properties") or {}
+            if (hprops.get(match_prop) == id_val) or (
+                hit.get("key") == match_prop and hit.get("value") == id_val
+            ):
+                matched_hit = hit
+                break
+        if matched_hit is None:
+            return False
+        hprops = matched_hit.get("properties") or {}
+        journal_id = (
+            hprops.get("id")
+            or hprops.get("eventId")
+            or matched_hit.get("value")
+            or id_val
+        )
+        sd_ws: list = []
+        sd_rs: list = []
+        sd_ok = self._journal_entity_mutation(
+            label,
+            str(journal_id),
+            "delete",
+            _record_sink=sd_rs,
+            _write_sink=sd_ws,
+        )
+        self._verify_strict_durable_outcome(
+            "delete_entity", str(journal_id), sd_ws, sd_rs, emitted=sd_ok,
+        )
+        return True
+
     def _journal_entity_mutation(self, label: str, id_val: str, op: str, *,
                                  state: dict | None = None,
                                  name: str | None = None,
                                  provenance: dict | None = None,
-                                 cache_tier: str | None = None) -> bool | None:
+                                 cache_tier: str | None = None,
+                                 _record_sink: list | None = None,
+                                 _write_sink: list | None = None) -> bool | None:
         # NOTE ON ``name``: RESERVED AND CURRENTLY UNREAD — and it is now
         # PERMANENTLY the wrong field for a rename, not merely an unused one.
         # #4769's producer half LANDED with #3590: a name-bearing write is
@@ -67960,7 +68126,12 @@ class TortoiseSDK:
         # a live door can treat it as the COMMIT POINT (see the docstring); the
         # `_emit_event` call itself, its payload and its best-effort failure
         # handling are unchanged.
-        return self._emit_event(_ENTITY_MUTATION_RECORD_TYPE, **record)
+        return self._emit_event(
+            _ENTITY_MUTATION_RECORD_TYPE,
+            record_sink=_record_sink,
+            write_sink=_write_sink,
+            **record,
+        )
 
     def _journal_turn_removal(self, turn_ids) -> dict[str, bool | None]:
         """#10017 R1 — the GRAPH-tier removal of captured turns, JOURNALED.
@@ -68755,7 +68926,8 @@ class TortoiseSDK:
     @_serialized_reading_event_write
     @_declares_apply_first_write_lane("_update_entity")
     @_cache_fold_denial_scoped
-    def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (), **props) -> dict:
+    def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
+                       **props) -> dict:
         if not isinstance(id_val, str):
             # #16297 review 6: a non-`str` id must reach a named refusal, never
             # a silent `{}` no-op (or an `unhashable` TypeError from the lock).
@@ -71686,6 +71858,11 @@ class TortoiseSDK:
                                     label_props = dict(props)
                                 label_props["genreConceptId"] = _dg_cid
                     keys = list(label_props)
+                    _sd_update_pre_emitted = False
+                    if _strict_durable_write_mode.get() and keys:
+                        _sd_update_pre_emitted = self._strict_durable_pre_emit_entity_update(
+                            proj, label, id_keys, id_val, props, label_props, keys,
+                        )
                     res = None
                     # #4649: OR-SET — primary identity key first, then the label's
                     # secondary key(s) only if the primary matched nothing.
@@ -71785,15 +71962,16 @@ class TortoiseSDK:
                             _ue_tags, _ue_concept_map = self._exclude_failed_concept_tags(
                                 _ue_tags, _ue_concept_map, _ue_failed,
                             )
-                    self._journal_entity_mutation(
-                        label, _journal_id, classify_entity_mutation_op(props),
-                        state=drop_null_kind_aliases(
-                            dict(zip(keys, vals, strict=False))),
-                        provenance={
-                            "_skos_inferred": _inferred_type_axes(props, label_props),
-                            **({"_source_id_bound": True} if label == "Source" else {}),
-                        },
-                    )
+                    if not _sd_update_pre_emitted:
+                        self._journal_entity_mutation(
+                            label, _journal_id, classify_entity_mutation_op(props),
+                            state=drop_null_kind_aliases(
+                                dict(zip(keys, vals, strict=False))),
+                            provenance={
+                                "_skos_inferred": _inferred_type_axes(props, label_props),
+                                **({"_source_id_bound": True} if label == "Source" else {}),
+                            },
+                        )
                     _np_kcid = label_props.get("kindConceptId") or label_props.get("kind_concept_id")
                     _np_gcid = (
                         (label_props.get("genreConceptId") or label_props.get("genre_concept_id"))
@@ -72075,6 +72253,7 @@ class TortoiseSDK:
         for label, prop in _CANONICAL_ENTITY_ID_PROPS:
             deleted = 0
             journal_id = id_val
+            _sd_del_pre_emitted = False
             for match_prop in (prop, *secondary_entity_id_props(label)):
                 # ⛔ #15702 slice 2 — the RECORD must carry the node's CANONICAL
                 # id, not the spelling the caller happened to use. A `:Source`
@@ -72094,22 +72273,18 @@ class TortoiseSDK:
                     if not rows or not rows[0]:
                         continue
                     journal_id = rows[0][0] or id_val
+                if _strict_durable_write_mode.get():
+                    _sd_del_pre_emitted = self._strict_durable_pre_emit_entity_delete(
+                        proj, label, match_prop, id_val,
+                    )
                 r = proj._delete_typed_entity(label, match_prop, id_val)
                 deleted = (r.result_set[0][0] or 0) if r.result_set else 0
                 if deleted:
                     break
             if deleted:
                 total += deleted
-                # #3299: journal the destruction at the write surface that
-                # performs it. Post-hoc (after the live write succeeds,
-                # matching every other emitter) so a failed/no-op delete
-                # never leaves a phantom record — and one record PER LABEL
-                # THAT MATCHED, carrying the identity as written (label+id),
-                # so replay hard-deletes exactly what live hard-deleted
-                # instead of resurrecting it from the creation line. Ontology
-                # §5: delete hard-deletes, retract tombstones — `op:delete`
-                # replays `_delete_entity_by_id`, `op:retract` would tombstone.
-                self._journal_entity_mutation(label, journal_id, "delete")
+                if not _sd_del_pre_emitted:
+                    self._journal_entity_mutation(label, journal_id, "delete")
         return bool(total)
 
     def _resolve_event_about_entities(
@@ -73255,22 +73430,82 @@ class TortoiseSDK:
                     props["sourceUrl"] = _source_spec["url"]
                     if _inline_sk and not props.get("sourceKind"):
                         props["sourceKind"] = _inline_sk
-            node = self._create_entity("Event", eid, {
-                "eventId": eid, "name": name, "eventKind": eventKind,
-                "eventStatus": "pending", **props}, "EventRecorded",
-                is_episodic=is_episodic,
-                _journal_extra={"aboutLinks": about_links} if about_links else None)
-            # The writes use the SAME resolution the record was built from: an
-            # id-resolved link re-enters `_wire_about_value` (unchanged), and a
-            # name-path link is written from its pinned link + the internal id
-            # the resolution produced — never by re-running the cascade, so the
-            # edge and the journal cannot disagree.
-            if _scope_denial is None:
+            if _strict_durable_write_mode.get() and _scope_denial is None and _about_writes:
+                node, _apply_event_cache = self._create_entity(
+                    "Event", eid, {
+                        "eventId": eid, "name": name, "eventKind": eventKind,
+                        "eventStatus": "pending", **props}, "EventRecorded",
+                    is_episodic=is_episodic,
+                    _journal_extra={"aboutLinks": about_links} if about_links else None,
+                    _defer_cache_apply=True,
+                )
                 for _rel_or_link, _val in _about_writes:
-                    if isinstance(_rel_or_link, dict):
-                        proj.wire_about_link(eid, _rel_or_link, _val)
-                    else:
-                        _wire_about_value(proj, eid, _val, _rel_or_link)
+                    if not isinstance(_rel_or_link, dict) and isinstance(_val, str):
+                        _tlabel = _REL_LABELS.get(_rel_or_link)
+                        _edge_tgts = [
+                            _t for _t in proj._resolve_entity(
+                                _val, by_id=True, by_eventId=True, by_url=True)
+                            if _tlabel is None or _t["label"] == _tlabel
+                        ]
+                        if not _edge_tgts and _tlabel is not None and (
+                            self._has_unprojected_jsonl_writes()
+                            or self._pg_record_scope() is not None
+                        ):
+                            _edge_tgts = [
+                                _t for _t in self._resolve_entity_in_record(_val)
+                                if _t["label"] == _tlabel
+                            ]
+                        for _t in _edge_tgts:
+                            _edge_ws: list = []
+                            _edge_rs: list = []
+                            _edge_ok = self._emit_event(
+                                "DirectEdgeCreated",
+                                id=f"{eid}->{_t['value']}:{_rel_or_link}",
+                                src=eid,
+                                tgt=_t["value"],
+                                edge_type=_rel_or_link,
+                                source_label="Event",
+                                target_label=_t["label"],
+                                write_sink=_edge_ws,
+                                record_sink=_edge_rs,
+                            )
+                            self._verify_strict_durable_outcome(
+                                f"about_edge:{_rel_or_link}",
+                                f"{eid}->{_t['value']}",
+                                _edge_ws,
+                                _edge_rs,
+                                emitted=_edge_ok,
+                            )
+                with reading_event_lock_for(eid):
+                    if callable(_apply_event_cache):
+                        node = _apply_event_cache()
+                    for _rel_or_link, _val in _about_writes:
+                        if isinstance(_rel_or_link, dict):
+                            proj.wire_about_link(eid, _rel_or_link, _val)
+                        else:
+                            _tlabel = _REL_LABELS.get(_rel_or_link)
+                            if not proj.create_about_edge(
+                                eid, _val, _rel_or_link,
+                                target_label=_tlabel, emit_record=False,
+                            ) and isinstance(_val, str) and not _is_entity_id(_val):
+                                proj._create_about_edges(eid, _val)
+            else:
+                node = self._create_entity("Event", eid, {
+                    "eventId": eid, "name": name, "eventKind": eventKind,
+                    "eventStatus": "pending", **props}, "EventRecorded",
+                    is_episodic=is_episodic,
+                    _journal_extra={"aboutLinks": about_links} if about_links else None)
+                # The writes use the SAME resolution the record was built from: an
+                # id-resolved link re-enters `_wire_about_value` (unchanged), and a
+                # name-path link is written from its pinned link + the internal id
+                # the resolution produced — never by re-running the cascade, so the
+                # edge and the journal cannot disagree.
+                if _scope_denial is None:
+                    for _rel_or_link, _val in _about_writes:
+                        if isinstance(_rel_or_link, dict):
+                            proj.wire_about_link(eid, _rel_or_link, _val)
+                        else:
+                            _wire_about_value(proj, eid, _val, _rel_or_link)
             # #8653: wire resolved `about_entities` as topic-only aboutObject
             # edges (#1370-D1 omits Subject targets). An explicit about* prop
             # that already wired the same pair is idempotent through
@@ -74553,7 +74788,8 @@ class TortoiseSDK:
             self.create_entity("subject", name, **_kw))
 
     def _create_object(self, name: str, objectKind: str | None = None,
-                      *, intent: str | None = None, **props) -> dict:
+                       *, intent: str | None = None,
+                       _server_id: str | None = None, **props) -> dict:
         """Thin alias for create_entity(type='object') — epic #888 W2.
 
         #9964: the KIND decides the layer. ``create_object(name,
@@ -74577,6 +74813,10 @@ class TortoiseSDK:
         if "is_episodic" in props:  # #1486: server-managed (quota discriminator)
             raise ValueError(
                 "'is_episodic' is a server-managed field and cannot be set via props.")
+        if "_server_id" in props:
+            raise ValueError(
+                "'_server_id' is a server-managed field and cannot be set "
+                "via props.")
         objectKind = named_kind(objectKind)
         if objectKind is not None:
             props["objectKind"] = objectKind
@@ -74584,7 +74824,7 @@ class TortoiseSDK:
         if intent is not None:
             _kw["intent"] = intent
         return self._flat_entity_result(
-            self.create_entity("object", name, **_kw))
+            self.create_entity("object", name, _server_id=_server_id, **_kw))
 
     def _create_event(self, name: str, eventKind: str, *, is_episodic: bool | None = None,
                       _server_id: str | None = None, **props) -> dict:
@@ -77920,6 +78160,81 @@ class TortoiseSDK:
                 ev, surface="create_source")
         source_id = _resolved_src.id if _resolved_src.exists else mint_source_id()
         ev["id"] = source_id
+        _strict_src_handled = False
+        if _strict_durable_write_mode.get():
+            _sd_stored_src = self._get_entity(source_id) or None if _resolved_src.exists else None
+            if _sd_stored_src is None and not _resolved_src.exists:
+                _sd_stored_src = self._lookup_source_by_url_in_record(url)
+                if _sd_stored_src and _sd_stored_src.get("id"):
+                    source_id = str(_sd_stored_src["id"])
+                    ev["id"] = source_id
+            _sd_payload = {k: v for k, v in ev.items() if k not in ("_merge_run_id", "__runId")}
+            if _sd_stored_src and _sd_stored_src.get("sourceKind"):
+                _sd_payload["sourceKind"] = _sd_stored_src["sourceKind"]
+            if _resolved_src.id == url and _resolved_src.url:
+                _sd_payload["url"] = _resolved_src.url
+            if "sourceKind" in _sd_payload and "kindConceptId" not in _sd_payload:
+                _sd_kcid = self._resolve_sdk_kind_concept_id(
+                    _sd_payload["sourceKind"], table="source",
+                )
+                if _sd_kcid:
+                    _sd_payload["kindConceptId"] = _sd_kcid
+            from .projection.entities import _ordinary_source
+            if _ordinary_source(_sd_stored_src, _sd_payload):
+                _sd_payload.setdefault("title", _sd_payload.get("url"))
+            _sd_prev_pins: dict = {}
+            if _sd_stored_src is not None:
+                _pin_rows = self._get_proj().g.ro_query(
+                    "MATCH (p:Meta {key: $pinKey}) RETURN properties(p) LIMIT 1",
+                    params={"pinKey": f"skos:Source:{source_id}"},
+                ).result_set
+                if _pin_rows and isinstance(_pin_rows[0][0], dict):
+                    _sd_prev_pins = _pin_rows[0][0]
+            _sd_needs_adoption = bool(
+                _sd_stored_src is not None
+                and not _sd_prev_pins.get("sourceUrl")
+                and _sd_stored_src.get("sourceKind") in _CONNECTOR_SOURCE_KINDS
+            )
+            _sd_pins_match = all(
+                _sd_prev_pins.get(axis) == ev[f"{axis}ConceptId"]
+                for axis in ("kind", "genre")
+                if f"{axis}ConceptId" in ev
+            )
+            _sd_new_hash = _sd_payload.get("contentHash")
+            _sd_old_hash = (_sd_stored_src or {}).get("contentHash")
+            _sd_src_ws: list = []
+            _sd_src_rs: list = []
+            _sd_src_emitted = False
+            _sd_src_ok: bool | None = None
+            if _sd_stored_src is None or (not _sd_old_hash and _sd_new_hash):
+                _sd_src_ok = self._emit_event(
+                    "SourceCreated", write_sink=_sd_src_ws, record_sink=_sd_src_rs,
+                    **_sd_payload,
+                )
+                _sd_src_emitted = True
+            elif _sd_new_hash and _sd_new_hash != _sd_old_hash:
+                _sd_src_ok = self._emit_event(
+                    "SourceVersioned", write_sink=_sd_src_ws, record_sink=_sd_src_rs,
+                    **_sd_payload,
+                    previousContentHash=_sd_old_hash,
+                    previousValidTo=_sd_payload["validFrom"],
+                )
+                _sd_src_emitted = True
+            elif _sd_needs_adoption or not (
+                self._source_payload_is_noop(_sd_payload, _sd_stored_src)
+                and _sd_pins_match
+            ):
+                _sd_src_ok = self._emit_event(
+                    "SourceCreated", write_sink=_sd_src_ws, record_sink=_sd_src_rs,
+                    **_sd_payload,
+                )
+                _sd_src_emitted = True
+            if _sd_src_emitted:
+                self._verify_strict_durable_outcome(
+                    "create_source", source_id, _sd_src_ws, _sd_src_rs,
+                    emitted=_sd_src_ok,
+                )
+            _strict_src_handled = True
         # #5024 P2-2: the pre-state rides THIS CALL's own return value, not a
         # projection-level slot. A slot is shared by every call on the SDK, so
         # two threads sharing one SDK on DIFFERENT urls (different per-url
@@ -77948,6 +78263,16 @@ class TortoiseSDK:
             _stored_before = row[0]
             if len(row) > 3 and isinstance(row[3], dict):
                 previous_pins = row[3]
+        if _strict_src_handled:
+            if (ev.get("_merge_run_id") and _stored_before
+                    and _stored_before.get("version") is None
+                    and _stored_before.get("contentHash")
+                    and ev.get("contentHash") is not None):
+                result = {
+                    **result,
+                    "_changed_without_version": _stored_before["contentHash"] != ev["contentHash"],
+                }
+            return result
         # ── #5024 (T6): journal the write by WHAT IT CHANGED ────────────────
         # Pre-#5024 this emitted a plain `SourceCreated` on EVERY call, so a
         # re-check that found the same bytes still appended a journal line
@@ -79918,7 +80243,8 @@ class TortoiseSDK:
         )
         return [{**dict(row[0]), "direction": row[1]}
                 for row in r.result_set]
-    def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str, source_kind: str = "document") -> None:
+    def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str,
+                               source_kind: str = "document") -> None:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 
         Auto-creates the Source node if it doesn't exist (MERGE + ON CREATE SET)
