@@ -567,8 +567,10 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Adopt Cloud Run for workers' })).toBeTruthy())
     expect(screen.getByRole('heading', { name: 'Cloud Run' })).toBeTruthy()
     expect(screen.queryByText(/Start mapping goals/i)).toBeNull()
-    const decSelect = screen.getByLabelText('Decision selector')
-    expect(decSelect.value).toBe('dec-only-1')
+    expect(screen.queryByLabelText('Goal selector')).toBeNull()
+    expect(screen.queryByLabelText('Decision selector')).toBeNull()
+    expect(screen.getByLabelText('Search map')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Decisions (1)' }).className).toContain('active')
 
     const decDetailCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/sense-making/decisions/dec-only-1'))
     expect(decDetailCalls).toHaveLength(1)
@@ -687,7 +689,7 @@ describe('MapView', () => {
 
     releaseGoals()
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
-    expect(screen.queryByLabelText('Goal selector')).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Map view' })).toBeNull()
 
     rerender(
       <MapView
@@ -765,5 +767,400 @@ describe('MapView', () => {
     const goalListCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/sense-making/goals?'))
     expect(goalListCalls).toHaveLength(1)
     expect(String(goalListCalls[0][0])).toContain('graph_id=g_reg_default')
+  })
+
+  test('lands on All-Goals overview for multi-goal graphs and supports Zoom in, All goals back button, and mode toggle', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal', status: 'live', ep_state: 'measured', belief: 0.8 },
+            { id: 'g-2', title: '5-minute onboarding goal', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          ],
+          edges: [
+            { id: 'e-g12', from_id: 'g-1', to_id: 'g-2', predicate: 'hasPart', display_label: 'Contains', epistemic: false },
+          ],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [
+            { decision_id: 'd-0', id: 'd-0', title: 'Short Recorded Decision Without Options Compared', option_count: 0, status: 'live' },
+          ],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal', status: 'live', ep_state: 'measured', belief: 0.8 },
+          measurement_status: 'unmeasured',
+          indicators: [],
+          targets: [],
+          nodes: [],
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/d-0')) {
+        return jsonResponse({
+          decision: {
+            id: 'd-0',
+            decision_id: 'd-0',
+            title: 'Short Recorded Decision Without Options Compared',
+            description: 'Details explain why the guard was kept minimal.',
+            status: 'live',
+            selected: [],
+          },
+          options: [],
+          nodes: [
+            { id: 'cl-direct', title: 'Downstream tests need explicit null check', ep_state: 'measured', belief: 0.75, belief_label: '75% confidence' },
+          ],
+          edges: [
+            { id: 'ed-direct', from_id: 'cl-direct', to_id: 'd-0', mechanism: 'NAND', display_label: 'Refutes', mitigations: [] },
+          ],
+          affected_goals: [],
+          capabilities: { can_write: true },
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-overview"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    // Multi-goal graphs land directly on All Goals overview without fetching a single cascade
+    await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
+    expect(screen.getByRole('article', { name: 'Reliability 2027' })).toBeTruthy()
+    expect(screen.getByRole('article', { name: '5-minute onboarding goal' })).toBeTruthy()
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals/g-1'))).toBe(false)
+
+    // Drill into g-1 cascade via Zoom ↗, then return via ← All goals (2)
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom into Reliability 2027' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '← All goals (2)' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: '← All goals (2)' }))
+    await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
+
+    // Switch via Decisions (1) to a 0-option recorded decision -> renders Decision card + direct claim (never empty canvas)
+    fireEvent.click(screen.getByRole('button', { name: 'Decisions (1)' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Decision overview node' })).toBeTruthy())
+    expect(screen.getByText('Details explain why the guard was kept minimal.')).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'Downstream tests need explicit null check' })).toBeTruthy()
+    expect(screen.getByText(/No compared options linked yet — showing 1 claim/i)).toBeTruthy()
+  })
+
+  test('truncates long Goal and Decision labels inside search popover options while preserving full tooltip text', async () => {
+    const longGoalTitle = 'Achieve sub-150ms p99 API latency across every regional PoP before Q4 general availability'
+    const longDecTitle = 'The lane job prefix name repair was applied across workers and orchestrators to prevent collisions'
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-long', title: longGoalTitle, kind_label: 'Goal' },
+            { id: 'g-2', title: 'Second Goal', kind_label: 'Goal' },
+          ],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [{ decision_id: 'd-long', id: 'd-long', title: longDecTitle, option_count: 0 }],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-trunc"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
+    const searchInput = screen.getByLabelText('Search map')
+    fireEvent.focus(searchInput)
+    await waitFor(() => expect(screen.getByRole('listbox', { name: 'Search map results' })).toBeTruthy())
+
+    const goalOption = screen.getByRole('option', { name: /Achieve sub-150ms p99 API latency/i })
+    const decOption = screen.getByRole('option', { name: /The lane job prefix name repair/i })
+    const goalText = goalOption.querySelector('.sm-search-opt-title').textContent
+    const decText = decOption.querySelector('.sm-search-opt-title').textContent
+    expect(goalText.endsWith('…')).toBe(true)
+    expect(goalText.length).toBeLessThanOrEqual(48)
+    expect(goalOption.getAttribute('title')).toBe(longGoalTitle)
+    expect(decText.endsWith('…')).toBe(true)
+    expect(decText.length).toBeLessThanOrEqual(48)
+    expect(decOption.getAttribute('title')).toBe(longDecTitle)
+  })
+
+  test('supports Cmd+K grouped search across Objects, Subjects, Goals, Decisions, and Model Kinds with keyboard navigation', async () => {
+    const navigated = []
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [{ id: 'g-rel', title: 'Reliability 2027', kind_label: 'Goal' }],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/goals/g-rel')) {
+        return jsonResponse({
+          root: { id: 'g-rel', title: 'Reliability 2027', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+          measurement_status: 'no_target',
+          indicators: [],
+          targets: [],
+          nodes: [],
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) {
+        return jsonResponse({
+          total_entities: 4,
+          total_objects: 3,
+          total_subjects: 1,
+          active_kind_count: 2,
+          empty_kind_count: 0,
+          recommended_view: 'instances',
+          kinds: [
+            { canonical_kind: 'dev:service', kind_label: 'Services', family: 'offering', count: 3, layer: 'Object', is_empty: false },
+            { canonical_kind: 'core:Team', kind_label: 'Teams', family: 'actor', count: 1, layer: 'Subject', is_empty: false },
+          ],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/search?')) {
+        return jsonResponse({
+          items: [
+            { id: 'svc-1', layer: 'object', kind: 'dev:service', kind_label: 'Service', search_group: 'Objects', canonical_kind: 'dev:service', family: 'offering', title: 'Checkout Service' },
+            { id: 'team-1', layer: 'subject', kind: 'core:Team', kind_label: 'Team', search_group: 'Subjects', canonical_kind: 'core:Team', family: 'actor', title: 'Checkout Squad' },
+          ],
+          count: 2,
+        })
+      }
+      if (s.includes('/sense-making/entities/svc-1/neighborhood')) {
+        return jsonResponse({
+          entity: { id: 'svc-1', layer: 'Object', kind: 'dev:service', canonical_kind: 'dev:service', kind_label: 'Service', family: 'offering', title: 'Checkout Service', status: 'live', ep_state: 'absent' },
+          owners: [{ id: 'team-1', title: 'Checkout Squad', kind_label: 'Team', display_label: 'Owned by' }],
+          nodes: [],
+          edges: [],
+          expand_buckets: [],
+          linked_goals: [],
+          linked_decisions: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-search"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Reliability 2027' })).toBeTruthy())
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    const searchInput = screen.getByLabelText('Search map')
+    fireEvent.change(searchInput, { target: { value: 'Checkout' } })
+
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Objects' })).toBeTruthy())
+    expect(screen.getByRole('group', { name: 'Subjects' })).toBeTruthy()
+
+    // Select Checkout Service via Enter -> opens entity neighborhood
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Focused entity' })).toBeTruthy())
+    expect(navigated.at(-1)).toBe('#/map/entity/svc-1')
+  })
+
+  test('renders Model Blueprint, Kind Instances pagination, Entity Neighborhood, owner chips, expand chips, and Goal/Decision bridges', async () => {
+    const navigated = []
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Zero-defect Checkout', kind_label: 'Goal' }], edges: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [{ decision_id: 'd-1', id: 'd-1', title: 'Adopt Canary', option_count: 1 }], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Zero-defect Checkout', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+          measurement_status: 'no_target',
+          indicators: [],
+          targets: [],
+          nodes: [],
+          edges: [],
+          related_neighbors: [],
+          parent_contexts: [],
+          related_decisions: [],
+          topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/d-1')) {
+        return jsonResponse({
+          decision: { decision_id: 'd-1', id: 'd-1', title: 'Adopt Canary', status: 'live' },
+          options: [{ option_id: 'opt-1', id: 'opt-1', title: 'Gradual rollout', status: 'live' }],
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) {
+        const withEmpty = s.includes('include_empty=true')
+        return jsonResponse({
+          total_entities: 30,
+          total_objects: 26,
+          total_subjects: 4,
+          active_kind_count: 2,
+          empty_kind_count: 1,
+          recommended_view: 'blueprint',
+          kinds: [
+            { canonical_kind: 'dev:service', kind_label: 'Services', family: 'offering', count: 18, layer: 'Object', is_empty: false },
+            { canonical_kind: 'core:Team', kind_label: 'Teams', family: 'actor', count: 12, layer: 'Subject', is_empty: false },
+            ...(withEmpty ? [{ canonical_kind: 'dev:incident', kind_label: 'Incidents', family: 'problem', count: 0, layer: 'Object', is_empty: true }] : []),
+          ],
+          edges: [
+            { id: 'bp-e1', from_kind: 'dev:service', to_kind: 'core:Team', predicate: 'ownedBy', display_label: 'Owned by', visual_role: 'stewardship', direction: '->', edge_count: 12 },
+          ],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/model/kinds/dev%3Aservice')) {
+        const offset2 = s.includes('offset=1')
+        if (offset2) {
+          return jsonResponse({
+            kind: { canonical_kind: 'dev:service', kind_label: 'Services', family: 'offering' },
+            total_count: 2,
+            limit: 40,
+            offset: 1,
+            has_more: false,
+            instances: [
+              { id: 'svc-2', layer: 'Object', kind: 'dev:service', canonical_kind: 'dev:service', kind_label: 'Service', family: 'offering', title: 'Ledger API', status: 'live', ep_state: 'absent', owners: [] },
+            ],
+            edges: [],
+            capabilities: { can_write: true },
+          })
+        }
+        return jsonResponse({
+          kind: { canonical_kind: 'dev:service', kind_label: 'Services', family: 'offering' },
+          total_count: 2,
+          limit: 40,
+          offset: 0,
+          has_more: true,
+          instances: [
+            { id: 'svc-1', layer: 'Object', kind: 'dev:service', canonical_kind: 'dev:service', kind_label: 'Service', family: 'offering', title: 'Checkout API', status: 'live', ep_state: 'absent', owners: [{ id: 'team-1', title: 'Platform Team', display_label: 'Owned by' }] },
+          ],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/entities/svc-1/neighborhood')) {
+        const filteredDeploy = s.includes('neighbor_kinds=dev%3Adeployment')
+        return jsonResponse({
+          entity: { id: 'svc-1', layer: 'Object', kind: 'dev:service', canonical_kind: 'dev:service', kind_label: 'Service', family: 'offering', title: 'Checkout API', status: 'live', ep_state: 'absent' },
+          owners: [{ id: 'team-1', title: 'Platform Team', kind_label: 'Team', display_label: 'Owned by' }],
+          nodes: [
+            { id: 'db-1', layer: 'Object', kind: 'dev:dataStore', canonical_kind: 'dev:dataStore', kind_label: 'Data Store', family: 'offering', title: 'Orders DB', status: 'live', ep_state: 'absent' },
+            ...(filteredDeploy ? [{ id: 'dep-1', layer: 'Object', kind: 'dev:deployment', canonical_kind: 'dev:deployment', kind_label: 'Deployment', family: 'execution', title: 'Prod EU-West', status: 'live', ep_state: 'absent' }] : []),
+          ],
+          edges: [
+            { id: 'e-dep', from_id: 'svc-1', to_id: 'db-1', predicate: 'dependsOn', display_label: 'Depends on', visual_role: 'flow', direction: '<-' },
+          ],
+          expand_buckets: filteredDeploy
+            ? []
+            : [{ canonical_kind: 'dev:deployment', kind_label: 'Deployment', family: 'execution', visual_role: 'flow', total: 2, shown: 0, remaining: 2 }],
+          linked_goals: [{ id: 'g-1', title: 'Zero-defect Checkout', kind_label: 'Goal' }],
+          linked_decisions: [{ decision_id: 'd-1', id: 'd-1', title: 'Adopt Canary' }],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/entities/team-1/neighborhood')) {
+        return jsonResponse({
+          entity: { id: 'team-1', layer: 'Subject', kind: 'core:Team', canonical_kind: 'core:Team', kind_label: 'Team', family: 'actor', title: 'Platform Team', status: 'live', ep_state: 'absent' },
+          owners: [],
+          nodes: [{ id: 'svc-1', layer: 'Object', canonical_kind: 'dev:service', kind_label: 'Service', family: 'offering', title: 'Checkout API', status: 'live', ep_state: 'absent' }],
+          edges: [{ id: 'e-own', from_id: 'svc-1', to_id: 'team-1', predicate: 'ownedBy', display_label: 'Owned by', visual_role: 'stewardship', direction: '->' }],
+          expand_buckets: [],
+          linked_goals: [],
+          linked_decisions: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-model"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'model', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+
+    // Level 0 Blueprint
+    await waitFor(() => expect(screen.getByLabelText('Model Blueprint spatial map')).toBeTruthy())
+    expect(screen.getByRole('article', { name: 'Services' })).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'Teams' })).toBeTruthy()
+
+    // Toggle Show unused kinds -> loads Incidents
+    fireEvent.click(screen.getByRole('button', { name: /Show unused kinds/i }))
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Incidents' })).toBeTruthy())
+
+    // Drill down to Services Kind Instances + Load more
+    fireEvent.click(screen.getAllByRole('button', { name: /Open instances/i })[0])
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Checkout API' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /Load more/i }))
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Ledger API' })).toBeTruthy())
+
+    // Focus Checkout API -> Entity Neighborhood
+    fireEvent.click(screen.getByRole('button', { name: 'Focus Checkout API' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Focused entity' })).toBeTruthy())
+    expect(screen.getByRole('article', { name: 'Orders DB' })).toBeTruthy()
+
+    // Expand bucket adds Deployment neighbor
+    fireEvent.click(screen.getByRole('button', { name: /\+ 2 Deployment/i }))
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Prod EU-West' })).toBeTruthy())
+
+    // Click Goal bridge in Inspector -> switches cleanly to Goal Cascade Map
+    fireEvent.click(screen.getByRole('button', { name: /Zero-defect Checkout →/i }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Focal goal' })).toBeTruthy())
+    expect(navigated.at(-1)).toBe('#/map/goal/g-1')
   })
 })

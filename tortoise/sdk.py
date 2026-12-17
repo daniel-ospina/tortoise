@@ -9870,6 +9870,158 @@ def _is_real_number(value) -> bool:
     return True
 
 
+def _raw_items(mapping):
+    """Items of a mapping, bypassing a `dict` subclass's `__iter__`/`keys`.
+
+    A `dict` subclass can override `__iter__`/`keys`/`items` to hide entries
+    that its underlying table still holds and that `json.dumps`/the fold still
+    read (#16527 review round 5). `dict.items(obj)` reads the underlying table.
+    """
+    if isinstance(mapping, dict):
+        return dict.items(mapping)
+    return mapping.items()
+
+
+def _materialize_exact_dicts(obj, _seen=None):
+    """Recursively rebuild every `dict` subclass as an exact `dict` from its RAW table.
+
+    #16610: the Event fold reads the connector coordinates through the VIRTUAL
+    ``.get`` — ``inner.get("sourceObjectId")`` / ``inner.get("targetObjectId")``
+    (`projection/entities.py`). A `dict` subclass whose underlying table holds
+    only benign keys but whose ``.get(name, default)`` synthesizes a value for
+    those two names forges ``(Source)-[:references]->(Object)`` and
+    ``(Event)-[:produces]->(Object)`` edges live while every raw-item guard
+    (`_raw_items` / ``dict.items``) sees a clean table. Rebuilding the mapping
+    from ``dict.items(obj)`` drops the forged value — it exists only in the
+    override, never in the raw table — so the boundary and the fold agree on
+    one view, and the journal serialises the same clean table the guards saw.
+
+    Recurses through `dict` / `list` / `tuple` containers so a subclass nested
+    anywhere in a payload is materialized before it can reach the fold or
+    ``json.dumps``. Returns the ORIGINAL object untouched when no subclass is
+    present anywhere (identity preserved, no retained copy) — plain payloads
+    pay only an O(n) walk. Cycle-safe: a container already being rebuilt is
+    returned as-is (event payloads never carry cycles; this only prevents
+    unbounded recursion on a pathological input).
+    """
+    if not isinstance(obj, (dict, list, tuple)):
+        return obj
+    if _seen is None:
+        _seen = set()
+    oid = id(obj)
+    if oid in _seen:
+        return obj
+    _seen.add(oid)
+    try:
+        if isinstance(obj, dict):
+            # ``changed`` starts true for a SUBCLASS (``type(obj) is not dict``),
+            # so a subclass is always rebuilt from its raw table; a plain dict is
+            # rebuilt only when one of its values was materialized.
+            changed = type(obj) is not dict
+            out = {}
+            for _k, _v in dict.items(obj):
+                _nv = _materialize_exact_dicts(_v, _seen)
+                if _nv is not _v:
+                    changed = True
+                out[_k] = _nv
+            return out if changed else obj
+        if isinstance(obj, list):
+            changed = False
+            out = []
+            for _v in obj:
+                _nv = _materialize_exact_dicts(_v, _seen)
+                if _nv is not _v:
+                    changed = True
+                out.append(_nv)
+            return out if changed else obj
+        changed = False
+        out = []
+        for _v in obj:
+            _nv = _materialize_exact_dicts(_v, _seen)
+            if _nv is not _v:
+                changed = True
+            out.append(_nv)
+        return tuple(out) if changed else obj
+    finally:
+        _seen.discard(oid)
+
+
+def _raw_has_key(mapping, name: str) -> bool:
+    """True when `name` is a key in `mapping`'s RAW table.
+
+    ``name in mapping`` dispatches to a dict subclass's ``__contains__``
+    override, which can hide entries that ``json.dumps`` and the writer's raw
+    normalization (``dict(_raw_items(mapping))``) still read (#16527). Read the
+    raw table instead, so a Phase-1 presence check and the writer agree on the
+    same keys.
+    """
+    if not isinstance(mapping, dict):
+        return False
+    return dict.__contains__(mapping, name)
+
+
+def _key_matches(key, name: str) -> bool:
+    """True when a dict key can be *read as* `name` by the fold's dict lookup.
+
+    A `str` subclass can differ from `str` in TWO independent ways, and a
+    content-only check (`str.__str__(k) == name`) catches only the first:
+
+    * its CONTENT is the guarded name while `__hash__`/`__eq__` lie (#16224);
+    * its content is innocent (`Alias("safe", "sourceObjectId")`) while
+      `__hash__`/`__eq__` make Python's dict lookup match the guarded name —
+      JSON serializes the content, while the Event fold reads by hash/eq
+      (#16527 review round 4, measured: an alias key forged the
+      `(Source)-[:references]->(Object)` edge live).
+
+    ``hash(k) == hash(name) and (k == name or name == k)`` is the exact
+    condition a dict lookup uses; the content arm catches the `__eq__`-False
+    spoof (`_EqKey`) too. A raising `__eq__` fails closed.
+
+    ⛔ The hash/eq arm is TYPE-AGNOSTIC on purpose: a dict lookup does NOT
+    require the key to be a `str`, so a NON-``str`` hashable key whose hash
+    equals ``hash(name)`` and whose ``__eq__(name)`` is True is read as
+    ``name`` by ``inner.get("sourceObjectId")`` / ``inner.get("targetObjectId")``
+    — measured (#16527 review, non-str key forged both connector edges live
+    while every guard skipped it). Only the CONTENT arm is str-only; the
+    hash/eq arm runs for any hashable key and fails closed on a raising
+    ``__hash__``/``__eq__``.
+    """
+    if isinstance(key, str):
+        if str.__str__(key) == name:
+            return True
+        if type(key) is str:
+            return False
+    try:
+        return hash(key) == hash(name) and (key == name or name == key)
+    except Exception:
+        return True
+
+
+def _refuse_connector_coords_in_event_maps(props: dict) -> None:
+    """#16527: reject connector replay coordinates nested in an `event` map.
+
+    The Event fold unwraps `event.get("event", event)`, so a nested `event`
+    map is a live channel for `targetObjectId` / `sourceObjectId` even on doors
+    whose top-level props are otherwise clean. Scan every key whose underlying
+    string is `event` (a `str` subclass must not hide the map from a plain
+    `.get("event")` lookup) and inspect the map's keys the same way.
+    """
+    if not isinstance(props, dict):
+        return
+    for _event_key, _nested in _raw_items(props):
+        if not _key_matches(_event_key, "event"):
+            continue
+        if not isinstance(_nested, dict):
+            continue
+        for _coord in ("targetObjectId", "sourceObjectId"):
+            if any(_key_matches(_k, _coord)
+                   for _k, _ in _raw_items(_nested)):
+                raise ValueError(
+                    f"'{_coord}' is a server-managed connector replay "
+                    "coordinate and cannot be set via props."
+                )
+
+
 def _sanitize_props(props: dict, *, reject_id: bool = False,
                     reject_belief_props: bool = False,
                     reject_claim_class: bool = False,
@@ -9989,7 +10141,16 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     absent ``status`` is the ordinary LIVE birth state and an absent
     ``goalState`` is no claim. See `_refuse_inconsistent_goal_ending`.
     """
-    props = dict(props)
+    # Materialise through the underlying table so a `dict` subclass that hides
+    # entries from `__iter__`/`keys` cannot present an empty bag to the guards
+    # while `json.dumps` still writes the hidden keys (#16527 review round 5).
+    # ⛔ Values are materialized RECURSIVELY too (#16610): a `dict` subclass
+    # nested anywhere in the props (e.g. an `event` map) would otherwise keep
+    # its virtual `.get` override and forge the connector coordinates the fold
+    # reads through ``inner.get("sourceObjectId")`` / ``inner.get(
+    # "targetObjectId")`` while every raw-item guard sees a clean table.
+    props = ({k: _materialize_exact_dicts(v) for k, v in dict.items(props)}
+             if isinstance(props, dict) else dict(props))
     _normalize_type_ids(props)
     # #2600: reserved actor keys are STRIP-AND-IGNORE (never a 4xx — the
     # server owns the actor). Pop BEFORE the reject checks below — the
@@ -10318,21 +10479,26 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
             "'_ingestedAtStored' is a server-managed journal discriminator and "
             "cannot be set via props."
         )
-    # #16224: the connector event's stable Object id (`targetObjectId`) is a
-    # replay coordinate the projection folds and the record's SQL narrowing
-    # reads. A caller able to set it could re-point a connector lifecycle fold
-    # (or forge one onto a victim Object), so it is server-managed like the two
-    # discriminators above: hard-reject, never strip. The indexer writes it
-    # through `_apply_and_journal`, which never re-enters this intake.
+    # #16224 / #16527: the connector event's stable Object ids (`targetObjectId`
+    # and `sourceObjectId`) are replay coordinates the projection folds and the
+    # materializer reads (the former re-points a lifecycle fold, the latter
+    # forges `(Source)-[:references]->(Object)` onto any Object). A caller able
+    # to set either could forge a connector coordinate, so both are
+    # server-managed like the discriminators above: hard-reject, never strip.
+    # The indexer writes them through `_apply_and_journal`, which never
+    # re-enters this intake.
     # ⛔ Read the key's UNDERLYING string, not `"targetObjectId" in props` or
     # `k == "targetObjectId"`: a `str` subclass can override `__hash__` OR
     # `__eq__` so tests miss while JSON serializes the plain key the fold reads.
-    if any(isinstance(k, str) and str.__str__(k) == "targetObjectId"
-           for k in props):
-        raise ValueError(
-            "'targetObjectId' is a server-managed connector replay coordinate "
-            "and cannot be set via props."
-        )
+    for _connector_coord in ("targetObjectId", "sourceObjectId"):
+        if any(_key_matches(k, _connector_coord) for k in props):
+            raise ValueError(
+                f"'{_connector_coord}' is a server-managed connector replay "
+                "coordinate and cannot be set via props."
+            )
+    # The Event fold unwraps a nested `event` map too (`event.get("event",
+    # event)`), so the same replay coordinates must stay refused there.
+    _refuse_connector_coords_in_event_maps(props)
     # #7951 (review round 5): `credibility` is NOT a generic prop — it is the
     # author's declared WORD, a documented input of `create_point` /
     # `mitigate_operator`, which validate it and run the authored-assertion
@@ -10929,7 +11095,13 @@ def _coerce_props(props: dict) -> dict:
         # Explicit top-level kwargs are the caller's more specific intent —
         # they win over nested props on collision (mirrors the MCP server,
         # where explicit tool args override user-supplied props).
-        props.update({k: v for k, v in nested.items() if k not in props})
+        # ⛔ Iterate the RAW table, not ``nested.items()``: a dict subclass can
+        # override ``items()`` to SYNTHESIZE keys the underlying table (which
+        # ``json.dumps`` and the fold read) does not hold. Folding those keys
+        # here would make the writer raise on a coordinate the guards
+        # (``_raw_items``) never see — the fail-open the nested-event Phase-1
+        # guard exists to prevent (#16527 review, synthesizing-mapping class).
+        props.update({k: v for k, v in _raw_items(nested) if k not in props})
     elif nested is not None:
         # Scalar 'props' value — restore as a literal property.
         props["props"] = nested
@@ -11258,7 +11430,7 @@ def _item_prop_at_depth(item: dict, key: str, depth: int) -> tuple[bool, object]
         declares, value = _item_rendered_prop(cur, key)
         if declares:
             return True, value
-        cur = cur.get("props")
+        cur = dict.get(cur, "props")
     if not isinstance(cur, dict):
         return False, None
     return _item_rendered_prop(cur, key)
@@ -11282,14 +11454,65 @@ def _item_rendered_prop(scope: dict, key: str) -> tuple[bool, object]:
     from .live import _event_state_key_names
 
     found, value = False, None
-    for raw, candidate in scope.items():
+    for raw, candidate in _raw_items(scope):
         # ⛔ BOTH renderings, the same union the write door asks
         # (`_event_state_key_names`): Phase 1 reading one renderer while the door
         # reads two is how a rendered-alias `outdated` key was refused mid-write
         # after the earlier items committed (measured, review cycle 8, P1).
-        if key in _event_state_key_names(raw):
+        if key in _event_state_key_names(raw) or _key_matches(raw, key):
             found, value = True, candidate
     return found, value
+
+
+def _item_nested_event_declares(item: dict, key: str, depth: int) -> bool:
+    """True when an item carries a nested `event` map declaring `key`.
+
+    Reads the map and its inner key the way the writer renders them, so a
+    `str`-subclass key cannot hide `sourceObjectId` from Phase 1 (#16527).
+
+    ⛔ Inspect EVERY `event`-matching key at EVERY door-flattened scope — not
+    one last-rendered winner. ``_item_prop_at_depth`` collapses a scope to its
+    LAST rendered value (its renderer union keeps one winner), while Phase 2
+    (``_refuse_connector_coords_in_event_maps``) refuses a coordinate nested
+    under EVERY key that renders as `event`. Two DISTINCT keys that both
+    render as `event` (e.g. ``"event"`` + ``_SneakyKey("event")`` at one
+    level, or a benign ``_SneakyKey("event")`` atop ``"props": {"event":
+    {...}}``) both survive ``_coerce_props``' merge-by-raw-key-identity, so a
+    reader that picks one winner can miss the malicious map and let the bundle
+    abort mid-write after earlier items committed (measured, #16527 review).
+
+    The scan walks the SAME scopes the door flattens (``item`` plus up to
+    ``depth`` nested ``dict.get(cur, "props")`` levels) and checks every
+    `event`-matching key DIRECTLY, without re-deriving ``_coerce_props``'s
+    merge. Re-deriving the merge has repeatedly failed open (measured in
+    review: a raw-key fold lets an inner aliasing key bridge two distinct
+    outer `event` keys; a ``_coerce_props``-on-the-full-item fold drops a
+    nested aliasing key against a top-level key the write loop POPS — e.g.
+    ``ref`` — that the writer no longer holds). Walking the scopes directly is
+    therefore DELIBERATELY fail-closed over-rejection: it inspects a superset
+    of the `event` maps the writer refuses, so a coordinate the writer would
+    refuse is always caught in Phase 1, and the only spelling it rejects that
+    the writer would accept is a coordinate nested in an `event` map an
+    identical outer key shadows — a server-managed coordinate no legitimate
+    caller may set at all, so over-rejecting it is the safe side.
+    """
+    from .live import _event_state_key_names
+
+    cur: object = item
+    for _ in range(depth + 1):
+        if not isinstance(cur, dict):
+            return False
+        for _event_key, _nested in _raw_items(cur):
+            if not ("event" in _event_state_key_names(_event_key)
+                    or _key_matches(_event_key, "event")):
+                continue
+            if not isinstance(_nested, dict):
+                continue
+            found, _ = _item_rendered_prop(_nested, key)
+            if found:
+                return True
+        cur = dict.get(cur, "props")
+    return False
 
 
 def _item_effective_status(item: dict, depth: int = 1) -> object:
@@ -11896,7 +12119,14 @@ def _item_type_text(item: dict) -> str:
     `__str__` differs passed Phase 1 and step 3 then raised with the point items
     already committed — the #2422/#7925 partial-mutation class, review 10.
     """
-    return _type_text(item.get("type"))
+    # ⛔ Read the RAW table, not ``item.get("type")``: a dict subclass can
+    # override ``get`` to report a different type than its underlying table,
+    # which the writer (``dict(_raw_items(item))`` then ``item.pop("type")``)
+    # reads. A Phase-1 arm that derives the fold DEPTH from the overridable
+    # ``get`` reads depth 1 while the writer folds 2 (or vice versa), so a
+    # coordinate at the unread level passes Phase 1 and the writer raises
+    # mid-bundle after earlier items committed (#16527 review, depth-spoof).
+    return _type_text(dict.get(item, "type"))
 
 
 #: The label each ENTITY-ITEM `type=` writes — and, load-bearing, ingest's
@@ -21272,8 +21502,10 @@ class TortoiseSDK:
             target_content = f"[MITIGATION] {reason}"
             rows = proj.g.ro_query(
                 "MATCH (op:Point {id:$id})-[r:mitigated_by]->(m:Point) "
-                f"WHERE {_terminal_excluded('m.status')} AND m.content = $content "
-                "RETURN m.id",
+                f"WHERE {_terminal_excluded('m.status')} "
+                "AND (m.id IS NULL OR m.content = $content) "
+                "RETURN m.id "
+                "ORDER BY CASE WHEN m.id IS NULL THEN 0 ELSE 1 END",
                 params={"id": op_id, "content": target_content},
             ).result_set
             if rows:
@@ -40486,7 +40718,7 @@ class TortoiseSDK:
                 "message": f"ingest: {section}[{index}] must be a dict",
             })
             return
-        if "batch_id" in item:
+        if _raw_has_key(item, "batch_id"):
             violations.append({
                 "section": section, "index": index,
                 "message": f"ingest: {section}[{index}] batch_id is "
@@ -40517,7 +40749,7 @@ class TortoiseSDK:
         # carrying it would splat-bind create_event's keyword-only param below
         # (the _coerce_props reject never sees it: the key binds the param, it
         # never lands in props). Same shape-time reject as batch_id/is_episodic.
-        if "_server_id" in item:
+        if _raw_has_key(item, "_server_id"):
             violations.append({
                 "section": section, "index": index,
                 "message": f"ingest: {section}[{index}] _server_id is "
@@ -40532,7 +40764,7 @@ class TortoiseSDK:
         # on purpose (a tenant payload must not be able to set OR CLEAR a
         # recorded absence). Rejected on every spelling.
         for _rsk in ("raw_state", "rawState", "rawStateAt"):
-            if _rsk in item:
+            if _raw_has_key(item, _rsk):
                 violations.append({
                     "section": section, "index": index,
                     "message": f"ingest: {section}[{index}] {_rsk} is "
@@ -40577,6 +40809,21 @@ class TortoiseSDK:
                     "message": f"ingest: {section}[{index}] {_svk} is "
                                f"server-managed and cannot be set on bundle items",
                 })
+        # #16527: the connector replay coordinates (`sourceObjectId` and its
+        # #16224 sibling `targetObjectId`) are server-managed; refuse them at
+        # Phase 1 (zero mutation) rather than letting the source/point/entity
+        # writer raise after earlier items committed. Check the nested `event`
+        # map the Event fold unwraps as well, using the same rendered-key reader
+        # the writer uses (so a str-subclass key cannot hide it).
+        for _coord in ("sourceObjectId", "targetObjectId"):
+            if (_item_prop_at_depth(item, _coord, _door_depth)[0]
+                    or _item_nested_event_declares(
+                        item, _coord, _door_depth)):
+                violations.append({
+                    "section": section, "index": index,
+                    "message": f"ingest: {section}[{index}] {_coord} is "
+                               f"server-managed and cannot be set on bundle items",
+                })
         # #10010 review P2: `evidence_fold` is the dedup FOLD's own RECORD flag.
         # `_sanitize_props` hard-rejects it on presence (it is a server-minted
         # journal fact — a caller-set value is a live/replay parity break and a
@@ -40611,7 +40858,7 @@ class TortoiseSDK:
             # PRESENCE precedence, so `props: {"dedup": …}` is shadowed and then
             # popped (measured); a double-wrapped spelling is left nested and
             # is never consulted for the fold decision.
-            if "dedup" in item:
+            if _raw_has_key(item, "dedup"):
                 violations.append({
                     "section": section, "index": index,
                     "message": f"ingest: {section}[{index}] dedup is not a "
@@ -40638,7 +40885,7 @@ class TortoiseSDK:
                     "message": f"ingest: points[{index}] quote exceeds 200 "
                                f"characters (provenance quote cap, v3.6 #11)",
                 })
-            if "c_cal" in item:
+            if _raw_has_key(item, "c_cal"):
                 violations.append({
                     "section": section, "index": index,
                     "message": f"ingest: points[{index}] c_cal is "
@@ -44604,7 +44851,17 @@ class TortoiseSDK:
             self._check_item_shape("sources", i, item, viols)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
-            item = dict(item)
+            # ⛔ Copy the RAW table (``_raw_items``), not ``dict(item)``: a
+            # dict subclass can synthesize keys through ``__iter__``/``items``
+            # that ``json.dumps`` and the fold never read — normalizing them
+            # here would make the writer raise on a coordinate Phase 1's
+            # ``_raw_items`` walk never saw (#16527 synthesizing-mapping class).
+            # Recursive materialization (#16610) ALSO drops any nested dict
+            # subclass whose virtual `.get` would forge the connector
+            # coordinates the fold reads, while its raw table stays clean.
+            # ``dict(_raw_items(item))`` keeps the top-level COPY so the pops
+            # below never mutate the caller's own bundle item.
+            item = _materialize_exact_dicts(dict(_raw_items(item)))
             ref = item.pop("ref", None)
             url = item.pop("url", None)
             source_kind = item.pop("sourceKind", None)
@@ -44718,7 +44975,10 @@ class TortoiseSDK:
             self._check_item_shape("points", i, item, viols, source_refs=source_refs)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
-            item = dict(item)
+            # ⛔ Copy the RAW table (see the sources loop above); recursive
+            # materialization also drops nested dict-subclass `.get` forgeries,
+            # and the COPY keeps the pops below off the caller's bundle item.
+            item = _materialize_exact_dicts(dict(_raw_items(item)))
             ref = item.pop("ref", None)
             # CYCLE-25: kind-absent DEFAULTS to 'statement' (v3.8 canonical —
             # the extraction write kind). Legacy kinds are write-compat; the
@@ -44828,7 +45088,10 @@ class TortoiseSDK:
             self._check_item_shape("entities", i, item, viols)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
-            item = dict(item)
+            # ⛔ Copy the RAW table (see the sources loop above); recursive
+            # materialization also drops nested dict-subclass `.get` forgeries,
+            # and the COPY keeps the pops below off the caller's bundle item.
+            item = _materialize_exact_dicts(dict(_raw_items(item)))
             ref = item.pop("ref", None)
             etype = _type_text(item.pop("type", None))
             name = item.pop("name", None)
@@ -55826,7 +56089,10 @@ class TortoiseSDK:
             `repo_not_indexed`.
         Fail-closed: a graph with NO Points and NO Objects -> no_prior_knowledge,
         unless a semantic hit was already selected — that hit is returned with
-        the ordinary positive summary and neutral repository fields (#16155);
+        the ordinary positive summary and neutral repository fields (#16155) —
+        or unless the read was TRUNCATED (`truncated=true`), in which case
+        absence is NOT proven and the reply returns `no_prior_knowledge=False`
+        with the truncated no-match insight (never the setup prompt);
         a proven-empty repo (a complete `count()` of 0) -> repo_not_indexed. An
         out-of-domain `limit` (not a positive int) is REFUSED with `ValueError`
         before any work — the ONE input this method refuses ITSELF. The optional
@@ -56200,6 +56466,27 @@ class TortoiseSDK:
             total_objects = int(object_rows[0][0]) if object_rows else 0
             if total_objects == 0:
                 if not semantic_hits:
+                    # #16155 / #8447: a truncated read never PROVES emptiness —
+                    # the matches this read could not see are unreachable, so
+                    # the "nothing to pull / run enable" absence claim must not
+                    # be asserted from it. The marker is what tells a truncated
+                    # zero-Object zero-hit read apart from a complete one; the
+                    # complete arm below keeps its `no_prior_knowledge=True`
+                    # answer and the caller may not re-offer setup advice over
+                    # a store it could not read.
+                    if _trunc_out.get("truncated"):
+                        return _with_truncation({
+                            "has_prior": False,
+                            "no_prior_knowledge": False,
+                            "repo_not_indexed": False,
+                            "data_points": [],
+                            "insight": "No graph matches among the matches this "
+                                        "read could see — the read was TRUNCATED "
+                                        "(see `truncated`), so absence is NOT "
+                                        "proven.",
+                            "more_in_graph": None,
+                            "repo_stats": repo_stats,
+                        })
                     return _with_truncation({
                         "has_prior": False,
                         "no_prior_knowledge": True,
@@ -71909,7 +72196,17 @@ class TortoiseSDK:
             # documented alias) relays through this branch, and its own
             # ``_drop_reserved_emit_props`` relay strip is the matching guard
             # for the names that DO collide at a call.
-            _shadowing_event_prop = props.pop("event", None)
+            # Refuse connector replay coordinates hidden in a nested event map
+            # BEFORE stripping the map, so a caller cannot smuggle them past
+            # the SDK boundary through the door that pops `event` before
+            # `_sanitize_props` runs (#16527).
+            _refuse_connector_coords_in_event_maps(props)
+            _shadowing_event_prop = None
+            for _event_key in [
+                    k for k in props if _key_matches(k, "event")]:
+                _value = props.pop(_event_key, None)
+                if _value is not None:
+                    _shadowing_event_prop = _value
             if _shadowing_event_prop is not None:
                 _logger.warning(
                     "ignoring client-supplied 'event' on create_entity("
@@ -76089,6 +76386,18 @@ class TortoiseSDK:
                     f"{_svk!r} is a server-managed provenance field and cannot "
                     f"be set via props."
                 )
+        # #16527: the connector replay coordinates are server-managed like the
+        # provenance fields above; this door bypasses `_sanitize_props`
+        # (`_skip_sanitize=True`), so it needs its own reject. Read the key's
+        # underlying string so a `str` subclass cannot slip by, and reject the
+        # nested `event` map channel the Event fold unwraps too.
+        for _connector_coord in ("targetObjectId", "sourceObjectId"):
+            if any(_key_matches(k, _connector_coord) for k in props):
+                raise ValueError(
+                    f"'{_connector_coord}' is a server-managed connector "
+                    "replay coordinate and cannot be set via props."
+                )
+        _refuse_connector_coords_in_event_maps(props)
         # #3644 review (P2b) + PR #8016 code-review ISSUE 1: the version
         # window and the version-TRANSITION keys are server-minted/journalled,
         # never caller-asserted. Before this guard the passthrough silently

@@ -67,7 +67,10 @@ def _post_mutation_oracle(ids: dict[str, str]) -> dict[str, float]:
     try:
         clone_ids, clone_ops = _build_f4_graph(clone)  # noqa: RUF059
         # #12901 FINAL batch: `set_point_baseline` was PRIVATISED (`_set_point_baseline`).
+        # Under ONTOLOGY v3.47 (P5: Support Only Lifts), mutating both r1 and r3
+        # keeps the region-R mutation load-bearing on convergence point r5 (> 0.01).
         clone._set_point_baseline(clone_ids["r1"], 1.0, 8.0)  # same mutation
+        clone._set_point_baseline(clone_ids["r3"], 1.0, 8.0)
         random.seed(FIXED_SEED)
         # Hermetic posture, matching ``fresh_sdk`` and ``capture_f4_oracle``:
         # the fixture is synthetic, so it must not depend on the ambient
@@ -96,9 +99,10 @@ class TestDe2e9StalenessError:
         f = f4_frozen_truth(seed=FIXED_SEED)
         try:
             sdk = f.sdk
-            # Mutate region R's evidence (r1's baseline — R's claims are
+            # Mutate region R's evidence (r1 and r3 baselines — R's claims are
             # null-stamped → stalest-ranked → drained FIRST by stale-first).
             sdk._set_point_baseline(f.ids["r1"], 1.0, 8.0)
+            sdk._set_point_baseline(f.ids["r3"], 1.0, 8.0)
             # POST-mutation ground truth (sandboxed clone with the mutation).
             truth = _post_mutation_oracle(f.ids)
 

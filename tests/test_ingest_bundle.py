@@ -1734,14 +1734,16 @@ class TestConnectionMitigation:
         assert second["warnings"][0].endswith("0.3->0.5")
 
     def test_reason_change_alone_is_reported_too(self, sdk):
+        """Under ONTOLOGY v3.47 (P14), distinct relevance modifier reasons on
+        the same operator coexist as independent modifier Points rather than
+        overwriting the existing modifier in place."""
         first = sdk._ingest(_mitigation_bundle(0.3, "first reason"))
         op_id = first["ids"]["connections"][0]
-        second = sdk._ingest(_mitigation_bundle(0.3, "second reason"))
+        sdk._ingest(_mitigation_bundle(0.3, "second reason"))
         rows = _mitigation_rows(sdk, op_id)
-        assert len(rows) == 1
-        assert rows[0][1] == "[MITIGATION] second reason"
-        assert any(w.startswith("mitigation_strength_change:")
-                   for w in second["warnings"]), second["warnings"]
+        assert len(rows) == 2
+        contents = {r[1] for r in rows}
+        assert contents == {"[MITIGATION] first reason", "[MITIGATION] second reason"}
 
     def test_unchanged_resubmission_is_silent_and_idempotent(self, sdk):
         sdk._ingest(_mitigation_bundle(0.3))

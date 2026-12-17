@@ -1235,7 +1235,7 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
             return ("EP assembles no factor for this endpoint in either arm WHILE it "
                     "stays shaped, so the re-point moves no belief until the shape is "
                     "cleared; once it is cleared, an edge onto a readable successor "
-                    "does carry it (measured: ``effective_n 2.5255``)")
+                    "does carry it (measured: ``effective_n 2.2689``)")
         fwd, bwd = direction_flows(s["direction"])
         if not (fwd or bwd):
             return (f"this edge is {_quoted(s['direction'])} (neutral), so no "
@@ -1374,7 +1374,7 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
                     # on the claim; on the single-edge row this sentence is emitted
                     # for, promotion + re-point measures ``effective_n 2.5255``
                     # (#12210 review, P3).
-                    "superseded Object (measured on this row: ``effective_n 2.5255`` "
+                    "superseded Object (measured on this row: ``effective_n 2.2689`` "
                     "once the edge moves too)")
             else:
                 _draft_repair = (
@@ -1959,7 +1959,7 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
                    "node EP reads)"
                    if s["is_operator"] else
                    " (measured: the prescribed edge onto a live claim successor "
-                   "restores two confidences, ``effective_n 2.5255``)"
+                   "restores two confidences, ``effective_n 2.2689``)"
                    if s["sup_refused"] else
                    " (measured: the same posteriors as before the supersession once "
                    "the edge lands on the node that carries it)")

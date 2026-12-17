@@ -288,8 +288,8 @@ class TestAnEndedInputStopsVoting:
             _alpha, alpha, beta = belief
             assert alpha != beta, (
                 f"the live control did not contribute: {belief}")
-            assert alpha == pytest.approx(1.63906, rel=1e-3), belief
-            assert beta == pytest.approx(1.03267, rel=1e-3), belief
+            assert alpha == pytest.approx(1.96667, rel=1e-3), belief
+            assert beta == pytest.approx(0.72742, rel=1e-3), belief
         finally:
             sdk.close()
 
