@@ -4288,6 +4288,80 @@ def test_session_retries_never_revive_or_mutate_replacement(tenant, tmp_path):
         assert record_sessions() == graph_sessions() == [[sid, 5]]
 
 
+def test_session_refusal_markers_preserve_prior_state_and_clear_upgrade_binding(
+        tenant, tmp_path):
+    """Refusal markers must not corrupt an applied delivery or stale upgrade evidence.
+
+    - A refused numbered retry of an older payload must not stamp its seq onto
+      an already-applied unpositioned marker; the own-position replay of that
+      refused delivery must stay refused in both record and warm graph.
+    - After an upgrade restore (bindings absent), replaying a now-bound journal
+      row at its own position clears its journal_only marker so a later fresh
+      delivery is not refused by stale unbound-upgrade evidence.
+    """
+    from tortoise.cache_projection import read_record_view
+    from tortoise.projection import FalkorProjection
+
+    org, graph = tenant
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "refuse.db"))) as proj:
+        def apply(events, *, start=None, position=True):
+            record_projection.replay(
+                [dict(e) for e in events], app, org_id=org, graph_id=graph,
+                position=position, start_seq=start if start is not None else 1)
+            app.commit()
+            first = start if position and start is not None else None
+            for i, event in enumerate(events):
+                proj.apply(dict(event),
+                           journal_seq=(first - 1 + i) if first is not None else None)
+
+        def state(sid):
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute(
+                    "SELECT id, turn_count FROM public.session "
+                    "WHERE org_id=%s AND graph_id=%s AND id=%s",
+                    (*tenant, sid))
+                record = [list(r) for r in cur.fetchall()]
+            graph_rows = proj.g.ro_query(
+                "MATCH (s:Session {id:$id}) RETURN s.id, s.turn_count",
+                params={"id": sid}).result_set
+            return record, [list(r) for r in graph_rows]
+
+        sid_a = "sess-refuse-seq"
+        a1 = {"type": "SessionRecorded", "id": sid_a, "turn_count": 1}
+        a2 = {"type": "SessionRecorded", "id": sid_a, "turn_count": 2,
+              "ts": "2026-12-14T14:00:01Z"}
+        apply([a1], position=False)
+        apply([a2], start=2)
+        assert state(sid_a) == ([[sid_a, 2]], [[sid_a, 2]])
+        apply([a1], start=3)
+        apply([a1], start=3)
+        assert state(sid_a) == ([[sid_a, 2]], [[sid_a, 2]])
+
+        sid_b = "sess-refuse-upgrade"
+        b1 = {"type": "SessionRecorded", "id": sid_b, "turn_count": 1}
+        bd_old = {"type": "SessionDeleted", "id": sid_b}
+        b2 = {"type": "SessionRecorded", "id": sid_b, "turn_count": 5,
+              "ts": "2026-12-14T14:00:05Z"}
+        apply([b1, bd_old, b2], start=10)
+        assert state(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.session_delivery_binding "
+                "WHERE org_id=%s AND graph_id=%s", tenant)
+        proj.rebuild_from_record(
+            read_record_view(app, org_id=org, graph_id=graph),
+            confirm_destructive=True)
+        assert state(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
+        apply([bd_old], start=11)
+        bd_new = {"type": "SessionDeleted", "id": sid_b, "event_id": "evt-new"}
+        apply([bd_new], start=13)
+        assert state(sid_b) == ([], [])
+
+
 def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
     """Unpositioned deliveries order after numbered; fresh identified
     incarnations apply; restored pins keep the anonymous undated alias."""

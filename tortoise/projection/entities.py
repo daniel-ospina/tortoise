@@ -4828,8 +4828,19 @@ class _EntityHandlers:
             "SET d.applied = coalesce(d.applied, false), "
             "d.session = coalesce(d.session, $sid), "
             "d.kind = coalesce(d.kind, $kind), "
-            "d.seq = coalesce(d.seq, $seq), "
-            "d.journal_only = coalesce(d.journal_only, false)",
+            # An applied marker is evidence of a DIFFERENT delivery that shares
+            # an alias key (e.g. an older unpositioned fold); never stamp this
+            # refused delivery's seq onto it or its own-position replay would
+            # match the corrupted marker and apply. Only a fresh/refused marker
+            # records this position.
+            "d.seq = CASE WHEN coalesce(d.applied, false) THEN d.seq "
+            "ELSE coalesce(d.seq, $seq) END, "
+            # A numbered refusal writes a binding row at its seq, so a restored
+            # pre-binding marker at THAT seq is no longer unbound upgrade
+            # evidence; leaving journal_only=true would refuse a later genuinely
+            # new delivery that the record accepts.
+            "d.journal_only = CASE WHEN d.seq = $seq THEN false "
+            "ELSE coalesce(d.journal_only, false) END",
             {"keys": keys, "sid": sid, "kind": kind, "seq": seq},
         )
 
