@@ -3080,6 +3080,23 @@ def test_no_newline_sse_byte_trickle_hits_the_wall_clock_and_decodes_chunks():
         "jsonrpc": "2.0", "id": 4, "result": {"note": "caf\u00e9 \u2014 na\u00efve"},
     }], decoded
 
+    # 4. A complete reply split MID-LINE across chunks arriving past `deadline`
+    # is still relayed (transport chunking must not fabricate a timeout).
+    late_line = b'data: {"jsonrpc": "2.0", "id": 5, "result": {"split": true}}\n\n'
+
+    def _late_split_line():
+        time.sleep(budget + 0.05)
+        yield late_line[:20]
+        time.sleep(0.02)
+        yield late_line[20:]
+
+    split_late = mcp_bridge.forward(_client(_late_split_line), {}, [
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
+    ], {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT})
+    assert split_late == [{
+        "jsonrpc": "2.0", "id": 5, "result": {"split": True},
+    }], split_late
+
 
 def test_trickled_non_sse_and_status_bodies_hit_the_wall_clock(
     upstream, home, monkeypatch,
@@ -3154,6 +3171,39 @@ def test_trickled_non_sse_and_status_bodies_hit_the_wall_clock(
         {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT},
     )
     assert delivered == [{"jsonrpc": "2.0", "id": 99, "result": {"single": True}}], delivered
+
+    # The same complete body split across two chunks past `deadline` is delivered
+    # too: segmentation alone must not turn a reply in hand into a timeout.
+    class _SplitChunk:
+        status_code = 200
+        headers: ClassVar[dict[str, str]] = {"content-type": "application/json"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_bytes(self):
+            body = b'{"jsonrpc": "2.0", "id": 100, "result": {"split": true}}'
+            time.sleep(budget + 0.05)
+            yield body[:24]
+            time.sleep(0.02)
+            yield body[24:]
+
+    class _SplitClient:
+        def stream(self, *_args, **_kwargs):
+            return _SplitChunk()
+
+    split_body = mcp_bridge.forward(
+        _SplitClient(),
+        {},
+        {"jsonrpc": "2.0", "id": 100, "method": "tools/list"},
+        {"handshake": budget, "call": mcp_bridge._DEFAULT_TIMEOUT},
+    )
+    assert split_body == [
+        {"jsonrpc": "2.0", "id": 100, "result": {"split": True}}
+    ], split_body
 
 
 # ── Interop: the real MCP daemon, through the bridge ────────────────────────
