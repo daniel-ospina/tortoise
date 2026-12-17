@@ -4360,6 +4360,7 @@ surfaces:
   - test_public_repo_hygiene.py
   core:
   - test_14936_semantics_decision1.py
+  - test_13526_health_quota_truth.py
   - test_15664_kind_identity.py
   - test_15674_legacy_uses.py
   - test_15674_relation_rules.py
@@ -4665,6 +4666,7 @@ surfaces:
   - test_14342_capture_intake_door.py
   - test_capture_intake.py
   - test_scratch_tenant.py
+  - test_session_link_relink.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).

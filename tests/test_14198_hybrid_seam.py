@@ -2892,3 +2892,126 @@ class TestDeciderRungStage2Confirm15834:
         dead.escalate_stats["error"] = "HTTPError: 402"
         with pytest.raises(cr_run.MechanismUnavailable, match="escalate/confirm"):
             cr_run._refuse_if_nothing_answered("jev+llm", dead)
+
+
+class TestDepartureAndActivePlanTriageContract:
+    """Disqualifying departures write contradiction without superseding, reversed
+    direction on departure still fails closed, and ``s2_decision_seam.nli_choose``
+    carries the synchronized criteria (#14936)."""
+
+    def test_departure_disqualifying_ownership_writes_contradiction_or_fails_closed(self) -> None:
+        departure_batch = batch(
+            "Priya owns the Northwind renewal.",
+            "Priya left the company last month.",
+            source_a="capture",
+            source_b="capture",
+            entity="Priya",
+        )
+        # Stage 1 proposes `replacement`, Stage 2 corrects to `contradiction` + `NEWER: NONE`
+        out = dispatch_connections(
+            departure_batch,
+            escalate=two_stage(
+                "replacement",
+                "REASON: Leaving the company rules out active ownership without reassigning the slot.\n"
+                "NEWER: NONE\nLABEL: contradiction",
+            ),
+        )
+        assert out["nand"][0]["verdict"] == NLI_CONTRADICTION, out["nand"][0]
+        assert out["supersede_pairs"] == [], out["supersede_pairs"]
+        assert len(out["operators"]) == 1 and out["operators"][0]["op_type"] == "NAND"
+
+        # If Stage 2 persists with `replacement` + `NEWER: NONE`, #15835 fails closed to held
+        held_model = FakeModel([
+            "replacement",
+            "REASON: Leaving the company rules out active ownership.\n"
+            "NEWER: NONE\nLABEL: replacement",
+        ])
+        stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
+        held_escalate = llm_choice.as_escalate(model=held_model, stats=stats)
+        held_out = dispatch_connections(
+            departure_batch,
+            escalate=lambda item_id, text, offered: (
+                held_escalate(item_id, text, offered)
+                if str(item_id).startswith("nli:")
+                else None
+            ),
+        )
+        assert held_out["nand"][0]["verdict"] == "held", held_out["nand"][0]
+        assert held_out["operators"] == []
+        assert held_out["supersede_pairs"] == []
+        assert stats["confirm_direction_vetoes"] == 1
+
+    def test_dispatch_decider_routes_nli_through_stage2_confirm_with_non_bare_criteria(self) -> None:
+        from tortoise import s2_decision_seam
+
+        seen_payloads: list[dict] = []
+
+        def _make_transport(choice_value: str):
+            def _transport(payload: dict) -> dict:
+                qname = next(iter(payload["questions"]))
+                if qname.startswith("rel_"):
+                    seen_payloads.append(payload)
+                    return {
+                        "model": "jev-test",
+                        "answers": {qname: {"type": "choice", "choice": choice_value}},
+                        "usage": {"input_tokens": 12, "output_tokens": 2},
+                    }
+                last_key = list(payload["questions"][qname]["criteria"])[-1]
+                return {
+                    "model": "jev-test",
+                    "answers": {qname: {"type": "choice", "choice": last_key}},
+                    "usage": {"input_tokens": 10, "output_tokens": 0},
+                }
+
+            return _transport
+
+        # Stage 1 (`dispatch_decider`) proposes `replacement` on a departure pair;
+        # Stage 2 confirm (`as_escalate`) reclassifies to `contradiction`.
+        dep_batch = batch(
+            "Priya owns the Northwind renewal.",
+            "Priya left the company last month.",
+            source_a="capture",
+            source_b="capture",
+            entity="Priya",
+        )
+        confirm_model = FakeModel([
+            "REASON: Leaving the company ends active ownership without reassigning the slot.\n"
+            "NEWER: NONE\nLABEL: contradiction",
+        ])
+        stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
+        out = dispatch_connections(
+            dep_batch,
+            decider=s2_decision_seam.dispatch_decider(transport=_make_transport("replacement")),
+            escalate=llm_choice.as_escalate(model=confirm_model, stats=stats),
+        )
+        assert out["nand"][0]["verdict"] == NLI_CONTRADICTION, out["nand"][0]
+        assert out["supersede_pairs"] == [], out["supersede_pairs"]
+        assert len(out["operators"]) == 1 and out["operators"][0]["op_type"] == "NAND"
+        assert stats["confirm_calls"] == 1
+        assert len(seen_payloads) == 1
+        criteria = next(iter(seen_payloads[0]["questions"].values()))["criteria"]
+        assert set(criteria) == set(TRIAGE_LABELS)
+        for label_key, desc in criteria.items():
+            assert isinstance(desc, str) and len(desc) > len(label_key)
+
+        # Compatible allocation pair answered `neutral` by `dispatch_decider` skips Stage 2
+        alloc_batch = batch(
+            "Atlas growth fund holds 60% in core infrastructure.",
+            "Atlas growth fund targets 30% in real assets.",
+            source_a="capture",
+            source_b="capture",
+            entity="Atlas growth fund",
+        )
+        no_confirm_model = FakeModel([])
+        neutral_stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
+        alloc_out = dispatch_connections(
+            alloc_batch,
+            decider=s2_decision_seam.dispatch_decider(transport=_make_transport("neutral")),
+            escalate=llm_choice.as_escalate(model=no_confirm_model, stats=neutral_stats),
+        )
+        assert alloc_out["nand"][0]["verdict"] == NLI_NEUTRAL, alloc_out["nand"][0]
+        assert alloc_out["operators"] == []
+        assert not neutral_stats.get("confirm_calls")
+        assert no_confirm_model.calls == []
+        assert s2_decision_seam.NLI_PROMPT == "nli-v2"
+
