@@ -4246,6 +4246,7 @@ def _session_binding_pins(
     from tortoise.source_identity import (
         session_delivery_binding_tokens,
         session_delivery_tokens,
+        session_digest_is_undated,
         session_edit_identity,
     )
 
@@ -4271,6 +4272,10 @@ def _session_binding_pins(
             return candidate
         return existing
 
+    conn = getattr(cur, "connection", None)
+    use_savepoint = conn is not None and not getattr(conn, "autocommit", False)
+    if use_savepoint:
+        cur.execute("SAVEPOINT session_binding_pins")
     try:
         rows = _rows(
             cur,
@@ -4284,10 +4289,12 @@ def _session_binding_pins(
         # reader must still serve a record view built before it existed.
         if getattr(exc, "pgcode", None) != "42P01" and type(exc).__name__ != "UndefinedTable":
             raise
-        conn = getattr(cur, "connection", None)
-        if conn is not None:
-            conn.rollback()
+        if use_savepoint:
+            cur.execute("ROLLBACK TO SAVEPOINT session_binding_pins")
+            cur.execute("RELEASE SAVEPOINT session_binding_pins")
         return (), ()
+    if use_savepoint:
+        cur.execute("RELEASE SAVEPOINT session_binding_pins")
     positioned_digests = {
         row["digest"] for row in rows
         if isinstance(row, Mapping) and row.get("digest")
@@ -4372,9 +4379,14 @@ def _session_binding_pins(
             event.setdefault("ts", recorded_at.isoformat())
         identity = session_edit_identity(event)
         tokens = session_delivery_tokens(identity)
-        if identity.undated_alias not in tokens:
-            # The live mark also records the payload-only alias so a later
-            # anonymous undated retry matches the restored graph.
+        bound_digest = (main_digests.get((sid, int(seq)))
+                        if seq is not None else None)
+        if (identity.undated_alias not in tokens
+                and (bound_digest is None
+                     or session_digest_is_undated(bound_digest))):
+            # The live mark records the payload-only alias only for undated
+            # deliveries; mirror that on restore (an unbound upgrade row is
+            # ambiguous, so keep the alias there).
             tokens.append(identity.undated_alias)
         kind = "recorded" if row.get("event_type") == "SessionRecorded" else "deleted"
         # A journal row with no binding at its position is a pre-binding

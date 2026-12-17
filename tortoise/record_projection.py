@@ -5299,6 +5299,23 @@ def _session_allow_new_sql(
         "AND b.seq IS NOT NULL AND b.seq > %s AND b.applied)",
         org_id, graph_id, session_id, position,
     )
+    # An applied unpositioned delivery is newer than every numbered position.
+    # When this numbered position ALREADY carries a journal row (a pre-binding
+    # historical delivery replayed at its own position), it must not override
+    # that unpositioned state; a genuinely new numbered delivery is not yet in
+    # journal_event when its binding is evaluated.
+    add(
+        "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding u "
+        "WHERE u.org_id = %s AND u.graph_id = %s AND u.session_id = %s "
+        "AND u.seq IS NULL AND u.applied AND u.edit_key = u.digest "
+        "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding c "
+        "WHERE c.org_id = %s AND c.graph_id = %s AND c.digest = u.digest "
+        "AND c.seq IS NOT NULL AND c.applied) "
+        "AND EXISTS (SELECT 1 FROM public.journal_event j "
+        "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq = %s))",
+        org_id, graph_id, session_id, org_id, graph_id,
+        org_id, graph_id, position,
+    )
     if positional_only:
         add(
             "NOT EXISTS (SELECT 1 FROM public.journal_event j "

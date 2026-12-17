@@ -306,6 +306,12 @@ def session_delivery_tokens(
     return tokens
 
 
+def session_digest_is_undated(digest: str) -> bool:
+    """True when a delivery digest is the undated ``<payload>:<id>`` shape."""
+    parts = digest.split(":")
+    return len(parts) == 2 and len(parts[0]) == 64 and len(parts[1]) == 64
+
+
 def session_delivery_binding_tokens(digest: str) -> list[str]:
     """Marker tokens a stored binding digest stands for.
 
@@ -315,8 +321,7 @@ def session_delivery_binding_tokens(digest: str) -> list[str]:
     carry a timestamp and are already precise.
     """
     tokens = [digest]
-    parts = digest.split(":")
-    if len(parts) == 2 and len(parts[0]) == 64 and len(parts[1]) == 64:
+    if session_digest_is_undated(digest):
         alias = digest[:65] + hashlib.sha256(b"").hexdigest()
         if alias not in tokens:
             tokens.append(alias)

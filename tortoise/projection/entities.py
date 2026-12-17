@@ -4574,8 +4574,12 @@ class _EntityHandlers:
                 return True, seq
             # The latest fold was unpositioned: a delivery already seen is
             # older than it, never a new numbered incarnation.
-            if marker_seqs and (state_unpositioned
-                                or any(ms != seq for ms in marker_seqs)):
+            if marker_seqs:
+                if (state_unpositioned
+                        or any(ms != seq for ms in marker_seqs)):
+                    return False, seq
+            elif (state_unpositioned and state_seq is not None
+                    and seq <= state_seq):
                 return False, seq
             return True, seq
         if receipt is not None and receipt.applied is True:
@@ -4643,7 +4647,7 @@ class _EntityHandlers:
             self._exec_skos_cypher(
                 self.g,
                 "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.digest=$digest, "
-                "s.positioned=false, s.seq=null",
+                "s.positioned=false",
                 {"key": "skos:SessionState:" + sid, "kind": kind,
                  "digest": identity.digest},
             )

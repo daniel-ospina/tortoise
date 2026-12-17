@@ -4465,6 +4465,27 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         proj.apply(dict(di), journal_seq=19)
         assert rows(sid_i) == ([[sid_i, 4]], [[sid_i, 4]])
 
+        # Pre-binding upgrade: an old numbered record replayed at its own
+        # journal position must not override a newer unpositioned delete.
+        sid_j = "sess-upgrade-unpos"
+        x1 = {"type": "SessionRecorded", "id": sid_j, "turn_count": 1,
+              "ts": "2026-12-14T13:00:00Z"}
+        xd = {"type": "SessionDeleted", "id": sid_j,
+              "ts": "2026-12-14T13:00:01Z"}
+        apply([x1], start=22)
+        assert rows(sid_j) == ([[sid_j, 1]], [[sid_j, 1]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_j))
+        apply([xd], position=False)
+        assert rows(sid_j) == ([], [])
+        proj.rebuild_from_record(
+            read_record_view(app, org_id=org, graph_id=graph),
+            confirm_destructive=True)
+        apply([x1], start=22)
+        assert rows(sid_j) == ([], [])
+
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""
