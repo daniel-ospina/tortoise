@@ -456,3 +456,85 @@ def test_imported_source_revision_normalizes_snake_kind_alias(tmp_path) -> None:
         assert "source_kind" not in props
     finally:
         live.close()
+
+
+def test_legacy_snapshot_kind_alias_does_not_resurrect_after_live_clear(tmp_path) -> None:
+    """#16467: a legacy snapshot carrying `point_kind` must not persist or
+    resurrect the snake alias on rebuild/recovery after a live normalization.
+
+    Snapshots never map the alias to canonical (`#16191` pin); the shared Point
+    writer and journal folds drop it instead, so the live clear and every replay
+    path agree.
+    """
+    from contextlib import closing
+
+    from tortoise.consistency import recover_from_log
+    from tortoise.sdk import TortoiseSDK
+
+    case_dir = tmp_path / "legacy_snapshot"
+    case_dir.mkdir()
+    log_path = case_dir / "events.jsonl"
+    log = EventLog(str(log_path))
+    for event in (
+        {"type": "PointAdded",
+         "point": {"id": "pt_legacy", "content": "claim", "point_kind": "goal"}},
+        {"type": "PointAdded",
+         "point": {"id": "pt_promoted", "content": "claim 2"}},
+        {"type": "PointPromoted",
+         "point": {"id": "pt_promoted", "content": "claim 2",
+                   "status": "live", "point_kind": "goal"}},
+    ):
+        log.append(deepcopy(event))
+
+    resolved_goal = resolve_kind_concept_id("goal", table="point")
+    assert resolved_goal
+
+    def assert_clean(graph, *, expect_live_kind: bool) -> None:
+        for pid in ("pt_legacy", "pt_promoted"):
+            rows = graph.g.ro_query(
+                "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                params={"id": pid},
+            ).result_set
+            props = rows[0][0] if rows else {}
+            assert "point_kind" not in props, (pid, props)
+            if pid == "pt_legacy" and expect_live_kind:
+                assert props.get("pointKind") == "goal"
+                assert props.get("kindConceptId") == resolved_goal
+            else:
+                # #16191: snapshots never map the raw snake alias.
+                assert props.get("pointKind") is None, (pid, props)
+                assert props.get("kindConceptId") is None, (pid, props)
+        verdict = check_consistency(str(log_path), graph, record_state=False)
+        assert verdict["ok"], verdict
+        assert verdict["skos_ok"], verdict
+        assert verdict["divergent_points"] == []
+
+    with closing(TortoiseSDK(
+        str(tmp_path / "legacy_snapshot.db"),
+        event_log_path=str(log_path),
+        _skip_embed_warmup=True,
+    )) as sdk:
+        proj = sdk._get_proj()
+        proj.rebuild_all(str(case_dir), confirm_destructive=True)
+        assert_clean(proj, expect_live_kind=False)
+
+        sdk.update_knowledge("pt_legacy", point_kind="goal")
+        assert_clean(proj, expect_live_kind=True)
+
+        records = EventLog(str(log_path)).read_all()
+        for record in records:
+            if record.get("type") == "PointRevised":
+                assert "point_kind" not in record, record
+            elif record.get("type") == "EntityMutated" and record.get("label") == "Point":
+                assert "point_kind" not in record.get("state", {}), record
+
+        proj.rebuild_all(str(case_dir), confirm_destructive=True)
+        assert_clean(proj, expect_live_kind=True)
+        proj.rebuild(log, confirm_destructive=True)
+        assert_clean(proj, expect_live_kind=True)
+
+    with closing(_graph(tmp_path, "recover")) as recovered:
+        recovered._wipe_all_nodes(confirm_destructive=True, operation="test recover")
+        rec = recover_from_log(str(case_dir), recovered)
+        assert rec["recovered"] is True, rec
+        assert_clean(recovered, expect_live_kind=True)
