@@ -296,7 +296,9 @@ def fold_journal(rows: Iterable[JournalRow]) -> dict[str, SetState]:
 # ── the journal readers/writer ────────────────────────────────────────────
 
 
-def _journal_rows_from_record(proj) -> list[tuple]:
+def _journal_rows_from_record(
+    proj, *, conn=None, cur=None
+) -> list[tuple]:
     """`read_journal`'s record home — the SAME `(seq, event_id, type, payload)`
     tuple shape the graph query returns, so the fold below is one loop.
 
@@ -321,13 +323,21 @@ def _journal_rows_from_record(proj) -> list[tuple]:
     # choice set as EMPTY (or as the last state the record happened to hold),
     # which is a valid answer — indistinguishable from the truth.
     event_record.require_record_coverage(proj, tenant=tenant)
-    conn = event_record.open_record_for_read()
-    try:
+    if conn is not None:
         rows = event_record.record_journal_rows(
-            conn, org_id=org_id, graph_id=graph_id, types=list(JOURNAL_TYPES))
-    finally:
-        with contextlib.suppress(Exception):
-            conn.close()
+            conn, org_id=org_id, graph_id=graph_id, types=list(JOURNAL_TYPES),
+            cur=cur,
+        )
+    else:
+        owned_conn = event_record.open_record_for_read()
+        try:
+            rows = event_record.record_journal_rows(
+                owned_conn, org_id=org_id, graph_id=graph_id,
+                types=list(JOURNAL_TYPES),
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                owned_conn.close()
     return [(row["seq"], row["event_id"], row["type"], row["payload"])
             for row in rows]
 
@@ -340,7 +350,7 @@ class JournalRow:
     payload: dict
 
 
-def read_journal(proj) -> list[JournalRow]:
+def read_journal(proj, *, conn=None, cur=None) -> list[JournalRow]:
     """Every journal row, in journal order (§6.4's record carrier).
 
     The carrier is the ``:GraphEvent`` label ``_emit_event`` actually writes: the
@@ -359,7 +369,7 @@ def read_journal(proj) -> list[JournalRow]:
     from . import event_record
 
     if event_record.reads_from_record():
-        rows = _journal_rows_from_record(proj)
+        rows = _journal_rows_from_record(proj, conn=conn, cur=cur)
     else:
         _ro = getattr(proj.g, "ro_query", proj.g.query)
         rows = _ro(

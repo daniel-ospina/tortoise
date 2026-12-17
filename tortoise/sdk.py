@@ -47614,17 +47614,57 @@ class TortoiseSDK:
             base_interior = list(dict.fromkeys(menu))
             interior = list(base_interior)
             _menu_overlay = None
+            _resident_menu_meta: dict[str, dict] = {}
+            _resident_menu_lbl: dict[str, str] = {}
+            _menu_present_labels: list[str] = []
             if menu:
-                for row in proj.g.ro_query(
-                    "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
-                    "WHERE x.id IN $ids "
-                    "MATCH (op)-[:IMPL|NAND]->(c) "
-                    "WHERE coalesce(c.is_operator, false) = false "
-                    "RETURN DISTINCT c.id",
-                    params={"ids": menu},
-                ).result_set:
-                    if row[0] and _admitted(row[0]) and row[0] not in interior:
-                        interior.append(row[0])
+                from .live import EPISTEMIC_LABELS as _EPISTEMIC_LABELS
+                # #16586: resolve menu labels + metadata once via index-anchored
+                # per-label probes (stop-early when all menu ids resolve). This
+                # anchors the 1-hop query below via Node By Index Scan (instead
+                # of scanning every :Point in the graph) and eliminates the bare
+                # unlabelled MATCH (n) full-graph scan in draft choice-set projection.
+                _rem_menu = list(base_interior)
+                for _lbl in _EPISTEMIC_LABELS:
+                    if not _rem_menu:
+                        break
+                    _mrows = proj.g.ro_query(
+                        f"MATCH (n:{_lbl}) WHERE n.id IN $ids "
+                        "RETURN n.id, n.status, coalesce(n.outdated, false), "
+                        "       coalesce(n.isClosed, false), n.pipelineSlot, "
+                        "       n.claimClass, labels(n), n.is_operator",
+                        params={"ids": _rem_menu},
+                    ).result_set
+                    if not _mrows:
+                        continue
+                    _menu_present_labels.append(_lbl)
+                    for _mrow in _mrows:
+                        _mid = _mrow[0]
+                        if not _mid:
+                            continue
+                        _resident_menu_meta[_mid] = {
+                            "status": _mrow[1],
+                            "outdated": bool(_mrow[2]),
+                            "isClosed": bool(_mrow[3]),
+                            "pipelineSlot": _mrow[4],
+                            "claimClass": _mrow[5],
+                            "is_operator": _mrow[7],
+                        }
+                        _mlbls = _mrow[6] or []
+                        _resident_menu_lbl[_mid] = str(_mlbls[0]) if _mlbls else _lbl
+                    _rem_menu = [m for m in _rem_menu if m not in _resident_menu_meta]
+                for _lbl in _menu_present_labels:
+                    for row in proj.g.ro_query(
+                        f"MATCH (x:{_lbl}) WHERE x.id IN $ids "
+                        "WITH * "
+                        "MATCH (op:Point {is_operator:true})-[:IMPL|NAND]->(x) "
+                        "MATCH (op)-[:IMPL|NAND]->(c) "
+                        "WHERE coalesce(c.is_operator, false) = false "
+                        "RETURN DISTINCT c.id",
+                        params={"ids": menu},
+                    ).result_set:
+                        if row[0] and _admitted(row[0]) and row[0] not in interior:
+                            interior.append(row[0])
                 # #16472: on Postgres the 1-hop is a lightweight indexed walk
                 # (no overlay hydration), so the overlay is hydrated for the
                 # FULL interior exactly once below — never once per menu +
@@ -47654,92 +47694,107 @@ class TortoiseSDK:
                 from . import choice_sets as _choice_sets
                 from . import event_record as _event_record
                 from .live import is_terminal_status as _is_terminal_status
-                _can_read_cs = (
-                    not _event_record.reads_from_record()
-                    or (
-                        _source is not None
-                        and _source[0] == "pg"
-                        and _event_record.resolve_tenant_for_proj(proj) is not None
+                _cs_sets = {}
+                if not _event_record.reads_from_record():
+                    _cs_sets = _choice_sets.fold_journal(
+                        _choice_sets.read_journal(proj)
                     )
-                )
-                _cs_sets = (
-                    _choice_sets.fold_journal(_choice_sets.read_journal(proj))
-                    if _can_read_cs else {}
-                )
+                elif _source is not None and _source[0] == "pg":
+                    _cs_tenant = _event_record.resolve_tenant_for_proj(proj)
+                    if _cs_tenant is not None:
+                        # #16586: reuse the shared tenant-scoped Postgres
+                        # connection/cursor owned by _truth_snapshot_scope().
+                        with self._scoped_pg_record(_cs_tenant[0]) as (
+                            _pg_conn,
+                            _pg_cur,
+                        ):
+                            _cs_sets = _choice_sets.fold_journal(
+                                _choice_sets.read_journal(
+                                    proj, conn=_pg_conn, cur=_pg_cur,
+                                )
+                            )
                 _menu_set = set(menu)
-                # Gather real node metadata (overlay + resident graph) so
-                # terminal menu options never enter virtual NANDs and
-                # _affected_factors sees true claimClass/status props.
-                _ov_nodes = dict((_scenario_overlay or {}).get("nodes") or {})
-                _ov_labels = dict((_scenario_overlay or {}).get("labels") or {})
-                _menu_meta: dict[str, dict] = {}
-                _menu_lbl: dict[str, str] = {}
-                for _mid in menu:
-                    if _mid in _ov_nodes:
-                        _menu_meta[_mid] = dict(_ov_nodes[_mid])
-                        if _mid in _ov_labels:
-                            _menu_lbl[_mid] = _ov_labels[_mid]
-                _missing_meta = [m for m in menu if m not in _menu_meta]
-                if _missing_meta:
-                    for _mrow in proj.g.ro_query(
-                        "MATCH (n) WHERE n.id IN $ids "
-                        "AND (n:Point OR n:Object OR n:Subject OR n:Event) "
-                        "RETURN n.id, n.status, coalesce(n.outdated, false), "
-                        "       coalesce(n.isClosed, false), n.pipelineSlot, "
-                        "       n.claimClass, labels(n), n.is_operator",
-                        params={"ids": _missing_meta},
-                    ).result_set:
-                        _mid = _mrow[0]
-                        if not _mid:
-                            continue
-                        _menu_meta[_mid] = {
-                            "status": _mrow[1],
-                            "outdated": bool(_mrow[2]),
-                            "isClosed": bool(_mrow[3]),
-                            "pipelineSlot": _mrow[4],
-                            "claimClass": _mrow[5],
-                            "is_operator": _mrow[7],
-                        }
-                        _mlbls = _mrow[6] or []
-                        _menu_lbl[_mid] = str(_mlbls[0]) if _mlbls else "Point"
-                _non_terminal_menu = {
-                    _mid for _mid in _menu_set
-                    if not _is_terminal_status(
-                        _menu_meta.get(_mid, {}).get("status"),
-                        bool(_menu_meta.get(_mid, {}).get("outdated")),
-                        is_closed=_menu_meta.get(_mid, {}).get("isClosed"),
-                        stage_slot=_menu_meta.get(_mid, {}).get("pipelineSlot"),
-                    )
-                }
-                # Exclude pairs already priced by record-hydrated overlay ops.
-                _overlay_priced_pairs: set[frozenset[str]] = set()
-                for _ov_op in ((_scenario_overlay or {}).get("operators") or {}).values():
-                    _ov_props = _ov_op.get("props") or {}
-                    if _ov_props.get("op_type") != "NAND":
-                        continue
-                    _ov_tgts = [
-                        e.get("tgt") for e in (_ov_op.get("edges") or [])
-                        if e.get("tgt")
-                    ]
-                    for _i, _ta in enumerate(_ov_tgts):
-                        for _tb in _ov_tgts[_i + 1:]:
-                            _overlay_priced_pairs.add(frozenset((_ta, _tb)))
-                _virtual_ops: dict[str, dict] = {}
-                _virtual_endpoint_ids: set[str] = set()
+                _candidate_cs = []
                 for _cs_id, _cs_state in _cs_sets.items():
                     if _cs_state.charge != "NAND" or _cs_state.word != "mutuallyExclusive":
                         continue
-                    _active_members = [
-                        m for m in _cs_state.live if m in _non_terminal_menu
-                    ]
-                    if len(_active_members) < 2:
-                        continue
-                    _owned_pairs = (
-                        set(_choice_sets.owned_pair_index(proj, _cs_state).keys())
-                        | _overlay_priced_pairs
+                    _overlap = [m for m in _cs_state.live if m in _menu_set]
+                    if len(_overlap) >= 2:
+                        _candidate_cs.append((_cs_id, _cs_state, _overlap))
+                if _candidate_cs:
+                    # Gather real node metadata (overlay > resident graph) so
+                    # terminal menu options never enter virtual NANDs and
+                    # _affected_factors sees true claimClass/status props.
+                    _ov_nodes = dict((_scenario_overlay or {}).get("nodes") or {})
+                    _ov_labels = dict((_scenario_overlay or {}).get("labels") or {})
+                    _menu_meta: dict[str, dict] = {}
+                    _menu_lbl: dict[str, str] = {}
+                    for _mid in menu:
+                        if _mid in _ov_nodes:
+                            _menu_meta[_mid] = dict(_ov_nodes[_mid])
+                            if _mid in _ov_labels:
+                                _menu_lbl[_mid] = _ov_labels[_mid]
+                        elif _mid in _resident_menu_meta:
+                            _menu_meta[_mid] = _resident_menu_meta[_mid]
+                            if _mid in _resident_menu_lbl:
+                                _menu_lbl[_mid] = _resident_menu_lbl[_mid]
+                    _non_terminal_menu = {
+                        _mid for _mid in _menu_set
+                        if not _is_terminal_status(
+                            _menu_meta.get(_mid, {}).get("status"),
+                            bool(_menu_meta.get(_mid, {}).get("outdated")),
+                            is_closed=_menu_meta.get(_mid, {}).get("isClosed"),
+                            stage_slot=_menu_meta.get(_mid, {}).get("pipelineSlot"),
+                        )
+                    }
+                    # Exclude pairs already priced by record-hydrated overlay ops.
+                    _overlay_priced_pairs: set[frozenset[str]] = set()
+                    for _ov_op in ((_scenario_overlay or {}).get("operators") or {}).values():
+                        _ov_props = _ov_op.get("props") or {}
+                        if _ov_props.get("op_type") != "NAND":
+                            continue
+                        _ov_tgts = [
+                            e.get("tgt") for e in (_ov_op.get("edges") or [])
+                            if e.get("tgt")
+                        ]
+                        for _i, _ta in enumerate(_ov_tgts):
+                            for _tb in _ov_tgts[_i + 1:]:
+                                _overlay_priced_pairs.add(frozenset((_ta, _tb)))
+                    _active_cs = []
+                    _needed_inv_ops: list[str] = []
+                    for _cs_id, _cs_state, _overlap in _candidate_cs:
+                        _active_members = [
+                            m for m in _overlap if m in _non_terminal_menu
+                        ]
+                        if len(_active_members) < 2:
+                            continue
+                        _unpriced = [
+                            (_idx_a, _opt_a, _opt_b)
+                            for _idx_a, _opt_a in enumerate(_active_members)
+                            for _opt_b in _active_members[_idx_a + 1:]
+                            if frozenset((_opt_a, _opt_b)) not in _overlay_priced_pairs
+                        ]
+                        if not _unpriced:
+                            continue
+                        _active_cs.append((_cs_id, _cs_state, _unpriced))
+                        if _cs_state.inventory:
+                            _needed_inv_ops.extend(_cs_state.inventory)
+                    # Batch all needed choice-set operator lookups into at most
+                    # one FalkorDB query (zero when overlay covers all pairs or
+                    # inventory is empty).
+                    _priced_by_op = (
+                        _choice_sets._priced_pairs_of_operator(proj, _needed_inv_ops)
+                        if _needed_inv_ops else {}
                     )
-                    for _idx_a, _opt_a in enumerate(_active_members):
-                        for _opt_b in _active_members[_idx_a + 1:]:
+                    _virtual_ops: dict[str, dict] = {}
+                    _virtual_endpoint_ids: set[str] = set()
+                    for _cs_id, _cs_state, _unpriced in _active_cs:
+                        _owned_pairs = {
+                            frozenset(p)
+                            for _oid in _cs_state.inventory
+                            for p in _priced_by_op.get(_oid, ())
+                        }
+                        for _idx_a, _opt_a, _opt_b in _unpriced:
                             if frozenset((_opt_a, _opt_b)) in _owned_pairs:
                                 continue
                             _vop_id = f"__draft_me_{_cs_id}_{_idx_a}_{_opt_b}"
@@ -47760,29 +47815,29 @@ class TortoiseSDK:
                             }
                             _virtual_endpoint_ids.add(_opt_a)
                             _virtual_endpoint_ids.add(_opt_b)
-                if _virtual_ops:
-                    if isinstance(_scenario_overlay, dict):
-                        _scenario_overlay = dict(_scenario_overlay)
-                        _existing_ops = dict(_scenario_overlay.get("operators") or {})
-                        _scenario_overlay["operators"] = {**_existing_ops, **_virtual_ops}
-                        _merged_nodes = dict(_scenario_overlay.get("nodes") or {})
-                        _merged_labels = dict(_scenario_overlay.get("labels") or {})
-                    else:
-                        _merged_nodes = {}
-                        _merged_labels = {}
-                        _scenario_overlay = {
-                            "nodes": _merged_nodes,
-                            "labels": _merged_labels,
-                            "operators": _virtual_ops,
-                            "direct_edges": [],
-                        }
-                    for _veid in _virtual_endpoint_ids:
-                        if _veid not in _merged_nodes and _veid in _menu_meta:
-                            _merged_nodes[_veid] = _menu_meta[_veid]
-                        if _veid not in _merged_labels and _veid in _menu_lbl:
-                            _merged_labels[_veid] = _menu_lbl[_veid]
-                    _scenario_overlay["nodes"] = _merged_nodes
-                    _scenario_overlay["labels"] = _merged_labels
+                    if _virtual_ops:
+                        if isinstance(_scenario_overlay, dict):
+                            _scenario_overlay = dict(_scenario_overlay)
+                            _existing_ops = dict(_scenario_overlay.get("operators") or {})
+                            _scenario_overlay["operators"] = {**_existing_ops, **_virtual_ops}
+                            _merged_nodes = dict(_scenario_overlay.get("nodes") or {})
+                            _merged_labels = dict(_scenario_overlay.get("labels") or {})
+                        else:
+                            _merged_nodes = {}
+                            _merged_labels = {}
+                            _scenario_overlay = {
+                                "nodes": _merged_nodes,
+                                "labels": _merged_labels,
+                                "operators": _virtual_ops,
+                                "direct_edges": [],
+                            }
+                        for _veid in _virtual_endpoint_ids:
+                            if _veid not in _merged_nodes and _veid in _menu_meta:
+                                _merged_nodes[_veid] = _menu_meta[_veid]
+                            if _veid not in _merged_labels and _veid in _menu_lbl:
+                                _merged_labels[_veid] = _menu_lbl[_veid]
+                        _scenario_overlay["nodes"] = _merged_nodes
+                        _scenario_overlay["labels"] = _merged_labels
             scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}

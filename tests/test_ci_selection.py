@@ -15636,6 +15636,10 @@ ROWED_BY_THIS_FOLD = (
     # #16631 — goal-reading unit/freshness/rebuild hardening + D3-D EphemeralCache.
     # Registered on `core` with its flat-default `durations:` row in the same commit.
     "test_16631_readings_and_ephemeral_cache.py",
+    # #16586 — rank_options perf regression suite. A file this PR ADDS on `core`
+    # with its flat-default `durations:` row in the same commit; listed here so
+    # the entry-rule pin sees it and a later edit cannot drop its row silently.
+    "test_16586_rank_options_perf.py",
 )
 
 
