@@ -2755,7 +2755,7 @@ class _EntityHandlers:
         "parentEvent", "participants", "classificationLevel",
         "format", "embedding",
         "kindConceptId", "kind_concept_id",
-        "aboutSubject", "aboutObject", "objectType", "uses",
+        "aboutSubject", "aboutObject", "aboutEntities", "objectType", "uses",
         "childEvents", "scopedFacts",
         # #8019: the connector content carrier. `itemState` is the canonical
         # projection the version digest reads — it is a dict, so

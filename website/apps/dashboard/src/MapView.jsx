@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BusinessModelMap } from './BusinessModelMap.jsx'
+import { MapSearchBar } from './MapSearchBar.jsx'
 import {
   ConnectComposer,
   DecisionArgumentGraph,
@@ -21,8 +23,30 @@ function truncateLabel(text, maxLen = 48) {
   return `${clean.slice(0, maxLen - 1).trimEnd()}…`
 }
 
-function targetKey(orgId, graphId, mode, goalId, decisionId, entityId) {
-  return `${orgId || ''}|${graphId || ''}|${mode || ''}|${goalId || ''}|${decisionId || ''}|${entityId || ''}`
+function targetKey(
+  orgId,
+  graphId,
+  mode,
+  goalId,
+  decisionId,
+  entityId,
+  modelKind,
+  modelViewPref,
+  modelIncludeEmpty,
+  neighborFilterKey,
+) {
+  return [
+    orgId || '',
+    graphId || '',
+    mode || '',
+    goalId || '',
+    decisionId || '',
+    entityId || '',
+    modelKind || '',
+    modelViewPref || '',
+    modelIncludeEmpty ? '1' : '0',
+    neighborFilterKey || '',
+  ].join('|')
 }
 
 function connectedIdsForSource(sourceId, edges = []) {
@@ -55,7 +79,13 @@ export function MapView({
   const [graphId, setGraphId] = useState(initialRoute?.graphId || 'default')
   const [reloadNonce, setReloadNonce] = useState(0)
   const [mode, setMode] = useState(
-    initialRoute?.kind === 'decision' ? 'decision' : (initialRoute?.kind === 'entity' ? 'entity' : 'goal'),
+    initialRoute?.kind === 'decision'
+      ? 'decision'
+      : initialRoute?.kind === 'model'
+        ? 'model'
+        : initialRoute?.kind === 'entity'
+          ? 'entity'
+          : 'goal',
   )
   const [selectedGoalId, setSelectedGoalId] = useState(
     initialRoute?.kind === 'goal' ? initialRoute.id : null,
@@ -66,6 +96,17 @@ export function MapView({
   const [selectedEntityId, setSelectedEntityId] = useState(
     initialRoute?.kind === 'entity' ? initialRoute.id : null,
   )
+  const [selectedModelKind, setSelectedModelKind] = useState(
+    initialRoute?.kind === 'model' ? (initialRoute.id || null) : null,
+  )
+  const [modelViewPref, setModelViewPref] = useState(
+    initialRoute?.kind === 'model' && initialRoute.id ? 'instances' : 'auto',
+  )
+  const [modelIncludeEmpty, setModelIncludeEmpty] = useState(false)
+  const [neighborhoodFilters, setNeighborhoodFilters] = useState({
+    limit: 36,
+    neighborKinds: null,
+  })
 
   const [goals, setGoals] = useState([])
   const [goalEdges, setGoalEdges] = useState([])
@@ -73,6 +114,10 @@ export function MapView({
   const [feeds, setFeeds] = useState(null)
   const [cascade, setCascade] = useState(null)
   const [decisionGraph, setDecisionGraph] = useState(null)
+  const [blueprint, setBlueprint] = useState(null)
+  const [modelInstances, setModelInstances] = useState(null)
+  const [entityNeighborhood, setEntityNeighborhood] = useState(null)
+  const [loadingMoreModel, setLoadingMoreModel] = useState(false)
   // Capabilities arrive with the first workspace read; default to read-only so a
   // viewer never sees write controls flash before the server answers (#15703).
   const [canWrite, setCanWrite] = useState(false)
@@ -93,6 +138,7 @@ export function MapView({
   const autoSelectedTargetRef = useRef(null)
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
+  const blueprintFetchKeyRef = useRef(null)
 
   // Registry mode assigns the default graph a generated `g_…` id rather than
   // the literal 'default'. Resolve it BEFORE any workspace read so a mount does
@@ -174,23 +220,34 @@ export function MapView({
       setSelectedDecisionId(initialId)
       setSelectedGoalId(null)
       setSelectedEntityId(null)
+      setSelectedModelKind(null)
     } else if (initialKind === 'goal' && initialId) {
       setMode('goal')
       setSelectedGoalId(initialId)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
-    } else if (initialKind === 'entity' && initialId) {
-      // `#/map/entity/<id>` is a non-goal entity deep link (claims, items): render
-      // the item view, not the Goal Cascade Map focal-goal view.
-      setMode('entity')
-      setSelectedEntityId(initialId)
+      setSelectedModelKind(null)
+    } else if (initialKind === 'model') {
+      setMode('model')
+      setSelectedModelKind(initialId || null)
+      setModelViewPref(initialId ? 'instances' : 'auto')
       setSelectedGoalId(null)
       setSelectedDecisionId(null)
+      setSelectedEntityId(null)
+    } else if (initialKind === 'entity' && initialId) {
+      setMode('entity')
+      setSelectedEntityId(initialId)
+      setNeighborhoodFilters({ limit: 36, neighborKinds: null })
+      setSelectedGoalId(null)
+      setSelectedDecisionId(null)
+      setSelectedModelKind(null)
     } else {
       setMode('goal')
       setSelectedGoalId(null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
+      setSelectedModelKind(null)
+      setModelViewPref('auto')
     }
   }, [initialKind, initialId, initialGraphId])
 
@@ -199,10 +256,24 @@ export function MapView({
     [orgId, resolvedGraphId, fetchImpl],
   )
 
+  const neighborFilterKey = useMemo(
+    () => `${neighborhoodFilters.limit}:${(neighborhoodFilters.neighborKinds || []).join(',')}`,
+    [neighborhoodFilters.limit, neighborhoodFilters.neighborKinds],
+  )
+
   const reloadWorkspace = useCallback(async () => {
     if (!orgId) return
     lastRequestedKeyRef.current = targetKey(
-      orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId,
+      orgId,
+      resolvedGraphId,
+      mode,
+      selectedGoalId,
+      selectedDecisionId,
+      selectedEntityId,
+      selectedModelKind,
+      modelViewPref,
+      modelIncludeEmpty,
+      neighborFilterKey,
     )
     const seq = ++loadSeqRef.current
     setLoading(true)
@@ -214,16 +285,30 @@ export function MapView({
         if (loadSeqRef.current !== seq) return
         setDecisionGraph(dGraph)
         setCascade(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
         if (typeof dGraph?.capabilities?.can_write === 'boolean') {
           setCanWrite(dGraph.capabilities.can_write)
         }
         if (autoSelected) {
-          autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'decision', null, targetDid, null)
+          autoSelectedTargetRef.current = targetKey(
+            orgId,
+            resolvedGraphId,
+            'decision',
+            null,
+            targetDid,
+            null,
+            null,
+            modelViewPref,
+            modelIncludeEmpty,
+            neighborFilterKey,
+          )
           lastRequestedKeyRef.current = autoSelectedTargetRef.current
           setMode('decision')
           setSelectedDecisionId(targetDid)
           setSelectedGoalId(null)
           setSelectedEntityId(null)
+          setSelectedModelKind(null)
         }
       } catch (err) {
         if (loadSeqRef.current !== seq) return
@@ -242,16 +327,30 @@ export function MapView({
         if (loadSeqRef.current !== seq) return
         setCascade(cRes)
         setDecisionGraph(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
         if (typeof cRes?.capabilities?.can_write === 'boolean') {
           setCanWrite(cRes.capabilities.can_write)
         }
         if (autoSelected) {
-          autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'goal', targetGid, null, null)
+          autoSelectedTargetRef.current = targetKey(
+            orgId,
+            resolvedGraphId,
+            'goal',
+            targetGid,
+            null,
+            null,
+            null,
+            modelViewPref,
+            modelIncludeEmpty,
+            neighborFilterKey,
+          )
           lastRequestedKeyRef.current = autoSelectedTargetRef.current
           setMode('goal')
           setSelectedGoalId(targetGid)
           setSelectedDecisionId(null)
           setSelectedEntityId(null)
+          setSelectedModelKind(null)
         }
       } catch (err) {
         if (loadSeqRef.current !== seq) return
@@ -264,11 +363,70 @@ export function MapView({
       }
     }
 
+    async function loadModelDetail(bpData, { autoSelected = false } = {}) {
+      setCascade(null)
+      setDecisionGraph(null)
+      setEntityNeighborhood(null)
+      const shouldLoadInstances =
+        Boolean(selectedModelKind) ||
+        modelViewPref === 'instances' ||
+        (modelViewPref === 'auto' &&
+          bpData?.recommended_view === 'instances' &&
+          Number(bpData?.total_entities || 0) > 0)
+      if (shouldLoadInstances) {
+        const targetSlug = selectedModelKind || 'all'
+        try {
+          const instRes = await api.getModelKindInstances(targetSlug, {
+            limit: 40,
+            offset: 0,
+            includeDrafts: true,
+          })
+          if (loadSeqRef.current !== seq) return
+          setModelInstances(instRes)
+          if (typeof instRes?.capabilities?.can_write === 'boolean') {
+            setCanWrite(instRes.capabilities.can_write)
+          }
+        } catch (err) {
+          if (loadSeqRef.current !== seq) return
+          setModelInstances(null)
+          setActionError(err?.message || 'Could not load model instances.')
+        }
+      } else {
+        setModelInstances(null)
+      }
+      if (autoSelected) {
+        autoSelectedTargetRef.current = targetKey(
+          orgId,
+          resolvedGraphId,
+          'model',
+          null,
+          null,
+          null,
+          null,
+          modelViewPref,
+          modelIncludeEmpty,
+          neighborFilterKey,
+        )
+        lastRequestedKeyRef.current = autoSelectedTargetRef.current
+        setMode('model')
+        setSelectedGoalId(null)
+        setSelectedDecisionId(null)
+        setSelectedEntityId(null)
+        setSelectedModelKind(null)
+      }
+    }
+
     try {
-      const [gRes, dRes, fRes] = await Promise.all([
+      const blueprintKey = `${orgId}:${resolvedGraphId}:${modelIncludeEmpty}:${reloadNonce}`
+      const shouldFetchBlueprint =
+        mode === 'model' || blueprintFetchKeyRef.current !== blueprintKey
+      const [gRes, dRes, fRes, bpRes] = await Promise.all([
         api.listGoals(),
         api.listDecisions(),
         api.getFeeds().catch(() => ({ connected: [], catalog: [] })),
+        shouldFetchBlueprint
+          ? api.getModelBlueprint({ includeEmpty: modelIncludeEmpty, includeDrafts: true }).catch(() => null)
+          : Promise.resolve(null),
       ])
       if (loadSeqRef.current !== seq) return
       const gList = Array.isArray(gRes?.goals) ? gRes.goals : []
@@ -277,8 +435,12 @@ export function MapView({
       setGoalEdges(Array.isArray(gRes?.edges) ? gRes.edges : [])
       setDecisions(dList)
       setFeeds(fRes)
+      if (bpRes !== null) {
+        setBlueprint(bpRes)
+        blueprintFetchKeyRef.current = blueprintKey
+      }
 
-      const caps = gRes?.capabilities || dRes?.capabilities
+      const caps = gRes?.capabilities || dRes?.capabilities || bpRes?.capabilities
       if (caps && typeof caps.can_write === 'boolean') {
         setCanWrite(caps.can_write)
       }
@@ -288,12 +450,24 @@ export function MapView({
         if (targetDid) {
           await loadDecisionDetail(targetDid, { autoSelected: !selectedDecisionId })
         } else if (!selectedDecisionId && gList.length > 1) {
-          autoSelectedTargetRef.current = targetKey(orgId, resolvedGraphId, 'goal', null, null, null)
+          autoSelectedTargetRef.current = targetKey(
+            orgId,
+            resolvedGraphId,
+            'goal',
+            null,
+            null,
+            null,
+            null,
+            modelViewPref,
+            modelIncludeEmpty,
+            neighborFilterKey,
+          )
           lastRequestedKeyRef.current = autoSelectedTargetRef.current
           setMode('goal')
           setSelectedGoalId(null)
           setSelectedDecisionId(null)
           setSelectedEntityId(null)
+          setSelectedModelKind(null)
           setCascade(null)
           setDecisionGraph(null)
         } else if (!selectedDecisionId && gList.length > 0 && gList[0]?.id) {
@@ -301,22 +475,45 @@ export function MapView({
         } else {
           setDecisionGraph(null)
         }
+      } else if (mode === 'model') {
+        await loadModelDetail(bpRes, { autoSelected: false })
       } else if (mode === 'entity') {
         setCascade(null)
         setDecisionGraph(null)
+        setModelInstances(null)
         if (selectedEntityId) {
-          setHistoryState({ data: null, loading: true, error: '' })
           try {
-            const hist = await api.getEntityHistory(selectedEntityId)
+            const nhRes = await api.getEntityNeighborhood(selectedEntityId, {
+              limit: neighborhoodFilters.limit,
+              neighborKinds: neighborhoodFilters.neighborKinds,
+              includeDrafts: true,
+            })
             if (loadSeqRef.current !== seq) return
-            setHistoryState({ data: hist, loading: false, error: '' })
-          } catch (err) {
-            if (loadSeqRef.current !== seq) return
+            setEntityNeighborhood(nhRes)
             setHistoryState({ data: null, loading: false, error: '' })
-            if (err?.status === 403 || err?.status === 404) {
-              setUnavailableError('Requested item is not found or unavailable in this graph.')
+            if (typeof nhRes?.capabilities?.can_write === 'boolean') {
+              setCanWrite(nhRes.capabilities.can_write)
+            }
+          } catch (nhErr) {
+            if (loadSeqRef.current !== seq) return
+            setEntityNeighborhood(null)
+            if (nhErr?.status === 404 || nhErr?.status === 403 || !nhErr?.status) {
+              setHistoryState({ data: null, loading: true, error: '' })
+              try {
+                const hist = await api.getEntityHistory(selectedEntityId)
+                if (loadSeqRef.current !== seq) return
+                setHistoryState({ data: hist, loading: false, error: '' })
+              } catch (err) {
+                if (loadSeqRef.current !== seq) return
+                setHistoryState({ data: null, loading: false, error: '' })
+                if (err?.status === 403 || err?.status === 404) {
+                  setUnavailableError('Requested item is not found or unavailable in this graph.')
+                } else {
+                  setActionError(err?.message || 'Could not load item.')
+                }
+              }
             } else {
-              setActionError(err?.message || 'Could not load item.')
+              setActionError(nhErr?.message || 'Could not load entity neighborhood.')
             }
           }
         }
@@ -326,6 +523,8 @@ export function MapView({
         // Multi-goal graphs land on the All-Goals overview rather than forcing a single goal first
         setCascade(null)
         setDecisionGraph(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
       } else if (gList.length === 1 && gList[0]?.id) {
         await loadGoalDetail(gList[0].id, { autoSelected: true })
       } else if (dList.length > 0) {
@@ -336,9 +535,13 @@ export function MapView({
           setCascade(null)
           setDecisionGraph(null)
         }
+      } else if (Number(bpRes?.total_entities || 0) > 0) {
+        await loadModelDetail(bpRes, { autoSelected: true })
       } else {
         setCascade(null)
         setDecisionGraph(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
       }
     } catch (err) {
       if (loadSeqRef.current !== seq) return
@@ -349,17 +552,43 @@ export function MapView({
         setLoadedOnce(true)
       }
     }
-  }, [api, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId])
+  }, [
+    api,
+    orgId,
+    resolvedGraphId,
+    mode,
+    selectedGoalId,
+    selectedDecisionId,
+    selectedEntityId,
+    selectedModelKind,
+    modelViewPref,
+    modelIncludeEmpty,
+    neighborhoodFilters.limit,
+    neighborhoodFilters.neighborKinds,
+    neighborFilterKey,
+    reloadNonce,
+  ])
 
   useEffect(() => {
     if (graphsPending) return
-    const currentKey = targetKey(orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId)
+    const currentKey = targetKey(
+      orgId,
+      resolvedGraphId,
+      mode,
+      selectedGoalId,
+      selectedDecisionId,
+      selectedEntityId,
+      selectedModelKind,
+      modelViewPref,
+      modelIncludeEmpty,
+      neighborFilterKey,
+    )
     if (autoSelectedTargetRef.current && autoSelectedTargetRef.current === currentKey) {
       autoSelectedTargetRef.current = null
       return
     }
     // A graphsStatus transition (e.g. a retry finishing) only changes
-    // graphsPending — do not refetch a workspace key that was already read.
+    // graphsPending — do not refetch a graph target that was already read.
     if (lastRequestedKeyRef.current === currentKey) return
     setCascade(null)
     setDecisionGraph(null)
@@ -367,7 +596,21 @@ export function MapView({
     setPickModeActive(false)
     setHistoryState({ data: null, loading: false, error: '' })
     reloadWorkspace()
-  }, [reloadWorkspace, orgId, resolvedGraphId, mode, selectedGoalId, selectedDecisionId, selectedEntityId, graphsPending, reloadNonce])
+  }, [
+    reloadWorkspace,
+    orgId,
+    resolvedGraphId,
+    mode,
+    selectedGoalId,
+    selectedDecisionId,
+    selectedEntityId,
+    selectedModelKind,
+    modelViewPref,
+    modelIncludeEmpty,
+    neighborFilterKey,
+    graphsPending,
+    reloadNonce,
+  ])
 
   // A different org or graph means different capabilities — do not carry the
   // previous role's write permission across until the new read answers.
@@ -375,7 +618,7 @@ export function MapView({
     setCanWrite(false)
   }, [orgId, resolvedGraphId])
 
-  // A different org or graph also means different workspace lists — clear the
+  // A different org or graph also means different entity lists — clear the
   // previous graph's goals/decisions so its options are not selectable while
   // the new graph is loading (picking one would request a foreign id under
   // the new graph and 404), and drop graph-scoped errors from the old one.
@@ -384,18 +627,23 @@ export function MapView({
     setGoalEdges([])
     setDecisions([])
     setFeeds(null)
+    setBlueprint(null)
+    blueprintFetchKeyRef.current = null
+    setModelInstances(null)
+    setEntityNeighborhood(null)
+    setNeighborhoodFilters({ limit: 36, neighborKinds: null })
     setActionError('')
     setUnavailableError('')
     setCreateGoalOpen(false)
     setFirstGoalTitle('')
   }, [orgId, resolvedGraphId])
 
-  function syncRoute(nextKind, nextId, nextGraph = resolvedGraphId) {
+  const syncRoute = useCallback((nextKind, nextId, nextGraph = resolvedGraphId) => {
     if (typeof onNavigateHash !== 'function') return
     const nextHash = buildMapHash({ kind: nextKind, id: nextId, graphId: nextGraph })
     lastSyncedHashRef.current = nextHash
     onNavigateHash(nextHash)
-  }
+  }, [onNavigateHash, resolvedGraphId])
 
   function clearGraphView() {
     autoSelectedTargetRef.current = null
@@ -409,6 +657,11 @@ export function MapView({
     setFeeds(null)
     setCascade(null)
     setDecisionGraph(null)
+    setBlueprint(null)
+    setModelInstances(null)
+    setEntityNeighborhood(null)
+    blueprintFetchKeyRef.current = null
+    setNeighborhoodFilters({ limit: 36, neighborKinds: null })
     setConnectState(null)
     setPickModeActive(false)
     setCanWrite(false)
@@ -426,6 +679,8 @@ export function MapView({
     setSelectedGoalId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
+    setSelectedModelKind(null)
+    setModelViewPref('auto')
     setCascade(null)
     setDecisionGraph(null)
     syncRoute('index', null)
@@ -436,6 +691,8 @@ export function MapView({
     setSelectedGoalId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
+    setSelectedModelKind(null)
+    setModelViewPref('auto')
     setMode('goal')
     clearGraphView()
     setLoading(true)
@@ -446,6 +703,8 @@ export function MapView({
     setActionError('')
     try {
       const res = await fn()
+      // A successful write changes counts/kinds, so invalidate the cached blueprint.
+      blueprintFetchKeyRef.current = null
       await reloadWorkspace()
       return res
     } catch (err) {
@@ -456,7 +715,7 @@ export function MapView({
     }
   }, [reloadWorkspace])
 
-  const handleSearch = useCallback((q) => api.search(q), [api])
+  const handleSearch = useCallback((q, opts) => api.search(q, opts), [api])
   const handleFetchCandidates = useCallback((req) => api.getCandidates(req), [api])
   const handleConnect = useCallback((body) => runWrite(() => api.linkRelation(body)), [api, runWrite])
   const handleMitigate = useCallback((body) => runWrite(() => api.mitigateRelation(body)), [api, runWrite])
@@ -464,6 +723,147 @@ export function MapView({
     setConnectState(null)
     setPickModeActive(false)
   }, [])
+
+  const handleOpenBlueprint = useCallback(() => {
+    autoSelectedTargetRef.current = null
+    setMode('model')
+    setSelectedModelKind(null)
+    setModelViewPref('blueprint')
+    setModelInstances(null)
+    setSelectedGoalId(null)
+    setSelectedDecisionId(null)
+    setSelectedEntityId(null)
+    syncRoute('model', null)
+  }, [syncRoute])
+
+  const handleOpenKind = useCallback((slug) => {
+    autoSelectedTargetRef.current = null
+    setMode('model')
+    setSelectedModelKind(slug || 'all')
+    setModelViewPref('instances')
+    setSelectedGoalId(null)
+    setSelectedDecisionId(null)
+    setSelectedEntityId(null)
+    syncRoute('model', slug || 'all')
+  }, [syncRoute])
+
+  const handleOpenAllEntities = useCallback(() => {
+    autoSelectedTargetRef.current = null
+    setMode('model')
+    setSelectedModelKind('all')
+    setModelViewPref('instances')
+    setSelectedGoalId(null)
+    setSelectedDecisionId(null)
+    setSelectedEntityId(null)
+    syncRoute('model', 'all')
+  }, [syncRoute])
+
+  const handleOpenEntity = useCallback((entityId) => {
+    if (!entityId) return
+    autoSelectedTargetRef.current = null
+    setNeighborhoodFilters({ limit: 36, neighborKinds: null })
+    setMode('entity')
+    setSelectedEntityId(entityId)
+    setSelectedGoalId(null)
+    setSelectedDecisionId(null)
+    setSelectedModelKind(null)
+    syncRoute('entity', entityId)
+  }, [syncRoute])
+
+  const handleOpenGoal = useCallback((goalId) => {
+    if (!goalId) return
+    autoSelectedTargetRef.current = null
+    setMode('goal')
+    setSelectedGoalId(goalId)
+    setSelectedDecisionId(null)
+    setSelectedEntityId(null)
+    setSelectedModelKind(null)
+    syncRoute('goal', goalId)
+  }, [syncRoute])
+
+  const handleOpenDecision = useCallback((decisionId) => {
+    if (!decisionId) return
+    autoSelectedTargetRef.current = null
+    setMode('decision')
+    setSelectedDecisionId(decisionId)
+    setSelectedGoalId(null)
+    setSelectedEntityId(null)
+    setSelectedModelKind(null)
+    syncRoute('decision', decisionId)
+  }, [syncRoute])
+
+  const handleSelectSearchResult = useCallback(
+    (action) => {
+      if (!action?.type) return
+      if (action.type === 'all_goals') {
+        handleShowAllGoals()
+      } else if (action.type === 'goal') {
+        handleOpenGoal(action.id)
+      } else if (action.type === 'decision') {
+        handleOpenDecision(action.id)
+      } else if (action.type === 'entity') {
+        handleOpenEntity(action.id)
+      } else if (action.type === 'model_blueprint') {
+        handleOpenBlueprint()
+      } else if (action.type === 'model_kind') {
+        handleOpenKind(action.slug)
+      }
+    },
+    [handleOpenGoal, handleOpenDecision, handleOpenEntity, handleOpenBlueprint, handleOpenKind],
+  )
+
+  const handleToggleIncludeEmpty = useCallback(() => {
+    setModelIncludeEmpty((prev) => !prev)
+  }, [])
+
+  const handleExpandBucket = useCallback((kindSlug) => {
+    if (!kindSlug) return
+    setNeighborhoodFilters({ limit: 80, neighborKinds: [kindSlug] })
+  }, [])
+
+  const handleResetNeighborFilter = useCallback(() => {
+    setNeighborhoodFilters({ limit: 36, neighborKinds: null })
+  }, [])
+
+  const handleLoadMoreInstances = useCallback(async () => {
+    if (!modelInstances || loadingMoreModel) return
+    const seq = loadSeqRef.current
+    const targetSlug = selectedModelKind || modelInstances?.kind?.canonical_kind || 'all'
+    const currentRows = Array.isArray(modelInstances.instances) ? modelInstances.instances : []
+    setLoadingMoreModel(true)
+    try {
+      const nextRes = await api.getModelKindInstances(targetSlug, {
+        limit: 40,
+        offset: currentRows.length,
+        includeDrafts: true,
+      })
+      if (loadSeqRef.current !== seq) return
+      setModelInstances((prev) => {
+        if (!prev) return nextRes
+        const seenNodes = new Set((prev.instances || []).map((n) => n.id))
+        const mergedNodes = [
+          ...(prev.instances || []),
+          ...((nextRes?.instances || []).filter((n) => n?.id && !seenNodes.has(n.id))),
+        ]
+        const edgeKey = (e) => e.id || `${e.from_id}|${e.predicate}|${e.to_id}`
+        const seenEdges = new Set((prev.edges || []).map(edgeKey))
+        const mergedEdges = [
+          ...(prev.edges || []),
+          ...((nextRes?.edges || []).filter((e) => !seenEdges.has(edgeKey(e)))),
+        ]
+        return {
+          ...nextRes,
+          instances: mergedNodes,
+          edges: mergedEdges,
+        }
+      })
+    } catch (err) {
+      if (loadSeqRef.current !== seq) return
+      setActionError(err?.message || 'Could not load more items.')
+    } finally {
+      setLoadingMoreModel(false)
+    }
+  }, [api, modelInstances, loadingMoreModel, selectedModelKind])
 
   async function handleCreateFirstGoal(e) {
     e.preventDefault()
@@ -491,8 +891,24 @@ export function MapView({
   }
 
   async function handleCopyShareLink() {
-    const activeKind = mode === 'decision' ? 'decision' : (mode === 'entity' ? 'entity' : (cascade ? 'goal' : 'index'))
-    const activeId = mode === 'decision' ? selectedDecisionId : (mode === 'entity' ? selectedEntityId : selectedGoalId)
+    const activeKind =
+      mode === 'decision'
+        ? 'decision'
+        : mode === 'entity'
+          ? 'entity'
+          : mode === 'model'
+            ? 'model'
+            : cascade
+              ? 'goal'
+              : 'index'
+    const activeId =
+      mode === 'decision'
+        ? selectedDecisionId
+        : mode === 'entity'
+          ? selectedEntityId
+          : mode === 'model'
+            ? selectedModelKind
+            : selectedGoalId
     const hash = buildMapHash({ kind: activeKind, id: activeId, graphId: resolvedGraphId })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
     const fullUrl =
@@ -525,13 +941,36 @@ export function MapView({
     }
   }
 
+  const totalModelEntities = Number(blueprint?.total_entities || 0)
+
   // The Day-1 CTA belongs only to a SUCCESSFUL empty read: not before the first
   // load, not while loading, and not beside an error banner.
   const isEmptyGraph =
-    loadedOnce && !loading && !graphsPending && goals.length === 0 && decisions.length === 0 && !unavailableError && !actionError
+    loadedOnce &&
+    !loading &&
+    !graphsPending &&
+    goals.length === 0 &&
+    decisions.length === 0 &&
+    totalModelEntities === 0 &&
+    !unavailableError &&
+    !actionError
 
   const isAllGoalsOverview = mode === 'goal' && !selectedGoalId && !cascade && goals.length > 1 && !unavailableError
-  const hasSpatialCanvas = (mode === 'goal' && (Boolean(cascade) || isAllGoalsOverview)) || (mode === 'decision' && Boolean(decisionGraph))
+  const shouldExpectInstances =
+    Boolean(selectedModelKind) ||
+    modelViewPref === 'instances' ||
+    (modelViewPref === 'auto' &&
+      blueprint?.recommended_view === 'instances' &&
+      totalModelEntities > 0)
+  const hasModelCanvas =
+    mode === 'model' &&
+    (Boolean(modelInstances) || (!shouldExpectInstances && Boolean(blueprint)))
+  const hasEntityCanvas = mode === 'entity' && Boolean(entityNeighborhood)
+  const hasSpatialCanvas =
+    (mode === 'goal' && (Boolean(cascade) || isAllGoalsOverview)) ||
+    (mode === 'decision' && Boolean(decisionGraph)) ||
+    hasModelCanvas ||
+    hasEntityCanvas
   const isLoadingCanvas =
     (loading || graphsPending) && !hasSpatialCanvas && !unavailableError && !actionError
   const historyOpen = Boolean(historyState.data || historyState.loading || historyState.error)
@@ -542,7 +981,11 @@ export function MapView({
     }
     const activeEdges = mode === 'decision'
       ? (decisionGraph?.edges || [])
-      : (cascade?.edges || (isAllGoalsOverview ? goalEdges : []))
+      : mode === 'entity'
+        ? (entityNeighborhood?.edges || [])
+        : mode === 'model'
+          ? (modelInstances?.edges || [])
+          : (cascade?.edges || (isAllGoalsOverview ? goalEdges : []))
     return {
       active: true,
       sourceId: connectState.fromEntity.id,
@@ -554,7 +997,18 @@ export function MapView({
       },
       onCancel: () => setPickModeActive(false),
     }
-  }, [pickModeActive, connectState, hasSpatialCanvas, mode, decisionGraph?.edges, cascade?.edges, isAllGoalsOverview, goalEdges])
+  }, [
+    pickModeActive,
+    connectState,
+    hasSpatialCanvas,
+    mode,
+    decisionGraph?.edges,
+    entityNeighborhood?.edges,
+    modelInstances?.edges,
+    cascade?.edges,
+    isAllGoalsOverview,
+    goalEdges,
+  ])
 
   const externalInspector = useMemo(() => {
     if (!hasSpatialCanvas) return null
@@ -606,6 +1060,14 @@ export function MapView({
 
   const selectedGoalObj = goals.find((g) => g.id === selectedGoalId) || null
   const selectedDecisionObj = decisions.find((d) => (d.decision_id || d.id) === selectedDecisionId) || null
+  const currentFocusLabel =
+    mode === 'goal'
+      ? selectedGoalObj?.title || (isAllGoalsOverview ? `All goals (${goals.length})` : cascade?.root?.title || '')
+      : mode === 'decision'
+        ? selectedDecisionObj?.title || decisionGraph?.decision?.title || ''
+        : mode === 'entity'
+          ? entityNeighborhood?.entity?.title || historyState.data?.entity?.title || ''
+          : modelInstances?.kind?.kind_label || (blueprint ? `Model (${totalModelEntities})` : '')
 
   return (
     <section className="sm-root" aria-label="Knowledge Map">
@@ -647,110 +1109,63 @@ export function MapView({
             </button>
           )}
 
-          {(goals.length > 0 || decisions.length > 0) && (
-            <div className="sm-seg" role="group" aria-label="Map view">
-              <button
-                type="button"
-                className={`sm-seg-btn ${mode === 'goal' ? 'active' : ''}`}
-                disabled={goals.length === 0}
-                onClick={() => {
-                  if (goals.length === 1 && goals[0]?.id) {
+          {(goals.length > 0 || decisions.length > 0 || totalModelEntities > 0) && (
+            <>
+              <div className="sm-seg" role="group" aria-label="Map view">
+                <button
+                  type="button"
+                  className={`sm-seg-btn ${mode === 'goal' ? 'active' : ''}`}
+                  disabled={goals.length === 0}
+                  onClick={() => {
+                    if (goals.length === 1 && goals[0]?.id) {
+                      handleOpenGoal(goals[0].id)
+                    } else if (goals.length > 1) {
+                      handleShowAllGoals()
+                    }
+                  }}
+                >
+                  Goals ({goals.length})
+                </button>
+                <button
+                  type="button"
+                  className={`sm-seg-btn ${mode === 'model' ? 'active' : ''}`}
+                  disabled={totalModelEntities === 0}
+                  onClick={() => {
                     autoSelectedTargetRef.current = null
-                    setMode('goal')
-                    setSelectedGoalId(goals[0].id)
+                    setMode('model')
+                    setSelectedModelKind(null)
+                    setModelViewPref('auto')
+                    setSelectedGoalId(null)
                     setSelectedDecisionId(null)
                     setSelectedEntityId(null)
-                    syncRoute('goal', goals[0].id)
-                  } else if (goals.length > 1) {
-                    handleShowAllGoals()
-                  }
-                }}
-              >
-                Goals ({goals.length})
-              </button>
-              <button
-                type="button"
-                className={`sm-seg-btn ${mode === 'decision' ? 'active' : ''}`}
-                disabled={decisions.length === 0}
-                onClick={() => {
-                  const targetDid = selectedDecisionId || decisions[0]?.decision_id || decisions[0]?.id
-                  if (!targetDid) return
-                  autoSelectedTargetRef.current = null
-                  setMode('decision')
-                  setSelectedDecisionId(targetDid)
-                  setSelectedGoalId(null)
-                  setSelectedEntityId(null)
-                  syncRoute('decision', targetDid)
-                }}
-              >
-                Decisions ({decisions.length})
-              </button>
-            </div>
-          )}
+                    syncRoute('model', null)
+                  }}
+                >
+                  Model ({totalModelEntities})
+                </button>
+                <button
+                  type="button"
+                  className={`sm-seg-btn ${mode === 'decision' ? 'active' : ''}`}
+                  disabled={decisions.length === 0}
+                  onClick={() => {
+                    const targetDid = selectedDecisionId || decisions[0]?.decision_id || decisions[0]?.id
+                    if (targetDid) handleOpenDecision(targetDid)
+                  }}
+                >
+                  Decisions ({decisions.length})
+                </button>
+              </div>
 
-          {goals.length > 0 && (
-            <label className="sm-toolbar-field">
-              <span className="sm-toolbar-label">Goal</span>
-              <select
-                className="sm-select sm-select-goal"
-                aria-label="Goal selector"
-                title={selectedGoalObj?.title || (goals.length > 1 ? `All goals (${goals.length})` : 'Select a goal…')}
-                value={mode === 'goal' ? (selectedGoalId || '') : ''}
-                onChange={(e) => {
-                  const gid = e.target.value
-                  if (!gid) {
-                    if (goals.length > 1) handleShowAllGoals()
-                    return
-                  }
-                  autoSelectedTargetRef.current = null
-                  setMode('goal')
-                  setSelectedGoalId(gid)
-                  setSelectedDecisionId(null)
-                  setSelectedEntityId(null)
-                  syncRoute('goal', gid)
-                }}
-              >
-                <option value="">{goals.length > 1 ? `All goals (${goals.length})` : 'Select a goal…'}</option>
-                {goals.map((g) => (
-                  <option key={g.id} value={g.id} title={g.title}>
-                    {truncateLabel(g.title, 48)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {decisions.length > 0 && (
-            <label className="sm-toolbar-field">
-              <span className="sm-toolbar-label">Decision</span>
-              <select
-                className="sm-select sm-select-decision"
-                aria-label="Decision selector"
-                title={selectedDecisionObj?.title || 'Select a decision…'}
-                value={mode === 'decision' ? (selectedDecisionId || '') : ''}
-                onChange={(e) => {
-                  const did = e.target.value
-                  if (!did) return
-                  autoSelectedTargetRef.current = null
-                  setMode('decision')
-                  setSelectedDecisionId(did)
-                  setSelectedGoalId(null)
-                  setSelectedEntityId(null)
-                  syncRoute('decision', did)
-                }}
-              >
-                <option value="">Select a decision…</option>
-                {decisions.map((d) => {
-                  const did = d.decision_id || d.id
-                  const optTag = d.option_count > 0 ? ` (${d.option_count} opt)` : ''
-                  return (
-                    <option key={did} value={did} title={d.title}>
-                      {truncateLabel(d.title, 46)}{optTag}
-                    </option>
-                  )
-                })}
-              </select>
-            </label>
+              <MapSearchBar
+                goals={goals}
+                decisions={decisions}
+                blueprintKinds={blueprint?.kinds || []}
+                blueprintTotal={totalModelEntities}
+                currentFocusLabel={currentFocusLabel}
+                onSearch={handleSearch}
+                onSelect={handleSelectSearchResult}
+              />
+            </>
           )}
         </div>
 
@@ -836,7 +1251,7 @@ export function MapView({
         </div>
       )}
 
-      {mode === 'entity' && !isLoadingCanvas && (
+      {mode === 'entity' && !entityNeighborhood && !isLoadingCanvas && (
         <section className="sm-card" aria-label="Item view">
           <div className="sm-card-header">
             <div>
@@ -854,6 +1269,49 @@ export function MapView({
             </div>
           )}
         </section>
+      )}
+
+      {(hasModelCanvas || hasEntityCanvas) && (
+        <BusinessModelMap
+          viewType={mode === 'entity' ? 'neighborhood' : (modelInstances ? 'instances' : 'blueprint')}
+          blueprint={blueprint}
+          instancesPayload={modelInstances}
+          neighborhood={entityNeighborhood}
+          includeEmpty={modelIncludeEmpty}
+          onToggleIncludeEmpty={handleToggleIncludeEmpty}
+          canWrite={canWrite}
+          externalInspector={externalInspector}
+          pickMode={pickMode}
+          loadingMore={loadingMoreModel}
+          onOpenBlueprint={handleOpenBlueprint}
+          onOpenKind={handleOpenKind}
+          onOpenAllEntities={handleOpenAllEntities}
+          onLoadMoreInstances={handleLoadMoreInstances}
+          onOpenEntity={handleOpenEntity}
+          onOpenGoal={handleOpenGoal}
+          onOpenDecision={handleOpenDecision}
+          onExpandBucket={handleExpandBucket}
+          onResetNeighborFilter={handleResetNeighborFilter}
+          activeNeighborKind={neighborhoodFilters.neighborKinds?.[0] || null}
+          onOpenHistory={handleOpenHistory}
+          onOpenConnect={(fromEntity, opts = {}) => {
+            setHistoryState({ data: null, loading: false, error: '' })
+            setConnectState({
+              fromEntity,
+              toEntity: opts.toEntity || null,
+              contextView: opts.contextView || null,
+              defaultPredicate: opts.defaultPredicate || null,
+            })
+          }}
+          onMitigateEdge={(edge) => {
+            setHistoryState({ data: null, loading: false, error: '' })
+            setConnectState({ targetEdge: edge })
+          }}
+          onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
+          onPatchEntity={(eid, body) => runWrite(() => api.patchEntity(eid, body))}
+          onPromoteEntity={(eid) => runWrite(() => api.promoteEntity(eid))}
+          onRetractEntity={(eid) => runWrite(() => api.retractEntity(eid))}
+        />
       )}
 
       {!hasSpatialCanvas && connectState && canWrite && (

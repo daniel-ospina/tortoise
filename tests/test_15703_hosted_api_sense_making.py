@@ -1262,3 +1262,56 @@ def test_relations_candidates_suggest_exception_returns_fixed_token(
     assert body["suggested_id"] is None
     assert body["degraded_reason"] == "suggestion_unavailable"
     assert "secret internal" not in resp.text
+
+
+def test_model_blueprint_kind_instances_neighborhood_and_search_groups(sense_making_client):
+    client, org_state, seed_sdk = sense_making_client
+    sdk = seed_sdk()
+    try:
+        goal = sdk.create_entity("object", "Zero-downtime releases", objectKind="core:goal")["node"]["id"]
+        svc = sdk.create_entity("object", "Checkout API", objectKind="dev:service")["node"]["id"]
+        db = sdk.create_entity("object", "Orders DB", objectKind="dev:dataStore")["node"]["id"]
+        team = sdk.create_entity("subject", "Platform Squad", subjectKind="core:Team")["node"]["id"]
+        dec = sdk.create_entity("event", "Pick event bus", eventKind="decision")["node"]["id"]
+        sdk.link_entities("ownedBy", svc, team)
+        sdk.link_entities("dependsOn", svc, db)
+        sdk.link_entities("addresses", svc, goal, direction="->")
+        sdk.link_entities("consideredIn", svc, dec)
+    finally:
+        sdk.close()
+
+    org_state["org"] = _base_org(membership_role="owner")
+    bp = client.get("/v1/sense-making/model/blueprint?include_empty=true")
+    assert bp.status_code == 200, bp.text
+    bp_json = bp.json()
+    assert bp_json["capabilities"]["can_write"] is True
+    assert bp_json["total_entities"] == 4
+    assert any(k["is_empty"] for k in bp_json["kinds"])
+
+    inst = client.get("/v1/sense-making/model/kinds/dev:service")
+    assert inst.status_code == 200, inst.text
+    assert [n["id"] for n in inst.json()["instances"]] == [svc]
+
+    nh = client.get(f"/v1/sense-making/entities/{svc}/neighborhood")
+    assert nh.status_code == 200, nh.text
+    nh_json = nh.json()
+    assert nh_json["entity"]["id"] == svc
+    assert [o["id"] for o in nh_json["owners"]] == [team]
+    assert [g["id"] for g in nh_json["linked_goals"]] == [goal]
+    assert [d["decision_id"] for d in nh_json["linked_decisions"]] == [dec]
+
+    nh_filtered = client.get(f"/v1/sense-making/entities/{svc}/neighborhood?neighbor_kinds=dev:dataStore")
+    assert nh_filtered.status_code == 200, nh_filtered.text
+    assert [n["id"] for n in nh_filtered.json()["nodes"]] == [db]
+
+    missing = client.get("/v1/sense-making/entities/does-not-exist/neighborhood")
+    assert missing.status_code == 404
+
+    org_state["org"] = _base_org(membership_role="viewer")
+    viewer_bp = client.get("/v1/sense-making/model/blueprint")
+    assert viewer_bp.status_code == 200
+    assert viewer_bp.json()["capabilities"]["can_write"] is False
+
+    search = client.get("/v1/sense-making/search?q=Checkout")
+    assert search.status_code == 200, search.text
+    assert any(it["id"] == svc and it["search_group"] == "object" for it in search.json()["items"])

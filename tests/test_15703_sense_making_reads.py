@@ -57,15 +57,21 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
     sdk = sdk_factory()
     try:
         from tortoise.sense_making import (
+            business_model_blueprint,
             decision_argument_graph,
             entity_history_and_sources,
+            entity_neighborhood_projection,
             goal_cascade_projection,
+            model_kind_instances,
             search_entities,
         )
 
         goal = sdk.create_entity("object", "Read-only Goal", objectKind="core:goal")["node"]["id"]
         init = sdk.create_entity("object", "Read-only Initiative", objectKind="core:Project")["node"]["id"]
         sdk.link_entities("addresses", init, goal, direction="->")
+        svc = sdk.create_entity("object", "Billing Service", objectKind="dev:service")["node"]["id"]
+        team = sdk.create_entity("subject", "Payments Team", subjectKind="core:Team")["node"]["id"]
+        sdk.link_entities("ownedBy", svc, team)
         ind = sdk.create_entity("object", "Read-only Indicator", objectKind="dev:doraMetric")["node"]["id"]
         tgt = sdk.create_entity(
             "object", "Read-only Target", objectKind="core:target",
@@ -116,6 +122,10 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
         assert decision_argument_graph(sdk, dec)["decision"]["id"] == dec
         assert any(i["id"] == goal for i in search_entities(sdk, "Read-only Goal")["items"])
         assert entity_history_and_sources(sdk, claim)["entity"]["id"] == claim
+        assert business_model_blueprint(sdk)["total_entities"] >= 5
+        assert any(n["id"] == svc for n in model_kind_instances(sdk, "dev:service")["instances"])
+        nh = entity_neighborhood_projection(sdk, svc)
+        assert nh["entity"]["id"] == svc and any(o["id"] == team for o in nh["owners"])
     finally:
         sdk.close()
 
@@ -995,5 +1005,126 @@ def test_decision_argument_graph_walks_direct_claims_and_sources_for_zero_option
         assert [n["id"] for n in graph["nodes"]] == [claim]
         assert any(e["from_id"] == claim and e["to_id"] == dec and e["mechanism"] == "NAND" for e in graph["edges"])
         assert any(s["id"] == src and dec in s["for_entity_ids"] for s in graph["sources"])
+    finally:
+        sdk.close()
+
+
+def test_business_model_blueprint_multi_pack_roles_stewardship_empty_and_visibility(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import business_model_blueprint
+
+        svc = sdk.create_entity("object", "Checkout API", objectKind="dev:service")["node"]["id"]
+        mod = sdk.create_entity("object", "Payment Client", objectKind="dev:module")["node"]["id"]
+        db = sdk.create_entity("object", "Orders DB", objectKind="dev:dataStore")["node"]["id"]
+        bug = sdk.create_entity("object", "Checkout timeout bug", objectKind="dev:bug")["node"]["id"]
+        team = sdk.create_entity("subject", "Platform Team", subjectKind="core:Team")["node"]["id"]
+        fund = sdk.create_entity("subject", "Growth Fund", subjectKind="venture:fund")["node"]["id"]
+        comp = sdk.create_entity("object", "Acme Spinout", objectKind="venture:company")["node"]["id"]
+
+        sdk.link_entities("hasPart", svc, mod)
+        sdk.link_entities("dependsOn", svc, db)
+        sdk.link_entities("ownedBy", svc, team)
+        sdk.link_entities("holds", fund, comp, direction="<-")
+        sdk.link_entities("causes", bug, svc)
+
+        bp = business_model_blueprint(sdk)
+        assert bp["total_objects"] == 5
+        assert bp["total_subjects"] == 2
+        assert bp["total_entities"] == 7
+        assert bp["recommended_view"] == "instances"
+        assert bp["empty_kind_count"] > 0
+
+        kind_map = {k["canonical_kind"]: k for k in bp["kinds"]}
+        assert kind_map["dev:service"]["family"] == "offering"
+        assert kind_map["core:team"]["family"] == "actor"
+        assert kind_map["venture:fund"]["family"] == "actor"
+        assert kind_map["dev:bug"]["family"] == "problem"
+        assert kind_map["venture:company"]["containment_parent"] is None
+
+        by_pred = {(e["predicate"], e["from_kind"], e["to_kind"]): e for e in bp["edges"]}
+        assert by_pred[("ownedBy", "dev:service", "core:team")]["visual_role"] == "stewardship"
+        assert by_pred[("holds", "venture:fund", "venture:company")]["visual_role"] == "flow"
+        assert by_pred[("dependsOn", "dev:service", "dev:dataStore")]["visual_role"] == "gate"
+        assert by_pred[("hasPart", "dev:service", "dev:module")]["visual_role"] == "containment"
+        assert by_pred[("causes", "dev:bug", "dev:service")]["visual_role"] == "feedback"
+
+        bp_with_empty = business_model_blueprint(sdk, include_empty=True)
+        assert any(k["is_empty"] and k["count"] == 0 for k in bp_with_empty["kinds"])
+
+        restricted = business_model_blueprint(sdk, visibility=_DenySetPolicy({team, comp}))
+        assert restricted["total_entities"] == 5
+        assert all("core:team" not in (e["from_kind"], e["to_kind"]) for e in restricted["edges"])
+    finally:
+        sdk.close()
+
+
+def test_model_kind_instances_entity_neighborhood_and_search_groups(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import (
+            entity_neighborhood_projection,
+            model_kind_instances,
+            search_entities,
+        )
+
+        goal = sdk.create_entity("object", "Sub-second checkout", objectKind="core:goal")["node"]["id"]
+        dec = sdk.create_entity("event", "Choose message bus", eventKind="decision")["node"]["id"]
+        svc1 = sdk.create_entity("object", "Alpha Service", objectKind="dev:service")["node"]["id"]
+        svc2 = sdk.create_entity("object", "Beta Service", objectKind="dev:service")["node"]["id"]
+        svc3 = sdk.create_entity("object", "Gamma Draft Service", objectKind="dev:service", status="draft")["node"]["id"]
+        db = sdk.create_entity("object", "Orders DB", objectKind="dev:dataStore")["node"]["id"]
+        team = sdk.create_entity("subject", "Checkout Team", subjectKind="core:Team")["node"]["id"]
+        noise_evt = sdk.create_entity("event", "Auto tick measurement", eventKind="measurement")["node"]["id"]
+
+        sdk.link_entities("ownedBy", svc1, team)
+        sdk.link_entities("dependsOn", svc1, db)
+        sdk.link_entities("addresses", svc1, goal, direction="->")
+        sdk.link_entities("consideredIn", svc1, dec)
+        sdk.link_entities("aboutObject", noise_evt, svc1)
+
+        page1 = model_kind_instances(sdk, "dev:service", limit=1, offset=0)
+        assert page1["total_count"] == 2
+        assert page1["has_more"] is True
+        assert [n["id"] for n in page1["instances"]] == [svc1]
+        assert page1["instances"][0]["owners"][0]["id"] == team
+        page2 = model_kind_instances(sdk, "dev:service", limit=1, offset=1)
+        assert page2["has_more"] is False
+        assert [n["id"] for n in page2["instances"]] == [svc2]
+
+        with_drafts = model_kind_instances(sdk, "all", include_drafts=True)
+        assert svc3 in {n["id"] for n in with_drafts["instances"]}
+
+        # Object focal hoists Subject to `owners` and keeps Canvas free of stewardship-only team + noise events
+        nh_svc = entity_neighborhood_projection(sdk, svc1, limit=2)
+        assert nh_svc["entity"]["id"] == svc1
+        assert [o["id"] for o in nh_svc["owners"]] == [team]
+        node_ids = {n["id"] for n in nh_svc["nodes"]}
+        assert team not in node_ids
+        assert noise_evt not in node_ids
+        assert len(nh_svc["nodes"]) == 2
+        assert nh_svc["truncated"] is True
+        assert [g["id"] for g in nh_svc["linked_goals"]] == [goal]
+        assert [d["decision_id"] for d in nh_svc["linked_decisions"]] == [dec]
+
+        filtered_db = entity_neighborhood_projection(sdk, svc1, neighbor_kinds=["dev:dataStore"])
+        assert [n["id"] for n in filtered_db["nodes"]] == [db]
+
+        # Subject focal keeps its owned Objects visible on canvas
+        nh_team = entity_neighborhood_projection(sdk, team)
+        assert svc1 in {n["id"] for n in nh_team["nodes"]}
+
+        # Visibility policy drops denied nodes from neighborhood
+        nh_denied = entity_neighborhood_projection(sdk, svc1, visibility=_DenySetPolicy({db}))
+        assert db not in {n["id"] for n in nh_denied["nodes"]}
+
+        # Search attaches search_group & family metadata
+        hits = {it["id"]: it for it in search_entities(sdk, "e", limit=20)["items"]}
+        assert hits[svc1]["search_group"] == "object"
+        assert hits[svc1]["family"] == "offering"
+        assert hits[team]["search_group"] == "subject"
+        assert hits[team]["family"] == "actor"
+        assert hits[goal]["search_group"] == "goal"
+        assert hits[dec]["search_group"] == "decision"
     finally:
         sdk.close()
