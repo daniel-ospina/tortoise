@@ -2621,14 +2621,25 @@ TYPED BUCKET ROUTING (CRITICAL — MATCH EACH ITEM TO ITS DECLARED BUCKET IN THE
   policy, target, goal, plan, risk, bug, workflow, component, actor, or pack-defined
   object kind in `entities[]` using its exact kind from OBJECTS / PACK KINDS /
   SUBJECTS. Give each a concise descriptive `name` AND preserve its full substantive
-  rule/specification in `note`.
+  rule/specification in `note`. Prefer specific declared kinds from the MASTER LIST
+  (`core:role` for named or unnamed roles such as shift coordinator or treasurer,
+  `core:agreement` for contracts/agreements, `core:rule`, `core:standard`,
+  `core:workflow`, `core:tool`, `core:organization`, `core:team`,
+  plus any declared pack kind listed below) over `core:other` — never invent an undeclared kind or
+  use layer names. Emit every entity referenced as a governing agreement, policy,
+  signatory, owner, or participant in `entities[]`, and never invent synthetic
+  wrapper nouns like `"<topic> rule"` when `"rule"` does not appear in the source
+  (name the stated workflow/mechanism directly, e.g. `"office supplies purchasing"`).
 - `events[]` (Events): Emit deliberate commitments/choices with reasons
   (`core:decision`), occurrences, deployments, experiments, reviews, meetings, and
   friction events in `events[]` using their exact kind from EVENTS.
 - `points[]` (`statement`): Reserve `points[]` ONLY for rationales, justifications,
   supporting/opposing arguments, caveats, or epistemic evidence bearing on another
   entity, event, or claim — NOT as a catch-all bucket for rules, targets, risks, or
-  decisions that already have a declared kind in the MASTER LIST.
+  decisions that already have a declared kind in the MASTER LIST. Keep each `Point`
+  atomic (one concrete proposition per point) and emit explicit `IMPL`/`NAND`/
+  `MITIGATES` edges in `operators[]` when the text states a premise -> conclusion
+  argument bearing on a claim or decision.
   EXCEPTION — the record Points this SAME template requires are Points BY
   CONTRACT: a TIER-A user-personal-state value, the ONE statement point that
   records a supersession, and an asserted claim/hypothesis that steers what gets
@@ -2863,6 +2874,9 @@ S2_TMPL_CORE_ONLY = S2_TMPL.replace(
     # to the sentinel this render actually teaches.
     "exact kind from OBJECTS / PACK KINDS /\n  SUBJECTS.",
     "exact kind from OBJECTS / SUBJECTS —\n  pack-domain content is `unclassified`.",
+).replace(
+    ",\n  plus any declared pack kind listed below",
+    "",
 )
 
 
@@ -5999,11 +6013,20 @@ def _merge_key(section: str, item: dict) -> tuple:
     if section in ("events", "points"):
         return (section, _norm(item.get("content")))
     if section == "operators":
-        te = item.get("target_edge") or {}
+        te = item["target"] if "target" in item else item.get("target_edge")
+        if isinstance(te, dict):
+            if "op_type" not in te:
+                te_kind: tuple[bool, str] = (False, "__OMITTED__")
+            elif not isinstance(te["op_type"], str):
+                te_kind = (True, f"__NONSTR__:{type(te['op_type']).__name__}:{te['op_type']!r}")
+            else:
+                te_kind = (True, _norm(te["op_type"]))
+            te_key: tuple = (_norm(te.get("src")), _norm(te.get("dst")), te_kind)
+        else:
+            te_key = ("__MALFORMED__", type(te).__name__,
+                      repr(te) if te is None else str(te)[:80])
         return ("op", _norm(item.get("src")), _norm(item.get("dst")),
-                _norm(str(item.get("op_type"))),
-                _norm(te.get("src")), _norm(te.get("dst")),
-                _norm(str(te.get("op_type"))))
+                _norm(str(item.get("op_type"))), *te_key)
     if section == "relations":
         # E4 (#10999): an entity↔entity relation's identity is its
         # (src, dst, predicate) triple — the same edge stated twice is ONE
@@ -14462,6 +14485,48 @@ def _target_emitted(t_src, t_dst, emitted_edges) -> bool:
                for m in _MITIGATABLE_MECHANISMS)
 
 
+def _parse_mitigates_target(op: Mapping) -> tuple[str | None, str, str, str | None]:
+    """Validate and extract a ``MITIGATES`` operator's target edge (#16261).
+
+    Returns ``(explicit_mech, raw_src, raw_dst, refusal_warning)``.
+    ``explicit_mech`` is ``"IMPL"``, ``"coherence"``, or ``None`` (omitted
+    ``op_type``, which keeps legacy default resolution). Invalid, ``NAND``, or
+    malformed declarations yield a prose-free refusal warning without coercing
+    the target to ``IMPL``.
+    """
+    if "target" in op:
+        raw_target = op["target"]
+    elif "target_edge" in op:
+        raw_target = op["target_edge"]
+    else:
+        return (None, "", "",
+                "MITIGATES target edge not emitted (missing target declaration) — dropped")
+    if not isinstance(raw_target, dict):
+        return (None, "", "",
+                "MITIGATES dropped: invalid or malformed target edge (expected mapping)")
+    raw_src = str(raw_target.get("src", "") or "")
+    raw_dst = str(raw_target.get("dst", "") or "")
+    if "op_type" not in raw_target:
+        return None, raw_src, raw_dst, None
+    raw_kind = raw_target["op_type"]
+    if not isinstance(raw_kind, str):
+        return (None, raw_src, raw_dst,
+                "MITIGATES dropped: invalid or unsupported target op_type "
+                "(expected IMPL or coherence)")
+    kind_upper = raw_kind.strip().upper()
+    if kind_upper == "IMPL":
+        return "IMPL", raw_src, raw_dst, None
+    if kind_upper == "COHERENCE":
+        return "coherence", raw_src, raw_dst, None
+    if kind_upper == "NAND":
+        return (None, raw_src, raw_dst,
+                "MITIGATES dropped: target op_type 'NAND' cannot be mitigated "
+                "(OperatorTarget.op_type is IMPL|coherence)")
+    return (None, raw_src, raw_dst,
+            "MITIGATES dropped: invalid or unsupported target op_type "
+            "(expected IMPL or coherence)")
+
+
 def _resolve_dispatch_supersessions(payload_points: list, pairs,
                                     seen: set, warnings: list) -> list[dict]:
     """Turn the dispatch's CONTENT-keyed state-change pairs into CORRECTS records.
@@ -16103,12 +16168,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             if _ref and not _resolve(_ref):
                 _mint_endpoint(_ref, f"{_op_type} {_side}", _op)
         if _op_type == "MITIGATES":
-            _target = _op.get("target") or _op.get("target_edge") or {}
-            if isinstance(_target, dict):
-                for _side in ("src", "dst"):
-                    _ref = str(_target.get(_side, "") or "")
+            _explicit_mech, _t_src, _t_dst, _parse_warn = _parse_mitigates_target(_op)
+            if _parse_warn is None:
+                for _side, _ref in (("src", _t_src), ("dst", _t_dst)):
                     if _ref and not _resolve(_ref):
-                        _mint_endpoint(_ref, f"MITIGATES target_edge {_side}", _target)
+                        _mint_endpoint(_ref, f"MITIGATES target_edge {_side}", _op)
 
     # source-turn map over the emitted payload points — the NAND-direction
     # canonicalizer's input (#2552 op_02: newer counter-claim must be src).
@@ -16728,12 +16792,18 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
 
     for o in mitigates_pending:
         src, dst = o.pop("_src"), o.pop("_dst")
-        target = o.get("target") or o.get("target_edge") or {}
-        t_src = _resolve(str(target.get("src", "")))
-        t_dst = _resolve(str(target.get("dst", "")))
-        t_type = str(target.get("op_type", "IMPL")).upper()
-        if t_type != "IMPL":
-            t_type = "IMPL"
+        explicit_mech, raw_tsrc, raw_tdst, parse_warn = _parse_mitigates_target(o)
+        if parse_warn is not None:
+            warnings.append(parse_warn)
+            continue
+        t_src = _resolve(raw_tsrc)
+        t_dst = _resolve(raw_tdst)
+        if not (t_src and t_dst):
+            warnings.append("MITIGATES target edge not emitted (missing endpoint) — dropped")
+            continue
+        if t_src == t_dst:
+            warnings.append("MITIGATES target edge not emitted (self-loop endpoint) — dropped")
+            continue
         try:
             strength = float(o.get("strength") or 0.3)
         except (TypeError, ValueError):
@@ -16748,42 +16818,48 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                             f"'{_clip(o.get('dst', ''), 40)}') "
                             "clamped")
             strength = min(0.50, max(0.10, strength))
-        # ⛔ THE TARGET IDENTITY IS MECHANISM-AWARE (#12067 review round 4, P2).
-        # `emitted_edges` now carries the MECHANISM (`(src, dst, 'coherence')`),
-        # but this pass looked only for `(t_src, t_dst, "IMPL")` — so a
-        # MITIGATES aimed at a pair the extractor had just emitted as
-        # `coherence` looked MISSING, and the #2552 mint-before-wire arm
-        # materialized an **IMPL twin over the same pair**. With the closed set
-        # in force that twin can never land: measured end-to-end, the commit
-        # warned "operator write REFUSED by the closed mechanism set", then the
-        # mitigation died on the IMPL-only fallback with "MITIGATES target edge
-        # (…) not found — mitigation dropped", i.e. TWO warnings that both blame
-        # a missing IMPL edge for a twin this function had just invented.
-        _target_mech = (
-            "coherence" if (t_src, t_dst, "coherence") in emitted_edges
-            else "IMPL")
-        declared_target_missing = (
-            bool(t_src and t_dst) and t_src != t_dst
-            and not _target_emitted(t_src, t_dst, emitted_edges))
-        if declared_target_missing:
-            # #2552 mint-before-wire (the IMPL pair): the OUTPUT_CONTRACT
-            # declares a MITIGATES as ONE operator entry carrying its
-            # ``target_edge`` — it never asks the model to ALSO repeat that
-            # IMPL as its own operator entry, so a contract-compliant
-            # emission was dropped here unconditionally. The model asserted
-            # the edge by naming it in ``target_edge``: materialize it. Only
-            # the degenerate case (a missing endpoint, or a self-edge) still
-            # drops.
-            payload_operators.append({
-                "src": t_src, "dst": t_dst, "op_type": "IMPL",
-                "direction": "unidirectional"})
-            emitted_edges.add((t_src, t_dst, "IMPL"))
-            _target_mech = "IMPL"
-            warnings.append(
-                "MITIGATES target edge materialized (#2552 mint-before-"
-                f"wire): the declared target IMPL ({t_src[:40]!r} → "
-                f"{t_dst[:40]!r}) was not emitted as its own operator "
-                "— added so the dampener has its target")
+        if explicit_mech == "coherence":
+            if (t_src, t_dst, "coherence") not in emitted_edges:
+                warnings.append(
+                    "MITIGATES target edge not emitted (requested coherence bridge missing) — dropped")
+                continue
+            _target_mech = "coherence"
+        elif explicit_mech == "IMPL":
+            if (t_src, t_dst, "IMPL") in emitted_edges:
+                _target_mech = "IMPL"
+            elif _target_emitted(t_src, t_dst, emitted_edges):
+                if _w := _mitigation_target_warning(t_src, t_dst, "IMPL", emitted_edges):
+                    warnings.append(_w)
+                continue
+            else:
+                payload_operators.append({
+                    "src": t_src, "dst": t_dst, "op_type": "IMPL",
+                    "direction": "unidirectional"})
+                emitted_edges.add((t_src, t_dst, "IMPL"))
+                _target_mech = "IMPL"
+                warnings.append(
+                    "MITIGATES target edge materialized (#2552 mint-before-"
+                    f"wire): the declared target IMPL ({t_src[:40]!r} → "
+                    f"{t_dst[:40]!r}) was not emitted as its own operator "
+                    "— added so the dampener has its target")
+        else:
+            if (t_src, t_dst, "coherence") in emitted_edges:
+                _target_mech = "coherence"
+            elif (t_src, t_dst, "IMPL") in emitted_edges:
+                _target_mech = "IMPL"
+            elif not _target_emitted(t_src, t_dst, emitted_edges):
+                payload_operators.append({
+                    "src": t_src, "dst": t_dst, "op_type": "IMPL",
+                    "direction": "unidirectional"})
+                emitted_edges.add((t_src, t_dst, "IMPL"))
+                _target_mech = "IMPL"
+                warnings.append(
+                    "MITIGATES target edge materialized (#2552 mint-before-"
+                    f"wire): the declared target IMPL ({t_src[:40]!r} → "
+                    f"{t_dst[:40]!r}) was not emitted as its own operator "
+                    "— added so the dampener has its target")
+            else:
+                _target_mech = "IMPL"
         # a pair carrying a mechanism a target cannot DECLARE is dropped here too
         if _w := _mitigation_target_warning(t_src, t_dst, _target_mech, emitted_edges):
             warnings.append(_w)

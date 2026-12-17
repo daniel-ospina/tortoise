@@ -1928,12 +1928,16 @@ def _dispatch_mitigation(
     if not attacks:
         return []
     out: list[Connection] = []
-    for op_index, op in enumerate(operators[:MAX_PAIRS_PER_FAMILY]):
+    eligible = 0
+    for op_index, op in enumerate(operators):
         src = str(op.get("src") or "")
         dst = str(op.get("dst") or "")
         op_type = str(op.get("op_type") or "")
         if op_type == "MITIGATES" or not src or not dst:
             continue
+        eligible += 1
+        if eligible > MAX_PAIRS_PER_FAMILY:
+            break
         topic: frozenset[str] = frozenset()
         for end in (src, dst):
             topic |= _content_set(end)
