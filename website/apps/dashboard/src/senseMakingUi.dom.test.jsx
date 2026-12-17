@@ -830,7 +830,7 @@ describe('ConnectComposer', () => {
         onMitigate={onDirectMitigate}
       />,
     )
-    fireEvent.click(screen.getByRole('radio', { name: /Mitigates relevance · slight \(0.8×\)/i }))
+    fireEvent.click(screen.getByRole('radio', { name: /Lowers relevance · slight \(0.8×\)/i }))
     expect(screen.queryByText(/mild/i)).toBeNull()
     fireEvent.change(screen.getByPlaceholderText(/Regional DNS TTL/i), { target: { value: 'Cluster quota delay' } })
     fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))

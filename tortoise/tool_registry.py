@@ -374,7 +374,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "Objects (that lane moves no edges, so a survivor there is LOST "
                     "BELIEF — #11826), a superseded Object whose supersededBy name "
                     "resolves to no node, naive-IMPL contradiction heuristic, "
-                    "low-confidence operators without mitigation, legacy 'mitigates' "
+                    "low-confidence operators without a relevance modifier, legacy 'mitigates' "
                     "edges, and inverted validity windows. Returns structured JSON: "
                     "per-check counts (uncapped) + "
                     "capped samples + summary + exit_code (0 clean, 1 issues). "
@@ -544,7 +544,7 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "(include_superseded=True brings them back), object-centric "
                     "(Objects + their Points ranked together), surfaces the most "
                     "important arguments (operators), high-contention NANDs and "
-                    "mitigations, and flags contested claims with counter-evidence "
+                    "relevance modifiers, and flags contested claims with counter-evidence "
                     "attached (never rank-penalized). mode='gaps' (UC2): "
                     "load-bearing but under-supported claims — graph-structure "
                     "query (score = load/(1+support); load = outgoing IMPL+NAND, "
@@ -777,17 +777,18 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_mitigate_operator",
         id="surface.mitigate_operator",
-        description="Modulate how much an operator's connection BEARS on the matter "
-                    "(relevance, not truth) — the signed modulator, neutral exactly "
-                    "1.0. charge='decrease' lowers relevance (slight x0.80, moderate "
-                    "x0.625, strong x0.50, decisive x0.10); charge='increase' raises "
-                    "it (slight x1.25, moderate x1.60, strong x2.00) — increase "
+        description="Attach a relevance modifier controlling how much an operator's "
+                    "connection BEARS on the matter (relevance, not truth) — neutral "
+                    "exactly 1.0. charge='decrease' lowers relevance (slight x0.80, "
+                    "moderate x0.625, strong x0.50, decisive x0.10); charge='increase' "
+                    "raises it (slight x1.25, moderate x1.60, strong x2.00) — increase "
                     "stops at strong, so increase+decisive is REFUSED. The declared "
-                    "effect is attenuated by the strength of the premise doing the "
-                    "mitigating. "
-                    "Idempotent for a CURRENT mitigation — a second call updates it in place; "
-                    "once it has been withdrawn (retracted/superseded/outdated/archived) a "
-                    "re-assertion mints a NEW mitigation Point and returns its id.",
+                    "effect scales smoothly with the relevance modifier Point's own EP "
+                    "confidence across [0, 1]. "
+                    "Idempotent for a CURRENT relevance modifier — a second call "
+                    "updates it in place; once it has been withdrawn "
+                    "(retracted/superseded/outdated/archived) a re-assertion mints a "
+                    "NEW relevance modifier Point and returns its id.",
         risk="destructive",
         # ⛔ NOT idempotent — its own description above says a re-assertion after
         # withdrawal MINTS A NEW Point. So convergence is conditional on the
@@ -1534,9 +1535,10 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_operator_action",
         id="surface.operator_action",
         description="Consolidated operator write action — action=mitigate|annotate. "
-                    "mitigate: reason + strength (0-1) — creates/updates a CURRENT mitigation "
-                    "Point; a re-assertion after withdrawal MINTS A NEW Point, so NOT "
-                    "idempotent then. annotate: bias/precision/consistency/directness (0-1).",
+                    "mitigate: reason + strength (0-1) — creates/updates a CURRENT "
+                    "relevance modifier Point; a re-assertion after withdrawal MINTS "
+                    "A NEW Point, so NOT idempotent then. annotate: "
+                    "bias/precision/consistency/directness (0-1).",
         risk="destructive",
         http_policy=True,
         sdk_method="",  # custom handler in mcp_server.py (dispatches to sdk.mitigate_operator / sdk.annotate_operator; #3904)
@@ -1548,8 +1550,8 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "Relation: performs, produces, uses (aliased to access(read), "
                     "stored as access), memberOf, ownedBy, managedBy, about*, related, "
                     "dependsOn, etc. Operator-less per the reification "
-                    "rule (v3.5 §8) — lazy promotion via operator_action when mitigation "
-                    "is needed. Returns {edge, created, nudges}, plus "
+                    "rule (v3.5 §8) — lazy promotion via operator_action when a "
+                    "relevance modifier is needed. Returns {edge, created, nudges}, plus "
                     "relation_declaration and warnings[] when the packs declare no "
                     "relation FOR THAT PREDICATE between the two kinds (or only "
                     "the reverse one) — the edge still lands (#1934, "
@@ -1876,17 +1878,17 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         name="tortoise_adjust_relationship",
         id="surface.adjust_relationship",
         description="Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: "
-                    "reason=/magnitude=/charge=/credibility= → MODULATE how much the "
-                    "connection bears on the matter (relevance, signed: decrease "
-                    "x0.80/0.625/0.50/0.10, increase x1.25/1.60/2.00, neutral exactly "
-                    "1.0; no numeric magnitude); bias/precision/consistency/directness "
-                    "→ annotate its four epistemic dimensions; action=mitigate|annotate "
-                    "keeps the legacy spelling. Annotating a link is `update_knowledge` "
-                    "on it — this verb is the one for RELEVANCE. ⛔ The mitigation arm is idempotent only "
-                    "for a CURRENT mitigation; once it has been withdrawn "
-                    "(retracted/superseded/outdated/archived) a re-assertion mints a NEW "
-                    "mitigation Point and returns its id — so a refused retry does NOT "
-                    "converge by repeating the call.",
+                    "reason=/magnitude=/charge=/credibility= → add a RELEVANCE "
+                    "MODIFIER on how much the link bears on the matter (decrease "
+                    "x0.80/0.625/0.50/0.10, increase x1.25/1.60/2.00, neutral 1.0; "
+                    "no numeric magnitude); bias/precision/consistency/directness → "
+                    "annotate its four dimensions; action=mitigate|annotate keeps "
+                    "the legacy spelling. Annotating a link is `update_knowledge` — "
+                    "this verb is for RELEVANCE. ⛔ Idempotent only for a CURRENT "
+                    "relevance modifier; once withdrawn "
+                    "(retracted/superseded/outdated/archived) re-assertion mints a "
+                    "NEW Point and returns its id, so a refused retry does NOT "
+                    "converge by repeating.",
         risk="destructive",
         http_policy=True,
         # #4282 Phase 2, SPLIT (disclosed): the container ships now, its SDK `def` does
