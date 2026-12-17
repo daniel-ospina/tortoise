@@ -56835,14 +56835,24 @@ def _relink_sessions_after_index(org_id: str) -> None:
     and writes NO graph turn node, so the pre-#10000 walk
     (``CONTAINS -> Point {pointKind:'event'}``) returned nothing and the pass
     was a silent no-op for exactly the sessions it exists to re-link. It now
-    ALSO enumerates every ``:Session`` (id + ``turn_max_index``) and, for each
-    session with ZERO graph turn ``:Point``s, reads its turn texts from the
-    record (tenant-scoped ``_record_read.session_turns``, one pooled read per
-    session, fail-soft so one bad session cannot break the rest) and links the
-    Session only (``turn_ids=None``) — ``(Session)-[:aboutObject]->(Object)``
-    resolves without doomed ``Point`` link attempts inflating
-    ``entity_links_attempted``. Sessions WITH graph turn points keep the
-    original Session + per-Point linking path unchanged.
+    ALSO enumerates every ``:Session`` (id + ``turn_max_index``) and reads the
+    session's turn texts from the record (tenant-scoped
+    ``_record_read.session_turns``, one pooled read per session, fail-soft so
+    one bad session cannot break the rest):
+
+    * a session with ZERO graph turn ``:Point``s links the Session only
+      (``turn_ids=None``) — ``(Session)-[:aboutObject]->(Object)`` resolves
+      without doomed ``Point`` link attempts inflating
+      ``entity_links_attempted``;
+    * a session WITH graph turn points keeps the per-``Point`` linking path and
+      links its Session from BOTH stores' texts — the writer's store decision
+      is per TURN, so a SPLIT session (some turns in the graph, some in the
+      record) exists, and the serving read serves their UNION
+      (``record_read.merge_turn_payloads``, #10000 review P0).
+
+    The record tenant resolves the way the write and serving-read doors resolve
+    it: the org's default graph from ``public.graphs``, else the env pair
+    ``record_tenant()`` (a declared single-tenant deployment, #10067).
     """
     try:
         from .session_link import link_session_entities
@@ -56871,13 +56881,23 @@ def _relink_sessions_after_index(org_id: str) -> None:
         # record holds the turns" where the capture write put them in the
         # graph. A journal-less SDK, an unarmed record DSN, or an unnamed
         # default graph all make a record read pointless and are skipped.
-        from tortoise.record_writer import record_holds_turns
+        from tortoise.record_writer import record_holds_turns, record_tenant
+        # The tenant pair the record read is scoped to. `_org_default_graph`
+        # answers from `public.graphs` (a multi-tenant control plane); on a
+        # declared single-tenant deployment with no control-plane row the ENV
+        # pair is the record's arming surface — the WRITE door
+        # (`record_tenant_effective`) and the serving read door
+        # (`_record_tenant_for_read`) both fall back to `record_tenant()`, so
+        # this pass must too, or it would decide "the record holds nothing"
+        # where the capture actually put the turns (#10067 / #10000).
+        _record_tenant_pair = (
+            (org_id, tenant) if tenant is not None else record_tenant())
         _record_armed = (
-            tenant is not None
+            _record_tenant_pair is not None
             and record_holds_turns(
                 journal_configured=(
                     getattr(_link_sdk, "_event_log_path", None) is not None),
-                tenant=(org_id, tenant),
+                tenant=_record_tenant_pair,
                 consult_breaker=False))
 
         # Graph-resident turn points: the pre-arming population and any capture
@@ -56902,14 +56922,24 @@ def _relink_sessions_after_index(org_id: str) -> None:
 
         for sid, mark in all_sessions:
             texts, tids = by_session.get(sid, ([], []))
+            record_texts = (
+                _relink_record_turn_texts(*_record_tenant_pair, sid, mark)
+                if _record_armed else [])
             if tids:
-                result = link_session_entities(proj, sid, texts, turn_ids=tids,
-                                               sdk=_link_sdk)
-            elif _record_armed:
-                record_texts = _relink_record_turn_texts(
-                    org_id, tenant, sid, mark)
-                if not record_texts:
-                    continue
+                # ⛔ THE TWO STORES ARE UNIONED FOR THE SESSION LINK. The
+                # writer's store decision is per TURN while this pass's is per
+                # session: a session whose earlier turns landed in the graph
+                # and whose later turns landed in the record (a refused
+                # per-turn record write, or an append after arming) is SPLIT —
+                # the serving read door serves the UNION of the two for the
+                # same session (#10000 review P0). The per-Point loop still
+                # walks the graph turn ids only: a record-only turn has no
+                # Point endpoint to link, and `link_session_entities` zips the
+                # ids against the leading graph texts.
+                result = link_session_entities(
+                    proj, sid, texts + record_texts, turn_ids=tids,
+                    sdk=_link_sdk)
+            elif record_texts:
                 result = link_session_entities(proj, sid, record_texts,
                                                turn_ids=None, sdk=_link_sdk)
             else:

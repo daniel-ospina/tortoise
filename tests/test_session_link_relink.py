@@ -64,7 +64,8 @@ def record_only_relink(monkeypatch):
     answer PARTIAL (the rows are still carried, the whole transcript is not).
     """
     org = f"test-1843-relink-{uuid.uuid4().hex[:10]}"
-    state = {"answered": True}
+    state = {"answered": True, "mark": 0,
+             "text": "[user] ship github.com/test/repo/issues/42 today"}
 
     monkeypatch.setattr(
         ha, "_org_default_graph",
@@ -79,12 +80,13 @@ def record_only_relink(monkeypatch):
                             turn_max_index=None):
         # The relink must hand the record read the `:Session`'s own mark —
         # inclusive, so a one-turn session (index 0) reads 0 here.
-        assert turn_max_index == 0, (
-            f"the relink must read the `:Session` turn_max_index (0 for the "
-            f"one-turn session this fixture builds), got {turn_max_index!r}")
+        assert turn_max_index == state["mark"], (
+            f"the relink must read the `:Session` turn_max_index "
+            f"({state['mark']!r} for this fixture's session), got "
+            f"{turn_max_index!r}")
         turn = _record_read.Turn(
-            turn_id=f"{session_id}_t0", index=0,
-            content="[user] ship github.com/test/repo/issues/42 today")
+            turn_id=f"{session_id}_t{state['mark']}",
+            index=state["mark"], content=state["text"])
         answered = state["answered"]
         turns = (turn,)
         if not answered:
@@ -104,15 +106,24 @@ def record_only_relink(monkeypatch):
     return org, state
 
 
-def _record_only_session(org: str):
+def _record_only_session(org: str, *, mark: int = 0,
+                         graph_turn_text: str | None = None):
     """A fresh graph holding ONE ``record_only`` session: a ``:Session`` node
-    with ``turn_max_index=0`` (one turn, inclusive end) and NO turn ``:Point``
-    — plus the WorkItem Object the index minted."""
+    with ``turn_max_index=mark`` (inclusive end) and, by default, NO turn
+    ``:Point`` — plus the WorkItem Object the index minted.
+
+    With ``graph_turn_text`` the session ALSO carries a graph turn ``:Point``
+    (id ``s-rec-only_t0``, content that text): the SPLIT-store shape — some
+    turns in the graph, the rest in the record."""
     sdk = ha._make_sdk(namespace=org)
     proj = sdk._get_proj()
     proj.g.query(
         "MERGE (s:Session {id: 's-rec-only'}) "
-        "SET s.turn_max_index = 0")
+        "SET s.turn_max_index = $mark "
+        "FOREACH (_ IN CASE WHEN $text IS NULL THEN [] ELSE [1] END | "
+        "  MERGE (s)-[:CONTAINS]->(t:Point {id: 's-rec-only_t0'}) "
+        "  SET t.pointKind = 'event', t.content = $text)",
+        params={"mark": mark, "text": graph_turn_text})
     # The index lands → the WorkItem Object materializes.
     sdk._create_object("test/repo#42", objectKind="pm:issue")
     return sdk, proj
@@ -201,5 +212,69 @@ def test_partial_record_answer_still_relinks(record_only_relink):
             "the session must relink from the PARTIAL answer's landed turn "
             "(test/repo#42) and NOT from the residue turn above the session's "
             f"turn_max_index (test/repo#99); linked={linked}")
+    finally:
+        _teardown(sdk, org)
+
+
+def test_single_tenant_env_tenant_arms_the_record_read(record_only_relink,
+                                                       monkeypatch):
+    """A declared single-tenant deployment (self-host / no `public.graphs` row)
+    arms the record through the env pair `record_tenant()`, NOT a control-plane
+    default-graph id. `_org_default_graph` answers `(None, None)` there, and the
+    write door (`record_tenant_effective`) and the serving read door
+    (`_record_tenant_for_read`) both fall back to `record_tenant()` — so the
+    relink must too, or it decides "the record holds nothing" where the capture
+    actually put the turns, and stays the silent no-op this slice removes.
+
+    Mutation that reddens this: gating `_record_armed` on `tenant is not None`
+    alone (reading only `_org_default_graph`) — the record_only session then
+    never links."""
+    org, _state = record_only_relink
+    monkeypatch.setattr(ha, "_org_default_graph", lambda org_id: (None, None))
+    monkeypatch.setattr(_record_writer, "record_tenant",
+                        lambda: (org, "g_18430000abcdef01"))
+    sdk, proj = _record_only_session(org)
+    try:
+        ha._relink_sessions_after_index(org)
+
+        edges = proj.g.ro_query(
+            "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
+            "RETURN o.id").result_set
+        assert edges, (
+            "on the single-tenant env-armed lane the record_only session must "
+            "still relink — the tenant resolves through record_tenant() the "
+            "way the write and serving-read doors resolve it")
+    finally:
+        _teardown(sdk, org)
+
+
+def test_split_store_session_links_from_both_stores(record_only_relink):
+    """The writer's store decision is per TURN while this pass's is per session:
+    a SPLIT session (turn 0 in the graph, turn 1 in the record) exists. The
+    serving read door serves the UNION of the two stores for that session
+    (``record_read.merge_turn_payloads``, #10000 review P0), so the Session link
+    must extract references from BOTH — linking from the graph-side turns alone
+    silently misses every reference that appears only in the record-held turn.
+
+    Mutation that reddens this: consulting the record only when a session has
+    ZERO graph turn Points (`if tids: ... elif _record_armed:`) — the
+    record-side Object (test/repo#77) then never links."""
+    org, state = record_only_relink
+    state["mark"] = 1
+    state["text"] = "[user] also github.com/test/repo/issues/77 today"
+    sdk, proj = _record_only_session(
+        org, mark=1,
+        graph_turn_text="[user] ship github.com/test/repo/issues/42 today")
+    try:
+        sdk._create_object("test/repo#77", objectKind="pm:issue")
+
+        ha._relink_sessions_after_index(org)
+
+        linked = sorted(row[0] for row in proj.g.ro_query(
+            "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
+            "RETURN o.name").result_set)
+        assert linked == ["test/repo#42", "test/repo#77"], (
+            "the split-store session must link references from BOTH the graph "
+            f"turn and the record turn; linked={linked}")
     finally:
         _teardown(sdk, org)
