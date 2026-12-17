@@ -1670,3 +1670,125 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
   border-radius: 8px; padding: 8px 10px; margin: 8px 0; font-size: 12px;
 }
 .notif-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-start; margin-top: 8px; }
+
+/* ── #15703: Map top toolbar, bounded selectors & loading states ───────── */
+.sm-toolbar.sm-map-toolbar {
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+
+.sm-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.sm-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sm-toolbar-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sm-toolbar-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--sm-text-dim, #94a3b8);
+  white-space: nowrap;
+}
+
+.sm-select-graph {
+  flex: 0 1 160px;
+  width: 155px;
+  min-width: 115px;
+  max-width: 185px;
+}
+
+.sm-select-goal {
+  flex: 0 1 205px;
+  width: 205px;
+  min-width: 130px;
+  max-width: 240px;
+}
+
+.sm-select-decision {
+  flex: 0 1 225px;
+  width: 225px;
+  min-width: 140px;
+  max-width: 260px;
+}
+
+@media (max-width: 960px) {
+  .sm-toolbar.sm-map-toolbar {
+    flex-wrap: wrap;
+  }
+  .sm-toolbar-controls {
+    flex-wrap: wrap;
+    flex: 1 1 100%;
+  }
+  .sm-select-graph,
+  .sm-select-goal,
+  .sm-select-decision {
+    flex: 1 1 auto;
+    width: auto;
+    max-width: 100%;
+  }
+}
+
+.sm-loading-card {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--sm-text-dim, #94a3b8);
+}
+
+@keyframes sm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sm-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 2px solid var(--sm-border-strong, rgba(148, 163, 184, 0.3));
+  border-top-color: var(--sm-accent, #06b6d4);
+  animation: sm-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sm-spinner {
+    animation: none;
+    border-color: var(--sm-accent, #06b6d4);
+  }
+}
+
+.sm-empty-graphs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sm-empty-graphs-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--sm-text-dim, #94a3b8);
+}

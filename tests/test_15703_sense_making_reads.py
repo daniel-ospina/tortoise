@@ -883,3 +883,117 @@ def test_legacy_event_reading_without_id_projects(sdk_factory):
         assert [r["reading_id"] for r in hist["readings"]] == ["legacy_reading_1"]
     finally:
         sdk.close()
+
+
+def test_list_sense_making_goals_returns_inter_goal_edges_and_honours_visibility(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import list_sense_making_goals
+
+        g1 = sdk.create_entity("object", "Goal Alpha", objectKind="core:goal")["node"]["id"]
+        g2 = sdk.create_entity("object", "Goal Beta", objectKind="core:goal")["node"]["id"]
+        g3 = sdk.create_entity("object", "Goal Gamma", objectKind="core:goal")["node"]["id"]
+        op = sdk.link_entities("IMPL", g1, g2, direction="->", operator=True, label="addresses")
+        sdk.link_entities("dependsOn", g2, g3)
+        _write_cypher(sdk, "MATCH (a {id:$a}), (b {id:$b}) CREATE (a)-[:BROADER]->(b)", {"a": g1, "b": g3})
+
+        res = list_sense_making_goals(sdk)
+        assert [g["id"] for g in res["goals"]] == [g1, g2, g3]
+        edges = res["edges"]
+        assert any(e["from_id"] == g1 and e["to_id"] == g2 and e["epistemic"] is True for e in edges)
+        assert any(e["from_id"] == g2 and e["to_id"] == g3 and e["epistemic"] is False for e in edges)
+        assert not any(e["predicate"] == "BROADER" for e in edges)
+
+        filtered = list_sense_making_goals(sdk, visibility=_DenySetPolicy({g2}))
+        assert [g["id"] for g in filtered["goals"]] == [g1, g3]
+        assert all(g2 not in (e["from_id"], e["to_id"]) for e in filtered["edges"])
+
+        # Deny only the operator (both goals stay admitted): the operator-mediated
+        # edge must be dropped while the direct inter-goal edge survives.
+        op_hidden = list_sense_making_goals(sdk, visibility=_DenySetPolicy({op["id"]}))
+        assert [g["id"] for g in op_hidden["goals"]] == [g1, g2, g3]
+        assert not any(e["from_id"] == g1 and e["to_id"] == g2 for e in op_hidden["edges"])
+        assert any(e["from_id"] == g2 and e["to_id"] == g3 for e in op_hidden["edges"])
+    finally:
+        sdk.close()
+
+
+def test_list_sense_making_decisions_prioritizes_multi_option_decisions_and_counts_options(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import list_sense_making_decisions
+
+        dec_with_opts = sdk.create_entity("event", "Older Optioned Decision", eventKind="decision")["node"]["id"]
+        opt1 = sdk.create_entity("object", "Option One", objectKind="core:Project")["node"]["id"]
+        opt2 = sdk.create_entity("object", "Option Two", objectKind="core:Project")["node"]["id"]
+        sdk.link_entities("consideredIn", opt1, dec_with_opts)
+        sdk.link_entities("consideredIn", opt2, dec_with_opts)
+        _write_cypher(sdk, "MATCH (e:Event {eventId:$did}) SET e.startedAt='2026-12-01T10:00:00Z'", {"did": dec_with_opts})
+
+        dec_zero = sdk.create_entity("event", "Newer Recorded Decision", eventKind="decision")["node"]["id"]
+        _write_cypher(sdk, "MATCH (e:Event {eventId:$did}) SET e.startedAt='2026-12-16T10:00:00Z'", {"did": dec_zero})
+
+        listed = list_sense_making_decisions(sdk)["decisions"]
+        assert [d["decision_id"] for d in listed] == [dec_with_opts, dec_zero]
+        assert listed[0]["option_count"] == 2
+        assert listed[1]["option_count"] == 0
+    finally:
+        sdk.close()
+
+
+def test_selected_count_has_one_read_across_decision_doors(sdk_factory):
+    """The state-table door and the list door must agree on the selection count (#16579 review P3).
+
+    A selection on a node no door can address (no id/eventId/url) is counted by
+    neither door: the count rule lives in one helper, so a door cannot spell its
+    own answer differently from another.
+    """
+    sdk = sdk_factory()
+    try:
+        from tortoise.decision_lifecycle import selected_count
+        from tortoise.sense_making import list_sense_making_decisions
+
+        dec = sdk.create_entity("event", "Decision with an unaddressable option", eventKind="decision")["node"]["id"]
+        _write_cypher(
+            sdk,
+            "MATCH (e:Event {eventId:$did}) CREATE (o:Unaddressable)-[:selectedIn]->(e)",
+            {"did": dec},
+        )
+
+        listed = list_sense_making_decisions(sdk)["decisions"]
+        row = next(d for d in listed if d["decision_id"] == dec)
+        assert row["selected_count"] == 0
+        assert selected_count(sdk._get_proj().g, dec) == 0
+    finally:
+        sdk.close()
+
+
+def test_decision_argument_graph_walks_direct_claims_and_sources_for_zero_option_decision(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import decision_argument_graph
+
+        dec = sdk.create_entity("event", "Return None on invalid cursor", eventKind="decision")["node"]["id"]
+        _write_cypher(
+            sdk,
+            "MATCH (e:Event {eventId:$did}) SET e.content=$c",
+            {"did": dec, "c": "Pagination helper returns None rather than raising ValueError."},
+        )
+        src = "src_review_999"
+        _write_cypher(
+            sdk,
+            "CREATE (s:Source {id:$sid, title:'Design Review Note', url:'https://example.com/review'}) "
+            "WITH s MATCH (e:Event {eventId:$did}) CREATE (e)-[:extractedFrom]->(s)",
+            {"did": dec, "sid": src},
+        )
+        claim = _seed_calibrated_point(sdk, "Callers forget to wrap helper in try/except", alpha=7.0, beta=3.0)
+        sdk.link_entities("refutes", claim, dec, operator=True, direction="->")
+
+        graph = decision_argument_graph(sdk, dec)
+        assert graph["options"] == []
+        assert graph["decision"]["description"] == "Pagination helper returns None rather than raising ValueError."
+        assert [n["id"] for n in graph["nodes"]] == [claim]
+        assert any(e["from_id"] == claim and e["to_id"] == dec and e["mechanism"] == "NAND" for e in graph["edges"])
+        assert any(s["id"] == src and dec in s["for_entity_ids"] for s in graph["sources"])
+    finally:
+        sdk.close()
