@@ -950,8 +950,8 @@ class TestPostMergeFixes15953:
                       for r in res_child["relations"]}
         assert ("Reliability Theme", "Retry Hardening Epic", "hasPart") in rels_child
 
-        # Case 3: PART_FIRST (`partOf`) direction — an intermediate node acting as
-        # the container end (`edge[1]`) of a `partOf` edge must NOT be marked
+        # Case 3: containment direction — an intermediate node acting as the
+        # container end (`edge[1]`) of a containment edge must NOT be marked
         # already_scoped, whereas a node on the part end (`edge[0]`) IS scoped.
         stored_inv = {
             "id": "obj-inv-1",
@@ -970,12 +970,10 @@ class TestPostMergeFixes15953:
                  "quote": "funded by Horizon Fund"},
             ],
             "events": [],
-            # `Sub-Program --partOf--> Grid Program`: Grid Program is `edge[1]`
-            # (container end of PART_FIRST), NOT the part end (`edge[0]`).
             "relations": [{
-                "src": "Sub-Program",
-                "dst": "Grid Program",
-                "predicate": "partOf",
+                "src": "Grid Program",
+                "dst": "Sub-Program",
+                "predicate": "hasPart",
             }],
         }
 
@@ -992,7 +990,28 @@ class TestPostMergeFixes15953:
             store_entities={"horizon fund": dict(stored_inv)})
         rels_pf = {(r["src"], r["dst"], r["predicate"])
                    for r in res_pf["relations"]}
-        assert ("Grid Program", "Horizon Fund", "partOf") in rels_pf
+        # Shipped venture declaration is canonical CONTAINER-first `hasPart`
+        # (`investment → program`) since #16665.
+        assert ("Horizon Fund", "Grid Program", "hasPart") in rels_pf
+
+        # PART_FIRST still has a dispatch path for custom/legacy packs: exercise
+        # it with a synthetic declared `partOf` row now that no shipped pack
+        # declares one.
+        embed_custom_pf = dict(embed_part_first)
+        embed_custom_pf["relations"] = [{
+            "src": "Sub-Program",
+            "dst": "Grid Program",
+            "predicate": "partOf",
+        }]
+        # `Sub-Program --partOf--> Grid Program`: Grid Program is the container
+        # end (`edge[1]`) of PART_FIRST, NOT the part end (`edge[0]`).
+        res_custom_pf = dispatch_connections(
+            embed_custom_pf, decider=_inv_decider,
+            declared={"partOf": [("venture:program", "venture:investment")]},
+            store_entities={"horizon fund": dict(stored_inv)})
+        rels_custom_pf = {(r["src"], r["dst"], r["predicate"])
+                          for r in res_custom_pf["relations"]}
+        assert ("Grid Program", "Horizon Fund", "partOf") in rels_custom_pf
 
     def test_jev_spend_preserves_unavailable_mixed_partial_unpriced_and_route_meta(self) -> None:
         """Live `classify_tail` `unavailable`, mixed outcomes, partial unpriced rounds,

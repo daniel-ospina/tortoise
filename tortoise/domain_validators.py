@@ -307,7 +307,10 @@ def _linked_chain_ids(graph, source_kinds: list[str], target_kinds: list[str],
     def _operator(forward: bool, op_preds: list[str], op_sems: list[str]) -> None:
         if not op_preds and not op_sems:
             return
-        order = "ri.idx < ro.idx" if forward else "ri.idx > ro.idx"
+        # The operator's SOURCE is slot 0; every target is slot > 0. Forward
+        # means `s` is the source slot and `t` a target; reverse is the inverse.
+        order = ("ri.idx = 0 AND ro.idx > 0" if forward
+                 else "ro.idx = 0 AND ri.idx > 0")
         rows = graph.g.query(
             "MATCH (s)-[ri:INPUT]->(op:Point {is_operator:true})-[ro]-(t) "
             "WHERE (s:Point OR s:Object) "
@@ -317,7 +320,7 @@ def _linked_chain_ids(graph, source_kinds: list[str], target_kinds: list[str],
             "AND (t.pointKind IN $tk OR t.objectKind IN $tk) "
             "AND (op.label IN $preds OR op.label IN $sems "
             "OR op.semantics IN $sems) "
-            f"AND (ri.idx IS NULL OR ro.idx IS NULL OR {order}) "
+            f"AND (ri.idx IS NULL OR ro.idx IS NULL OR ({order})) "
             "RETURN DISTINCT s.id",
             params={"sk": source_kinds, "tk": target_kinds,
                     "preds": op_preds or ["__none__"],
@@ -474,6 +477,7 @@ def validate_chain_integrity(graph) -> list[dict]:
             uj_uc_rels, "userJourney", "useCase")
         preds, sems = _chain_link_predicates(fwd_rels)
         rev_preds, rev_sems = _chain_link_predicates(rev_rels)
+        shown = sorted(set(preds) | set(rev_preds))
         linked = _linked_chain_ids(
             graph, uj_kind, uc_kind, preds, sems, rev_preds, rev_sems)
         rows = graph.g.query(
@@ -491,10 +495,10 @@ def validate_chain_integrity(graph) -> list[dict]:
                     "ref": uj_id,
                     "message": (
                         f"userJourney {uj_id} has no declared "
-                        f"{'/'.join(preds)} link to a useCase"
+                        f"{'/'.join(shown)} link to a useCase"
                     ),
                     "fix": "wire the userJourney to a useCase with one of the "
-                           f"manifest-declared predicates: {', '.join(preds)}",
+                           f"manifest-declared predicates: {', '.join(shown)}",
                 })
 
     # 3. dangling_jtbd_ref — batched. Both labels on both ends (#15147 S11).
@@ -533,6 +537,7 @@ def validate_chain_integrity(graph) -> list[dict]:
             wf_jtbd_rels, "workflow", "jobToBeDone")
         preds, sems = _chain_link_predicates(fwd_rels)
         rev_preds, rev_sems = _chain_link_predicates(rev_rels)
+        shown = sorted(set(preds) | set(rev_preds))
         linked = _linked_chain_ids(
             graph, wf_kind, jtbd_kind, preds, sems, rev_preds, rev_sems)
         rows = graph.g.query(
@@ -550,10 +555,10 @@ def validate_chain_integrity(graph) -> list[dict]:
                     "ref": wf_id,
                     "message": (
                         f"workflow {wf_id} has no declared "
-                        f"{'/'.join(preds)} link to a JTBD"
+                        f"{'/'.join(shown)} link to a JTBD"
                     ),
                     "fix": "wire the workflow to a jobToBeDone with one of the "
-                           f"manifest-declared predicates: {', '.join(preds)}",
+                           f"manifest-declared predicates: {', '.join(shown)}",
                 })
 
     # 4. dangling_workflow_ref — batched; 'ALL' is a sentinel, not a ref.
@@ -584,6 +589,7 @@ def validate_chain_integrity(graph) -> list[dict]:
             req_wf_rels, "requirement", "workflow")
         preds, sems = _chain_link_predicates(fwd_rels)
         rev_preds, rev_sems = _chain_link_predicates(rev_rels)
+        shown = sorted(set(preds) | set(rev_preds))
         linked = _linked_chain_ids(
             graph, req_kind, wf_kind, preds, sems, rev_preds, rev_sems)
         rows = graph.g.query(
@@ -604,10 +610,10 @@ def validate_chain_integrity(graph) -> list[dict]:
                     "ref": req_id,
                     "message": (
                         f"requirement {req_id} has no declared "
-                        f"{'/'.join(preds)} link to a workflow"
+                        f"{'/'.join(shown)} link to a workflow"
                     ),
                     "fix": "wire the requirement to a workflow with one of the "
-                           f"manifest-declared predicates: {', '.join(preds)}",
+                           f"manifest-declared predicates: {', '.join(shown)}",
                 })
 
     # 5. orphaned_draft — drafts with zero domain edges (#131).

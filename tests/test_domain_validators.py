@@ -696,11 +696,25 @@ class TestGraphValidators:
         )["node"]
         graph_sdk._create_operator(
             "coherence", uc_op["id"], [jtbd["id"]], semantics="hasPart")
+        # Multi-input operator: neither the JTBD nor the useCase is the source
+        # slot (idx 0), so the useCase must still be orphaned.
+        other = graph_sdk.create_entity(
+            "object", "operator source", objectKind="product-strategy:useCase",
+            uc_id="UC-SRC-405",
+        )["node"]
+        uc_multi = graph_sdk.create_entity(
+            "object", "multi-target use case",
+            objectKind="product-strategy:useCase", uc_id="UC-INV-MULTI-405",
+        )["node"]
+        graph_sdk._create_operator(
+            "coherence", other["id"], [jtbd["id"], uc_multi["id"]],
+            semantics="hasPart")
         res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
         orphans = {v["ref"] for v in res["violations"]
                    if v["rule"] == "orphan_use_case"}
         assert uc_edge["id"] in orphans, res["violations"]
         assert uc_op["id"] in orphans, res["violations"]
+        assert uc_multi["id"] in orphans, res["violations"]
 
     def test_operator_declared_semantics_parents_a_use_case(self, graph_sdk):
         """A coherence operator created with ``semantics='hasPart'`` and no

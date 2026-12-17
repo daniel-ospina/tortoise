@@ -186,7 +186,7 @@ CONTAINMENT_DIRECTION: dict[str, str] = {
     "contains": CONTAINER_FIRST,       # product-strategy: product contains feature
     "decomposesInto": CONTAINER_FIRST,  # dev: epic decomposesInto issue
     "partOfSprint": CONTAINER_FIRST,   # pm: sprint → card
-    "partOf": PART_FIRST,              # venture: program partOf investment
+    "partOf": PART_FIRST,              # custom/legacy packs only (no shipped row since #16665)
 }
 
 #: NLI's three VERDICT labels — the standard ones the research names, spelled as data.
@@ -479,11 +479,11 @@ class ContainmentDeclaration:
     is spelled.
 
     ``written_as`` is the fact that fixes the reversed-arrow defect: a
-    declaration states the orientation the EDGE has, and ``partOf``
-    (``venture:program partOf venture:investment``) writes the PART first while
-    ``contains`` writes the CONTAINER first. A dispatch that emitted
-    ``part → container`` for both would store a correct relation backwards, which
-    is what ``#14911`` measured on the cross-sentence tier.
+    declaration states the orientation the EDGE has, and a custom/legacy pack's
+    ``partOf`` row writes the PART first while ``contains`` writes the CONTAINER
+    first. A dispatch that emitted ``part → container`` for both would store a
+    correct relation backwards, which is what ``#14911`` measured on the
+    cross-sentence tier.
     """
     container_kind: str
     part_kind: str
