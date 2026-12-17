@@ -210,71 +210,110 @@ def _declared_chain_relations(
     return out
 
 
-def _chain_link_predicates(relations: list[dict], *,
-                           extra: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
-    """``(predicates, semantics)`` a declared chain-link pair binds.
+def _chain_link_predicates(
+    relations: list[dict], *,
+    step_source: str,
+    step_target: str,
+    extra_reverse: tuple[str, ...] = (),
+) -> tuple[list[str], list[str]]:
+    """``(forward, reverse)`` declared predicates a chain-step pair binds.
 
-    A rule matches a graph link when its edge type (direct edge) or its
-    operator label/semantics agrees with the DECLARED relation. ``extra`` names
-    canonical ontology predicates to keep accepting when no pack relation has
-    been declared for the pair yet (e.g. ``hasPart`` for composition).
+    ``forward`` predicates run ``step_source -> step_target`` (the manifest's
+    ``fromKind`` is the source step); ``reverse`` predicates run
+    ``step_target -> step_source``. The manifest records the canonical
+    orientation, so the rule honours it — an inverted edge is NOT a link.
+
+    ``extra_reverse`` names canonical ontology predicates to keep accepting
+    when no pack relation has been declared for the pair yet (e.g. ``hasPart``,
+    whose ONTOLOGY §3.7 direction is whole → part).
     """
-    preds = {str(r.get("predicate")).strip() for r in relations
-             if isinstance(r, dict) and str(r.get("predicate") or "").strip()}
-    sems = {str(r.get("semantics")).strip() for r in relations
-            if isinstance(r, dict) and str(r.get("semantics") or "").strip()}
+    src = _local_kind(step_source).casefold()
+    tgt = _local_kind(step_target).casefold()
+    fwd: set[str] = set()
+    rev: set[str] = set()
+    for rel in relations:
+        if not isinstance(rel, dict):
+            continue
+        pred = str(rel.get("predicate") or "").strip()
+        if not pred:
+            continue
+        fk = _local_kind(rel.get("fromKind")).casefold()
+        tk = _local_kind(rel.get("toKind")).casefold()
+        if fk == src and tk == tgt:
+            fwd.add(pred)
+        elif fk == tgt and tk == src:
+            rev.add(pred)
     if not relations:
         # EXTRA is a fallback for the undeclared case only; a declared relation
         # is authoritative about which predicate it binds.
-        for token in extra:
+        for token in extra_reverse:
             if token:
-                preds.add(token)
-                sems.add(token)
-    return sorted(preds), sorted(sems)
+                rev.add(token)
+    return sorted(fwd), sorted(rev)
 
 
 def _linked_chain_ids(graph, source_kinds: list[str], target_kinds: list[str],
-                      preds: list[str], sems: list[str]) -> set[str]:
+                      forward_preds: list[str],
+                      reverse_preds: list[str]) -> set[str]:
     """Ids of live ``source`` nodes linked to a declared ``target`` kind.
 
-    Reads BOTH the structural/direct edge lane (``type(r) IN preds``) and the
-    operator lane (``op.label IN preds OR op.semantics IN sems``), because a
-    pack relation with ``mechanism: IMPL`` is persisted as an operator bridge
-    (:9750) while a predicate in ``_VALID_EDGE_PREDICATES`` may land as a bare
-    edge. Every label/kind filter reads both ``:Point`` and ``:Object``
-    (#15147 S11).
+    Reads BOTH the structural/direct edge lane and the operator lane in the
+    declared DIRECTION (``forward_preds`` source → target, ``reverse_preds``
+    target → source), so a reversed edge does not count as a link — the
+    ONTOLOGY §3.7 failure the pack repair exists to catch.
+
+    The operator lane matches the stored ``op.label`` only: ``create_operator``
+    persists the Layer-3 predicate as ``label`` and resolves ``semantics`` into
+    ``direction``/``direction_basis`` (it never stores a ``semantics``
+    property), so a semantics-only operator carries no predicate to verify.
+    Operator slots are positional (``INPUT.idx`` 0 is the source, ``idx >= 1``
+    the targets — #9750), so the operator's own orientation is enforced too.
+    Every label/kind filter reads both ``:Point`` and ``:Object`` (#15147 S11).
     """
     linked: set[str] = set()
-    if not preds and not sems:
-        return linked
-    if preds:
-        rows = graph.g.query(
-            "MATCH (s)-[r]-(t) WHERE (s:Point OR s:Object) "
+
+    def _collect(rows) -> None:
+        linked.update(str(row[0]) for row in rows if row and row[0])
+
+    for preds, edge_from in ((forward_preds, "source"),
+                             (reverse_preds, "target")):
+        if not preds:
+            continue
+        params = {"sk": source_kinds, "tk": target_kinds, "preds": preds}
+        if edge_from == "source":
+            direct_edge = "(s)-[r]->(t)"
+            # source slot is INPUT.idx 0, target slots are idx >= 1 (#9750)
+            operator_bridge = (
+                "(s)-[si:INPUT]->(op:Point {is_operator:true})"
+                "<-[ti:INPUT]-(t) WHERE si.idx = 0 AND ti.idx >= 1 AND "
+            )
+        else:
+            direct_edge = "(t)-[r]->(s)"
+            operator_bridge = (
+                "(t)-[ti:INPUT]->(op:Point {is_operator:true})"
+                "<-[si:INPUT]-(s) WHERE ti.idx = 0 AND si.idx >= 1 AND "
+            )
+        _collect(graph.g.query(
+            f"MATCH {direct_edge} WHERE (s:Point OR s:Object) "
             "AND (s.pointKind IN $sk OR s.objectKind IN $sk) "
             f"AND {_live_clause('s')} "
             "AND (t:Point OR t:Object) "
             "AND (t.pointKind IN $tk OR t.objectKind IN $tk) "
             "AND type(r) IN $preds "
             "RETURN DISTINCT s.id",
-            params={"sk": source_kinds, "tk": target_kinds, "preds": preds},
-        ).result_set
-        linked.update(str(row[0]) for row in rows if row and row[0])
-    # Operator bridge: (source)-[:INPUT]->(op)-[MECH]->(target). Both endpoints
-    # carry INPUT to the operator node (create_operator), so the undirected
-    # INPUT match covers source and target slots alike.
-    rows = graph.g.query(
-        "MATCH (s)-[:INPUT]->(op:Point {is_operator:true})-[ro]-(t) "
-        "WHERE (s:Point OR s:Object) "
-        "AND (s.pointKind IN $sk OR s.objectKind IN $sk) "
-        f"AND {_live_clause('s')} "
-        "AND (t:Point OR t:Object) "
-        "AND (t.pointKind IN $tk OR t.objectKind IN $tk) "
-        "AND (op.label IN $preds OR op.semantics IN $sems) "
-        "RETURN DISTINCT s.id",
-        params={"sk": source_kinds, "tk": target_kinds,
-                "preds": preds or ["__none__"], "sems": sems or ["__none__"]},
-    ).result_set
-    linked.update(str(row[0]) for row in rows if row and row[0])
+            params=params,
+        ).result_set)
+        _collect(graph.g.query(
+            f"MATCH {operator_bridge}"
+            "(s:Point OR s:Object) "
+            "AND (s.pointKind IN $sk OR s.objectKind IN $sk) "
+            f"AND {_live_clause('s')} "
+            "AND (t:Point OR t:Object) "
+            "AND (t.pointKind IN $tk OR t.objectKind IN $tk) "
+            "AND op.label IN $preds "
+            "RETURN DISTINCT s.id",
+            params=params,
+        ).result_set)
     return linked
 
 
@@ -300,7 +339,8 @@ def validate_chain_integrity(graph) -> list[dict]:
     mechanism comes from the pack's own ``relations[]`` for that step pair
     (:func:`_declared_chain_relations` / :func:`_chain_link_predicates`). Where
     the manifest declares a relation for a pair the rule checks graph links of
-    that declared predicate/semantics (direct edge or operator bridge); where
+    that declared predicate (direct edge or operator bridge, in the declared
+    direction); where
     it declares none yet (the missing spine links tracked by #16667), the
     canonical ontology predicate (``hasPart``) and the legacy string-property
     shape are kept so stored pre-declaration data is still covered. This
@@ -357,10 +397,11 @@ def validate_chain_integrity(graph) -> list[dict]:
     # The canonical §3.7 ``hasPart`` direct/operator link, plus any relation the
     # shipped manifest declares between the JTBD and useCase chain steps.
     jtbd_uc_rels = _declared_chain_relations("jobToBeDone", "useCase")
-    jtbd_preds, jtbd_sems = _chain_link_predicates(
-        jtbd_uc_rels, extra=("hasPart",))
+    jtbd_fwd, jtbd_rev = _chain_link_predicates(
+        jtbd_uc_rels, step_source="useCase", step_target="jobToBeDone",
+        extra_reverse=("hasPart",))
     linked_parents = _linked_chain_ids(
-        graph, uc_kind, jtbd_kind, jtbd_preds, jtbd_sems)
+        graph, uc_kind, jtbd_kind, jtbd_fwd, jtbd_rev)
     for uc_id, uc_ref, parented in rows:
         if not parented and str(uc_id) not in linked_parents:
             violations.append({
@@ -381,8 +422,10 @@ def validate_chain_integrity(graph) -> list[dict]:
     # CLEAN.
     uj_uc_rels = _declared_chain_relations("userJourney", "useCase")
     if uj_uc_rels:
-        preds, sems = _chain_link_predicates(uj_uc_rels)
-        linked = _linked_chain_ids(graph, uj_kind, uc_kind, preds, sems)
+        fwd, rev = _chain_link_predicates(
+            uj_uc_rels, step_source="userJourney", step_target="useCase")
+        preds = sorted(set(fwd) | set(rev))
+        linked = _linked_chain_ids(graph, uj_kind, uc_kind, fwd, rev)
         rows = graph.g.query(
             "MATCH (uj) WHERE (uj:Point OR uj:Object) "
             "AND (uj.pointKind IN $uj_kinds OR uj.objectKind IN $uj_kinds) "
@@ -435,8 +478,10 @@ def validate_chain_integrity(graph) -> list[dict]:
     # rest of the chain rather than left as a second silent hole.
     wf_jtbd_rels = _declared_chain_relations("workflow", "jobToBeDone")
     if wf_jtbd_rels:
-        preds, sems = _chain_link_predicates(wf_jtbd_rels)
-        linked = _linked_chain_ids(graph, wf_kind, jtbd_kind, preds, sems)
+        fwd, rev = _chain_link_predicates(
+            wf_jtbd_rels, step_source="workflow", step_target="jobToBeDone")
+        preds = sorted(set(fwd) | set(rev))
+        linked = _linked_chain_ids(graph, wf_kind, jtbd_kind, fwd, rev)
         rows = graph.g.query(
             "MATCH (wf) WHERE (wf:Point OR wf:Object) "
             "AND (wf.pointKind IN $wf_kinds OR wf.objectKind IN $wf_kinds) "
@@ -492,8 +537,10 @@ def validate_chain_integrity(graph) -> list[dict]:
     # stays PATTERN-ANCHORED per label — see `_dangling_workflow_ref_query`.
     req_wf_rels = _declared_chain_relations("requirement", "workflow")
     if req_wf_rels:
-        preds, sems = _chain_link_predicates(req_wf_rels)
-        linked = _linked_chain_ids(graph, req_kind, wf_kind, preds, sems)
+        fwd, rev = _chain_link_predicates(
+            req_wf_rels, step_source="requirement", step_target="workflow")
+        preds = sorted(set(fwd) | set(rev))
+        linked = _linked_chain_ids(graph, req_kind, wf_kind, fwd, rev)
         rows = graph.g.query(
             "MATCH (req) WHERE (req:Point OR req:Object) "
             "AND (req.pointKind IN $req_kinds OR req.objectKind IN $req_kinds) "

@@ -678,6 +678,23 @@ class TestGraphValidators:
         orphans = [v for v in res["violations"] if v["rule"] == "orphan_use_case"]
         assert not any(v["ref"] == uc["id"] for v in orphans), orphans
 
+    def test_a_reversed_haspart_edge_does_not_parent_a_use_case(self, graph_sdk):
+        """ONTOLOGY §3.7: ``hasPart`` is whole -> part. An inverted
+        ``useCase -[:hasPart]-> jobToBeDone`` edge is not a parent link, so
+        the useCase is still an orphan (no false clean on the inversion)."""
+        jtbd = graph_sdk.create_entity(
+            "object", "reversed hasPart JTBD",
+            objectKind="product-strategy:jobToBeDone", jtbd_id="JTBD-REV-405",
+        )["node"]
+        uc = graph_sdk.create_entity(
+            "object", "reversed hasPart use case",
+            objectKind="product-strategy:useCase", uc_id="UC-REV-405",
+        )["node"]
+        graph_sdk._create_edge("hasPart", uc["id"], jtbd["id"])
+        res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        orphans = [v for v in res["violations"] if v["rule"] == "orphan_use_case"]
+        assert any(v["ref"] == uc["id"] for v in orphans), orphans
+
     def test_a_declared_chain_relation_checks_graph_links(self, graph_sdk, monkeypatch):
         """#16665: when the manifest declares a relation for a chain pair, the
         rule validates the graph against that declared predicate/semantics
@@ -715,6 +732,38 @@ class TestGraphValidators:
                     if v["rule"] == "dangling_use_case_ref"]
         assert not any(v["ref"] == wiring_uj["id"] for v in dangling), dangling
         assert any(v["ref"] == orphan_uj["id"] for v in dangling), dangling
+
+    def test_declared_chain_relation_honours_operator_direction(
+            self, graph_sdk, monkeypatch):
+        """The declared relation runs userJourney -> useCase, so an operator
+        whose source/target slots are reversed is not a declared link."""
+        from tortoise import domain_validators as dv
+
+        declared = [{
+            "predicate": "addresses", "semantics": "addresses",
+            "fromKind": "product-strategy:userJourney",
+            "toKind": "product-strategy:useCase",
+        }]
+        real = dv._declared_chain_relations
+        monkeypatch.setattr(
+            dv, "_declared_chain_relations",
+            lambda a, b, **kw: declared
+            if {a, b} == {"userJourney", "useCase"} else real(a, b, **kw))
+        uc = graph_sdk.create_entity(
+            "object", "reversed journey use case",
+            objectKind="product-strategy:useCase", uc_id="UC-REVOP-405",
+        )["node"]
+        uj = graph_sdk.create_entity(
+            "object", "reversed operator journey",
+            objectKind="product-strategy:userJourney",
+        )["node"]
+        graph_sdk._create_operator(
+            "IMPL", uc["id"], [uj["id"]],
+            label="addresses", semantics="addresses")
+        res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        dangling = [v for v in res["violations"]
+                    if v["rule"] == "dangling_use_case_ref"]
+        assert any(v["ref"] == uj["id"] for v in dangling), dangling
 
     def test_chain_queries_read_both_labels(self):
         """A STRUCTURAL pin, for the reason the anchoring test needs one.
