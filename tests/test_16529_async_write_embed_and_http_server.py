@@ -543,6 +543,88 @@ def test_sync_fold_write_invalidates_older_deferred_token(monkeypatch):
         release_deferred_generation("Subject", "sub-sync-inval")
 
 
+def test_concurrent_folds_for_same_key_are_serialized(monkeypatch):
+    """Two concurrent deferred folds for the SAME :Object must not interleave
+    their clear/MERGE: the per-key guard makes claim + clear + MERGE + enqueue
+    one ordered critical section, so the last MERGE's vector is its own text's."""
+    from tortoise.projection import entities
+
+    events: list[tuple[str, str]] = []
+    lock = threading.Lock()
+    first_started = threading.Event()
+    release_first = threading.Event()
+
+    class _Store:
+        def query(self, cypher, params=None, timeout=None):
+            tag = (params or {}).get("title")
+            is_merge = "MERGE (o:Object" in cypher
+            if is_merge:
+                with lock:
+                    events.append(("start", tag))
+                if tag == "A":
+                    first_started.set()
+                    release_first.wait(5.0)
+                with lock:
+                    events.append(("end", tag))
+
+            class _R:
+                def __init__(self) -> None:
+                    self.result_set: list = (
+                        [[1]] if "RETURN count(n) AS landed" in cypher else [])
+
+            return _R()
+
+    class _Proj:
+        required_embedding_dim = None
+        _SUBJECT_HANDLED = frozenset()
+        _OBJECT_HANDLED = frozenset()
+
+        def __init__(self) -> None:
+            self.g = _Store()
+
+        def _resolve_live_kind_concept_id(self, *a, **k):
+            return None
+
+        def _sync_entity_kind_concept_edges(self, *a, **k):
+            return None
+
+        def _persist_extra_props(self, *a, **k):
+            return None
+
+        def _union_entity_aliases(self, *a, **k):
+            return None
+
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(embed_seam, "submit_write_async", lambda *a, **k: False)
+    monkeypatch.setattr(embeddings, "encode_for_row", lambda *a, **k: [1.0, 2.0])
+
+    proj = _Proj()
+    # Same Object id for both folds: A starts and blocks inside its guarded
+    # section's MERGE; B must wait for A to release the guard.
+    t_a = threading.Thread(target=entities._EntityHandlers._upsert_object,
+                           args=(proj, {"id": "obj-serial-key-1", "name": "n",
+                                        "title": "A"}))
+    t_b = threading.Thread(target=entities._EntityHandlers._upsert_object,
+                           args=(proj, {"id": "obj-serial-key-1", "name": "n",
+                                        "title": "B"}))
+    try:
+        t_a.start()
+        assert first_started.wait(10.0)
+        t_b.start()
+        time.sleep(0.05)
+        with lock:
+            assert events == [("start", "A")], events
+        release_first.set()
+    finally:
+        release_first.set()
+        t_a.join(timeout=10)
+        t_b.join(timeout=10)
+    assert events == [("start", "A"), ("end", "A"),
+                      ("start", "B"), ("end", "B")], events
+
+
 def test_stop_without_drain_declines_pending_and_is_prompt(caplog):
     import logging
 

@@ -82,8 +82,11 @@ _FORK_LOCK = threading.Lock()
 _KEY_LOCK_STRIPES = 64
 
 
-def _fresh_key_locks() -> list[threading.Lock]:
-    return [threading.Lock() for _ in range(_KEY_LOCK_STRIPES)]
+def _fresh_key_locks() -> list[Any]:
+    # RLock: a fold holds its key guard across claim + clear + MERGE + enqueue
+    # and the sync-fallback `apply_deferred_embedding` call re-enters it on the
+    # same thread.
+    return [threading.RLock() for _ in range(_KEY_LOCK_STRIPES)]
 
 
 def _reset_locks_after_fork() -> None:
@@ -103,15 +106,28 @@ if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
 
 _WRITE_GEN_LOCK = threading.Lock()
 _WRITE_GEN: dict[tuple[str, str], list[int]] = {}
-_KEY_LOCKS: list[threading.Lock] = _fresh_key_locks()
+_KEY_LOCKS: list[Any] = _fresh_key_locks()
 #: Globally unique write tokens (never reused when an entry is dropped):
 #: deleting an entry at zero refs must not let a later claim alias an older
 #: token and be mistaken for the newest write.
 _GEN_SEQ = itertools.count(1)
 
 
-def _key_lock(key: tuple[str, str]) -> threading.Lock:
+def _key_lock(key: tuple[str, str]) -> Any:
     return _KEY_LOCKS[hash(key) % len(_KEY_LOCKS)]
+
+
+def key_guard(label: str, key_value: str) -> Any:
+    """The per-key lock a fold holds across claim + clear + MERGE + enqueue.
+
+    Serializes concurrent folds for the SAME node so their text writes, clears
+    and token claims are one ordered critical section; the worker landing
+    takes the same lock, so a landing either completes before the next fold's
+    clear or sees the newer token and skips (#16529). Re-entrant: the same
+    thread's `deferred_generation` / sync-fallback `apply_deferred_embedding`
+    re-take it.
+    """
+    return _key_lock((label, key_value))
 
 
 def deferred_generation(label: str, key_value: str) -> int:

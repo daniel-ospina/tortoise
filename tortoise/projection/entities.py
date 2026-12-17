@@ -6041,6 +6041,16 @@ class _EntityHandlers:
         merge_value = sid
         _embed_generation: int | None = None
         _embed_token_transferred = False
+        _embed_key_guard = None
+        if _encode_attempted:
+            # Serialize this fold's claim + clear + MERGE + enqueue with any
+            # other fold or worker landing for the same node: claim order and
+            # MERGE-completion order must agree, else an older fold's MERGE
+            # could overwrite a newer fold's text and then skip its own vector.
+            from tortoise.embed_write_queue import key_guard
+
+            _embed_key_guard = key_guard("Subject", sid)
+            _embed_key_guard.acquire()
         try:
             if _encode_attempted:
                 # Claim the write token BEFORE the clear/MERGE: any older
@@ -6207,6 +6217,8 @@ class _EntityHandlers:
                     from tortoise.embed_write_queue import release_deferred_generation
 
                     release_deferred_generation("Subject", sid)
+            if _embed_key_guard is not None:
+                _embed_key_guard.release()
         _subj_rows = getattr(_subj_res, "result_set", None) or ()
         _eff_sk_cid = _subj_rows[0][0] if _subj_rows and _subj_rows[0] else _sk_cid
         self._sync_entity_kind_concept_edges(
@@ -6344,6 +6356,12 @@ class _EntityHandlers:
         merge_value = oid
         _embed_generation: int | None = None
         _embed_token_transferred = False
+        _embed_key_guard = None
+        if _encode_attempted:
+            from tortoise.embed_write_queue import key_guard
+
+            _embed_key_guard = key_guard("Object", oid)
+            _embed_key_guard.acquire()
         try:
             if _encode_attempted:
                 from tortoise.embed_write_queue import deferred_generation
@@ -6473,6 +6491,8 @@ class _EntityHandlers:
                     from tortoise.embed_write_queue import release_deferred_generation
 
                     release_deferred_generation("Object", oid)
+            if _embed_key_guard is not None:
+                _embed_key_guard.release()
         _obj_rows = getattr(_obj_res, "result_set", None) or ()
         _eff_ok_cid = _obj_rows[0][0] if _obj_rows and _obj_rows[0] else _ok_cid
         self._sync_entity_kind_concept_edges(
