@@ -4566,10 +4566,10 @@ class _EntityHandlers:
             if positional_only:
                 # An anonymous undated payload has no identity beyond its
                 # position: a later position is a legitimate re-capture
-                # (#7951), while an own-position replay after an unpositioned
-                # state is refused.
-                if state_unpositioned and any(
-                        ms is None or ms >= seq for ms in marker_seqs):
+                # (#7951) while the state is positioned. Once an unpositioned
+                # delivery is the latest state, any already-seen delivery is
+                # older than it — a renumbered retry is refused.
+                if state_unpositioned and marker_seqs:
                     return False, seq
                 return True, seq
             # The latest fold was unpositioned: a delivery already seen is

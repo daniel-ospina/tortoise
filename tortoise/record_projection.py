@@ -5373,7 +5373,9 @@ def _session_allow_new_sql(
     else:
         # Anonymous undated re-capture keeps positional identity (#7951),
         # except when an applied UNPOSITIONED delivery exists: then a
-        # same-digest numbered retry must not resurrect old state.
+        # same-digest numbered retry must not resurrect old state — the
+        # identity may live in a binding row OR only in the journal (the
+        # pre-binding upgrade window).
         add(
             "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
             "WHERE b.org_id = %s AND b.graph_id = %s AND b.digest = %s "
@@ -5385,6 +5387,19 @@ def _session_allow_new_sql(
             "WHERE c.org_id = %s AND c.graph_id = %s AND c.digest = u.digest "
             "AND c.seq IS NOT NULL AND c.applied)))",
             org_id, graph_id, digest, f"seq:{position}",
+            org_id, graph_id, session_id, org_id, graph_id,
+        )
+        add(
+            "NOT EXISTS (SELECT 1 FROM public.journal_event j "
+            "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
+            "AND j.event_type = %s AND j.payload = %s::jsonb "
+            "AND EXISTS (SELECT 1 FROM public.session_delivery_binding u "
+            "WHERE u.org_id = %s AND u.graph_id = %s AND u.session_id = %s "
+            "AND u.seq IS NULL AND u.applied AND u.edit_key = u.digest "
+            "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding c "
+            "WHERE c.org_id = %s AND c.graph_id = %s AND c.digest = u.digest "
+            "AND c.seq IS NOT NULL AND c.applied)))",
+            org_id, graph_id, position, event_type, payload,
             org_id, graph_id, session_id, org_id, graph_id,
         )
     return _SqlExpr(" AND ".join(clauses), tuple(params))

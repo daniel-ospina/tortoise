@@ -4486,6 +4486,35 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         apply([x1], start=22)
         assert rows(sid_j) == ([], [])
 
+        # Renumbered anonymous-undated retry after an unpositioned delete.
+        sid_k = "sess-und-renumber"
+        k1 = {"type": "SessionRecorded", "id": sid_k, "turn_count": 4}
+        kd = {"type": "SessionDeleted", "id": sid_k}
+        apply([k1], start=23)
+        assert rows(sid_k) == ([[sid_k, 4]], [[sid_k, 4]])
+        apply([kd], position=False)
+        assert rows(sid_k) == ([], [])
+        proj.rebuild_from_record(
+            read_record_view(app, org_id=org, graph_id=graph),
+            confirm_destructive=True)
+        apply([dict(k1)], start=24)
+        assert rows(sid_k) == ([], [])
+
+        # Same in the pre-binding upgrade window (binding rows absent).
+        sid_l = "sess-und-upgrade"
+        l1 = {"type": "SessionRecorded", "id": sid_l, "turn_count": 6}
+        ld = {"type": "SessionDeleted", "id": sid_l}
+        apply([l1], start=25)
+        assert rows(sid_l) == ([[sid_l, 6]], [[sid_l, 6]])
+        with contextlib.closing(_record_db()) as admin, admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.session_delivery_binding "
+                        "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+                        (*tenant, sid_l))
+        apply([ld], position=False)
+        assert rows(sid_l) == ([], [])
+        apply([dict(l1)], start=26)
+        assert rows(sid_l) == ([], [])
+
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""
