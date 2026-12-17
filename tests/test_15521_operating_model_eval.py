@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -181,7 +182,9 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     try:
         run_eval.seed_scripted(partial, positive_script)
         matched = grader.match_entities(grader.read_graph(partial)["nodes"], spec)
+        env_before = dict(os.environ)
         observations = run_eval.collect_mcp_observations(partial, spec, matched)
+        assert dict(os.environ) == env_before
         assert len(observations) == len(spec["mcp_calls"]) == 2
         partial_url = grader.grade_positive(partial, spec, mcp_observations=observations[:1])
     finally:
@@ -251,6 +254,32 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     assert wrong_origin["scores"]["workspace_url"] == 0.0
     assert wrong_origin["passed"] is False
 
+    # Provenance/mention edges must not fake Business-Spine connectivity or walkability.
+    mention_only = sdk_factory()
+    try:
+        run_eval.seed_scripted(mention_only, positive_script)
+        graph = grader.read_graph(mention_only)
+        matched = grader.match_entities(graph["nodes"], spec)
+        mention_id = next(
+            nid for nid, node in graph["nodes"].items()
+            if node["name"] == "Standup note requeue failing shard"
+        )
+        graph["edges"] = [
+            {
+                "from_id": mention_id,
+                "to_id": matched[key]["id"],
+                "type": "aboutObject",
+                "predicate": "aboutObject",
+                "direction": None,
+            }
+            for key in ("goal_revenue", "pain_setup", "epic_onboarding")
+        ]
+        mention_grade = grader.grade_positive(mention_only, spec, graph=graph)
+    finally:
+        mention_only.close()
+    assert mention_grade["scores"]["coverage"] < 1.0
+    assert mention_grade["scores"]["query_walkability"] == 0.0
+
 
 def test_tier2_refuses_without_a_provider_key(monkeypatch):
     for key in run_eval._MANAGED_KEYS:
@@ -276,6 +305,10 @@ def test_tier2_refuses_without_a_provider_key(monkeypatch):
 def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_path):
     """The child agent must write the same isolated DB the parent grades."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-fixture-not-a-real-key")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "fixture-should-not-leak")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "fixture-should-not-leak")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgres://fixture-should-not-leak")
+    monkeypatch.setenv("GH_TOKEN", "fixture-should-not-leak")
     script_path = EVAL_DIR / "fixtures" / "scripted_positive.json"
     fake_agent = tmp_path / "fake_agent.py"
     fake_agent.write_text(
@@ -290,6 +323,11 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
         "assert os.path.isabs(db)\n"
         "assert os.environ['TORTOISE_DB_URI'] == ''\n"
         "assert os.environ['TORTOISE_API_KEY'] == ''\n"
+        "assert os.environ.get('SUPABASE_SERVICE_ROLE_KEY') == ''\n"
+        "assert os.environ.get('R2_SECRET_ACCESS_KEY') == ''\n"
+        "assert os.environ.get('TORTOISE_RECORD_DSN') == ''\n"
+        "assert 'GH_TOKEN' not in os.environ\n"
+        "assert os.environ['OPENROUTER_API_KEY'] == 'sk-fixture-not-a-real-key'\n"
         "agent_dir = Path(os.environ['PI_CODING_AGENT_DIR'])\n"
         "home = Path(os.environ['HOME'])\n"
         "assert agent_dir == home / '.pi' / 'agent'\n"
@@ -301,8 +339,12 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
         "assert not (agent_dir / 'extensions' / 'mcp-client').exists()\n"
         "agent_cfg = json.loads((agent_dir / 'mcp.json').read_text())\n"
         "assert 'mcp_bridge' not in json.dumps(agent_cfg)\n"
-        "assert agent_cfg['mcpServers']['tortoise']['env']['TORTOISE_DB_PATH'] == db\n"
-        "assert agent_cfg['mcpServers']['tortoise']['env']['TORTOISE_DB_URI'] == ''\n"
+        "assert os.environ['PI_CODING_AGENT_SESSION_DIR'] == str(agent_dir / 'sessions')\n"
+        "mcp_env = agent_cfg['mcpServers']['tortoise']['env']\n"
+        "assert mcp_env['TORTOISE_DB_PATH'] == db\n"
+        "assert mcp_env['TORTOISE_DB_URI'] == ''\n"
+        "assert mcp_env.get('SUPABASE_SERVICE_ROLE_KEY') == ''\n"
+        "assert mcp_env.get('R2_SECRET_ACCESS_KEY') == ''\n"
         "if 'Northwind' in prompt:\n"
         f"    sdk = TortoiseSDK(db)\n"
         f"    run_eval.seed_scripted(sdk, json.loads(Path({str(script_path)!r}).read_text()))\n"

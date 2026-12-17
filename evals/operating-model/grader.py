@@ -44,6 +44,13 @@ _INFRA_REL_TYPES = frozenset({
     "HAS_KIND", "BROADER", "EXACT_MATCH", "RELATED", "TAGGED", "HAS_GENRE",
     "INPUT", "CONTAINS",
 })
+# Provenance / mention edges are legitimate product edges but carry no business
+# claim: they must not fake Business-Spine connectivity or query walkability.
+_PROVENANCE_PREDICATES = frozenset({
+    "aboutsubject", "aboutobject", "aboutevent", "aboutpoint",
+    "aboutdocument", "aboutsource", "aboutaction",
+    "references", "wasderivedfrom", "extractedfrom",
+})
 _PROSE_KEYS = frozenset({"relations", "edges", "links", "relation", "edge", "link"})
 
 _DASHBOARD_ORIGIN = "https://app.premiselabs.co"
@@ -206,9 +213,16 @@ def match_entities(
     return matched
 
 
+def _is_business_edge(edge: dict[str, Any]) -> bool:
+    predicate = str(edge.get("predicate") or "").strip().casefold()
+    return predicate not in _PROVENANCE_PREDICATES
+
+
 def _components(nodes: dict[str, dict[str, Any]], edges: list[dict[str, Any]]) -> list[set[str]]:
     adjacency: dict[str, set[str]] = {nid: set() for nid in nodes}
     for edge in edges:
+        if not _is_business_edge(edge):
+            continue
         a, b = edge["from_id"], edge["to_id"]
         if a in adjacency and b in adjacency and a != b:
             adjacency[a].add(b)
@@ -411,7 +425,9 @@ def grade_positive(
                 and ((isinstance(value, str) and value.strip()) or (isinstance(value, (list, tuple)) and value))
             ):
                 prose_edges.append({"key": entity["key"], "property": key})
-    kind_compliance = max(0.0, 1.0 - len(kind_errors) / max(1, len(spec["entities"])))
+    # One bad entity costs one unit even when it fails both layer and kind.
+    bad_entity_keys = {error["key"] for error in kind_errors}
+    kind_compliance = max(0.0, 1.0 - len(bad_entity_keys) / max(1, len(spec["entities"])))
 
     # 3 — Declared pack-relation compliance across the 5 bridges
     relation_rows, allowed_predicates = _relation_declarations()
@@ -497,8 +513,11 @@ def grade_positive(
     if start is not None:
         forward: dict[str, set[str]] = defaultdict(set)
         for edge in edges:
-            # Only declared/structural relations can satisfy the walk: an
-            # undeclared edge must not stand in for the semantic chain.
+            # Only declared/structural business relations can satisfy the walk:
+            # an undeclared or provenance/mention edge must not stand in for the
+            # semantic chain.
+            if not _is_business_edge(edge):
+                continue
             if str(edge.get("predicate") or "").casefold() not in allowed_predicates:
                 continue
             src_flows, tgt_flows = _direction_flows(edge.get("direction"))

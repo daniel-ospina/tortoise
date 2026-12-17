@@ -50,13 +50,62 @@ _MANAGED_KEYS = (
 )
 # The extractor only routes to these three providers (resolve_extractor_provider).
 _EXTRACTOR_KEYS = ("OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "VENICE_API_KEY")
-# Ambient credential names that would turn the local stdio MCP path into an
-# auth-gated / hosted call instead of the in-process dev-mode graph.
-_HOSTED_CREDENTIAL_VARS = (
+# Every ambient Tortoise/backend credential or address that could route the
+# eval (or a spawned mcp_server, whose `_load_dotenv()` fills only ABSENT keys)
+# at a real graph, control plane, or object store. Mirrors
+# `tools/scratch_tenant.py::AMBIENT_NAMES` (kept explicit so this eval module
+# has no dependency on the scratch-tenant helper). Blank (never pop) so the
+# repo `.env` cannot refill them.
+_AMBIENT_TORTOISE_VARS = (
     "TORTOISE_API_KEY",
     "TORTOISE_MCP_API_KEY",
-    "TORTOISE_MCP_URL",
     "TORTOISE_API_URL",
+    "TORTOISE_MCP_URL",
+    "TORTOISE_DB_URI",
+    "TORTOISE_DB_PATH",
+    "TORTOISE_RECORD_SCRATCH_DSN",
+    "TORTOISE_RECORD_DSN",
+    "TORTOISE_RECORD_BACKUP_DSN",
+    "TORTOISE_AUDIT_DSN",
+    "FALKORDB_HOST",
+    "FALKORDB_PORT",
+    "FALKORDB_PASSWORD",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "SUPABASE_SERVICE_KEY",
+    "SUPABASE_URL",
+    "R2_ACCOUNT_ID",
+    "R2_ACCESS_KEY_ID",
+    "R2_SECRET_ACCESS_KEY",
+    "R2_BUCKET",
+    "TORTOISE_BACKUP_KEY",
+    "R2_MIRROR_ACCOUNT_ID",
+    "R2_MIRROR_ACCESS_KEY_ID",
+    "R2_MIRROR_SECRET_ACCESS_KEY",
+    "R2_MIRROR_BUCKET",
+    "R2_MIRROR_ENDPOINT",
+)
+# Non-secret environment variables the child agent legitimately needs.
+_CHILD_ENV_ALLOWLIST = (
+    "PATH",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "SHELL",
+    "USER",
+    "LOGNAME",
+    "VIRTUAL_ENV",
+)
+# LLM provider key env names: the eval-key wrapper supplies the managed set,
+# the rest are the env-refs configured in the box's pi models.json.
+_PROVIDER_KEY_VARS = (
+    *_MANAGED_KEYS,
+    "ZAI_API_KEY",
+    "MOONSHOT_API_KEY",
+    "QWEN_TOKEN_PLAN_API_KEY",
 )
 
 
@@ -128,12 +177,11 @@ def collect_mcp_observations(
     fill-absent rule would re-populate a removed key but never overrides an
     explicitly empty one. Restore the previous values in `finally`.
     """
-    saved_env = {name: os.environ.get(name) for name in _HOSTED_CREDENTIAL_VARS}
-    saved_dashboard = os.environ.get("TORTOISE_DASHBOARD_URL")
+    saved_environ = dict(os.environ)
     saved_sdk = saved_cached = saved_telemetry = None
     tokens: list[tuple[Any, Any]] = []
     mcp_server = None
-    for name in _HOSTED_CREDENTIAL_VARS:
+    for name in _AMBIENT_TORTOISE_VARS:
         os.environ[name] = ""
     try:
         from tortoise import mcp_auth
@@ -202,15 +250,11 @@ def collect_mcp_observations(
             mcp_server._sdk = saved_cached
             if saved_telemetry is not None:
                 mcp_server._emit_mcp_tool_call_telemetry = saved_telemetry
-        if saved_dashboard is None:
-            os.environ.pop("TORTOISE_DASHBOARD_URL", None)
-        else:
-            os.environ["TORTOISE_DASHBOARD_URL"] = saved_dashboard
-        for name, value in saved_env.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
+        # Restore the FULL environment: importing tortoise.mcp_server runs
+        # `_load_dotenv()` in a CLI process, which fills every ABSENT key from
+        # the repo `.env`; a per-name restore would leave those keys behind.
+        os.environ.clear()
+        os.environ.update(saved_environ)
 
 
 def _evaluate_positive(sdk: Any, spec: dict[str, Any]) -> dict[str, Any]:
@@ -370,8 +414,10 @@ def run_tier2_mcp_agent(
     The live agent is pointed at its own local stdio tortoise MCP server (a
     per-run ``mcp.json`` in an isolated pi agent dir) bound to that same DB
     path. The child also gets an isolated ``HOME`` with only the pi config files
-    it needs (no fleet extensions, state, credentials or sessions), and every
-    ambient hosted credential/URL is blanked from its environment.
+    it needs (provider ``settings.json``/``models.json`` and the provider
+    ``auth.json``; no fleet extensions, state, credentials or sessions), its
+    environment is built from a small allowlist plus only the provider keys,
+    and every ambient Tortoise/backend credential or address is blanked.
 
     This isolates the child from ambient Tortoise config/credentials and hosted
     tenants; it is NOT a filesystem sandbox — the child still runs as the
@@ -446,23 +492,24 @@ def run_tier2_mcp_agent(
                             "command": sys.executable,
                             "args": ["-m", "tortoise.mcp_server"],
                             "env": {
+                                **{name: "" for name in _AMBIENT_TORTOISE_VARS},
                                 "TORTOISE_DB_PATH": target_path,
-                                "TORTOISE_DB_URI": "",
-                                **{name: "" for name in _HOSTED_CREDENTIAL_VARS},
                             },
                         }
                     }
                 }
             )
             (agent_dir / "mcp.json").write_text(mcp_config)
-            env = dict(os.environ)
-            env["TORTOISE_DB_URI"] = ""
-            for name in _HOSTED_CREDENTIAL_VARS:
+            # Build the child environment from an allowlist so ambient backend
+            # credentials (Supabase/R2/DSNs/GH_TOKEN/...) are not inherited.
+            allowed_env = set(_CHILD_ENV_ALLOWLIST) | set(_PROVIDER_KEY_VARS)
+            env = {k: v for k, v in os.environ.items() if k in allowed_env}
+            for name in _AMBIENT_TORTOISE_VARS:
                 env[name] = ""
             env["TORTOISE_DB_PATH"] = target_path
             env["HOME"] = str(run_home)
             env["PI_CODING_AGENT_DIR"] = str(agent_dir)
-            env.pop("PI_MCP_SERVERS", None)
+            env["PI_CODING_AGENT_SESSION_DIR"] = str(agent_dir / "sessions")
             try:
                 proc = subprocess.Popen(
                     [*shlex.split(cmd), prompt],
