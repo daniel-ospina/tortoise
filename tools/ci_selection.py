@@ -2254,8 +2254,9 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # existed so `tests/test_13098_cypher_inventory.py` (deleted by #14948 wave 2)
              # would run on an edit to `docs/architecture/CYPHER-INVENTORY.src.md` or the
              # rendered document, and no surviving test reads either. Keeping them would pull
-             # all of `core` (~1000 files) for a diff nothing grades. The document is graded
-             # where it belongs: `cypher-diff.yml` runs `tools/cypher_inventory.py --check`.
+             # all of `core` (~1000 files) for a diff nothing grades. `#16609` retired the
+             # `cypher-diff.yml` `tools/cypher_inventory.py --check` count-pin step too
+             # (artifact measurement, per #14948), so the document is an on-demand snapshot.
              # #13436 P7 (PR #13445) review P1: the write-path-cost instrument and its
              # evidence directory are subjects of `tests/test_measure_13436_write_costs.py`
              # (`core`-registered), and every one of its pins reads one of them — the

@@ -34,8 +34,6 @@ on:
       - "tortoise/**"
       - "supabase/migrations/**"
       - "tools/cypher_diff_harness.py"
-      - "tools/cypher_inventory.py"
-      - "docs/architecture/CYPHER-INVENTORY.src.md"
       # ⛔ `tests/test_cypher_inventory_write_safety.py` is NOT a trigger: this job runs no
       # pytest step any more (`#14948` wave 2), and that file is selected by `core` in the
       # pre-merge matrix, so listing it here would fire a workflow that cannot observe it.
@@ -211,10 +209,16 @@ jobs:
       # no customer-visible defect. The renderer's DESTRUCTIVE-WRITE refusals survived, at
       # one test, in `tests/test_cypher_inventory_write_safety.py` — and they are selected
       # by `core` in the pre-merge matrix, so they no longer need this job.
-      # What is graded HERE is the tool's own verdict on the document (`--check` below),
-      # which is not a test and does not need a URI-less carve-out flag to run.
-      - name: census pins match the SOURCE (LAST of the checks — a base-drift pin must not mask the runs above)
-        run: uv run python tools/cypher_inventory.py --check
+      # ⛔ THE DOC-COUNT-PIN STEP IS RETIRED TOO (#16609). Per AGENTS.md / #14948
+      # ("Measuring the artifact is not measuring the product — delete it"), the
+      # `tools/cypher_inventory.py --check` count-pin gate was artifact measurement:
+      # it reddened on every unrelated PR that changed a query statement count and
+      # its only repair was re-cutting 25 pins in `CYPHER-INVENTORY.src.md` — the
+      # re-pin treadmill. This workflow now grades ONLY the live differential parity
+      # harness above (match run + mutated mismatch run), which measures product
+      # behaviour. `tools/cypher_inventory.py` survives as an on-demand tool and its
+      # `--render` destructive-write refusals are guarded by
+      # `tests/test_cypher_inventory_write_safety.py` (selected by `core`).
       # ⛔ BOTH TEARDOWNS ARE UNCONDITIONAL (`if: always()`), and they are the
       # LAST steps: a failed or cancelled job must not leave a container holding
       # memory on a runner host shared by every other lane (#6673). They select

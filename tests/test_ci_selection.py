@@ -26642,8 +26642,9 @@ def test_the_cypher_inventory_tool_selects_its_write_safety_guard():
     # `CYPHER-INVENTORY.md` and `tools/cypher_diff_harness.py`, and each of those needed its
     # own CORE_ALSO entry or its diff selected NO surface. No surviving test reads any of
     # them, so the entries went with the suite rather than pulling all of `core` (~879
-    # files) for a diff nothing grades. The document is still graded — by
-    # `tools/cypher_inventory.py --check`, a TOOL step in `cypher-diff.yml`.
+    # files) for a diff nothing grades. `#16609` retired the `tools/cypher_inventory.py
+    # --check` count-pin gate in `cypher-diff.yml` (artifact measurement, per #14948), so
+    # the document is now an on-demand snapshot graded by nothing in CI.
     #
     # ⛔ AND THE HARNESS IS A SEPARATE SUBJECT with its own survivor
     # (`tests/test_cypher_diff_harness_safety.py`): it was dropped from `CORE_ALSO` in this
