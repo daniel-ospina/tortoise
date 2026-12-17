@@ -57054,10 +57054,46 @@ def _relink_record_turn_texts(conn, org_id: str, tenant: str,
     linked from — the same rows ``record_read.merge_turn_payloads`` refuses.
     """
     _mark = turn_max_index if isinstance(turn_max_index, int) else None
+    # ⛔ A FAILED READ MUST NOT LEAVE THE SHARED CONNECTION POISONED. This reads
+    # on the pass's ONE connection (autocommit off — `open_record` leaves the
+    # transaction boundary to the caller), so a statement-level failure aborts
+    # the enclosing transaction (25P02) and every later session's read on that
+    # handle would fail — turning one unreadable session into a silent no-op for
+    # the rest of the org (the exact defect this slice removes). A SAVEPOINT
+    # keeps the transaction — and `open_record`'s transaction-local
+    # `statement_timeout` bound — USABLE; a plain `rollback()` would drop the
+    # bound. The `record_projection` presence-read pattern (#14002 review
+    # cycle 4, P2).
+    _savepoint = not bool(getattr(conn, "autocommit", False))
     try:
-        answer = _record_read.session_turns(
-            conn, org_id=org_id, graph_id=tenant,
-            session_id=session_id, turn_max_index=_mark)
+        if _savepoint:
+            _sp = conn.cursor()
+            try:
+                _sp.execute("SAVEPOINT relink_session_turns")
+            finally:
+                _sp.close()
+        try:
+            answer = _record_read.session_turns(
+                conn, org_id=org_id, graph_id=tenant,
+                session_id=session_id, turn_max_index=_mark)
+        except Exception:
+            if _savepoint:
+                with contextlib.suppress(Exception):
+                    _sp = conn.cursor()
+                    try:
+                        _sp.execute(
+                            "ROLLBACK TO SAVEPOINT relink_session_turns")
+                        _sp.execute("RELEASE SAVEPOINT relink_session_turns")
+                    finally:
+                        _sp.close()
+            raise
+        if _savepoint:
+            with contextlib.suppress(Exception):
+                _sp = conn.cursor()
+                try:
+                    _sp.execute("RELEASE SAVEPOINT relink_session_turns")
+                finally:
+                    _sp.close()
         turns = tuple(getattr(answer, "turns", ()) or ())
         # ⛔ A ROW ABOVE THE SESSION'S LIVE ID-SPACE END IS RESIDUE — a shorter
         # re-capture whose record delete was refused. `_shortfall` reports that

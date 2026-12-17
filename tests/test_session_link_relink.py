@@ -45,11 +45,44 @@ from tortoise import record_read as _record_read
 from tortoise import record_writer as _record_writer
 
 
-class _DummyConn:
-    """A pooled-connection stand-in: ``session_turns`` is mocked and never reads
-    it, but the helper still closes whatever ``_open_record`` returned."""
+class _DummyCursor:
+    """Models the one Postgres transaction fact the shared-connection code has
+    to respect: a statement failure ABORTS the transaction (25P02) until a
+    ROLLBACK TO SAVEPOINT — after which no statement is accepted on the handle."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql, params=None):
+        if self._conn.aborted and not sql.startswith(("ROLLBACK", "RELEASE")):
+            raise RuntimeError(
+                "current transaction is aborted, commands ignored until end "
+                "of transaction block")
+        if sql.startswith("ROLLBACK TO SAVEPOINT"):
+            self._conn.aborted = False
+        return None
 
     def close(self) -> None:
+        return None
+
+
+class _DummyConn:
+    """A pooled-connection stand-in: ``session_turns`` is mocked and never reads
+    it, but the helper still opens savepoints on it and closes whatever
+    ``_open_record`` returned (counted in ``state["conn_closes"]``)."""
+
+    autocommit = False
+
+    def __init__(self, state=None):
+        self._state = state
+        self.aborted = False
+
+    def cursor(self):
+        return _DummyCursor(self)
+
+    def close(self) -> None:
+        if self._state is not None:
+            self._state["conn_closes"] += 1
         return None
 
 
@@ -68,7 +101,8 @@ def record_only_relink(monkeypatch):
     state = {"answered": True, "mark": 0,
              "text": "[user] ship github.com/test/repo/issues/42 today",
              "org": org, "graph": graph,
-             "record_reads": 0, "holds_turns_tenants": []}
+             "record_reads": 0, "holds_turns_tenants": [],
+             "fail_sessions": set(), "conn_opens": 0, "conn_closes": 0}
 
     monkeypatch.setattr(ha, "_org_default_graph",
                         lambda org_id: (None, graph))
@@ -85,10 +119,20 @@ def record_only_relink(monkeypatch):
 
     monkeypatch.setattr(_record_writer, "record_holds_turns",
                         _fake_holds_turns)
-    monkeypatch.setattr(ha, "_open_record", lambda: _DummyConn())
+    def _open_record():
+        state["conn_opens"] += 1
+        return _DummyConn(state)
+
+    monkeypatch.setattr(ha, "_open_record", _open_record)
 
     def _fake_session_turns(conn, *, org_id, graph_id, session_id,
                             turn_max_index=None):
+        if getattr(conn, "aborted", False):
+            # A previous read failed without a savepoint: Postgres refuses
+            # every statement until ROLLBACK (25P02).
+            raise _record_read.RecordReadError(
+                "current transaction is aborted, commands ignored until end "
+                "of transaction block")
         # The read must be scoped to the resolved record tenant, or the record
         # row-level security returns zero rows (the #10000 review P0-1).
         assert (org_id, graph_id) == (state["org"], state["graph"]), (
@@ -101,6 +145,13 @@ def record_only_relink(monkeypatch):
             f"the relink must read the `:Session` turn_max_index "
             f"({state['mark']!r} for this fixture's session), got "
             f"{turn_max_index!r}")
+        if session_id in state["fail_sessions"]:
+            # A statement-level failure on the shared connection: without a
+            # savepoint the enclosing transaction is ABORTED (25P02) and every
+            # later session's read on this handle fails too.
+            conn.aborted = True
+            raise _record_read.RecordReadError(
+                f"statement failed for session {session_id}")
         state["record_reads"] += 1
         turn = _record_read.Turn(
             turn_id=f"{session_id}_t{state['mark']}",
@@ -124,15 +175,16 @@ def record_only_relink(monkeypatch):
     return org, state
 
 
-def _record_only_session(org: str, *, mark: int = 0,
+def _record_only_session(org: str, *, sid: str = "s-rec-only", mark: int = 0,
                          graph_turn0: str | None = None,
-                         graph_turn2: str | None = None):
+                         graph_turn2: str | None = None,
+                         create_object: bool = True):
     """A fresh graph holding ONE ``record_only`` session: a ``:Session`` node
     with ``turn_max_index=mark`` (inclusive end) and, by default, NO turn
     ``:Point`` — plus the WorkItem Object the index minted.
 
     With ``graph_turn0`` / ``graph_turn2`` the session ALSO carries a graph turn
-    ``:Point`` ``s-rec-only_t0`` / ``s-rec-only_t2`` holding that text: the
+    ``:Point`` ``{sid}_t0`` / ``{sid}_t2`` holding that text: the
     SPLIT-store shape (some turns in the graph, the rest in the record) and,
     for ``t2`` above the mark, a GRAPH-SIDE residue row.
 
@@ -141,17 +193,20 @@ def _record_only_session(org: str, *, mark: int = 0,
     sdk = ha._make_sdk(namespace=org)
     proj = sdk._get_proj()
     proj.g.query(
-        "MERGE (s:Session {id: 's-rec-only'}) "
+        "MERGE (s:Session {id: $sid}) "
         "SET s.turn_max_index = $mark "
         "FOREACH (_ IN CASE WHEN $t0 IS NULL THEN [] ELSE [1] END | "
-        "  MERGE (s)-[:CONTAINS]->(p0:Point {id: 's-rec-only_t0'}) "
+        "  MERGE (s)-[:CONTAINS]->(p0:Point {id: $t0_id}) "
         "  SET p0.pointKind = 'event', p0.content = $t0) "
         "FOREACH (_ IN CASE WHEN $t2 IS NULL THEN [] ELSE [1] END | "
-        "  MERGE (s)-[:CONTAINS]->(p2:Point {id: 's-rec-only_t2'}) "
+        "  MERGE (s)-[:CONTAINS]->(p2:Point {id: $t2_id}) "
         "  SET p2.pointKind = 'event', p2.content = $t2)",
-        params={"mark": mark, "t0": graph_turn0, "t2": graph_turn2})
+        params={"sid": sid, "mark": mark, "t0": graph_turn0,
+                "t2": graph_turn2,
+                "t0_id": f"{sid}_t0", "t2_id": f"{sid}_t2"})
     # The index lands → the WorkItem Object materializes.
-    sdk._create_object("test/repo#42", objectKind="pm:issue")
+    if create_object:
+        sdk._create_object("test/repo#42", objectKind="pm:issue")
     return sdk, proj
 
 
@@ -354,5 +409,69 @@ def test_record_text_supersedes_a_stale_graph_turn(record_only_relink):
         assert linked == ["test/repo#77"], (
             "the record's text for a shared turn id supersedes the stale graph "
             f"turn (test/repo#42); linked={linked}")
+    finally:
+        _teardown(sdk, org)
+
+
+def test_a_failed_record_read_does_not_poison_the_rest_of_the_pass(
+        record_only_relink):
+    """The pass reads every session on ONE shared connection (autocommit off).
+    A statement-level failure on one session's read aborts the enclosing
+    transaction (25P02) unless it runs under a SAVEPOINT — so without the
+    recovery, every later session's read on that handle fails and the remaining
+    record-only sessions are silently skipped (the exact no-op this slice
+    removes).
+
+    Mutation that reddens this: dropping the SAVEPOINT / ROLLBACK TO SAVEPOINT
+    around `session_turns` (or rolling back with `conn.rollback()`, which drops
+    `open_record`'s transaction-local statement_timeout bound) — the second
+    session's record turn (test/repo#42) then never links."""
+    org, state = record_only_relink
+    state["mark"] = 0
+    state["text"] = "[user] ship github.com/test/repo/issues/42 today"
+    state["fail_sessions"] = {"s-fail"}
+    sdk, proj = _record_only_session(org, sid="s-fail")
+    sdk_ok, _ = _record_only_session(org, sid="s-ok", create_object=False)
+    try:
+        sdk_ok.close()
+        ha._relink_sessions_after_index(org)
+
+        linked = sorted(row[0] for row in proj.g.ro_query(
+            "MATCH (s:Session {id: 's-ok'})-[:aboutObject]->(o:Object) "
+            "RETURN o.name").result_set)
+        assert linked == ["test/repo#42"], (
+            "a failed record read for one session must not poison the shared "
+            "connection — the second record-only session must still relink; "
+            f"linked={linked}")
+        assert state["conn_opens"] == 1, "one connection for the whole pass"
+        assert state["conn_closes"] == 1, "the shared connection must close"
+    finally:
+        _teardown(sdk, org)
+
+
+def test_unopenable_record_degrades_to_the_graph_turn_points(
+        record_only_relink, monkeypatch):
+    """A record connect failure is paid ONCE for the pass and does not abort
+    it: the graph-resident sessions are still relinked from their graph turn
+    Points, and nothing escapes the pass."""
+    org, state = record_only_relink
+    state["mark"] = 0
+    sdk, proj = _record_only_session(
+        org, mark=0,
+        graph_turn0="[user] ship github.com/test/repo/issues/42 today")
+    try:
+        def _boom():
+            raise RuntimeError("record is down")
+        monkeypatch.setattr(ha, "_open_record", _boom)
+
+        ha._relink_sessions_after_index(org)
+
+        assert state["record_reads"] == 0
+        linked = [row[0] for row in proj.g.ro_query(
+            "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
+            "RETURN o.name").result_set]
+        assert linked == ["test/repo#42"], (
+            "with the record connect refused, the graph-resident turn must "
+            f"still relink; linked={linked}")
     finally:
         _teardown(sdk, org)
