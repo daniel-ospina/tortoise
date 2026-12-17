@@ -68,21 +68,26 @@ class _DummyCursor:
 
 class _DummyConn:
     """A pooled-connection stand-in: ``session_turns`` is mocked and never reads
-    it, but the helper still opens savepoints on it and closes whatever
-    ``_open_record`` returned (counted in ``state["conn_closes"]``)."""
+    it, but the helper still opens savepoints on it and rolls back/closes
+    whatever ``_open_record`` returned (tracked in ``state["open_conns"]``)."""
 
     autocommit = False
 
     def __init__(self, state=None):
         self._state = state
         self.aborted = False
+        if state is not None:
+            state["open_conns"].add(self)
 
     def cursor(self):
         return _DummyCursor(self)
 
+    def rollback(self) -> None:
+        self.aborted = False
+
     def close(self) -> None:
         if self._state is not None:
-            self._state["conn_closes"] += 1
+            self._state["open_conns"].discard(self)
         return None
 
 
@@ -102,7 +107,7 @@ def record_only_relink(monkeypatch, tmp_path):
              "text": "[user] ship github.com/test/repo/issues/42 today",
              "org": org, "graph": graph,
              "fail_calls": set(), "calls": 0,
-             "conn_opens": 0, "conn_closes": 0}
+             "open_conns": set()}
 
     # The record can hold turns only when the SDK this pass builds carries a
     # journal (`TORTOISE_EVENT_LOG_BASE_DIR` → `_event_log_path`). Without it
@@ -129,7 +134,6 @@ def record_only_relink(monkeypatch, tmp_path):
     monkeypatch.setattr(_record_writer, "record_holds_turns",
                         _fake_holds_turns)
     def _open_record():
-        state["conn_opens"] += 1
         return _DummyConn(state)
 
     monkeypatch.setattr(ha, "_open_record", _open_record)
@@ -184,6 +188,7 @@ def record_only_relink(monkeypatch, tmp_path):
 def _record_only_session(org: str, *, sid: str = "s-rec-only", mark: int = 0,
                          graph_turn0: str | None = None,
                          graph_turn2: str | None = None,
+                         turn0_id: str | None = None,
                          create_object: bool = True):
     """A fresh graph holding ONE ``record_only`` session: a ``:Session`` node
     with ``turn_max_index=mark`` (inclusive end) and, by default, NO turn
@@ -209,7 +214,7 @@ def _record_only_session(org: str, *, sid: str = "s-rec-only", mark: int = 0,
         "  SET p2.pointKind = 'event', p2.content = $t2)",
         params={"sid": sid, "mark": mark, "t0": graph_turn0,
                 "t2": graph_turn2,
-                "t0_id": f"{sid}_t0", "t2_id": f"{sid}_t2"})
+                "t0_id": turn0_id or f"{sid}_t0", "t2_id": f"{sid}_t2"})
     # The index lands → the WorkItem Object materializes.
     if create_object:
         sdk._create_object("test/repo#42", objectKind="pm:issue")
@@ -228,13 +233,29 @@ def _teardown(sdk, org: str) -> None:
             drop.close()
 
 
-def test_a_turn_id_with_an_unparseable_index_is_kept():
+def test_a_turn_id_with_an_unparseable_index_is_kept(record_only_relink):
     """A graph turn id whose `_tN` suffix cannot be parsed as an int (a digit
-    run past CPython's 4300-digit conversion limit) is KEPT, as the helper
-    documents — it must not raise a bare ValueError and abort the pass."""
-    assert ha._turn_id_above(f"s-rec-only_t{'9' * 5000}", 0) is False
-    assert ha._turn_id_above("s-rec-only_t2", 0) is True
-    assert ha._turn_id_above("s-rec-only_t0", 0) is False
+    run past CPython's 4300-digit conversion limit) is KEPT and the session
+    still relinks from it — it must not raise a bare ValueError and abort the
+    pass. The record carries no reference, so only the kept graph turn can link."""
+    org, state = record_only_relink
+    state["mark"] = 0
+    state["text"] = "[user] no reference in the record turn"
+    sdk, proj = _record_only_session(
+        org, sid="s-bad-id", mark=0,
+        graph_turn0="[user] ship github.com/test/repo/issues/42 today",
+        turn0_id="s-bad-id_t" + "9" * 5000)
+    try:
+        ha._relink_sessions_after_index(org)
+
+        edges = proj.g.ro_query(
+            "MATCH (s:Session {id: 's-bad-id'})-[:aboutObject]->(o:Object) "
+            "RETURN o.id").result_set
+        assert edges, (
+            "the unparseable turn id must be KEPT and its Object linked — a "
+            "bare ValueError aborts the whole pass and leaves no edge")
+    finally:
+        _teardown(sdk, org)
 
 
 def test_record_only_session_relinks_aboutobject_without_inflating(
@@ -452,8 +473,8 @@ def test_a_failed_record_read_does_not_poison_the_rest_of_the_pass(
             "one session's read failed mid-pass; the OTHER record-only "
             "session must still relink — without the savepoint recovery "
             f"neither does; linked={linked}")
-        assert state["conn_opens"] == 1, "one connection for the whole pass"
-        assert state["conn_closes"] == 1, "the shared connection must close"
+        assert not state["open_conns"], (
+            "the shared record connection must be closed (no leaked handle)")
     finally:
         _teardown(sdk, org)
 

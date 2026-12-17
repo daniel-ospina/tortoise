@@ -56949,20 +56949,20 @@ def _relink_sessions_after_index(org_id: str) -> None:
 
         # Opened HERE — after both graph reads — and closed before the
         # graph-linking loop, so no exception path can leak it.
-        # ⛔ READ ALL RECORD TURNS BEFORE THE GRAPH-LINKING LOOP, THEN CLOSE.
-        # The connection is borrowed in a transaction (`open_record` leaves
-        # autocommit off and sets a transaction-local statement_timeout), and
-        # `_default_connect` bounds idle-in-transaction at 60 s. Interleaving
+        # ⛔ READ ALL RECORD TURNS BEFORE THE GRAPH-LINKING LOOP, THEN ROLL BACK
+        # AND CLOSE. The connection is borrowed in a transaction (`open_record`
+        # leaves autocommit off and sets a transaction-local statement_timeout),
+        # and `_default_connect` bounds idle-in-transaction at 60 s. Interleaving
         # one read with each session's unbounded graph linking leaves the handle
         # idle in transaction while the linker runs, so a slow session would let
         # the server terminate the backend and turn every remaining session's
         # record read into an empty answer. Finishing the reads first means no
         # later read in this pass uses the handle, so a slow session can no
         # longer poison the remaining record reads. ⛔ `close()` on the pooled
-        # handle PARKS the transaction rather than rolling it back
-        # (`_park_connection` deliberately does not roll back — `#9558`), so
-        # the parked transaction's locks end at the server's 60 s idle timeout
-        # or the next borrower's `_reset_parked_transaction`, not at `close()`.
+        # handle only PARKS the transaction (`_park_connection` deliberately
+        # does not roll back — `#9558`), so the pass rolls back explicitly —
+        # ONE round trip per indexing pass, not per read borrow — to end the
+        # transaction and its AccessShareLocks before any graph work.
         _record_turns_by_session: dict[str, list[tuple[str, str]]] = {}
         _record_conn = None
         if _record_armed:
@@ -56980,6 +56980,11 @@ def _relink_sessions_after_index(org_id: str) -> None:
                             _relink_record_turn_texts(
                                 _record_conn, *_record_tenant_pair, sid, mark))
                 finally:
+                    # `_PooledConnection.close()` only parks the handle; the
+                    # read transaction (and its AccessShareLocks) ends at an
+                    # explicit rollback, not at release (#9558).
+                    with contextlib.suppress(Exception):
+                        _record_conn.rollback()
                     with contextlib.suppress(Exception):
                         _record_conn.close()
 
