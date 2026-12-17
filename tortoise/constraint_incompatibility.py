@@ -2181,13 +2181,13 @@ _COUNT = re.compile(
 #: Non-person collocations where bare `head` / `heads` denotes a site,
 #: comparison, livestock, produce, or document rather than people (#14936).
 _NON_PERSON_HEAD_AFTER = re.compile(
-    r"^(?:[ \t\-\u2013\u2014]+to[ \t\-\u2013\u2014]+head\b"
-    r"|[ \t]+up\b"
+    r"^(?:(?:[^\S\r\n]|[\-\u2013\u2014])+to(?:[^\S\r\n]|[\-\u2013\u2014])+head\b"
+    r"|[^\S\r\n]+up\b"
     r"|[\-\u2013\u2014](?:up|on)\b"
     # `head on collisions` — keep `heads on site` (people) allowed.
-    r"|[ \t]+on[ \t]+(?:collisions?|crashes?|crash|impacts?|attacks?|approaches?|views?|competitions?|matches?|tests?|encounters?|races?)\b"
-    r"|(?:[ \t]+|[\-\u2013\u2014])(?:offices?|quarters?|lights?|lines?|sets?|phones?|aches?|winds?|way|starts?|counts?|room|first)\b"
-    r"|[ \t]+of[ \t]+(?:terms|agreements?|state|households?|cattle|livestock|sheep|poultry|chickens?|pork|beef|fish|grain|corn|wheat|hay|produce|fruit|flowers|trees?|lettuce|garlic|broccoli|cabbage|beer|foam)\b)",
+    r"|[^\S\r\n]+on[^\S\r\n]+(?:collisions?|crashes?|crash|impacts?|attacks?|approaches?|views?|competitions?|matches?|tests?|encounters?|races?)\b"
+    r"|(?:[^\S\r\n]+|[\-\u2013\u2014])(?:offices?|quarters?|lights?|lines?|sets?|phones?|aches?|winds?|way|starts?|counts?|room|first)\b"
+    r"|[^\S\r\n]+of[^\S\r\n]+(?:terms|agreements?|state|households?|cattle|livestock|sheep|poultry|chickens?|pork|beef|fish|grain|corn|wheat|hay|produce|fruit|flowers|trees?|lettuce|garlic|broccoli|cabbage|beer|foam)\b)",
     re.IGNORECASE,
 )
 
@@ -2195,7 +2195,7 @@ _NON_PERSON_HEAD_AFTER = re.compile(
 #: `staff member`, `employee`, or `engineer` (`25 staff seats`, `25 engineer hours`,
 #: `1 employee laptop`, `25 staff member laptops`).
 _NON_PERSON_COUNT_AFTER = re.compile(
-    r"^(?:[ \t]+|[\-\u2013\u2014])(?:"
+    r"^(?:['\u2019]s?)?(?:[^\S\r\n]+|[\-\u2013\u2014])(?:"
     r"seats?|hours?|days?|slots?|ftes?|people|person|"
     r"laptops?|accounts?|badges?|desks?|devices?|passes?|keys?|licen[cs]es?|"
     r"rooms?|offices?|emails?|records?|reports?|profiles?|machines?|workstations?|phones?|"

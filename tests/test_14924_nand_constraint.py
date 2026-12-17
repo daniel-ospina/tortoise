@@ -7637,6 +7637,9 @@ class TestPersonUnitSpellingsAndRanges14936:
             "We need 25 staff-member seats for the Acme licence.",
             "We need 25 head on collisions with the Acme licence.",
             "The legal team signed 25 heads up alerts for the Acme licence.",
+            "Acme ordered 25 employees' laptops for the Acme licence rollout.",
+            "The Acme licence team logged 25 staff's training days.",
+            "The Acme licence covers 25 staff\u00a0seats.",
         ):
             assert extract_quantities(non_person) == [], non_person
 
