@@ -398,7 +398,7 @@ class EphemeralCache:
                 self._remove_entry_locked(key)
                 self._oversized_skips += 1
                 return False
-            _, evicted = self._entries.pop(victim_key)
+            evicted: _CacheEntry = self._entries.pop(victim_key)
             self._current_bytes = max(0, self._current_bytes - evicted.size_bytes)
             self._evictions += 1
         return True

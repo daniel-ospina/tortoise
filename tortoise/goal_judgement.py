@@ -18,7 +18,8 @@ are on #7860, which is where a reader without that branch should look (§5 is th
 "declared decision, engine-owned effect" ruling):
 
 * **the decision is DECLARED** — :data:`DECISION_TABLE` is a finite, total table
-  of the (comparison, dwell, previous state) cases and the state each yields.
+  of the (unit/freshness gates, comparison, dwell, previous state) cases and the
+  state/reason each yields.
   It is enumerable and reviewable, and ``test_11822_goal_judgement.py`` proves it
   is COMPLETE (exactly one row matches every cell of the input product) — a
   hardcoded ``if`` comparator's *missing* case is invisible, which is why §5
@@ -814,6 +815,8 @@ class _Inputs:
     candidate: str | None     # 'met' | 'unmet' when comparable, else None
     previous: str             # the state the last judgement reached
     dwell_satisfied: bool     # enough consecutive agreeing readings to FLIP
+    unit_compatible: bool = True  # reading unit may be compared to target unit
+    fresh: bool = True         # reading is within the target's freshness window
 
 
 @dataclass(frozen=True)
@@ -827,10 +830,19 @@ class _Row:
 #:
 #: | # | reading        | candidate vs previous | dwell       | state    | flipped |
 #: |---|----------------|-----------------------|-------------|----------|---------|
+#: | 0a| unit conflict  | —                     | —           | unknown  | no      |
+#: | 0b| stale reading  | —                     | —           | unknown  | no      |
 #: | 1 | unavailable    | —                     | —           | unknown  | no      |
 #: | 2 | comparable     | equal                 | — (no flip) | candidate| no      |
 #: | 3 | comparable     | differs               | satisfied   | candidate| YES     |
 #: | 4 | comparable     | differs               | not satisfied| previous| no     |
+#:
+#: Rows 0a/0b (#16631) are the two fail-closed gates the judgement applies
+#: before any comparison: a reading whose unit conflicts with the target's
+#: declared unit yields ``unit_mismatch``; a reading older than the target's
+#: freshness window (or with no parseable timestamp) yields ``stale_reading``.
+#: They are rows IN the table — not early returns — so the product proof covers
+#: them and their precedence (unit conflict wins over staleness) is declared.
 #:
 #: Row 1 covers "no usable reading" — which includes the malformed cell where a
 #: caller claims a comparison without a candidate (``comparable`` true,
@@ -847,25 +859,39 @@ class _Row:
 #: matches each cell, so an unhandled combination cannot hide.
 DECISION_TABLE: tuple[_Row, ...] = (
     _Row(
+        REASON_UNIT_MISMATCH,
+        lambda i: not i.unit_compatible,
+        lambda i: ("unknown", False),
+    ),
+    _Row(
+        REASON_STALE_READING,
+        lambda i: i.unit_compatible and not i.fresh,
+        lambda i: ("unknown", False),
+    ),
+    _Row(
         _ROW_UNREADABLE,
-        lambda i: (not i.comparable) or i.candidate is None,
+        lambda i: i.unit_compatible and i.fresh
+        and ((not i.comparable) or i.candidate is None),
         lambda i: ("unknown", False),
     ),
     _Row(
         _ROW_UNCHANGED,
-        lambda i: i.comparable and i.candidate is not None
+        lambda i: i.unit_compatible and i.fresh
+        and i.comparable and i.candidate is not None
         and i.candidate == i.previous,
         lambda i: (i.candidate, False),
     ),
     _Row(
         _ROW_FLIP,
-        lambda i: i.comparable and i.candidate is not None
+        lambda i: i.unit_compatible and i.fresh
+        and i.comparable and i.candidate is not None
         and i.candidate != i.previous and i.dwell_satisfied,
         lambda i: (i.candidate, True),
     ),
     _Row(
         _ROW_DWELL,
-        lambda i: i.comparable and i.candidate is not None
+        lambda i: i.unit_compatible and i.fresh
+        and i.comparable and i.candidate is not None
         and i.candidate != i.previous and not i.dwell_satisfied,
         lambda i: (i.previous, False),
     ),
@@ -940,50 +966,39 @@ def compare(
 
     latest = readings[0] if readings else None
     candidate: str | None
+    unit_ok = True
+    fresh = True
     if latest is None or not latest.available:
         comparable, candidate = False, None
         dwell_ok = False
     else:
-        if not units_compatible(latest.unit, target.unit):
-            return Judgement(
-                state="unknown",
-                reason=REASON_UNIT_MISMATCH,
-                reading=latest,
-                target=target,
-                comparison=None,
-                dwell_satisfied=False,
-                flipped=False,
-                previous_state=previous_state,
+        unit_ok = units_compatible(latest.unit, target.unit)
+        if effective_max_age is not None:
+            fresh = not is_reading_stale(latest, effective_max_age, now=now_epoch)
+        if not unit_ok or not fresh:
+            # Declared rows 0a/0b of DECISION_TABLE decide these, in order:
+            # the table owns the precedence (unit conflict before staleness).
+            comparable, candidate = False, None
+            dwell_ok = False
+        else:
+            comparable = True
+            candidate = (
+                "met"
+                if compare_values(latest.value, target.comparator, target.threshold)
+                else "unmet"
             )
-        if effective_max_age is not None and is_reading_stale(
-            latest, effective_max_age, now=now_epoch
-        ):
-            return Judgement(
-                state="unknown",
-                reason=REASON_STALE_READING,
-                reading=latest,
-                target=target,
-                comparison=None,
-                dwell_satisfied=False,
-                flipped=False,
-                previous_state=previous_state,
+            dwell_ok = _dwell_satisfied(
+                readings, target, candidate,
+                max_age_s=effective_max_age, now_epoch=now_epoch,
             )
-        comparable = True
-        candidate = (
-            "met"
-            if compare_values(latest.value, target.comparator, target.threshold)
-            else "unmet"
-        )
-        dwell_ok = _dwell_satisfied(
-            readings, target, candidate,
-            max_age_s=effective_max_age, now_epoch=now_epoch,
-        )
 
     inputs = _Inputs(
         comparable=comparable,
         candidate=candidate,
         previous=previous_state,
         dwell_satisfied=dwell_ok,
+        unit_compatible=unit_ok,
+        fresh=fresh,
     )
     matches = [row for row in DECISION_TABLE if row.applies(inputs)]
     if len(matches) != 1:  # pragma: no cover - completeness is tested
@@ -2338,6 +2353,13 @@ def record_judgement(
         "goalId": goal_id,
         "evaluatedAt": evaluated_at or datetime.now(UTC).isoformat(),
     }
+    # #16631: the bar also carries an optional unit pin and freshness window;
+    # copy them onto the claim so a later target revision of either is
+    # detectable by `derived_invalidation._drift` (the #11926 contract).
+    if normalize_unit(target.unit) is not None:
+        props["unit"] = normalize_unit(target.unit)
+    if target.max_age_s is not None:
+        props["maxAgeSeconds"] = float(target.max_age_s)
     if indicator_id:
         props["indicatorId"] = indicator_id
     if target.target_id:

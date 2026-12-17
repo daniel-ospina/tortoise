@@ -1965,12 +1965,23 @@ def _event_canonical(e: Any) -> dict:
     slots = _slots_canonical(_f(e, "slots"))
     if slots:
         out["slots"] = slots
+    # #16631: mirror the `CommitEvent` validators on the plain-dict path so a
+    # valid payload hashes identically whether hashed from a model or a raw
+    # dict: `1` and `1.0` are the same value, and a padded/blank unit is the
+    # trimmed/omitted unit. Without this a payload carrying `value=1` or
+    # `unit=" ms "` got one client_commit_id from the client and another from
+    # the server's validated model, and was refused 422 commit_id_mismatch.
     val = _f(e, "value", None)
     if val is not None:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            val = float(val)
         out["value"] = val
     unit = _f(e, "unit", None)
     if unit is not None:
-        out["unit"] = unit
+        if isinstance(unit, str):
+            unit = unit.strip() or None
+        if unit is not None:
+            out["unit"] = unit
     return out
 
 

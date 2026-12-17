@@ -126,6 +126,11 @@ def test_goal_judgement_unit_compatibility_and_freshness_guards(tmp_path):
     fresh_j = compare([fresh], ms_target, max_age_s=600.0, now=now)
     assert (fresh_j.state, fresh_j.comparison) == ("met", True)
 
+    # Declared precedence: unit conflict wins over staleness (table rows 0a/0b)
+    both_bad = compare([stale], Target(comparator="<=", threshold=200.0, unit="s"),
+                       max_age_s=600.0, now=now)
+    assert (both_bad.state, both_bad.reason) == ("unknown", REASON_UNIT_MISMATCH)
+
     # Dwell cannot flip using a stale older reading
     dwell_stale = compare([
         Reading(value=250.0, reading_id="r-f", unit="ms", started_at="2026-12-17T11:55:00Z"),
@@ -291,6 +296,47 @@ def test_reading_schema_and_rebuild_all_provenance_parity(tmp_path):
     assert compute_client_commit_id("sess-1", [], [], [], "", "", [m_ev]) != (
         compute_client_commit_id("sess-1", [], [], [], "", "", [plain_ev])
     )
+
+    # Plain-dict hashing mirrors the validators: int value -> float, padded or
+    # blank unit -> trimmed/omitted, so client and server agree on the id.
+    m_dict = {
+        "id": m_ev.id,
+        "eventKind": m_ev.eventKind,
+        "content": m_ev.content,
+        "about_entities": [],
+        "value": 142.5,
+        "unit": " ms ",
+    }
+    assert compute_client_commit_id("sess-1", [], [], [], "", "", [m_dict]) == (
+        compute_client_commit_id("sess-1", [], [], [], "", "", [m_ev])
+    )
+    int_ev = CommitEvent(
+        id="ev_" + "7" * 32,
+        eventKind="measurement",
+        content="integer value, blank unit",
+        source_ref="metrics.json",
+        value=1,
+        unit="   ",
+    )
+    assert int_ev.value == 1.0 and int_ev.unit is None
+    int_dict = {
+        "id": int_ev.id,
+        "eventKind": int_ev.eventKind,
+        "content": int_ev.content,
+        "about_entities": [],
+        "value": 1,
+        "unit": "   ",
+    }
+    int_dict_clean = {
+        "id": int_ev.id,
+        "eventKind": int_ev.eventKind,
+        "content": int_ev.content,
+        "about_entities": [],
+        "value": 1.0,
+    }
+    assert compute_client_commit_id("sess-1", [], [], [], "", "", [int_ev]) == (
+        compute_client_commit_id("sess-1", [], [], [], "", "", [int_dict])
+    ) == compute_client_commit_id("sess-1", [], [], [], "", "", [int_dict_clean])
 
     # Graph live == rebuild_all parity for measurement + decisionReading provenance
     sdk = TortoiseSDK(
@@ -719,3 +765,205 @@ def test_ephemeral_cache_sizes_non_traversed_and_re_measures_mutations():
     assert cache.get(key2) is payload2
     assert cache.current_bytes > bytes_before
     assert cache.current_bytes <= cache.max_bytes
+
+
+# ── 6. Claim bar revision (unit / max_age_s) & hosted commit persistence ─────
+
+
+def test_claim_records_bar_unit_and_max_age_and_revision_retires(tmp_path):
+    """unit/max_age_s copied onto the claim and compared by derived invalidation."""
+    from tortoise.derived_invalidation import invalidate_stale, verdicts
+    from tortoise.projection.entities import _EntityHandlers
+
+    assert {"unit", "maxAgeSeconds"} <= _EntityHandlers._POINT_DECLARED_PROPS
+
+    def _make_world(sdk, tag: str):
+        indicator = sdk._create_object(f"p95 latency [{tag}]", objectKind="workflow")
+        target = sdk._create_object(
+            f"Latency <= 200ms [{tag}]",
+            objectKind="target",
+            comparator="<=",
+            threshold=200.0,
+            dwell=1,
+            unit="ms",
+            maxAgeSeconds=3600,
+        )
+        goal = sdk._create_object(f"API fast [{tag}]", objectKind="goal", goalState="active")
+        sdk._create_event(
+            f"Reading [{tag}]",
+            "measurement",
+            value=150.0,
+            unit="ms",
+            startedAt="2026-12-17T11:50:00Z",
+            aboutObject=indicator["id"],
+        )
+        made = judge_and_record(
+            sdk,
+            goal_id=goal["id"],
+            indicator_id=indicator["id"],
+            target=Target.from_node(target),
+            now="2026-12-17T12:00:00Z",
+        )
+        assert made["written"] is True
+        return indicator, target, goal, made
+
+    sdk = TortoiseSDK(
+        str(tmp_path / "bar-rev.db"),
+        event_log_path=str(tmp_path / "bar-rev.jsonl"),
+    )
+    try:
+        # Unit revision: the derived claim records the bar's unit, a normalized
+        # re-spelling is NOT drift, and a real change retires the claim.
+        _indicator, target, goal, made = _make_world(sdk, "unit")
+        claim = sdk.get_entity(made["point_id"])
+        assert claim["unit"] == "ms"
+        assert claim["maxAgeSeconds"] == 3600.0
+        assert verdicts(sdk, goal_id=goal["id"])[0].invalidation is None
+
+        sdk.update_knowledge(target["id"], unit=" MS ")
+        assert verdicts(sdk, goal_id=goal["id"])[0].invalidation is None
+
+        sdk.update_knowledge(target["id"], unit="s")
+        v = verdicts(sdk, goal_id=goal["id"])[0]
+        assert v.invalidation is not None
+        assert v.invalidation.reason == "target-revised"
+        assert "unit" in v.invalidation.detail
+        report = invalidate_stale(sdk, goal_id=goal["id"])
+        assert report["counts"]["retired"] == 1
+        assert sdk.get_entity(made["point_id"])["status"] == "retracted"
+
+        # Freshness-window revision: tightening maxAgeSeconds retires the claim
+        # derived under the looser window.
+        _indicator2, target2, goal2, made2 = _make_world(sdk, "fresh")
+        assert sdk.get_entity(made2["point_id"])["maxAgeSeconds"] == 3600.0
+        sdk.update_knowledge(target2["id"], maxAgeSeconds=60)
+        v2 = verdicts(sdk, goal_id=goal2["id"])[0]
+        assert v2.invalidation is not None
+        assert v2.invalidation.reason == "target-revised"
+        assert "max_age_s" in v2.invalidation.detail
+    finally:
+        sdk.close()
+
+
+def test_inline_source_kind_carried_through_rebuild_and_refusal_arm(tmp_path, monkeypatch):
+    """Approved inline sourceKind survives rebuild; unapproved is not carried into EventRecorded."""
+    sdk = TortoiseSDK(
+        str(tmp_path / "source-kind.db"),
+        event_log_path=str(tmp_path / "source-kind.jsonl"),
+    )
+    try:
+        approved_url = "https://metrics.example.test/github/issue/42"
+        created = sdk.create_entity(
+            type="event",
+            name="Issue 42 reading",
+            eventKind="measurement",
+            value=97.0,
+            unit="ms",
+            startedAt="2026-12-17T10:00:00Z",
+            source={"url": approved_url, "sourceKind": "github_issue"},
+        )
+        eid = created["node"]["eventId"]
+
+        def _links(event_id: str):
+            rows = sdk._get_proj().g.ro_query(
+                "MATCH (s:Source)-[:references]->(e:Event) "
+                "WHERE e.id = $eid OR e.eventId = $eid "
+                "RETURN s.url, s.sourceKind",
+                params={"eid": event_id},
+            ).result_set
+            return [tuple(r) for r in rows]
+
+        assert _links(eid) == [(approved_url, "github_issue")]
+        sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert _links(eid) == [(approved_url, "github_issue")]
+
+        # Unapproved sourceKind: not propagated onto EventRecorded (and the live
+        # wire refuses it), so no Source link exists before OR after rebuild.
+        real_refuse = sdk._refuse_unapproved_kind
+
+        def _refuse_blocked(prop, kind):
+            if kind == "blocked:kind":
+                raise ValueError("unapproved pack kind")
+            return real_refuse(prop, kind)
+
+        monkeypatch.setattr(sdk, "_refuse_unapproved_kind", _refuse_blocked)
+        bad_url = "https://metrics.example.test/unapproved/1"
+        bad = sdk.create_entity(
+            type="event",
+            name="Unapproved kind reading",
+            eventKind="occurrence",
+            value=1.0,
+            unit="ms",
+            startedAt="2026-12-17T10:00:00Z",
+            source={"url": bad_url, "sourceKind": "blocked:kind"},
+        )
+        bad_eid = bad["node"]["eventId"]
+        assert _links(bad_eid) == []
+        sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert _links(bad_eid) == []
+    finally:
+        sdk.close()
+
+
+def test_hosted_commit_persists_reading_value_and_unit(tmp_path):
+    """`_execute_commit_writes` persists typed value/unit on the Event node."""
+    from tortoise.commit_schema import (
+        GraphState,
+        compute_client_commit_id,
+        plan_commit,
+        validate_payload_dict,
+    )
+    from tortoise.hosted_api import _execute_commit_writes
+
+    ev_id = "ev_" + "a" * 32
+    event = {
+        "id": ev_id,
+        "eventKind": "occurrence",
+        "content": "p95 latency = 142.5 ms",
+        "source_ref": "metrics.json",
+        "value": 142.5,
+        "unit": "ms",
+        "about_entities": [],
+    }
+    raw = {
+        "schema_version": "1",
+        "session_id": "s-16631-commit",
+        "client_commit_id": "",
+        "captured_at": "2026-12-17T10:00:00Z",
+        "extractor": {"version": "value@1.0.0+abc+def", "mode": "byok",
+                      "calibration_version": "v3"},
+        "summary": "typed reading commit",
+        "story_arc": "",
+        "entities": [],
+        "points": [],
+        "events": [event],
+        "operators": [],
+        "telemetry": {
+            "extractor": {"version": "value@1.0.0+abc+def", "mode": "byok"},
+            "model": {"provider": "anthropic", "id": "m", "cfg_hash": "h"},
+            "counts": {"kept": 1, "candidate": 1, "segment": 1,
+                       "window": 1, "empty_windows": 0},
+            "keep_ratio": 1.0, "dedup_hits": 0,
+        },
+    }
+    raw["client_commit_id"] = compute_client_commit_id(
+        raw["session_id"], raw["points"], raw["entities"], raw["operators"],
+        raw["summary"], raw["story_arc"], raw["events"], [],
+    )
+    result, payload = validate_payload_dict(raw)
+    assert result.ok, result.errors
+    plan = plan_commit(payload, GraphState(), record=None)
+
+    sdk = TortoiseSDK(
+        str(tmp_path / "commit.db"),
+        event_log_path=str(tmp_path / "commit.jsonl"),
+    )
+    try:
+        _execute_commit_writes(sdk, payload, plan)
+        rows = sdk._get_proj().g.query(
+            "MATCH (e:Event {id:$eid}) RETURN e.value, e.unit",
+            params={"eid": ev_id},
+        ).result_set
+        assert rows and rows[0][0] == pytest.approx(142.5) and rows[0][1] == "ms"
+    finally:
+        sdk.close()
