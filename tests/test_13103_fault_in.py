@@ -774,3 +774,213 @@ def test_a_query_less_full_scan_does_not_get_an_fts_entry_from_the_record_leg(
         f"the full scan asked no text leg, so there is nothing to decline: {trace}")
     assert declared_degraded_read(trace) is None, (
         "a correct structural-only read must not be declared degraded")
+
+
+def test_fault_in_lexical_explain_runs_under_rls_read_door_not_owner(monkeypatch):
+    """#16597: `tools/fault_in_13103._measure_index` must EXPLAIN as the RLS role.
+
+    Planning on `seed_dsn` (the table owner) bypasses RLS and hides Postgres's
+    non-LEAKPROOF pushdown barrier (`to_tsvector`, `@@`, `props->>'_aliasText'`),
+    so `_measure_index` must keep DDL on `seed_dsn`, close it, and run
+    `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` through `open_record(record_dsn)`
+    + `scope_connection(conn, org_id)`, reporting the role, RLS posture, and
+    whether `point_text_fts_15708` was actually scanned vs a fallback.
+    """
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    from tools import fault_in_13103 as fi
+    from tortoise import record_projection, record_serve, record_writer
+
+    owner_dsn = "postgresql://postgres:pw@127.0.0.1:5432/tortoise"
+    app_dsn = "postgresql://tortoise_record_app:pw@127.0.0.1:5432/tortoise"
+    scope = SimpleNamespace(org_id="org1", graph_id="g1")
+
+    owner_sql: list[str] = []
+    owner_dsns: list[str] = []
+    owner_closed: list[bool] = []
+
+    class _OwnerCur:
+        def execute(self, sql, params=None):
+            owner_sql.append(sql)
+
+        def close(self):
+            pass
+
+    class _OwnerConn:
+        autocommit = False
+
+        def cursor(self):
+            return _OwnerCur()
+
+        def close(self):
+            owner_closed.append(True)
+
+    fake_pg = ModuleType("psycopg2")
+    fake_pg.connect = lambda dsn: (owner_dsns.append(dsn), _OwnerConn())[1]
+    monkeypatch.setitem(sys.modules, "psycopg2", fake_pg)
+
+    read_dsns: list[str | None] = []
+    scoped_calls: list[tuple[object, str]] = []
+    app_sql: list[str] = []
+    app_events: list[str] = []
+
+    gin_plan = [{
+        "Plan": {
+            "Node Type": "Limit",
+            "Actual Total Time": 0.13,
+            "Actual Rows": 1,
+            "Plans": [{
+                "Node Type": "Bitmap Heap Scan",
+                "Relation Name": "point",
+                "Actual Total Time": 0.11,
+                "Actual Rows": 1,
+                "Plans": [{
+                    "Node Type": "Bitmap Index Scan",
+                    "Index Name": "point_text_fts_15708",
+                    "Actual Total Time": 0.025,
+                    "Actual Rows": 1,
+                    "Shared Hit Blocks": 17,
+                }],
+            }],
+        },
+        "Planning Time": 0.51,
+        "Execution Time": 0.18,
+    }]
+
+    class _AppCur:
+        def __init__(self, plan_payload):
+            self._plan = plan_payload
+            self._last = ""
+
+        def execute(self, sql, params=None):
+            self._last = sql
+            app_sql.append(sql)
+
+        def fetchone(self):
+            if "EXPLAIN" in self._last.upper():
+                return (self._plan,)
+            return ("tortoise_record_app", False, False, True, "org1")
+
+    class _AppConn:
+        def __init__(self, plan_payload):
+            self.cur = _AppCur(plan_payload)
+
+        def rollback(self):
+            app_events.append("rollback")
+
+        def close(self):
+            app_events.append("close")
+
+    def _fake_open_record(dsn=None, **kw):
+        read_dsns.append(dsn)
+        return _AppConn(gin_plan)
+
+    def _fake_scope_connection(conn, org_id):
+        scoped_calls.append((conn, org_id))
+        return conn.cur
+
+    text_search_dsns: list[str | None] = []
+    monkeypatch.setattr(record_serve, "open_record", _fake_open_record)
+    monkeypatch.setattr(record_projection, "scope_connection", _fake_scope_connection)
+    monkeypatch.setattr(record_writer, "_release_pooled_connections", lambda: None)
+    monkeypatch.setattr(
+        record_lexical,
+        "text_search",
+        lambda _s, _et, _q, _lim, *, record_dsn=None, **kw: (
+            text_search_dsns.append(record_dsn),
+            [],
+        )[1],
+    )
+
+    measured = fi._measure_index(
+        scope, fi.NEEDLE_QUERY, 10, owner_dsn, samples=2, record_dsn=app_dsn
+    )
+
+    # DDL runs on owner_dsn and is closed; EXPLAIN NEVER runs on owner_dsn.
+    assert owner_dsns == [owner_dsn]
+    assert owner_closed == [True]
+    assert not any("EXPLAIN" in s.upper() for s in owner_sql), owner_sql
+    assert any("DROP INDEX IF EXISTS public.point_text_fts_15708" in s for s in owner_sql)
+    assert any("CREATE INDEX IF NOT EXISTS point_text_fts_15708" in s for s in owner_sql)
+
+    # EXPLAIN + reads run through the non-bypassing read door + scope_connection.
+    assert read_dsns == [app_dsn]
+    assert text_search_dsns and all(d == app_dsn for d in text_search_dsns)
+    assert len(scoped_calls) == 1 and scoped_calls[0][1] == "org1"
+    assert any("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)" in s for s in app_sql)
+    assert app_events == ["rollback", "close"]
+
+    explain = measured["explain"]
+    assert explain["role"] == "tortoise_record_app"
+    assert explain["rls_posture"] == {
+        "rolsuper": False,
+        "rolbypassrls": False,
+        "table_rls_enabled": True,
+        "rls_enforced": True,
+        "scoped_org_id": "org1",
+    }
+    assert explain["uses_expected_index"] is True
+    assert explain["bitmap_index_scan_on_expected"] is True
+    assert explain["fallback_scan"] is None
+    assert "Bitmap Index Scan on point_text_fts_15708" in explain["verdict"]
+    assert any("point_text_fts_15708" in line for line in measured["plan"])
+
+    # RLS-induced fallback plans (Seq Scan and tenant pkey scan) are flagged clearly.
+    seq_fallback = fi._analyze_lexical_plan(
+        [{
+            "Plan": {
+                "Node Type": "Result",
+                "One-Time Filter": "(current_setting('app.current_org_id'::text, true) = 'org1'::text)",
+                "Plans": [{
+                    "Node Type": "Seq Scan",
+                    "Relation Name": "point",
+                    "Actual Rows": 1,
+                    "Rows Removed by Filter": 400,
+                    "Actual Total Time": 4.15,
+                }],
+            },
+            "Execution Time": 4.34,
+        }],
+        role="tortoise_record_app",
+        rls_posture=explain["rls_posture"],
+    )
+    assert seq_fallback["uses_expected_index"] is False
+    assert seq_fallback["fallback_scan"] == "Seq Scan on point"
+    assert "FALLBACK" in seq_fallback["verdict"]
+
+    pkey_fallback = fi._analyze_lexical_plan(
+        [{
+            "Plan": {
+                "Node Type": "Bitmap Heap Scan",
+                "Relation Name": "point",
+                "Actual Rows": 1,
+                "Rows Removed by Filter": 20400,
+                "Plans": [{
+                    "Node Type": "Bitmap Index Scan",
+                    "Index Name": "point_pkey",
+                    "Actual Rows": 20401,
+                }],
+            },
+            "Execution Time": 242.79,
+        }],
+        role="tortoise_record_app",
+        rls_posture=explain["rls_posture"],
+    )
+    assert pkey_fallback["uses_expected_index"] is False
+    assert pkey_fallback["bitmap_index_scan_on_expected"] is False
+    assert pkey_fallback["fallback_scan"] == "Bitmap Index Scan on point_pkey"
+    assert "point_pkey" in pkey_fallback["verdict"]
+
+    # Fail closed if scope_connection refuses a bypassing role, and still close conn.
+    app_events.clear()
+    monkeypatch.setattr(
+        record_projection,
+        "scope_connection",
+        lambda _c, _o: (_ for _ in ()).throw(
+            record_projection.RecordProjectionError("BYPASSRLS refused")
+        ),
+    )
+    with pytest.raises(record_projection.RecordProjectionError, match="BYPASSRLS"):
+        fi._explain_lexical_plan(scope, fi.NEEDLE_QUERY, 10, record_dsn=owner_dsn)
+    assert app_events == ["rollback", "close"]

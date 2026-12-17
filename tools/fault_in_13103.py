@@ -124,6 +124,34 @@ def _resident_text(i: int) -> str:
 #: own window and the record mints exactly the one row holding the whole sentence.
 SATURATED_QUERY = NEEDLE_TEXT
 RESIDENT_COUNT = 400
+#: Active `:Point` GIN full-text index (`20261211000001_record_text_aliases.sql`),
+#: which superseded `point_text_fts_13103` and `point_text_fts_15597` to include
+#: `quote` and `props->>'_aliasText'`.
+POINT_FTS_INDEX_NAME = "point_text_fts_15708"
+_POINT_FTS_SUPERSEDED = (
+    "point_text_fts_13103",
+    "point_text_fts_15597",
+    POINT_FTS_INDEX_NAME,
+)
+_TEXT_INDEX_MIGRATIONS = (
+    "supabase/migrations/20261206000001_record_text_search_index.sql",
+    "supabase/migrations/20261209000002_record_point_text_includes_quote.sql",
+    "supabase/migrations/20261211000001_record_text_aliases.sql",
+)
+
+
+def _index_ddl_statements(path: Path) -> list[str]:
+    """Extract executable index/ANALYZE statements from a committed migration."""
+    code_only = "\n".join(
+        line for line in path.read_text().splitlines()
+        if not line.lstrip().startswith("--")
+    )
+    statements: list[str] = []
+    for chunk in code_only.split(";"):
+        stmt = chunk.strip()
+        if stmt.upper().startswith(("DROP INDEX", "CREATE INDEX", "ANALYZE")):
+            statements.append(stmt)
+    return statements
 
 
 def _fail(msg: str) -> None:
@@ -156,7 +184,7 @@ def _seed_record(dsn: str, org: str, gid: str) -> dict:
             node_key text NOT NULL, node_label text NOT NULL DEFAULT 'Point',
             id text, content text, point_kind text, status text,
             created_at text, updated_at text, outdated boolean,
-            search_keys text, props jsonb NOT NULL DEFAULT '{}'::jsonb,
+            search_keys text, quote text, props jsonb NOT NULL DEFAULT '{}'::jsonb,
             PRIMARY KEY (org_id, graph_id, node_key));
         CREATE TABLE IF NOT EXISTS public.object (
             org_id text NOT NULL, graph_id text NOT NULL, node_key text NOT NULL,
@@ -171,14 +199,12 @@ def _seed_record(dsn: str, org: str, gid: str) -> dict:
             superseded_at text, props jsonb NOT NULL DEFAULT '{}'::jsonb,
             PRIMARY KEY (org_id, graph_id, node_key));
     """)
-    # The GIN indexes, verbatim from the committed migration.
-    migration = (Path(__file__).resolve().parent.parent
-                 / "supabase/migrations/20261206000001_record_text_search_index.sql")
-    ddl = migration.read_text()
-    for statement in [s for s in ddl.split(";") if s.strip()]:
-        stripped = statement.strip()
-        if stripped.upper().startswith(("CREATE INDEX", "ANALYZE")):
-            cur.execute(stripped)
+    # The GIN indexes, verbatim from the committed migration chain (ending at
+    # `point_text_fts_15708` in `20261211000001_record_text_aliases.sql`).
+    repo_root = Path(__file__).resolve().parent.parent
+    for rel_path in _TEXT_INDEX_MIGRATIONS:
+        for statement in _index_ddl_statements(repo_root / rel_path):
+            cur.execute(statement)
 
     cur.execute("DELETE FROM public.point WHERE org_id=%s AND graph_id=%s",
                 (org, gid))
@@ -384,8 +410,258 @@ def _measure_wire(entry: dict, pid: str) -> dict:
     return result.to_dict()
 
 
+def _plan_nodes(plan: object) -> list[dict]:
+    """Every plan node in an `EXPLAIN (FORMAT JSON)` result, flattened."""
+    found: list[dict] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        if "Node Type" in node:
+            found.append(node)
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                walk(value)
+
+    walk(plan)
+    return found
+
+
+def _format_plan_lines(plan: object) -> list[str]:
+    """Compact human-readable plan tree from `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`."""
+    if isinstance(plan, str):
+        plan = json.loads(plan)
+    root = plan[0] if isinstance(plan, list) and plan else plan
+    if not isinstance(root, dict):
+        return []
+    lines: list[str] = []
+
+    def render(node: dict, depth: int) -> None:
+        prefix = f"{'  ' * depth}{'-> ' if depth else ''}"
+        node_type = node.get("Node Type", "?")
+        target = ""
+        if node.get("Index Name"):
+            target = f" on {node['Index Name']}"
+        elif node.get("Relation Name"):
+            target = f" on {node['Relation Name']}"
+        metrics: list[str] = []
+        if "Actual Total Time" in node:
+            metrics.append(f"actual={node['Actual Total Time']}ms")
+        if "Actual Rows" in node:
+            metrics.append(f"rows={node['Actual Rows']}")
+        if node.get("Rows Removed by Filter"):
+            metrics.append(f"removed={node['Rows Removed by Filter']}")
+        hit = node.get("Shared Hit Blocks")
+        read = node.get("Shared Read Blocks")
+        if hit is not None or read is not None:
+            metrics.append(f"buffers(hit={hit or 0},read={read or 0})")
+        suffix = f" ({', '.join(metrics)})" if metrics else ""
+        lines.append(f"{prefix}{node_type}{target}{suffix}")
+        for key in ("One-Time Filter", "Index Cond", "Recheck Cond", "Filter"):
+            if node.get(key):
+                lines.append(f"{'  ' * (depth + 1)}{key}: {node[key]}")
+        for child in node.get("Plans") or ():
+            if isinstance(child, dict):
+                render(child, depth + 1)
+
+    top_plan = root.get("Plan")
+    if isinstance(top_plan, dict):
+        render(top_plan, 0)
+    if "Planning Time" in root:
+        lines.append(f"Planning Time: {root['Planning Time']} ms")
+    if "Execution Time" in root:
+        lines.append(f"Execution Time: {root['Execution Time']} ms")
+    return lines
+
+
+def _analyze_lexical_plan(
+    raw_plan: object,
+    *,
+    expected_index: str = POINT_FTS_INDEX_NAME,
+    table: str = "point",
+    role: str | None = None,
+    rls_posture: dict | None = None,
+) -> dict:
+    """Grade an `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` plan for FTS GIN use."""
+    parsed = json.loads(raw_plan) if isinstance(raw_plan, str) else raw_plan
+    root = parsed[0] if isinstance(parsed, list) and parsed else {}
+    nodes = _plan_nodes(parsed)
+    scan_nodes = [
+        {
+            "node_type": n.get("Node Type"),
+            "relation": n.get("Relation Name"),
+            "index_name": n.get("Index Name"),
+            "actual_rows": n.get("Actual Rows"),
+            "rows_removed_by_filter": n.get("Rows Removed by Filter"),
+            "actual_total_time_ms": n.get("Actual Total Time"),
+            "shared_hit_blocks": n.get("Shared Hit Blocks"),
+            "shared_read_blocks": n.get("Shared Read Blocks"),
+        }
+        for n in nodes
+        if "Scan" in str(n.get("Node Type") or "")
+    ]
+    index_scans = sorted({
+        f"{n['node_type']} on {n['index_name']}"
+        for n in scan_nodes
+        if n.get("index_name")
+    })
+    bitmap_index_scan_on_expected = any(
+        n.get("node_type") == "Bitmap Index Scan"
+        and n.get("index_name") == expected_index
+        for n in scan_nodes
+    )
+    seq_scans = [
+        n for n in scan_nodes
+        if n.get("node_type") == "Seq Scan" and n.get("relation") in (None, table)
+    ]
+    uses_expected_index = bitmap_index_scan_on_expected and not seq_scans
+
+    fallback_parts: list[str] = []
+    if not uses_expected_index:
+        for n in scan_nodes:
+            ntype = n.get("node_type")
+            if ntype == "Seq Scan":
+                fallback_parts.append(
+                    f"Seq Scan on {n.get('relation') or table}")
+            elif n.get("index_name") and n.get("index_name") != expected_index:
+                fallback_parts.append(f"{ntype} on {n['index_name']}")
+        if not fallback_parts:
+            fallback_parts = [
+                f"{n['node_type']} on {n.get('index_name') or n.get('relation') or table}"
+                for n in scan_nodes
+            ]
+    fallback_scan = ", ".join(dict.fromkeys(fallback_parts)) if fallback_parts else None
+
+    posture = dict(rls_posture or {})
+    rls_label = "RLS enforced" if posture.get("rls_enforced") else "RLS not enforced"
+    role_label = role or "unknown"
+    if uses_expected_index:
+        verdict = (
+            f"OK: Bitmap Index Scan on {expected_index} under {role_label} "
+            f"({rls_label})"
+        )
+    else:
+        verdict = (
+            f"FALLBACK: expected Bitmap Index Scan on {expected_index} under "
+            f"{role_label} ({rls_label}), got {fallback_scan or 'no scan node'}"
+        )
+
+    return {
+        "role": role,
+        "rls_posture": posture,
+        "expected_index": expected_index,
+        "bitmap_index_scan_on_expected": bitmap_index_scan_on_expected,
+        "uses_expected_index": uses_expected_index,
+        "scan_nodes": scan_nodes,
+        "index_scans": index_scans,
+        "fallback_scan": fallback_scan,
+        "planning_time_ms": root.get("Planning Time") if isinstance(root, dict) else None,
+        "execution_time_ms": root.get("Execution Time") if isinstance(root, dict) else None,
+        "plan": _format_plan_lines(parsed),
+        "verdict": verdict,
+    }
+
+
+def _explain_lexical_plan(
+    scope,
+    query: str,
+    limit: int,
+    *,
+    record_dsn: str | None = None,
+    expected_index: str = POINT_FTS_INDEX_NAME,
+) -> dict:
+    """`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` of `text_statement` under RLS.
+
+    ⛔ MUST RUN THROUGH THE NON-BYPASSING READ DOOR (`open_record` +
+    `scope_connection`), NEVER `seed_dsn` (#16597). Planning as the table owner
+    bypasses Row-Level Security and hides PostgreSQL's non-LEAKPROOF pushdown
+    barrier (`to_tsvector`, `@@` / `ts_match_vq`, and `props->>'_aliasText'`
+    all have `proleakproof = false`), which can block `Bitmap Index Scan` on
+    `point_text_fts_15708` under `tortoise_record_app`. `scope_connection` sets
+    transaction-local `app.current_org_id` and refuses superuser, `BYPASSRLS`,
+    member-of-bypass, and table-owner roles before EXPLAIN executes.
+    """
+    from tortoise import record_lexical as rt
+    from tortoise.record_projection import scope_connection
+    from tortoise.record_serve import open_record
+
+    built = rt.text_statement("point", scope, query, limit)
+    if built is None:
+        raise ValueError(
+            "record_lexical.text_statement returned None for label 'point'")
+    statement, params = built
+
+    conn = open_record(record_dsn)
+    try:
+        cur = scope_connection(conn, scope.org_id)
+        cur.execute(
+            "SELECT current_user, r.rolsuper, r.rolbypassrls, "
+            "COALESCE(("
+            "  SELECT c.relrowsecurity "
+            "    FROM pg_class c "
+            "    JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "   WHERE n.nspname = 'public' AND c.relname = 'point'"
+            "), false) AS table_rls_enabled, "
+            "current_setting('app.current_org_id', true) AS scoped_org_id "
+            "FROM pg_roles r WHERE r.rolname = current_user"
+        )
+        posture_row = cur.fetchone()
+        if isinstance(posture_row, dict):
+            role = posture_row.get("current_user")
+            rolsuper = bool(posture_row.get("rolsuper"))
+            rolbypassrls = bool(posture_row.get("rolbypassrls"))
+            table_rls_enabled = bool(posture_row.get("table_rls_enabled"))
+            scoped_org_id = posture_row.get("scoped_org_id")
+        elif posture_row:
+            role, rolsuper, rolbypassrls, table_rls_enabled, scoped_org_id = (
+                posture_row[0],
+                bool(posture_row[1]),
+                bool(posture_row[2]),
+                bool(posture_row[3]),
+                posture_row[4],
+            )
+        else:
+            role = None
+            rolsuper = False
+            rolbypassrls = False
+            table_rls_enabled = False
+            scoped_org_id = None
+
+        rls_posture = {
+            "rolsuper": rolsuper,
+            "rolbypassrls": rolbypassrls,
+            "table_rls_enabled": table_rls_enabled,
+            "rls_enforced": bool(
+                table_rls_enabled and not rolsuper and not rolbypassrls
+            ),
+            "scoped_org_id": scoped_org_id,
+        }
+
+        cur.execute(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement, params
+        )
+        raw_plan = cur.fetchone()[0]
+    finally:
+        with contextlib.suppress(Exception):
+            conn.rollback()
+        with contextlib.suppress(Exception):
+            conn.close()
+
+    return _analyze_lexical_plan(
+        raw_plan,
+        expected_index=expected_index,
+        table="point",
+        role=role,
+        rls_posture=rls_posture,
+    )
+
+
 def _measure_index(scope, query: str, limit: int, seed_dsn: str,
-                   samples: int = 5) -> dict:
+                   samples: int = 5, *, record_dsn: str | None = None) -> dict:
     """Warm-pool latency WITH and WITHOUT the GIN index — the before/after.
 
     ⛔ `ANALYZE` runs after the drop AND after the restore, because the planner's
@@ -393,58 +669,76 @@ def _measure_index(scope, query: str, limit: int, seed_dsn: str,
     SLOWER than no index (146.8 ms vs 139.7 ms) because the planner prefers the
     tenant-key index and filters the whole population while holding the GIN index
     it should have used.
+
+    ⛔ DDL + `ANALYZE` run on `seed_dsn` (the table owner), then that connection
+    is CLOSED before `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` runs through the
+    non-bypassing read door (`record_dsn` / `tortoise_record_app` +
+    `scope_connection`, #16597).
     """
     import psycopg2
 
     from tortoise import record_lexical as rt
+    from tortoise import record_writer as rw
 
     results: dict[str, object] = {}
-    conn = psycopg2.connect(seed_dsn)  # DDL + ANALYZE: the owner, not the read door
-    conn.autocommit = True
-    cur = conn.cursor()
-    # ⛔ THE INDEX IS DERIVED FROM THE ONE DECLARATION, never re-spelled here
-    # (#15597 review round 2). This harness used to name `point_text_fts_13103`
-    # for both the drop and the recreate — and `#15597`'s review replaced that
-    # index with `point_text_fts_15597` over an expression that now includes
-    # `quote`, so the "no index" arm measured WITH a usable index present and the
-    # "restored" arm created one over bytes `text_statement` does not ask for
-    # (a GIN index the planner cannot use). Both numbers would have contradicted
-    # this harness's own claim. The expression comes from `LABEL_SERVED`, the same
-    # derivation `tools/pg_text_parity_15597.py` uses.
-    _table, _key, _expr, _recency, _extra = rt.LABEL_SERVED["point"]
-    _index_expr = _expr.replace("t.", "")
-    _superseded = ("point_text_fts_13103", "point_text_fts_15597")
-    _drop_all = [f"DROP INDEX IF EXISTS public.{name}" for name in _superseded]
-    for arm, statements in (
-        ("with_index", ["ANALYZE public.point"]),
-        ("no_index", [*_drop_all, "ANALYZE public.point"]),
-        ("restored", [
-            "CREATE INDEX IF NOT EXISTS point_text_fts_15597 ON public.point "
-            f"USING gin (to_tsvector('simple', {_index_expr}))",
-            "ANALYZE public.point"]),
-    ):
-        for statement in statements:
-            cur.execute(statement)
-        _ = rt.text_search(scope, "point", "warm the pool", limit)
-        times = []
-        for _ in range(samples):
-            t0 = time.perf_counter()
-            rt.text_search(scope, "point", query, limit)
-            times.append((time.perf_counter() - t0) * 1000)
-        results[arm] = {
-            "median_ms": round(statistics.median(times), 2),
-            "min_ms": round(min(times), 2),
-            "samples": [round(t, 2) for t in times],
-        }
-    # ⛔ PLAN **THE MODULE'S OWN STATEMENT**, never a re-spelled one: an EXPLAIN of
-    # a harness's own spelling can only prove something about that spelling, and
-    # since #15597 the read is a UNION with a two-tier ranking (so a hand-copied
-    # predicate would also be stale). `text_statement` is the single definition.
-    statement, params = rt.text_statement("point", scope, query, limit)
-    cur.execute("EXPLAIN " + statement, params)
-    results["plan"] = [row[0] for row in cur.fetchall()][:8]
-    cur.close()
-    conn.close()
+    conn = psycopg2.connect(seed_dsn)  # DDL + ANALYZE ONLY: the owner, never EXPLAIN
+    try:
+        conn.autocommit = True
+        cur = conn.cursor()
+        # ⛔ THE INDEX IS DERIVED FROM THE ONE DECLARATION, never re-spelled here
+        # (#15597 review round 2, updated to `point_text_fts_15708` for #15708 /
+        # #16597). The expression comes from `LABEL_SERVED`, the same derivation
+        # `tools/pg_text_parity_15597.py` uses.
+        _table, _key, _expr, _recency, _extra = rt.LABEL_SERVED["point"]
+        _index_expr = _expr.replace("t.", "")
+        _drop_all = [
+            f"DROP INDEX IF EXISTS public.{name}" for name in _POINT_FTS_SUPERSEDED
+        ]
+        for arm, statements in (
+            ("with_index", ["ANALYZE public.point"]),
+            ("no_index", [*_drop_all, "ANALYZE public.point"]),
+            ("restored", [
+                f"CREATE INDEX IF NOT EXISTS {POINT_FTS_INDEX_NAME} ON public.point "
+                f"USING gin (to_tsvector('simple', {_index_expr}))",
+                "ANALYZE public.point"]),
+        ):
+            # Release parked INTRANS read-pool connections before DDL takes
+            # AccessExclusiveLock on `public.point` (otherwise DROP/CREATE INDEX
+            # self-deadlocks on our own pooled reader; the arm re-warms below).
+            if any(s.upper().startswith(("DROP ", "CREATE ")) for s in statements):
+                with contextlib.suppress(Exception):
+                    rw._release_pooled_connections()
+            for statement in statements:
+                cur.execute(statement)
+            _ = rt.text_search(
+                scope, "point", "warm the pool", limit, record_dsn=record_dsn
+            )
+            times = []
+            for _ in range(samples):
+                t0 = time.perf_counter()
+                rt.text_search(scope, "point", query, limit, record_dsn=record_dsn)
+                times.append((time.perf_counter() - t0) * 1000)
+            results[arm] = {
+                "median_ms": round(statistics.median(times), 2),
+                "min_ms": round(min(times), 2),
+                "samples": [round(t, 2) for t in times],
+            }
+        cur.close()
+    finally:
+        conn.close()
+
+    # ⛔ PLAN **THE MODULE'S OWN STATEMENT** UNDER THE NON-BYPASSING RLS ROLE
+    # (`tortoise_record_app` via `open_record` + `scope_connection`), never on
+    # `seed_dsn` (#16597).
+    explain = _explain_lexical_plan(
+        scope,
+        query,
+        limit,
+        record_dsn=record_dsn,
+        expected_index=POINT_FTS_INDEX_NAME,
+    )
+    results["plan"] = explain["plan"]
+    results["explain"] = explain
     return results
 
 
@@ -774,7 +1068,19 @@ def main(argv: list[str] | None = None) -> int:
     checks["saturated_door_matches_router"] = _door_matches_router(sat)
 
     index = {} if args.skip_index_arms else _measure_index(
-        scope, NEEDLE_QUERY, args.limit, args.seed_dsn or args.record_dsn)
+        scope, NEEDLE_QUERY, args.limit, args.seed_dsn or args.record_dsn,
+        record_dsn=args.record_dsn)
+    if index:
+        explain = index.get("explain") or {}
+        rls_posture = explain.get("rls_posture") or {}
+        checks["explain_ran_as_non_bypassing_rls_role"] = bool(
+            explain.get("role")
+            and rls_posture.get("rls_enforced")
+            and rls_posture.get("scoped_org_id") == args.org
+        )
+        checks["lexical_plan_uses_fts_gin_index"] = bool(
+            explain.get("uses_expected_index")
+        )
 
     report = {
         "seed": {**record, **seeded},
