@@ -5241,9 +5241,10 @@ def _session_allow_new_sql(
             "WHERE b.org_id = %s AND b.graph_id = %s AND b.digest = %s)"
         )
         params: list[Any] = [org_id, graph_id, digest]
-        if identity.instant is not None or not record.get("event_id"):
-            # The journal drops event_id: a plain payload match is a delivery
-            # identity only for a dated or anonymous record.
+        if not record.get("event_id"):
+            # The journal drops event_id, so a payload match is a delivery
+            # identity only for an anonymous record; an identified record's
+            # identity (its event_id) is checked by the binding digest above.
             sql += (
                 " AND NOT EXISTS (SELECT 1 FROM public.journal_event j "
                 "WHERE j.org_id = %s AND j.graph_id = %s AND j.event_type = %s "
@@ -5281,12 +5282,12 @@ def _session_allow_new_sql(
         org_id, graph_id, session_id, position,
         org_id, graph_id, position, session_id, instant,
     ]
-    if instant is not None or not record.get("event_id"):
+    if not record.get("event_id"):
         # This exact delivery already appears earlier in the journal: a retry
         # appended at a fresh numbered position before any binding row exists.
-        # For an undated identified record the journal has dropped its only
-        # distinguishing key (event_id), so a payload match would refuse a
-        # genuinely new incarnation.
+        # The journal drops event_id, so this payload match is only safe for
+        # an anonymous record; an identified record's identity is its binding
+        # digest (a fresh event_id is a new incarnation, not a retry).
         clauses.append(
             "NOT EXISTS (SELECT 1 FROM public.journal_event j "
             "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq < %s "
@@ -5313,6 +5314,11 @@ def _session_replay_ok_sql(
         "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
         "WHERE b.org_id = %s AND b.graph_id = %s AND b.session_id = %s "
         "AND b.seq IS NOT NULL AND b.seq > %s AND b.applied)",
+        # An applied unpositioned delivery is newer than any numbered
+        # position: an own-position replay must not roll its state back.
+        "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
+        "WHERE b.org_id = %s AND b.graph_id = %s AND b.session_id = %s "
+        "AND b.seq IS NULL AND b.applied)",
         "NOT EXISTS (SELECT 1 FROM public.journal_event j "
         "WHERE j.org_id = %s AND j.graph_id = %s AND j.seq > %s "
         "AND j.event_type IN ('SessionRecorded', 'SessionDeleted') "
@@ -5325,6 +5331,7 @@ def _session_replay_ok_sql(
     ]
     params: list[Any] = [
         org_id, graph_id, session_id, position,
+        org_id, graph_id, session_id,
         org_id, graph_id, position, session_id, instant,
     ]
     return _SqlExpr(" AND ".join(clauses), tuple(params))

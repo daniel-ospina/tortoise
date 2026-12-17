@@ -4244,6 +4244,7 @@ def _session_binding_pins(
     so a later retry cannot revive a deleted Session or mutate a replacement.
     """
     from tortoise.source_identity import (
+        session_delivery_binding_tokens,
         session_delivery_tokens,
         session_edit_identity,
     )
@@ -4251,6 +4252,7 @@ def _session_binding_pins(
     delivery_pins: dict[str, Mapping[str, Any]] = {}
     latest: dict[str, dict[str, Any]] = {}
     refused_seqs: set[int] = set()
+    unpositioned_applied: set[str] = set()
 
     def _prefer_pin(
         existing: Mapping[str, Any] | None, candidate: Mapping[str, Any],
@@ -4292,15 +4294,19 @@ def _session_binding_pins(
         applied = bool(row.get("applied"))
         if seq is not None and not applied:
             refused_seqs.add(int(seq))
-        token = "skos:SessionDelivery:" + row["digest"]
-        candidate = {
-            "key": token,
-            "session": sid,
-            "kind": row.get("kind"),
-            "seq": None if seq is None else int(seq) - 1,
-            "applied": row.get("applied"),
-        }
-        delivery_pins[token] = _prefer_pin(delivery_pins.get(token), candidate)
+        if applied and seq is None:
+            unpositioned_applied.add(sid)
+        for token_digest in session_delivery_binding_tokens(row["digest"]):
+            token = "skos:SessionDelivery:" + token_digest
+            candidate = {
+                "key": token,
+                "session": sid,
+                "kind": row.get("kind"),
+                "seq": None if seq is None else int(seq) - 1,
+                "applied": row.get("applied"),
+            }
+            delivery_pins[token] = _prefer_pin(
+                delivery_pins.get(token), candidate)
         if applied and seq is not None:
             seq = int(seq)
             if sid not in latest or seq >= latest[sid]["seq"]:
@@ -4313,6 +4319,7 @@ def _session_binding_pins(
         "AND event_type IN ('SessionRecorded', 'SessionDeleted') ORDER BY seq",
         (org_id, graph_id),
     )
+    seen_deliveries: set[tuple[Any, ...]] = set()
     for row in history:
         if not isinstance(row, Mapping) or not row.get("payload"):
             continue
@@ -4325,12 +4332,26 @@ def _session_binding_pins(
             # not a state watermark: advancing the restored pin to it would
             # make the graph skip the delivery that DID apply.
             continue
+        delivery_key = (
+            row.get("event_type"),
+            json.dumps(row.get("payload"), sort_keys=True, separators=(",", ":")),
+            row.get("recorded_at"),
+        )
+        if delivery_key in seen_deliveries:
+            # A repeated journal delivery is a retry, not newer state; when
+            # bindings are absent it must not inflate the restored watermark.
+            continue
+        seen_deliveries.add(delivery_key)
         event = dict(row["payload"], type=row.get("event_type"))
         recorded_at = row.get("recorded_at")
         if recorded_at is not None:
             event.setdefault("ts", recorded_at.isoformat())
         identity = session_edit_identity(event)
         tokens = session_delivery_tokens(identity)
+        if identity.undated_alias not in tokens:
+            # The live mark also records the payload-only alias so a later
+            # anonymous undated retry matches the restored graph.
+            tokens.append(identity.undated_alias)
         kind = "recorded" if row.get("event_type") == "SessionRecorded" else "deleted"
         for token_digest in tokens:
             token = "skos:SessionDelivery:" + token_digest
@@ -4353,6 +4374,10 @@ def _session_binding_pins(
             props["seq"] = int(info["seq"]) - 1
         if info.get("digest"):
             props["digest"] = info["digest"]
+        if sid in unpositioned_applied:
+            props["positioned"] = False
+        elif info.get("seq") is not None:
+            props["positioned"] = True
         states[token] = props
     return tuple(delivery_pins.values()), tuple(states.values())
 

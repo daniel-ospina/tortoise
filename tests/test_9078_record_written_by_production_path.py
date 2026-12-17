@@ -4288,6 +4288,88 @@ def test_session_retries_never_revive_or_mutate_replacement(tenant, tmp_path):
         assert record_sessions() == graph_sessions() == [[sid, 5]]
 
 
+def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
+    """Unpositioned deliveries order after numbered; fresh identified
+    incarnations apply; restored pins keep the anonymous undated alias."""
+    from tortoise.cache_projection import read_record_view
+    from tortoise.projection import FalkorProjection
+
+    org, graph = tenant
+    sid_a, sid_b, sid_c, sid_d = "sess-u-a", "sess-u-b", "sess-id-c", "sess-und-d"
+    x1 = {"type": "SessionRecorded", "id": sid_a, "turn_count": 1,
+          "ts": "2026-12-14T08:00:00Z"}
+    xd = {"type": "SessionDeleted", "id": sid_a, "ts": "2026-12-14T08:00:01Z"}
+    y1 = {"type": "SessionRecorded", "id": sid_b, "turn_count": 2,
+          "ts": "2026-12-14T09:00:00Z"}
+    yd = {"type": "SessionDeleted", "id": sid_b, "ts": "2026-12-14T09:00:01Z"}
+    y2 = {"type": "SessionRecorded", "id": sid_b, "turn_count": 5,
+          "ts": "2026-12-14T09:00:02Z"}
+    same_ts = "2026-12-14T10:00:00Z"
+    i1 = {"type": "SessionRecorded", "id": sid_c, "turn_count": 1,
+          "ts": same_ts, "event_id": "evt-1"}
+    idel = {"type": "SessionDeleted", "id": sid_c, "ts": same_ts,
+            "event_id": "evt-del"}
+    i2 = {"type": "SessionRecorded", "id": sid_c, "turn_count": 1,
+          "ts": same_ts, "event_id": "evt-2"}
+    u1 = {"type": "SessionRecorded", "id": sid_d, "turn_count": 3,
+          "event_id": "evt-u1"}
+    ud = {"type": "SessionDeleted", "id": sid_d, "event_id": "evt-ud"}
+
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app, \
+            contextlib.closing(FalkorProjection(str(tmp_path / "edge.db"))) as proj:
+        def apply(events, *, start=None, position=True):
+            record_projection.replay(
+                [dict(e) for e in events], app, org_id=org, graph_id=graph,
+                position=position, start_seq=start if start is not None else 1)
+            app.commit()
+            first = start if position and start is not None else None
+            for i, event in enumerate(events):
+                proj.apply(dict(event),
+                           journal_seq=(first - 1 + i) if first is not None else None)
+
+        def rows(sid):
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute("SELECT id, turn_count FROM public.session "
+                            "WHERE org_id=%s AND graph_id=%s AND id=%s",
+                            (*tenant, sid))
+                record = [list(r) for r in cur.fetchall()]
+            graph_rows = proj.g.ro_query(
+                "MATCH (s:Session {id:$id}) RETURN s.id, s.turn_count",
+                params={"id": sid}).result_set
+            return record, graph_rows
+
+        # An unpositioned delete is newer than every numbered position.
+        apply([x1], start=1)
+        apply([xd], position=False)
+        assert rows(sid_a) == ([], [])
+        apply([x1], start=1)
+        assert rows(sid_a) == ([], [])
+
+        # An unpositioned replacement survives an old numbered delete replay.
+        apply([y1, yd], start=2)
+        apply([y2], position=False)
+        assert rows(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
+        apply([yd], start=3)
+        assert rows(sid_b) == ([[sid_b, 5]], [[sid_b, 5]])
+
+        # A fresh event_id is a new incarnation even with identical payload+ts.
+        apply([i1, idel, i2], start=4)
+        assert rows(sid_c) == ([[sid_c, 1]], [[sid_c, 1]])
+
+        # Restored pins still refuse an anonymous undated retry.
+        apply([u1, ud], start=7)
+        assert rows(sid_d) == ([], [])
+        proj._delete_typed_entity("Session", "id", sid_d, delete_missing=True)
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply([{"type": "SessionRecorded", "id": sid_d, "turn_count": 3}],
+              position=False)
+        assert rows(sid_d) == ([], [])
+
+
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""
     from tortoise import live_write

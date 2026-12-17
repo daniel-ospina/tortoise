@@ -291,17 +291,35 @@ def session_delivery_tokens(
 
     A journal read-back drops ``event_id`` and may add its own capture time, so
     a delivery needs its less specific spellings when writing markers. When
-    LOOKING UP an event that still carries its own ``event_id``, the shared
-    undated alias is omitted: it is the bare payload hash, shared by every
-    distinct identified undated delivery of the same payload, so matching it
-    would refuse a genuinely new incarnation.
+    LOOKING UP an event that still carries its own ``event_id``, only its
+    precise digest is trusted: the journal alias and the undated payload alias
+    are shared across distinct identified deliveries, so matching them would
+    refuse a genuinely new incarnation.
     """
     tokens = [identity.digest]
-    if identity.journal_alias and identity.journal_alias not in tokens:
-        tokens.append(identity.journal_alias)
-    if (identity.instant is None and not identified
-            and identity.undated_alias not in tokens):
-        tokens.append(identity.undated_alias)
+    if not identified:
+        if identity.journal_alias and identity.journal_alias not in tokens:
+            tokens.append(identity.journal_alias)
+        if (identity.instant is None
+                and identity.undated_alias not in tokens):
+            tokens.append(identity.undated_alias)
+    return tokens
+
+
+def session_delivery_binding_tokens(digest: str) -> list[str]:
+    """Marker tokens a stored binding digest stands for.
+
+    An undated identification digest is ``<payload-hash>:<identifier-hash>``;
+    its journal read-back spelling (an anonymous undated event) is the
+    payload's undated alias ``<payload-hash>:sha256(b"")``.  Dated digests
+    carry a timestamp and are already precise.
+    """
+    tokens = [digest]
+    parts = digest.split(":")
+    if len(parts) == 2 and len(parts[0]) == 64 and len(parts[1]) == 64:
+        alias = digest[:65] + hashlib.sha256(b"").hexdigest()
+        if alias not in tokens:
+            tokens.append(alias)
     return tokens
 
 

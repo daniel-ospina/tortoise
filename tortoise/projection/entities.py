@@ -4526,15 +4526,20 @@ class _EntityHandlers:
         has_seq = isinstance(seq, int) and seq >= 0
         rows = self._exec_skos_cypher(
             self.g,
-            "OPTIONAL MATCH (s:Meta {key:$key}) RETURN s.state, s.seq, s.digest",
+            "OPTIONAL MATCH (s:Meta {key:$key}) "
+            "RETURN s.state, s.seq, s.digest, s.positioned",
             {"key": "skos:SessionState:" + sid},
         ).result_set
         state_seq = None
-        if rows and rows[0] and rows[0][1] is not None:
-            try:
-                state_seq = int(rows[0][1])
-            except (TypeError, ValueError):
-                state_seq = None
+        state_unpositioned = False
+        if rows and rows[0]:
+            if len(rows[0]) > 3 and rows[0][3] is not None and not rows[0][3]:
+                state_unpositioned = True
+            if rows[0][1] is not None:
+                try:
+                    state_seq = int(rows[0][1])
+                except (TypeError, ValueError):
+                    state_seq = None
         tokens = session_delivery_tokens(
             identity, identified=bool(ev.get("event_id")))
         if has_seq:
@@ -4545,18 +4550,20 @@ class _EntityHandlers:
             # deleted Session or remove a later incarnation.
             marked = self._exec_skos_cypher(
                 self.g,
-                "MATCH (d:Meta) WHERE d.key IN $keys RETURN d.seq LIMIT 1",
+                "MATCH (d:Meta) WHERE d.key IN $keys RETURN d.seq",
                 {"keys": ["skos:SessionDelivery:" + t for t in tokens]},
             ).result_set
-            if marked:
+            marker_seqs: list[int | None] = []
+            for row in marked:
                 try:
-                    marked_seq = (
-                        None if marked[0][0] is None else int(marked[0][0])
-                    )
+                    marker_seqs.append(None if row[0] is None else int(row[0]))
                 except (TypeError, ValueError):
-                    marked_seq = None
-                if marked_seq != seq:
-                    return False, seq
+                    marker_seqs.append(None)
+            # The latest fold was unpositioned: a delivery already seen is
+            # older than it, never a new numbered incarnation.
+            if marker_seqs and (state_unpositioned
+                                or any(ms != seq for ms in marker_seqs)):
+                return False, seq
             return True, seq
         if receipt is not None and receipt.applied is True:
             return True, None
@@ -4588,14 +4595,16 @@ class _EntityHandlers:
         if seq is None:
             self._exec_skos_cypher(
                 self.g,
-                "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.digest=$digest",
+                "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.digest=$digest, "
+                "s.positioned=false, s.seq=null",
                 {"key": "skos:SessionState:" + sid, "kind": kind,
                  "digest": identity.digest},
             )
         else:
             self._exec_skos_cypher(
                 self.g,
-                "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.seq=$seq, s.digest=$digest",
+                "MERGE (s:Meta {key:$key}) SET s.state=$kind, s.seq=$seq, "
+                "s.digest=$digest, s.positioned=true",
                 {"key": "skos:SessionState:" + sid, "kind": kind,
                  "seq": seq, "digest": identity.digest},
             )
