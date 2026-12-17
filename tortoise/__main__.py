@@ -7450,6 +7450,12 @@ def _cmd_install_antigravity(args) -> int:
         _ws_path = Path(workspace).expanduser()
         if _ws_path.name == ".agents":
             workspace = str(_ws_path.parent)
+        else:
+            # A link whose own name is not `.agents` but whose target IS must
+            # still round-trip as the seam, not re-nest into `<link>/.agents`.
+            _ws_resolved = _ws_path.resolve()
+            if _ws_resolved.name == ".agents":
+                workspace = str(_ws_resolved.parent)
     except MemoryError:
         raise
     except Exception as e:

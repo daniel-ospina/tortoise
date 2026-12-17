@@ -1815,6 +1815,14 @@ def test_the_hook_and_cli_derive_one_workspace_id_for_a_repo(tmp_path):
     assert antigravity_workspace_root(linked / ".agents") == linked / ".agents"
     assert antigravity_workspace_root(linked) == linked / ".agents"
 
+    # A link whose OWN name is not `.agents` but whose TARGET IS must still
+    # round-trip as the seam — not re-nest into `<link>/.agents`.
+    target = tmp_path / "target-repo" / ".agents"
+    target.mkdir(parents=True)
+    alias = tmp_path / "alias-to-agents"
+    os.symlink(target, alias)
+    assert antigravity_workspace_root(alias) == target
+
 
 def test_a_scope_the_primitives_cannot_honour_is_refused_not_silently_narrowed():
     """#16017: `both` is the CLI's per-root EXPANSION, not a primitive scope.

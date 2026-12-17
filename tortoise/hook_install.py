@@ -1456,9 +1456,15 @@ def workspace_scope_root(layout: HarnessLayout,
     # installed hook then derived a different workspace id than the CLI, and
     # `record off`/`--uninstall` could never clear the row it stamped. Keep the
     # caller's lexical seam name while still making the path absolute; the id
-    # derivation realpaths anyway (so both spellings still converge).
-    seam = path if path.name == subdir else path / subdir
-    return Path(os.path.abspath(seam))
+    # derivation realpaths anyway (so both spellings still converge). A link
+    # whose OWN name is not the subdir but whose TARGET is must still
+    # round-trip as the seam, so fall back to the resolved name.
+    if path.name == subdir:
+        return Path(os.path.abspath(path))
+    resolved = path.resolve()
+    if resolved.name == subdir:
+        return resolved
+    return Path(os.path.abspath(path / subdir))
 
 
 def explicit_dir_root(layout: HarnessLayout,
