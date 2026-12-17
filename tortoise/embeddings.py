@@ -2537,9 +2537,11 @@ def encode_for_row(
     """
     verdict = embed_gate.admit(content)
     if verdict is not None:
+        # Log ONLY the shared rule id: verdict["reason"] embeds a snippet of the
+        # row text, which CodeQL reports as clear-text logging of sensitive data.
         logger.info(
-            "embed gate: no vector for this row — %s [%s]",
-            verdict["reason"], verdict["rule_id"],
+            "embed gate: no vector for this row — [%s]",
+            verdict["rule_id"],
         )
         return None
     # ⛔ #13224: BOUND the wait for a cold embedder — ONLY for a caller that
