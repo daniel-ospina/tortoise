@@ -365,6 +365,13 @@ _MINIMAL_RECORDS: dict[str, dict] = {
                    "operator_ids": ["op1"]},
     "MemberRetired": {"id": "cs_1", "setId": "cs_1",
                      "recordKind": "memberRetired", "member": "p1"},
+    # #16644 — provenance-tagged reversible entity merge records.
+    "EntityMerged": {"id": "em_1", "merge_id": "em_1",
+                     "survivor_id": "o1", "merged_id": "o2",
+                     "merged_label": "Object", "repointed_edges": []},
+    "EntityMergeReversed": {"id": "em_1", "merge_id": "em_1",
+                            "survivor_id": "o1", "merged_id": "o2",
+                            "merged_label": "Object", "repointed_edges": []},
 }
 
 

@@ -9110,6 +9110,11 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
     "EntityKindSet",
     "EntityTagged",
     "EntityUntagged",
+    # #16644: reversible entity merge provenance & edge-repoint journal records
+    # (folded by both graph engines on `:Object`/`:Subject` edges; no entry in
+    # the Point-only `{id: point}` index).
+    "EntityMerged",
+    "EntityMergeReversed",
 })
 
 
@@ -15482,6 +15487,12 @@ class FalkorProjection(
             matched, _reason = self._fold_entity_untagged(ev)
             if matched == 0:
                 _skip()
+        elif t == "EntityMerged":
+            if self._fold_entity_merged(ev) == 0:
+                _skip()
+        elif t == "EntityMergeReversed":
+            if self._fold_entity_merge_reversed(ev) == 0:
+                _skip()
         elif t in _NO_PROJECTION_FOLD:
             # Recognized, intentionally folded elsewhere or not at all: the
             # audit-only markers and the JSONL-only batch snapshot replayed
@@ -18341,6 +18352,10 @@ class FalkorProjection(
         # its journal-seq ORDER arm for the transferred structural rels — not leg
         # order. Restoring a block order here would silently reintroduce #8722.
         direct_edge_created_events: list = []
+        # #16644: reversible entity merge & unmerge edge-repoint records —
+        # replayed in journal seq order AFTER pass-2/2b & about-link sweeps so
+        # every incident edge exists before merge/reversal moves or restores it.
+        entity_merge_events: list[tuple[int, str, dict]] = []
         # #7951: `SessionDeleted` records, re-applied AFTER every replay pass.
         # Pass 2 re-derives edges from EVERY `PointAdded` and its `_link_source`
         # / `_link_session` side effects MERGE the `:Source` / `:Session` back —
@@ -19315,6 +19330,10 @@ class FalkorProjection(
                 concept_tag_timeline.append((seq, "tag", ev))
             elif t == "EntityUntagged":
                 concept_tag_timeline.append((seq, "untag", ev))
+            elif t == "EntityMerged":
+                entity_merge_events.append((seq, "merge", ev))
+            elif t == "EntityMergeReversed":
+                entity_merge_events.append((seq, "reverse", ev))
             elif t in _NO_PROJECTION_FOLD:
                 # Recognized, intentionally not folded here — the audit-only
                 # markers and the JSONL-only batch snapshot (replayed in pass
@@ -22387,6 +22406,21 @@ class FalkorProjection(
                     "NOT be re-wired — the target node was not restored by this "
                     "replay (#8398); the live graph had these edges",
                     _about_failed)
+        # #16644 trailing sweep: replay provenance-tagged entity merges and
+        # reversals in exact journal seq order after all pass-2/2b/about-link
+        # edges exist so repointed edges and reversed edges match live state.
+        for _em_seq, _em_kind, _em_ev in entity_merge_events:
+            self._replay_seq = _em_seq
+            try:
+                if _em_kind == "merge":
+                    self._fold_entity_merged(_em_ev)
+                elif _em_kind == "reverse":
+                    self._fold_entity_merge_reversed(_em_ev)
+            except Exception:  # noqa: BLE001, RUF100
+                logger.exception(
+                    "rebuild_all: %s fold failed for event %r (#16644)",
+                    _em_kind,
+                    _em_ev.get("event_id") or _em_ev.get("merge_id"))
         # #5380 indicator 4 (the MIXED case): the report below is gated on
         # ``not _edge_msg_journaled`` — zero records or nothing. Once a
         # #5380-era journal has recorded even ONE edge message that flag stays

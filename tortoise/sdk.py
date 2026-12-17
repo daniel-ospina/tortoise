@@ -36996,6 +36996,10 @@ class TortoiseSDK:
                    if result.get("dependents_repointed") else {}),
                 **({"externalIds": result["externalIds"]}
                    if result.get("externalIds") else {}),
+                **({"repointed_edges": result["repointed_edges"]}
+                   if result.get("repointed_edges") else {}),
+                "merge_id": result["merge_id"],
+                "merge_receipt": result["merge_receipt"],
                 "aliases": result["aliases"],
                 "method": pair["method"],
                 "similarity": pair["similarity"],
@@ -37003,6 +37007,18 @@ class TortoiseSDK:
                 # `auto_mergeable`; a human verdict may still merge it, but the
                 # caller is told what it decided (review F13).
                 "kind_mismatch": pair.get("kind_mismatch", False)}
+
+    def _reverse_entity_merge(self, merged_id: str | None = None, *,
+                              merge_id: str | None = None) -> dict:
+        """Internal SDK seam to cleanly reverse a provenance-tagged entity merge (#16644).
+
+        Policy-agnostic public-core foundation: delegates to
+        :func:`tortoise.entity_resolver.reverse_entity_merge`, keeping existing
+        public MCP tool and SDK surfaces untouched.
+        """
+        from .entity_resolver import reverse_entity_merge
+
+        return reverse_entity_merge(self, merged_id=merged_id, merge_id=merge_id)
 
     # ── Operators ─────────────────────────────────────────────────
 

@@ -108,10 +108,14 @@ only, and an oversized block is skipped and REPORTED there).
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import unicodedata
+from datetime import datetime, timezone
 from difflib import SequenceMatcher
+from operator import methodcaller
 
 _logger = logging.getLogger(__name__)
 
@@ -150,6 +154,29 @@ _KIND_PROP = {"Object": "objectKind", "Subject": "subjectKind"}
 #: encoding every name on a read path is unbounded work. The fuzzy + exact rungs
 #: still run; the skip is named rather than silent.
 SEMANTIC_MAX_ENTITIES = 2000
+
+#: Merge provenance receipt properties persisted as compact JSON scalars on
+#: entity nodes so unmerge survives ``rebuild_all`` without relying on FalkorDB
+#: map-array support (#16644, #7369).
+_MERGE_RECEIPT_PROP = "merge_receipt"
+_MERGE_HISTORY_PROP = "merge_history"
+_MAX_MERGE_HISTORY = 64
+
+#: Per-node 1-to-1 ontology kind edges that stay anchored to their own carrier
+#: during an entity merge (repointing them would corrupt a survivor's kind).
+_MERGE_SKIP_REPOINT_RELS = frozenset({"HAS_KIND", "HAS_GENRE"})
+
+#: Deterministic canonical peer label preference for addressable incident edges
+#: captured in a merge provenance receipt (#16644).
+_PEER_LABEL_PREFERENCE: tuple[str, ...] = (
+    "Point", "Object", "Subject", "Event", "Source", "Document", "Concept",
+    "Session",
+)
+_PEER_ADDRESS_PROPS: dict[str, tuple[str, ...]] = {
+    "Event": ("id", "eventId"),
+    "Source": ("id", "url"),
+}
+_VALID_PEER_ID_PROPS = frozenset({"id", "eventId", "url"})
 
 _NON_ALNUM = re.compile(r"[^\w]+", re.UNICODE)
 
@@ -424,13 +451,27 @@ def _pair_reviewed(survivor: dict, candidate: dict) -> bool:
         targets = candidate.get("dedup_rejected_targets")
         wanted = str(survivor.get("id"))
         if targets:
-            return any(str(t) == wanted for t in targets if t is not None)
-        target = candidate.get("dedup_target_id")
-        # A rejection that recorded NO target was decided against an ambiguous
-        # set (`approve_merge` cannot name one survivor), so it suppresses the
-        # candidate outright — re-offering it against a different survivor would
-        # re-ask a question the reviewer already answered.
-        return target is None or str(target) == wanted
+            if any(str(t) == wanted for t in targets if t is not None):
+                return True
+        else:
+            target = candidate.get("dedup_target_id")
+            # A rejection that recorded NO target was decided against an ambiguous
+            # set (`approve_merge` cannot name one survivor), so it suppresses the
+            # candidate outright — re-offering it against a different survivor would
+            # re-ask a question the reviewer already answered.
+            if target is None or str(target) == wanted:
+                return True
+    # #16644: pair rejection is symmetric when an explicit target list names the
+    # counterpart (e.g. a user-forced merge of an older entity into a newer one
+    # that was later reversed). Never apply the legacy `target is None` catch-all
+    # in the reverse direction so an unrelated survivor stays visible.
+    if (survivor.get("dedup_reviewed") or "") == "reject":
+        s_targets = survivor.get("dedup_rejected_targets")
+        cand_id = str(candidate.get("id"))
+        if s_targets and any(
+            str(t) == cand_id for t in s_targets if t is not None
+        ):
+            return True
     return False
 
 
@@ -1223,6 +1264,315 @@ def _dependents_of(graph, node_id: str) -> list[str]:
     return out
 
 
+def _make_merge_id(survivor_id: str, merged_id: str, merged_at: str) -> str:
+    """Deterministic, timestamped unique identifier for one entity merge (#16644)."""
+    digest = hashlib.sha256(
+        f"{survivor_id}\x00{merged_id}\x00{merged_at}".encode()
+    ).hexdigest()[:16]
+    return f"em_{digest}"
+
+
+def _encode_json_scalar(value: object) -> str:
+    """Compact deterministic JSON scalar safe for FalkorDB node storage (#7369)."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
+
+
+def _decode_merge_receipt(raw: object) -> dict | None:
+    """Decode one merge provenance receipt from a compact JSON scalar or dict."""
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        return dict(raw) if raw.get("merge_id") else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            return None
+        if isinstance(parsed, dict) and parsed.get("merge_id"):
+            return parsed
+    return None
+
+
+def _decode_merge_history(raw: object) -> list[dict]:
+    """Decode ``merge_history`` (list of provenance receipts) from JSON or list."""
+    if raw is None:
+        return []
+    parsed: object = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            return []
+    if not isinstance(parsed, list):
+        return []
+    out: list[dict] = []
+    for item in parsed:
+        rec = _decode_merge_receipt(item)
+        if rec is not None:
+            out.append(rec)
+    return out
+
+
+def _extract_peer_address(
+    peer_labels: object,
+    peer_id: object,
+    peer_event_id: object,
+    peer_url: object,
+) -> tuple[str, str, str] | None:
+    """Resolve one canonical ``(label, id_prop, id_val)`` for an incident peer."""
+    labels = {str(lbl) for lbl in (peer_labels or ()) if lbl}
+    for label in _PEER_LABEL_PREFERENCE:
+        if label not in labels:
+            continue
+        candidates = _PEER_ADDRESS_PROPS.get(label, ("id",))
+        values = {"id": peer_id, "eventId": peer_event_id, "url": peer_url}
+        for prop in candidates:
+            val = values.get(prop)
+            if isinstance(val, str) and val.strip():
+                return (label, prop, val)
+    return None
+
+
+def _sanitize_edge_props(raw_props: object) -> dict:
+    """Retain FalkorDB-persistable edge properties in deterministic key order."""
+    if not isinstance(raw_props, dict) or not raw_props:
+        return {}
+    from .projection.entities import _is_persistable_prop_value
+
+    return {
+        str(k): v
+        for k, v in sorted(raw_props.items())
+        if isinstance(k, str) and k and v is not None
+        and _is_persistable_prop_value(v)
+    }
+
+
+def _collect_candidate_incident_edges(
+    graph,
+    label: str,
+    candidate_id: str,
+    survivor_id: str,
+) -> list[dict]:
+    """Snapshot every addressable incident edge of ``candidate_id`` before merge.
+
+    Excludes 1-to-1 ontology kind edges (``HAS_KIND`` / ``HAS_GENRE``) and any
+    edge whose peer is ``candidate_id`` or ``survivor_id`` (never minting a
+    self-edge). For each edge, records ``created_on_survivor`` (whether
+    ``survivor_id`` did NOT already carry the identical ``(direction, rel_type,
+    peer)`` edge) so reversal never deletes an edge that originally belonged to
+    ``survivor_id``.
+    """
+    if label not in ENTITY_LABELS:
+        raise ValueError(
+            f"entity resolution covers {ENTITY_LABELS}, got {label!r}")
+    from .security import validate_rel_type
+
+    out_rows = graph.ro_query(
+        f"MATCH (c:{label} {{id:$cid}})-[r]->(peer) "
+        "RETURN type(r), properties(r), labels(peer), peer.id, peer.eventId, peer.url",
+        params={"cid": candidate_id},
+    ).result_set
+    in_rows = graph.ro_query(
+        f"MATCH (peer)-[r]->(c:{label} {{id:$cid}}) "
+        "RETURN type(r), properties(r), labels(peer), peer.id, peer.eventId, peer.url",
+        params={"cid": candidate_id},
+    ).result_set
+
+    collected: list[dict] = []
+    seen: set[tuple[str, str, str, str, str]] = set()
+    for direction, rows in (("out", out_rows), ("in", in_rows)):
+        for row in rows:
+            rel_type, raw_props, peer_labels, peer_id, peer_event_id, peer_url = row[:6]
+            if not isinstance(rel_type, str) or not rel_type:
+                continue
+            if rel_type in _MERGE_SKIP_REPOINT_RELS:
+                continue
+            try:
+                validate_rel_type(rel_type)
+            except ValueError:
+                continue
+            addr = _extract_peer_address(
+                peer_labels, peer_id, peer_event_id, peer_url)
+            if addr is None:
+                continue
+            peer_label, peer_id_prop, peer_val = addr
+            if peer_val in (candidate_id, survivor_id):
+                continue
+            dedupe_key = (direction, rel_type, peer_label, peer_id_prop, peer_val)
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            if direction == "out":
+                exists_rows = graph.ro_query(
+                    f"MATCH (s:{label} {{id:$sid}})-[r:{rel_type}]->"
+                    f"(p:{peer_label} {{{peer_id_prop}:$pid}}) RETURN count(r)",
+                    params={"sid": survivor_id, "pid": peer_val},
+                ).result_set
+            else:
+                exists_rows = graph.ro_query(
+                    f"MATCH (p:{peer_label} {{{peer_id_prop}:$pid}})-[r:{rel_type}]->"
+                    f"(s:{label} {{id:$sid}}) RETURN count(r)",
+                    params={"sid": survivor_id, "pid": peer_val},
+                ).result_set
+            survivor_already_has = bool(
+                exists_rows and exists_rows[0] and int(exists_rows[0][0] or 0) > 0
+            )
+            collected.append({
+                "direction": direction,
+                "rel_type": rel_type,
+                "peer_id": peer_val,
+                "peer_label": peer_label,
+                "peer_id_prop": peer_id_prop,
+                "edge_props": _sanitize_edge_props(raw_props),
+                "created_on_survivor": not survivor_already_has,
+            })
+    collected.sort(
+        key=lambda e: (e["direction"], e["rel_type"], e["peer_label"], e["peer_id"])
+    )
+    return collected
+
+
+def _repoint_entity_edges(
+    graph,
+    label: str,
+    from_id: str,
+    to_id: str,
+    repointed_edges: list[dict],
+    *,
+    reverse: bool = False,
+) -> int:
+    """Move or restore recorded incident edges between ``from_id`` and ``to_id``.
+
+    Shared by live merge/unmerge and journal replay (``EntityMerged`` /
+    ``EntityMergeReversed``) so live state and ``rebuild_all`` stay identical.
+
+    * ``reverse=False`` (merge): delete the edge on ``from_id`` (``merged_id``),
+      and MERGE it onto ``to_id`` (``survivor_id``) when ``created_on_survivor``
+      is True.
+    * ``reverse=True`` (unmerge): delete the edge on ``from_id`` (``survivor_id``)
+      ONLY when ``created_on_survivor`` is True (preserving edges ``survivor_id``
+      already owned pre-merge), and MERGE it back onto ``to_id`` (``merged_id``)
+      with its recorded ``edge_props``.
+    """
+    if label not in ENTITY_LABELS or not repointed_edges:
+        return 0
+    from .security import validate_rel_type
+
+    moved = 0
+    for entry in repointed_edges:
+        if not isinstance(entry, dict):
+            continue
+        direction = entry.get("direction")
+        rel_type = entry.get("rel_type")
+        peer_id = entry.get("peer_id")
+        peer_label = entry.get("peer_label")
+        peer_id_prop = entry.get("peer_id_prop") or "id"
+        if (direction not in ("in", "out")
+                or not isinstance(rel_type, str) or not rel_type
+                or not isinstance(peer_id, str) or not peer_id
+                or peer_label not in _PEER_LABEL_PREFERENCE
+                or peer_id_prop not in _VALID_PEER_ID_PROPS):
+            continue
+        try:
+            validate_rel_type(rel_type)
+        except ValueError:
+            continue
+        created_on_survivor = bool(entry.get("created_on_survivor", True))
+        edge_props = _sanitize_edge_props(entry.get("edge_props"))
+        should_delete_from = (not reverse) or created_on_survivor
+        should_create_to = reverse or created_on_survivor
+
+        if should_delete_from:
+            del_cypher = (
+                f"MATCH (a:{label} {{id:$aid}})-[r:{rel_type}]->"
+                f"(p:{peer_label} {{{peer_id_prop}:$pid}}) DELETE r"
+                if direction == "out"
+                else f"MATCH (p:{peer_label} {{{peer_id_prop}:$pid}})-[r:{rel_type}]->"
+                f"(a:{label} {{id:$aid}}) DELETE r"
+            )
+            methodcaller("query", del_cypher, params={"aid": from_id, "pid": peer_id})(
+                graph
+            )
+
+        if should_create_to:
+            params: dict = {"aid": to_id, "pid": peer_id}
+            on_create = ""
+            if edge_props:
+                on_create = " ON CREATE SET r += $props"
+                params["props"] = edge_props
+            create_cypher = (
+                f"MATCH (a:{label} {{id:$aid}}), "
+                f"(p:{peer_label} {{{peer_id_prop}:$pid}}) "
+                f"MERGE (a)-[r:{rel_type}]->(p){on_create}"
+                if direction == "out"
+                else f"MATCH (p:{peer_label} {{{peer_id_prop}:$pid}}), "
+                f"(a:{label} {{id:$aid}}) "
+                f"MERGE (p)-[r:{rel_type}]->(a){on_create}"
+            )
+            methodcaller("query", create_cypher, params=params)(graph)
+        moved += 1
+    return moved
+
+
+def get_merge_receipt(
+    graph,
+    *,
+    merged_id: str | None = None,
+    merge_id: str | None = None,
+) -> dict | None:
+    """Look up a recorded merge provenance receipt by ``merged_id`` and/or ``merge_id``."""
+    if merged_id is not None:
+        row = _identity_row(
+            graph, str(merged_id), "m",
+            "RETURN m.merge_receipt, m.resolved_from")
+        if row is None:
+            return None
+        receipt = _decode_merge_receipt(row[0])
+        if receipt is not None and (
+            merge_id is None or receipt.get("merge_id") == merge_id
+        ):
+            return receipt
+        resolved_from = row[1]
+        if resolved_from:
+            s_row = _identity_row(
+                graph, str(resolved_from), "s", "RETURN s.merge_history")
+            if s_row is not None:
+                for item in reversed(_decode_merge_history(s_row[0])):
+                    if str(item.get("merged_id")) != str(merged_id):
+                        continue
+                    if merge_id is None or item.get("merge_id") == merge_id:
+                        return item
+        if merge_id is None:
+            return None
+
+    if merge_id is not None:
+        for label in ENTITY_LABELS:
+            rows = graph.ro_query(
+                f"MATCH (n:{label}) "
+                "WHERE n.merge_receipt IS NOT NULL OR n.merge_history IS NOT NULL "
+                "RETURN n.merge_receipt, n.merge_history",
+            ).result_set
+            for raw_rec, raw_hist in rows:
+                rec = _decode_merge_receipt(raw_rec)
+                if (rec is not None and rec.get("merge_id") == merge_id
+                        and (merged_id is None
+                             or str(rec.get("merged_id")) == str(merged_id))):
+                    return rec
+                for item in reversed(_decode_merge_history(raw_hist)):
+                    if (item.get("merge_id") == merge_id
+                            and (merged_id is None
+                                 or str(item.get("merged_id")) == str(merged_id))):
+                        return item
+    return None
+
+
 def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
                        method: str, similarity: float,
                        filter_generic: bool = False) -> dict:
@@ -1230,29 +1580,25 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
 
     The merge is recorded, not performed destructively (#2730 §6.7.3 — "record
     the alias, do not collapse it"; #783's J-2 edge case: never a destructive
-    merge):
+    merge), and tagged with a reversible provenance receipt (#16644):
 
     * the SURVIVOR gains the candidate's folded name in ``aliases`` (the folded
       spelling ``entity_identity._NAME_PROPERTIES`` already treats as addressable),
-      so a later write of the variant resolves instead of minting a twin, and
-    * the CANDIDATE is stamped ``resolved_from``/``dedup_reviewed='merge'`` so it
-      leaves the queue and keeps its provenance.
+      the union of ``externalIds`` (#16632), the candidate's repointed incident
+      edges, and an entry in ``merge_history``;
+    * the CANDIDATE is stamped ``resolved_from``/``dedup_reviewed='merge'`` and
+      ``merge_receipt`` so it leaves the queue and keeps full reversal provenance;
+    * an ``EntityMerged`` journal event carries the provenance receipt so both
+      the merge and a subsequent ``reverse_entity_merge`` replay identically
+      across ``rebuild_all``.
 
-    Both nodes and all their edges survive.
-
-    ⛔ **Both writes go through ``update_entity``, not a raw ``SET``.** That is the
-    path that journals an ``EntityMutated`` record with the applied map as
-    ``state`` (``_journal_entity_mutation``), so ``derived == replay(journal)``
-    holds for the merge: a rebuild restores the alias and the resolution pointer
-    instead of silently dropping them. A bare property write here would be the
-    #7951 class (live-only state a rebuild loses).
-
-    The audit is the PROPERTY form the #783 plan sanctions ("DedupeRecorded
-    event OR canonical_id/resolved_from property — E2E-2 asserts at least one")
-    rather than a ``DedupeRecorded`` emit: that event's record-projection shape is
-    a ``:Point`` snapshot (``record_projection`` ``NodeSnapshot(path="point")``)
-    and an entity id has no Point to snapshot, so emitting it here would write a
-    keyless record rather than an audit.
+    ⛔ **Node property writes go through ``update_knowledge``, not raw ``SET``.**
+    That is the path that journals an ``EntityMutated`` record with the applied
+    map as ``state`` (``_journal_entity_mutation``), so ``derived == replay(journal)``
+    holds for the merge: a rebuild restores the alias, ``externalIds``,
+    resolution pointer, and merge provenance receipt instead of silently dropping
+    them. A bare property write here would be the #7951 class (live-only state a
+    rebuild loses).
     """
     if candidate_id == survivor_id:
         raise ValueError("a merge needs two distinct entities")
@@ -1276,13 +1622,16 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # LABEL-SCOPED probes, never `MATCH (n) WHERE n.id = $id` (this module's own
     # rule — an unlabelled id probe full-scans every label in the graph, and
     # `id` is a natural key on exactly two of them).
+    survivor_label = _entity_label(graph, survivor_id)
     survivor = _identity_row(
         graph, survivor_id, "s",
-        "RETURN s.name, coalesce(s.aliases, []), s.canonical_name, s.externalIds")
-    if survivor is None:
+        "RETURN s.name, coalesce(s.aliases, []), s.canonical_name, "
+        "s.externalIds, s.merge_history")
+    if survivor is None or survivor_label is None:
         raise ValueError(f"No entity {survivor_id!r}")
     survivor_name, aliases, survivor_canonical = survivor[:3]
     survivor_external_ids_raw = survivor[3] if len(survivor) > 3 else None
+    survivor_merge_history_raw = survivor[4] if len(survivor) > 4 else None
     # `aliases` is an undeclared-but-writable property, so a caller may have
     # stored a bare string (`update_entity(id, aliases="foo")` is reachable).
     # Iterating it would then manufacture one "alias" PER CHARACTER — silently
@@ -1291,13 +1640,15 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         aliases = [aliases]
     elif not isinstance(aliases, (list, tuple)):
         aliases = []
+    candidate_label = _entity_label(graph, candidate_id)
     candidate = _identity_row(
         graph, candidate_id, "c",
-        "RETURN c.name, c.canonical_name, c.aliases, c.externalIds")
-    if candidate is None:
+        "RETURN c.name, c.canonical_name, c.aliases, c.externalIds, c.status")
+    if candidate is None or candidate_label is None:
         raise ValueError(f"No entity {candidate_id!r}")
     candidate_name, candidate_canonical, candidate_aliases = candidate[:3]
     candidate_external_ids_raw = candidate[3] if len(candidate) > 3 else None
+    candidate_status = candidate[4] if len(candidate) > 4 else None
     folded = normalize_entity_name(candidate_canonical or candidate_name)
     # The candidate's own aliases travel with it: a group that already folded
     # `the team` into THIS node keeps that spelling after the node itself is
@@ -1327,7 +1678,11 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # reads) lost it on the next queued merge, with no warning and no record.
     # Stored state is preserved; only genuinely NEW spellings are admitted under
     # the caller's rule.
-    from .alias_policy import union_entity_aliases
+    from .alias_policy import (
+        MAX_ENTITY_ALIASES,
+        entity_alias_key,
+        union_entity_aliases,
+    )
 
     # ⛔ FILTER THE INCOMING SIDE ON ITS OWN, THEN UNION — never hand the stored
     # side back to `union_entity_aliases` with a filter turned on. That function
@@ -1336,7 +1691,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # the survivor's stored aliases anyway and the invariant held only because
     # every caller happened to pass `False` — a latent P0 for the next caller.
     # Now the rule can only ever see the candidate's spellings.
-    alias_list = union_entity_aliases(
+    pre_aliases = union_entity_aliases(
         list(aliases or []),
         [],
         canonical_name=survivor_name,
@@ -1347,7 +1702,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         canonical_name=survivor_name,
         filter_generic=filter_generic)
     alias_list = union_entity_aliases(
-        alias_list,
+        pre_aliases,
         incoming_admitted,
         canonical_name=survivor_name,
         filter_generic=False)
@@ -1367,14 +1722,70 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         # the `#12296` CONTRACT spelling (it is what makes a later write of the
         # variant resolve instead of minting a twin), so it outranks a 16th stored
         # variant: reserve one slot for it, exactly when it is not already there.
-        from .alias_policy import MAX_ENTITY_ALIASES, entity_alias_key
-
         if (len(alias_list) >= MAX_ENTITY_ALIASES
                 and entity_alias_key(folded)
                 not in {entity_alias_key(a) for a in alias_list}):
             alias_list = alias_list[:MAX_ENTITY_ALIASES - 1]
         alias_list = union_entity_aliases(
             alias_list, [folded], filter_generic=False)
+
+    # #16644: capture exact delta contributed exclusively by `candidate_id` so
+    # reversal removes ONLY these additions and never touches pre-merge or
+    # independently acquired survivor state.
+    pre_alias_keys = {entity_alias_key(a) for a in pre_aliases}
+    added_aliases = [
+        a for a in alias_list if entity_alias_key(a) not in pre_alias_keys
+    ]
+    survivor_ext_before = _decode_external_ids(survivor_external_ids_raw)
+    survivor_ext_keys = {
+        (rec["provider"].strip().lower(), rec["id"].strip())
+        for rec in survivor_ext_before
+        if rec.get("provider") and rec.get("id")
+    }
+    merged_external_ids = _union_external_ids(
+        survivor_external_ids_raw, candidate_external_ids_raw)
+    added_external_ids = [
+        dict(rec)
+        for rec in merged_external_ids
+        if (rec["provider"].strip().lower(), rec["id"].strip())
+        not in survivor_ext_keys
+    ]
+    repointed_edges = (
+        _collect_candidate_incident_edges(
+            graph, candidate_label, candidate_id, survivor_id)
+        if candidate_label == survivor_label
+        else []
+    )
+    prior_merged_status = (
+        str(candidate_status)
+        if candidate_status
+        and str(candidate_status) not in (
+            "superseded", "deprecated", "archived", "retracted")
+        else "live"
+    )
+    dependents = _dependents_of(graph, candidate_id)
+    merged_at = datetime.now(timezone.utc).isoformat()  # noqa: UP017
+    merge_id = _make_merge_id(survivor_id, candidate_id, merged_at)
+    receipt = {
+        "merge_id": merge_id,
+        "survivor_id": survivor_id,
+        "merged_id": candidate_id,
+        "merged_label": candidate_label,
+        "merged_at": merged_at,
+        "method": method,
+        "similarity": round(float(similarity), 4),
+        "added_aliases": added_aliases,
+        "added_external_ids": added_external_ids,
+        "repointed_edges": repointed_edges,
+        "prior_merged_status": prior_merged_status,
+        "repointed_dependents": list(dependents),
+        "reversed": False,
+    }
+    history = _decode_merge_history(survivor_merge_history_raw)
+    history.append(receipt)
+    if len(history) > _MAX_MERGE_HISTORY:
+        history = history[-_MAX_MERGE_HISTORY:]
+
     # The survivor's folded key is only FILLED, never rewritten: a caller may
     # have supplied its own `canonical_name` (`_with_folded_entity_name`
     # setdefaults), and a merge has no business overwriting what the caller
@@ -1382,13 +1793,17 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     if not survivor_canonical:
         sdk.update_knowledge(survivor_id,
                           canonical_name=normalize_entity_name(survivor_name))
-    merged_external_ids = _union_external_ids(
-        survivor_external_ids_raw, candidate_external_ids_raw)
+    survivor_props: dict = {
+        "aliases": alias_list,
+        _MERGE_HISTORY_PROP: _encode_json_scalar(history),
+    }
     if merged_external_ids:
-        sdk.update_knowledge(
-            survivor_id, aliases=alias_list, externalIds=merged_external_ids)
-    else:
-        sdk.update_knowledge(survivor_id, aliases=alias_list)
+        survivor_props["externalIds"] = merged_external_ids
+    sdk.update_knowledge(survivor_id, **survivor_props)
+    if repointed_edges:
+        _repoint_entity_edges(
+            graph, candidate_label, candidate_id, survivor_id,
+            repointed_edges, reverse=False)
     # ⛔ The candidate's `canonical_name` is only FILLED, never rewritten — the
     # same rule as the survivor arm above. A caller-supplied value is a real
     # addressable spelling (`_with_folded_entity_name` setdefaults, and
@@ -1396,10 +1811,11 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # canonical_name (its surface form is evidence)"); overwriting it with the
     # fold deletes a key `resolve_entity_id(name_props=...)` answered for, which
     # is exactly what a NON-destructive merge must not do.
-    _candidate_props = {
+    _candidate_props: dict = {
         "resolved_from": survivor_id,
         "dedup_reviewed": "merge",
         "reviewed": True,
+        _MERGE_RECEIPT_PROP: _encode_json_scalar(receipt),
     }
     if not candidate_canonical:
         _candidate_props["canonical_name"] = folded
@@ -1413,15 +1829,19 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # merge as failed. The wording is exact about what is guaranteed: no chain
     # THIS verb creates exceeds one hop (a pre-existing legacy chain is left to
     # the fold's bounded walk, which grades cannot-answer).
-    dependents = _dependents_of(graph, candidate_id)
     for dependent_id in dependents:
         sdk.update_knowledge(dependent_id, resolved_from=survivor_id)
     sdk.update_knowledge(candidate_id, **_candidate_props)
+    if hasattr(sdk, "_emit_event"):
+        sdk._emit_event("EntityMerged", id=merge_id, **receipt)
     out = {"survivor_id": survivor_id, "candidate_id": candidate_id,
+           "merge_id": merge_id, "merge_receipt": receipt,
            "aliases": alias_list, "method": method,
            "similarity": round(float(similarity), 4)}
     if merged_external_ids:
         out["externalIds"] = merged_external_ids
+    if repointed_edges:
+        out["repointed_edges"] = len(repointed_edges)
     if survivor_hops:
         # Evidence, not a warning: the merge LANDED, on the entity the graph says
         # survives. A caller comparing this id with the one it passed can see the
@@ -1433,6 +1853,252 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         # its earlier members now point at `N2`.
         out["dependents_repointed"] = len(dependents)
     return out
+
+
+def reverse_entity_merge(
+    sdk,
+    merged_id: str | None = None,
+    *,
+    merge_id: str | None = None,
+) -> dict:
+    """Cleanly reverse a provenance-tagged entity merge (#16644).
+
+    Fails closed (raises ``ValueError`` without mutating the graph) when:
+    * neither ``merged_id`` nor ``merge_id`` is supplied;
+    * no recorded merge provenance receipt exists for the target;
+    * the merge was already reversed (safe/idempotent refusal);
+    * the merged entity is no longer linked to the receipt's survivor, or the
+      survivor node no longer exists.
+
+    When valid, restores:
+    1. ``survivor_id`` — removes ONLY ``added_aliases`` and
+       ``added_external_ids`` contributed exclusively by ``merged_id`` (leaving
+       pre-merge and independently acquired post-merge attributes untouched) and
+       marks ``merge_id`` as reversed in ``merge_history``;
+    2. Incident edges — deletes ONLY repointed copies created on ``survivor_id``
+       (``created_on_survivor=True``) and restores all ``repointed_edges`` back
+       onto ``merged_id`` with their recorded ``edge_props``;
+    3. Dependents — restores any ``repointed_dependents`` still pointing at
+       ``survivor_id`` back to ``merged_id``;
+    4. ``merged_id`` — restores status to ``prior_merged_status`` (``"live"``),
+       clears ``resolved_from`` / supersession / merge pointers, stamps
+       ``dedup_reviewed='reject'`` + ``dedup_rejected_targets`` with
+       ``survivor_id`` so ``entity_resolver`` does NOT immediately re-propose
+       the undone pair, and marks ``merge_receipt`` reversed;
+    5. Journal — emits ``EntityMergeReversed`` so ``rebuild_all`` replays both
+       the original merge and its reversal identically.
+    """
+    if not merged_id and not merge_id:
+        raise ValueError(
+            "reverse_entity_merge requires merged_id or merge_id")
+    graph = sdk._get_proj().g
+    receipt = get_merge_receipt(graph, merged_id=merged_id, merge_id=merge_id)
+    if receipt is None:
+        target_desc = (
+            f"merge_id={merge_id!r}" if merge_id and not merged_id
+            else f"entity {merged_id!r}"
+            + (f" (merge_id={merge_id!r})" if merge_id else "")
+        )
+        raise ValueError(
+            f"No recorded merge provenance receipt found for {target_desc} — "
+            "refusing to reverse merge without provenance")
+
+    rec_merge_id = str(receipt["merge_id"])
+    rec_survivor_id = str(receipt["survivor_id"])
+    rec_merged_id = str(receipt["merged_id"])
+    rec_label = str(receipt.get("merged_label") or "")
+
+    if receipt.get("reversed") is True:
+        raise ValueError(
+            f"Merge {rec_merge_id!r} ({rec_merged_id!r} -> {rec_survivor_id!r}) "
+            "was already reversed — refusing duplicate reversal")
+
+    merged_label = _entity_label(graph, rec_merged_id)
+    if merged_label is None:
+        raise ValueError(
+            f"Merged entity {rec_merged_id!r} no longer exists — refusing to "
+            f"reverse merge {rec_merge_id!r}")
+    if rec_label and rec_label in ENTITY_LABELS and rec_label != merged_label:
+        raise ValueError(
+            f"Merged entity {rec_merged_id!r} label mismatch: receipt says "
+            f"{rec_label!r}, graph holds {merged_label!r}")
+
+    merged_row = _identity_row(
+        graph, rec_merged_id, "m",
+        "RETURN properties(m)")
+    merged_props = dict(merged_row[0] or {}) if merged_row else {}
+    survivor_label = _entity_label(graph, rec_survivor_id)
+    survivor_row = _identity_row(
+        graph, rec_survivor_id, "s",
+        "RETURN s.name, coalesce(s.aliases, []), s.externalIds, s.merge_history")
+    if survivor_row is None or survivor_label is None:
+        raise ValueError(
+            f"Survivor entity {rec_survivor_id!r} no longer exists — refusing "
+            f"to reverse merge {rec_merge_id!r}")
+
+    _survivor_name, survivor_aliases_raw, survivor_ext_raw, survivor_hist_raw = (
+        survivor_row[:4]
+    )
+    history = _decode_merge_history(survivor_hist_raw)
+    for item in history:
+        if item.get("merge_id") == rec_merge_id and item.get("reversed") is True:
+            raise ValueError(
+                f"Merge {rec_merge_id!r} ({rec_merged_id!r} -> "
+                f"{rec_survivor_id!r}) was already reversed — refusing "
+                "duplicate reversal")
+
+    has_merge_link = (
+        str(merged_props.get("resolved_from") or "") == rec_survivor_id
+        or str(merged_props.get("mergedInto") or "") == rec_survivor_id
+        or merged_props.get("dedup_reviewed") == "merge"
+    )
+    if not has_merge_link:
+        raise ValueError(
+            f"Entity {rec_merged_id!r} is no longer merged into "
+            f"{rec_survivor_id!r} — refusing to reverse merge {rec_merge_id!r}")
+
+    from .alias_policy import entity_alias_key
+
+    # 1. Remove ONLY added_aliases and added_external_ids from survivor_id.
+    if isinstance(survivor_aliases_raw, str):
+        current_survivor_aliases = [survivor_aliases_raw]
+    elif isinstance(survivor_aliases_raw, (list, tuple)):
+        current_survivor_aliases = list(survivor_aliases_raw)
+    else:
+        current_survivor_aliases = []
+
+    added_aliases = list(receipt.get("added_aliases") or [])
+    added_alias_keys = {entity_alias_key(a) for a in added_aliases if a}
+    remaining_aliases = [
+        a for a in current_survivor_aliases
+        if entity_alias_key(a) not in added_alias_keys
+    ]
+    removed_aliases = [
+        a for a in current_survivor_aliases
+        if entity_alias_key(a) in added_alias_keys
+    ]
+
+    added_external_ids = list(receipt.get("added_external_ids") or [])
+    added_ext_keys = {
+        (rec["provider"].strip().lower(), rec["id"].strip())
+        for rec in added_external_ids
+        if isinstance(rec, dict) and rec.get("provider") and rec.get("id")
+    }
+    current_survivor_ext = _decode_external_ids(survivor_ext_raw)
+    remaining_ext = [
+        rec for rec in current_survivor_ext
+        if (rec["provider"].strip().lower(), rec["id"].strip())
+        not in added_ext_keys
+    ]
+    removed_ext = [
+        rec for rec in current_survivor_ext
+        if (rec["provider"].strip().lower(), rec["id"].strip())
+        in added_ext_keys
+    ]
+
+    reversed_at = datetime.now(timezone.utc).isoformat()  # noqa: UP017
+    updated_receipt = {**receipt, "reversed": True, "reversed_at": reversed_at}
+    updated_history: list[dict] = []
+    matched_hist = False
+    for item in history:
+        if item.get("merge_id") == rec_merge_id:
+            updated_history.append({**item, "reversed": True, "reversed_at": reversed_at})
+            matched_hist = True
+        else:
+            updated_history.append(item)
+    if not matched_hist:
+        updated_history.append(updated_receipt)
+    if len(updated_history) > _MAX_MERGE_HISTORY:
+        updated_history = updated_history[-_MAX_MERGE_HISTORY:]
+
+    survivor_update: dict = {
+        "aliases": remaining_aliases,
+        _MERGE_HISTORY_PROP: _encode_json_scalar(updated_history),
+    }
+    if added_ext_keys:
+        survivor_update["externalIds"] = remaining_ext if remaining_ext else None
+    sdk.update_knowledge(rec_survivor_id, **survivor_update)
+
+    # 2. Restore repointed incident edges back onto merged_id.
+    repointed_edges = list(receipt.get("repointed_edges") or [])
+    restored_edge_count = _repoint_entity_edges(
+        graph, merged_label, rec_survivor_id, rec_merged_id,
+        repointed_edges, reverse=True)
+
+    # 3. Restore any dependents path-shortened during the merge.
+    restored_dependents: list[str] = []
+    for dep_id in (receipt.get("repointed_dependents") or []):
+        dep_row = _identity_row(
+            graph, str(dep_id), "d", "RETURN d.resolved_from")
+        if dep_row and str(dep_row[0] or "") == rec_survivor_id:
+            sdk.update_knowledge(str(dep_id), resolved_from=rec_merged_id)
+            restored_dependents.append(str(dep_id))
+
+    # 4. Restore merged_id to live and record rejected_pair so resolver does
+    #    not immediately re-propose (survivor_id, merged_id).
+    prior_status = str(receipt.get("prior_merged_status") or "live")
+    if prior_status in ("superseded", "deprecated", "archived", "retracted"):
+        prior_status = "live"
+    prior_rejected = [
+        str(t) for t in (merged_props.get("dedup_rejected_targets") or [])
+        if t is not None
+    ]
+    prior_scalar = merged_props.get("dedup_target_id")
+    if prior_scalar is not None and str(prior_scalar) not in prior_rejected:
+        prior_rejected.append(str(prior_scalar))
+    if rec_survivor_id not in prior_rejected:
+        prior_rejected.append(rec_survivor_id)
+
+    merged_update: dict = {
+        "status": prior_status,
+        "resolved_from": None,
+        "dedup_reviewed": "reject",
+        "dedup_target_id": rec_survivor_id,
+        "dedup_rejected_targets": prior_rejected,
+        "reviewed": True,
+        _MERGE_RECEIPT_PROP: _encode_json_scalar(updated_receipt),
+    }
+    for clear_key in (
+        "supersededBy", "supersededAt", "superseded_by", "superseded_at",
+        "mergedInto",
+    ):
+        if clear_key in merged_props and merged_props[clear_key] is not None:
+            merged_update[clear_key] = None
+    sdk.update_knowledge(rec_merged_id, **merged_update)
+
+    # 5. Emit EntityMergeReversed journal event for rebuild_all parity.
+    reversal_event = {
+        "merge_id": rec_merge_id,
+        "survivor_id": rec_survivor_id,
+        "merged_id": rec_merged_id,
+        "merged_label": merged_label,
+        "reversed_at": reversed_at,
+        "restored_status": prior_status,
+        "removed_aliases": removed_aliases,
+        "removed_external_ids": removed_ext,
+        "repointed_edges": repointed_edges,
+        "restored_dependents": restored_dependents,
+    }
+    if hasattr(sdk, "_emit_event"):
+        sdk._emit_event("EntityMergeReversed", id=rec_merge_id, **reversal_event)
+
+    return {
+        "reversed": True,
+        "merge_id": rec_merge_id,
+        "survivor_id": rec_survivor_id,
+        "merged_id": rec_merged_id,
+        "merged_label": merged_label,
+        "reversed_at": reversed_at,
+        "restored_status": prior_status,
+        "removed_aliases": removed_aliases,
+        "removed_external_ids": removed_ext,
+        "restored_edges": restored_edge_count,
+        "restored_dependents": restored_dependents,
+        "rejected_pair": [rec_survivor_id, rec_merged_id],
+    }
+
+
+unmerge_entity = reverse_entity_merge
 
 
 def entity_pair_for(graph, candidate_id: str, *,
