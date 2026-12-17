@@ -823,15 +823,13 @@ class TestResolveApiKeyFailSoft:
         past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
         future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
         row = fake.tables["organizations"][0]
-        row.update({
-            "tier": "pro",
-            "max_users": pro["max_users_per_team"],
-            "max_graphs": pro["max_graphs_per_team"],
-            "max_points": pro_mp,
-            "graph_size_cap": pro_mp,
-            "subscription_status": "past_due",
-            "grace_until": past,
-        })
+        row["tier"] = "pro"
+        row["max_users"] = pro["max_users_per_team"]
+        row["max_graphs"] = pro["max_graphs_per_team"]
+        row["max_points"] = pro_mp
+        row["graph_size_cap"] = pro_mp
+        row["subscription_status"] = "past_due"
+        row["grace_until"] = past
 
         team = resolve_api_key(fake, TOKEN)
         assert team is not None

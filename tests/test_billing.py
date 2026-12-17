@@ -2578,10 +2578,9 @@ class TestWebhook:
         pro_mp = int(tier_limits("pro")["max_graph_nodes"])
         past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
         future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-        sdk._get_registry().query(
-            "MATCH (t:Team {id:$id}) SET t.subscription_status='past_due', "
-            "t.grace_until=$g",
-            params={"id": org_id, "g": past})
+        TestReconcileSweep._seed(
+            None, sdk, org_id, subscription_status="past_due",
+            grace_until=past)
 
         # Enforcement resolver: expired grace resolves to FREE limits, and the
         # gate refuses a write the paid tier would have admitted.
@@ -2632,17 +2631,13 @@ class TestWebhook:
         }) == tier_limits("pro")["max_users_per_team"]
 
         # Inside the grace window the paid tier stays (no false-downgrade).
-        sdk._get_registry().query(
-            "MATCH (t:Team {id:$id}) SET t.grace_until=$g",
-            params={"id": org_id, "g": future})
+        TestReconcileSweep._seed(None, sdk, org_id, grace_until=future)
         assert resolve_org_limits(org_id)["tier"] == "pro"
         assert resolve_org_limits(org_id)["max_points"] == pro_mp
         enforce_org_limit(resolve_org_limits(org_id), "points", sdk=object())
 
         # Past grace again, then the later subscription.updated restores it.
-        sdk._get_registry().query(
-            "MATCH (t:Team {id:$id}) SET t.grace_until=$g",
-            params={"id": org_id, "g": past})
+        TestReconcileSweep._seed(None, sdk, org_id, grace_until=past)
         assert resolve_org_limits(org_id)["tier"] == "free"
         self._bind_customer(billing_client, "cus_8893")
         monkeypatch.setattr(bl.StripeClient, "verify_webhook_signature", self._verify({
