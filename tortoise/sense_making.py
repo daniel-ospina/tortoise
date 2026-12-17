@@ -2423,8 +2423,7 @@ def decision_argument_graph(
         if (
             ranking_unavailable
             or conf is None
-            or meta["ep_state"] != "measured"
-            or basis_node == "scenario-committed"
+            or basis_node in ("scenario-committed", "not-computed")
         ):
             ep_st = meta["ep_state"]
             conf_val = meta["belief"]

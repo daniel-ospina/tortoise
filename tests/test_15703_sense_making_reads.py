@@ -1128,3 +1128,57 @@ def test_model_kind_instances_entity_neighborhood_and_search_groups(sdk_factory)
         assert hits[dec]["search_group"] == "decision"
     finally:
         sdk.close()
+
+
+def test_decision_argument_graph_draft_option_scenario_confidence(sdk_factory):
+    """#16674: draft options with scenario confidence display measured labels, unwired stay Unmeasured."""
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import decision_argument_graph
+
+        dec_id = sdk.create_entity("event", "Choose deployment strategy", eventKind="decision")["node"]["id"]
+        opt_a = sdk.create_entity("object", "Blue-green rollout", objectKind="core:Project", status="draft")["node"]["id"]
+        opt_b = sdk.create_entity("object", "In-place rolling restart", objectKind="core:Project", status="draft")["node"]["id"]
+        opt_unwired = sdk.create_entity("object", "Manual cutover", objectKind="core:Project", status="draft")["node"]["id"]
+
+        for oid in (opt_a, opt_b, opt_unwired):
+            sdk.link_entities("consideredIn", oid, dec_id)
+
+        pro_claim = _seed_calibrated_point(
+            sdk, "Instant traffic shift cuts rollback time under 30s", alpha=9.0, beta=1.0
+        )
+        con_claim = _seed_calibrated_point(
+            sdk, "In-place schema migrations risk partial-version skew", alpha=8.0, beta=2.0
+        )
+
+        sdk.link_entities("supports", pro_claim, opt_a, operator=True, direction="->")
+        sdk.link_entities("refutes", con_claim, opt_b, operator=True, direction="->")
+
+        sdk.check_confidence(recompute=True)
+
+        graph = decision_argument_graph(sdk, dec_id)
+        assert graph["ranking_unavailable"] is False
+        by_opt = {row["option_id"]: row for row in graph["options"]}
+        assert set(by_opt) == {opt_a, opt_b, opt_unwired}
+
+        for oid in (opt_a, opt_b):
+            row = by_opt[oid]
+            assert row["status"] == "draft"
+            assert row["basis"]["node"] == "scenario"
+            assert row["ep_state"] == "measured"
+            assert row["confidence"] is not None
+            assert row["rank"] is not None
+            expected_label = f"{round(float(row['confidence']) * 100)}% scenario confidence"
+            assert row["belief_label"] == expected_label
+
+        assert by_opt[opt_a]["confidence"] > by_opt[opt_b]["confidence"]
+        assert by_opt[opt_a]["rank"] < by_opt[opt_b]["rank"]
+
+        unwired = by_opt[opt_unwired]
+        assert unwired["status"] == "draft"
+        assert unwired["basis"]["node"] in ("scenario-committed", "not-computed")
+        assert unwired["ep_state"] == "absent"
+        assert unwired["confidence"] is None
+        assert unwired["belief_label"] == "Unmeasured"
+    finally:
+        sdk.close()
