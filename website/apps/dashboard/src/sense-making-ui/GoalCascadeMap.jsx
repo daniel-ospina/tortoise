@@ -167,6 +167,23 @@ export function GoalCascadeMap({
   const standaloneTrayOpen =
     standaloneTrayPref !== null ? standaloneTrayPref : standaloneOverviewGoals.length <= 10
 
+  useEffect(() => {
+    const visibleStandaloneIds = new Set(standaloneOverviewGoals.map((g) => g.id))
+    setSelectedStandaloneIds((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Set()
+      for (const id of prev) {
+        if (visibleStandaloneIds.has(id)) {
+          next.add(id)
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [standaloneOverviewGoals])
+
   const bulkTargetCandidates = useMemo(
     () => visibleOverviewGoals.filter((g) => g?.id && !selectedStandaloneIds.has(g.id)),
     [visibleOverviewGoals, selectedStandaloneIds],

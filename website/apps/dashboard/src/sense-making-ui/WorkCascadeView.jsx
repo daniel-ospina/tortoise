@@ -28,6 +28,7 @@ export function WorkCascadeView({
   workData = null,
   focusedItem = null,
   focusedItemId = null,
+  cacheRevision = '',
   groupBy = 'goal',
   loading = false,
   loadingMoreGroups = false,
@@ -59,7 +60,7 @@ export function WorkCascadeView({
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
 
-  // Reset cached branches when the root projection context (groupBy / filters / graph) changes
+  // Reset cached branches when the root projection context (groupBy / filters / graph / writes) changes
   const projectionKey = useMemo(() => {
     const f = workData?.filters || {}
     return [
@@ -69,8 +70,9 @@ export function WorkCascadeView({
       f.owner || '',
       f.lifecycle || '',
       workData?.workspace_url || '',
+      cacheRevision || '',
     ].join('|')
-  }, [groupBy, workData?.filters, workData?.workspace_url])
+  }, [groupBy, workData?.filters, workData?.workspace_url, cacheRevision])
 
   useEffect(() => {
     setExpandedIds(new Set())
@@ -79,9 +81,7 @@ export function WorkCascadeView({
   }, [projectionKey])
 
   useEffect(() => {
-    if (focusedItemId) {
-      setSelectedId(focusedItemId)
-    }
+    setSelectedId(focusedItemId || null)
   }, [focusedItemId])
 
   const groups = useMemo(
@@ -506,7 +506,10 @@ export function WorkCascadeView({
             type="button"
             className="sm-chip-btn sm-btn-xs"
             aria-label="Close inspector"
-            onClick={() => setSelectedId(null)}
+            onClick={() => {
+              setSelectedId(null)
+              onSelectItem?.(null)
+            }}
           >
             Close
           </button>
