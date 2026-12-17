@@ -267,6 +267,7 @@ class _SessionDelivery:
     kind: str = ""
     position: int | None = None
     applied: bool | None = None
+    persisted: bool | None = None
     projection: object | None = None
 
 

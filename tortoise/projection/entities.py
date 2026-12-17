@@ -4668,10 +4668,11 @@ class _EntityHandlers:
         receipt = _session_delivery.get()
         if (receipt is not None and receipt.projection is self
                 and receipt.applied is False
+                and receipt.persisted is False
                 and receipt.digest == identity.digest):
-            # A record-side refusal (a transient write failure included) owns
-            # the decision; persisting a graph refusal would poison a later
-            # successful retry that the record did not refuse.
+            # A transient record-side failure left no persisted decision;
+            # persisting a graph refusal would poison a later successful retry
+            # that the record did not refuse.
             return
         tokens = session_delivery_tokens(identity)
         self._exec_skos_cypher(

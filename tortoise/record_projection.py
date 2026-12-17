@@ -11812,6 +11812,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                 if row:
                     session.position = seq - 1
                     session.applied = bool(row[0])
+                    session.persisted = True
             else:
                 # Unpositioned writes have no journal seq to read back; the
                 # decision row this transaction computed carries the verdict.
@@ -11821,6 +11822,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                             and (session.session_id in (None, row[2]))
                             and (session.kind in (None, "", row[3]))):
                         session.applied = str(row[4]) == "1"
+                        session.persisted = True
                         break
     return report
 

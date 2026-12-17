@@ -930,11 +930,19 @@ def write(event: Mapping[str, Any], *,
                     if type(issued) is int and issued > 0:
                         fold_args["journal_seq"] = issued - 1
                     if outcome is not None:
-                        if not getattr(outcome, "applied", False):
+                        if _is_durable_decline(outcome):
+                            # The record declined by design (no durable journal);
+                            # the cache is the only store, so do not turn the
+                            # healthy decline into a refusal that skips the fold.
+                            session_delivery.applied = None
+                            session_delivery.persisted = False
+                        elif not getattr(outcome, "applied", False):
+                            # A record write failure left no persisted decision.
                             session_delivery.applied = False
-                        # Otherwise keep replay()'s read-back decision; a None
-                        # verdict is checked against the graph markers rather
-                        # than assumed applied.
+                            session_delivery.persisted = False
+                        # Otherwise keep replay()'s read-back decision and
+                        # whether that decision was persisted; a None verdict is
+                        # checked against the graph markers, not assumed applied.
                         session_delivery.projection = projection
                     session_token = _session_delivery.set(session_delivery)
                 try:
