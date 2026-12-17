@@ -4426,7 +4426,7 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
                    if p["key"] == "skos:SessionState:" + sid_g)
         assert pin["digest"] == session_edit_identity(gd).digest, pin
         proj.rebuild_from_record(view, confirm_destructive=True)
-        proj.g.query("MERGE (s:Source {url:$u})", params={"u": "session:" + sid_g})
+        proj.apply({"type": "SourceCreated", "url": "session:" + sid_g})
         proj.apply(dict(gd))
         assert proj.g.ro_query(
             "MATCH (s:Source {url:$u}) RETURN count(s)",
