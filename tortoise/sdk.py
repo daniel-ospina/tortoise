@@ -44857,7 +44857,9 @@ class TortoiseSDK:
             # Recursive materialization (#16610) ALSO drops any nested dict
             # subclass whose virtual `.get` would forge the connector
             # coordinates the fold reads, while its raw table stays clean.
-            item = _materialize_exact_dicts(item)
+            # ``dict(_raw_items(item))`` keeps the top-level COPY so the pops
+            # below never mutate the caller's own bundle item.
+            item = _materialize_exact_dicts(dict(_raw_items(item)))
             ref = item.pop("ref", None)
             url = item.pop("url", None)
             source_kind = item.pop("sourceKind", None)
@@ -44972,8 +44974,9 @@ class TortoiseSDK:
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
             # ⛔ Copy the RAW table (see the sources loop above); recursive
-            # materialization also drops nested dict-subclass `.get` forgeries.
-            item = _materialize_exact_dicts(item)
+            # materialization also drops nested dict-subclass `.get` forgeries,
+            # and the COPY keeps the pops below off the caller's bundle item.
+            item = _materialize_exact_dicts(dict(_raw_items(item)))
             ref = item.pop("ref", None)
             # CYCLE-25: kind-absent DEFAULTS to 'statement' (v3.8 canonical —
             # the extraction write kind). Legacy kinds are write-compat; the
@@ -45084,8 +45087,9 @@ class TortoiseSDK:
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
             # ⛔ Copy the RAW table (see the sources loop above); recursive
-            # materialization also drops nested dict-subclass `.get` forgeries.
-            item = _materialize_exact_dicts(item)
+            # materialization also drops nested dict-subclass `.get` forgeries,
+            # and the COPY keeps the pops below off the caller's bundle item.
+            item = _materialize_exact_dicts(dict(_raw_items(item)))
             ref = item.pop("ref", None)
             etype = _type_text(item.pop("type", None))
             name = item.pop("name", None)

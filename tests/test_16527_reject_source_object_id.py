@@ -796,17 +796,20 @@ def test_get_spoof_dict_cannot_forge_connector_edges(tmp_path, monkeypatch):
             "add_event forged an (Event)-[:produces]->(Object) edge via a "
             "virtual .get")
 
-        # sdk._ingest: a nested `event` spoof must be materialized to an exact
-        # dict before the writer folds it (the entity-event door strips the
-        # `event` key, and the recursive materialization guarantees the whole
-        # item carries no dict subclass anywhere).
-        sdk._ingest({
-            "entities": [
-                {"type": "event", "name": "E-ingest",
-                 "eventKind": "github.issue.closed",
-                 "event": _spoof("ev-forge-ingest")},
-            ],
-        })
+        # sdk._ingest: the boundary materializes each bundle item from its RAW
+        # table into a fresh exact dict, so a `_GetSpoofDict` ITEM whose `.get`
+        # forges the coordinates is dropped (never read by the fold) AND the
+        # caller's own bundle item is never mutated by the write's key pops.
+        # (The entity-event door ALSO strips a caller `event` key before the
+        # fold — #8398 — so a nested `event` spoof never reaches `_upsert_event`;
+        # the top-level item is the vector the ingest materialization covers.)
+        ingest_item = _GetSpoofDict(
+            {"type": "event", "name": "E-ingest",
+             "eventKind": "github.issue.closed",
+             "sourceKind": "github_issue",
+             "sourceUrl": "https://github.com/acme/repo1/issues/9"},
+            {"sourceObjectId": ref_victim, "targetObjectId": prod_victim})
+        sdk._ingest({"entities": [ingest_item]})
         assert proj.g.ro_query(
             refs_cypher, params={"id": ref_victim}).result_set[0][0] == 0, (
             "_ingest forged a (Source)-[:references]->(Object) edge via a "
@@ -815,6 +818,14 @@ def test_get_spoof_dict_cannot_forge_connector_edges(tmp_path, monkeypatch):
             produces_cypher, params={"id": prod_victim}).result_set[0][0] == 0, (
             "_ingest forged an (Event)-[:produces]->(Object) edge via a "
             "virtual .get")
+        # The write must read a COPY, never pop the caller's own bundle item.
+        assert dict.get(ingest_item, "type") == "event", (
+            "_ingest mutated the caller's bundle item (popped 'type')")
+        assert dict.get(ingest_item, "name") == "E-ingest", (
+            "_ingest mutated the caller's bundle item (popped 'name')")
+        assert dict.get(ingest_item, "sourceUrl") == (
+            "https://github.com/acme/repo1/issues/9"), (
+            "_ingest mutated the caller's bundle item (popped 'sourceUrl')")
 
         # Rebuild: the journal never carried the forged coordinate (it exists
         # only in the `.get` override, not the raw table), so replay must also
