@@ -941,6 +941,33 @@ def test_list_sense_making_decisions_prioritizes_multi_option_decisions_and_coun
         sdk.close()
 
 
+def test_selected_count_has_one_read_across_decision_doors(sdk_factory):
+    """The state-table door and the list door must agree on the selection count (#16579 review P3).
+
+    A selection on a node no door can address (no id/eventId/url) is counted by
+    neither door: the count rule lives in one helper, so a door cannot spell its
+    own answer differently from another.
+    """
+    sdk = sdk_factory()
+    try:
+        from tortoise.decision_lifecycle import selected_count
+        from tortoise.sense_making import list_sense_making_decisions
+
+        dec = sdk.create_entity("event", "Decision with an unaddressable option", eventKind="decision")["node"]["id"]
+        _write_cypher(
+            sdk,
+            "MATCH (e:Event {eventId:$did}) CREATE (o:Unaddressable)-[:selectedIn]->(e)",
+            {"did": dec},
+        )
+
+        listed = list_sense_making_decisions(sdk)["decisions"]
+        row = next(d for d in listed if d["decision_id"] == dec)
+        assert row["selected_count"] == 0
+        assert selected_count(sdk._get_proj().g, dec) == 0
+    finally:
+        sdk.close()
+
+
 def test_decision_argument_graph_walks_direct_claims_and_sources_for_zero_option_decision(sdk_factory):
     sdk = sdk_factory()
     try:

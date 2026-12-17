@@ -34,10 +34,10 @@ from .decision_lifecycle import (
     _KIND_PREFILTER as _DECISION_KIND_PREFILTER,
 )
 from .decision_lifecycle import (
+    decision_participation_counts,
     is_decision_concluded,
     is_decision_finished,
     names_a_decision,
-    selected_count,
 )
 from .domain_loader import _get_registry
 from .exceptions import CalibrationError, UnaddressableClaimError
@@ -1945,28 +1945,19 @@ def list_sense_making_decisions(
         seen.add(did)
         candidates.append((did, props, finished))
 
-    opt_sets: dict[str, set[str]] = {}
-    sel_sets: dict[str, set[str]] = {}
+    counts: dict[str, dict[str, int]] = {}
     if candidates:
-        cand_dids = [did for did, _, _ in candidates]
-        part_rows = g.ro_query(
-            "MATCH (opt)-[r:consideredIn|selectedIn]->(e:Event) "
-            "WHERE coalesce(e.id, e.eventId) IN $dids "
-            "RETURN coalesce(e.id, e.eventId) AS did, type(r) AS rtype, "
-            "       coalesce(opt.id, opt.eventId, opt.url) AS oid",
-            params={"dids": cand_dids},
-        ).result_set
-        for dec_id, rtype, oid in part_rows:
-            if not dec_id or not oid or not _admit_node(visibility, oid):
-                continue
-            opt_sets.setdefault(dec_id, set()).add(oid)
-            if rtype == "selectedIn":
-                sel_sets.setdefault(dec_id, set()).add(oid)
+        counts = decision_participation_counts(
+            g,
+            [did for did, _, _ in candidates],
+            admit=lambda eid: _admit_node(visibility, eid),
+        )
 
     out: list[dict[str, Any]] = []
     for did, props, finished in candidates:
-        sel_cnt = len(sel_sets.get(did, ()))
-        opt_cnt = len(opt_sets.get(did, ()))
+        row_counts = counts.get(did, {})
+        sel_cnt = row_counts.get("selected_count", 0)
+        opt_cnt = row_counts.get("option_count", 0)
         out.append({
             "decision_id": did,
             "title": props.get("name") or did,
@@ -1985,15 +1976,11 @@ def list_sense_making_decisions(
 
 
 def _visible_selected_count(g: Any, decision_id: str, visibility: ReadVisibilityPolicy | None) -> int:
-    if visibility is None:
-        return selected_count(g, decision_id)
-    rows = g.ro_query(
-        "MATCH (s)-[:selectedIn]->(e:Event) "
-        "WHERE e.id = $id OR e.eventId = $id "
-        "RETURN DISTINCT coalesce(s.id, s.eventId, s.url) AS sid",
-        params={"id": decision_id},
-    ).result_set
-    return sum(1 for r in rows if r and r[0] and _admit_node(visibility, r[0]))
+    return decision_participation_counts(
+        g,
+        [decision_id],
+        admit=lambda eid: _admit_node(visibility, eid),
+    ).get(decision_id, {}).get("selected_count", 0)
 
 
 def _edge_signal_targets(edge: Mapping[str, Any]) -> tuple[str, ...]:

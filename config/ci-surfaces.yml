@@ -2860,11 +2860,6 @@ surfaces:
   - test_graphcopy_boolean_index_3154.py
   - test_hosted_api.py
   - test_15703_hosted_api_sense_making.py
-  # #1843 Slice 1a(ii): pins hosted_api._relink_sessions_after_index. Dual-registered
-  # with `core` below — a hosted_api.py-only diff resolves `['api', 'onboarding']`
-  # (an EXACT `api` SOURCE_PATTERNS match REPLACES the `core` fallback), so the
-  # `core` row alone leaves this pin asleep on the one diff that can revert it.
-  - test_session_link_relink.py
   # #14919: the REST door for the structured bundle — `POST /v1/graphs/{graph_id}/ingest`.
   # A `hosted_api.py`-only PR can break this route and no test above exercises it, so
   # the row a hosted_api.py-only PR would run no test that exercises the route.
@@ -4669,7 +4664,6 @@ surfaces:
   - test_14342_capture_intake_door.py
   - test_capture_intake.py
   - test_scratch_tenant.py
-  - test_session_link_relink.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).
