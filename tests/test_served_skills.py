@@ -53,12 +53,10 @@ SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding
 
 # Pre-existing served-skill names that are NOT advertised tools, pinned EXACTLY
 # so the set can only shrink. A fix REDs this test (shrink the map — that is the
-# ratchet working); a new stale name REDs it too. `tortoise_health` is tracked
-# by #5439; the other SIX are the #1652 follow-up filing, and the canonical
-# source for the three MIRRORS is `daniel-ospina/tortoise-skills-and-
-# integrations` (the MIT author repo `config/served-skills-upstream.yml` pins and
-# `tools/served_skills_parity.py` syncs) — the two #1652 skills are authored
-# HERE, so their rows can only shrink by an edit in this repo.
+# ratchet working); a new stale name REDs it too. The #1652 skills
+# (`analyse-for-contradictions`, `research-domain`) and the three MIRRORS have
+# all shrunk out; only the `tortoise-onboarding` ChatGPT-disclosure row remains
+# (`tortoise_health`, tracked by #5439). See #16642.
 KNOWN_STALE_TOOL_NAMES = {
     # #16642: `analyse-for-contradictions` and `research-domain` (authored in this repo)
     # were updated to use only live advertised MCP tools, shrinking both entries out of

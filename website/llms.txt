@@ -6,7 +6,7 @@
 
 Tortoise runs as a service — hosted (`https://api.premiselabs.co/mcp`) or self-hosted via Docker Compose (`http://localhost:8000/mcp`) — and coding/AI agent harnesses connect over MCP (Model Context Protocol, Streamable HTTP).
 
-Knowledge is structured across five core entity types (`Subject`, `Object`, `Point`, `Event`, and `Source`, with documents modeled as `Source`), organized by hierarchical domain kinds and topics (W3C SKOS), and extensible via declarative YAML expansion packs. Every claim keeps quoted source provenance (credibility tiers `T0`–`T4`) and lifecycle history (`draft`, `live`, `deprecated`, `superseded`), while epistemic relationships (`IMPL` support, `NAND` contradiction, and `coherence` dependency with signed relevance modulation) propagate evidence across connected claims and decisions. Graphs export cleanly in native JSON as well as portable W3C SKOS, JSON-LD, and Turtle formats.
+Knowledge is structured across five core entity types (`Subject`, `Object`, `Point`, `Event`, and `Source`, with documents modeled as `Source`), organized by hierarchical domain kinds and topics (W3C SKOS), and extensible via declarative YAML expansion packs. Every claim keeps quoted source provenance (credibility tiers `T0`–`T4`) and lifecycle history (`draft`, `live`, `deprecated`, `superseded`), while epistemic relationships (`IMPL` support, `NAND` contradiction, and `coherence` dependency with signed relevance modulation) propagate evidence across connected claims and decisions. Graphs export cleanly in native JSON, JSON-LD, and Turtle formats, carrying the W3C SKOS concept hierarchies.
 
 ## When to use Tortoise
 

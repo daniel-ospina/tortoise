@@ -71,9 +71,8 @@ deliberate act through `how-to-use-tortoise`.
      on a graph holding more claims than that it is a *subset*, not the full set.
      When the verdict turns on completeness, walk it: `offset=0` with
      `limit=100`, then `offset=100`, … until `hasMore` is `false`, and state
-     which pages you covered. (`hasMore`/`total` come with the `offset=` form; a
-     bare `limit=` bounds the answer without giving you either — a truncated
-     page and a complete one look identical there.)
+     which pages you covered. (`full_text` returns `{results, total, hasMore}`;
+     `hasMore` is false only when the page covered everything.)
 3. **Test for contradiction.** A contradiction is one of:
    - **Edge-level** — `tortoise_review_link_candidates(kind="connections",
      mode="prune", scope=<topic>)` flags illogical or stale `IMPL`/`NAND`
