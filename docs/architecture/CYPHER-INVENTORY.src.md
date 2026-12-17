@@ -36,7 +36,7 @@ this document classifies **statements**.
 |---|---|
 | product surface (`tortoise/**/*.py`, test modules excluded) | **366** files scanned |
 | files carrying at least one statement site | **115** |
-| **statement sites (this census)** | **1541** |
+| **statement sites (this census)** | **1542** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **997** (690 read, 307 write) |
 | **`plain` READS — the migration candidates** | **690** |
 | `adjacency` (edge pattern, fixed length) | 383 |
@@ -44,11 +44,11 @@ this document classifies **statements**.
 | `traversal` (variable length) | 6 |
 | `fulltext` | 2 |
 | `ddl` | 17 |
-| `unresolved` (statement not statically resolvable) | 106 |
+| `unresolved` (statement not statically resolvable) | 107 |
 | non-Cypher door calls (excluded from every shape total) | 340 |
-| **AST door calls** = census + non-Cypher | **1881** |
+| **AST door calls** = census + non-Cypher | **1882** |
 
-> **The finding, with its count: 690 of 1541 product statements (44.8 %) need none of the
+> **The finding, with its count: 690 of 1542 product statements (44.7 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
 > and they are served from a store that costs ~584× as much per GB as the record (`#13082`). That is
 > not an adjective; it is 690 statements.
@@ -253,7 +253,7 @@ placement table — or, for a shape §3 names explicitly, a reopen argued on `#4
 | `ddl` | **17** | ddl=17 |
 | `traversal` | **6** | read=6 |
 | `fulltext` | **2** | read=2 |
-| `unresolved` | **106** | unresolved=106 |
+| `unresolved` | **107** | unresolved=107 |
 
 ⛔ **RE-CUT AT THIS HEAD, because the row had drifted TWICE: it read `875` / `read=589`
 at an earlier base (a table summing to 1,327 against that base's `sites` pin of `1,332`),
@@ -1295,10 +1295,12 @@ remain outside the static count, as tracked in #16039.
 
 ⛔ **MERGE RESOLUTION (`#8653` × `origin/main` `558663086565`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree, never from either side's markers.** `origin/main`'s own pins are green at its tip (`sites` **1537**, `candidates`/`shape_plain_read` **686**, `shape_plain` **993** (686 read / 307 write), `shape_adjacency` **383** (260 read / 123 write), `partial` **383**, `ast_door_calls` **1877** = 1537 + **340** `non_cypher_door_calls`). This branch adds **four `plain` READ** door sites in `tortoise/sdk.py` — four new `ro_query` calls in `_resolve_event_about_entities`'s live resolver (Step B1's exact `:Subject` guard, B2's exact `:Object` read, B3's folded `:Subject` guard and B4's folded `:Object` read) — so at this merged head: `sites` **1541**, `candidates`/`shape_plain_read` **690**, `shape_plain` **997** (read **690** + write **307**), `partial` **387**, `ast_door_calls` **1881** (= 1541 + 340); `files` **115**, `files_scanned` **366**, `unresolved`/`shape_unresolved`/`shape_unresolved_unresolved` **106**, `shape_adjacency` **383** (260 read / 123 write), `shape_ep` **30** (19/11), `shape_ddl` **17** (ddl 17), `shape_traversal` **6** (read 6) and `shape_fulltext` **2** (read 2) hold. Re-measured by the tool at this head (**25 pinned counts match**).
 
-<!-- cypher-inventory:sites = 1541 -->
+⛔ **MERGE RESOLUTION (`#16236` × `origin/main` `524e29f339`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this rebased tree.** `#16236` converts `_raw_entry_for_point` from `query` to `ro_query` (`±0` site count) and adds ONE dynamically built `" UNION ALL ".join(queries)` `proj.g.ro_query` site in `tortoise/sdk.py::_verified_capture_source`: `sites` 1541→**1542**, `unresolved`/`shape_unresolved`/`shape_unresolved_unresolved` 106→**107**, `ast_door_calls` 1881→**1882** (= 1542 + **340** `non_cypher_door_calls`); all statically classified shape counts hold (`--check`: **25 pinned counts match**).
+
+<!-- cypher-inventory:sites = 1542 -->
 <!-- cypher-inventory:files = 115 -->
 <!-- cypher-inventory:files_scanned = 366 -->
-<!-- cypher-inventory:unresolved = 106 -->
+<!-- cypher-inventory:unresolved = 107 -->
 <!-- cypher-inventory:candidates = 690 -->
 <!-- cypher-inventory:shape_adjacency = 383 -->
 <!-- cypher-inventory:shape_ddl = 17 -->
@@ -1306,7 +1308,7 @@ remain outside the static count, as tracked in #16039.
 <!-- cypher-inventory:shape_fulltext = 2 -->
 <!-- cypher-inventory:shape_plain = 997 -->
 <!-- cypher-inventory:shape_traversal = 6 -->
-<!-- cypher-inventory:shape_unresolved = 106 -->
+<!-- cypher-inventory:shape_unresolved = 107 -->
 <!-- cypher-inventory:shape_plain_read = 690 -->
 <!-- cypher-inventory:shape_plain_write = 307 -->
 <!-- cypher-inventory:shape_adjacency_read = 260 -->
@@ -1316,10 +1318,10 @@ remain outside the static count, as tracked in #16039.
 <!-- cypher-inventory:shape_ddl_ddl = 17 -->
 <!-- cypher-inventory:shape_traversal_read = 6 -->
 <!-- cypher-inventory:shape_fulltext_read = 2 -->
-<!-- cypher-inventory:shape_unresolved_unresolved = 106 -->
+<!-- cypher-inventory:shape_unresolved_unresolved = 107 -->
 <!-- cypher-inventory:non_cypher_door_calls = 340 -->
-<!-- cypher-inventory:ast_door_calls = 1881 -->
-⛔ **MERGE RESOLUTION (`#16586` × `origin/main` `524e29f339`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree, never from either side's markers.** `partial` moves 387→**389**: the two label-interpolated reads `tortoise/sdk.py::TortoiseSDK._rank_options` now builds for the resident menu metadata (`MATCH (n:{_lbl}) …`) and the draft choice-set virtual-NAND projection (`MATCH (x:{_lbl}) …`) replace unlabelled scans and carry a `{}` folding marker. `sites` **1541**, `files` **115**, `files_scanned` **366**, `unresolved` **106**, `candidates`/`shape_plain_read` **690**, `shape_plain` **997** (read **690** / write **307**), `shape_adjacency` **383** (260/123), `shape_ep` **30** (19/11), `shape_ddl` **17**, `shape_traversal` **6**, `shape_fulltext` **2**, `non_cypher_door_calls` **340** and `ast_door_calls` **1881** (= 1541 + 340) hold. Re-measured by the tool at this head (**25 pinned counts match**).
+<!-- cypher-inventory:ast_door_calls = 1882 -->
+⛔ **MERGE RESOLUTION (`#16586` × `origin/main` `ecd869936984`, `#16629`) — re-cut by RUNNING `tools/cypher_inventory.py --check` at this merged tree, never from either side's markers.** `partial` moves 387→**389**: the two label-interpolated reads `tortoise/sdk.py::TortoiseSDK._rank_options` now builds for the resident menu metadata (`MATCH (n:{_lbl}) …`) and the draft choice-set virtual-NAND projection (`MATCH (x:{_lbl}) …`) replace unlabelled scans and carry a `{}` folding marker. `origin/main`'s `#16236` (`#16629`) adds one dynamically built `" UNION ALL ".join(queries)` `proj.g.ro_query` site in `tortoise/sdk.py::_verified_capture_source`: `sites` 1541→**1542**, `unresolved`/`shape_unresolved`/`shape_unresolved_unresolved` 106→**107**, `ast_door_calls` 1881→**1882** (= 1542 + **340** `non_cypher_door_calls`). `files` **115**, `files_scanned` **366**, `candidates`/`shape_plain_read` **690**, `shape_plain` **997** (read **690** / write **307**), `shape_adjacency` **383** (260/123), `shape_ep` **30** (19/11), `shape_ddl` **17**, `shape_traversal` **6**, `shape_fulltext` **2**, `non_cypher_door_calls` **340** and `partial` **389** hold. Re-measured by the tool at this head (**25 pinned counts match**).
 
 <!-- cypher-inventory:partial = 389 -->
 
