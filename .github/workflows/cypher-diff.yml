@@ -112,17 +112,6 @@ jobs:
           echo "GRAPH_URI=docker://:falkordb@127.0.0.1:${TORTOISE_TEST_DOCKER_PORT:?the #6673 provision step did not export it}" >> "$GITHUB_ENV"
       - name: install (every extra named)
         run: uv sync --extra embeddings --extra parity --extra postgres --extra test
-      # ⛔ THE HARNESS RUNS BEFORE THE CENSUS ON PURPOSE. The census pins are
-      # ABSOLUTE counts over `tortoise/**`, so any product commit that lands
-      # between this branch's merge-base and the merge commit moves them — and a
-      # `pull_request` job checks out the MERGE commit. With the census first, a
-      # base-drift pin stops the job before either harness step runs, so the
-      # assertion this job EXISTS for ("the harness can fail") is never executed
-      # and a census red masks whether the harness works at all. Ordered last, a
-      # drifted pin still reds the job (it must — the doc's numbers are then
-      # wrong) but it can no longer hide the differential evidence. The refresh
-      # procedure is §7 of `docs/architecture/CYPHER-INVENTORY.src.md` (the tracked SOURCE —
-      # `CYPHER-INVENTORY.md` itself is now `--render`'s gitignored output, #13098).
       - name: install postgresql-client (the `psql` that `--bootstrap-record` drives)
         # ⛔ INSTALLING THE METAPACKAGE IS NOT PROVING THE BINARY EXISTS (measured, run
         # 44158572832 at `aff4eaef81`): `apt-get install postgresql-client` reported
