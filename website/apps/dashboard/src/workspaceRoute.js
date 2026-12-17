@@ -1,6 +1,25 @@
 const PENDING_MAP_HASH_KEY = 'tortoise.pendingMapHash'
 const RFC3986_ID_RE = /^[A-Za-z0-9._~:%+-]+$/
-const VALID_KINDS = new Set(['goal', 'decision', 'entity', 'model'])
+const VALID_DRAWERS = new Set(['clarify', 'drift', 'supersession'])
+
+const KIND_ALIASES = {
+  goal: 'goals',
+  goals: 'goals',
+  work: 'work',
+  decision: 'decisions',
+  decisions: 'decisions',
+  model: 'data-model',
+  'data-model': 'data-model',
+  entity: 'entity',
+  index: 'index',
+}
+
+const OPTIONAL_ID_KINDS = new Set(['goals', 'work', 'decisions', 'data-model'])
+
+export function normalizeMapKind(kind) {
+  if (typeof kind !== 'string') return null
+  return KIND_ALIASES[kind.trim()] || null
+}
 
 function safeDecode(raw) {
   if (typeof raw !== 'string' || !raw || !RFC3986_ID_RE.test(raw)) return null
@@ -10,6 +29,36 @@ function safeDecode(raw) {
   } catch {
     return null
   }
+}
+
+function safeDecodeQueryParam(raw) {
+  if (typeof raw !== 'string' || !raw) return null
+  try {
+    const decoded = decodeURIComponent(raw.replace(/\+/g, '%20'))
+    const trimmed = decoded.trim()
+    if (!trimmed) return null
+    for (let i = 0; i < trimmed.length; i += 1) {
+      if (trimmed.charCodeAt(i) < 32) return null
+    }
+    return trimmed
+  } catch {
+    return null
+  }
+}
+
+function parseRawQueryParams(queryPart) {
+  const out = {}
+  if (!queryPart) return out
+  for (const part of queryPart.split('&')) {
+    if (!part) continue
+    const eq = part.indexOf('=')
+    const rawKey = eq >= 0 ? part.slice(0, eq) : part
+    const rawVal = eq >= 0 ? part.slice(eq + 1) : ''
+    if (!rawKey || !(rawKey in out)) {
+      out[rawKey] = rawVal
+    }
+  }
+  return out
 }
 
 export function parseMapHash(rawHash) {
@@ -28,44 +77,116 @@ export function parseMapHash(rawHash) {
   if (root !== 'map' && root !== 'workspace') return null
 
   let graphId = null
+  let product = null
+  let segment = null
+  let owner = null
+  let lifecycle = null
+  let drawer = null
+
   if (queryPart) {
-    const params = new URLSearchParams(queryPart)
-    const rawGraph = params.get('graph')
-    if (rawGraph !== null && rawGraph !== '') {
-      const decodedGraph = safeDecode(rawGraph)
+    const rawParams = parseRawQueryParams(queryPart)
+    if (typeof rawParams.graph === 'string' && rawParams.graph !== '') {
+      const decodedGraph = safeDecode(rawParams.graph)
       if (!decodedGraph) return null
       graphId = decodedGraph
     }
+    if (typeof rawParams.product === 'string' && rawParams.product !== '') {
+      const decoded = safeDecodeQueryParam(rawParams.product)
+      if (!decoded) return null
+      product = decoded
+    }
+    if (typeof rawParams.segment === 'string' && rawParams.segment !== '') {
+      const decoded = safeDecodeQueryParam(rawParams.segment)
+      if (!decoded) return null
+      segment = decoded
+    }
+    if (typeof rawParams.owner === 'string' && rawParams.owner !== '') {
+      const decoded = safeDecodeQueryParam(rawParams.owner)
+      if (!decoded) return null
+      owner = decoded
+    }
+    if (typeof rawParams.lifecycle === 'string' && rawParams.lifecycle !== '') {
+      const decoded = safeDecodeQueryParam(rawParams.lifecycle)
+      if (!decoded) return null
+      lifecycle = decoded
+    }
+    if (typeof rawParams.drawer === 'string' && rawParams.drawer !== '') {
+      const decoded = safeDecodeQueryParam(rawParams.drawer)
+      if (!decoded) return null
+      const lowerDrawer = decoded.toLowerCase()
+      if (VALID_DRAWERS.has(lowerDrawer)) {
+        drawer = lowerDrawer
+      }
+    }
   }
+
+  const queryFields = { graphId, product, segment, owner, lifecycle, drawer }
 
   if (segments.length === 1) {
-    return { kind: 'index', id: null, graphId }
+    return { kind: 'index', id: null, ...queryFields }
   }
-  if (segments.length === 2 && segments[1] === 'model') {
-    return { kind: 'model', id: null, graphId }
+
+  const normalizedKind = normalizeMapKind(segments[1])
+  if (!normalizedKind || normalizedKind === 'index') return null
+
+  if (segments.length === 2) {
+    if (!OPTIONAL_ID_KINDS.has(normalizedKind)) return null
+    return { kind: normalizedKind, id: null, ...queryFields }
   }
+
   if (segments.length !== 3) return null
 
-  const kind = segments[1]
-  if (!VALID_KINDS.has(kind)) return null
   const id = safeDecode(segments[2])
   if (!id) return null
 
-  return { kind, id, graphId }
+  return { kind: normalizedKind, id, ...queryFields }
 }
 
-export function buildMapHash({ kind = 'index', id = null, graphId = null } = {}) {
-  const safeKind = VALID_KINDS.has(kind) ? kind : 'index'
+export function buildMapHash({
+  kind = 'index',
+  id = null,
+  graphId = null,
+  product = null,
+  segment = null,
+  owner = null,
+  lifecycle = null,
+  drawer = null,
+} = {}) {
+  const safeKind = normalizeMapKind(kind) || 'index'
+  const cleanId = typeof id === 'string' && id.trim() ? id.trim() : null
+
   let base = '#/map'
-  if (safeKind === 'model' && !(typeof id === 'string' && id.trim())) {
-    base = '#/map/model'
-  } else if (safeKind !== 'index' && typeof id === 'string' && id.trim()) {
-    base = `#/map/${safeKind}/${encodeURIComponent(id.trim())}`
+  if (safeKind === 'entity') {
+    if (cleanId) {
+      base = `#/map/entity/${encodeURIComponent(cleanId)}`
+    }
+  } else if (safeKind !== 'index') {
+    base = cleanId
+      ? `#/map/${safeKind}/${encodeURIComponent(cleanId)}`
+      : `#/map/${safeKind}`
   }
+
+  const queryParts = []
   if (typeof graphId === 'string' && graphId.trim() && graphId.trim() !== 'default') {
-    return `${base}?graph=${encodeURIComponent(graphId.trim())}`
+    queryParts.push(`graph=${encodeURIComponent(graphId.trim())}`)
   }
-  return base
+  for (const [k, v] of [
+    ['product', product],
+    ['segment', segment],
+    ['owner', owner],
+    ['lifecycle', lifecycle],
+  ]) {
+    if (typeof v === 'string' && v.trim()) {
+      queryParts.push(`${k}=${encodeURIComponent(v.trim())}`)
+    }
+  }
+  if (typeof drawer === 'string' && drawer.trim()) {
+    const cleanDrawer = drawer.trim().toLowerCase()
+    if (VALID_DRAWERS.has(cleanDrawer)) {
+      queryParts.push(`drawer=${encodeURIComponent(cleanDrawer)}`)
+    }
+  }
+  return queryParts.length > 0 ? `${base}?${queryParts.join('&')}` : base
 }
 
 function defaultStorage() {

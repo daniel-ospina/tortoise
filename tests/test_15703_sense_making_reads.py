@@ -466,11 +466,11 @@ def test_entity_history_and_sources_and_workspace_url(sdk_factory, monkeypatch, 
         assert hist_j["confidence_history_unavailable"] is False
         assert [e["event_id"] for e in hist_j["confidence_history"]] == ["evt-cc-1"]
 
-        # build_workspace_url hosted vs self-host vs explicit override
+        # build_workspace_url hosted vs self-host vs explicit override (Phase-1 canonical routes)
         monkeypatch.delenv("TORTOISE_DASHBOARD_URL", raising=False)
         assert build_workspace_url("goal", "obj_1", hosted=False) is None
-        assert build_workspace_url("goal", "obj_1", graph_id="default", hosted=True) == "https://app.premiselabs.co/#/map/goal/obj_1"
-        assert build_workspace_url("decision", "ev 1", graph_id="gr_custom", hosted=True) == "https://app.premiselabs.co/#/map/decision/ev%201?graph=gr_custom"
+        assert build_workspace_url("goal", "obj_1", graph_id="default", hosted=True) == "https://app.premiselabs.co/#/map/goals/obj_1"
+        assert build_workspace_url("decision", "ev 1", graph_id="gr_custom", hosted=True) == "https://app.premiselabs.co/#/map/decisions/ev%201?graph=gr_custom"
         monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://local.tortoise.test/")
         assert build_workspace_url("entity", "pt_1", hosted=False) == "https://local.tortoise.test/#/map/entity/pt_1"
     finally:
@@ -943,10 +943,19 @@ def test_list_sense_making_decisions_prioritizes_multi_option_decisions_and_coun
         dec_zero = sdk.create_entity("event", "Newer Recorded Decision", eventKind="decision")["node"]["id"]
         _write_cypher(sdk, "MATCH (e:Event {eventId:$did}) SET e.startedAt='2026-12-16T10:00:00Z'", {"did": dec_zero})
 
-        listed = list_sense_making_decisions(sdk)["decisions"]
+        default_res = list_sense_making_decisions(sdk)
+        assert [d["decision_id"] for d in default_res["decisions"]] == [dec_with_opts]
+        assert default_res["structured_count"] == 1
+        assert default_res["logged_notes_count"] == 1
+        assert default_res["decisions"][0]["structured"] is True
+        assert default_res["decisions"][0]["option_count"] == 2
+
+        listed = list_sense_making_decisions(sdk, include_logged_notes=True)["decisions"]
         assert [d["decision_id"] for d in listed] == [dec_with_opts, dec_zero]
         assert listed[0]["option_count"] == 2
+        assert listed[0]["structured"] is True
         assert listed[1]["option_count"] == 0
+        assert listed[1]["structured"] is False
     finally:
         sdk.close()
 
@@ -970,7 +979,7 @@ def test_selected_count_has_one_read_across_decision_doors(sdk_factory):
             {"did": dec},
         )
 
-        listed = list_sense_making_decisions(sdk)["decisions"]
+        listed = list_sense_making_decisions(sdk, include_logged_notes=True)["decisions"]
         row = next(d for d in listed if d["decision_id"] == dec)
         assert row["selected_count"] == 0
         assert selected_count(sdk._get_proj().g, dec) == 0

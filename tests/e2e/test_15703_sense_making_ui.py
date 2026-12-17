@@ -442,7 +442,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         page.get_by_role("button", name="Choose").first.click()
         expect(page.get_by_text("Chosen")).to_be_visible(timeout=10_000)
         page.get_by_role("button", name="Create Initiative under Goal →").click()
-        expect(page).to_have_url(re.compile(rf"#/map/goal/{re.escape(root_goal)}"), timeout=10_000)
+        expect(page).to_have_url(re.compile(rf"#/map/goals/{re.escape(root_goal)}"), timeout=10_000)
         expect(page.get_by_role("region", name="Focal goal").get_by_role("heading", name="Zero-downtime releases v2")).to_be_visible(timeout=10_000)
 
         # ── Scenario 2b: Zero-option Decision Event via Unified Map Search ────
@@ -451,7 +451,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         search_box.fill("lane job prefix")
         expect(page.get_by_role("option", name=re.compile(r"The lane job prefix name repair"))).to_be_visible(timeout=10_000)
         page.get_by_role("option", name=re.compile(r"The lane job prefix name repair")).click()
-        expect(page).to_have_url(re.compile(rf"#/map/decision/{re.escape(zero_opt_dec)}"), timeout=10_000)
+        expect(page).to_have_url(re.compile(rf"#/map/decisions/{re.escape(zero_opt_dec)}"), timeout=10_000)
         expect(page.get_by_role("region", name="Decision overview node")).to_be_visible(timeout=15_000)
         expect(page.get_by_text("Return None instead of raising ValueError when cursor validation fails.")).to_be_visible()
         expect(page.get_by_text("Legacy worker scripts still assume non-empty prefix")).to_be_visible()
@@ -508,7 +508,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         page.get_by_role("group", name="Objects").get_by_role("option", name=re.compile(r"^Checkout API")).click()
         expect(page.get_by_role("button", name=re.compile(r"Zero-downtime releases v2 →"))).to_be_visible(timeout=15_000)
         page.get_by_role("button", name=re.compile(r"Zero-downtime releases v2 →")).click()
-        expect(page).to_have_url(re.compile(rf"#/map/goal/{re.escape(root_goal)}"), timeout=10_000)
+        expect(page).to_have_url(re.compile(rf"#/map/goals/{re.escape(root_goal)}"), timeout=10_000)
         expect(page.get_by_role("region", name="Focal goal").get_by_role("heading", name="Zero-downtime releases v2")).to_be_visible(timeout=10_000)
 
         # ── Scenario 3a: Read-only viewer role & Unmeasured honesty ───────────

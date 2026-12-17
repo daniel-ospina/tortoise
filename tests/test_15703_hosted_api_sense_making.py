@@ -511,7 +511,7 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     )
     assert prom_opt.status_code == 200, prom_opt.text
     assert prom_opt.json()["initiative_id"] == opt_a
-    assert f"#/map/goal/{goal}" in (prom_opt.json().get("workspace_url") or "")
+    assert f"#/map/goals/{goal}" in (prom_opt.json().get("workspace_url") or "")
 
     # 6. DELETE operator + atomic #13035 retract on Goal Object + structural pack verb `realises`
     feat_r = seed_sdk()
@@ -738,7 +738,7 @@ def test_create_standalone_goal_and_terminal_retract(sense_making_client):
     assert payload["id"] == gid
     assert payload["status"] == "live"
     assert payload["goal_state"] == "active"
-    assert "#/map/goal/" in payload["workspace_url"]
+    assert "#/map/goals/" in payload["workspace_url"]
 
     goals = client.get("/v1/sense-making/goals")
     assert goals.status_code == 200
