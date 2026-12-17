@@ -61599,10 +61599,9 @@ def _webhook_apply_event(sdk, org_id: str, event: dict) -> tuple[str | None, str
         stored_sub_id = _stored_subscription_id()
         if stored_sub_id and event_sub_id and event_sub_id != stored_sub_id:
             _logger.warning(
-                "webhook: ignoring %s (event %s) for superseded subscription "
-                "%s — team %s is on %s",
-                etype, event.get("id") or "?", event_sub_id, org_id,
-                stored_sub_id)
+                "webhook: ignoring %s (event %s) for a superseded "
+                "subscription on team %s",
+                etype, event.get("id") or "?", org_id)
             return None, org_id
 
     if etype == "invoice.payment_failed":
