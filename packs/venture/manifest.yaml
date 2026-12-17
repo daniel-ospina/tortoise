@@ -399,7 +399,7 @@ ontology:
   relations:
   - predicate: funds
     mechanism: IMPL
-    semantics: funds
+    semantics: transacts
     fromKind: venture:fundingAgreement
     toKind: venture:program
     cardinality: one_to_many
@@ -432,16 +432,16 @@ ontology:
     toKind: Subject
     cardinality: many_to_one
     extractable: true
-  - predicate: partOf
+  - predicate: hasPart
     mechanism: IMPL
     semantics: hasPart
-    fromKind: venture:program
-    toKind: venture:investment
-    cardinality: many_to_one
+    fromKind: venture:investment
+    toKind: venture:program
+    cardinality: one_to_many
     extractable: true
   - predicate: holds
     mechanism: IMPL
-    semantics: holds
+    semantics: ownedBy
     fromKind: venture:investment
     toKind: Subject
     cardinality: many_to_one

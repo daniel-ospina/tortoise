@@ -126,6 +126,197 @@ def _dangling_workflow_ref_query() -> str:
     )
 
 
+# ── declared chain links (read from the shipped manifest, never hardcoded) ─
+
+def _chain_steps(domain: str = "product-strategy",
+                 chain_id: str = _PRODUCT_DELIVERY_CHAIN) -> list[str]:
+    """The ``productDelivery`` chain steps as the loaded manifest declares them.
+
+    Falls back to the canonical list only when the pack registry is unavailable
+    (the same degradation :func:`_expand` accepts). Reading the shipped manifest
+    keeps the validator's kind vocabulary aligned with the pack: a chain step
+    rename moves the rules with it instead of leaving them silently dead on a
+    kind name the pack no longer declares.
+    """
+    try:
+        spec = domain_chain_spec(domain).get(chain_id) or {}
+        steps = [str(s).strip() for s in (spec.get("steps") or []) if str(s).strip()]
+        if steps:
+            return steps
+    except Exception:
+        pass
+    return ["jobToBeDone", "useCase", "feature", "userJourney", "workflow",
+            "requirement", "component"]
+
+
+def _local_kind(kind: object) -> str:
+    """Bare local kind name for comparison across ``ns:kind`` / ``core:kind``."""
+    text = str(kind or "").strip()
+    return text.rsplit(":", 1)[-1] if ":" in text else text
+
+
+def _step_expansion(step: str) -> list[str]:
+    """Read-filter expansion for one chain step, resolved through the manifest.
+
+    The step name the rules name is matched case-insensitively against the
+    ``productDelivery`` steps the shipped pack declares, so a chain rename in
+    the manifest moves the rule with it (fallback: the canonical name).
+    """
+    resolved = step
+    for declared in _chain_steps():
+        if _local_kind(declared).casefold() == step.casefold():
+            resolved = _local_kind(declared)
+            break
+    return _expand(resolved)
+
+
+def _declared_chain_relations(
+    step_a: str, step_b: str, *,
+    domain: str = "product-strategy",
+    chain_id: str = _PRODUCT_DELIVERY_CHAIN,
+) -> list[dict]:
+    """Pack-declared relations whose endpoints are the two chain steps.
+
+    ``productDelivery``'s checks must follow the predicates the shipped pack
+    actually declares rather than a private list of legacy mechanisms. The pair
+    is matched on the DECLARED fields only (``fromKind``/``toKind`` local kind
+    names, either orientation), so the rule cannot invent a link the manifest
+    does not declare. An empty list means the manifest declares no relation for
+    that step pair yet (the gap tracked by #16667); the rule then falls back to
+    the canonical ontology predicate (``hasPart``) / the legacy stored shape.
+    """
+    try:
+        from .domain_loader import _get_registry
+        reg = _get_registry()
+        pack = reg.get_pack(domain) if reg is not None else None
+    except Exception:
+        return []
+    if pack is None:
+        return []
+    steps = {_local_kind(s).casefold() for s in _chain_steps(domain, chain_id)}
+    want = {_local_kind(step_a).casefold(), _local_kind(step_b).casefold()}
+    if not want <= steps:
+        return []
+    out: list[dict] = []
+    for rel in (pack.relations or []):
+        if not isinstance(rel, dict):
+            continue
+        fk = _local_kind(rel.get("fromKind")).casefold()
+        tk = _local_kind(rel.get("toKind")).casefold()
+        if not fk or not tk or fk not in steps or tk not in steps:
+            continue
+        if {fk, tk} == want:
+            out.append(rel)
+    return out
+
+
+def _chain_link_predicates(
+    relations: list[dict], *,
+    step_source: str,
+    step_target: str,
+    extra_reverse: tuple[str, ...] = (),
+) -> tuple[list[str], list[str]]:
+    """``(forward, reverse)`` declared predicates a chain-step pair binds.
+
+    ``forward`` predicates run ``step_source -> step_target`` (the manifest's
+    ``fromKind`` is the source step); ``reverse`` predicates run
+    ``step_target -> step_source``. The manifest records the canonical
+    orientation, so the rule honours it — an inverted edge is NOT a link.
+
+    ``extra_reverse`` names canonical ontology predicates to keep accepting
+    when no pack relation has been declared for the pair yet (e.g. ``hasPart``,
+    whose ONTOLOGY §3.7 direction is whole → part).
+    """
+    src = _local_kind(step_source).casefold()
+    tgt = _local_kind(step_target).casefold()
+    fwd: set[str] = set()
+    rev: set[str] = set()
+    for rel in relations:
+        if not isinstance(rel, dict):
+            continue
+        pred = str(rel.get("predicate") or "").strip()
+        if not pred:
+            continue
+        fk = _local_kind(rel.get("fromKind")).casefold()
+        tk = _local_kind(rel.get("toKind")).casefold()
+        if fk == src and tk == tgt:
+            fwd.add(pred)
+        elif fk == tgt and tk == src:
+            rev.add(pred)
+    if not relations:
+        # EXTRA is a fallback for the undeclared case only; a declared relation
+        # is authoritative about which predicate it binds.
+        for token in extra_reverse:
+            if token:
+                rev.add(token)
+    return sorted(fwd), sorted(rev)
+
+
+def _linked_chain_ids(graph, source_kinds: list[str], target_kinds: list[str],
+                      forward_preds: list[str],
+                      reverse_preds: list[str]) -> set[str]:
+    """Ids of live ``source`` nodes linked to a declared ``target`` kind.
+
+    Reads BOTH the structural/direct edge lane and the operator lane in the
+    declared DIRECTION (``forward_preds`` source → target, ``reverse_preds``
+    target → source), so a reversed edge does not count as a link — the
+    ONTOLOGY §3.7 failure the pack repair exists to catch.
+
+    The operator lane matches the stored ``op.label`` only: ``create_operator``
+    persists the Layer-3 predicate as ``label`` and resolves ``semantics`` into
+    ``direction``/``direction_basis`` (it never stores a ``semantics``
+    property), so a semantics-only operator carries no predicate to verify.
+    Operator slots are positional (``INPUT.idx`` 0 is the source, ``idx >= 1``
+    the targets — #9750), so the operator's own orientation is enforced too.
+    Every label/kind filter reads both ``:Point`` and ``:Object`` (#15147 S11).
+    """
+    linked: set[str] = set()
+
+    def _collect(rows) -> None:
+        linked.update(str(row[0]) for row in rows if row and row[0])
+
+    for preds, edge_from in ((forward_preds, "source"),
+                             (reverse_preds, "target")):
+        if not preds:
+            continue
+        params = {"sk": source_kinds, "tk": target_kinds, "preds": preds}
+        if edge_from == "source":
+            direct_edge = "(s)-[r]->(t)"
+            # source slot is INPUT.idx 0, target slots are idx >= 1 (#9750)
+            operator_bridge = (
+                "(s)-[si:INPUT]->(op:Point {is_operator:true})"
+                "<-[ti:INPUT]-(t) WHERE si.idx = 0 AND ti.idx >= 1 AND "
+            )
+        else:
+            direct_edge = "(t)-[r]->(s)"
+            operator_bridge = (
+                "(t)-[ti:INPUT]->(op:Point {is_operator:true})"
+                "<-[si:INPUT]-(s) WHERE ti.idx = 0 AND si.idx >= 1 AND "
+            )
+        _collect(graph.g.query(
+            f"MATCH {direct_edge} WHERE (s:Point OR s:Object) "
+            "AND (s.pointKind IN $sk OR s.objectKind IN $sk) "
+            f"AND {_live_clause('s')} "
+            "AND (t:Point OR t:Object) "
+            "AND (t.pointKind IN $tk OR t.objectKind IN $tk) "
+            "AND type(r) IN $preds "
+            "RETURN DISTINCT s.id",
+            params=params,
+        ).result_set)
+        _collect(graph.g.query(
+            f"MATCH {operator_bridge}"
+            "(s:Point OR s:Object) "
+            "AND (s.pointKind IN $sk OR s.objectKind IN $sk) "
+            f"AND {_live_clause('s')} "
+            "AND (t:Point OR t:Object) "
+            "AND (t.pointKind IN $tk OR t.objectKind IN $tk) "
+            "AND op.label IN $preds "
+            "RETURN DISTINCT s.id",
+            params=params,
+        ).result_set)
+    return linked
+
+
 # ── graph-surface validator: product-strategy chain integrity ─────────────
 
 @domain_validator("product-strategy", chain_id=_PRODUCT_DELIVERY_CHAIN,
@@ -135,12 +326,25 @@ def validate_chain_integrity(graph) -> list[dict]:
     mechanism-complete migration of ``sdk.check_structure``, batched.
 
     Rules (legacy order preserved for wrapper equivalence):
-      1. orphan_use_case        — live useCase with no composedOf/hasPart JTBD
-                                  parent (JTBD anchor via composedOf operator)
+      1. orphan_use_case        — live useCase with no JTBD parent (canonical
+                                  ``hasPart`` direct/operator link, or a
+                                  manifest-declared link between the chain steps)
       2. dangling_use_case_ref  — userJourney.covered_use_cases → missing useCase
       3. dangling_jtbd_ref      — workflow.enables_jtbd → missing JTBD
       4. dangling_workflow_ref  — requirement.enabled_workflow → missing workflow
       5. orphaned_draft         — draft point with zero edges (#131)
+
+    ⛔ DECLARED-MANIFEST ALIGNMENT (#16665). The chain steps are read from the
+    shipped pack's ``productDelivery`` declaration, and each rule's link
+    mechanism comes from the pack's own ``relations[]`` for that step pair
+    (:func:`_declared_chain_relations` / :func:`_chain_link_predicates`). Where
+    the manifest declares a relation for a pair the rule checks graph links of
+    that declared predicate (direct edge or operator bridge, in the declared
+    direction); where
+    it declares none yet (the missing spine links tracked by #16667), the
+    canonical ontology predicate (``hasPart``) and the legacy string-property
+    shape are kept so stored pre-declaration data is still covered. This
+    validator invents no relation the manifest does not declare.
 
     Output shape (enriched, actionable — guardrails): {rule, kind, ref,
     message, fix}. ``sdk.check_structure`` maps this to the legacy
@@ -161,11 +365,11 @@ def validate_chain_integrity(graph) -> list[dict]:
     documents the measured timeout that a bare `WHERE x.id = …` produces).
     """
     violations: list[dict] = []
-    uc_kind = _expand("useCase")
-    jtbd_kind = _expand("jobToBeDone")
-    uj_kind = _expand("userJourney")
-    wf_kind = _expand("workflow")
-    req_kind = _expand("requirement")
+    uc_kind = _step_expansion("useCase")
+    jtbd_kind = _step_expansion("jobToBeDone")
+    uj_kind = _step_expansion("userJourney")
+    wf_kind = _step_expansion("workflow")
+    req_kind = _step_expansion("requirement")
 
     # 1. orphan_use_case — batched: per useCase, count composedOf parents that
     # also reach a JTBD hasPart child. Live nodes only (draft orphans are the
@@ -190,15 +394,24 @@ def validate_chain_integrity(graph) -> list[dict]:
         "RETURN uc.id, uc.uc_id, count(jtbd) AS parented",
         params={"uc_kinds": uc_kind, "jtbd_kinds": jtbd_kind},
     ).result_set
+    # The canonical §3.7 ``hasPart`` direct/operator link, plus any relation the
+    # shipped manifest declares between the JTBD and useCase chain steps.
+    jtbd_uc_rels = _declared_chain_relations("jobToBeDone", "useCase")
+    jtbd_fwd, jtbd_rev = _chain_link_predicates(
+        jtbd_uc_rels, step_source="useCase", step_target="jobToBeDone",
+        extra_reverse=("hasPart",))
+    linked_parents = _linked_chain_ids(
+        graph, uc_kind, jtbd_kind, jtbd_fwd, jtbd_rev)
     for uc_id, uc_ref, parented in rows:
-        if not parented:
+        if not parented and str(uc_id) not in linked_parents:
             violations.append({
                 "rule": "orphan_use_case",
                 "kind": "useCase",
                 "ref": uc_id,
                 "message": f"useCase {uc_ref or uc_id} has no parent JTBD",
                 "fix": "wire the useCase under a jobToBeDone: "
-                       "create_operator('composedOf', jtbd_id, [uc_id])",
+                       "create_operator('composedOf', jtbd_id, [uc_id]) "
+                       "or a declared hasPart link",
             })
 
     # 2. dangling_use_case_ref — batched (split/trim/UNWIND). Both labels on
@@ -207,59 +420,113 @@ def validate_chain_integrity(graph) -> list[dict]:
     # `MATCH (u) WHERE u.uc_id = …` degrades to |refs| × |V| and overruns the
     # graph timeout, which `run_domain_graph_validators` swallows into a FALSE
     # CLEAN.
-    rows = graph.g.query(
-        "MATCH (uj) WHERE (uj:Point OR uj:Object) "
-        "AND (uj.pointKind IN $uj_kinds OR uj.objectKind IN $uj_kinds) "
-        f"AND {_live_clause('uj')} "
-        "AND uj.covered_use_cases IS NOT NULL AND uj.covered_use_cases <> '' "
-        "WITH uj, [r IN split(uj.covered_use_cases, ',') | trim(r)] AS refs "
-        "UNWIND refs AS ref "
-        "OPTIONAL MATCH (ucp:Point {uc_id: ref}) "
-        "WHERE ucp.pointKind IN $uc_kinds "
-        "OPTIONAL MATCH (uco:Object {uc_id: ref}) "
-        "WHERE uco.objectKind IN $uc_kinds "
-        "WITH uj, ref, ucp, uco WHERE ucp IS NULL AND uco IS NULL "
-        "RETURN uj.id, ref",
-        params={"uj_kinds": uj_kind, "uc_kinds": uc_kind},
-    ).result_set
-    for uj_id, uc_ref in rows:
-        violations.append({
-            "rule": "dangling_use_case_ref",
-            "kind": "userJourney",
-            "ref": uj_id,
-            "message": f"userJourney {uj_id} refs non-existent useCase {uc_ref}",
-            "fix": "create the referenced useCase (with uc_id matching) or "
-                   "fix the userJourney's covered_use_cases property",
-        })
+    uj_uc_rels = _declared_chain_relations("userJourney", "useCase")
+    if uj_uc_rels:
+        fwd, rev = _chain_link_predicates(
+            uj_uc_rels, step_source="userJourney", step_target="useCase")
+        preds = sorted(set(fwd) | set(rev))
+        linked = _linked_chain_ids(graph, uj_kind, uc_kind, fwd, rev)
+        rows = graph.g.query(
+            "MATCH (uj) WHERE (uj:Point OR uj:Object) "
+            "AND (uj.pointKind IN $uj_kinds OR uj.objectKind IN $uj_kinds) "
+            f"AND {_live_clause('uj')} "
+            "RETURN uj.id",
+            params={"uj_kinds": uj_kind},
+        ).result_set
+        for (uj_id,) in rows:
+            if str(uj_id) not in linked:
+                violations.append({
+                    "rule": "dangling_use_case_ref",
+                    "kind": "userJourney",
+                    "ref": uj_id,
+                    "message": (
+                        f"userJourney {uj_id} has no declared "
+                        f"{'/'.join(preds)} link to a useCase"
+                    ),
+                    "fix": "wire the userJourney to a useCase with one of the "
+                           f"manifest-declared predicates: {', '.join(preds)}",
+                })
+    else:
+        rows = graph.g.query(
+            "MATCH (uj) WHERE (uj:Point OR uj:Object) "
+            "AND (uj.pointKind IN $uj_kinds OR uj.objectKind IN $uj_kinds) "
+            f"AND {_live_clause('uj')} "
+            "AND uj.covered_use_cases IS NOT NULL AND uj.covered_use_cases <> '' "
+            "WITH uj, [r IN split(uj.covered_use_cases, ',') | trim(r)] AS refs "
+            "UNWIND refs AS ref "
+            "OPTIONAL MATCH (ucp:Point {uc_id: ref}) "
+            "WHERE ucp.pointKind IN $uc_kinds "
+            "OPTIONAL MATCH (uco:Object {uc_id: ref}) "
+            "WHERE uco.objectKind IN $uc_kinds "
+            "WITH uj, ref, ucp, uco WHERE ucp IS NULL AND uco IS NULL "
+            "RETURN uj.id, ref",
+            params={"uj_kinds": uj_kind, "uc_kinds": uc_kind},
+        ).result_set
+        for uj_id, uc_ref in rows:
+            violations.append({
+                "rule": "dangling_use_case_ref",
+                "kind": "userJourney",
+                "ref": uj_id,
+                "message": f"userJourney {uj_id} refs non-existent useCase {uc_ref}",
+                "fix": "create the referenced useCase (with uc_id matching) or "
+                       "fix the userJourney's covered_use_cases property",
+            })
 
     # 3. dangling_jtbd_ref — batched. Both labels on both ends (#15147 S11).
     # `workflow` was ALREADY a core Object kind, so this leg's Point-only form
     # was already dead for every legal write; it is corrected here with the
     # rest of the chain rather than left as a second silent hole.
-    rows = graph.g.query(
-        "MATCH (wf) WHERE (wf:Point OR wf:Object) "
-        "AND (wf.pointKind IN $wf_kinds OR wf.objectKind IN $wf_kinds) "
-        f"AND {_live_clause('wf')} "
-        "AND wf.enables_jtbd IS NOT NULL AND wf.enables_jtbd <> '' "
-        "WITH wf, [r IN split(wf.enables_jtbd, ',') | trim(r)] AS refs "
-        "UNWIND refs AS ref "
-        "OPTIONAL MATCH (jp:Point {jtbd_id: ref}) "
-        "WHERE jp.pointKind IN $jtbd_kinds "
-        "OPTIONAL MATCH (jo:Object {jtbd_id: ref}) "
-        "WHERE jo.objectKind IN $jtbd_kinds "
-        "WITH wf, ref, jp, jo WHERE jp IS NULL AND jo IS NULL "
-        "RETURN wf.id, ref",
-        params={"wf_kinds": wf_kind, "jtbd_kinds": jtbd_kind},
-    ).result_set
-    for wf_id, jtbd_ref in rows:
-        violations.append({
-            "rule": "dangling_jtbd_ref",
-            "kind": "workflow",
-            "ref": wf_id,
-            "message": f"workflow {wf_id} refs non-existent JTBD {jtbd_ref}",
-            "fix": "create the referenced JTBD (with jtbd_id matching) or "
-                   "fix the workflow's enables_jtbd property",
-        })
+    wf_jtbd_rels = _declared_chain_relations("workflow", "jobToBeDone")
+    if wf_jtbd_rels:
+        fwd, rev = _chain_link_predicates(
+            wf_jtbd_rels, step_source="workflow", step_target="jobToBeDone")
+        preds = sorted(set(fwd) | set(rev))
+        linked = _linked_chain_ids(graph, wf_kind, jtbd_kind, fwd, rev)
+        rows = graph.g.query(
+            "MATCH (wf) WHERE (wf:Point OR wf:Object) "
+            "AND (wf.pointKind IN $wf_kinds OR wf.objectKind IN $wf_kinds) "
+            f"AND {_live_clause('wf')} "
+            "RETURN wf.id",
+            params={"wf_kinds": wf_kind},
+        ).result_set
+        for (wf_id,) in rows:
+            if str(wf_id) not in linked:
+                violations.append({
+                    "rule": "dangling_jtbd_ref",
+                    "kind": "workflow",
+                    "ref": wf_id,
+                    "message": (
+                        f"workflow {wf_id} has no declared "
+                        f"{'/'.join(preds)} link to a JTBD"
+                    ),
+                    "fix": "wire the workflow to a jobToBeDone with one of the "
+                           f"manifest-declared predicates: {', '.join(preds)}",
+                })
+    else:
+        rows = graph.g.query(
+            "MATCH (wf) WHERE (wf:Point OR wf:Object) "
+            "AND (wf.pointKind IN $wf_kinds OR wf.objectKind IN $wf_kinds) "
+            f"AND {_live_clause('wf')} "
+            "AND wf.enables_jtbd IS NOT NULL AND wf.enables_jtbd <> '' "
+            "WITH wf, [r IN split(wf.enables_jtbd, ',') | trim(r)] AS refs "
+            "UNWIND refs AS ref "
+            "OPTIONAL MATCH (jp:Point {jtbd_id: ref}) "
+            "WHERE jp.pointKind IN $jtbd_kinds "
+            "OPTIONAL MATCH (jo:Object {jtbd_id: ref}) "
+            "WHERE jo.objectKind IN $jtbd_kinds "
+            "WITH wf, ref, jp, jo WHERE jp IS NULL AND jo IS NULL "
+            "RETURN wf.id, ref",
+            params={"wf_kinds": wf_kind, "jtbd_kinds": jtbd_kind},
+        ).result_set
+        for wf_id, jtbd_ref in rows:
+            violations.append({
+                "rule": "dangling_jtbd_ref",
+                "kind": "workflow",
+                "ref": wf_id,
+                "message": f"workflow {wf_id} refs non-existent JTBD {jtbd_ref}",
+                "fix": "create the referenced JTBD (with jtbd_id matching) or "
+                       "fix the workflow's enables_jtbd property",
+            })
 
     # 4. dangling_workflow_ref — batched; 'ALL' is a sentinel, not a ref.
     # #7848: `requirement` is an OBJECT kind (owner ruling), so the node may be
@@ -268,19 +535,46 @@ def validate_chain_integrity(graph) -> list[dict]:
     # carries the legacy `dev:requirement` point spelling as a read alias
     # (LEGACY_KIND_ALIASES), so stored Points stay covered. The workflow lookup
     # stays PATTERN-ANCHORED per label — see `_dangling_workflow_ref_query`.
-    rows = graph.g.query(
-        _dangling_workflow_ref_query(),
-        params={"req_kinds": req_kind, "wf_kinds": wf_kind},
-    ).result_set
-    for req_id, wf_ref in rows:
-        violations.append({
-            "rule": "dangling_workflow_ref",
-            "kind": "requirement",
-            "ref": req_id,
-            "message": f"requirement {req_id} refs non-existent workflow {wf_ref}",
-            "fix": "create the referenced workflow (with wf_id matching) or "
-                   "fix the requirement's enabled_workflow property",
-        })
+    req_wf_rels = _declared_chain_relations("requirement", "workflow")
+    if req_wf_rels:
+        fwd, rev = _chain_link_predicates(
+            req_wf_rels, step_source="requirement", step_target="workflow")
+        preds = sorted(set(fwd) | set(rev))
+        linked = _linked_chain_ids(graph, req_kind, wf_kind, fwd, rev)
+        rows = graph.g.query(
+            "MATCH (req) WHERE (req:Point OR req:Object) "
+            "AND (req.pointKind IN $req_kinds OR req.objectKind IN $req_kinds) "
+            f"AND {_live_clause('req')} "
+            "RETURN req.id",
+            params={"req_kinds": req_kind},
+        ).result_set
+        for (req_id,) in rows:
+            if str(req_id) not in linked:
+                violations.append({
+                    "rule": "dangling_workflow_ref",
+                    "kind": "requirement",
+                    "ref": req_id,
+                    "message": (
+                        f"requirement {req_id} has no declared "
+                        f"{'/'.join(preds)} link to a workflow"
+                    ),
+                    "fix": "wire the requirement to a workflow with one of the "
+                           f"manifest-declared predicates: {', '.join(preds)}",
+                })
+    else:
+        rows = graph.g.query(
+            _dangling_workflow_ref_query(),
+            params={"req_kinds": req_kind, "wf_kinds": wf_kind},
+        ).result_set
+        for req_id, wf_ref in rows:
+            violations.append({
+                "rule": "dangling_workflow_ref",
+                "kind": "requirement",
+                "ref": req_id,
+                "message": f"requirement {req_id} refs non-existent workflow {wf_ref}",
+                "fix": "create the referenced workflow (with wf_id matching) or "
+                       "fix the requirement's enabled_workflow property",
+            })
 
     # 5. orphaned_draft — drafts with zero domain edges (#131).
     for row in graph.g.query(

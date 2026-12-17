@@ -284,12 +284,12 @@ ontology:
     toKind: core:deployment
   - predicate: dependsOn
     mechanism: IMPL
-    semantics: addresses
+    semantics: dependsOn
     fromKind: dev:api
     toKind: dev:database
   - predicate: causes
     mechanism: IMPL
-    semantics: supports
+    semantics: causes
     fromKind: dev:bug
     toKind: dev:incident
   - predicate: fixes
@@ -319,12 +319,6 @@ ontology:
     fromKind: dev:epic
     toKind: core:goal
     cardinality: many_to_many
-  - predicate: addresses
-    mechanism: IMPL
-    semantics: addresses
-    fromKind: dev:doraMetric
-    toKind: core:goal
-    cardinality: many_to_one
   - predicate: measuredBy
     mechanism: IMPL
     semantics: addresses

@@ -44,7 +44,7 @@ ontology:
       features that realise it — a capability may have NO feature at all, and one feature may realise
       part of several
     broader:
-    - core:other
+    - core:Object
     behavior:
       nearMisses:
       - feature

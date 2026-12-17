@@ -18,7 +18,7 @@ ontology:
     - task
     definition: A tracked work item (GitHub Issue, Linear issue, Asana task) — ≡ dev:issue
     broader:
-    - core:WorkItem
+    - pm:card
     behavior:
       nearMisses:
       - card

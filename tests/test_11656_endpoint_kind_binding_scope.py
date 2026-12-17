@@ -402,16 +402,14 @@ class TestTheInventoryTheScopeCites:
             f"— a duplicate declaration, not a second connection: {sorted(pairs)}"
         )
 
-        # The miscount's source: `semantics: hasPart` rides SEVERAL DIFFERENT predicates — **five** rows over
-        # **four** distinct predicates at this head (`decomposesInto`, `contains` ×2, `partOf`,
-        # `partOfSprint`), which is the figure the scope §1.3 and the brief §3.2 both state. Pinned as a count
-        # because both docs now assert it: a pack edit that changes it must red here rather than leave the
-        # prose wrong.
+        # The miscount's source: `semantics: hasPart` rides SEVERAL DIFFERENT predicates. #16665 moved
+        # venture's `partOf` onto the canonical `hasPart` predicate itself, so four rows over three
+        # distinct predicates remain (`decomposesInto`, `contains` ×2, `partOfSprint`).
         semantics_only = [r for r in _declared_relations()
                           if r.get("semantics") == "hasPart" and r.get("predicate") != "hasPart"]
-        assert len(semantics_only) == 5, [r["predicate"] for r in semantics_only]
+        assert len(semantics_only) == 4, [r["predicate"] for r in semantics_only]
         assert {r["predicate"] for r in semantics_only} == {
-            "decomposesInto", "contains", "partOf", "partOfSprint"}, sorted({r["predicate"] for r in semantics_only})
+            "decomposesInto", "contains", "partOfSprint"}, sorted({r["predicate"] for r in semantics_only})
 
     def test_the_layer_axis_table_buckets_each_layer_and_leaves_the_guard_reachable(self):
         """Round-26 P3: six of `CORE_ENTITY_TYPES`' seven layers were mapped to `subject`.
@@ -495,8 +493,8 @@ class TestTheInventoryTheScopeCites:
         # `hasPart` and `realises` became multiplicity cases at `#15643`'s second rows
         # (`component → interface`, `component → capability`); the figures below are the
         # population at this head.
-        assert repeated == {"addresses": 8, "contains": 2, "targets": 2, "assignedTo": 2,
-                            "hasTarget": 2, "hasPart": 2, "realises": 2}, repeated
+        assert repeated == {"addresses": 7, "contains": 2, "targets": 2, "assignedTo": 2,
+                            "hasTarget": 2, "hasPart": 3, "realises": 2}, repeated
 
         # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
         # DISTINCT pairs. Without this leg the count assertion alone would pass over a
@@ -539,7 +537,7 @@ class TestTheInventoryTheScopeCites:
                 layer.append(r["predicate"])
             elif any(ns and ns != r["_ns"] for ns in declared):
                 cross.append(r["predicate"])
-        assert sorted(cross) == ["addresses", "addresses", "constrainedBy", "deploysTo",
+        assert sorted(cross) == ["addresses", "constrainedBy", "deploysTo",
                                  "groundedIn", "hasTarget", "hasTarget", "implements", "manifests",
                                  "marks", "measuredBy"], cross
         assert sorted(layer) == ["assignedTo", "assignedTo", "holds", "ownedBy"], layer

@@ -819,9 +819,14 @@ class TestRelationWriteVerdict:
         # (the ruling's own words: an interface is "a part of a component", never
         # a peer). They exist so the two kinds that replace `architecture` are
         # connectable rather than island objects.
+        # 45 -> 44 IS A NAMED COLLAPSE (#16665): `dev:doraMetric --addresses--> core:goal`
+        # duplicated and inverted the declared `core:goal --measuredBy--> core:indicator`
+        # (`dev:doraMetric` is a subclass of `core:indicator`, so the goal's
+        # `measuredBy` already covers it). The rest of the pack relations are
+        # unchanged; the count moved with the duplicate's retirement.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 45, (
+        assert len(relations) == 44, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
@@ -1540,14 +1545,23 @@ def _phase3_effective_shipped_pairs(shipped: PackRegistry) -> list[tuple[str, st
     out: list[tuple[str, str]] = []
     for p in shipped.packs.values():
         ns = p.namespace
-        for child, parent in p.kind_subclasses.items():
+        # The union of the legacy `subclassOf` view and the shipped SKOS
+        # overrides: `broader: core:Object` and a pack-parented broader
+        # (`pm:issue → pm:card`, #16665) are native SKOS links that
+        # `normalize_concepts_ontology` deliberately keeps out of the legacy
+        # `subclassOf` map — their Phase-3 ruling lives in the override table.
+        children = set(p.kind_subclasses) | {
+            full.split(":", 1)[1] for full in _SHIPPED_PARENT_OVERRIDES
+            if full.startswith(f"{ns}:")
+        }
+        for child in sorted(children):
             full = f"{ns}:{child}"
             override = _SHIPPED_PARENT_OVERRIDES.get(full)
             if override is not None:
                 ov_parent = override[1].split(":", 1)[1] if override[1].startswith("core:") else override[1]
                 out.append((full, ov_parent))
-            else:
-                out.append((full, parent))
+            elif child in p.kind_subclasses:
+                out.append((full, p.kind_subclasses[child]))
     return out
 
 
@@ -1590,10 +1604,13 @@ class TestCoreHierarchy:
         # candidate index spells core kinds `core:WorkItem` (extractor_v2
         # .CORE_OBJECT_KEYS) and the open doors accept that spelling, so a bucket
         # carrying only the bare form matches nothing on the `search`/object path.
-        missing_core = [
-            (child, parent) for child, parent in pairs
-            if f"core:{parent}" not in shipped.expand_kind(child)
-        ]
+        missing_core = []
+        for child, parent in pairs:
+            # A pack-parent chain (`pm:issue → pm:card → core:WorkItem`) is
+            # already namespaced; only a bare core parent needs the `core:` leg.
+            spelling = parent if ":" in parent else f"core:{parent}"
+            if spelling not in shipped.expand_kind(child):
+                missing_core.append((child, parent))
         assert not missing_core, (
             "the child's expansion carries the bare parent but not the parent's "
             "`core:` spelling, so a row stored under the classifier's spelling is "
@@ -1605,13 +1622,41 @@ class TestCoreHierarchy:
         declared_parents = {parent for _, parent in pairs if parent != "Object"}
         assert declared_parents >= {"Project", "WorkItem", "Problem"}, declared_parents
 
+        parent_of = {child: parent for child, parent in pairs}
+        for root, kids in CORE_SUBCLASSES.items():
+            for kid in kids:
+                parent_of.setdefault(kid, root)
+
+        def _ancestors(kind: str) -> set[str]:
+            out: set[str] = set()
+            cur = parent_of.get(kind)
+            while cur and cur not in out:
+                out.add(cur)
+                cur = parent_of.get(cur)
+            return out
+
+        peers_of: dict[str, set[str]] = {}
+        for p in shipped.packs.values():
+            for kind, targets in p.kind_equivalences.items():
+                src = f"{p.namespace}:{kind}"
+                for tgt in targets:
+                    peers_of.setdefault(src, set()).add(tgt)
+                    peers_of.setdefault(tgt, set()).add(src)
+
         over_wide = []
         for full_child, parent in pairs:
             bucket = set(shipped.expand_kind(full_child))
-            gained = bucket & declared_parents
-            expected = {parent} if parent in declared_parents else set()
-            if gained != expected:
-                over_wide.append((full_child, parent, sorted(gained)))
+            gained = (bucket - {full_child}) & declared_parents
+            # A nested declared hierarchy (pm:issue → pm:card → core:WorkItem,
+            # #16665) legitimately carries its parent's declared ancestors too —
+            # and an equivalent peer's ancestors are this child's own ancestry
+            # (dev:issue EXACT_MATCH pm:issue, whose parent is pm:card).
+            allowed = {parent} if parent in declared_parents else set()
+            allowed |= _ancestors(parent) & declared_parents
+            for peer in peers_of.get(full_child, ()):
+                allowed |= _ancestors(peer) & declared_parents
+            if gained != allowed:
+                over_wide.append((full_child, parent, sorted(gained), sorted(allowed)))
         assert not over_wide, (
             "a child's expansion names a declared parent that is not its own — "
             f"the widening copied the parent's bucket instead of its name: {over_wide}")
@@ -2254,8 +2299,27 @@ class TestCoreHierarchy:
             for kind, targets in p.kind_equivalences.items():
                 peers.add(f"{p.namespace}:{kind}")
                 peers.update(targets)
+        # A peer's declared ancestors are the child's own ancestry too (dev:issue
+        # EXACT_MATCH pm:issue, and pm:issue → pm:card since #16665): exclude
+        # them from the sibling set so the guard still reds on a real downward
+        # walk rather than on the equivalent kind's parent.
+        parent_pairs = dict(_phase3_effective_shipped_pairs(shipped))
+        for root, kids in CORE_SUBCLASSES.items():
+            for kid in kids:
+                parent_pairs.setdefault(kid, root)
+
+        def _ancestors(kind: str) -> set[str]:
+            out: set[str] = set()
+            cur = parent_pairs.get(kind)
+            while cur and cur not in out:
+                out.add(cur)
+                cur = parent_pairs.get(cur)
+            return out
+
         for child in work_item_children:
-            siblings = set(work_item_children) - {child} - peers
+            ancestors = _ancestors(child) | set().union(
+                *(_ancestors(peer) for peer in peers if peer.rpartition(":")[2] == child.rpartition(":")[2]))
+            siblings = set(work_item_children) - {child} - peers - ancestors
             leaked = siblings & set(shipped.expand_kind(child))
             assert not leaked, (
                 f"{child} gained its SIBLINGS ({sorted(leaked)}) — the closure "
@@ -2966,7 +3030,15 @@ class TestReadFilterKinds:
         # future `tortoise/<sub>/sdk.py` must not be exempt at every function.
         allowed = {
             "_expand_kind": {("tortoise/sdk.py", "_operator_scope_clauses")},
-            "expand_kind": {("tortoise/sdk.py", "_expand_kind")},  # the wrapper
+            "expand_kind": {
+                ("tortoise/sdk.py", "_expand_kind"),  # the wrapper
+                # Deliberate MEMBERSHIP callers (using the UP half on purpose):
+                # the UI cascade classifies a kind by whether its ancestors
+                # include goal/Project/WorkItem, and relation_candidates needs
+                # the UPWARD ancestors only (it subtracts read_filter_kinds).
+                ("tortoise/mcp_server.py", "_build_ui_enrichment_sync"),
+                ("tortoise/relation_candidates.py", "_upward_ancestors"),
+            },
         }
         offenders: list[tuple[str, str, str]] = []
         for path in sorted((REPO / "tortoise").rglob("*.py")):

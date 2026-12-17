@@ -199,7 +199,7 @@ class TestVentureManifest:
         declared = {r["predicate"] for r in venture.relations}
         assert declared == {
             "funds", "gatedBy", "protects", "producedBy", "assignedTo",
-            "partOf", "holds",
+            "hasPart", "holds",
         }
         listed = {r["predicate"] for r in registry.list_relations()
                   if r.get("pack") == "venture"}
@@ -207,31 +207,66 @@ class TestVentureManifest:
         for rel in venture.relations:
             assert rel["mechanism"] in ("IMPL", "NAND")
 
-    def test_relation_semantics_map_onto_the_writable_predicate_set(self, venture):
-        """#2766: declared relations have no write path today, so `semantics`
-        carries the mapping onto the writable structural vocabulary wherever one
-        EXISTS — and stays equal to the predicate where none does yet (honest,
-        not invented). The writable set is IMPORTED, never restated, so a change
-        to the runtime allowlist is visible here."""
+    def test_investment_haspart_program_is_whole_to_part(self, registry, venture):
+        """#16665: `investment` is the whole and `program` the part.
+
+        ONTOLOGY §3.7: the declared edge is `Whole -[:hasPart]-> Part`, with
+        `SEMANTICS_DIRECTIONS["hasPart"] == "<-"` (target→source, part→whole).
+        The old `program --partOf--> investment` row was the inverse direction
+        AND a separate `partOf` predicate, and failed `pack_hierarchy`'s ordered
+        join against the declared `Investment → Program` hierarchy.
+        """
+        from tortoise.pack_hierarchy import declared_hierarchy
+        from tortoise.pack_registry import effective_direction
+
+        rows = [r for r in venture.relations if r["predicate"] == "hasPart"]
+        assert len(rows) == 1, rows
+        row = rows[0]
+        assert row["fromKind"] == "venture:investment"
+        assert row["toKind"] == "venture:program"
+        assert row["semantics"] == "hasPart"
+        # whole -> part with the table's `<-` sense, not the old inverted edge
+        assert effective_direction(row) == "<-"
+        # the relation and the declared hierarchy are ONE declaration now
+        joined = [h for h in declared_hierarchy(registry)
+                  if h.pack == "venture"
+                  and h.from_kind == "venture:investment"
+                  and h.to_kind == "venture:program"]
+        assert joined and joined[0].restates_relation is True
+
+    def test_relation_semantics_use_the_closed_layer2_vocabulary(self, venture):
+        """#16594: every `semantics` value is a closed Layer-2 meaning.
+
+        `funds` and `holds` are Domain LABELS riding canonical meanings
+        (`transacts` / `ownedBy`); declaring `semantics: funds|holds` was a
+        retired-spelling warning on every load. The writable set is IMPORTED,
+        never restated, so a change to the runtime allowlist is visible here."""
+        from tortoise.pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_VALUES
         from tortoise.projection.edges import _VALID_EDGE_PREDICATES
 
         mapped = {
+            "funds": "transacts",
             "gatedBy": "dependsOn",
-            "partOf": "hasPart",
-            "producedBy": "produces",
             "protects": "related",
+            "producedBy": "produces",
             "assignedTo": "managedBy",
+            "hasPart": "hasPart",
+            "holds": "ownedBy",
         }
         by_pred = {r["predicate"]: r for r in venture.relations}
-        assert set(by_pred) == set(mapped) | {"funds", "holds"}
+        assert set(by_pred) == set(mapped)
         for pred, sem in mapped.items():
-            assert by_pred[pred]["semantics"] == sem
-            assert sem in _VALID_EDGE_PREDICATES, (pred, sem)
-        # No writable analogue exists for these two yet: they self-map rather
-        # than claim a mapping that would be a lie.
-        for pred in ("funds", "holds"):
-            assert by_pred[pred]["semantics"] == pred
-            assert pred not in _VALID_EDGE_PREDICATES
+            assert by_pred[pred]["semantics"] == sem, (pred, by_pred[pred])
+            assert sem in SEMANTICS_VALUES, (pred, sem)
+            assert sem in SEMANTICS_DIRECTIONS, (pred, sem)
+        # the labels are NOT meanings — they ride existing meanings
+        assert "funds" not in SEMANTICS_VALUES
+        assert "holds" not in SEMANTICS_VALUES
+        for pred in ("gatedBy", "producedBy", "protects", "assignedTo", "hasPart"):
+            assert by_pred[pred]["semantics"] in _VALID_EDGE_PREDICATES, pred
+        # `holds` keeps its per-edge sense `<-` so ownedBy's default `->` cannot
+        # invert the stake meaning (investment owns a stake in the Subject).
+        assert by_pred["holds"]["direction"] == "<-"
 
     def test_extraction_config_is_declared(self, venture):
         assert venture.extraction["active"] is True
