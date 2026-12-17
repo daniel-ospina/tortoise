@@ -344,6 +344,36 @@ def test_source_object_id_is_rejected_at_caller_boundaries_and_internal_writer_w
             "the hidden-props bundle was refused AFTER committing an earlier "
             "bundle item")
 
+        # #16527 review P2: TWO distinct keys that both render as `event` both
+        # survive `_coerce_props` (`dict.update` merges by raw key identity), so
+        # Phase 1 must inspect EVERY one — a benign `event`-matching key must
+        # not shadow a malicious one and let the bundle abort mid-write after
+        # the leading point already committed.
+        for label, entity_item in (
+            ("shadowed-event-key", {
+                "type": "event", "name": "E", "eventKind": "x",
+                "event": {"id": "e", "sourceObjectId": victim},
+                _SneakyKey("event"): {"payload": "benign"},
+            }),
+            ("shadowed-event-key-nested-props", {
+                "type": "event", "name": "E", "eventKind": "x",
+                _SneakyKey("event"): {"payload": "benign"},
+                "props": {"event": {"id": "e", "sourceObjectId": victim}},
+            }),
+        ):
+            leading_content = f"leading point before {label} bundle"
+            with pytest.raises(BundleValidationError, match="sourceObjectId"):
+                sdk._ingest({
+                    "points": [{"content": leading_content}],
+                    "entities": [entity_item],
+                })
+            assert proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.content = $c RETURN count(p)",
+                params={"c": leading_content},
+            ).result_set[0][0] == 0, (
+                f"the {label} bundle was refused AFTER committing an earlier "
+                "bundle item")
+
         # ── EventAPI boundary: add_event / add_object / emit_belief + nested ──
         api = EventAPI(
             EventLog(str(tmp_path / "api-events.jsonl")),

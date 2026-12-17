@@ -11372,12 +11372,53 @@ def _item_nested_event_declares(item: dict, key: str, depth: int) -> bool:
 
     Reads the map and its inner key the way the writer renders them, so a
     `str`-subclass key cannot hide `sourceObjectId` from Phase 1 (#16527).
+
+    ⛔ Inspect EVERY `event`-matching key, not one last-rendered winner.
+    ``_item_prop_at_depth`` collapses a scope to its LAST rendered value (its
+    renderer union keeps one winner), while the Phase-2 writer
+    (``_refuse_connector_coords_in_event_maps``) refuses a connector
+    coordinate nested under EVERY key that renders as `event`. Two DISTINCT
+    keys that both render as `event` — e.g. ``"event"`` alongside
+    ``_SneakyKey("event")`` at one level, or ``_SneakyKey("event")`` at the
+    top with ``"event"`` inside ``props`` — both SURVIVE ``_coerce_props``
+    (``dict.update`` merges by RAW key identity, not rendered string), so
+    Phase 1 reading one winner could pick the benign map and miss the
+    malicious one: the bundle passed Phase 1 and the writer raised mid-bundle
+    after earlier items committed (measured, #16527 review P2). Fold the
+    scopes the door flattens by RAW key identity — the same merge
+    ``_coerce_props`` performs (outer keys win, absent keys filled) — and
+    inspect every surviving `event` map.
     """
-    declares, event_map = _item_prop_at_depth(item, "event", depth)
-    if not declares or not isinstance(event_map, dict):
-        return False
-    found, _ = _item_rendered_prop(event_map, key)
-    return found
+    from .live import _event_state_key_names
+
+    scopes: list[object] = []
+    cur: object = item
+    for _ in range(depth + 1):
+        scopes.append(cur)
+        if not isinstance(cur, dict):
+            break
+        cur = dict.get(cur, "props")
+
+    # Innermost first, so an outer scope's value for the SAME raw key (the one
+    # ``_coerce_props`` keeps — ``props.update`` fills ABSENT keys only)
+    # overwrites the inner one on collision, while distinct raw keys that both
+    # render as `event` remain distinct and all survive.
+    effective_event_maps: dict[object, object] = {}
+    for scope in reversed(scopes):
+        if not isinstance(scope, dict):
+            continue
+        for raw, val in _raw_items(scope):
+            if ("event" in _event_state_key_names(raw)
+                    or _key_matches(raw, "event")):
+                effective_event_maps[raw] = val
+
+    for event_map in effective_event_maps.values():
+        if not isinstance(event_map, dict):
+            continue
+        found, _ = _item_rendered_prop(event_map, key)
+        if found:
+            return True
+    return False
 
 
 def _item_effective_status(item: dict, depth: int = 1) -> object:
