@@ -702,9 +702,9 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
     so its stdout is the empty injection step list and nothing else.
 
     #16076 (Slice 2b): the probe also CARRIES its scope. The seam root is the
-    hook's own parent dir — `<repo>/.agents` for a workspace install,
-    `~/.gemini/config` for a global one — so a global seam probes
-    `--scope global` (no `--dir`) and a workspace seam probes
+    directory CONTAINING the hook's `hooks/` dir — `<repo>/.agents` for a
+    workspace install, `~/.gemini/config` for a global one — so a global seam
+    probes `--scope global` (no `--dir`) and a workspace seam probes
     `--scope workspace --dir <repo>/.agents` (the CLI derives the opaque W-7
     id locally from that root; only the id crosses the wire).
 
@@ -1695,6 +1695,13 @@ def test_a_scoped_toggle_sends_scoped_probes_with_an_opaque_workspace_id(
     assert sent_probe["scope"] == "workspace", sent_probe
     assert ws_id.match(sent_probe["workspace_id"]), sent_probe
     assert str(repo) not in sent_probe["workspace_id"], sent_probe
+
+    # A legacy unscoped probe (no `--scope`) keeps the ORIGINAL one-field
+    # body — no `scope`, no `workspace_id`.
+    assert cli._cmd_session_probe(
+        SimpleNamespace(harness="antigravity", scope=None),
+        api_key="k", api_url="https://api.example") == 0
+    assert sent_probes[-1] == {"harness": "antigravity"}, sent_probes
 
 
 def test_the_hook_and_cli_derive_one_workspace_id_for_a_repo(tmp_path):

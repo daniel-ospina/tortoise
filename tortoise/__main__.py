@@ -12288,9 +12288,10 @@ def _cmd_session_probe(args, api_key: str, api_url: str) -> int:
     """Fire the install-probe beacon — #1727 Slice 2 (Task 14, T2-P1).
 
     POST /v1/sessions/install-probe with the harness name. The payload is
-    UNCONDITIONAL install telemetry (harness + timestamp only, no content) —
-    not gated on session_recording, but auth-gated (the .tortoise config
-    key). The server
+    UNCONDITIONAL install telemetry (harness + optional scope / opaque
+    ``ws_<16-hex>`` workspace id when a scope is supplied — still no content
+    and no raw path, #16076) — not gated on session_recording, but auth-gated
+    (the .tortoise config key). The server
     records install_probe_{harness} on the org's onboarding state — the
     dashboard's server-visible install signal (the browser cannot stat the
     user's filesystem). The CLI resolves api_url from the .tortoise config
