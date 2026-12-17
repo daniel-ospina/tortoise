@@ -33,7 +33,8 @@ import hashlib
 import json
 import os
 import secrets
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -899,6 +900,7 @@ def serialize_export(
     live_only: bool = False,
     exclude_episodic: bool = False,
     redact: bool = True,
+    visible_ids: Collection[str] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Serialize ``snapshot`` into ``tortoise``, ``jsonld``, or ``turtle`` bytes.
 
@@ -911,6 +913,11 @@ def serialize_export(
     ``DUMP_FORMAT`` shape itself. The normalized tree is now the single input to
     both portable arms, and the ``tortoise`` arm never builds one.
     """
+    from tortoise.ep_visibility import (
+        ep_visibility_scope,
+        resolve_visible_ids,
+        strip_internal_ep_props,
+    )
     from tortoise.export_formats import (
         _jsonld_from_normalized,
         _turtle_from_normalized,
@@ -920,13 +927,17 @@ def serialize_export(
     if fmt not in PORTABLE_EXPORT_FORMATS:
         raise ExportError(f"Unsupported export format: {fmt!r}")
 
+    vis = resolve_visible_ids(visible_ids)
+
     if fmt in ("jsonld", "turtle"):
-        normalized = normalize_snapshot(
-            snapshot,
-            live_only=live_only,
-            exclude_episodic=exclude_episodic,
-            redact=redact,
-        )
+        scope_cm = ep_visibility_scope(vis) if visible_ids is not None else nullcontext()
+        with scope_cm:
+            normalized = normalize_snapshot(
+                snapshot,
+                live_only=live_only,
+                exclude_episodic=exclude_episodic,
+                redact=redact,
+            )
         stats = {
             "node_count": len(normalized["nodes"]),
             "edge_count": len(normalized["edges"]),
@@ -942,6 +953,7 @@ def serialize_export(
         return text.encode("utf-8"), stats
 
     # fmt == "tortoise": preserve DUMP_FORMAT shape while applying requested filters/redaction
+    # and stripping internal EP accumulators (#16596).
     from tortoise.export_formats import (
         _collect_episodic_session_refs,
         _is_bookkeeping_node,
@@ -969,13 +981,43 @@ def serialize_export(
             return {k: _redact_obj(v, counts_map) for k, v in val.items()}
         return val
 
+    def _strip_ep_props_copy(props_map: Mapping[str, Any]) -> dict[str, Any]:
+        cleaned = strip_internal_ep_props(dict(props_map), visible_ids=vis)
+        payload = cleaned.get("payload")
+        if isinstance(payload, Mapping):
+            stripped_payload = strip_internal_ep_props(dict(payload), visible_ids=vis)
+            if stripped_payload != payload:
+                cleaned = dict(cleaned)
+                cleaned["payload"] = stripped_payload
+        return cleaned
+
     raw_nodes = list(snapshot.get("nodes") or ())
     raw_edges = list(snapshot.get("edges") or ())
     if not live_only and not exclude_episodic and not redact:
+        clean_nodes: list[dict] = []
+        for n in raw_nodes:
+            props = n.get("props")
+            if isinstance(props, Mapping):
+                stripped = _strip_ep_props_copy(props)
+                if stripped != props:
+                    n = dict(n)
+                    n["props"] = stripped
+            clean_nodes.append(n)
+        clean_edges: list[dict] = []
+        for e in raw_edges:
+            eprops = e.get("props")
+            if isinstance(eprops, Mapping):
+                stripped = strip_internal_ep_props(dict(eprops), visible_ids=vis)
+                if stripped != eprops:
+                    e = dict(e)
+                    e["props"] = stripped
+            clean_edges.append(e)
         dump_out = dict(snapshot)
+        dump_out["nodes"] = clean_nodes
+        dump_out["edges"] = clean_edges
         return canonical_json_bytes(dump_out), {
-            "node_count": len(raw_nodes),
-            "edge_count": len(raw_edges),
+            "node_count": len(clean_nodes),
+            "edge_count": len(clean_edges),
             "redacted": False,
             "redaction_total": 0,
             "redaction_counts": {},
@@ -1000,6 +1042,7 @@ def serialize_export(
             continue
         if exclude_episodic and _is_episodic_node(labels, props):
             continue
+        props = _strip_ep_props_copy(props)
         clean_props = _redact_obj(props, counts)
         if exclude_episodic:
             _strip_episodic_session_provenance(
@@ -1015,7 +1058,8 @@ def serialize_export(
     for e in raw_edges:
         if e.get("src") not in kept_ids or e.get("dst") not in kept_ids:
             continue
-        clean_eprops = _redact_obj(dict(e.get("props") or {}), counts)
+        raw_eprops = strip_internal_ep_props(dict(e.get("props") or {}), visible_ids=vis)
+        clean_eprops = _redact_obj(raw_eprops, counts)
         if exclude_episodic:
             _strip_episodic_session_provenance(
                 clean_eprops,

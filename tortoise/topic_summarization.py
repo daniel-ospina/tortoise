@@ -21,12 +21,19 @@ Classification thresholds (documented, testable):
 from __future__ import annotations  # noqa: I001
 
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass, field, asdict
 
 from tortoise.entity_identity import (
     AmbiguousEntityName,
     UnaddressableEntityName,
     resolve_entity_id_same_entity,
+)
+from tortoise.ep_visibility import (
+    ep_visibility_scope,
+    is_id_visible,
+    operator_visible_endpoints,
+    resolve_visible_ids,
 )
 from tortoise.live import _terminal_excluded  # #13034: the ONE currency predicate
 from tortoise.search_engine import (
@@ -72,7 +79,7 @@ class SettledPoint:
     # #11702: None when the claim has NO persisted belief (``ep_state:
     # "absent"``) — never a fabricated 0.5.
     confidence_mean: float | None
-    variance: float
+    variance: float | None
     impl_count: int
     nand_count: int
     contention: float
@@ -86,7 +93,7 @@ class ContestedPoint:
     point_kind: str
     # #11702: None when the claim has no persisted belief (see SettledPoint).
     confidence_mean: float | None
-    variance: float
+    variance: float | None
     impl_count: int
     nand_count: int
     contention: float
@@ -127,11 +134,17 @@ class TopicSummary:
 
     def to_dict(self) -> dict:
         """Convert to JSON-safe dict for API responses."""
+        def _serialize_point(item) -> dict:
+            d = asdict(item)
+            if d.get("variance") is None:
+                d.pop("variance", None)
+            return d
+
         return {
             "topic": self.topic,
             "total_points": self.total_points,
-            "significant": [asdict(s) for s in self.significant],
-            "contested": [asdict(c) for c in self.contested],
+            "significant": [_serialize_point(s) for s in self.significant],
+            "contested": [_serialize_point(c) for c in self.contested],
             "disputed_pairs": [asdict(dp) for dp in self.disputed_pairs],
             "argument_structure": {
                 "impl_chains": self.argument_structure.impl_chains,
@@ -158,6 +171,7 @@ def _retrieve_topic_neighborhood(
     *,
     max_seeds: int = 50,
     max_hops: int = 1,
+    visible_ids: frozenset[str] | None = None,
 ) -> tuple[list[str], list[dict], int]:
     """Retrieve Points in the topic neighborhood via about* edges + operator chains.
 
@@ -178,6 +192,7 @@ def _retrieve_topic_neighborhood(
         (point_ids, point_meta, seed_count) — all point IDs in neighborhood,
         metadata dicts, and count of seed Points (before expansion).
     """
+    visible_ids = resolve_visible_ids(visible_ids)
     seed_ids: set[str] = set()
     point_meta: list[dict] = []
 
@@ -226,6 +241,8 @@ def _retrieve_topic_neighborhood(
                     continue
                 if entity_id is None:
                     continue
+                if not is_id_visible(entity_id, visible_ids):
+                    continue
                 point_rows = graph.query(
                     f"MATCH (p:Point)-[:{edge_type}]->(e:{entity_label} {{id: $eid}}) "
                     "WHERE p.is_operator = false "
@@ -240,6 +257,8 @@ def _retrieve_topic_neighborhood(
                     params={"eid": entity_id, "max_seeds": max_seeds},
                 ).result_set
                 for pr in point_rows:
+                    if not is_id_visible(pr[0], visible_ids):
+                        continue
                     if pr[0] not in seed_ids:
                         seed_ids.add(pr[0])
                         point_meta.append({
@@ -266,6 +285,8 @@ def _retrieve_topic_neighborhood(
             params={"topic": topic, "max_seeds": max_seeds},
         ).result_set
         for pr in point_rows:
+            if not is_id_visible(pr[0], visible_ids):
+                continue
             if pr[0] not in seed_ids:
                 seed_ids.add(pr[0])
                 point_meta.append({
@@ -301,11 +322,29 @@ def _retrieve_topic_neighborhood(
                         f"  AND {_terminal_excluded('n.status')} "
                         f"  AND {_terminal_excluded('m.status')} "
                         "  AND m.is_operator = false "
-                        "RETURN DISTINCT m.id, m.content, m.pointKind",
+                        "RETURN DISTINCT m.id, m.content, m.pointKind, op.id",
                         params={"ids": batch},
                     ).result_set
+                    ops_with_hidden: set[str] = set()
+                    if visible_ids is not None and rows:
+                        op_ids = sorted({
+                            str(row[3]) for row in rows if len(row) > 3 and row[3]
+                        })
+                        if op_ids:
+                            try:
+                                ops_with_hidden, _ = operator_visible_endpoints(
+                                    graph, op_ids, visible_ids,
+                                )
+                            except Exception:
+                                ops_with_hidden = set(op_ids)
                     for row in rows:
-                        if row[0] not in all_ids:
+                        if not is_id_visible(row[0], visible_ids):
+                            continue
+                        if visible_ids is not None:
+                            op_id = row[3] if len(row) > 3 else None
+                            if not op_id or str(op_id) in ops_with_hidden:
+                                continue
+                        if row[0] not in all_ids and row[0] not in new_ids:
                             new_ids.add(row[0])
                             frontier.add(row[0])
                             point_meta.append({
@@ -358,8 +397,11 @@ def _classify_points(
         # #11702: an ABSENT belief (confidence_mean None) can never be settled —
         # there is no reading to call settled, and the old 0.5 default made the
         # comparison answer for a claim nothing had been measured on.
+        # #16596: when raw variance is suppressed (hidden incident edge), never
+        # compare or emit it.
         if (ep.confidence_mean is not None
                 and ep.confidence_mean >= SETTLED_CONFIDENCE_THRESHOLD
+                and ep.variance is not None
                 and ep.variance < SETTLED_VARIANCE_THRESHOLD):
             significant.append(SettledPoint(
                 id=pid,
@@ -372,14 +414,15 @@ def _classify_points(
                 contention=round(ep.contention, 4),
             ))
 
-        # Contested: elevated posterior variance
+        # Contested: elevated posterior variance / conflict (already caller-
+        # visibility gated by annotate_ep_batch when visible_ids is active).
         if ep.contested:
             contested.append(ContestedPoint(
                 id=pid,
                 content=content,
                 point_kind=point_kind,
                 confidence_mean=_round_optional(ep.confidence_mean),
-                variance=round(ep.variance, 6),
+                variance=(None if ep.variance is None else round(ep.variance, 6)),
                 impl_count=impl_count,
                 nand_count=nand_count,
                 contention=round(ep.contention, 4),
@@ -422,7 +465,8 @@ def _classify_points(
             var_a = ep_a.variance
             var_b = ep_b.variance
 
-            if (var_a > NAND_PAIR_VARIANCE_THRESHOLD
+            if (var_a is not None and var_b is not None
+                    and var_a > NAND_PAIR_VARIANCE_THRESHOLD
                     and var_b > NAND_PAIR_VARIANCE_THRESHOLD):
                 disputed_pairs.append(DisputedPair(
                     point_a=pid,
@@ -486,8 +530,14 @@ def _build_argument_structure(
                                      if ep_self else None),
                 "target_confidence": (_round_optional(ep_other.confidence_mean)
                                      if ep_other else None),
-                "source_variance": round(ep_self.variance, 6) if ep_self else None,
-                "target_variance": round(ep_other.variance, 6) if ep_other else None,
+                "source_variance": (
+                    round(ep_self.variance, 6)
+                    if (ep_self and ep_self.variance is not None) else None
+                ),
+                "target_variance": (
+                    round(ep_other.variance, 6)
+                    if (ep_other and ep_other.variance is not None) else None
+                ),
             }
 
             if mechanism == "IMPL":
@@ -511,6 +561,7 @@ def topic_summarize(
     max_seeds: int = 50,
     max_hops: int = 1,
     include_relationships: bool = True,
+    visible_ids: set[str] | frozenset[str] | None = None,
 ) -> TopicSummary:
     """Summarize epistemic structure around a topic.
 
@@ -524,42 +575,67 @@ def topic_summarize(
         max_seeds: Max seed Points to retrieve (Stage 1).
         max_hops: Operator-chain expansion depth (0 = seeds only).
         include_relationships: Whether to fetch relationship topology.
+        visible_ids: Optional caller-visible node ID set (#16596).
 
     Returns:
         TopicSummary with significant, contested, disputed_pairs, and
         argument_structure.
     """
-    # 1. Retrieve topic neighborhood
-    point_ids, point_meta, seed_count = _retrieve_topic_neighborhood(
-        graph, topic, max_seeds=max_seeds, max_hops=max_hops,
-    )
+    vis = resolve_visible_ids(visible_ids)
+    scope = ep_visibility_scope(vis) if vis is not None else nullcontext()
 
-    if not point_ids:
-        return TopicSummary(topic=topic, total_points=0)
+    with scope:
+        # 1. Retrieve topic neighborhood
+        point_ids, point_meta, seed_count = _retrieve_topic_neighborhood(
+            graph, topic, max_seeds=max_seeds, max_hops=max_hops,
+            visible_ids=vis,
+        )
 
-    # 2. Compute EP confidence per Point
-    breakdowns = annotate_ep_batch(graph, point_ids)
+        if not point_ids:
+            return TopicSummary(topic=topic, total_points=0)
 
-    # 3. Fetch operator-edge relationships (argument topology)
-    relationships: dict[str, list[dict]] = {}
-    if include_relationships:
-        relationships = get_relationships(graph, point_ids)
+        # 2. Compute EP confidence per Point
+        breakdowns = (
+            annotate_ep_batch(graph, point_ids, visible_ids=vis)
+            if vis is not None
+            else annotate_ep_batch(graph, point_ids)
+        )
 
-    # 4. Classify settled / contested / disputed pairs
-    significant, contested, disputed_pairs = _classify_points(
-        breakdowns, relationships, point_meta,
-    )
+        # 3. Fetch operator-edge relationships (argument topology)
+        relationships: dict[str, list[dict]] = {}
+        if include_relationships:
+            raw_rels = (
+                get_relationships(graph, point_ids, visible_ids=vis)
+                if vis is not None
+                else get_relationships(graph, point_ids)
+            )
+            if vis is not None:
+                relationships = {
+                    pid: [
+                        rel for rel in rel_list
+                        if is_id_visible(rel.get("related_id"), vis)
+                    ]
+                    for pid, rel_list in raw_rels.items()
+                    if is_id_visible(pid, vis)
+                }
+            else:
+                relationships = raw_rels
 
-    # 5. Build argument structure
-    argument_structure = _build_argument_structure(relationships, breakdowns)
+        # 4. Classify settled / contested / disputed pairs
+        significant, contested, disputed_pairs = _classify_points(
+            breakdowns, relationships, point_meta,
+        )
 
-    return TopicSummary(
-        topic=topic,
-        total_points=len(point_ids),
-        significant=significant,
-        contested=contested,
-        disputed_pairs=disputed_pairs,
-        argument_structure=argument_structure,
-        seed_count=seed_count,
-        neighborhood_hops=max_hops,
-    )
+        # 5. Build argument structure
+        argument_structure = _build_argument_structure(relationships, breakdowns)
+
+        return TopicSummary(
+            topic=topic,
+            total_points=len(point_ids),
+            significant=significant,
+            contested=contested,
+            disputed_pairs=disputed_pairs,
+            argument_structure=argument_structure,
+            seed_count=seed_count,
+            neighborhood_hops=max_hops,
+        )

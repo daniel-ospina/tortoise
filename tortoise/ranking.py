@@ -28,7 +28,7 @@ from __future__ import annotations  # noqa: I001
 import logging
 import math
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
@@ -53,7 +53,19 @@ from .search_engine import (  # noqa: E402, RUF100
     ep_state_resolve,  # #11702: the ONE #2490 terminal fold for the state name
     numeric_operand,  # #11702: the ONE total numeric coercion (bool != number)
     )
+from .ep_visibility import (
+    claims_with_hidden_incident_edges,
+    claims_with_visible_nands,
+    ep_visibility_scope,
+    is_id_visible,
+    resolve_visible_ids,
+    visible_operator_ep_degrees,
+    visible_outgoing_load_counts,
+    visible_point_evidence_counts,
+    visible_state_ep_degrees,
+)
 from .live import (  # #2490: terminal rows are never contested; #2598: the draft predicate
+    EPISTEMIC_LABELS,
     epistemic_disjunction,  # #7927: traversal-position widening
     epistemic_identity,  # #7927: the two-key identity, declared ONCE in live.py
     epistemic_labels_of,  # #7927: present-label resolution (resolved ONCE per rerank)
@@ -432,6 +444,8 @@ def resolve_contested_relevance(
     projection,
     contested_ids: list[str],
     query: str,
+    *,
+    visible_ids: set[str] | frozenset[str] | None = None,
 ) -> dict[str, float]:
     """ONE batch read (S8 N+1 guard): contested id → whether the query is
     conflict-relevant.  Returns {pid: W4_CONTESTED_BOOST} for contested
@@ -466,6 +480,11 @@ def resolve_contested_relevance(
     from enrichment (non-str raw-graph content is coerced, never raised)."""
     if not contested_ids or not query:
         return {}
+    vis = resolve_visible_ids(visible_ids)
+    if vis is not None:
+        contested_ids = [pid for pid in contested_ids if pid in vis]
+        if not contested_ids:
+            return {}
     try:
         try:  # single source of truth: the why-layer UI budget
             from .why import W4_MAX_CONFLICTS as _claim_budget
@@ -573,6 +592,8 @@ def resolve_contested_relevance(
                 pid, claim_id, claim_nid, content, spa, spb = row[:6]
                 sc = sea = seb = cc = cpa = cpb = cea = ceb = None
             if not pid or not claim_id:
+                continue
+            if vis is not None and not is_id_visible(claim_id, vis):
                 continue
             mean = belief_value(confidence=sc, posterior_alpha=spa,
                                 posterior_beta=spb, ep_alpha=sea, ep_beta=seb)
@@ -1455,7 +1476,9 @@ def _identity_match(result: dict, query: str | None) -> bool:
 
 
 def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
-                         point_signals) -> dict[str, dict]:
+                         point_signals,
+                         visible_ids: set[str] | frozenset[str] | None = None,
+                         ) -> dict[str, dict]:
     """Batch-fetch the ENTITY signal set for ``ids`` (#12184).
 
     Shared by ``GraphRanker`` and ``StateRanker`` so the two rankers can never
@@ -1469,22 +1492,62 @@ def fetch_entity_signals(projection, ids: list[str], *, entity_type: str,
     """
     if not ids:
         return {}
+    vis = resolve_visible_ids(visible_ids)
     label, id_prop, extra_preds = ENTITY_SIGNAL_SPECS[entity_type]
     preds = "|".join(tuple(extra_preds) + tuple(ABOUT_EDGE_TYPES))
-    rows = projection.g.query(
-        "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
-        # The traversal position may hold ANY epistemic label (#7927): the
-        # claims about an Object/Subject can be Points, and a Source's claims
-        # are extractedFrom Points. ``p.id IS NOT NULL`` is #8538's rule — a
-        # belief with no id cannot be re-anchored into the id-keyed point read
-        # below, so counting it toward degree would report a measured entity
-        # with a phantom degree.
-        "OPTIONAL MATCH (p)-[a:" + preds + "]->(n) "
-        f"  WHERE {epistemic_disjunction('p')} AND p.id IS NOT NULL "
-        "WITH n, count(a) AS claim_degree, collect(DISTINCT p.id) AS pids "
-        "RETURN n." + id_prop + ", claim_degree, pids, n.createdAt",
-        params={"ids": ids},
-    ).result_set
+    if vis is None:
+        cypher = (
+            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            # The traversal position may hold ANY epistemic label (#7927): the
+            # claims about an Object/Subject can be Points, and a Source's claims
+            # are extractedFrom Points. ``p.id IS NOT NULL`` is #8538's rule — a
+            # belief with no id cannot be re-anchored into the id-keyed point read
+            # below, so counting it toward degree would report a measured entity
+            # with a phantom degree.
+            "OPTIONAL MATCH (p)-[a:" + preds + "]->(n) "
+            f"  WHERE {epistemic_disjunction('p')} AND p.id IS NOT NULL "
+            "WITH n, count(a) AS claim_degree, collect(DISTINCT p.id) AS pids "
+            "RETURN n." + id_prop + ", claim_degree, pids, n.createdAt"
+        )
+    else:
+        # #16596 P2: under an active caller-visibility scope, count ONLY
+        # caller-visible inbound `about*` / `extra_preds` edges and average
+        # belief strictly across those visible claims so hidden claims cannot
+        # inflate claim_degree, confidence, ep_state, or entity ranking score.
+        _src_id_col = ", n.id" if label == "Source" else ""
+        cypher = (
+            "MATCH (n:" + label + ") WHERE n." + id_prop + " IN $ids "
+            "WITH n "
+            "OPTIONAL MATCH (p)-[a:" + preds + "]->(n) "
+            f"  WHERE {epistemic_disjunction('p')} AND p.id IS NOT NULL "
+            "WITH n, collect(p.id) AS edge_pids "
+            "RETURN n." + id_prop + ", edge_pids, n.createdAt" + _src_id_col
+        )
+    raw_rows = projection.g.query(cypher, params={"ids": ids}).result_set
+    if vis is None:
+        rows = raw_rows
+    else:
+        rows = []
+        for raw_row in raw_rows:
+            eid = raw_row[0]
+            edge_pids = raw_row[1] or ()
+            created = raw_row[2] if len(raw_row) > 2 else None
+            alt_id = raw_row[3] if len(raw_row) > 3 else None
+            entity_visible = is_id_visible(eid, vis) or (
+                alt_id is not None and is_id_visible(alt_id, vis)
+            )
+            if not entity_visible:
+                vis_edge_pids: list[str] = []
+            else:
+                vis_edge_pids = [
+                    p for p in edge_pids if p and is_id_visible(p, vis)
+                ]
+            rows.append([
+                eid,
+                len(vis_edge_pids),
+                list(dict.fromkeys(vis_edge_pids)),
+                created,
+            ])
     all_pids = sorted({pid for row in rows for pid in (row[2] or ()) if pid})
     point_sigs = point_signals(all_pids) if all_pids else {}
     out: dict[str, dict] = {}
@@ -1631,6 +1694,7 @@ class GraphRanker:
         *,
         entity_type: str = "point",
         query: str | None = None,
+        visible_ids: set[str] | frozenset[str] | None = None,
     ) -> list[dict]:
         """Re-rank results, each annotated with a ``graph_ranking`` breakdown.
 
@@ -1661,8 +1725,11 @@ class GraphRanker:
         # produced from the neutral fallbacks (every confidence 0.5, every
         # graph_boost 0.0) — a false claim minted by the very field that exists
         # to prevent false claims.
+        vis = resolve_visible_ids(visible_ids)
         read_attempted = self.projection is not None
-        raw_signals = self._fetch_signals(ids, entity_type) if read_attempted else {}
+        _vis_ctx = ep_visibility_scope(vis) if visible_ids is not None else nullcontext()
+        with _vis_ctx:
+            raw_signals = self._fetch_signals(ids, entity_type) if read_attempted else {}
         self.signals_read = bool(raw_signals)
         signals = raw_signals or {}
         self.signals_answered = frozenset(
@@ -1716,12 +1783,50 @@ class GraphRanker:
                     "entity signal read answered with no structure for %d %r "
                     "row(s) — the order is relevance-only (signals_informative"
                     "=False)", len(signals), entity_type)
+        if vis is not None and signals:
+            if self.projection is not None:
+                _sig_ids = list(signals.keys())
+                _hidden = claims_with_hidden_incident_edges(
+                    self.projection.g, _sig_ids, vis,
+                )
+                _vis_nands = claims_with_visible_nands(
+                    self.projection.g, _sig_ids, vis,
+                )
+                _point_sig_ids = [
+                    _pid for _pid, _sig in signals.items()
+                    if not _sig.get("is_entity") and not _sig.get("is_event")
+                ]
+                _vis_degrees = (
+                    visible_operator_ep_degrees(
+                        self.projection.g, _point_sig_ids, vis,
+                    )
+                    if _point_sig_ids
+                    else {}
+                )
+                for _pid, _sig in signals.items():
+                    if _pid not in _vis_nands:
+                        _sig["contested"] = False
+                    if _pid in _hidden:
+                        _sig.pop("variance", None)
+                    if not _sig.get("is_entity") and not _sig.get("is_event"):
+                        _sig["degree"] = _vis_degrees.get(_pid, 0)
+            else:
+                for _sig in signals.values():
+                    _sig["contested"] = False
+                    _sig.pop("variance", None)
+                    if not _sig.get("is_event"):
+                        _sig["degree"] = 0
         contested_boosts: dict[str, float] = {}
         if query and self.projection is not None and _w4_flag_on():
-            contested_boosts = resolve_contested_relevance(
-                self.projection,
-                [pid for pid, sig in signals.items() if sig.get("contested")],
-                query,
+            _contested_cands = [pid for pid, sig in signals.items() if sig.get("contested")]
+            contested_boosts = (
+                resolve_contested_relevance(
+                    self.projection, _contested_cands, query, visible_ids=vis,
+                )
+                if vis is not None
+                else resolve_contested_relevance(
+                    self.projection, _contested_cands, query,
+                )
             )
 
         similarities = []
@@ -2166,25 +2271,74 @@ class GraphRanker:
                 "is_event": False,
                 "has_prior": has_prior,
             }
+        ambient_vis = resolve_visible_ids()
+        if ambient_vis is not None and out:
+            _vis_degrees = visible_operator_ep_degrees(
+                self.projection.g, list(out.keys()), ambient_vis,
+            )
+            for pid in out:
+                out[pid]["degree"] = _vis_degrees.get(pid, 0)
         return out
 
     def _fetch_event_signals(self, ids: list[str]) -> dict[str, dict]:
-        cypher = (
-            "MATCH (e:Event) WHERE e.eventId IN $ids "
-            "OPTIONAL MATCH (e)-[:aboutObject]->(o:Object) "
-            "WITH e, count(o) AS about_objects "
-            "OPTIONAL MATCH (e)-[:PRODUCES]->(p:Point) "
-            # #11702 cycle 24: the average is over BANDED mirrors, so a legacy
-            # out-of-band value cannot enter it (and a hex-string mirror, which
-            # `avg` cannot sum, no longer takes the batch read down).
-            "WITH e, about_objects, avg("
-            + belief_mirror_cypher("p.confidence") + ") AS avg_conf "
-            # #11702: no trailing `coalesce(avg_conf, 0.5)` — an Event whose
-            # produced Points persisted no confidence has no belief either.
-            "RETURN e.eventId, avg_conf AS conf, "
-            "       about_objects, e.startedAt AS created"
-        )
+        vis = resolve_visible_ids()
+        if vis is not None:
+            cypher = (
+                "MATCH (e:Event) WHERE e.eventId IN $ids "
+                "WITH e "
+                "OPTIONAL MATCH (e)-[:aboutObject]->(o:Object) "
+                "WITH e, collect(o.id) AS oids "
+                "OPTIONAL MATCH (e)-[:PRODUCES]->(p:Point) "
+                "RETURN e.eventId, oids, p.id, "
+                + belief_mirror_cypher("p.confidence") + ", e.startedAt"
+            )
+        else:
+            cypher = (
+                "MATCH (e:Event) WHERE e.eventId IN $ids "
+                "OPTIONAL MATCH (e)-[:aboutObject]->(o:Object) "
+                "WITH e, count(o) AS about_objects "
+                "OPTIONAL MATCH (e)-[:PRODUCES]->(p:Point) "
+                # #11702 cycle 24: the average is over BANDED mirrors, so a legacy
+                # out-of-band value cannot enter it (and a hex-string mirror, which
+                # `avg` cannot sum, no longer takes the batch read down).
+                "WITH e, about_objects, avg("
+                + belief_mirror_cypher("p.confidence") + ") AS avg_conf "
+                # #11702: no trailing `coalesce(avg_conf, 0.5)` — an Event whose
+                # produced Points persisted no confidence has no belief either.
+                "RETURN e.eventId, avg_conf AS conf, "
+                "       about_objects, e.startedAt AS created"
+            )
         rows = self.projection.g.query(cypher, params={"ids": ids}).result_set
+        if vis is not None:
+            by_evt: dict[str, tuple[list[str], list[float], object]] = {}
+            for row in rows:
+                eid = row[0]
+                if not eid:
+                    continue
+                if eid not in by_evt:
+                    oids = list(row[1] or ()) if is_id_visible(eid, vis) else []
+                    vis_oids = [oid for oid in oids if oid and is_id_visible(oid, vis)]
+                    by_evt[eid] = (vis_oids, [], row[4] if len(row) > 4 else None)
+                pid, p_conf = row[2], row[3]
+                if (
+                    pid
+                    and p_conf is not None
+                    and is_id_visible(eid, vis)
+                    and is_id_visible(pid, vis)
+                ):
+                    by_evt[eid][1].append(float(p_conf))
+            out = {}
+            for eid, (vis_oids, confs, created) in by_evt.items():
+                raw_conf = (sum(confs) / len(confs)) if confs else None
+                out[eid] = {
+                    "confidence": float(raw_conf) if raw_conf is not None else None,
+                    "ep_state": (EP_STATE_ABSENT if raw_conf is None
+                                 else EP_STATE_BASELINE),
+                    "about_objects": len(vis_oids),
+                    "created": created,
+                    "is_event": True,
+                }
+            return out
         out = {}
         for row in rows:
             eid = row[0]
@@ -2327,6 +2481,7 @@ class StateRanker:
         entity_type: str = "point",
         query: str | None = None,
         page_limit: int | None = None,
+        visible_ids: set[str] | frozenset[str] | None = None,
     ) -> list[dict]:
         """Re-rank results with the multiplicative gate.
 
@@ -2407,33 +2562,36 @@ class StateRanker:
         # to say whether that order read the belief or a neutral default.
         self.signals_read = False
         self.signals_answered: frozenset = frozenset()
+        vis = resolve_visible_ids(visible_ids)
         if self.projection is not None:
-            for et, ids in ids_by_entity.items():
-                # #12184: the SAME label → family resolution GraphRanker uses
-                # (`signal_family_for`), and the same refusal for a label with
-                # no signal set. Before this, only `object` was routed and
-                # every other label — `subject` included — silently got POINT
-                # signals, which is the defect this issue is about, one class
-                # over (audit point 4 on #12184).
-                family = signal_family_for(et)
-                if family == "event":
-                    # StateRanker's pool is Points + entities (recall_state);
-                    # it has NO event signal set, and inventing one here would
-                    # be a second, unpinned definition. Refuse loudly instead
-                    # of scoring an Event with point signals.
-                    raise UnsupportedEntitySignals(
-                        "StateRanker has no event signal set: it ranks Points "
-                        "and entity rows (recall_state's pool). Refusing to "
-                        "score an Event with another row type's signals.")
-                try:
-                    if family == "entity":
-                        signals.update(self._fetch_entity_signals(ids, et))
-                    else:
-                        signals.update(self._fetch_point_signals(ids))
-                except UnsupportedEntitySignals:
-                    raise
-                except Exception as e:  # pragma: no cover — defensive
-                    logger.warning("StateRanker signal fetch failed (%s): %s", et, e)
+            _vis_ctx = ep_visibility_scope(vis) if visible_ids is not None else nullcontext()
+            with _vis_ctx:
+                for et, ids in ids_by_entity.items():
+                    # #12184: the SAME label → family resolution GraphRanker uses
+                    # (`signal_family_for`), and the same refusal for a label with
+                    # no signal set. Before this, only `object` was routed and
+                    # every other label — `subject` included — silently got POINT
+                    # signals, which is the defect this issue is about, one class
+                    # over (audit point 4 on #12184).
+                    family = signal_family_for(et)
+                    if family == "event":
+                        # StateRanker's pool is Points + entities (recall_state);
+                        # it has NO event signal set, and inventing one here would
+                        # be a second, unpinned definition. Refuse loudly instead
+                        # of scoring an Event with point signals.
+                        raise UnsupportedEntitySignals(
+                            "StateRanker has no event signal set: it ranks Points "
+                            "and entity rows (recall_state's pool). Refusing to "
+                            "score an Event with another row type's signals.")
+                    try:
+                        if family == "entity":
+                            signals.update(self._fetch_entity_signals(ids, et))
+                        else:
+                            signals.update(self._fetch_point_signals(ids))
+                    except UnsupportedEntitySignals:
+                        raise
+                    except Exception as e:  # pragma: no cover — defensive
+                        logger.warning("StateRanker signal fetch failed (%s): %s", et, e)
             self.signals_read = bool(signals)
             self.signals_answered = frozenset(
                 pid for pid, sig in signals.items() if sig.get("has_prior"))
@@ -2450,12 +2608,49 @@ class StateRanker:
         # POINT results can be contested (objects aggregate means); the
         # embedded (projection=None) unit path has no graph to resolve
         # counter-claims, so the boost is inert there.
+        if vis is not None and signals:
+            if self.projection is not None:
+                _sig_ids = list(signals.keys())
+                _hidden = claims_with_hidden_incident_edges(
+                    self.projection.g, _sig_ids, vis,
+                )
+                _vis_nands = claims_with_visible_nands(
+                    self.projection.g, _sig_ids, vis,
+                )
+                _point_sig_ids = [
+                    _pid for _pid, _sig in signals.items()
+                    if not _sig.get("is_entity")
+                ]
+                _vis_degrees = (
+                    visible_state_ep_degrees(
+                        self.projection.g, _point_sig_ids, vis,
+                    )
+                    if _point_sig_ids
+                    else {}
+                )
+                for _pid, _sig in signals.items():
+                    if _pid not in _vis_nands:
+                        _sig["contested"] = False
+                    if _pid in _hidden:
+                        _sig.pop("variance", None)
+                    if not _sig.get("is_entity"):
+                        _sig["degree"] = _vis_degrees.get(_pid, 0)
+            else:
+                for _sig in signals.values():
+                    _sig["contested"] = False
+                    _sig.pop("variance", None)
+                    _sig["degree"] = 0
         contested_boosts: dict[str, float] = {}
         if query and self.projection is not None and _w4_flag_on():
-            contested_boosts = resolve_contested_relevance(
-                self.projection,
-                [pid for pid, sig in signals.items() if sig.get("contested")],
-                query,
+            _contested_cands = [pid for pid, sig in signals.items() if sig.get("contested")]
+            contested_boosts = (
+                resolve_contested_relevance(
+                    self.projection, _contested_cands, query, visible_ids=vis,
+                )
+                if vis is not None
+                else resolve_contested_relevance(
+                    self.projection, _contested_cands, query,
+                )
             )
 
         # 1. relevance_norm: min-max within the result set.
@@ -2882,6 +3077,13 @@ class StateRanker:
                               and pair_stored
                               and variance > CONTESTED_VARIANCE_THRESHOLD),
             }
+        ambient_vis = resolve_visible_ids()
+        if ambient_vis is not None and out:
+            _vis_degrees = visible_state_ep_degrees(
+                self.projection.g, list(out.keys()), ambient_vis,
+            )
+            for pid in out:
+                out[pid]["degree"] = _vis_degrees.get(pid, 0)
         return out
 
     def _fetch_object_signals(self, ids: list[str]) -> dict[str, dict]:
@@ -3014,7 +3216,12 @@ class GapsRanker:
 
     # ── Public API ────────────────────────────────────────────────────
 
-    def rerank(self, results: list[dict]) -> list[dict]:
+    def rerank(
+        self,
+        results: list[dict],
+        *,
+        visible_ids: set[str] | frozenset[str] | None = None,
+    ) -> list[dict]:
         """Score claim results with the load/support formula.
 
         Each result needs at least ``id``. Returns the list sorted by score
@@ -3026,11 +3233,18 @@ class GapsRanker:
         plus, on a DRAFT row only, ``draft: True`` (#2598 — see the module note
         above the class). ``confidence`` is ``float | None``: null means "no
         belief was computed for this staged row".
+
+        Caller visibility (#16596 F4): when *visible_ids* (or an ambient
+        ``ep_visibility_scope``) is active, ``contested`` / ``variance`` /
+        ``incoming_impl`` / ``incoming_nand`` are computed from caller-visible
+        incident edges only.
         """
         if not results:
             return results
 
+        vis = resolve_visible_ids(visible_ids)
         signals = {}
+        _labels = None
         if self.projection is not None:
             ids = [r.get("id") for r in results if r.get("id")]
             try:
@@ -3053,7 +3267,9 @@ class GapsRanker:
                 # dropping earlier signals).
                 for part in (
                     self._fetch_load_signals(ids, labels=_labels),
-                    self._fetch_support_signals(ids, labels=_labels),
+                    self._fetch_support_signals(
+                        ids, labels=_labels, visible_ids=vis,
+                    ),
                     self._fetch_confidence_signals(ids, labels=_labels),
                 ):
                     for pid, fields in part.items():
@@ -3063,6 +3279,41 @@ class GapsRanker:
         else:
             signals = self._embedded_signals(results)
 
+        _vis_impl_counts: dict[str, int] | None = None
+        _vis_nand_counts: dict[str, int] | None = None
+        _vis_out_impl_counts: dict[str, int] | None = None
+        _vis_out_nand_counts: dict[str, int] | None = None
+        if vis is not None:
+            if self.projection is not None and signals:
+                _sig_ids = list(signals.keys())
+                _ev_labels = tuple(_labels) if _labels else EPISTEMIC_LABELS
+                _vis_impl_counts, _vis_nand_counts, _hidden = (
+                    visible_point_evidence_counts(
+                        self.projection.g, _sig_ids, vis, labels=_ev_labels,
+                    )
+                )
+                _vis_out_impl_counts, _vis_out_nand_counts = (
+                    visible_outgoing_load_counts(
+                        self.projection.g, _sig_ids, vis, labels=_ev_labels,
+                    )
+                )
+                _hidden |= {
+                    pid for pid in _sig_ids if not is_id_visible(pid, vis)
+                }
+                _vis_nands = claims_with_visible_nands(
+                    self.projection.g, _sig_ids, vis, labels=_ev_labels,
+                )
+                for _pid, _sig in signals.items():
+                    if _pid not in _vis_nands:
+                        _sig["contested"] = False
+                    if _pid in _hidden:
+                        _sig.pop("variance", None)
+            else:
+                # No graph to verify visible edges: fail closed.
+                for _sig in signals.values():
+                    _sig["contested"] = False
+                    _sig.pop("variance", None)
+
         ann: list[dict] = []
         for r in results:
             sig = signals.get(r.get("id"), {})
@@ -3071,6 +3322,38 @@ class GapsRanker:
             incoming_impl = int(sig.get("incoming_impl", 0))
             incoming_nand = int(sig.get("incoming_nand", 0))
             source_count = int(sig.get("source_count", 0))
+            if vis is not None:
+                if not is_id_visible(r.get("id"), vis):
+                    incoming_impl = 0
+                    incoming_nand = 0
+                    outgoing_impl = 0
+                    outgoing_nand = 0
+                    source_count = 0
+                else:
+                    if (_vis_impl_counts is not None
+                            and _vis_nand_counts is not None):
+                        incoming_impl = int(
+                            _vis_impl_counts.get(r.get("id"), 0)
+                        )
+                        incoming_nand = int(
+                            _vis_nand_counts.get(r.get("id"), 0)
+                        )
+                    else:
+                        incoming_impl = 0
+                        incoming_nand = 0
+                    if (_vis_out_impl_counts is not None
+                            and _vis_out_nand_counts is not None):
+                        outgoing_impl = int(
+                            _vis_out_impl_counts.get(r.get("id"), 0)
+                        )
+                        outgoing_nand = int(
+                            _vis_out_nand_counts.get(r.get("id"), 0)
+                        )
+                    else:
+                        outgoing_impl = 0
+                        outgoing_nand = 0
+                    if self.projection is None:
+                        source_count = 0
             load = outgoing_impl + outgoing_nand
             support = incoming_impl + source_count
             score = load / (1.0 + support)
@@ -3241,25 +3524,64 @@ class GapsRanker:
             {"ids": ids},
             labels=labels,
         )
-        return {
+        out = {
             row[0]: {
                 "outgoing_impl": int(row[1]) + int(row[3]),
                 "outgoing_nand": int(row[2]) + int(row[4]),
             }
             for row in rows
         }
+        ambient_vis = resolve_visible_ids()
+        if ambient_vis is not None and out:
+            _out_kw = {"labels": tuple(labels)} if labels else {}
+            _vis_out_impl, _vis_out_nand = visible_outgoing_load_counts(
+                self.projection.g, list(out.keys()), ambient_vis, **_out_kw,
+            )
+            for pid in out:
+                out[pid]["outgoing_impl"] = _vis_out_impl.get(pid, 0)
+                out[pid]["outgoing_nand"] = _vis_out_nand.get(pid, 0)
+        return out
 
-    def _fetch_support_signals(self, ids: list[str], *,
-                               labels: list[str] | None = None) -> dict[str, dict]:
+    def _fetch_support_signals(
+        self,
+        ids: list[str],
+        *,
+        labels: list[str] | None = None,
+        visible_ids: set[str] | frozenset[str] | None = None,
+    ) -> dict[str, dict]:
         """Incoming epistemic support: IMPL edges where the claim is a TARGET
         (operator-mediated idx>=1, or direct from a non-operator Point/Event),
         plus extractedFrom→Source count. Incoming NAND is counted separately
         (contention — never support).
 
         ``labels`` is the caller's already-resolved present-label set — see
-        ``_fetch_load_signals``."""
+        ``_fetch_load_signals``.
+
+        Caller visibility (#16596): when *visible_ids* (or an ambient
+        ``ep_visibility_scope``) is active, ``extractedFrom->(:Source)`` edges
+        are counted ONLY for caller-visible ``:Source`` nodes
+        (``src.id IN $_ep_vis_ids OR src.url IN $_ep_vis_ids``) so hidden
+        sources cannot inflate ``source_count``, ``support``, or ``score``."""
         if not ids:
             return {}
+        vis = resolve_visible_ids(visible_ids)
+        if vis is not None and len(vis) == 0:
+            return {
+                pid: {
+                    "incoming_impl": 0,
+                    "source_count": 0,
+                    "incoming_nand": 0,
+                }
+                for pid in ids
+            }
+        if vis is None:
+            src_vis_clause = ""
+            params: dict = {"ids": ids}
+        else:
+            src_vis_clause = (
+                "  WHERE (src.id IN $_ep_vis_ids OR src.url IN $_ep_vis_ids) "
+            )
+            params = {"ids": ids, "_ep_vis_ids": sorted(vis)}
         rows = epistemic_sweep(
             self.projection.g,
             "MATCH (n:{label}) WHERE n.id IN $ids "
@@ -3273,6 +3595,7 @@ class GapsRanker:
             "    AND s.op_type IS NULL "  # canonical: a legacy op_type-only operator is an operator
             f"    AND {epistemic_disjunction('s')} "
             "OPTIONAL MATCH (n)-[r5:extractedFrom]->(src:Source) "
+            f"{src_vis_clause}"
             "OPTIONAL MATCH (opn:Point {is_operator:true, op_type:'NAND'})-[r6:NAND]->(n) "
             "  WHERE coalesce(r6.idx, 1) >= 1 "
             "OPTIONAL MATCH (s2)-[r7:NAND]->(n) "
@@ -3285,10 +3608,10 @@ class GapsRanker:
             "  count(DISTINCT r5) AS source_count, "
             "  count(DISTINCT r6) AS op_nand, "
             "  count(DISTINCT r7) AS direct_nand",
-            {"ids": ids},
+            params,
             labels=labels,
         )
-        return {
+        out = {
             row[0]: {
                 "incoming_impl": int(row[1]) + int(row[2]),
                 "source_count": int(row[3]),
@@ -3298,6 +3621,13 @@ class GapsRanker:
             }
             for row in rows
         }
+        if vis is not None:
+            for pid, sig in out.items():
+                if not is_id_visible(pid, vis):
+                    sig["incoming_impl"] = 0
+                    sig["source_count"] = 0
+                    sig["incoming_nand"] = 0
+        return out
 
     def _fetch_confidence_signals(self, ids: list[str], *,
                                   labels: list[str] | None = None) -> dict[str, dict]:

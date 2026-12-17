@@ -89,15 +89,30 @@ class _GroundingMixin:
     def stale_points(self, days: int = 30, limit: int = 50) -> list[dict]:
         """Find Points not updated in N days (older createdAt as fallback)."""
         from datetime import datetime, timezone, timedelta  # noqa: I001
+
+        from ..ep_visibility import is_id_visible, resolve_visible_ids
+
+        vis = resolve_visible_ids()
+        if vis is not None and len(vis) == 0:
+            return []
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()  # noqa: UP017
+        params: dict = {"cutoff": cutoff, "limit": limit}
+        vis_clause = ""
+        if vis is not None:
+            params["_ep_vis_ids"] = sorted(vis)
+            vis_clause = "  AND n.id IN $_ep_vis_ids "
         rows = self.g.query(
             "MATCH (n:Point) "
             "WHERE n.is_operator = false "
             "  AND coalesce(n.updatedAt, n.createdAt, '') < $cutoff "
+            f"{vis_clause}"
             "RETURN n.id, n.content, n.pointKind, "
             "  coalesce(n.updatedAt, n.createdAt) as lastUpdate "
             "ORDER BY lastUpdate ASC LIMIT $limit",
-            params={"cutoff": cutoff, "limit": limit},
+            params=params,
         ).result_set
-        return [{"id": r[0], "content": r[1], "pointKind": r[2],
-                 "lastUpdate": r[3]} for r in rows]
+        out = [{"id": r[0], "content": r[1], "pointKind": r[2],
+                "lastUpdate": r[3]} for r in rows]
+        if vis is not None:
+            out = [r for r in out if is_id_visible(r.get("id"), vis)]
+        return out

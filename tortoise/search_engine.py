@@ -22,6 +22,12 @@ from typing import Any, Literal
 
 from .calendar_date import calendar_datetime as _calendar_datetime  # #11646
 from .env_truthy import is_truthy
+from .ep_visibility import (
+    is_id_visible,
+    operator_visible_endpoints,
+    resolve_visible_ids,
+    visible_point_evidence_counts,
+)
 from .security import entity_label, validate_entity_type
 from .validity import window_read_fields  # #2350: ONE read-projection home
 # #4889's fail-loud marker lives beside the producer it describes — see the note
@@ -1620,7 +1626,9 @@ class EpBreakdown:
     # True EP posterior variance v = αβ/((α+β)²(α+β+1)) from the persisted
     # posterior_alpha/ep_alpha — the epistemically correct "is this claim
     # destabilized" signal (same formula as TortoiseEP.get_contested_claims).
-    variance: float = 0.0
+    # ``None`` when suppressed under an active caller-visibility filter for a
+    # claim with >= 1 hidden incident edge (#16596).
+    variance: float | None = 0.0
     # variance > CONTESTED_VARIANCE_THRESHOLD → the claim's posterior is
     # contested: competing evidence is actively destabilizing it. Surface this
     # as a first-class flag so agents treat the claim as disputed, not merely
@@ -2265,7 +2273,10 @@ class SearchResult:
         if self.scores:
             d["scores"] = asdict(self.scores)
         if self.ep and self.ep.evidence is not None:
-            d["ep"] = asdict(self.ep)
+            ep_dict = asdict(self.ep)
+            if self.ep.variance is None:
+                ep_dict.pop("variance", None)
+            d["ep"] = ep_dict
         # #1353 promoted state — additive keys, emitted only when known (#1353 D8)
         if self.status:
             d["status"] = self.status
@@ -7086,8 +7097,13 @@ def _decoration_rows(rows: list, snapshots: dict[str, tuple] | None) -> list:
     return [row for group in _selected_point_rows(rows, snapshots) for row in group[1]]
 
 
-def annotate_ep_batch(graph, point_ids: list[str], *,
-                      snapshots: dict[str, tuple] | None = None) -> dict[str, EpBreakdown]:
+def annotate_ep_batch(
+    graph,
+    point_ids: list[str],
+    *,
+    snapshots: dict[str, tuple] | None = None,
+    visible_ids: set[str] | frozenset[str] | None = None,
+) -> dict[str, EpBreakdown]:
     """Fetch EP confidence breakdown for a batch of Point IDs.
 
     #7927 KNOWN DIVERGENCE, deliberate: this read is ``:Point``-anchored (the
@@ -7144,6 +7160,20 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
     """
     if not point_ids:
         return {}
+
+    vis = resolve_visible_ids(visible_ids)
+    if vis is not None:
+        query_ids = [pid for pid in point_ids if pid in vis]
+        if not query_ids:
+            return {}
+        vis_impl_counts, vis_nand_counts, hidden_claim_ids = (
+            visible_point_evidence_counts(graph, query_ids, vis)
+        )
+    else:
+        query_ids = point_ids
+        vis_impl_counts = None
+        vis_nand_counts = None
+        hidden_claim_ids = set()
 
     try:
         cypher = (
@@ -7219,7 +7249,7 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
             "  n.ep_conflict "
         )
         cypher += _point_signal_return(columns, snapshots)
-        rows = graph.query(cypher, params={"ids": point_ids}).result_set
+        rows = graph.query(cypher, params={"ids": query_ids}).result_set
 
         breakdowns: dict[str, EpBreakdown] = {}
         # #11702 cycle 16: ONE total coercion (`numeric_operand`), applied to the
@@ -7234,6 +7264,10 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
 
         for row in _selected_point_rows(rows, snapshots):
             pid, impl, nand, contention = row[0], int(row[1]), int(row[2]), float(row[3])
+            if vis is not None and vis_impl_counts is not None and vis_nand_counts is not None:
+                impl = vis_impl_counts.get(pid, 0)
+                nand = vis_nand_counts.get(pid, 0)
+                contention = float(nand) / (impl + nand) if (impl + nand) > 0 else 0.0
             alpha_num, beta_num = _f(row[4]), _f(row[5])
             alpha = alpha_num if alpha_num is not None else 1.0
             beta = beta_num if beta_num is not None else 1.0
@@ -7320,6 +7354,12 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
                     and pair_stored
                     and variance > CONTESTED_VARIANCE_THRESHOLD
                 )
+            if vis is not None and nand == 0:
+                is_contested = False
+            variance_out: float | None = (
+                None if (vis is not None and pid in hidden_claim_ids)
+                else round(variance, 6)
+            )
             breakdowns[pid] = EpBreakdown(
                 # #11702: `None` exactly when R1 yields no value — no READABLE
                 # mirror, and no α/β pair this process can read as a belief (both
@@ -7331,7 +7371,7 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
                 ep_state=state,
                 evidence=EpEvidence(impl_count=impl, nand_count=nand, total=total),
                 contention=contention,
-                variance=round(variance, 6),
+                variance=variance_out,
                 contested=is_contested,
                 has_ep=measured,
                 measured=measured,
@@ -7357,7 +7397,7 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
         # Fill in defaults for IDs that are not Point nodes (defaults match
         # the ABSENT contract: no belief ⇒ confidence_mean None, ep_state
         # 'absent', has_ep False — #11702; this used to report 0.5).
-        for pid in point_ids:
+        for pid in query_ids:
             if pid not in breakdowns and not (snapshots and pid in snapshots):
                 breakdowns[pid] = EpBreakdown(
                     confidence_mean=None,
@@ -7372,7 +7412,12 @@ def annotate_ep_batch(graph, point_ids: list[str], *,
         return {}
 
 
-def get_relationships(graph, point_ids: list[str]) -> dict[str, list[dict]]:
+def get_relationships(
+    graph,
+    point_ids: list[str],
+    *,
+    visible_ids: set[str] | frozenset[str] | None = None,
+) -> dict[str, list[dict]]:
     """Fetch the epistemic relationships of a batch of Point IDs.
 
     One id-anchored statement per epistemic label (NOT N+1 — the batch rides
@@ -7458,7 +7503,15 @@ def get_relationships(graph, point_ids: list[str]) -> dict[str, list[dict]]:
     if not point_ids:
         return {}
 
+    vis = resolve_visible_ids(visible_ids)
     rels: dict[str, list[dict]] = {pid: [] for pid in point_ids}
+    query_ids = (
+        [pid for pid in point_ids if is_id_visible(pid, vis)]
+        if vis is not None
+        else point_ids
+    )
+    if not query_ids:
+        return rels
 
     # #6976: `WITH n` is LOAD-BEARING, not style. On FalkorDB 6.x a `WHERE` on
     # `n.id IN $ids` followed by a plain MATCH that re-binds `n` (or carries a
@@ -7583,7 +7636,7 @@ def get_relationships(graph, point_ids: list[str]) -> dict[str, list[dict]]:
         for cypher in epistemic_label_queries(template):
             try:
                 batch = graph.query(
-                    cypher, params={"ids": point_ids}).result_set
+                    cypher, params={"ids": query_ids}).result_set
             except Exception:
                 # ONE label raising must not discard the rows the others
                 # returned. The sweep exists to WIDEN the read, so it is
@@ -7604,12 +7657,29 @@ def get_relationships(graph, point_ids: list[str]) -> dict[str, list[dict]]:
                 seen.add(key)
                 rows.append(row)
 
+        ops_with_hidden: set[str] = set()
+        if vis is not None and rows:
+            op_ids = sorted({str(row[3]) for row in rows if row[3]})
+            if op_ids:
+                try:
+                    ops_with_hidden, _ = operator_visible_endpoints(
+                        graph, op_ids, vis,
+                    )
+                except Exception:
+                    ops_with_hidden = set(op_ids)
+
         for row in rows:
             pid = row[0]
             mechanism = row[1] or "IMPL"
             predicate = row[2]
             operator_id = row[3]
             related_id = row[4]
+            if vis is not None and (
+                not is_id_visible(pid, vis)
+                or not is_id_visible(related_id, vis)
+                or (operator_id and str(operator_id) in ops_with_hidden)
+            ):
+                continue
             related_kind = row[5] or ""
             related_content = row[6] or ""
             if not isinstance(related_content, str):
@@ -7695,18 +7765,21 @@ class RelationshipDecoration(dict):
     decoration_error: str = ""
 
 
-#: #14192 — how many members a ``_ReadWave`` can be handed.
+#: #14192 / #16596 — how many members a ``_ReadWave`` can be handed.
 #:
-#: ``get_relationships_bounded`` submits FIVE (corrects, mitigations, crit,
-#: support, family), so the pool is sized to exactly what it can receive: one
-#: worker per member, no idle workers held for a request's length. The number is
-#: a module constant rather than a constructor default so the width is a stated
+#: ``get_relationships_bounded`` submits up to SIX independent reads
+#: (``corrects``, ``mitigations``, ``crit``, ``support``, ``family``, plus
+#: ``op_vis`` when caller visibility is active under #16596), so the pool is
+#: sized to exactly that ceiling: one worker per member, with threads created
+#: lazily (unfiltered calls submit 5 and only spawn 5 workers; visibility-scoped
+#: calls submit 6 without queueing ``op_vis`` behind the pool). The number is a
+#: module constant rather than a constructor default so the width is a stated
 #: fact a reader can check against the submit sites, and so the ceiling
 #: arithmetic is written down: the MCP surface dispatches sync tool bodies on
 #: anyio's default 40-token limiter, so the worst case here is 40 concurrent
-#: searches × 5 = 200 wave threads, each alive only for its own
-#: ``_DECORATION_TIMEOUT_MS`` (200 ms) at most.
-_READ_WAVE_WIDTH = 5
+#: searches × 6 = 240 wave threads (200 unfiltered), each alive only for its
+#: own ``_DECORATION_TIMEOUT_MS`` (200 ms) at most.
+_READ_WAVE_WIDTH = 6
 
 
 class _InlineMember:
@@ -7815,14 +7888,15 @@ class _ReadWave:
     its own result set, so a re-schedule can reorder WORK, never ROWS, and the
     fused ranking cannot be affected by it (``rrf_fusion`` is rank-based).
 
-    ⛔ THE WIDTH IS SIZED TO THE WAVE, AND IS A STATED NUMBER. Five members is
-    the ceiling ``get_relationships_bounded`` can submit, so the pool is five
-    threads wide (pooling more would leave idle workers alive for the length of
-    a request), and the executor is per call, which is the same shape this
-    module's other concurrent read (``degradation_chain``, ``max_workers=3``)
-    already uses. It is NON-daemon and per-call, so an abandoned member is
-    bounded by its own ``_DECORATION_TIMEOUT_MS`` (200 ms) rather than by the
-    process's exit join.
+    ⛔ THE WIDTH IS SIZED TO THE WAVE, AND IS A STATED NUMBER. Six members is
+    the ceiling ``get_relationships_bounded`` can submit (five unfiltered plus
+    ``op_vis`` when caller visibility is active, #16596), so the pool is six
+    threads wide (workers spawn lazily on submit, so unfiltered calls spawn
+    only five and never hold idle extras), and the executor is per call, which
+    is the same shape this module's other concurrent read
+    (``degradation_chain``, ``max_workers=3``) already uses. It is NON-daemon
+    and per-call, so an abandoned member is bounded by its own
+    ``_DECORATION_TIMEOUT_MS`` (200 ms) rather than by the process's exit join.
     """
 
     __slots__ = ("_futures", "_max_workers", "_pool")
@@ -7836,7 +7910,7 @@ class _ReadWave:
         """Start ``thunk`` now. Returns immediately; never raises.
 
         The metering binder is applied HERE, at the one seam, rather than at
-        each of the five call sites — see the class docstring for why a member
+        each wave call site — see the class docstring for why a member
         that ran unbound would be a silent measurement defect.
         """
         if self._pool is None:
@@ -7927,6 +8001,7 @@ def get_relationships_bounded(
     expand_top_k: int = 14,
     *,
     snapshots: dict[str, tuple] | None = None,
+    visible_ids: set[str] | frozenset[str] | None = None,
 ) -> dict[str, list[dict]]:
     """Bounded, state-centric relationship decoration (#1353, D1-D14).
 
@@ -7984,9 +8059,18 @@ def get_relationships_bounded(
 
     rels: RelationshipDecoration = RelationshipDecoration(
         {pid: [] for pid in point_ids})
-    #: #14192 — the wave the FIVE independent reads below are submitted to
-    #: (CORRECTS, mitigations, Q2-crit, Q2-support, Q2-family; Q1a is NOT a
-    #: member — it is the read the wave waits on). They are all anchored on
+
+    vis = resolve_visible_ids(visible_ids)
+    if vis is not None:
+        query_ids = [pid for pid in point_ids if is_id_visible(pid, vis)]
+        if not query_ids:
+            return rels
+    else:
+        query_ids = point_ids
+    #: #14192 / #16596 — the wave up to SIX independent reads below are
+    #: submitted to (CORRECTS, mitigations, Q2-crit, Q2-support, Q2-family, plus
+    #: op_vis when caller visibility is active; Q1a is NOT a member — it is the
+    #: read the wave waits on). They are all anchored on
     #: ``point_ids``/``op_ids``; only the operator reads DEPEND on Q1a, so the
     #: wave is opened once Q1a has answered and everything that can then be
     #: named is submitted. The read's dominant POST-FUSION cost was the
@@ -8014,10 +8098,10 @@ def get_relationships_bounded(
             "  op.op_type AS mechanism, coalesce(op.label, '') AS predicate, "
             "  op.createdAt AS op_created "
             + _decoration_return("n.id, et, n_idx, op_id, mechanism, predicate, op_created", snapshots),
-            params={"ids": point_ids},
+            params={"ids": query_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set
-        point_ops: dict[str, list[tuple]] = {pid: [] for pid in point_ids}
+        point_ops: dict[str, list[tuple]] = {pid: [] for pid in query_ids}
         op_ids: set[str] = set()
         for row in _decoration_rows(rows, snapshots):
             pid = row[0]
@@ -8028,21 +8112,22 @@ def get_relationships_bounded(
         # the wave below (its rows are only read in the assembly), so the
         # chained-OPTIONAL-MATCH cartesian — deduped by id in Python below — is
         # paid for in parallel with the operator reads instead of before them.
-        corrects_out: dict[str, list[tuple]] = {pid: [] for pid in point_ids}
-        corrects_in: dict[str, list[tuple]] = {pid: [] for pid in point_ids}
+        corrects_out: dict[str, list[tuple]] = {pid: [] for pid in query_ids}
+        corrects_in: dict[str, list[tuple]] = {pid: [] for pid in query_ids}
         _wave.submit("corrects", lambda: graph.query(
             "MATCH (n:Point) WHERE n.id IN $ids "
             "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
             "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
             + _decoration_return("n.id, old.id, old.status, old.createdAt, "
                                  "new.id, new.status, new.createdAt", snapshots),
-            params={"ids": point_ids},
+            params={"ids": query_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set)
 
-        # Q2b/Q2-crit/Q2-family/Q2-support are INDEPENDENT of one another (all
-        # keyed on ``op_ids``/``expand_ops``), so they are SUBMITTED here and
-        # CONSUMED below: five reads, ONE wave, ``max(read)`` instead of
+        # Q2b/Q2-crit/Q2-family/Q2-support (plus op_vis under caller visibility)
+        # are INDEPENDENT of one another (all keyed on ``op_ids``/``expand_ops``),
+        # so they are SUBMITTED here and CONSUMED below: five unfiltered (six
+        # with visibility active), ONE wave, ``max(read)`` instead of
         # ``sum(read)``. The read this wave shortens is the one whose
         # relationships member measured 143.0 -> 101.2 ms p50 of a
         # 162.3 -> 118.8 ms whole read (``verdict.member_delta.post_relationships``
@@ -8159,7 +8244,7 @@ def get_relationships_bounded(
         # counts (D3), so their operators are not expanded (this is what keeps
         # limit=100 affordable).
         expand_ops: set[str] = set()
-        for pid in point_ids[:expand_top_k]:
+        for pid in query_ids[:expand_top_k]:
             for (_et, _idx, op_id, _mech, _pred, _created) in point_ops.get(pid, []):
                 expand_ops.add(op_id)
 
@@ -8209,8 +8294,14 @@ def get_relationships_bounded(
                 params={"op_ids": list(op_ids)},
                 timeout=_DECORATION_TIMEOUT_MS,
             ).result_set)
+            if vis is not None:
+                _wave.submit(
+                    "op_vis",
+                    lambda: operator_visible_endpoints(graph, list(op_ids), vis),
+                )
 
-        # ── #14192: the wave RESOLVES here — one pass over the five reads that
+        # ── #14192 / #16596: the wave RESOLVES here — one pass over the wave
+        # reads (five unfiltered, plus op_vis when visibility is active) that
         # have been running concurrently since they were submitted. Each block
         # fills its OWN map from its OWN result set and reads no other, so the
         # order below cannot change a result; it is the original source order,
@@ -8223,14 +8314,31 @@ def get_relationships_bounded(
             pid = row[0]
             old_id, old_status, old_created = row[1], row[2], row[3]
             new_id, new_status, new_created = row[4], row[5], row[6]
-            if old_id and old_id not in {o[0] for o in corrects_out[pid]}:
+            if (
+                old_id
+                and (vis is None or is_id_visible(old_id, vis))
+                and old_id not in {o[0] for o in corrects_out[pid]}
+            ):
                 corrects_out[pid].append((old_id, old_status, old_created))
-            if new_id and new_id not in {n[0] for n in corrects_in[pid]}:
+            if (
+                new_id
+                and (vis is None or is_id_visible(new_id, vis))
+                and new_id not in {n[0] for n in corrects_in[pid]}
+            ):
                 corrects_in[pid].append((new_id, new_status, new_created))
+
+        ops_with_hidden: set[str] = set()
+        vis_op_family: dict[tuple[str, str], int] = {}
+        if vis is not None and op_ids:
+            ops_with_hidden, vis_op_family = _wave.result("op_vis")
 
         op_mitigations: dict[str, list[dict]] = {}
         for row in _wave.result("mitigations"):
             op_id = row[0]
+            if vis is not None and (
+                op_id in ops_with_hidden or not is_id_visible(row[1], vis)
+            ):
+                continue
             op_mitigations.setdefault(op_id, []).append({
                 "id": row[1], "status": row[2] or "",
                 "created_at": row[3], "snippet": (row[4] or "")[:120],
@@ -8283,18 +8391,48 @@ def get_relationships_bounded(
                 merged.update(src.get(op_id, {}))
             op_endpoints[op_id] = merged
 
+        # Under an active visibility scope (#16596), compute visible NAND counts
+        # and hidden-incident-edge membership for all surviving visible peers
+        # before assembly so peer `contested` / `variance` (and critical vs
+        # support classification) match `annotate_ep_batch`.
+        peer_nand_counts: dict[str, int] = {}
+        peer_hidden_ids: set[str] = set()
+        if vis is not None:
+            vis_peer_ids: list[str] = []
+            seen_vis_peers: set[str] = set()
+            for pid in query_ids:
+                for (_et, _idx, op_id, _mech, _pred, _created) in point_ops.get(pid, []):
+                    if op_id in ops_with_hidden:
+                        continue
+                    for other_id in op_endpoints.get(op_id, {}):
+                        if (
+                            other_id != pid
+                            and other_id not in seen_vis_peers
+                            and is_id_visible(other_id, vis)
+                        ):
+                            seen_vis_peers.add(other_id)
+                            vis_peer_ids.append(other_id)
+            if vis_peer_ids:
+                _, peer_nand_counts, peer_hidden_ids = visible_point_evidence_counts(
+                    graph, vis_peer_ids, vis,
+                )
+
         # ── Assembly: class-aware, epistemically-prioritized ────────────────
         # Priority (D4): NAND > contested > superseded/retracted >
         # mitigated_by/CORRECTS > recency > deduped IMPL support-mass.
         global_support_used = 0
-        for pid in point_ids:
+        for pid in query_ids:
             criticals: list[dict] = []
             support: list[dict] = []
 
             for (et, n_idx, op_id, mechanism, predicate, op_created) in point_ops.get(pid, []):  # noqa: B007
+                if vis is not None and op_id in ops_with_hidden:
+                    continue
                 for other_id, ep in op_endpoints.get(op_id, {}).items():
                     if other_id == pid:
                         continue  # self-peer exclusion
+                    if vis is not None and not is_id_visible(other_id, vis):
+                        continue
                     (et2, _other_idx, kind, status, alpha, beta, has_ep,
                      created, outdated, raw, pos) = ep
                     # #14796: the position axis of THIS peer, from the same
@@ -8360,6 +8498,8 @@ def get_relationships_bounded(
                     contested = (has_ep and state != EP_STATE_ABSENT
                                  and pair_stored
                                  and variance > CONTESTED_VARIANCE_THRESHOLD)
+                    if vis is not None and peer_nand_counts.get(other_id, 0) == 0:
+                        contested = False
                     # #2490: terminal peers (full live.py vocab OR the legacy
                     # outdated=true flag — a flag-outdated live-status peer is
                     # in no status-set member, only the fetched column
@@ -8370,6 +8510,69 @@ def get_relationships_bounded(
                         stage_slot=stage_slot)
                     role = "source" if (n_idx is not None and n_idx == 0) else "target"
                     direction = "outgoing" if role == "source" else "incoming"
+                    peer_dict: dict[str, Any] = {
+                        "id": other_id,
+                        "kind": kind,
+                        "status": status,
+                        # Unmeasured (no persisted EP) peers carry None —
+                        # never a fabricated Beta(1,1) posterior (0.5/0.0833
+                        # would be internally contradictory: variance above
+                        # the contested threshold but contested=false).
+                        #
+                        # #8504: a MEASURED peer whose persisted pair is
+                        # (0.0, 0.0) has no posterior mean either, and the
+                        # raw division here raised ZeroDivisionError
+                        # mid-assembly — discarding every point assembled
+                        # before it (#330's guard, missed at this site).
+                        # `_beta_mean` carries that guard. #11702: this
+                        # 0.5 is NOT a neutral-absence constant (that one
+                        # is deleted) and it is NOT a value any sibling
+                        # still reports — the rankers and `why` answer
+                        # `None` + `ep_state: "absent"` for this pair,
+                        # because a stored (0,0) is ABSENT under the
+                        # presence rule (`α+β > 0` fails). This read is
+                        # reached only when `has_ep` is true on a shape
+                        # whose α+β is non-positive, so the fallback is
+                        # the arithmetic mean of a degenerate pair inside a
+                        # block that also reports `variance: 0.0` — never
+                        # a fabricated Beta(1,1) posterior.
+                        # It is not the fabricated posterior above: for this
+                        # pair `_beta_variance`'s own s <= 0 guard yields
+                        # variance 0.0, so contested stays False and nothing
+                        # above the threshold is claimed.
+                        # #11702 cycle 27: rounded to 6 dp, matching the
+                        # RANKERS and this payload's own `variance` key two
+                        # lines down. It was a raw double, so the same claim
+                        # read `0.3333333333333333` here and `0.333333` on a
+                        # ranker — two numbers for one belief.
+                        # ⚠️ It does NOT make every cross-surface compare
+                        # exact: `annotate_ep_batch` rounds its
+                        # `confidence_mean` to 4 dp, so peer-vs-`ep`-block is
+                        # `0.333333` vs `0.3333` by design. Compare at the
+                        # COARSER precision, or compare peer-to-ranker.
+                        "confidence": (None if value is None
+                                       else round(value, 6)),
+                        "contested": contested,
+                        # #11702: the state NAME rides beside the value on
+                        # every other surface (`ep` block, rankers); this
+                        # peer block was the one place it did not, so a
+                        # consumer could not tell a `None` value from an
+                        # absent belief and a degenerate pair.
+                        "ep_state": state,
+                        "created_at": created,
+                    }
+                    # `None` when nothing is claimed at all — the same
+                    # `None` a mitigation / CORRECTS peer emits, so the
+                    # value can never be read as a Beta(1,1) width. Under an
+                    # active visibility scope, omit global-edge-derived
+                    # `variance` whenever the peer has hidden incident edges
+                    # (#16596 closed-form variance inversion guard).
+                    if vis is None or other_id not in peer_hidden_ids:
+                        peer_dict["variance"] = (
+                            round(variance, 6)
+                            if pair_stored and state != EP_STATE_ABSENT
+                            else None
+                        )
                     entry = {
                         "predicate": predicate if predicate else "",
                         "mechanism": mechanism,
@@ -8378,65 +8581,12 @@ def get_relationships_bounded(
                         "related_kind": kind,
                         "direction": direction,
                         "role": role,
-                        "peer": {
-                            "id": other_id,
-                            "kind": kind,
-                            "status": status,
-                            # Unmeasured (no persisted EP) peers carry None —
-                            # never a fabricated Beta(1,1) posterior (0.5/0.0833
-                            # would be internally contradictory: variance above
-                            # the contested threshold but contested=false).
-                            #
-                            # #8504: a MEASURED peer whose persisted pair is
-                            # (0.0, 0.0) has no posterior mean either, and the
-                            # raw division here raised ZeroDivisionError
-                            # mid-assembly — discarding every point assembled
-                            # before it (#330's guard, missed at this site).
-                            # `_beta_mean` carries that guard. #11702: this
-                            # 0.5 is NOT a neutral-absence constant (that one
-                            # is deleted) and it is NOT a value any sibling
-                            # still reports — the rankers and `why` answer
-                            # `None` + `ep_state: "absent"` for this pair,
-                            # because a stored (0,0) is ABSENT under the
-                            # presence rule (`α+β > 0` fails). This read is
-                            # reached only when `has_ep` is true on a shape
-                            # whose α+β is non-positive, so the fallback is
-                            # the arithmetic mean of a degenerate pair inside a
-                            # block that also reports `variance: 0.0` — never
-                            # a fabricated Beta(1,1) posterior.
-                            # It is not the fabricated posterior above: for this
-                            # pair `_beta_variance`'s own s <= 0 guard yields
-                            # variance 0.0, so contested stays False and nothing
-                            # above the threshold is claimed.
-                            # #11702 cycle 27: rounded to 6 dp, matching the
-                            # RANKERS and this payload's own `variance` key two
-                            # lines down. It was a raw double, so the same claim
-                            # read `0.3333333333333333` here and `0.333333` on a
-                            # ranker — two numbers for one belief.
-                            # ⚠️ It does NOT make every cross-surface compare
-                            # exact: `annotate_ep_batch` rounds its
-                            # `confidence_mean` to 4 dp, so peer-vs-`ep`-block is
-                            # `0.333333` vs `0.3333` by design. Compare at the
-                            # COARSER precision, or compare peer-to-ranker.
-                            "confidence": (None if value is None
-                                           else round(value, 6)),
-                            # `None` when nothing is claimed at all — the same
-                            # `None` a mitigation / CORRECTS peer emits, so the
-                            # value can never be read as a Beta(1,1) width.
-                            "variance": (round(variance, 6)
-                                         if pair_stored
-                                         and state != EP_STATE_ABSENT
-                                         else None),
-                            "contested": contested,
-                            # #11702: the state NAME rides beside the value on
-                            # every other surface (`ep` block, rankers); this
-                            # peer block was the one place it did not, so a
-                            # consumer could not tell a `None` value from an
-                            # absent belief and a degenerate pair.
-                            "ep_state": state,
-                            "created_at": created,
-                        },
-                        "family_size": op_family.get((op_id, et2), 0),
+                        "peer": peer_dict,
+                        "family_size": (
+                            vis_op_family.get((op_id, et2), 0)
+                            if vis is not None
+                            else op_family.get((op_id, et2), 0)
+                        ),
                         "op_created_at": op_created,
                     }
                     if et2 == "NAND" or contested or terminal:
@@ -8513,7 +8663,14 @@ def get_relationships_bounded(
                 # family per mechanism across this point's operators
                 mech_family = Counter()
                 for (et, _idx, op_id, mechanism, _pred, _created) in point_ops.get(pid, []):
-                    mech_family[mechanism] += op_family.get((op_id, et), 0)
+                    if vis is not None and op_id in ops_with_hidden:
+                        continue
+                    fam_count = (
+                        vis_op_family.get((op_id, et), 0)
+                        if vis is not None
+                        else op_family.get((op_id, et), 0)
+                    )
+                    mech_family[mechanism] += fam_count
                 crit_mech = Counter(e["mechanism"] for e in criticals)
                 for mech, fam in mech_family.items():
                     leftover = fam - crit_mech.get(mech, 0)
@@ -8634,8 +8791,13 @@ def subject_binding_available(graph) -> bool:
         return True
 
 
-def fetch_point_epistemic_state(graph, point_ids: list[str], *,
-                                snapshots: dict[str, tuple] | None = None) -> dict[str, dict]:
+def fetch_point_epistemic_state(
+    graph,
+    point_ids: list[str],
+    *,
+    snapshots: dict[str, tuple] | None = None,
+    visible_ids: set[str] | frozenset[str] | None = None,
+) -> dict[str, dict]:
     """Fetch promoted epistemic state for a batch of Points (#1353 D8/D10).
 
     Returns {pid: {status, outdated, isClosed, pipelineSlot, superseded_by,
@@ -8675,6 +8837,12 @@ def fetch_point_epistemic_state(graph, point_ids: list[str], *,
     """
     if not point_ids:
         return {}
+
+    vis = resolve_visible_ids(visible_ids)
+    if vis is not None:
+        point_ids = [pid for pid in point_ids if is_id_visible(pid, vis)]
+        if not point_ids:
+            return {}
 
     out: dict[str, dict] = {}
     try:
@@ -8819,13 +8987,17 @@ def fetch_point_epistemic_state(graph, point_ids: list[str], *,
             st.setdefault("valid_to_present", row[3] is not None)
             old_id, old_content, old_created = row[5], row[6], row[7]
             new_id, new_status, new_content, new_created = row[8], row[9], row[10], row[11]
-            if old_id and old_id not in {s["id"] for s in st["supersedes"]}:
+            if (
+                old_id
+                and (vis is None or is_id_visible(old_id, vis))
+                and old_id not in {s["id"] for s in st["supersedes"]}
+            ):
                 st["supersedes"].append({
                     "id": old_id,
                     "content_snippet": (old_content or "")[:120],
                     "created_at": old_created,
                 })
-            if new_id:
+            if new_id and (vis is None or is_id_visible(new_id, vis)):
                 cand = {
                     "id": new_id,
                     "content_snippet": (new_content or "")[:120],
@@ -8878,11 +9050,19 @@ def fetch_point_epistemic_state(graph, point_ids: list[str], *,
             # "this team has no lifecycle state".
             s_status = row[19] if len(row) > 19 else None
             es_status = row[20] if len(row) > 20 else None
-            if st["subject"] is None and s_id:
+            if (
+                st["subject"] is None
+                and s_id
+                and (vis is None or is_id_visible(s_id, vis))
+            ):
                 st["subject"] = {"id": s_id, "name": s_name or "",
                                  "kind": s_kind or "",
                                  "status": status_as_reported(s_status)}
-            elif st["subject"] is None and es_id:
+            elif (
+                st["subject"] is None
+                and es_id
+                and (vis is None or is_id_visible(es_id, vis))
+            ):
                 st["subject"] = {"id": es_id, "name": es_name or "",
                                  "kind": es_kind or "",
                                  "status": status_as_reported(es_status)}

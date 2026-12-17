@@ -8037,6 +8037,73 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(AnalyticsMiddleware)
 
 
+class EPVisibilityMiddleware:
+    """Bind caller EP visibility scope at the HTTP request boundary (#16596).
+
+    Pure ASGI middleware (installed inside ``McpPathCanonicalizerMiddleware``,
+    ``EgressBytesMiddleware``, ``InFlightMiddleware``, and ``WaitBoundMiddleware``
+    so their pinned stack seats stay unchanged).
+
+    - When no resolver is registered (default single-tenant OSS), leaves
+      unfiltered callers unchanged with negligible overhead.
+    - When a host registers a policy-agnostic resolver via
+      :func:`tortoise.ep_visibility.set_ep_visibility_resolver`, binds the
+      request visibility frame and guarantees ``_CURRENT_VISIBLE_IDS`` is reset
+      on exit. For non-``/mcp`` routes it resolves pre-auth context immediately
+      (fail-closed on resolver errors) and authenticated FastAPI dependencies
+      (``get_current_org*`` / ``_data_sdk*``) rebind with the resolved caller
+      metadata (``org_id``, ``user_id``, ``key_id``, ``graph_id``,
+      ``graph_namespace``, ``scopes``) without ever widening an explicit outer
+      :func:`ep_visibility_scope`.
+    - For ``/mcp`` routes, installs the outer reset frame and defers caller
+      resolution to ``mcp_auth.OrgResolutionMiddleware`` + ``mcp_server``
+      dispatch where authenticated MCP caller context is bound.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        from starlette.routing import get_route_path
+
+        from tortoise.ep_visibility import (
+            _request_ep_visibility_frame,
+            get_ep_visibility_resolver,
+        )
+
+        if get_ep_visibility_resolver() is None:
+            await self.app(scope, receive, send)
+            return
+
+        route_path = get_route_path(scope)
+        if route_path == "/mcp" or route_path.startswith("/mcp/"):
+            with _request_ep_visibility_frame(None):
+                await self.app(scope, receive, send)
+            return
+
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in (scope.get("headers") or ())
+        }
+        state = scope.setdefault("state", {})
+        pre_auth_ctx = {
+            "surface": "http",
+            "authenticated": False,
+            "path": route_path,
+            "method": scope.get("method", ""),
+            "headers": headers,
+            "state": state,
+        }
+        with _request_ep_visibility_frame(pre_auth_ctx):
+            await self.app(scope, receive, send)
+
+
+app.add_middleware(EPVisibilityMiddleware)
+
+
 class McpPathCanonicalizerMiddleware:
     """Exact-match ``/mcp`` to ``/mcp/``, so the JSON-RPC POST never 307s (#2864).
 
@@ -13260,7 +13327,9 @@ async def get_current_org(request: Request) -> dict:
         # created_by already on the resolved team dict). Additive; ContextVar set
         # lives in _data_sdk, not here.
         from tortoise.sdk import _alias_actor_user_id
-        return _alias_actor_user_id(org_dict)
+        aliased = _alias_actor_user_id(org_dict)
+        _bind_http_ep_visibility(aliased, request)
+        return aliased
     except HTTPException:
         raise
     except Exception:
@@ -13370,7 +13439,9 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         # already on the resolve_api_key dict). Additive; ContextVar set lives
         # in _data_sdk, not here.
         from tortoise.sdk import _alias_actor_user_id
-        return _alias_actor_user_id(org)
+        aliased = _alias_actor_user_id(org)
+        _bind_http_ep_visibility(aliased, request)
+        return aliased
     except HTTPException:
         raise
     except Exception:
@@ -13921,6 +13992,47 @@ def _bind_actor_context(org: dict) -> None:
         _current_actor_user_id.set(_actor)
 
 
+def _bind_http_ep_visibility(org: dict, request: Request | None = None) -> None:
+    """#16596: bind caller EP visibility scope from authenticated HTTP context.
+
+    Fast-path no-op when no visibility resolver is registered. Must run
+    LOOP-side (before ``_graph_offload`` / ``_read_offload``) so worker threads
+    inherit the active ``ep_visibility_scope`` via ``contextvars.copy_context()``.
+    """
+    from tortoise.ep_visibility import (
+        _rebind_authenticated_ep_visibility,
+        get_ep_visibility_resolver,
+    )
+
+    if get_ep_visibility_resolver() is None:
+        return
+    headers = (
+        {k.lower(): v for k, v in request.headers.items()}
+        if request is not None else {}
+    )
+    user_id = (
+        org.get("actor_user_id")
+        or org.get("session_user_id")
+        or org.get("created_by")
+    )
+    scopes = org.get("scopes")
+    _rebind_authenticated_ep_visibility({
+        "surface": "http",
+        "authenticated": True,
+        "org_id": org.get("org_id"),
+        "user_id": user_id,
+        "key_id": org.get("key_id"),
+        "graph_id": org.get("graph_id"),
+        "graph_namespace": org.get("graph_namespace"),
+        "scopes": tuple(scopes) if scopes is not None else None,
+        "legacy_full_access": org.get("legacy_full_access"),
+        "path": request.url.path if request is not None else None,
+        "method": request.method if request is not None else None,
+        "headers": headers,
+        "state": request.state if request is not None else None,
+    })
+
+
 def _bind_dispatch_record_tenant(sdk: TortoiseSDK, org_id: str,
                                  graph_id: str | None, *,
                                  record_tenant: tuple[str, str] | None = None,
@@ -14324,6 +14436,7 @@ def _data_sdk(org: dict) -> TortoiseSDK:
     # #2600: bind the actor through the ONE helper — CONDITIONAL (only when the
     # dict carries a gated actor; never erase a value the auth seams set).
     _bind_actor_context(org)
+    _bind_http_ep_visibility(org)
     org_id = org["org_id"]
     gid = org.get("graph_id")
     if gid:
@@ -14457,6 +14570,7 @@ async def _data_sdk_offloaded(org: dict, *,
     connect it does not use.
     """
     _bind_actor_context(org)
+    _bind_http_ep_visibility(org)
     # #10893 second cycle: close the `dispatch`/`sdk_open` boundary. The graph
     # lane's SDK open + cold projection attach is a real WAIT this request owns,
     # and it is one of the three mechanisms a six-second `pre_handler` can be.
@@ -14579,6 +14693,7 @@ async def get_current_org_gated(request: Request) -> dict:
         if org.get("org_id"):
             request.state.org_id = org["org_id"]
             _publish_default_namespace(org)
+        _bind_http_ep_visibility(org, request)
         return org
     return await get_current_org(request)
 
@@ -14769,6 +14884,7 @@ async def get_current_org_session(request: Request, gate_key_login: bool = True)
         if org.get("org_id"):
             request.state.org_id = org["org_id"]
             _publish_default_namespace(org)
+        _bind_http_ep_visibility(org, request)
         return org
     # Session JWT (eyJ...) — verify + resolve the user's org.
     user = await get_current_user(request)
@@ -14800,7 +14916,9 @@ async def get_current_org_session(request: Request, gate_key_login: bool = True)
     # session_user_id read picks it up, UUID-gated). Additive; ContextVar set
     # lives in _data_sdk, not here.
     from tortoise.sdk import _alias_actor_user_id
-    return _alias_actor_user_id(org)
+    aliased = _alias_actor_user_id(org)
+    _bind_http_ep_visibility(aliased, request)
+    return aliased
 
 
 async def get_current_org_session_ungated(request: Request) -> dict:
@@ -19053,7 +19171,19 @@ async def list_points(
     from tortoise import record_serve
     from tortoise.cache_projection import CacheProjectionError
     from tortoise.concept_cache import ConceptCache, expand_filter_kind_concept_ids
+    from tortoise.ep_visibility import is_id_visible as _is_id_visible
+    from tortoise.ep_visibility import resolve_visible_ids as _resolve_visible_ids
     from tortoise.record_projection import RecordProjectionError, scope_connection
+
+    _vis = _resolve_visible_ids()
+    if _vis is not None and len(_vis) == 0:
+        from tortoise.truncation import mark_truncation, truncation_field
+
+        trunc_out: dict = {}
+        mark_truncation(trunc_out, returned=0, candidates=0, exact=False)
+        body: dict = {"points": [], "count": 0}
+        body |= truncation_field(trunc_out)
+        return body
 
     mode = record_serve.serve_mode()
 
@@ -19087,6 +19217,7 @@ async def list_points(
 
     raw_rows: list[dict] | None = None
     fallback_reason: str | None = None
+    sdk = None
 
     if mode != record_serve.MODE_OFF:
         tenant = _resolve_record_tenant(org)
@@ -19154,6 +19285,7 @@ async def list_points(
                             limit=limit,
                             cur=cur,
                             concept_cache=rec_cache,
+                            **({"visible_ids": _vis} if _vis is not None else {}),
                         )
                     finally:
                         with contextlib.suppress(Exception):
@@ -19215,6 +19347,9 @@ async def list_points(
             proj = sdk._get_proj()
             q_conditions = list(conditions)
             q_params = dict(params)
+            if _vis is not None:
+                q_conditions.append("n.id IN $vis_ids")
+                q_params["vis_ids"] = sorted(_vis)
             if kind:
                 _expanded = sdk._read_filter_kinds(kind)
                 if fallback_reason is not None:
@@ -19297,6 +19432,14 @@ async def list_points(
     # That boundedness is why ``exact=False`` below and why ``total_available``
     # is withheld — publishing ``limit+1`` as a total is a lower bound wearing a
     # total's clothes (``truncation.py``). Do NOT pass ``exact=True`` here.
+    if _vis is not None:
+        raw_rows = [
+            raw for raw in raw_rows
+            if _is_id_visible(raw.get("id") if isinstance(raw, dict) else None, _vis)
+        ]
+        raw_rows = await _filter_visible_operator_rows_off_loop(
+            org, sdk, raw_rows, _vis, surface="list_points",
+        )
     candidates = len(raw_rows)
     results = []
     for raw in raw_rows[:limit]:
@@ -19304,7 +19447,7 @@ async def list_points(
         # a :Point row carries its stored vector whenever the embedder was
         # armed. Project through the same rule as the search door (#15429)
         # so an embedding (and its bookkeeping) never leaves this list route.
-        d = _drop_vector_props(raw)
+        d = _drop_vector_props(raw, visible_ids=_vis)
         if "pointKind" in d:
             d["kind"] = d.pop("pointKind")
         results.append(d)
@@ -19713,7 +19856,26 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
         retracted: dict = {"message": "Point not found"}
         retracted.update(served.absent_wire())
         raise HTTPException(status_code=404, detail=retracted)
-    props = dict(props)
+    from tortoise.ep_visibility import (
+        is_id_visible,
+        is_operator_payload,
+        resolve_visible_ids,
+        strip_internal_ep_props,
+    )
+    _vis = resolve_visible_ids()
+    if _vis is not None:
+        _pt_hidden = not is_id_visible(point_id, _vis)
+        if not _pt_hidden and is_operator_payload(props):
+            _op_id = str(props.get("id") or point_id)
+            _pt_hidden = await _operator_is_hidden_off_loop(
+                org, sdk, _op_id, _vis, surface="get_point",
+            )
+        if _pt_hidden:
+            if served is None:
+                raise HTTPException(status_code=404, detail="Point not found")
+            hidden_detail: dict = {"message": "Point not found"} | served.absent_wire()
+            raise HTTPException(status_code=404, detail=hidden_detail)
+    props = strip_internal_ep_props(dict(props), visible_ids=_vis)
     if served is not None:
         # The attribution is ALWAYS on the wire when the mode is armed — a
         # fallback that the caller cannot see is the failure this unit exists to
@@ -19784,6 +19946,67 @@ async def _resolve_entity_off_loop(org: dict, entity_id: str, *, surface: str
             entity_id, by_id=True, by_eventId=True, by_url=True),
         op=f"{surface}.resolve")
     return sdk, resolved
+
+
+async def _operator_is_hidden_off_loop(
+    org: dict,
+    sdk: object,
+    op_id: str,
+    vis: frozenset[str],
+    *,
+    surface: str,
+) -> bool:
+    """Return True if operator *op_id* references a hidden endpoint or cannot be verified (#16596)."""
+    from tortoise.ep_visibility import operator_visible_endpoints
+
+    if not op_id:
+        return True
+    try:
+        if sdk is None:
+            sdk = await _data_sdk_offloaded(org, attach_projection=True)
+
+        def _check_op_vis() -> bool:
+            g = getattr(sdk._get_proj(), "g", None)
+            if g is None:
+                return True
+            ops_with_hidden, _ = operator_visible_endpoints(g, [op_id], vis)
+            return op_id in ops_with_hidden
+
+        return await _read_offload(_check_op_vis, op=f"{surface}.op_visibility")
+    except Exception:
+        return True
+
+
+async def _filter_visible_operator_rows_off_loop(
+    org: dict,
+    sdk: object,
+    rows: list[dict],
+    vis: frozenset[str],
+    *,
+    surface: str,
+) -> list[dict]:
+    """Filter operator rows with hidden or unverifiable endpoints off-loop (#16596)."""
+    from tortoise.ep_visibility import (
+        filter_visible_operator_rows,
+        is_operator_payload,
+    )
+
+    if not rows or not any(isinstance(r, dict) and is_operator_payload(r) for r in rows):
+        return rows
+    try:
+        if sdk is None:
+            sdk = await _data_sdk_offloaded(org, attach_projection=True)
+
+        def _filter_ops() -> list[dict]:
+            g = getattr(sdk._get_proj(), "g", None)
+            return filter_visible_operator_rows(g, rows, vis)
+
+        return await _read_offload(_filter_ops, op=f"{surface}.op_visibility")
+    except Exception:
+        return [
+            r for r in rows
+            if not (isinstance(r, dict) and is_operator_payload(r))
+        ]
 
 
 def _layer_payload(entry: dict) -> dict:
@@ -20031,12 +20254,51 @@ async def _read_labelled_entity(org: dict, entity_id: str, *, label: str,
     entry carrying only ``label`` keeps exactly the previous behaviour.
     """
     _require_scope(org, "graphs:read", surface)
+    from tortoise.ep_visibility import (
+        is_id_visible as _is_id_visible,
+    )
+    from tortoise.ep_visibility import (
+        is_operator_payload as _is_operator_payload,
+    )
+    from tortoise.ep_visibility import (
+        resolve_visible_ids as _resolve_visible_ids,
+    )
+    from tortoise.ep_visibility import (
+        strip_internal_ep_props as _strip_internal_ep_props,
+    )
+
+    _vis = _resolve_visible_ids()
     _sdk, resolved = await _resolve_entity_off_loop(org, entity_id, surface=surface)
     for entry in resolved:
         entry_labels = entry.get("labels") or [entry.get("label")]
         if label not in entry_labels:
             continue
-        return _layer_payload(entry)
+        payload = _layer_payload(entry)
+        if _vis is not None:
+            _cand_ids = [
+                v for v in (
+                    payload.get("id"),
+                    payload.get("eventId"),
+                    payload.get("url"),
+                )
+                if isinstance(v, str) and v
+            ]
+            if _cand_ids:
+                if not any(_is_id_visible(cid, _vis) for cid in _cand_ids):
+                    raise HTTPException(status_code=404, detail=f"{label} not found")
+            elif not _is_id_visible(entity_id, _vis):
+                raise HTTPException(status_code=404, detail=f"{label} not found")
+            raw_props = entry.get("properties") or {}
+            if (
+                _is_operator_payload(raw_props, entry_labels)
+                or _is_operator_payload(payload, entry_labels)
+            ):
+                _op_id = str(raw_props.get("id") or payload.get("id") or entity_id)
+                if await _operator_is_hidden_off_loop(
+                    org, _sdk, _op_id, _vis, surface=surface,
+                ):
+                    raise HTTPException(status_code=404, detail=f"{label} not found")
+        return _strip_internal_ep_props(payload, visible_ids=_vis)
     raise HTTPException(status_code=404, detail=f"{label} not found")
 
 
@@ -20363,10 +20625,28 @@ async def list_sources(
     not unconditional) — and a truncated page carries ``total_available``.
     """
     _require_scope(org, "graphs:read", "list_sources")
+    from tortoise.ep_visibility import (
+        is_id_visible as _is_id_visible,
+    )
+    from tortoise.ep_visibility import (
+        resolve_visible_ids as _resolve_visible_ids,
+    )
+
+    _vis = _resolve_visible_ids()
+    if _vis is not None and len(_vis) == 0:
+        return _paged("sources", [], candidates=0, offset=offset, exact=True)
     sdk = await _data_sdk_offloaded(org, attach_projection=True)
     rows = await _read_offload(
         lambda: sdk.list_knowledge(kind="source"), op="list_sources")
     rows = list(rows or [])
+    if _vis is not None:
+        rows = [
+            r for r in rows
+            if isinstance(r, dict) and (
+                _is_id_visible(r.get("url"), _vis)
+                or _is_id_visible(r.get("id"), _vis)
+            )
+        ]
     # ⛔ A DETERMINISTIC, TOTAL order before slicing — the callee's own order is
     # NOT total, and this route re-issues that query once per page, so ties are
     # not even required to break the same way on the next request.
@@ -20629,11 +20909,21 @@ async def get_entity_belief(entity_id: str, org: dict = Depends(get_current_org_
     from tortoise.exceptions import CalibrationError
 
     _require_scope(org, "graphs:read", "get_entity_belief")
+    from tortoise.ep_visibility import is_id_visible as _is_id_visible
+    from tortoise.ep_visibility import is_operator_payload as _is_operator_payload
+    from tortoise.ep_visibility import resolve_visible_ids as _resolve_visible_ids
+    _vis_early = _resolve_visible_ids()
+    if _vis_early is not None and not _is_id_visible(entity_id, _vis_early):
+        raise HTTPException(status_code=404, detail="Entity not found")
     sdk, resolved = await _resolve_entity_off_loop(
         org, entity_id, surface="get_entity_belief")
     if not any(entry.get("label") for entry in resolved):
         raise HTTPException(status_code=404, detail="Entity not found")
+    _vis_after = _resolve_visible_ids()
+    if _vis_after is not None and not _is_id_visible(entity_id, _vis_after):
+        raise HTTPException(status_code=404, detail="Entity not found")
     label = resolved[0].get("label")
+    resolved_labels = resolved[0].get("labels") or [label]
     # ⛔ `_layer_payload`, NOT the raw resolved map (#3998, review at
     # `d24fa898`): `_resolve_entity` returns RAW `properties(n)`, and the
     # by-id routes filter it afterwards — this route did not, and then
@@ -20658,6 +20948,15 @@ async def get_entity_belief(entity_id: str, org: dict = Depends(get_current_org_
     # disclosure the filter above exists to stop), so the two uses are split: the
     # GATE grades the stored facts, the RESPONSE publishes the graded map.
     raw = dict(resolved[0].get("properties") or {})
+    if _vis_after is not None and (
+        _is_operator_payload(raw, resolved_labels)
+        or _is_operator_payload(entity, resolved_labels)
+    ):
+        _op_id = str(raw.get("id") or entity.get("id") or entity_id)
+        if await _operator_is_hidden_off_loop(
+            org, sdk, _op_id, _vis_after, surface="get_entity_belief",
+        ):
+            raise HTTPException(status_code=404, detail="Entity not found")
     # ⛔ IS THERE A BELIEF TO REPORT? Ask the NODE first, and only then ask EP.
     # EP's `_read_node` coalesces ABSENT params to Beta(1,1), so an Object, a
     # Subject, or a Point EP never consumed comes back as a perfectly-shaped
@@ -20769,6 +21068,20 @@ async def get_entity_belief(entity_id: str, org: dict = Depends(get_current_org_
         provenance = await _read_offload(
             lambda: sdk._provenance(entity_id), op="get_entity_belief.provenance")
         provenance = _filter_delegation_payloads(provenance)
+    from tortoise.ep_visibility import resolve_visible_ids as _resolve_visible_ids
+
+    _vis = _resolve_visible_ids()
+    _last_committed: dict | None = None
+    if last is not None:
+        _last_payload = last.get("payload") or {}
+        if _vis is not None:
+            _last_committed = {"confidence": _last_payload.get("confidence")}
+        else:
+            _last_committed = {
+                "confidence": _last_payload.get("confidence"),
+                "posteriorAlpha": _last_payload.get("posterior_alpha"),
+                "posteriorBeta": _last_payload.get("posterior_beta"),
+            }
     return {
         "entity": {
             "id": entity_id,
@@ -20806,13 +21119,7 @@ async def get_entity_belief(entity_id: str, org: dict = Depends(get_current_org_
             None if last is None else {
                 "at": last.get("ts"),
                 "seq": last.get("seq"),
-                "committed": {
-                    "confidence": (last.get("payload") or {}).get("confidence"),
-                    "posteriorAlpha": (last.get("payload") or {}).get(
-                        "posterior_alpha"),
-                    "posteriorBeta": (last.get("payload") or {}).get(
-                        "posterior_beta"),
-                },
+                "committed": _last_committed,
             }),
         # ⛔ The WINDOW is published, not hidden: `latest_for_node` retains the
         # newest N events of this type, so a null `lastBeliefWrite` means "not in
@@ -43190,9 +43497,11 @@ def _tortoise_export_from_record_snapshot(
     ``(source, source_labels, type, target, target_labels, properties)`` shape the
     Cypher edge query produced.
     """
+    from tortoise.ep_visibility import resolve_visible_ids, strip_internal_ep_props
     from tortoise.export_formats import _is_type_pin
     from tortoise.hosted_backup import _extract_extra_skos_schemes
 
+    vis = resolve_visible_ids()
     summary = {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": 0}
     points: list[dict] = []
     entities: list[dict] = []
@@ -43221,9 +43530,10 @@ def _tortoise_export_from_record_snapshot(
             # are restore-time state for full native restores; scoped exports omit
             # them (and they must not leak into `entities` as user content).
             continue
+        props = strip_internal_ep_props(props, visible_ids=vis)
         summary["nodes"] += 1
         if "Point" in labels:
-            d = props
+            d = dict(props)
             if "pointKind" in d:
                 d["kind"] = d.pop("pointKind")
             points.append(d)
@@ -43372,6 +43682,9 @@ def _export_graph_snapshot(
                 summary["events_total"] = record_total
             return summary, points, entities, events, edges
 
+        from tortoise.ep_visibility import resolve_visible_ids, strip_internal_ep_props
+
+        vis = resolve_visible_ids()
         g = proj.g
         for labels, props in g.query(
             "MATCH (n) RETURN labels(n), properties(n)"
@@ -43383,25 +43696,28 @@ def _export_graph_snapshot(
                 # FTS-migration Meta markers) — excluded from BOTH the entity list
                 # and the node count (#1625)
                 continue
+            props_dict = strip_internal_ep_props(props_dict, visible_ids=vis)
             summary["nodes"] += 1
             if "Point" in labels:
-                d = props_dict
+                d = dict(props_dict)
                 if "pointKind" in d:
                     d["kind"] = d.pop("pointKind")
                 points.append(d)
                 summary["points"] += 1
             elif "GraphEvent" in labels:
-                d = dict(props or {})
+                d = dict(props_dict)
                 payload = d.get("payload")
                 if isinstance(payload, str):
                     try:  # noqa: SIM105
                         d["payload"] = _json.loads(payload)
                     except Exception:
                         pass
+                if isinstance(d.get("payload"), dict):
+                    d["payload"] = strip_internal_ep_props(d["payload"], visible_ids=vis)
                 events.append(d)
                 summary["events"] += 1
             else:
-                entities.append({"labels": labels, **dict(props or {})})
+                entities.append({"labels": labels, **props_dict})
                 summary["entities"] += 1
         for src_labels, src_id, rel_type, tgt_labels, tgt_id, rel_props in g.query(
             "MATCH (a)-[r]->(b) RETURN labels(a), coalesce(a.id, a.name), "
@@ -43524,7 +43840,9 @@ def _filter_tortoise_export_snapshot(
     *,
     live_only: bool = False,
     exclude_episodic: bool = False,
+    visible_ids: set[str] | frozenset[str] | None = None,
 ) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, int]]:
+    from tortoise.ep_visibility import resolve_visible_ids, strip_internal_ep_props
     from tortoise.export_formats import (
         _collect_episodic_session_refs,
         _is_episodic_node,
@@ -43533,11 +43851,30 @@ def _filter_tortoise_export_snapshot(
         _strip_episodic_session_provenance,
     )
 
+    vis = resolve_visible_ids(visible_ids)
+
     #: One accumulator for the whole export, so the count the caller is told is the
     #: number of credential spans this response actually rewrote (see
     #: EXPORT_REDACTIONS_HEADER; a span is a rule MATCH, so one value carrying two
     #: credentials contributes 2).
     redaction_counts: dict[str, int] = {}
+
+    def _clean_node_dict(d: dict) -> dict:
+        stripped = strip_internal_ep_props(d, visible_ids=vis)
+        redacted = _redact_export_value(stripped, counts=redaction_counts)
+        if isinstance(redacted, dict) and isinstance(redacted.get("payload"), dict):
+            redacted["payload"] = strip_internal_ep_props(
+                redacted["payload"], visible_ids=vis
+            )
+        return redacted
+
+    def _clean_edge_dict(edge: dict) -> dict:
+        redacted = _redact_export_value(edge, counts=redaction_counts)
+        if isinstance(redacted, dict) and isinstance(redacted.get("properties"), dict):
+            redacted["properties"] = strip_internal_ep_props(
+                redacted["properties"], visible_ids=vis
+            )
+        return redacted
 
     def _keep_node(labels: list[str], props: dict) -> bool:
         if (live_only or exclude_episodic) and _is_type_pin(labels, props):
@@ -43550,11 +43887,11 @@ def _filter_tortoise_export_snapshot(
     excluded_ids: set[str] = set()
     for point in points:
         if _keep_node(["Point"], point):
-            kept_points.append(_redact_export_value(point, counts=redaction_counts))
+            kept_points.append(_clean_node_dict(point))
         elif point.get("id"):
             excluded_ids.add(str(point["id"]))
     kept_entities = [
-        _redact_export_value(e, counts=redaction_counts) for e in entities
+        _clean_node_dict(e) for e in entities
         if _keep_node(list(e.get("labels") or []), e)
     ]
     # ⛔ EVENTS GO THROUGH THE SAME PREDICATE AS POINTS AND ENTITIES (#16186 review,
@@ -43583,7 +43920,7 @@ def _filter_tortoise_export_snapshot(
                 and any(str(payload[k]) in excluded_ids for k in ("id", "new_id", "corrected_by")
                         if payload.get(k))):
             continue
-        kept_events.append(_redact_export_value(ev, counts=redaction_counts))
+        kept_events.append(_clean_node_dict(ev))
 
     kept_ids: set[str] = set()
     for p in kept_points:
@@ -43605,12 +43942,12 @@ def _filter_tortoise_export_snapshot(
 
     if live_only or exclude_episodic:
         kept_edges = [
-            _redact_export_value(edge, counts=redaction_counts) for edge in edges
+            _clean_edge_dict(edge) for edge in edges
             if str(edge.get("source")) in kept_ids and str(edge.get("target")) in kept_ids
         ]
     else:
         kept_edges = [
-            _redact_export_value(edge, counts=redaction_counts) for edge in edges
+            _clean_edge_dict(edge) for edge in edges
         ]
 
     if exclude_episodic:

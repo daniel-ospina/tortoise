@@ -293,6 +293,14 @@ def list_layer(
         else:
             conditions.append(f"n.{kind_prop} IN $kinds")
             params = {"kinds": kinds}
+    from tortoise.ep_visibility import resolve_visible_ids
+
+    _vis = resolve_visible_ids()
+    if _vis is not None and len(_vis) == 0:
+        return [], 0
+    if _vis is not None:
+        conditions.append("n.id IN $vis_ids")
+        params["vis_ids"] = sorted(_vis)
     where = " AND ".join(conditions)
 
     # ⛔ `ro_query` (GRAPH.RO_QUERY), never `query`, on every read in this module.
@@ -745,10 +753,27 @@ def entity_relations(
     # works), so this is the UNION shape's bug, not a parameter problem. The
     # wrapped form was measured to page correctly (`skip=0 → [B,C]`,
     # `skip=1 → [C,D]`).
+    from .ep_visibility import (
+        is_id_visible as _is_id_visible,
+    )
+    from .ep_visibility import (
+        operator_visible_endpoints as _operator_visible_endpoints,
+    )
+    from .ep_visibility import (
+        resolve_visible_ids as _resolve_visible_ids,
+    )
+
+    _vis = _resolve_visible_ids()
+    _vis_clause = (
+        "AND coalesce(m.id, m.eventId, m.url) IN $_ep_vis_ids "
+        if _vis is not None
+        else ""
+    )
     inner = (
         f"MATCH (n:{root_label} {{{root_key}:$eid}})-[r]->(m) "
         "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE', 'BROADER', 'RELATED', 'EXACT_MATCH'] "
         "AND NOT m:Concept AND NOT m:ConceptScheme "
+        f"{_vis_clause}"
         "RETURN coalesce(m.id, m.eventId, m.url) AS oid, labels(m) AS labels, "
         "       m.url AS url, m.name AS name, m.content AS content, "
         "       m.id AS nid, m.eventId AS eid, "
@@ -772,6 +797,7 @@ def entity_relations(
         "WHERE id(m) <> id(n) "
         "AND NOT type(r) IN ['HAS_KIND', 'HAS_GENRE', 'BROADER', 'RELATED', 'EXACT_MATCH'] "
         "AND NOT m:Concept AND NOT m:ConceptScheme "
+        f"{_vis_clause}"
         "RETURN coalesce(m.id, m.eventId, m.url) AS oid, labels(m) AS labels, "
         "       m.url AS url, m.name AS name, m.content AS content, "
         "       m.id AS nid, m.eventId AS eid, "
@@ -786,9 +812,28 @@ def entity_relations(
     # `limit + 1`: the INTERNAL probe, never a caller-visible cap — the caller's
     # bound still governs what is delivered (`rows[:limit]` below), so the
     # route's `le=1000` stays the ceiling and no cap VALUE changes here.
-    rows = proj.g.ro_query(
-        query, params={"eid": entity_id, "skip": offset, "limit": limit + 1},
-    ).result_set
+    q_params: dict[str, Any] = {"eid": entity_id, "skip": offset, "limit": limit + 1}
+    if _vis is not None:
+        q_params["_ep_vis_ids"] = sorted(_vis)
+    rows = proj.g.ro_query(query, params=q_params).result_set
+    if _vis is not None and rows:
+        rows = [r for r in rows if _is_id_visible(r[0], _vis)]
+        cand_oids = list(dict.fromkeys(str(r[0]) for r in rows if r[0]))
+        if cand_oids:
+            try:
+                op_rows = proj.g.ro_query(
+                    "MATCH (n:Point) WHERE n.id IN $ids "
+                    "AND (n.is_operator = true OR n.op_type IS NOT NULL) "
+                    "RETURN n.id",
+                    params={"ids": cand_oids},
+                ).result_set
+                op_ids = [str(r[0]) for r in (op_rows or ()) if r and r[0]]
+                if op_ids:
+                    ops_hidden, _ = _operator_visible_endpoints(proj.g, op_ids, _vis)
+                    if ops_hidden:
+                        rows = [r for r in rows if str(r[0]) not in ops_hidden]
+            except Exception:
+                rows = []
     candidates = len(rows)
     rows = rows[:limit]
 

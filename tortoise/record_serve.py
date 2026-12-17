@@ -198,6 +198,7 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1719,6 +1720,7 @@ def read_topic_tags(
     org_id: str,
     graph_id: str,
     cur: Any = None,
+    visible_ids: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """All live Topic Concepts with distinct tagged-entity counts from Postgres (#16500).
 
@@ -1729,6 +1731,13 @@ def read_topic_tags(
 
     scoped, owned = _scoped_read_cursor(conn, org_id, cur)
     try:
+        vis_join_clause = ""
+        sql_params: tuple[Any, ...]
+        if visible_ids is not None:
+            vis_join_clause = " AND r.src_key = ANY(%s) "
+            sql_params = (sorted(visible_ids), org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID)
+        else:
+            sql_params = (org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID)
         rows = _rows(
             scoped,
             "SELECT c.pref_label AS name, "
@@ -1747,13 +1756,14 @@ def read_topic_tags(
             " AND r.rel_type = 'TAGGED' "
             " AND r.tgt_label = 'Concept' "
             " AND r.tgt_key = c.id "
+            f"{vis_join_clause}"
             "WHERE c.org_id = %s "
             "  AND c.graph_id = %s "
             "  AND (c.scheme_id = %s OR s.role = 'topic') "
             "  AND coalesce(c.status, 'live') = 'live' "
             "GROUP BY c.id, c.pref_label, c.slug "
             "ORDER BY c.pref_label ASC",
-            (org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID),
+            sql_params,
         )
         entries = [
             {
@@ -1910,6 +1920,7 @@ def read_points_filtered(
     limit: int = 50,
     cur: Any = None,
     concept_cache: Any = None,
+    visible_ids: AbstractSet[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Filtered non-operator live Points from Postgres for ``GET /v1/points`` (#16500).
 
@@ -1924,6 +1935,12 @@ def read_points_filtered(
     limit_int = int(limit)
     if limit_int <= 0:
         raise ValueError(f"limit must be positive, got {limit!r}")
+
+    vis_list: list[str] | None = None
+    if visible_ids is not None:
+        vis_list = sorted(str(v) for v in visible_ids if v)
+        if not vis_list:
+            return []
 
     scoped, owned = _scoped_read_cursor(conn, org_id, cur)
     try:
@@ -1970,6 +1987,10 @@ def read_points_filtered(
             f"NOT ({_terminal_position_sql('p')})",
         ]
         params: list[Any] = [org_id, graph_id, sorted(TERMINAL_EXCLUDED_STATUSES)]
+
+        if vis_list is not None:
+            conditions.append("p.node_key = ANY(%s)")
+            params.append(vis_list)
 
         if kinds_list or kcids_list:
             k_preds: list[str] = []

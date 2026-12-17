@@ -9,6 +9,13 @@ import logging
 import re
 from typing import Any, NamedTuple
 
+from .ep_visibility import (
+    is_id_visible,
+    operator_visible_endpoints,
+    resolve_visible_ids,
+    strip_internal_ep_props,
+)
+
 # #11702: the ONE Python belief reader — `belief_value`, which applies the
 # shared presence predicate AND the #2206 precedence — so this surface cannot
 # re-decide either for itself. Imported in the module header, not beside its
@@ -16,6 +23,14 @@ from typing import Any, NamedTuple
 from .search_engine import belief_value
 
 _logger = logging.getLogger(__name__)
+
+#: #15429 / #16596: stored embedding vectors and their bookkeeping keys never
+#: leave navigation payloads (root or neighbours). Matches ``sdk._ROW_VECTOR_PROPS``.
+_NAV_VECTOR_PROPS: frozenset[str] = frozenset({
+    "embedding", "embeddingText", "embedding_verbatim",
+    "embedding_width", "embedding_model", "embedding_preserved",
+    "embedding_revision", "embedding_text_hash",
+})
 
 #: Root-lookup branches for _resolve_root (issue #327). Every branch is a
 #: labeled lookup so the planner uses Node By Index Scan instead of All Node
@@ -80,7 +95,7 @@ def _node_identity(props: dict) -> tuple[Any, str | None]:
 
 
 def _resolve_root(
-    g: Any, entity_id: str,
+    g: Any, entity_id: str, *, visible_ids: frozenset[str] | None = None,
 ) -> tuple[str | None, dict, str | None, list[str]]:
     """Index-backed root lookup: ``(label, properties, key, labels)`` or the empty form.
 
@@ -160,7 +175,9 @@ def _resolve_root(
     # is not a guarantee, so the root takes the same filter as its
     # neighbours — and, like every other door, graded over the WHOLE label set
     # (``projection.entities.publishable_payload``), never the branch label.
-    parsed = _publishable_payload(dict(props), labels)
+    raw_props = dict(props or {})
+    vis = resolve_visible_ids(visible_ids)
+    parsed = _sanitize_nav_payload(dict(raw_props), labels, visible_ids=vis)
     # #8538: the ROOT carries the same public identity as a discovered
     # neighbour. `key` is a public, addressable key (a url-only `:Source`'s
     # `url` is also the value the caller passed), so surfacing it as `id` keeps
@@ -169,6 +186,23 @@ def _resolve_root(
     # synthesise (#44). An id-carrying node is unchanged.
     if not parsed.get("id"):
         parsed["id"] = entity_id
+    if vis is not None:
+        if not (
+            is_id_visible(parsed.get("id"), vis) or is_id_visible(entity_id, vis)
+        ):
+            return None, {}, None, []
+        if (
+            "Operator" in labels
+            or is_operator_node(raw_props)
+            or is_operator_node(parsed)
+        ):
+            op_id = str(raw_props.get("id") or parsed.get("id") or entity_id)
+            try:
+                ops_with_hidden, _ = operator_visible_endpoints(g, [op_id], vis)
+            except Exception:  # noqa: BLE001, RUF100
+                return None, {}, None, []
+            if op_id in ops_with_hidden:
+                return None, {}, None, []
     parsed["type"] = label
     return label, parsed, key, labels
 
@@ -388,7 +422,9 @@ _FACT_BRANCHES: tuple[tuple[str, str], ...] = (
 )
 
 
-def neighbour_facts(g: Any, ids: Any) -> dict[Any, dict]:
+def neighbour_facts(
+    g: Any, ids: Any, *, visible_ids: frozenset[str] | None = None,
+) -> dict[Any, dict]:
     """The ONE batched neighbour read behind an expand payload (#15097).
 
     Maps each requested identity → ``{type, labels, kind, content, status, bucket}``,
@@ -418,6 +454,7 @@ def neighbour_facts(g: Any, ids: Any) -> dict[Any, dict]:
     """
     from .live import status_as_reported
 
+    vis = resolve_visible_ids(visible_ids)
     wanted: list[Any] = []
     for ident in ids or ():
         if ident is None:
@@ -430,6 +467,8 @@ def neighbour_facts(g: Any, ids: Any) -> dict[Any, dict]:
             # never match a graph property, and it is unhashable, so it must be
             # skipped HERE rather than raise: one corrupt row may cost that one
             # entry its decoration, never the batch (D1).
+            continue
+        if vis is not None and not is_id_visible(ident, vis):
             continue
         if ident not in wanted:
             wanted.append(ident)
@@ -455,7 +494,7 @@ def neighbour_facts(g: Any, ids: Any) -> dict[Any, dict]:
             # branches; the row is the same node either way).
             if ident in out:
                 continue
-            published = _publishable_payload(props, labels)
+            published = _sanitize_nav_payload(props, labels, visible_ids=vis)
             content = (published.get("content") or published.get("name")
                        or published.get("url") or published.get("eventId"))
             kind = (published.get("pointKind") or published.get("objectKind")
@@ -493,6 +532,7 @@ class WalkedNode(NamedTuple):
     to_id: Any
     edge_label: str
     depth: int
+    persisted_belief: float | None = None
 
 
 class Walk(NamedTuple):
@@ -515,6 +555,7 @@ def walk(
     hops: int = 2,
     *,
     structural_only: bool = False,
+    visible_ids: frozenset[str] | None = None,
 ) -> Walk:
     """BFS from an entity node, returning the RAW neighbour records.
 
@@ -528,22 +569,30 @@ def walk(
     the epistemic accessor `search_engine.get_relationships` has never read. It
     is a filter on ONE walk, never a second traversal.
     """
-    root_label, root, root_key, root_labels = _resolve_root(g, entity_id)
+    vis = resolve_visible_ids(visible_ids)
+    root_label, root, root_key, root_labels = _resolve_root(
+        g, entity_id, visible_ids=vis,
+    )
     if root_label is None:
         return Walk("", {}, None, [], [])
 
     visited: set[Any] = {entity_id}
+    if root.get("id"):
+        visited.add(root["id"])
     frontier: list[tuple[Any, str, str]] = [(entity_id, root_label, root_key)]
     nodes: list[WalkedNode] = []
 
     for depth in range(1, hops + 1):
         next_frontier: list[tuple[Any, str, str]] = []
+        hop_candidates: list[
+            tuple[dict, Any, str, float | None, str | None, Any, Any, Any, str]
+        ] = []
         for fid, flabel, fkey in frontier:
             hq = _hop_query(flabel, fkey, structural_only=structural_only)
             rows = (g.query(hq, params={"eid": fid, "visited": list(visited)})
                     .result_set if hq else [])
             for row in rows:
-                node, nid, nkey = _parse_node_with_identity(row[0])
+                node, nid, nkey, belief = _parse_node_full(row[0], visible_ids=vis)
                 rel_type = row[1] if len(row) > 1 else None
                 # #6101: idx 0 = the operator's SOURCE, >= 1 = a TARGET, None on
                 # non-operator edges.
@@ -554,14 +603,48 @@ def walk(
                 # #15097: the edge's declared verb; absent on a pre-#15097 mock
                 # row (length <= 5), which reads as "no label" not as an error.
                 edge_label = (row[5] or "") if len(row) > 5 else ""
-                if nid and nid not in visited:
-                    nodes.append(WalkedNode(
-                        node=node, identity=nid, key=nkey,
-                        relationship=rel_type, idx=edge_idx,
-                        from_id=edge_from, to_id=edge_to,
-                        edge_label=edge_label, depth=depth))
+                hop_candidates.append((
+                    node, nid, nkey, belief,
+                    rel_type, edge_idx, edge_from, edge_to, edge_label,
+                ))
+
+        ops_with_hidden: set[str] = set()
+        if vis is not None and hop_candidates:
+            op_nids = list(dict.fromkeys(
+                str(nid)
+                for node, nid, *_ in hop_candidates
+                if nid and nid not in visited and is_operator_node(node)
+            ))
+            if op_nids:
+                try:
+                    ops_with_hidden, _ = operator_visible_endpoints(g, op_nids, vis)
+                except Exception:  # noqa: BLE001, RUF100
+                    # Fail closed (#16596 F5): an unreadable operator visibility
+                    # probe must never expose an operator or traverse through it.
+                    ops_with_hidden = set(op_nids)
+
+        for (
+            node, nid, nkey, belief,
+            rel_type, edge_idx, edge_from, edge_to, edge_label,
+        ) in hop_candidates:
+            if not nid or nid in visited:
+                continue
+            if vis is not None:
+                if is_operator_node(node):
+                    if str(nid) in ops_with_hidden:
+                        visited.add(nid)
+                        continue
+                elif not is_id_visible(nid, vis):
                     visited.add(nid)
-                    next_frontier.append((nid, node.get("type") or "", nkey))
+                    continue
+            nodes.append(WalkedNode(
+                node=node, identity=nid, key=nkey,
+                relationship=rel_type, idx=edge_idx,
+                from_id=edge_from, to_id=edge_to,
+                edge_label=edge_label, depth=depth,
+                persisted_belief=belief))
+            visited.add(nid)
+            next_frontier.append((nid, node.get("type") or "", nkey))
         frontier = next_frontier
 
     return Walk(root_label, root, root_key, root_labels, nodes)
@@ -642,7 +725,11 @@ def entityProfile(
             # a half pair). An absent belief still has no number to clear a
             # floor with: it is kept only by the no-op default (0.0 / None) and
             # excluded by any real floor.
-            conf = _persisted_belief(node)
+            conf = (
+                walked_node.persisted_belief
+                if walked_node.persisted_belief is not None
+                else _persisted_belief(node)
+            )
             if conf is None:
                 if confidenceMin > 0.0:
                     continue
@@ -737,7 +824,45 @@ def _persisted_belief(node: dict) -> float | None:
     )
 
 
-def _parse_node_with_identity(node: Any) -> tuple[dict, Any, str]:
+def _parse_node_full(
+    node: Any, *, visible_ids: frozenset[str] | None = None,
+) -> tuple[dict, Any, str, float | None]:
+    """Parse FalkorDB Node → ``(sanitized dict, identity value, identity key, belief)``.
+
+    Applies the SAME ``#3998`` whole-label-set publishability rule, ``#16596``
+    EP internal/visibility stripping, and ``#15429`` vector stripping as
+    ``_resolve_root`` so root and neighbours never diverge. The persisted
+    belief mean (shared EP mean) is evaluated before stripping α/β under an
+    active visibility scope so ``entityProfile(confidenceMin=...)`` still
+    honours posterior-only claims without exposing raw α/β operands.
+    """
+    if hasattr(node, 'properties'):
+        raw_props = dict(node.properties)
+        labels = list(node.labels or [])
+        raw_id = str(node.id)
+    else:
+        # Raw list form: [id, [labels], [[k, v], ...]]
+        raw_props = {k: v for k, v in node[2]}
+        labels = list(node[1] or [])
+        raw_id = str(node[0])
+    value, key = _node_identity(raw_props)
+    belief = _persisted_belief(raw_props)
+    props = _sanitize_nav_payload(raw_props, labels, visible_ids=visible_ids)
+    if value is None:
+        # No public identity at all: the internal handle is the only dedupe key
+        # available (test mocks, and a corrupt node). Such a node is
+        # unreachable through every read path AND is skipped by `_hop_query`'s
+        # coalesce filter (NULL there too), so in production this value never
+        # leaves the BFS's own `visited` set.
+        value, key = raw_id, "id"
+    props["id"] = value
+    props["type"] = labels[0] if labels else "unknown"
+    return props, value, key, belief
+
+
+def _parse_node_with_identity(
+    node: Any, *, visible_ids: frozenset[str] | None = None,
+) -> tuple[dict, Any, str]:
     """Parse FalkorDB Node → ``(flat dict, identity value, identity key)``.
 
     The identity is resolved from the RAW property map, BEFORE the public
@@ -751,27 +876,7 @@ def _parse_node_with_identity(node: Any) -> tuple[dict, Any, str]:
     value ``_resolve_root``/``get_entity``/``_RESOLVE_BRANCHES`` resolve it by,
     and never the internal FalkorDB numeric handle (#44).
     """
-    if hasattr(node, 'properties'):
-        props = dict(node.properties)
-        labels = list(node.labels or [])
-        raw_id = str(node.id)
-    else:
-        # Raw list form: [id, [labels], [[k, v], ...]]
-        props = {k: v for k, v in node[2]}
-        labels = list(node[1] or [])
-        raw_id = str(node[0])
-    if "Source" in labels:
-        props = _filter_source_props(props)
-    value, key = _node_identity(props)
-    if value is None:
-        # No public identity at all: the internal handle is the only dedupe key
-        # available (test mocks, and a corrupt node). Such a node is
-        # unreachable through every read path AND is skipped by `_hop_query`'s
-        # coalesce filter (NULL there too), so in production this value never
-        # leaves the BFS's own `visited` set.
-        value, key = raw_id, "id"
-    props["id"] = value
-    props["type"] = labels[0] if labels else "unknown"
+    props, value, key, _ = _parse_node_full(node, visible_ids=visible_ids)
     return props, value, key
 
 
@@ -820,3 +925,22 @@ def _publishable_payload(props: dict, labels: list[str]) -> dict:
     from tortoise.projection.entities import publishable_payload
 
     return publishable_payload(props, labels)
+
+
+def _sanitize_nav_payload(
+    props: dict,
+    labels: list[str],
+    *,
+    visible_ids: frozenset[str] | None = None,
+) -> dict:
+    """Sanitize any navigation node map (root or neighbour) for wire output.
+
+    Enforces ``#3998`` label-set publishability, ``#16596`` internal EP
+    pressure & visibility-scoped accumulator/conflict stripping, and ``#15429``
+    embedding vector stripping uniformly across root and neighbour nodes.
+    """
+    cleaned = _publishable_payload(dict(props), labels)
+    cleaned = strip_internal_ep_props(cleaned, visible_ids=visible_ids)
+    if any(k in cleaned for k in _NAV_VECTOR_PROPS):
+        cleaned = {k: v for k, v in cleaned.items() if k not in _NAV_VECTOR_PROPS}
+    return cleaned

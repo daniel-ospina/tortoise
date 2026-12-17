@@ -15,6 +15,12 @@ import re
 import time
 
 from .concept_cache import _ro_query
+from .ep_visibility import (
+    claims_with_hidden_incident_edges,
+    claims_with_visible_nands,
+    is_id_visible,
+    resolve_visible_ids,
+)
 from .exceptions import UnaddressableClaimError
 from .projection import _declares_apply_first_write_lane
 from .quadrature import (
@@ -3251,21 +3257,45 @@ class TortoiseEP:
 
     # ── Public API ────────────────────────────────────────────────
 
-    def compute_confidence(self, claim_id: str) -> dict:
+    def compute_confidence(
+        self,
+        claim_id: str,
+        *,
+        visible_ids: set[str] | frozenset[str] | None = None,
+    ) -> dict:
         a, b = self._read_node(claim_id)
         total = a + b
         if total <= 0:
             # #330: degenerate stored params (0,0) — uniform Beta(1,1) fallback
             # instead of ZeroDivisionError.
-            return {"mean": 0.5, "variance": 1/12,
-                    "alpha": a, "beta": b, "effective_n": 0}
-        return {
-            "mean": a / total,
-            "variance": (a * b) / (total * total * (total + 1)),
-            "alpha": a, "beta": b, "effective_n": total,
-        }
+            result = {"mean": 0.5, "variance": 1/12,
+                      "alpha": a, "beta": b, "effective_n": 0}
+        else:
+            result = {
+                "mean": a / total,
+                "variance": (a * b) / (total * total * (total + 1)),
+                "alpha": a, "beta": b, "effective_n": total,
+            }
+        vis = resolve_visible_ids(visible_ids)
+        if vis is not None and (
+            not is_id_visible(claim_id, vis)
+            or claim_id in claims_with_hidden_incident_edges(
+                self.g, [claim_id], vis,
+            )
+        ):
+            # #16596: retain the single shared confidence mean while omitting
+            # raw alpha, beta, variance, and effective_n to close the
+            # closed-form alpha+beta = mean*(1-mean)/variance - 1 leak.
+            # A target outside the visibility set is hidden by definition (F2).
+            return {"mean": result["mean"]}
+        return result
 
-    def get_contested_claims(self, variance_threshold: float = 0.04) -> list[dict]:
+    def get_contested_claims(
+        self,
+        variance_threshold: float = 0.04,
+        *,
+        visible_ids: set[str] | frozenset[str] | None = None,
+    ) -> list[dict]:
         # #2490: terminal claims (status in the terminal vocab OR the legacy
         # outdated flag) are EXCLUDED — their posterior decays to vacuity at
         # the terminalizing write, so include-terminal surfaces must not list
@@ -3467,8 +3497,29 @@ class TortoiseEP:
         # variance-descending with an identity tiebreak for determinism.
         ordered = sorted(by_nid.values(),
                          key=lambda r: (-float(r[4]), str(r[0]), str(r[1])))
-        return [{"id": r[0], "content": r[5], "alpha": r[2],
-                 "beta": r[3], "variance": r[4]} for r in ordered]
+        vis = resolve_visible_ids(visible_ids)
+        if vis is None:
+            return [{"id": r[0], "content": r[5], "alpha": r[2],
+                     "beta": r[3], "variance": r[4]} for r in ordered]
+        visible_rows = [r for r in ordered if is_id_visible(r[0], vis)]
+        if not visible_rows:
+            return []
+        cand_ids = [r[0] for r in visible_rows]
+        vis_nand_claims = claims_with_visible_nands(self.g, cand_ids, vis)
+        surviving = [r for r in visible_rows if r[0] in vis_nand_claims]
+        if not surviving:
+            return []
+        hidden_claims = claims_with_hidden_incident_edges(
+            self.g, [r[0] for r in surviving], vis,
+        )
+        out: list[dict] = []
+        for r in surviving:
+            if r[0] in hidden_claims:
+                out.append({"id": r[0], "content": r[5]})
+            else:
+                out.append({"id": r[0], "content": r[5], "alpha": r[2],
+                            "beta": r[3], "variance": r[4]})
+        return out
 
     # §17.1 LANE (#9206): APPLY-FIRST, DECLARED. The `REMOVE` of the edge
     # message slots runs FIRST and its record follows, because the record is
