@@ -13002,9 +13002,10 @@ class FalkorProjection(
                         if isinstance(x, (str, int, float, bool)) and str(x).strip()
                     ]
                 _rt_cid = cid
-                if elbl == "Point" and isinstance(eid, str) and isinstance(cid, str) and lbls:
+                if isinstance(cid, str) and cid:
                     # Resolve through the supersede chain using the vocabulary
-                    # AS OF this seq (mirroring `_fold_entity_tagged`), and
+                    # AS OF this seq (mirroring `_fold_entity_tagged`), for
+                    # every entity label and with or without tag_labels, and
                     # snapshot the meta here so a later ConceptUpdated /
                     # supersession cannot leak backwards into this hint.
                     _rt_seen = {_rt_cid}
@@ -13021,7 +13022,12 @@ class FalkorProjection(
                             _rt_cid = _rt_sup
                         else:
                             break
-                    _rt_meta_snap = dict(concepts_meta.get(_rt_cid) or {})
+                _rt_meta_snap = (
+                    dict(concepts_meta.get(_rt_cid) or {})
+                    if isinstance(_rt_cid, str) else {}
+                )
+                if (elbl == "Point" and isinstance(eid, str)
+                        and isinstance(cid, str) and lbls):
                     for lbl in lbls:
                         raw_tagged.append((seq, eid, _rt_cid, lbl, _rt_meta_snap))
                 _ent_key = (
