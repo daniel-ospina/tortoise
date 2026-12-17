@@ -4756,10 +4756,7 @@ class _EntityHandlers:
             {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
         ).result_set
         marker_info = self._session_marker_info(
-            markers, precise_keys, identified,
-            alias_ok_key=(
-                "skos:SessionDelivery:" + identity.undated_alias
-                if identified and identity.instant is None else None))
+            markers, precise_keys, identified)
         if any(not applied for _, applied in marker_info):
             return False, None
         if marker_info:
@@ -4776,7 +4773,6 @@ class _EntityHandlers:
     @staticmethod
     def _session_marker_info(
         rows: Any, precise_keys: set[str], identified: bool,
-        *, alias_ok_key: str | None = None,
     ) -> list[tuple[int | None, bool]]:
         """Seq and applied evidence from Session delivery markers.
 
@@ -4792,8 +4788,7 @@ class _EntityHandlers:
             key = row[0] if len(row) > 0 else None
             unbound = bool(row[2]) if len(row) > 2 else False
             applied = True if len(row) < 4 or row[3] is None else bool(row[3])
-            if (identified and key not in precise_keys and not unbound
-                    and not (key == alias_ok_key and applied)):
+            if identified and key not in precise_keys and not unbound:
                 continue
             try:
                 seq = (None if len(row) < 2 or row[1] is None
