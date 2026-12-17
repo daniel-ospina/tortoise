@@ -74,26 +74,35 @@ import { fetchUserProfile, signInWithPassword } from "../_shared/auth/supabase";
  * what stops the endpoint being an account-existence oracle. This route must
  * preserve that property downstream too (see the fixed 401 message below).
  */
-function isCredentialRejection(status: number, errorBody: string): boolean {
+export function isCredentialRejection(status: number, errorBody: string): boolean {
   if (status >= 500 || status === 429) return false;
   // Only 400/401 can be a credential decision. 403/404/422 are edge/WAF or
   // configuration faults (the same reasoning `isRefreshTokenDead` documents).
   if (status !== 400 && status !== 401) return false;
-  let text = errorBody;
+  // ONLY a JSON error envelope can name a credential failure. A NON-JSON body
+  // is — by construction — not a Supabase/GoTrue error, so it can never be
+  // EVIDENCE that the credential was rejected: an HTML/WAF edge page that
+  // happens to contain `invalid password` or `user_not_found`, a truncated
+  // response, or an empty body is a deployment fault, not a credential verdict.
+  // Testing the RAW text made a WAF page a 401 sign-out (#3485) — the siblings
+  // `isRefreshTokenDead` and `isUserTokenRejection` in `_shared/auth/supabase.ts`
+  // refuse the same way. Unparseable → fault (503).
+  let parsed: {
+    error_code?: string;
+    error?: string;
+    msg?: string;
+    message?: string;
+    error_description?: string;
+  };
   try {
-    const parsed = JSON.parse(errorBody) as {
-      error_code?: string;
-      error?: string;
-      msg?: string;
-      message?: string;
-      error_description?: string;
-    };
-    text = [parsed.error_code, parsed.error, parsed.msg, parsed.message, parsed.error_description]
-      .filter(Boolean)
-      .join(" ");
+    parsed = JSON.parse(errorBody) as typeof parsed;
   } catch {
-    /* unparseable — fall back to the raw slice call() handed us */
+    return false;
   }
+  if (parsed === null || typeof parsed !== "object") return false;
+  const text = [parsed.error_code, parsed.error, parsed.msg, parsed.message, parsed.error_description]
+    .filter(Boolean)
+    .join(" ");
   return /invalid_credentials|invalid_grant|invalid login credentials|email_not_confirmed|user_not_found|invalid password|validation_failed/i.test(
     text,
   );
