@@ -11236,3 +11236,47 @@ test("#16006: recording-disabled outranks transient quota and capacity refusals 
   assert.equal(recordedCap?.reason, CAPTURE_RECORDING_DISABLED_CODE);
   assert.equal(recordedCap?.status, 409);
 });
+
+test("#16006 Part 2: labelled turns skip text-only confirmation GETs while plain turns still confirm", async () => {
+  for (const [label, turn] of [
+    ["doc_id", { role: "user" as const, content: "hi", doc_id: "doc-1" }],
+    ["source_id", { role: "user" as const, content: "hi", source_id: "src-1" }],
+    ["source_ref", { role: "user" as const, content: "hi", source_ref: "a.md" }],
+  ]) {
+    const spool = tmpSpool();
+    const sid = `sess-labelled-${label}`;
+    writeSpoolEntry(spool, snapshot(sid, [turn]));
+    const server = refusedThenDetail(
+      () => servedDetail(sid, [turn], {
+        extracted: 2,
+        extraction: { status: "extracted", outcome_known: true },
+      }),
+      { postStatus: 504 },
+    );
+    const summary = await flushSpool(TEST_CFG, {
+      dir: spool, fetchImpl: server.fetchImpl, now: 1,
+    });
+    assert.equal(summary.deferred, 1, `${label}: 504 should stay deferred`);
+    assert.equal(
+      server.gets().length,
+      0,
+      `${label}: text-only GET must not run for source-identified turns`,
+    );
+    assert.equal(readSpoolEntry(spool, sid)?.extraction_outcome, undefined);
+  }
+
+  // Empty source-identity strings are plain-chat-equivalent and keep confirming.
+  const plainSpool = tmpSpool();
+  const plainSid = "sess-plain-empty-id";
+  const plainTurns = [{ role: "user" as const, content: "hi", doc_id: "" }];
+  writeSpoolEntry(plainSpool, snapshot(plainSid, plainTurns));
+  const plainServer = refusedThenDetail(
+    () => servedDetail(plainSid, plainTurns),
+    { postStatus: 504 },
+  );
+  await flushSpool(TEST_CFG, {
+    dir: plainSpool, fetchImpl: plainServer.fetchImpl, now: 1,
+  });
+  assert.equal(plainServer.gets().length, 1);
+  assert.equal(readSpoolEntry(plainSpool, plainSid)?.extraction_outcome, "unknown");
+});
