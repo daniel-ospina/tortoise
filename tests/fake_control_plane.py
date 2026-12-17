@@ -62,6 +62,14 @@ UUID_FILTER_COLUMNS: set[tuple[str, str]] = {
     # literal exactly as PostgREST does, or it stays green against the
     # production 500 (#2642 re-review P2).
     ("connectors", "id"),
+    # #16575 (migration 20261217000001): analytic-feed staging & tombstone UUIDs.
+    ("connector_snapshot_runs", "run_id"),
+    ("connector_snapshot_runs", "connector_id"),
+    ("connector_snapshot_rows", "row_id"),
+    ("connector_snapshot_rows", "run_id"),
+    ("connector_snapshot_rows", "connector_id"),
+    ("connector_erasure_tombstones", "id"),
+    ("connector_erasure_tombstones", "connector_id"),
 }
 
 
@@ -146,6 +154,15 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("concept_scheme", "created_at"),
     ("concept_scheme", "updated_at"),
     ("connectors", "updated_at"),
+    # #16575 (migration 20261217000001): analytic-feed staging & tombstone timestamptz columns.
+    ("connector_snapshot_runs", "period_start"),
+    ("connector_snapshot_runs", "period_end"),
+    ("connector_snapshot_runs", "observed_at"),
+    ("connector_snapshot_runs", "created_at"),
+    ("connector_snapshot_rows", "effective_at"),
+    ("connector_snapshot_rows", "expires_at"),
+    ("connector_snapshot_rows", "created_at"),
+    ("connector_erasure_tombstones", "erased_at"),
     ("deck_views", "viewed_at"),
     # #13094 steps 1-2 (migration 20261201000001): `public.graph_event`, the change
     # feed's record home. `ts` is the node's own instant stored as `timestamptz`
@@ -696,6 +713,130 @@ class FakeControlPlane:
         abuse_suspend/abuse_unsuspend RPCs (teams.suspended_at/flagged_at).
         """
         self.rpc_calls.append((fn, dict(body or {})))
+        if fn == "complete_connector_snapshot_run":
+            p = body or {}
+            run_id = p.get("p_run_id")
+            org_id = p.get("p_org_id")
+            connector_id = p.get("p_connector_id")
+            expected_gen = p.get("p_expected_config_generation")
+            new_cursor = p.get("p_new_cursor")
+            if expected_gen is None:
+                return {
+                    "committed": False,
+                    "cursor_advanced": False,
+                    "reason": "missing_config_generation",
+                }
+            conn = next(
+                (
+                    r for r in self.tables.get("connectors", [])
+                    if str(r.get("id")) == str(connector_id)
+                    and r.get("org_id") == org_id
+                ),
+                None,
+            )
+            if conn is None:
+                return {
+                    "committed": False,
+                    "cursor_advanced": False,
+                    "reason": "connector_not_found",
+                }
+            actual_gen = conn.get("config_generation")
+            if actual_gen is None or int(actual_gen) != int(expected_gen):
+                return {
+                    "committed": False,
+                    "cursor_advanced": False,
+                    "reason": "stale_config_generation",
+                    "actual_config_generation": actual_gen,
+                }
+            run = next(
+                (
+                    r for r in self.tables.get("connector_snapshot_runs", [])
+                    if str(r.get("run_id")) == str(run_id)
+                    and r.get("org_id") == org_id
+                    and str(r.get("connector_id")) == str(connector_id)
+                ),
+                None,
+            )
+            if run is None:
+                return {
+                    "committed": False,
+                    "cursor_advanced": False,
+                    "reason": "run_not_found",
+                }
+            if int(run.get("config_generation") or 0) != int(expected_gen):
+                return {
+                    "committed": False,
+                    "cursor_advanced": False,
+                    "reason": "stale_config_generation",
+                    "actual_config_generation": actual_gen,
+                }
+            run["status"] = "committed"
+            if new_cursor is not None:
+                run["watermark_cursor_snapshot"] = dict(new_cursor)
+
+            gen_runs = [
+                r for r in self.tables.get("connector_snapshot_runs", [])
+                if r.get("org_id") == org_id
+                and str(r.get("connector_id")) == str(connector_id)
+                and int(r.get("config_generation") or 0) == int(expected_gen)
+            ]
+            committed_windows = {
+                (r.get("period_start"), r.get("period_end"))
+                for r in gen_runs
+                if r.get("status") == "committed"
+            }
+            incomplete: list[tuple[object, str]] = []
+            for r in gen_runs:
+                st = r.get("status")
+                if st == "running" or (
+                    st == "failed"
+                    and (r.get("period_start"), r.get("period_end"))
+                    not in committed_windows
+                ):
+                    incomplete.append((_ts(r.get("period_start")), str(r.get("period_start") or "")))
+
+            earliest_incomplete = min(incomplete, key=lambda pair: pair[0]) if incomplete else None
+            if earliest_incomplete is not None and _ts(run.get("period_start")) >= earliest_incomplete[0]:
+                return {
+                    "committed": True,
+                    "cursor_advanced": False,
+                    "reason": "earlier_incomplete_run",
+                    "blocked_by_period_start": earliest_incomplete[1],
+                }
+
+            prefix_committed = [
+                r for r in gen_runs
+                if r.get("status") == "committed"
+                and (
+                    earliest_incomplete is None
+                    or _ts(r.get("period_start")) < earliest_incomplete[0]
+                )
+            ]
+            prefix_committed.sort(
+                key=lambda r: (
+                    _ts(r.get("period_end")),
+                    _ts(r.get("period_start")),
+                    _ts(r.get("observed_at")),
+                    _ts(r.get("created_at")),
+                ),
+                reverse=True,
+            )
+            frontier = prefix_committed[0] if prefix_committed else run
+            frontier_cursor = frontier.get("watermark_cursor_snapshot")
+            now_iso = _utcnow().isoformat()
+            if frontier_cursor is not None:
+                conn["sync_cursor"] = dict(frontier_cursor)
+            if earliest_incomplete is None:
+                conn["sync_status"] = "completed"
+                conn["last_error"] = None
+            conn["last_sync_at"] = now_iso
+            conn["updated_at"] = now_iso
+            return {
+                "committed": True,
+                "cursor_advanced": True,
+                "frontier_run_id": frontier.get("run_id"),
+                "sync_cursor": frontier_cursor,
+            }
         if fn == "consume_oauth_consent_ticket":
             # #3524 §9 step 1: the shared single-use register, emulated the way the SQL
             # decides it — ONE statement, so the CONSTRAINT picks the winner rather than a
@@ -2241,6 +2382,50 @@ class FakeControlPlane:
             # the unique check so the stored row carries the id the echo does.
             if table == "connectors" and row.get("id") is None:
                 row["id"] = str(uuid.uuid4())
+            if table == "connectors":
+                row.setdefault("admission_scope", "org:default")
+                row.setdefault("config_generation", 1)
+                row.setdefault("logical_source_key", "")
+            if table == "connector_snapshot_runs":
+                if row.get("run_id") is None:
+                    row["run_id"] = str(uuid.uuid4())
+                now_iso = _utcnow().isoformat()
+                row.setdefault("status", "running")
+                row.setdefault("observed_at", now_iso)
+                row.setdefault("created_at", now_iso)
+            if table == "connector_snapshot_rows":
+                if row.get("row_id") is None:
+                    row["row_id"] = str(uuid.uuid4())
+                row.setdefault("created_at", _utcnow().isoformat())
+            if table == "connector_erasure_tombstones":
+                if row.get("id") is None:
+                    row["id"] = str(uuid.uuid4())
+                row.setdefault("erased_at", _utcnow().isoformat())
+                if (
+                    row.get("connector_id") is not None
+                    and not any(
+                        str(r.get("id")) == str(row.get("connector_id"))
+                        for r in self.tables.get("connectors", [])
+                    )
+                ):
+                    fk = RuntimeError(
+                        "Supabase control-plane query failed "
+                        f"({table}): HTTP 409")
+                    fk.status_code = 409  # type: ignore[attr-defined]
+                    fk.pg_code = "23503"  # type: ignore[attr-defined]
+                    raise fk
+                if any(
+                    r.get("org_id") == row.get("org_id")
+                    and r.get("logical_source_key") == row.get("logical_source_key")
+                    and r.get("external_coordinate") == row.get("external_coordinate")
+                    for r in self.tables.get(table, [])
+                ):
+                    conflict = RuntimeError(
+                        "Supabase control-plane query failed "
+                        f"({table}): HTTP 409")
+                    conflict.status_code = 409  # type: ignore[attr-defined]
+                    conflict.pg_code = "23505"  # type: ignore[attr-defined]
+                    raise conflict
             # #2636 unique parity (migration 20261001000003,
             # `idx_connectors_org_source`): ONE connector per (org_id,
             # source_type). Without this the fake silently ACCEPTS a duplicate
@@ -2277,9 +2462,25 @@ class FakeControlPlane:
             # re-review P2). Scoped to THIS branch on purpose: POST never reads
             # ``filters`` (see _validate_filter_ops).
             _validate_filter_ops(filters)
+            existing_rows = self.tables.get(table, [])
+            removed_rows = [r for r in existing_rows if _matches(r, filters or [])]
             self.tables[table] = [
-                r for r in self.tables.get(table, []) if not _matches(r, filters or [])
+                r for r in existing_rows if not _matches(r, filters or [])
             ]
+            if table == "connectors" and removed_rows:
+                removed_ids = {str(r.get("id")) for r in removed_rows if r.get("id")}
+                # Migration 20261217000001 FK parity:
+                # - connector_erasure_tombstones.connector_id ON DELETE SET NULL
+                # - connector_snapshot_runs / connector_snapshot_rows ON DELETE CASCADE
+                for tb in self.tables.get("connector_erasure_tombstones", []):
+                    if tb.get("connector_id") is not None and str(tb["connector_id"]) in removed_ids:
+                        tb["connector_id"] = None
+                for child in ("connector_snapshot_runs", "connector_snapshot_rows"):
+                    if child in self.tables:
+                        self.tables[child] = [
+                            r for r in self.tables[child]
+                            if str(r.get("connector_id")) not in removed_ids
+                        ]
             return []
         rows = [dict(r) for r in self.tables.get(table, [])]
         for col, op, value in filters or []:

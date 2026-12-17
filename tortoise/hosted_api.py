@@ -6298,6 +6298,10 @@ async def _lifespan(app):
                 "restart resumes only when its tenant captures again: %s",
                 exc, exc_info=True)
 
+        # ── #16575: mount runtime-registered analytic-feed routers once per app.
+        from tortoise.connectors.analytic_base import mount_analytic_routers
+        mount_analytic_routers(app)
+
         # ── #2850: the DB probe refresher — keeps /health's ``db`` field
         # honest without the request path doing any I/O at all.
         _arm_health_probe_refresher(app)
@@ -55310,45 +55314,19 @@ async def github_connect(body: GitHubConnectRequest | None = None,
 
 
 async def _upsert_oauth_connector(org_id: str, source_type: str,
-                                  access_token: str) -> None:
-    """Leave ONE connector row behind for a completed OAuth flow (#4685).
+                                  access_token: str) -> dict | None:
+    """Leave ONE connector row behind for a completed OAuth flow (#4685/#16575).
 
-    ``POST /v1/connectors/{source_type}/auth`` promises a connector; the
-    callback that completes it is therefore the thing that must create the row.
-    Before #4685 the flow stored the token on the ORG and left
-    ``GET /v1/connectors`` empty — a flow that claimed a row it never wrote.
-
-    Semantics (settled, not invented here): the migration's
-    ``idx_connectors_org_source`` is UNIQUE on ``(org_id, source_type)``, so a
-    connector is per ORG+SOURCE — not per sync and not per OAuth attempt. A
-    repeat OAuth for the same source ROTATES the credential in place and keeps
-    the existing row's ``config`` (the user's repo scope); it never inserts a
-    second row, which the unique index would reject as a 23505 → HTTP 409.
-
-    The credential is stored in the ``connectors`` format the migration
-    declares (a JSON-dumped object, encrypted): ``{access_token,
-    token_type}``. GitHub OAuth-app tokens do not expire and carry no refresh
-    token, so the other fields the column comment names
-    (``refresh_token``/``expires_at``/``scopes``) have no value here. This is a
-    SECOND ciphertext of the same secret, deliberately:
-    ``organizations.github_token_enc`` is the org-wide connect token the
-    onboarding/indexing path reads, ``connectors.credential_enc`` is the
-    registry the sync engine reads, and one must not require re-deriving the
-    other.
-
-    Self-host has no connector store (every ``/v1/connectors`` sibling answers
-    501 there), so the write is Supabase-only: the self-host flow completes
-    without a row, matching its siblings instead of writing a row nothing can
-    read back.
-
-    A failure PROPAGATES. The row IS this flow's contract, so swallowing the
-    error would re-create the false promise the fix removes — the client would
-    land on ``github=connected`` with ``GET /v1/connectors`` still empty. This
-    matches the neighbouring writes (``store_github_credentials``,
-    ``_update_onboarding_state``), which also raise after the CSRF state has
-    been consumed.
+    Bumps ``config_generation`` with ``expected_config_generation`` CAS when
+    rotating an existing connector's credential so any in-flight worker holding
+    the old token is fenced off. Returns a rollback receipt describing the
+    mutation performed (or ``None`` in self-host mode) so callers writing
+    paired org+connector credentials can avoid partial commits on failure.
     """
     from tortoise.crypto import encrypt_token
+    from tortoise.supabase_control import (
+        connector_by_id_with_secret as _sb_conn_by_id_secret,
+    )
     from tortoise.supabase_control import (
         connector_by_org_source as _sb_conn_by_source,
     )
@@ -55363,29 +55341,42 @@ async def _upsert_oauth_connector(org_id: str, source_type: str,
         is_supabase_enabled,
     )
     if not is_supabase_enabled():
-        return
+        return None
     credential_enc = encrypt_token(_json.dumps(
         {"access_token": access_token, "token_type": "bearer"}))
     cp = get_control_plane()
 
-    def _rotate(existing: dict) -> None:
+    def _rotate(existing: dict) -> dict:
         connector_id = existing.get("id")
         if not connector_id:
-            # ``_CONNECTOR_PUBLIC_SELECT`` includes ``id``; a row without one
-            # is a store fault, and addressing it (``id=eq.None``) would 400.
             raise RuntimeError(
                 f"connector_by_org_source returned a {source_type} connector "
                 "without an id — cannot rotate its credential")
+        prev_secret_row = _sb_conn_by_id_secret(cp, org_id, connector_id)
+        prev_credential_enc = (
+            prev_secret_row.get("credential_enc")
+            if isinstance(prev_secret_row, dict)
+            else None
+        )
+        generation = existing.get("config_generation")
+        new_generation = int(generation or 1) + 1
+        rotation: dict = {"config_generation": new_generation}
+        if generation is not None:
+            rotation["expected_config_generation"] = generation
         if not _sb_conn_update(cp, org_id, connector_id,
-                               credential_enc=credential_enc):
+                               credential_enc=credential_enc, **rotation):
             raise RuntimeError(
                 f"connector_update matched no {source_type} connector for a "
-                "completed OAuth")
+                "completed OAuth (concurrent config_generation rotation)")
+        return {
+            "action": "rotated",
+            "connector_id": connector_id,
+            "previous_credential_enc": prev_credential_enc,
+            "previous_config_generation": generation,
+            "new_config_generation": new_generation,
+        }
 
-    def _upsert() -> None:
-        # ONE thread hop for the read+write pair — the seam blocks on HTTP
-        # (see _cp_offload). Read-then-write (never insert-then-catch-409 as the
-        # PRIMARY path) so the unique index is a backstop, not the control flow.
+    def _upsert() -> dict:
         existing = _sb_conn_by_source(cp, org_id, source_type)
         if existing is None:
             try:
@@ -55393,26 +55384,66 @@ async def _upsert_oauth_connector(org_id: str, source_type: str,
                     cp, org_id=org_id, source_type=source_type,
                     credential_enc=credential_enc)
             except RuntimeError as e:
-                # A CONCURRENT completion of the same org+source won the
-                # insert: ``idx_connectors_org_source`` answered 23505 →
-                # PostgREST 409 (the marker ``create_connector`` maps too).
-                # The winner's row already keeps this flow's promise, so
-                # converge on it — a 500 on a second, legitimate completion
-                # would be the false failure this whole path exists to avoid.
                 if "HTTP 409" not in str(e):
                     raise
                 existing = _sb_conn_by_source(cp, org_id, source_type)
                 if existing is None:
-                    raise  # not the race it looked like: no row to converge on
+                    raise
             else:
                 if created is None:
                     raise RuntimeError(
                         f"connector_create left no {source_type} connector "
                         "for a completed OAuth")
-                return
-        _rotate(existing)
+                return {
+                    "action": "created",
+                    "connector_id": created.get("id"),
+                }
+        return _rotate(existing)
 
-    await _cp_offload(_upsert, op="connector_upsert")
+    return await _cp_offload(_upsert, op="connector_upsert")
+
+
+async def _rollback_oauth_connector(org_id: str, receipt: dict | None) -> None:
+    """Best-effort rollback of a connector upsert if paired org write fails."""
+    if not receipt:
+        return
+    from tortoise.supabase_control import (
+        connector_delete as _sb_conn_delete,
+    )
+    from tortoise.supabase_control import (
+        connector_update as _sb_conn_update,
+    )
+    from tortoise.supabase_control import (
+        get_control_plane,
+        is_supabase_enabled,
+    )
+    if not is_supabase_enabled():
+        return
+    cp = get_control_plane()
+    connector_id = receipt.get("connector_id")
+    if not connector_id:
+        return
+
+    def _undo() -> None:
+        if receipt.get("action") == "created":
+            _sb_conn_delete(cp, org_id, connector_id)
+        elif receipt.get("action") == "rotated":
+            kwargs: dict = {}
+            if receipt.get("previous_credential_enc") is not None:
+                kwargs["credential_enc"] = receipt["previous_credential_enc"]
+            if receipt.get("previous_config_generation") is not None:
+                kwargs["config_generation"] = receipt["previous_config_generation"]
+            if receipt.get("new_config_generation") is not None:
+                kwargs["expected_config_generation"] = receipt["new_config_generation"]
+            if kwargs:
+                _sb_conn_update(cp, org_id, connector_id, **kwargs)
+
+    try:
+        await _cp_offload(_undo, op="connector_oauth_rollback")
+    except Exception:
+        _logger.warning(
+            "failed to roll back connector %s after org credential store failure",
+            connector_id, exc_info=True)
 
 
 @app.get("/v1/onboarding/github/callback")
@@ -55496,24 +55527,30 @@ async def github_callback(code: str | None = None, state: str | None = None,
     from tortoise.supabase_control import (
         store_github_credentials as _sb_store,
     )
-    if is_supabase_enabled():
-        await _cp_offload(
-            lambda: _sb_store(
-                get_control_plane(), org_id, token_enc=encrypted, org=org),
-            op="store_github_credentials")
-    else:
-        sdk = _make_sdk(namespace="registry")
-        sdk._get_registry().query(
-            "MATCH (t:Team {id: $id}) SET t.github_token_enc = $tok, t.github_org = $org",
-            params={"id": org_id, "tok": encrypted, "org": org},
-        )
-    # #4685: consume the connector intent the flow recorded in its CSRF state.
-    # Only the connector entry point sets it, so onboarding's behaviour (token
-    # on the org, no connector row) is unchanged — see _upsert_oauth_connector.
+    # #4685/#16575: avoid partial org+connector commits on OAuth renewal
+    # failure. When the flow carries a connector intent, apply the fenced
+    # connector upsert FIRST (so a CAS conflict leaves the org untouched) and
+    # roll it back if storing the org credential subsequently fails.
     connector_source_type = st.get("connector_source_type")
+    connector_receipt = None
     if connector_source_type:
-        await _upsert_oauth_connector(
+        connector_receipt = await _upsert_oauth_connector(
             org_id, connector_source_type, access_token)
+    try:
+        if is_supabase_enabled():
+            await _cp_offload(
+                lambda: _sb_store(
+                    get_control_plane(), org_id, token_enc=encrypted, org=org),
+                op="store_github_credentials")
+        else:
+            sdk = _make_sdk(namespace="registry")
+            sdk._get_registry().query(
+                "MATCH (t:Team {id: $id}) SET t.github_token_enc = $tok, t.github_org = $org",
+                params={"id": org_id, "tok": encrypted, "org": org},
+            )
+    except Exception:
+        await _rollback_oauth_connector(org_id, connector_receipt)
+        raise
     _update_onboarding_state(org_id, github_connected=True)
     # Auto-index after connect (Task 5, amend 11): background first-run
     # (ONE repo — bounded, P2-4). The job is created under the org's
@@ -55701,6 +55738,19 @@ _CONNECTOR_SOURCE_TYPES = frozenset({
 })
 _CONNECTOR_SYNC_STATUSES = frozenset({"idle", "syncing", "error", "completed"})
 
+#: Fields whose modification changes WHAT an analytic-feed pass reads, so
+#: ``config_generation`` must bump atomically on any update touching them.
+_CONNECTOR_FENCE_ROTATING_FIELDS = frozenset({
+    "config", "graph_id", "admission_scope", "logical_source_key",
+})
+
+
+def _allowed_connector_source_types() -> frozenset[str]:
+    """Built-in connector source types plus runtime-registered analytic feeds."""
+    from tortoise.connectors.analytic_base import registered_analytic_providers
+
+    return _CONNECTOR_SOURCE_TYPES | registered_analytic_providers()
+
 
 def _reject_non_finite_json(v, field: str):
     """Refuse NaN/Infinity inside a JSON body field with 422, not a 500.
@@ -55764,14 +55814,18 @@ async def _reject_non_finite_body(request: Request) -> None:
 class ConnectorCreateRequest(BaseModel):
     source_type: str
     config: dict | None = None
+    graph_id: str | None = None
+    admission_scope: str | None = None
+    logical_source_key: str | None = None
 
     @field_validator("source_type")
     @classmethod
     def _validate_source_type(cls, v):
-        if v not in _CONNECTOR_SOURCE_TYPES:
+        allowed = _allowed_connector_source_types()
+        if v not in allowed:
             raise ValueError(
                 f"invalid source_type {v!r} — must be one of "
-                f"{sorted(_CONNECTOR_SOURCE_TYPES)}")
+                f"{sorted(allowed)}")
         return v
 
     @field_validator("config")
@@ -55785,6 +55839,17 @@ class ConnectorUpdateRequest(BaseModel):
     sync_status: str | None = None
     sync_cursor: dict | None = None
     last_error: str | None = None
+    graph_id: str | None = None
+    admission_scope: str | None = None
+    logical_source_key: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_server_managed_fields(cls, data):
+        if isinstance(data, dict) and "config_generation" in data:
+            raise ValueError(
+                "config_generation is server-managed and cannot be set by callers")
+        return data
 
     # Same 500-instead-of-4xx shape as source_type, on the same migration's
     # CHECK (sync_status). Mirroring both keeps the twins from re-diverging.
@@ -55801,6 +55866,113 @@ class ConnectorUpdateRequest(BaseModel):
     @classmethod
     def _validate_json_fields(cls, v, info):
         return _reject_non_finite_json(v, info.field_name)
+
+
+def _verify_analytic_connector_progress_patch(
+    control,
+    *,
+    org_id: str,
+    connector_id: str,
+    current: dict,
+    body: ConnectorUpdateRequest,
+    updates: dict,
+) -> None:
+    """Refuse unverified cursor/status/error-clear forgery on analytic connectors.
+
+    Caller-supplied ``sync_cursor``, ``sync_status == 'completed'``, or
+    clearing ``last_error`` on a registered analytic provider is refused with
+    HTTP 422 unless corroborated by committed durable snapshot runs under the
+    connector's current ``config_generation`` with no blocking incomplete run.
+    """
+    from tortoise import supabase_control as _sc
+    from tortoise.connectors.analytic_base import (
+        _parse_instant,
+        registered_analytic_providers,
+    )
+
+    if current.get("source_type") not in registered_analytic_providers():
+        return
+
+    setting_cursor = "sync_cursor" in updates
+    setting_completed = updates.get("sync_status") == "completed"
+    clearing_error = (
+        "last_error" in body.model_fields_set
+        and (body.last_error is None or body.last_error == "")
+    )
+    if not (setting_cursor or setting_completed or clearing_error):
+        return
+
+    cur_gen = int(current.get("config_generation") or 1)
+    runs = [
+        r for r in _sc.snapshot_runs_iter_all(
+            control, org_id=org_id, connector_id=connector_id)
+        if int(r.get("config_generation") or 0) == cur_gen
+    ]
+    committed_windows = {
+        (r.get("period_start"), r.get("period_end"))
+        for r in runs
+        if r.get("status") == "committed"
+    }
+    incomplete_starts: list = []
+    for r in runs:
+        st = r.get("status")
+        if st == "running" or (
+            st == "failed"
+            and (r.get("period_start"), r.get("period_end")) not in committed_windows
+        ):
+            ts = _parse_instant(r.get("period_start"))
+            incomplete_starts.append((ts, str(r.get("period_start") or "")))
+    earliest_incomplete = (
+        min(incomplete_starts, key=lambda pair: (pair[0] is None, pair[0], pair[1]))
+        if incomplete_starts
+        else None
+    )
+
+    contiguous_committed: list[dict] = []
+    for r in runs:
+        if r.get("status") != "committed":
+            continue
+        if earliest_incomplete is not None:
+            r_ts = _parse_instant(r.get("period_start"))
+            inc_ts, inc_raw = earliest_incomplete
+            if r_ts is not None and inc_ts is not None:
+                if r_ts >= inc_ts:
+                    continue
+            elif str(r.get("period_start") or "") >= inc_raw:
+                continue
+        contiguous_committed.append(r)
+
+    if setting_cursor:
+        frontier_cursors = [
+            r.get("watermark_cursor_snapshot")
+            for r in contiguous_committed
+            if r.get("watermark_cursor_snapshot") is not None
+        ]
+        if updates["sync_cursor"] not in frontier_cursors:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "sync_cursor on an analytic connector cannot be forged — "
+                    "no committed durable snapshot run in the contiguous "
+                    "complete prefix matches the requested cursor"
+                ),
+            )
+    if setting_completed and (not contiguous_committed or earliest_incomplete is not None):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "sync_status='completed' on an analytic connector requires "
+                "committed durable snapshot runs with no incomplete windows"
+            ),
+        )
+    if clearing_error and (not contiguous_committed or earliest_incomplete is not None):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "last_error on an analytic connector cannot be cleared "
+                "without committed durable snapshot runs clearing all gaps"
+            ),
+        )
 
 
 def _require_uuid_connector_id(connector_id: str) -> str:
@@ -55874,7 +56046,10 @@ async def create_connector(
             row = await _cp_offload(
                 lambda: _sb_conn_create(
                     get_control_plane(), org_id=org_id,
-                    source_type=body.source_type, config=body.config),
+                    source_type=body.source_type, config=body.config,
+                    graph_id=body.graph_id,
+                    admission_scope=body.admission_scope or "org:default",
+                    logical_source_key=body.logical_source_key or ""),
                 op="connector_create")
         except RuntimeError as e:
             # The migration declares `idx_connectors_org_source`, one connector
@@ -55930,6 +56105,9 @@ async def update_connector(
 ):
     """Update connector config/sync state, scoped to the caller's org."""
     from tortoise.supabase_control import (
+        connector_by_id as _sb_conn_by_id,
+    )
+    from tortoise.supabase_control import (
         connector_update as _sb_conn_update,
     )
     from tortoise.supabase_control import (
@@ -55940,14 +56118,38 @@ async def update_connector(
     if is_supabase_enabled():
         connector_id = _require_uuid_connector_id(connector_id)
         updates = body.model_dump(exclude_none=True)
+        control = get_control_plane()
+        current = await _cp_offload(
+            lambda: _sb_conn_by_id(control, org_id, connector_id),
+            op="connector_by_id")
+        if not current:
+            raise HTTPException(status_code=404, detail="Connector not found")
+        await _cp_offload(
+            lambda: _verify_analytic_connector_progress_patch(
+                control,
+                org_id=org_id,
+                connector_id=connector_id,
+                current=current,
+                body=body,
+                updates=updates,
+            ),
+            op="connector_progress_verify",
+        )
+        raw_generation = current.get("config_generation")
+        if _CONNECTOR_FENCE_ROTATING_FIELDS & set(updates):
+            updates["config_generation"] = int(raw_generation or 1) + 1
+        if raw_generation is not None:
+            updates["expected_config_generation"] = raw_generation
         # #4350: off-loop — the seam blocks on HTTP against the control plane.
         if not await _cp_offload(
-                lambda: _sb_conn_update(get_control_plane(), org_id,
+                lambda: _sb_conn_update(control, org_id,
                                         connector_id, **updates),
                 op="connector_update"):
-            # No row in THIS org matched — a foreign id is indistinguishable
-            # from an absent one (matches the neighbouring index-job and
-            # invitation endpoints, which 404 on a cross-org id).
+            if raw_generation is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Connector configuration changed concurrently; retry",
+                )
             raise HTTPException(status_code=404, detail="Connector not found")
         return {"status": "updated"}
     raise HTTPException(status_code=501, detail="Self-host not yet implemented")
@@ -56028,11 +56230,24 @@ async def connector_auth(
         }
         auth_url = f"{_GITHUB_AUTHORIZE_URL}?{urlencode(params)}"
         return {"auth_url": auth_url, "state": state}
+    # Dispatch to a runtime-registered analytic provider OAuth handler when declared.
+    from tortoise.connectors.analytic_base import get_analytic_provider
+
+    analytic_provider = get_analytic_provider(source_type)
+    if analytic_provider is not None and analytic_provider.get("supports_oauth"):
+        handler = analytic_provider.get("oauth_handler")
+        if callable(handler):
+            import inspect as _inspect
+
+            res = handler(org_id=org_id, source_type=source_type)
+            if _inspect.isawaitable(res):
+                return await res
+            return res
     # A KNOWN source type with no flow yet is "not implemented", not "unknown":
     # answering 400 for `slack` — a valid, creatable connector type — makes a
     # false statement about the connector model, the same conflation the list
     # endpoint's 501 exists to avoid (#2642 re-review P2).
-    if source_type in _CONNECTOR_SOURCE_TYPES:
+    if source_type in _allowed_connector_source_types():
         raise HTTPException(
             status_code=501,
             detail=f"The {source_type} OAuth flow is not implemented yet",

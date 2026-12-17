@@ -163,6 +163,11 @@ SOURCE_KIND_DEFAULTS: dict[str, str | None] = {
     "meeting_summary": None,
     "meeting_transcript": None,
     "meeting_minutes": None,
+    # #16575: provider-neutral analytic-feed snapshot carrier. Machine-read
+    # operational feeds inherit no credibility tier from their carrier (neutral
+    # `None`); provider-specific kinds are registered dynamically via
+    # `register_analytic_provider(..., source_kinds=...)`.
+    "analytic_snapshot": None,
 }
 
 # Assessment-factor constants (pinned in scoping resolution C / plan Task 5)

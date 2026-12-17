@@ -4167,5 +4167,189 @@ try {
   process.exit(1);
 }
 
+// ── #16575: Analytic-feed staging least privilege, atomic RPC prefix/generation
+//    gating, and tombstone survival across connector delete/reconnect ─────────
+try {
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('16575-org', '16575-org', 'org_16575-org');
+  `);
+
+  // 1. Source type slug check: accepts valid provider-neutral slug, rejects invalid
+  const connRes = await db.query(`
+    INSERT INTO public.connectors
+      (org_id, source_type, graph_id, admission_scope, config_generation, logical_source_key)
+    VALUES ('16575-org', 'synthetic_feed', 'graph-16575', 'org:default', 1, 'synthetic_feed:acct_1')
+    RETURNING id, config_generation, logical_source_key
+  `);
+  const conn1 = connRes.rows[0].id;
+
+  let badSlugRejected = false;
+  try {
+    await db.exec(`
+      INSERT INTO public.connectors (org_id, source_type)
+      VALUES ('16575-org', 'Bad-Slug!')
+    `);
+  } catch {
+    badSlugRejected = true;
+  }
+  if (!badSlugRejected) {
+    throw new Error('connectors_source_type_slug_check failed to reject invalid slug');
+  }
+
+  // 2. Least-privilege grants: anon and authenticated have ZERO SELECT/INSERT/EXECUTE
+  for (const tbl of [
+    'public.connector_snapshot_runs',
+    'public.connector_snapshot_rows',
+    'public.connector_erasure_tombstones',
+  ]) {
+    for (const role of ['anon', 'authenticated']) {
+      const priv = await db.query(
+        `SELECT has_table_privilege($1, $2, 'SELECT') AS can_sel,
+                has_table_privilege($1, $2, 'INSERT') AS can_ins`,
+        [role, tbl],
+      );
+      if (priv.rows[0].can_sel || priv.rows[0].can_ins) {
+        throw new Error(`${role} must have ZERO privileges on ${tbl}`);
+      }
+    }
+  }
+  for (const role of ['anon', 'authenticated']) {
+    const fnPriv = await db.query(
+      `SELECT has_function_privilege($1, 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS can_exec`,
+      [role],
+    );
+    if (fnPriv.rows[0].can_exec) {
+      throw new Error(`${role} must NOT have EXECUTE on complete_connector_snapshot_run`);
+    }
+  }
+
+  // Verify authenticated actually receives permission denied on SELECT
+  let authDenied = false;
+  try {
+    await db.exec(`
+      BEGIN;
+      SET LOCAL ROLE authenticated;
+      SELECT count(*) FROM public.connector_snapshot_rows;
+      COMMIT;
+    `);
+  } catch {
+    authDenied = true;
+    await db.exec('ROLLBACK;');
+  }
+  if (!authDenied) {
+    throw new Error('authenticated role was able to SELECT connector_snapshot_rows');
+  }
+
+  // 3. Atomic RPC: generation fence + contiguous complete prefix gating
+  const r1 = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', 'hash-1', 'running')
+    RETURNING run_id
+  `, [conn1])).rows[0].run_id;
+
+  const r2 = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-02T00:00:00Z', '2026-12-03T00:00:00Z', 'hash-2', 'running')
+    RETURNING run_id
+  `, [conn1])).rows[0].run_id;
+
+  // Stale generation refused without mutating run or connector
+  const staleRes = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 99, '{"page": 2}'::jsonb) AS res`,
+    [r2, conn1],
+  )).rows[0].res;
+  if (staleRes.committed !== false || staleRes.reason !== 'stale_config_generation') {
+    throw new Error(`expected stale_config_generation, got ${JSON.stringify(staleRes)}`);
+  }
+
+  // Window 2 commits while Window 1 is still running: run commits, cursor does NOT advance
+  const gapRes = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"window": 2}'::jsonb) AS res`,
+    [r2, conn1],
+  )).rows[0].res;
+  if (gapRes.committed !== true || gapRes.cursor_advanced !== false || gapRes.reason !== 'earlier_incomplete_run') {
+    throw new Error(`expected earlier_incomplete_run, got ${JSON.stringify(gapRes)}`);
+  }
+  const connAfterGap = (await db.query(
+    `SELECT sync_status, sync_cursor FROM public.connectors WHERE id = $1`,
+    [conn1],
+  )).rows[0];
+  if (connAfterGap.sync_status === 'completed' || connAfterGap.sync_cursor !== null) {
+    throw new Error(`cursor/status advanced across gap: ${JSON.stringify(connAfterGap)}`);
+  }
+
+  // Window 1 commits: gap closes -> cursor advances through full contiguous prefix (Window 2!)
+  const closeRes = (await db.query(
+    `SELECT public.complete_connector_snapshot_run($1, '16575-org', $2, 1, '{"window": 1}'::jsonb) AS res`,
+    [r1, conn1],
+  )).rows[0].res;
+  if (closeRes.committed !== true || closeRes.cursor_advanced !== true) {
+    throw new Error(`expected cursor advance on gap close, got ${JSON.stringify(closeRes)}`);
+  }
+  const connAfterClose = (await db.query(
+    `SELECT sync_status, sync_cursor FROM public.connectors WHERE id = $1`,
+    [conn1],
+  )).rows[0];
+  if (connAfterClose.sync_status !== 'completed' || connAfterClose.sync_cursor?.window !== 2) {
+    throw new Error(`expected contiguous frontier cursor window=2, got ${JSON.stringify(connAfterClose)}`);
+  }
+
+  // 4. Tombstone survives connector deletion and reconnection under a new connector_id
+  await db.query(`
+    INSERT INTO public.connector_erasure_tombstones
+      (org_id, connector_id, logical_source_key, external_coordinate, reason)
+    VALUES ('16575-org', $1, 'synthetic_feed:acct_1', 'cust_erased_1', 'gdpr_erasure')
+  `, [conn1]);
+
+  await db.query(`DELETE FROM public.connectors WHERE id = $1`, [conn1]);
+
+  const surviving = (await db.query(`
+    SELECT connector_id, logical_source_key, external_coordinate
+      FROM public.connector_erasure_tombstones
+     WHERE org_id = '16575-org' AND logical_source_key = 'synthetic_feed:acct_1'
+  `)).rows;
+  if (surviving.length !== 1 || surviving[0].connector_id !== null || surviving[0].external_coordinate !== 'cust_erased_1') {
+    throw new Error(`tombstone did not survive connector delete cleanly: ${JSON.stringify(surviving)}`);
+  }
+
+  // Reconnect under new connector_id with same logical_source_key; duplicate tombstone still raises 23505
+  const conn2 = (await db.query(`
+    INSERT INTO public.connectors
+      (org_id, source_type, graph_id, admission_scope, config_generation, logical_source_key)
+    VALUES ('16575-org', 'synthetic_feed', 'graph-16575', 'org:default', 1, 'synthetic_feed:acct_1')
+    RETURNING id
+  `)).rows[0].id;
+  let dupCode = null;
+  try {
+    await db.query(`
+      INSERT INTO public.connector_erasure_tombstones
+        (org_id, connector_id, logical_source_key, external_coordinate)
+      VALUES ('16575-org', $1, 'synthetic_feed:acct_1', 'cust_erased_1')
+    `, [conn2]);
+  } catch (err) {
+    dupCode = err.code;
+  }
+  if (dupCode !== '23505') {
+    throw new Error(`expected 23505 on duplicate logical_source_key tombstone after reconnect, got ${dupCode}`);
+  }
+
+  await db.exec(`
+    DELETE FROM public.connector_erasure_tombstones WHERE org_id = '16575-org';
+    DELETE FROM public.connectors WHERE org_id = '16575-org';
+    DELETE FROM public.organizations WHERE id = '16575-org';
+  `);
+  console.log('✓ #16575: analytic-feed staging least-privilege grants, atomic RPC generation/prefix gating, and tombstone survival across disconnect/reconnect');
+} catch (e) {
+  console.error(`✗ #16575 ANALYTIC FEED STAGING DRILL FAILED:\n  ${e.message.split('\n').slice(0, 10).join('\n  ')}`);
+  process.exit(1);
+}
+
 console.log('✅ ALL MIGRATIONS + BOTH TEST SUITES + SPOT CHECKS PASSED');
 await db.close();

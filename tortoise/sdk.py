@@ -14718,6 +14718,32 @@ def _cache_fold_denial_scoped(fn):
     return _scoped
 
 
+#: #16575: per-call ContextVar sinks that observe every ``_emit_event`` outcome
+#: inside internal private write hooks (``_create_event``, ``_create_object``,
+#: ``_create_source``, ``_journal_entity_mutation``, ``_delete_entity``,
+#: ``_link_source_to_entity``) and public doors such as ``update_knowledge``
+#: WITHOUT changing any public ``TortoiseSDK`` method signature.
+_active_write_outcome_sinks: contextvars.ContextVar[
+    tuple[list | None, list | None] | None
+] = contextvars.ContextVar("_active_write_outcome_sinks", default=None)
+
+
+@contextlib.contextmanager
+def _write_outcome_scope(
+    write_sink: list | None = None,
+    record_sink: list | None = None,
+):
+    """Capture ``LiveWrite`` / ``RecordWrite`` outcomes emitted in this scope."""
+    if write_sink is None and record_sink is None:
+        yield
+        return
+    token = _active_write_outcome_sinks.set((write_sink, record_sink))
+    try:
+        yield
+    finally:
+        _active_write_outcome_sinks.reset(token)
+
+
 def _raise_cache_fold_quota_exceeded(denial) -> None:
     """Fail closed with ``QuotaExceededError`` reconstructed from *denial* (#13829/#16385).
 
@@ -22365,6 +22391,11 @@ class TortoiseSDK:
         # why `tenant=` is passed below (see its note).
         from . import live_write
 
+        _active_sinks = _active_write_outcome_sinks.get()
+        _scoped_ws = _active_sinks[0] if _active_sinks is not None else None
+        _scoped_rs = _active_sinks[1] if _active_sinks is not None else None
+        _effective_rs = record_sink if record_sink is not None else _scoped_rs
+
         write: Any | None = None
         try:
             # #9190: the append's return value IS the record's journal position;
@@ -22392,7 +22423,7 @@ class TortoiseSDK:
                 # SAME value to both halves, not to lean on the attribute.
                 event, log=log, fold=False,
                 tenant=self._record_tenant,
-                record_sink=record_sink,
+                record_sink=_effective_rs,
                 project=self._write_record_projection,
                 scope_label="sdk._emit_event")
         except Exception as exc:
@@ -22431,6 +22462,14 @@ class TortoiseSDK:
                 "LIVE-ONLY and will not survive a rebuild (#4240)",
                 type_, self._event_log_path, exc,
             )
+            _failed_lw = live_write.LiveWrite(
+                event=event, seq=None, appended=False, record=None,
+                folded=False, refusal="append_failed", unprojected=0,
+            )
+            if write_sink is not None:
+                write_sink.append(_failed_lw)
+            if _scoped_ws is not None and _scoped_ws is not write_sink:
+                _scoped_ws.append(_failed_lw)
             # #7951 review I3: the PER-CALL outcome. A caller gating a fold on
             # "committed?" must read THIS, not the shared counter above, whose
             # before/after delta can be moved by another thread's failure.
@@ -22444,6 +22483,11 @@ class TortoiseSDK:
         # ORDERED here.
         if write_sink is not None:
             write_sink.append(write)
+        if _scoped_ws is not None and _scoped_ws is not write_sink:
+            _scoped_ws.append(write)
+        if (_scoped_rs is not None and _scoped_rs is not _effective_rs
+                and write is not None):
+            _scoped_rs.append(write.record)
         # ⛔ THE PER-CALL COMMIT SIGNAL, FOR THE ARM THIS CALL ACTUALLY TOOK
         # (#14002 review cycle 7, blocking). The append arm is untouched: a line
         # was appended to the journal, so every pre-existing gate
@@ -67825,7 +67869,9 @@ class TortoiseSDK:
                                  state: dict | None = None,
                                  name: str | None = None,
                                  provenance: dict | None = None,
-                                 cache_tier: str | None = None) -> bool | None:
+                                 cache_tier: str | None = None,
+                                 _record_sink: list | None = None,
+                                 _write_sink: list | None = None) -> bool | None:
         # NOTE ON ``name``: RESERVED AND CURRENTLY UNREAD — and it is now
         # PERMANENTLY the wrong field for a rename, not merely an unused one.
         # #4769's producer half LANDED with #3590: a name-bearing write is
@@ -67960,7 +68006,12 @@ class TortoiseSDK:
         # a live door can treat it as the COMMIT POINT (see the docstring); the
         # `_emit_event` call itself, its payload and its best-effort failure
         # handling are unchanged.
-        return self._emit_event(_ENTITY_MUTATION_RECORD_TYPE, **record)
+        return self._emit_event(
+            _ENTITY_MUTATION_RECORD_TYPE,
+            record_sink=_record_sink,
+            write_sink=_write_sink,
+            **record,
+        )
 
     def _journal_turn_removal(self, turn_ids) -> dict[str, bool | None]:
         """#10017 R1 — the GRAPH-tier removal of captured turns, JOURNALED.
@@ -72056,7 +72107,9 @@ class TortoiseSDK:
         return self._get_entity(post_write_id)
 
     @_declares_apply_first_write_lane("_delete_entity")
-    def _delete_entity(self, id_val: str) -> bool:
+    def _delete_entity(self, id_val: str, *,
+                       _record_sink: list | None = None,
+                       _write_sink: list | None = None) -> bool:
         proj = self._get_proj()
         # NOTE (issue #327): deletion covers only canonical entity labels —
         # Session/APIKey/Org/Tag nodes are intentionally NOT deleted (legacy
@@ -72109,7 +72162,11 @@ class TortoiseSDK:
                 # instead of resurrecting it from the creation line. Ontology
                 # §5: delete hard-deletes, retract tombstones — `op:delete`
                 # replays `_delete_entity_by_id`, `op:retract` would tombstone.
-                self._journal_entity_mutation(label, journal_id, "delete")
+                self._journal_entity_mutation(
+                    label, journal_id, "delete",
+                    _record_sink=_record_sink,
+                    _write_sink=_write_sink,
+                )
         return bool(total)
 
     def _resolve_event_about_entities(
@@ -74536,7 +74593,9 @@ class TortoiseSDK:
             self.create_entity("subject", name, **_kw))
 
     def _create_object(self, name: str, objectKind: str | None = None,
-                      *, intent: str | None = None, **props) -> dict:
+                      *, intent: str | None = None,
+                      _record_sink: list | None = None,
+                      _write_sink: list | None = None, **props) -> dict:
         """Thin alias for create_entity(type='object') — epic #888 W2.
 
         #9964: the KIND decides the layer. ``create_object(name,
@@ -74566,11 +74625,14 @@ class TortoiseSDK:
         _kw = dict(props)  # the same relay-collision guard as create_subject
         if intent is not None:
             _kw["intent"] = intent
-        return self._flat_entity_result(
-            self.create_entity("object", name, **_kw))
+        with _write_outcome_scope(_write_sink, _record_sink):
+            return self._flat_entity_result(
+                self.create_entity("object", name, **_kw))
 
     def _create_event(self, name: str, eventKind: str, *, is_episodic: bool | None = None,
-                      _server_id: str | None = None, **props) -> dict:
+                      _server_id: str | None = None,
+                      _record_sink: list | None = None,
+                      _write_sink: list | None = None, **props) -> dict:
         """Create an Event node (alias for create_entity(type='event')).
 
         If aboutSubject, aboutObject, aboutPoint, or aboutDocument are provided
@@ -74601,10 +74663,11 @@ class TortoiseSDK:
                 "via props.")
         if is_episodic is not None:
             props["is_episodic"] = is_episodic  # server-managed (explicit param only)
-        return self._flat_entity_result(
-            self.create_entity("event", name,
-                               eventKind=eventKind, _server_id=_server_id,
-                               **props))
+        with _write_outcome_scope(_write_sink, _record_sink):
+            return self._flat_entity_result(
+                self.create_entity("event", name,
+                                   eventKind=eventKind, _server_id=_server_id,
+                                   **props))
 
 
     # ── Session Indexing (AgentSession) ─────────────────────────
@@ -77019,6 +77082,8 @@ class TortoiseSDK:
                       raw_state: str | None = None,
                       is_episodic: bool | None = None,
                       _merge_run_id: str | None = None,
+                      _record_sink: list | None = None,
+                      _write_sink: list | None = None,
                       **props) -> dict:
         """Create (or merge) a Source node (issue #398 Task 6).
 
@@ -77520,7 +77585,7 @@ class TortoiseSDK:
         # `src_<ulid>`s, and create duplicate `:Source` nodes + `public.source`
         # rows. `RLock` lets `_index_source_merge` hold the same lock around its
         # call here without deadlocking.
-        with _cache_fold_denial_scope() as _src_denial:
+        with _write_outcome_scope(_write_sink, _record_sink), _cache_fold_denial_scope() as _src_denial:
             with self._locked_source(url, registration=True) as source:
                 result = self._create_source_locked(
                     url,
@@ -79901,7 +79966,10 @@ class TortoiseSDK:
         )
         return [{**dict(row[0]), "direction": row[1]}
                 for row in r.result_set]
-    def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str, source_kind: str = "document") -> None:
+    def _link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str,
+                               source_kind: str = "document", *,
+                               _record_sink: list | None = None,
+                               _write_sink: list | None = None) -> None:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 
         Auto-creates the Source node if it doesn't exist (MERGE + ON CREATE SET)
@@ -79963,7 +80031,8 @@ class TortoiseSDK:
         # read-then-write decision here would be a race, and the value is only
         # honoured ON CREATE, so existence is not ours to predict.
         self._refuse_unapproved_kind("sourceKind", source_kind)
-        proj.link_source_to_entity(source_url, entity_id, entity_label, source_kind)
+        with _write_outcome_scope(_write_sink, _record_sink):
+            proj.link_source_to_entity(source_url, entity_id, entity_label, source_kind)
     def _ulid(self) -> str:
         from .ids import ulid as _ulid
         return _ulid()

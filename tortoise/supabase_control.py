@@ -3187,6 +3187,12 @@ def clear_github_credentials(cp, org_id: str) -> None:
 _CONNECTOR_PUBLIC_SELECT = [
     "id", "org_id", "source_type", "config", "sync_status",
     "sync_cursor", "last_sync_at", "last_error",
+    # #16575 (migration 20261217000001): provider-neutral analytic-feed columns.
+    # `graph_id` pins the target graph, `admission_scope` feeds the security
+    # binding, `config_generation` is the fencing token a stale sync worker is
+    # refused on, and `logical_source_key` stabilizes identity/tombstones across
+    # connector disconnect/reconnect. `credential_enc` stays OUT of this list.
+    "graph_id", "admission_scope", "config_generation", "logical_source_key",
     "created_at", "updated_at",
 ]
 # The background sync sweep is the ONE intentional reader of credential_enc —
@@ -3197,13 +3203,24 @@ _CONNECTOR_SYNC_SELECT = [*_CONNECTOR_PUBLIC_SELECT, "credential_enc"]
 
 def connector_create(cp, *, org_id: str, source_type: str,
                      config: dict | None = None,
-                     credential_enc: str | None = None) -> dict | None:
+                     credential_enc: str | None = None,
+                     graph_id: str | None = None,
+                     admission_scope: str = "org:default",
+                     config_generation: int = 1,
+                     logical_source_key: str = "") -> dict | None:
     """Create a connector row. Returns the row dict or None on failure.
 
     The POST echo is column-projected too: ``return=representation`` would
     otherwise hand back ``credential_enc`` (NULL at create — the OAuth seam
     sets it later) and re-expose the column this module keeps out of API
-    responses."""
+    responses.
+
+    ``config_generation`` is the fencing token analytic-feed sync workers write
+    with (#16575). It starts at 1 and every rotation-bearing write bumps it
+    (``config``, ``graph_id``, ``admission_scope``, ``logical_source_key``, and
+    credential rotation) so a stale worker cannot advance ``sync_cursor`` or
+    commit a run under an older configuration.
+    """
     rows = cp.query(
         "connectors",
         select=_CONNECTOR_PUBLIC_SELECT,
@@ -3213,6 +3230,10 @@ def connector_create(cp, *, org_id: str, source_type: str,
             "source_type": source_type,
             "config": config or {},
             "credential_enc": credential_enc,
+            "graph_id": graph_id,
+            "admission_scope": admission_scope,
+            "config_generation": config_generation,
+            "logical_source_key": logical_source_key,
         },
     )
     return rows[0] if rows else None
@@ -3269,30 +3290,48 @@ def connector_by_id(cp, org_id: str, connector_id: str) -> dict | None:
     return rows[0] if rows else None
 
 
+def _cp_rows(cp, table: str, **kwargs) -> list[dict]:
+    """Read/write control-plane rows through ``query_with_total`` (#16575)."""
+    rows, _total = cp.query_with_total(table, **kwargs)
+    return rows
+
+
+def connector_by_id_with_secret(cp, org_id: str, connector_id: str) -> dict | None:
+    """Read a single connector INCLUDING ``credential_enc``, org-scoped.
+
+    The one read shape a sync worker needs (it decrypts the credential to
+    authenticate upstream). Filters on ``org_id`` AND ``id`` because the
+    service-role key bypasses RLS, so the WHERE clause is the ONLY tenancy
+    boundary. Not reachable from an HTTP handler.
+    """
+    rows = _cp_rows(
+        cp,
+        "connectors",
+        select=_CONNECTOR_SYNC_SELECT,
+        filters=[("org_id", "eq", org_id), ("id", "eq", connector_id)],
+    )
+    return rows[0] if rows else None
+
+
 def connector_update(cp, org_id: str, connector_id: str, *,
                      config: dict | None = None,
                      credential_enc: str | None = None,
                      sync_status: str | None = None,
                      sync_cursor: dict | None = None,
                      last_sync_at: str | None = None,
-                     last_error: str | None = None) -> bool:
+                     last_error: str | None = None,
+                     graph_id: str | None = None,
+                     admission_scope: str | None = None,
+                     config_generation: int | None = None,
+                     logical_source_key: str | None = None,
+                     expected_config_generation: int | None = None) -> bool:
     """Update connector fields, scoped to its owning org.
 
     Returns True when a row in THIS org was updated and False when none
-    matched (foreign or absent id) — the API maps False to 404. Asking for
-    ``select=["id"]`` makes PostgREST answer ``return=representation``, which
-    is what makes the affected-row count observable; the real client and the
-    test fake both honour it.
-
-    An EMPTY body is not an error and cannot be distinguished from a miss by
-    the representation: PostgREST makes ZERO updates for an empty JSON object
-    and answers ``[]`` under ``return=representation`` regardless of whether
-    the filter matched (``spec/Feature/Query/UpdateSpec.hs``, "when patching
-    with an empty body" — ``PATCH /items?select=id`` + ``{}`` → ``[]``).
-    Inferring existence from that representation 404s the caller's own
-    connector, so existence is read FIRST here, exactly as
-    ``connector_delete`` does; the same org+id filter keeps the 404 for a
-    foreign id."""
+    matched (foreign or absent id, or mismatched ``expected_config_generation``).
+    Asking for ``select=["id"]`` makes PostgREST answer ``return=representation``,
+    which makes the affected-row count observable.
+    """
     body: dict = {}
     if config is not None:
         body["config"] = config
@@ -3306,17 +3345,30 @@ def connector_update(cp, org_id: str, connector_id: str, *,
         body["last_sync_at"] = last_sync_at
     if last_error is not None:
         body["last_error"] = last_error
+    if graph_id is not None:
+        body["graph_id"] = graph_id
+    if admission_scope is not None:
+        body["admission_scope"] = admission_scope
+    if config_generation is not None:
+        body["config_generation"] = config_generation
+    if logical_source_key is not None:
+        body["logical_source_key"] = logical_source_key
+    filters: list[tuple[str, str, object]] = [
+        ("org_id", "eq", org_id), ("id", "eq", connector_id),
+    ]
+    if expected_config_generation is not None:
+        filters.append(("config_generation", "eq", expected_config_generation))
     if not body:
         return bool(cp.query(
             "connectors",
             select=["id"],
-            filters=[("org_id", "eq", org_id), ("id", "eq", connector_id)],
+            filters=filters,
         ))
     rows = cp.query(
         "connectors",
         select=["id"],
         method="PATCH",
-        filters=[("org_id", "eq", org_id), ("id", "eq", connector_id)],
+        filters=filters,
         json_body=body,
     )
     return bool(rows)
@@ -3366,6 +3418,400 @@ def connector_list_by_sync_eligible(cp) -> list[dict]:
         filters=[("sync_status", "eq", "error")],
     )
     return rows
+
+
+# ── Analytic-feed staging (migration 20261217000001, #16575) ───────────────
+#
+# Shared Postgres staging bridge for provider-neutral analytic feeds. Strictly
+# UPSTREAM of ``live_write`` and NEVER a ``rebuild_all`` / ``rebuild_from_record``
+# authority: the authoritative copy of every reading is the record/journal.
+# Every helper here is org-scoped because the service-role key bypasses RLS.
+
+_SNAPSHOT_RUN_SELECT = [
+    "run_id", "org_id", "graph_id", "connector_id", "config_generation",
+    "provider", "period_start", "period_end", "observed_at",
+    "definition_version", "status", "watermark_cursor_snapshot",
+    "payload_hash", "created_at",
+]
+
+_SNAPSHOT_ROW_SELECT = [
+    "row_id", "run_id", "org_id", "connector_id", "provider",
+    "entity_kind", "external_coordinate", "effective_at",
+    "normalized_payload_jsonb", "expires_at", "created_at",
+]
+
+_TOMBSTONE_SELECT = [
+    "id", "org_id", "connector_id", "logical_source_key",
+    "external_coordinate", "reason", "erased_at",
+]
+
+_STAGING_PAGE_SIZE = 500
+
+
+def _keyset_iter_all(
+    cp,
+    table: str,
+    *,
+    id_col: str,
+    select: list[str],
+    base_filters: list[tuple[str, str, object]],
+    page_size: int = _STAGING_PAGE_SIZE,
+) -> list[dict]:
+    """Read EVERY matching row across keyset pages ordered by ``id_col`` ASC.
+
+    Avoids silent 1,000-row truncation on PostgREST endpoints when a connector
+    accumulates more than one page of snapshot runs, rows, or tombstones.
+    """
+    if page_size < 1:
+        raise ValueError(f"page_size must be >= 1, got {page_size!r}")
+    out: list[dict] = []
+    cursor: str | None = None
+    while True:
+        filters = list(base_filters)
+        if cursor is not None:
+            filters.append((id_col, "gt", cursor))
+        page = _cp_rows(
+            cp,
+            table,
+            select=select,
+            filters=filters,
+            order=f"{id_col}.asc",
+            limit=page_size,
+        )
+        if not page:
+            break
+        out.extend(page)
+        last_id = page[-1].get(id_col)
+        if last_id is None or len(page) < page_size:
+            break
+        cursor = str(last_id)
+    return out
+
+
+def snapshot_run_create(cp, *, org_id: str, graph_id: str, connector_id: str,
+                        config_generation: int, provider: str,
+                        period_start: str, period_end: str,
+                        payload_hash: str, observed_at: str | None = None,
+                        definition_version: str = "v1",
+                        watermark_cursor_snapshot: dict | None = None,
+                        status: str = "running") -> dict | None:
+    """Insert one snapshot run and return its row (or None on failure)."""
+    body: dict = {
+        "org_id": org_id,
+        "graph_id": graph_id,
+        "connector_id": connector_id,
+        "config_generation": config_generation,
+        "provider": provider,
+        "period_start": period_start,
+        "period_end": period_end,
+        "definition_version": definition_version,
+        "status": status,
+        "payload_hash": payload_hash,
+    }
+    if observed_at is not None:
+        body["observed_at"] = observed_at
+    if watermark_cursor_snapshot is not None:
+        body["watermark_cursor_snapshot"] = watermark_cursor_snapshot
+    rows = _cp_rows(
+        cp,
+        "connector_snapshot_runs",
+        select=_SNAPSHOT_RUN_SELECT,
+        method="POST",
+        json_body=body,
+    )
+    return rows[0] if rows else None
+
+
+def snapshot_run_by_id(cp, run_id: str, *, org_id: str) -> dict | None:
+    """Read one snapshot run, scoped to its org."""
+    rows = _cp_rows(
+        cp,
+        "connector_snapshot_runs",
+        select=_SNAPSHOT_RUN_SELECT,
+        filters=[("run_id", "eq", run_id), ("org_id", "eq", org_id)],
+    )
+    return rows[0] if rows else None
+
+
+def snapshot_run_update(cp, run_id: str, *, org_id: str, **fields) -> bool:
+    """Update a snapshot run's own fields, scoped to its org."""
+    body = {k: v for k, v in fields.items() if v is not None}
+    filters: list[tuple[str, str, object]] = [
+        ("run_id", "eq", run_id), ("org_id", "eq", org_id),
+    ]
+    if not body:
+        return bool(_cp_rows(
+            cp, "connector_snapshot_runs", select=["run_id"], filters=filters))
+    return bool(_cp_rows(
+        cp,
+        "connector_snapshot_runs",
+        select=["run_id"],
+        method="PATCH",
+        filters=filters,
+        json_body=body,
+    ))
+
+
+def snapshot_runs_list(cp, *, org_id: str, connector_id: str,
+                       limit: int = 20) -> list[dict]:
+    """The most recent snapshot runs for one connector, newest first."""
+    return _cp_rows(
+        cp,
+        "connector_snapshot_runs",
+        select=_SNAPSHOT_RUN_SELECT,
+        filters=[("org_id", "eq", org_id),
+                 ("connector_id", "eq", connector_id)],
+        order="observed_at.desc",
+        limit=limit,
+    )
+
+
+def snapshot_runs_iter_all(cp, *, org_id: str, connector_id: str,
+                           page_size: int = _STAGING_PAGE_SIZE) -> list[dict]:
+    """Read EVERY snapshot run for one connector across keyset pages."""
+    return _keyset_iter_all(
+        cp,
+        "connector_snapshot_runs",
+        id_col="run_id",
+        select=_SNAPSHOT_RUN_SELECT,
+        base_filters=[("org_id", "eq", org_id),
+                      ("connector_id", "eq", connector_id)],
+        page_size=page_size,
+    )
+
+
+def snapshot_run_complete(cp, *, run_id: str, org_id: str, connector_id: str,
+                          expected_config_generation: int,
+                          new_cursor: dict | None = None) -> dict:
+    """Atomically commit a snapshot run and advance the connector cursor via RPC.
+
+    Calls ``public.complete_connector_snapshot_run`` which verifies
+    ``config_generation`` AND ensures no earlier incomplete window blocks
+    advancing ``connectors.sync_cursor`` / ``sync_status``.
+    """
+    result = cp.rpc_value(
+        "complete_connector_snapshot_run",
+        {
+            "p_run_id": run_id,
+            "p_org_id": org_id,
+            "p_connector_id": connector_id,
+            "p_expected_config_generation": expected_config_generation,
+            "p_new_cursor": new_cursor,
+        },
+    )
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "complete_connector_snapshot_run returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def snapshot_row_insert(cp, *, run_id: str, org_id: str, connector_id: str,
+                        provider: str, entity_kind: str,
+                        external_coordinate: str, effective_at: str,
+                        normalized_payload_jsonb: dict | None = None,
+                        expires_at: str | None = None) -> dict | None:
+    """Insert one PII-minimized staging row and return it."""
+    body: dict = {
+        "run_id": run_id,
+        "org_id": org_id,
+        "connector_id": connector_id,
+        "provider": provider,
+        "entity_kind": entity_kind,
+        "external_coordinate": external_coordinate,
+        "effective_at": effective_at,
+        "normalized_payload_jsonb": normalized_payload_jsonb or {},
+    }
+    if expires_at is not None:
+        body["expires_at"] = expires_at
+    rows = _cp_rows(
+        cp,
+        "connector_snapshot_rows",
+        select=_SNAPSHOT_ROW_SELECT,
+        method="POST",
+        json_body=body,
+    )
+    return rows[0] if rows else None
+
+
+def snapshot_rows_by_coordinate(cp, *, org_id: str, connector_id: str,
+                                external_coordinate: str,
+                                page_size: int = _STAGING_PAGE_SIZE) -> list[dict]:
+    """Every staging row for one external coordinate in one connector (paged)."""
+    return _keyset_iter_all(
+        cp,
+        "connector_snapshot_rows",
+        id_col="row_id",
+        select=_SNAPSHOT_ROW_SELECT,
+        base_filters=[
+            ("org_id", "eq", org_id),
+            ("connector_id", "eq", connector_id),
+            ("external_coordinate", "eq", external_coordinate),
+        ],
+        page_size=page_size,
+    )
+
+
+def snapshot_rows_delete_by_coordinate(cp, *, org_id: str, connector_id: str,
+                                       external_coordinate: str,
+                                       page_size: int = _STAGING_PAGE_SIZE) -> int:
+    """Delete an org's staging rows for one coordinate across ALL pages."""
+    filters: list[tuple[str, str, object]] = [
+        ("org_id", "eq", org_id),
+        ("connector_id", "eq", connector_id),
+        ("external_coordinate", "eq", external_coordinate),
+    ]
+    matched = _keyset_iter_all(
+        cp,
+        "connector_snapshot_rows",
+        id_col="row_id",
+        select=["row_id"],
+        base_filters=filters,
+        page_size=page_size,
+    )
+    if not matched:
+        return 0
+    _cp_rows(cp, "connector_snapshot_rows", method="DELETE", filters=filters)
+    return len(matched)
+
+
+def erasure_tombstones_for_connector(
+    cp, *, org_id: str, connector_id: str | None = None,
+    logical_source_key: str | None = None,
+    page_size: int = _STAGING_PAGE_SIZE,
+) -> list[dict]:
+    """Every durable erasure marker for a logical source / connector (paged).
+
+    Queries by ``logical_source_key`` (so tombstones survive connector
+    disconnect/reconnect under a new ``connector_id``) and merges any rows
+    matched by ``connector_id``.
+    """
+    effective_key = logical_source_key
+    if not effective_key and connector_id:
+        conn = connector_by_id(cp, org_id, connector_id)
+        if conn and conn.get("logical_source_key"):
+            effective_key = str(conn["logical_source_key"])
+    by_id: dict[str, dict] = {}
+    if effective_key:
+        for row in _keyset_iter_all(
+            cp,
+            "connector_erasure_tombstones",
+            id_col="id",
+            select=_TOMBSTONE_SELECT,
+            base_filters=[
+                ("org_id", "eq", org_id),
+                ("logical_source_key", "eq", effective_key),
+            ],
+            page_size=page_size,
+        ):
+            by_id[str(row.get("id") or row.get("external_coordinate"))] = row
+    if connector_id:
+        for row in _keyset_iter_all(
+            cp,
+            "connector_erasure_tombstones",
+            id_col="id",
+            select=_TOMBSTONE_SELECT,
+            base_filters=[
+                ("org_id", "eq", org_id),
+                ("connector_id", "eq", connector_id),
+            ],
+            page_size=page_size,
+        ):
+            by_id[str(row.get("id") or row.get("external_coordinate"))] = row
+    return list(by_id.values())
+
+
+def erasure_tombstone_exists(
+    cp, *, org_id: str, external_coordinate: str,
+    connector_id: str | None = None,
+    logical_source_key: str | None = None,
+) -> bool:
+    """Point lookup: is ``external_coordinate`` tombstoned for this source?"""
+    if not external_coordinate:
+        return False
+    effective_key = logical_source_key
+    if not effective_key and connector_id:
+        conn = connector_by_id(cp, org_id, connector_id)
+        if conn and conn.get("logical_source_key"):
+            effective_key = str(conn["logical_source_key"])
+    if effective_key:
+        rows = _cp_rows(
+            cp,
+            "connector_erasure_tombstones",
+            select=["id"],
+            filters=[
+                ("org_id", "eq", org_id),
+                ("logical_source_key", "eq", effective_key),
+                ("external_coordinate", "eq", external_coordinate),
+            ],
+            limit=1,
+        )
+        if rows:
+            return True
+    if connector_id:
+        rows = _cp_rows(
+            cp,
+            "connector_erasure_tombstones",
+            select=["id"],
+            filters=[
+                ("org_id", "eq", org_id),
+                ("connector_id", "eq", connector_id),
+                ("external_coordinate", "eq", external_coordinate),
+            ],
+            limit=1,
+        )
+        if rows:
+            return True
+    return False
+
+
+def _is_duplicate_key_conflict(exc: BaseException) -> bool:
+    """Was this refusal a UNIQUE violation (PG ``23505`` → PostgREST 409)?
+
+    ONLY ``23505`` is a duplicate. A bare HTTP 409 without ``23505`` (such as
+    ``23503`` foreign-key violation) is UNKNOWN and must propagate so an
+    erasure never reports success without a durable tombstone.
+    """
+    if getattr(exc, "pg_code", None) == "23505":
+        return True
+    text = str(exc).lower()
+    return "23505" in text or "duplicate key value" in text
+
+
+def erasure_tombstone_add(cp, *, org_id: str, external_coordinate: str,
+                          logical_source_key: str,
+                          connector_id: str | None = None,
+                          reason: str = "gdpr_erasure") -> bool:
+    """Record a durable erasure marker. Idempotent on ``23505``; True when new.
+
+    Keyed uniquely on ``(org_id, logical_source_key, external_coordinate)`` so
+    tombstones survive connector deletion and reconnection under a new
+    ``connector_id``. Only ``23505`` is treated as already recorded; ``23503``
+    (foreign-key violation) and all other errors propagate.
+    """
+    if not isinstance(logical_source_key, str) or not logical_source_key.strip():
+        raise ValueError(
+            "erasure_tombstone_add requires a non-empty logical_source_key")
+    body: dict = {
+        "org_id": org_id,
+        "logical_source_key": logical_source_key.strip(),
+        "external_coordinate": external_coordinate,
+        "reason": reason,
+    }
+    if connector_id is not None:
+        body["connector_id"] = connector_id
+    try:
+        _cp_rows(
+            cp,
+            "connector_erasure_tombstones",
+            method="POST",
+            json_body=body,
+        )
+    except RuntimeError as exc:
+        if _is_duplicate_key_conflict(exc):
+            return False
+        raise
+    return True
 
 
 # ── Org deletion cascade (E2E-6-D, issue #302 security baseline) ──────────

@@ -1,0 +1,2122 @@
+"""Shared provider-neutral analytic-feed engine: registration, staging,
+fenced commit, reading projection, and five-surface erasure (#16575).
+
+Provider-neutral base contract for analytic connectors:
+
+* Runtime provider registry (:func:`register_analytic_provider`,
+  :func:`registered_analytic_providers`, :func:`get_analytic_provider`,
+  :func:`unregister_analytic_provider`, :func:`temporary_analytic_provider`,
+  :func:`mount_analytic_routers`) — no provider names or optional provider
+  imports live here.
+* :class:`AnalyticFeedStore` — PII-minimized Postgres staging in
+  ``connector_snapshot_runs`` / ``connector_snapshot_rows``, whole-batch raw-PII
+  refusal, durable ``logical_source_key`` erasure tombstones, and atomic fenced
+  commits via ``complete_connector_snapshot_run`` RPC.
+* :func:`project_indicator_reading` and :class:`AnalyticFeedConnector` —
+  idempotent single-value ``:Event`` readings about an indicator ``:Object``
+  with ``:Source`` provenance, Ontology §3.2 append-and-retire (ZERO
+  ``aboutEvent`` links between Events), and verified record write outcomes.
+* :func:`erase_customer_pii` — five-surface, non-resurrecting erasure with
+  pre-mutation scope validation, tombstone-first durability across connector
+  disconnect/reconnect, keyset pagination past 1,000 rows/runs, and verified
+  journaled graph deletion.
+"""
+from __future__ import annotations
+
+import contextlib
+import logging
+import math
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+from tortoise import supabase_control as sc
+from tortoise.exceptions import WriteNotLandedError
+from tortoise.live import TERMINAL_EXCLUDED_STATUSES
+from tortoise.money import PAYLOAD_MAX_DEPTH, refuse_malformed_money
+from tortoise.percent import refuse_malformed_percent
+from tortoise.quantity import (
+    QUANTITY_EXPONENT,
+    QUANTITY_MINOR,
+    refuse_malformed_quantity,
+)
+from tortoise.record_writer import RecordWriteOutcome
+from tortoise.source_credibility import (
+    SOURCE_KIND_DEFAULTS as _SOURCE_KINDS,
+)
+from tortoise.source_credibility import (
+    register_source_kind_default as _register_source_kind_default,
+)
+
+__all__ = [
+    "ERASED_MARKER",
+    "FORBIDDEN_PII_KEYS",
+    "AnalyticFeedConnector",
+    "AnalyticFeedStore",
+    "AnalyticReading",
+    "AnalyticSnapshotRow",
+    "ErasureReport",
+    "IncompleteFeedProjectionError",
+    "PiiInSnapshotError",
+    "ReadingSpec",
+    "SnapshotKey",
+    "SnapshotRowRecord",
+    "SnapshotRunSpec",
+    "StaleConfigGenerationError",
+    "assert_coordinate_admitted",
+    "erase_customer_pii",
+    "get_analytic_provider",
+    "is_coordinate_tombstoned",
+    "list_snapshot_runs",
+    "mount_analytic_routers",
+    "project_indicator_reading",
+    "reconcile_erased_after_rebuild",
+    "register_analytic_provider",
+    "registered_analytic_providers",
+    "temporary_analytic_provider",
+    "unregister_analytic_provider",
+]
+
+_logger = logging.getLogger(__name__)
+
+#: Provider slug syntax matching migration 20261217000001.
+_PROVIDER_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
+
+#: Marker written where an erased token used to be in cursors/watermarks/errors.
+ERASED_MARKER = "[ERASED]"
+
+#: Canonical normalized raw-PII keys refused at any depth in staging payloads,
+#: coordinates, and cursors.
+FORBIDDEN_PII_KEYS: frozenset[str] = frozenset({
+    "address",
+    "shipping",
+    "customer_address",
+    "customer_shipping",
+    "customer_phone",
+    "billing_address",
+    "phone",
+    "email",
+    "customer_email",
+    "card",
+    "card_number",
+    "raw_webhook",
+    "invoice_pdf",
+})
+
+#: Keys that ``value_props`` on a reading may NEVER override.
+_RESERVED_READING_KEYS: frozenset[str] = frozenset({
+    "id",
+    "eventId",
+    "snapshotCoordinate",
+    "originKey",
+    "startedAt",
+    "periodStart",
+    "periodEnd",
+    "observedAt",
+    "definitionVersion",
+    "admissionScope",
+    "snapshotRunId",
+    "revision",
+    "payloadHash",
+    "status",
+    "supersededBy",
+    "supersedesEventId",
+    "externalCoordinate",
+    "aboutObject",
+    "aboutEvent",
+    "sourceUrl",
+    "sourceKind",
+})
+
+_CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
+_CAMEL_BOUNDARY_2 = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_NON_ALNUM_SEP = re.compile(r"[\s\-]+")
+
+_EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_DATE_SHAPE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
+)
+_PHONE_SHAPE = re.compile(r"^\+?[(\d][\d\s().\-]{5,}$")
+
+
+class StaleConfigGenerationError(RuntimeError):
+    """A worker acting on an old ``connectors.config_generation`` was refused."""
+
+
+class PiiInSnapshotError(ValueError):
+    """A snapshot row, coordinate, or cursor carried raw PII and was refused."""
+
+
+class IncompleteFeedProjectionError(WriteNotLandedError):
+    """A reading projection or erasure write did not land in the durable store.
+
+    Subclasses :class:`tortoise.exceptions.WriteNotLandedError` so callers
+    handling either class observe refused or unapplied record writes before any
+    predecessor retirement or cursor commit can proceed.
+    """
+
+
+# ── value objects ───────────────────────────────────────────────────────────
+
+def _validate_reading_value_props(value_props: Mapping[str, Any]) -> None:
+    """Enforce a single unambiguous value shape and protect reserved props."""
+    if not isinstance(value_props, Mapping):
+        raise ValueError(
+            f"value_props must be a mapping, got {type(value_props).__name__}")
+    reserved = sorted(_RESERVED_READING_KEYS & {str(k) for k in value_props})
+    if reserved:
+        raise ValueError(
+            f"value_props cannot override reserved reading keys: {reserved}")
+
+    has_scalar = "value" in value_props and value_props["value"] is not None
+    has_quantity = any(
+        k in value_props and value_props[k] is not None
+        for k in (QUANTITY_MINOR, QUANTITY_EXPONENT)
+    )
+    has_money = any(
+        k in value_props and value_props[k] is not None
+        for k in ("amountMinor", "currency", "minorUnitExponent")
+    )
+    has_percent = (
+        "basisPoints" in value_props and value_props["basisPoints"] is not None
+    )
+
+    active = [
+        name for name, present in (
+            ("scalar", has_scalar),
+            ("quantity", has_quantity),
+            ("money", has_money),
+            ("percent", has_percent),
+        ) if present
+    ]
+    if not active:
+        raise ValueError(
+            "value_props must carry exactly one value shape "
+            "(quantity, money, percent, or scalar 'value')")
+    if len(active) > 1:
+        raise ValueError(
+            f"value_props carries conflicting value shapes {active} — "
+            "a reading must declare a single unambiguous value")
+
+    if has_quantity:
+        refuse_malformed_quantity(value_props, door="analytic_feed")
+    elif has_money:
+        refuse_malformed_money(value_props, door="analytic_feed")
+    elif has_percent:
+        refuse_malformed_percent(value_props, door="analytic_feed")
+    elif has_scalar:
+        val = value_props["value"]
+        if isinstance(val, bool) or not isinstance(val, (int, float, Decimal)):
+            raise ValueError(
+                f"scalar reading value must be a finite number, got {val!r}")
+        if isinstance(val, Decimal):
+            if not val.is_finite():
+                raise ValueError(f"scalar reading value must be finite, got {val!r}")
+        elif not math.isfinite(float(val)):
+            raise ValueError(f"scalar reading value must be finite, got {val!r}")
+
+
+@dataclass(frozen=True)
+class SnapshotRunSpec:
+    """Everything one staged snapshot run records."""
+
+    org_id: str
+    graph_id: str
+    connector_id: str
+    config_generation: int
+    provider: str
+    period_start: str
+    period_end: str
+    payload_hash: str
+    observed_at: str | None = None
+    definition_version: str = "v1"
+    watermark_cursor_snapshot: dict | None = None
+
+
+@dataclass(frozen=True)
+class SnapshotRowRecord:
+    """One PII-minimized staging row."""
+
+    entity_kind: str
+    external_coordinate: str
+    effective_at: str
+    normalized_payload: Mapping[str, Any] = field(default_factory=dict)
+    expires_at: str | None = None
+
+
+@dataclass(frozen=True)
+class AnalyticSnapshotRow:
+    """Provider-facing spelling of a staging row (convertible to a record)."""
+
+    entity_kind: str
+    external_coordinate: str
+    effective_at: str
+    normalized_payload: Mapping[str, Any] = field(default_factory=dict)
+    expires_at: str | None = None
+
+    def as_record(self) -> SnapshotRowRecord:
+        return SnapshotRowRecord(
+            entity_kind=self.entity_kind,
+            external_coordinate=self.external_coordinate,
+            effective_at=self.effective_at,
+            normalized_payload=self.normalized_payload,
+            expires_at=self.expires_at,
+        )
+
+
+@dataclass(frozen=True)
+class ReadingSpec:
+    """One single-value indicator reading to project.
+
+    ``origin_key`` is the idempotency identity: the same logical observation
+    twice is the same reading, so retries or credential rotations emit nothing
+    new.
+    """
+
+    indicator_slug: str
+    indicator_name: str
+    value_props: Mapping[str, Any]
+    started_at: str
+    period_start: str
+    period_end: str
+    definition_version: str
+    source_url: str
+    source_kind: str
+    origin_key: str
+    admission_scope: str = "org:default"
+    external_coordinate: str | None = None
+    connector_id: str | None = None
+    logical_source_key: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_reading_value_props(self.value_props)
+
+
+@dataclass(frozen=True)
+class SnapshotKey:
+    """Logical identity of one metric within one window and definition version.
+
+    ``config_generation`` is optional fencing metadata ONLY and is deliberately
+    EXCLUDED from :meth:`coordinate`: rotating credentials bumps
+    ``config_generation`` without changing the logical observation, so a
+    rotation must NEVER duplicate a live reading or inflate dwell count.
+    Changing ``definition_version`` DOES produce a distinct coordinate so a new
+    metric definition starts a distinct series.
+    """
+
+    connector_id: str
+    metric_key: str
+    window_start: str
+    window_end: str
+    definition_version: str = "v1"
+    logical_source_key: str | None = None
+    config_generation: int | None = None
+
+    def logical_binding(self) -> str:
+        return self.logical_source_key or self.connector_id
+
+    def coordinate(self) -> str:
+        return (
+            f"{self.logical_binding()}:{self.metric_key}:"
+            f"{self.definition_version}:{self.window_start}:{self.window_end}"
+        )
+
+    def event_id(self, revision: int = 1) -> str:
+        return f"{self.coordinate()}:rev{revision}"
+
+
+@dataclass(frozen=True)
+class AnalyticReading:
+    """One provider observation, ready to be projected as an ``:Event``."""
+
+    snapshot_key: SnapshotKey
+    indicator_slug: str
+    indicator_name: str
+    value_props: Mapping[str, Any]
+    started_at: str
+    window_start: str
+    window_end: str
+    observed_at: str
+    definition_version: str
+    source_kind: str
+    source_uri: str
+    payload_hash: str
+    admission_scope: str = "org:default"
+    external_coordinate: str | None = None
+    value_kind: str = "quantity"
+    numeric_value: float | None = None
+    unit: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_reading_value_props(self.value_props)
+        if self.numeric_value is not None and (
+            isinstance(self.numeric_value, bool)
+            or not math.isfinite(float(self.numeric_value))
+        ):
+            raise ValueError(
+                f"numeric_value must be finite when supplied, got "
+                f"{self.numeric_value!r}")
+        if self.snapshot_key.definition_version != self.definition_version:
+            object.__setattr__(
+                self,
+                "snapshot_key",
+                replace(self.snapshot_key,
+                        definition_version=self.definition_version),
+            )
+
+
+@dataclass
+class ErasureReport:
+    """What one five-surface erasure actually performed."""
+
+    external_coordinate: str
+    logical_source_key: str = ""
+    snapshot_rows_deleted: int = 0
+    tombstone_recorded: bool = False
+    runs_scrubbed: int = 0
+    graph_entities_deleted: int = 0
+    cursor_scrubbed: bool = False
+    error_scrubbed: bool = False
+    dead_letter_scrubbed: int = 0
+    vector_purged: bool = False
+    record_redacted: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "external_coordinate": self.external_coordinate,
+            "logical_source_key": self.logical_source_key,
+            "snapshot_rows_deleted": self.snapshot_rows_deleted,
+            "tombstone_recorded": self.tombstone_recorded,
+            "runs_scrubbed": self.runs_scrubbed,
+            "graph_entities_deleted": self.graph_entities_deleted,
+            "cursor_scrubbed": self.cursor_scrubbed,
+            "error_scrubbed": self.error_scrubbed,
+            "dead_letter_scrubbed": self.dead_letter_scrubbed,
+            "vector_purged": self.vector_purged,
+            "record_redacted": self.record_redacted,
+        }
+
+
+# ── runtime provider registry (zero provider-specific names) ───────────────
+
+_PROVIDERS: dict[str, dict[str, Any]] = {}
+_MOUNTED_STATE_ATTR = "analytic_router_prefixes"
+
+
+def _validate_provider_slug(source_type: Any) -> str:
+    if not isinstance(source_type, str) or not _PROVIDER_SLUG_RE.fullmatch(source_type):
+        raise ValueError(
+            f"invalid analytic provider source_type {source_type!r} — "
+            "must match ^[a-z][a-z0-9_]{1,63}$")
+    return source_type
+
+
+def register_analytic_provider(
+    source_type: str,
+    *,
+    connector_cls: type | None = None,
+    router_factory: Callable[[], Any] | None = None,
+    source_kinds: Iterable[str] = (),
+    supports_oauth: bool = False,
+    oauth_handler: Callable[..., Any] | None = None,
+) -> None:
+    """Register one analytic provider at runtime.
+
+    Refuses invalid slugs and duplicate registrations (never silently overwrites).
+    Registers any declared ``source_kinds`` as neutral defaults in
+    :mod:`tortoise.source_credibility`.
+    """
+    slug = _validate_provider_slug(source_type)
+    if slug in _PROVIDERS:
+        raise ValueError(
+            f"analytic provider {slug!r} is already registered — refusing "
+            "duplicate registration rather than silently overwriting it")
+    if isinstance(source_kinds, str):
+        raise ValueError(
+            "source_kinds must be an iterable of kind strings, not a bare str")
+
+    validated_kinds: list[str] = []
+    for kind in source_kinds:
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError(
+                f"invalid source_kind {kind!r} for provider {slug!r} — "
+                "must be a non-empty string")
+        clean = kind.strip()
+        validated_kinds.append(clean)
+
+    added_kinds: list[str] = []
+    for kind in validated_kinds:
+        if kind not in _SOURCE_KINDS:
+            added_kinds.append(kind)
+            _register_source_kind_default(kind, None)
+
+    _PROVIDERS[slug] = {
+        "source_type": slug,
+        "connector_cls": connector_cls,
+        "router_factory": router_factory,
+        "source_kinds": tuple(validated_kinds),
+        "supports_oauth": bool(supports_oauth),
+        "oauth_handler": oauth_handler,
+        "_added_source_kinds": tuple(added_kinds),
+    }
+
+
+def registered_analytic_providers() -> frozenset[str]:
+    """The frozenset of currently registered analytic provider slugs."""
+    return frozenset(_PROVIDERS)
+
+
+def get_analytic_provider(source_type: str) -> dict[str, Any] | None:
+    """Read a shallow copy of one registered provider descriptor, or ``None``."""
+    entry = _PROVIDERS.get(source_type)
+    if entry is None:
+        return None
+    return {k: v for k, v in entry.items() if not k.startswith("_")}
+
+
+def unregister_analytic_provider(source_type: str) -> bool:
+    """Remove a registered analytic provider and any source kinds it added."""
+    entry = _PROVIDERS.pop(source_type, None)
+    if entry is None:
+        return False
+    still_claimed = {
+        kind
+        for other in _PROVIDERS.values()
+        for kind in other.get("source_kinds", ())
+    }
+    for kind in entry.get("_added_source_kinds", ()):
+        if kind not in still_claimed:
+            _SOURCE_KINDS.pop(kind, None)
+    return True
+
+
+@contextlib.contextmanager
+def temporary_analytic_provider(
+    source_type: str,
+    *,
+    connector_cls: type | None = None,
+    router_factory: Callable[[], Any] | None = None,
+    source_kinds: Iterable[str] = (),
+    supports_oauth: bool = False,
+    oauth_handler: Callable[..., Any] | None = None,
+) -> Iterator[str]:
+    """Context manager registering an analytic provider for isolated tests."""
+    register_analytic_provider(
+        source_type,
+        connector_cls=connector_cls,
+        router_factory=router_factory,
+        source_kinds=source_kinds,
+        supports_oauth=supports_oauth,
+        oauth_handler=oauth_handler,
+    )
+    try:
+        yield source_type
+    finally:
+        unregister_analytic_provider(source_type)
+
+
+def _route_signatures(routes: Iterable[Any], *, prefix: str = "") -> list[tuple[str, str]]:
+    """Extract normalized ``(METHOD, path)`` pairs from Starlette/FastAPI routes."""
+    sigs: list[tuple[str, str]] = []
+    clean_prefix = prefix.rstrip("/")
+    for route in routes:
+        path = getattr(route, "path", None)
+        methods = getattr(route, "methods", None)
+        if not isinstance(path, str) or not methods:
+            continue
+        if clean_prefix:
+            full_path = (
+                f"{clean_prefix}{path}" if path.startswith("/")
+                else (f"{clean_prefix}/{path}" if path else clean_prefix)
+            )
+        else:
+            full_path = path
+        if len(full_path) > 1:
+            full_path = full_path.rstrip("/")
+        for method in sorted(methods):
+            sigs.append((str(method).upper(), full_path))
+    return sigs
+
+
+def mount_analytic_routers(app: Any) -> list[str]:
+    """Mount registered analytic-feed routers onto ``app`` idempotently.
+
+    State is scoped strictly to ``app.state`` (never shared across separate
+    ``FastAPI()`` instances). Raises :class:`ValueError` on any duplicate
+    ``(method, path)`` collision BEFORE or AFTER ``include_router``.
+    """
+    mounted: set[str] = set(getattr(app.state, _MOUNTED_STATE_ATTR, None) or ())
+    existing_sigs = set(_route_signatures(getattr(app, "routes", ())))
+
+    for source_type, provider in list(_PROVIDERS.items()):
+        router_factory = provider.get("router_factory")
+        if router_factory is None:
+            continue
+        prefix = f"/v1/connectors/{source_type}"
+        if prefix in mounted:
+            continue
+        router = router_factory()
+        if router is None:
+            continue
+
+        candidate_sigs = _route_signatures(getattr(router, "routes", ()), prefix=prefix)
+        seen_in_router: set[tuple[str, str]] = set()
+        internal_dups: set[tuple[str, str]] = set()
+        for sig in candidate_sigs:
+            if sig in seen_in_router:
+                internal_dups.add(sig)
+            seen_in_router.add(sig)
+        collisions = internal_dups | (existing_sigs & seen_in_router)
+        if collisions:
+            raise ValueError(
+                f"duplicate (method, path) route collision mounting analytic "
+                f"provider {source_type!r}: {sorted(collisions)}")
+
+        app.include_router(router, prefix=prefix)
+
+        post_sigs = _route_signatures(getattr(app, "routes", ()))
+        seen_post: set[tuple[str, str]] = set()
+        post_dups: set[tuple[str, str]] = set()
+        for sig in post_sigs:
+            if sig in seen_post:
+                post_dups.add(sig)
+            seen_post.add(sig)
+        if post_dups:
+            raise ValueError(
+                f"duplicate (method, path) route collision detected after "
+                f"mounting analytic provider {source_type!r}: {sorted(post_dups)}")
+
+        existing_sigs = seen_post
+        mounted.add(prefix)
+        _logger.info("mounted analytic-feed router at %s", prefix)
+
+    setattr(app.state, _MOUNTED_STATE_ATTR, mounted)
+    return sorted(mounted)
+
+
+def list_snapshot_runs(cp: Any, *, org_id: str, connector_id: str,
+                       limit: int = 20) -> list[dict]:
+    """Recent snapshot runs for one connector (staging is a read surface)."""
+    return sc.snapshot_runs_list(cp, org_id=org_id, connector_id=connector_id,
+                                 limit=limit)
+
+
+# ── PII refusal (whole-batch payloads, coordinates, cursors) ────────────────
+
+def _normalize_pii_key(key: Any) -> str:
+    text = str(key).strip()
+    text = _CAMEL_BOUNDARY_2.sub(r"\1_\2", text)
+    text = _CAMEL_BOUNDARY_1.sub(r"\1_\2", text)
+    text = _NON_ALNUM_SEP.sub("_", text)
+    return re.sub(r"_+", "_", text).lower().strip("_")
+
+
+def _as_row_record(row: SnapshotRowRecord | AnalyticSnapshotRow) -> SnapshotRowRecord:
+    if isinstance(row, AnalyticSnapshotRow):
+        return row.as_record()
+    if isinstance(row, SnapshotRowRecord):
+        return row
+    raise TypeError(
+        "a snapshot row must be SnapshotRowRecord or AnalyticSnapshotRow, got "
+        f"{type(row).__name__}")
+
+
+def _refuse_person_coordinate(coordinate: str) -> None:
+    """Refuse a coordinate whose value (or segment) is an email or phone."""
+    text = str(coordinate).strip()
+    candidates = [text]
+    if ":" in text:
+        candidates.extend(seg.strip() for seg in text.split(":") if seg.strip())
+
+    for cand in candidates:
+        if _EMAIL_SHAPE.match(cand):
+            raise PiiInSnapshotError(
+                f"snapshot row coordinate {coordinate!r} carries an EMAIL ADDRESS, "
+                "not an opaque provider id — staging tables are PII-minimized by "
+                "design; key the row on an opaque id or salted hash instead")
+    if _DATE_SHAPE.match(text):
+        return
+    for cand in candidates:
+        if _DATE_SHAPE.match(cand):
+            continue
+        if _PHONE_SHAPE.match(cand):
+            digits = sum(1 for ch in cand if ch.isdigit())
+            written = cand.startswith("+") or any(ch in cand for ch in " -()")
+            if digits >= 7 and (written or digits >= 10):
+                raise PiiInSnapshotError(
+                    f"snapshot row coordinate {coordinate!r} carries a PHONE "
+                    "NUMBER, not an opaque provider id — staging tables are "
+                    "PII-minimized by design; key the row on an opaque id instead")
+
+
+def _refuse_forbidden_pii_tree(payload: Any, *, label: str) -> None:
+    """Refuse forbidden raw-PII keys at any depth in a mapping/sequence tree."""
+    seen: set[int] = set()
+    stack: list[tuple[object, int]] = [(payload, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > PAYLOAD_MAX_DEPTH:
+            raise PiiInSnapshotError(
+                f"{label} nests deeper than {PAYLOAD_MAX_DEPTH} levels — "
+                "refused rather than stored unchecked")
+        if isinstance(node, (Mapping, list, tuple)):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+        if isinstance(node, Mapping):
+            offending = sorted({
+                _normalize_pii_key(k)
+                for k in node
+                if _normalize_pii_key(k) in FORBIDDEN_PII_KEYS
+            })
+            if offending:
+                raise PiiInSnapshotError(
+                    f"{label} carries forbidden raw-PII key(s) {offending} — "
+                    "staging and cursor surfaces are PII-minimized by design; "
+                    "store derived metrics, never raw PII")
+            stack.extend(
+                (v, depth + 1)
+                for v in node.values()
+                if isinstance(v, (Mapping, list, tuple))
+            )
+        elif isinstance(node, (list, tuple)):
+            stack.extend(
+                (item, depth + 1)
+                for item in node
+                if isinstance(item, (Mapping, list, tuple))
+            )
+
+
+def _refuse_forbidden_pii(payload: Any, *, coordinate: str) -> None:
+    """Refuse raw PII in both the coordinate value and payload keys at any depth."""
+    _refuse_person_coordinate(coordinate)
+    _refuse_forbidden_pii_tree(payload, label=f"snapshot row {coordinate!r}")
+
+
+def _refuse_pii_in_cursor(cursor: Mapping[str, Any] | None) -> None:
+    """Refuse raw PII keys (or email/phone coordinate values) inside a cursor."""
+    if cursor is None:
+        return
+    _refuse_forbidden_pii_tree(cursor, label="sync cursor")
+
+
+def _coordinate_prop(external_coordinate: str | None) -> dict[str, str]:
+    if not external_coordinate:
+        return {}
+    return {"externalCoordinate": str(external_coordinate)}
+
+
+def _parse_instant(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _resolve_logical_source_key(
+    cp: Any,
+    *,
+    org_id: str,
+    connector_id: str | None,
+    logical_source_key: str | None = None,
+    connector_row: Mapping[str, Any] | None = None,
+) -> str:
+    """Resolve the canonical logical source key surviving connector reconnects."""
+    if isinstance(logical_source_key, str) and logical_source_key.strip():
+        return logical_source_key.strip()
+    row = connector_row
+    if row is None and connector_id:
+        row = sc.connector_by_id(cp, org_id, connector_id)
+    if row is not None:
+        stored = row.get("logical_source_key")
+        if isinstance(stored, str) and stored.strip():
+            return stored.strip()
+        stype = str(row.get("source_type") or "connector")
+        cid = str(row.get("id") or connector_id or "")
+        if cid:
+            return f"{stype}:{cid}"
+    if connector_id:
+        return f"connector:{connector_id}"
+    raise ValueError(
+        "logical_source_key or an existing connector_id is required to resolve "
+        "tombstone scope")
+
+
+def is_coordinate_tombstoned(
+    cp: Any,
+    *,
+    org_id: str,
+    external_coordinate: str | None,
+    connector_id: str | None = None,
+    logical_source_key: str | None = None,
+) -> bool:
+    """Check durable erasure tombstones for ``external_coordinate``."""
+    if not external_coordinate:
+        return False
+    return sc.erasure_tombstone_exists(
+        cp,
+        org_id=org_id,
+        external_coordinate=str(external_coordinate),
+        connector_id=connector_id,
+        logical_source_key=logical_source_key,
+    )
+
+
+def assert_coordinate_admitted(
+    cp: Any,
+    *,
+    org_id: str,
+    external_coordinate: str | None,
+    connector_id: str | None = None,
+    logical_source_key: str | None = None,
+) -> bool:
+    """Admission-boundary tombstone check. Returns ``False`` when erased."""
+    if not external_coordinate:
+        return True
+    _refuse_person_coordinate(str(external_coordinate))
+    return not is_coordinate_tombstoned(
+        cp,
+        org_id=org_id,
+        external_coordinate=str(external_coordinate),
+        connector_id=connector_id,
+        logical_source_key=logical_source_key,
+    )
+
+
+# ── store: staging + atomic fenced commit ───────────────────────────────────
+
+class AnalyticFeedStore:
+    """Staging persistence + atomic fenced cursor for one control plane."""
+
+    def __init__(self, cp: Any) -> None:
+        self.cp = cp
+
+    def _current_connector(self, org_id: str, connector_id: str) -> dict | None:
+        return sc.connector_by_id(self.cp, org_id, connector_id)
+
+    def _current_generation(self, spec: SnapshotRunSpec) -> int | None:
+        row = self._current_connector(spec.org_id, spec.connector_id)
+        if row is None:
+            return None
+        generation = row.get("config_generation")
+        return int(generation) if generation is not None else None
+
+    def _refuse_stale(self, *, org_id: str, connector_id: str,
+                      expected: int | None, actual: int | None) -> None:
+        if actual is None:
+            raise StaleConfigGenerationError(
+                f"connector {connector_id!r} in org {org_id!r} carries no "
+                "config_generation, so a stale worker cannot be distinguished "
+                "from a current one — refusing the write")
+        if expected is not None and int(expected) != int(actual):
+            raise StaleConfigGenerationError(
+                f"connector {connector_id!r} in org {org_id!r} is at "
+                f"config_generation {actual}, but this worker started at "
+                f"{expected} — refusing the write so a stale pass cannot "
+                "advance the cursor over a newer configuration")
+
+    def begin_run(self, spec: SnapshotRunSpec) -> str:
+        """Verify the fence and cursor PII rules, then record a ``running`` run."""
+        _refuse_pii_in_cursor(spec.watermark_cursor_snapshot)
+        actual = self._current_generation(spec)
+        self._refuse_stale(org_id=spec.org_id, connector_id=spec.connector_id,
+                           expected=spec.config_generation, actual=actual)
+        row = sc.snapshot_run_create(
+            self.cp,
+            org_id=spec.org_id,
+            graph_id=spec.graph_id,
+            connector_id=spec.connector_id,
+            config_generation=spec.config_generation,
+            provider=spec.provider,
+            period_start=spec.period_start,
+            period_end=spec.period_end,
+            payload_hash=spec.payload_hash,
+            observed_at=spec.observed_at,
+            definition_version=spec.definition_version,
+            watermark_cursor_snapshot=spec.watermark_cursor_snapshot,
+        )
+        if not row or not row.get("run_id"):
+            raise RuntimeError(
+                f"failed to record a snapshot run for connector "
+                f"{spec.connector_id!r} — nothing was staged")
+        return str(row["run_id"])
+
+    def write_rows(
+        self,
+        run_id: str,
+        org_id: str,
+        connector_id: str,
+        provider: str,
+        rows: Iterable[SnapshotRowRecord | AnalyticSnapshotRow],
+        *,
+        logical_source_key: str | None = None,
+    ) -> int:
+        """Whole-batch PII validation, then stage non-tombstoned rows.
+
+        Every non-tombstoned row in the batch is validated for forbidden PII
+        keys and person-shaped coordinates BEFORE the first insert, so a batch
+        carrying any PII fails closed with zero rows staged. Tombstones are
+        consulted by ``logical_source_key`` (and re-checked per row before
+        insert) so concurrent erasure and disconnect/reconnect both stay
+        non-resurrecting.
+        """
+        records = [_as_row_record(raw) for raw in rows]
+        effective_key = _resolve_logical_source_key(
+            self.cp,
+            org_id=org_id,
+            connector_id=connector_id,
+            logical_source_key=logical_source_key,
+        )
+        tombstones = {
+            row["external_coordinate"]
+            for row in sc.erasure_tombstones_for_connector(
+                self.cp,
+                org_id=org_id,
+                connector_id=connector_id,
+                logical_source_key=effective_key,
+            )
+            if row.get("external_coordinate")
+        }
+
+        # Whole-batch PII refusal BEFORE writing a single row.
+        admitted: list[SnapshotRowRecord] = []
+        for row in records:
+            if row.external_coordinate in tombstones:
+                continue
+            _refuse_forbidden_pii(
+                row.normalized_payload,
+                coordinate=row.external_coordinate,
+            )
+            admitted.append(row)
+
+        written = 0
+        for row in admitted:
+            # Re-check tombstone right before staging insert to close concurrent
+            # erasure races.
+            if is_coordinate_tombstoned(
+                self.cp,
+                org_id=org_id,
+                external_coordinate=row.external_coordinate,
+                connector_id=connector_id,
+                logical_source_key=effective_key,
+            ):
+                continue
+            inserted = sc.snapshot_row_insert(
+                self.cp,
+                run_id=run_id,
+                org_id=org_id,
+                connector_id=connector_id,
+                provider=provider,
+                entity_kind=row.entity_kind,
+                external_coordinate=row.external_coordinate,
+                effective_at=row.effective_at,
+                normalized_payload_jsonb=dict(row.normalized_payload),
+                expires_at=row.expires_at,
+            )
+            if not inserted or not inserted.get("row_id"):
+                raise RuntimeError(
+                    f"failed to stage snapshot row {row.external_coordinate!r} "
+                    f"for run {run_id!r}")
+            written += 1
+        return written
+
+    def commit_run(
+        self,
+        run_id: str,
+        *,
+        org_id: str,
+        connector_id: str,
+        expected_config_generation: int | None,
+        new_cursor: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Atomically commit ``run_id`` and advance cursor through contiguous prefix.
+
+        Delegates to ``public.complete_connector_snapshot_run`` RPC so
+        ``config_generation`` fencing and contiguous prefix verification run
+        atomically under a row lock.
+        """
+        if expected_config_generation is None:
+            raise StaleConfigGenerationError(
+                f"refusing to commit run {run_id!r} for connector "
+                f"{connector_id!r} in org {org_id!r} — no config_generation "
+                "was supplied")
+        _refuse_pii_in_cursor(new_cursor)
+        result = sc.snapshot_run_complete(
+            self.cp,
+            run_id=run_id,
+            org_id=org_id,
+            connector_id=connector_id,
+            expected_config_generation=int(expected_config_generation),
+            new_cursor=dict(new_cursor) if new_cursor is not None else None,
+        )
+        reason = result.get("reason")
+        if reason == "stale_config_generation":
+            raise StaleConfigGenerationError(
+                f"connector {connector_id!r} in org {org_id!r} moved to "
+                f"config_generation {result.get('actual_config_generation')} "
+                f"(expected {expected_config_generation}) — refusing commit")
+        if not result.get("committed"):
+            raise RuntimeError(
+                f"failed to commit snapshot run {run_id!r} for connector "
+                f"{connector_id!r}: {reason or result}")
+        return dict(result)
+
+    def fail_run(
+        self,
+        run_id: str,
+        *,
+        org_id: str,
+        connector_id: str,
+        error_msg: str,
+        expected_config_generation: int | None = None,
+    ) -> None:
+        """Mark ``run_id`` failed without ever advancing or clobbering newer state.
+
+        A late ``fail_run`` from an older window must NEVER overwrite a newer
+        committed run's ``sync_status='completed'`` or ``sync_cursor``.
+        """
+        failed_run = sc.snapshot_run_by_id(self.cp, run_id, org_id=org_id)
+        updated = sc.snapshot_run_update(
+            cp=self.cp, run_id=run_id, org_id=org_id, status="failed")
+        if not updated:
+            raise RuntimeError(
+                f"failed to mark snapshot run {run_id!r} as failed in org "
+                f"{org_id!r}")
+        if expected_config_generation is None:
+            return
+
+        # Never clobber a newer (or equal-window) committed run's completed state.
+        failed_start = _parse_instant((failed_run or {}).get("period_start"))
+        all_runs = sc.snapshot_runs_iter_all(
+            self.cp, org_id=org_id, connector_id=connector_id)
+        for other in all_runs:
+            if str(other.get("run_id")) == str(run_id):
+                continue
+            if int(other.get("config_generation") or 0) != int(expected_config_generation):
+                continue
+            if other.get("status") != "committed":
+                continue
+            other_start = _parse_instant(other.get("period_start"))
+            if failed_start is not None and other_start is not None:
+                if other_start >= failed_start:
+                    return
+            elif failed_run is not None and str(other.get("period_start") or "") >= str(
+                failed_run.get("period_start") or ""
+            ):
+                return
+
+        sc.connector_update(
+            self.cp,
+            org_id,
+            connector_id,
+            sync_status="error",
+            last_error=error_msg,
+            expected_config_generation=expected_config_generation,
+        )
+
+
+# ── checked write outcomes & reading projection ─────────────────────────────
+
+def _assert_write_landed(
+    write_sink: Sequence[Any],
+    record_sink: Sequence[Any],
+    *,
+    entity_id: str,
+    operation: str,
+) -> None:
+    """Raise :class:`IncompleteFeedProjectionError` on any refused/unapplied write.
+
+    Catches:
+    - ``RecordWriteOutcome.REFUSED`` (even when ``appended=True`` in dual mode);
+    - ``appended=False and applied=False`` (record-only refusal or append failure);
+    - any explicit ``LiveWrite.refusal`` (e.g. ``projection_raised``, ``append_failed``).
+    """
+    for lw in write_sink:
+        if lw is None:
+            continue
+        rec = getattr(lw, "record", None)
+        appended = bool(getattr(lw, "appended", False))
+        applied = bool(getattr(lw, "applied", False))
+        refusal = getattr(lw, "refusal", None)
+
+        if rec is not None:
+            outcome = getattr(rec, "outcome", None)
+            if outcome == RecordWriteOutcome.REFUSED:
+                rec_refusal = getattr(rec, "refusal", None) or refusal or "refused"
+                raise IncompleteFeedProjectionError(
+                    f"{operation} for {entity_id!r} did not land in the durable "
+                    f"record (outcome=REFUSED, refusal={rec_refusal!r}, "
+                    f"appended={appended}, applied={applied})")
+            if outcome != RecordWriteOutcome.NOT_ARMED and not applied:
+                raise IncompleteFeedProjectionError(
+                    f"{operation} for {entity_id!r} was not applied to the "
+                    f"durable record (outcome={outcome!r}, appended={appended})")
+        if refusal:
+            raise IncompleteFeedProjectionError(
+                f"{operation} for {entity_id!r} reported write refusal "
+                f"{refusal!r} (appended={appended}, applied={applied})")
+        if not appended and not applied:
+            raise IncompleteFeedProjectionError(
+                f"{operation} for {entity_id!r} landed in neither journal nor "
+                "durable record (appended=False, applied=False)")
+
+    for rw in record_sink:
+        if rw is None:
+            continue
+        outcome = getattr(rw, "outcome", None)
+        if outcome == RecordWriteOutcome.REFUSED:
+            rec_refusal = getattr(rw, "refusal", None) or "refused"
+            raise IncompleteFeedProjectionError(
+                f"{operation} for {entity_id!r} did not land in the durable "
+                f"record (outcome=REFUSED, refusal={rec_refusal!r})")
+        if (
+            outcome is not None
+            and outcome != RecordWriteOutcome.NOT_ARMED
+            and getattr(rw, "applied", True) is False
+        ):
+            raise IncompleteFeedProjectionError(
+                f"{operation} for {entity_id!r} was left unapplied in the "
+                f"durable record (outcome={outcome!r})")
+
+
+def _terminal_params() -> dict[str, Any]:
+    return {"terminal": sorted(TERMINAL_EXCLUDED_STATUSES)}
+
+
+def _find_live_event_by_origin_key(sdk: Any, origin_key: str) -> str | None:
+    """The newest LIVE ``:Event`` carrying ``originKey == origin_key``, or ``None``."""
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (e:Event) WHERE e.originKey = $value "
+        "AND (e.status IS NULL OR NOT (e.status IN $terminal)) "
+        "AND (e.supersededBy IS NULL OR e.supersededBy = '') "
+        "RETURN e.id ORDER BY id(e) DESC LIMIT 1",
+        params={"value": origin_key, **_terminal_params()},
+    ).result_set
+    return str(rows[0][0]) if rows and rows[0] and rows[0][0] else None
+
+
+def _require_registered_source_kind(source_kind: str) -> None:
+    """Refuse an unregistered ``source_kind`` BEFORE any durable write."""
+    if source_kind not in _SOURCE_KINDS:
+        raise ValueError(
+            f"source_kind {source_kind!r} is not registered in "
+            "source_credibility.SOURCE_KIND_DEFAULTS — register it (neutral "
+            "`None` for a machine feed) before projecting readings")
+
+
+def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
+    """Resolve the indicator Object by slug, creating it on first use."""
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (o:Object) WHERE o.objectKind = 'indicator' AND o.slug = $slug "
+        "RETURN o.id LIMIT 1",
+        params={"slug": spec.indicator_slug},
+    ).result_set
+    if rows and rows[0] and rows[0][0]:
+        return str(rows[0][0])
+    ws: list[Any] = []
+    rs: list[Any] = []
+    created = sdk._create_object(
+        spec.indicator_name,
+        objectKind="indicator",
+        slug=spec.indicator_slug,
+        _write_sink=ws,
+        _record_sink=rs,
+    )
+    indicator_id = created.get("id")
+    if not indicator_id:
+        raise IncompleteFeedProjectionError(
+            f"failed to mint indicator {spec.indicator_slug!r}")
+    _assert_write_landed(
+        ws, rs, entity_id=str(indicator_id), operation="create_indicator")
+    return str(indicator_id)
+
+
+def _wire_source_node(sdk: Any, *, source_url: str, source_kind: str) -> None:
+    """Upsert the ``:Source`` and verify its durable record write landed."""
+    ws: list[Any] = []
+    rs: list[Any] = []
+    sdk._create_source(
+        source_url, source_kind, _write_sink=ws, _record_sink=rs)
+    _assert_write_landed(
+        ws, rs, entity_id=source_url, operation="create_source")
+
+
+def _wire_provenance_link(
+    sdk: Any, *, source_url: str, source_kind: str, event_id: str,
+) -> None:
+    """Wire ``(Source)-[:references]->(Event)`` and verify the edge landed."""
+    from tortoise.projection import _live_write_scope
+
+    ws: list[Any] = []
+    rs: list[Any] = []
+    with _live_write_scope("analytic_feed_provenance"):
+        sdk._link_source_to_entity(
+            source_url, event_id, "Event", source_kind=source_kind,
+            _write_sink=ws, _record_sink=rs)
+    _assert_write_landed(
+        ws, rs, entity_id=event_id, operation="link_source_to_event")
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (s:Source)-[:references]->(e:Event) "
+        "WHERE e.id = $eid AND (s.url = $url OR s.canonicalUrl = $url) "
+        "RETURN count(e) LIMIT 1",
+        params={"eid": event_id, "url": source_url},
+    ).result_set
+    linked = int(rows[0][0]) if rows and rows[0] and rows[0][0] is not None else 0
+    if linked < 1:
+        # Also accept canonicalized URL match on any Source referencing this Event
+        rows_any = sdk._get_proj().g.ro_query(
+            "MATCH (s:Source)-[:references]->(e:Event) "
+            "WHERE e.id = $eid RETURN count(s) LIMIT 1",
+            params={"eid": event_id},
+        ).result_set
+        linked = (
+            int(rows_any[0][0])
+            if rows_any and rows_any[0] and rows_any[0][0] is not None
+            else 0
+        )
+    if linked < 1:
+        raise IncompleteFeedProjectionError(
+            f"provenance edge (Source {source_url!r})-[:references]->(Event "
+            f"{event_id!r}) did not land")
+
+
+def project_indicator_reading(
+    sdk: Any,
+    spec: ReadingSpec,
+    *,
+    cp: Any = None,
+    org_id: str | None = None,
+    connector_id: str | None = None,
+    logical_source_key: str | None = None,
+) -> dict[str, Any]:
+    """Project ONE single-value reading as an ``:Event``, idempotently.
+
+    Returns ``{"created": bool, "event_id": str | None, "indicator_id": str | None}``
+    (with ``tombstoned=True`` when refused at the erasure boundary).
+    """
+    _validate_reading_value_props(spec.value_props)
+    _require_registered_source_kind(spec.source_kind)
+    if spec.external_coordinate:
+        _refuse_person_coordinate(spec.external_coordinate)
+        if (
+            cp is not None
+            and org_id
+            and is_coordinate_tombstoned(
+                cp,
+                org_id=org_id,
+                external_coordinate=spec.external_coordinate,
+                connector_id=connector_id or spec.connector_id,
+                logical_source_key=logical_source_key or spec.logical_source_key,
+            )
+        ):
+            return {
+                "created": False,
+                "tombstoned": True,
+                "event_id": None,
+                "indicator_id": None,
+            }
+
+    indicator_id = _ensure_indicator(sdk, spec)
+    existing = _find_live_event_by_origin_key(sdk, spec.origin_key)
+    if existing is not None:
+        return {
+            "created": False,
+            "event_id": existing,
+            "indicator_id": indicator_id,
+        }
+
+    # Upsert Source first so a Source write failure never leaves an orphan Event.
+    _wire_source_node(sdk, source_url=spec.source_url, source_kind=spec.source_kind)
+
+    extra_scope: dict[str, Any] = {}
+    if connector_id or spec.connector_id:
+        extra_scope["connectorId"] = str(connector_id or spec.connector_id)
+    if logical_source_key or spec.logical_source_key:
+        extra_scope["logicalSourceKey"] = str(
+            logical_source_key or spec.logical_source_key)
+    if org_id:
+        extra_scope["orgId"] = str(org_id)
+
+    ws: list[Any] = []
+    rs: list[Any] = []
+    event = sdk._create_event(
+        f"{spec.indicator_slug} reading",
+        "measurement",
+        aboutObject=indicator_id,
+        startedAt=spec.started_at,
+        periodStart=spec.period_start,
+        periodEnd=spec.period_end,
+        definitionVersion=spec.definition_version,
+        originKey=spec.origin_key,
+        admissionScope=spec.admission_scope,
+        sourceUrl=spec.source_url,
+        sourceKind=spec.source_kind,
+        _write_sink=ws,
+        _record_sink=rs,
+        **_coordinate_prop(spec.external_coordinate),
+        **extra_scope,
+        **dict(spec.value_props),
+    )
+    event_id = event.get("id") or event.get("eventId")
+    if not event_id:
+        raise IncompleteFeedProjectionError(
+            f"failed to mint a reading Event for {spec.indicator_slug!r}")
+    event_id = str(event_id)
+    _assert_write_landed(ws, rs, entity_id=event_id, operation="create_reading_event")
+    _wire_provenance_link(
+        sdk, source_url=spec.source_url, source_kind=spec.source_kind,
+        event_id=event_id)
+    return {
+        "created": True,
+        "event_id": event_id,
+        "indicator_id": indicator_id,
+    }
+
+
+# ── bound-instance connector contract ───────────────────────────────────────
+
+class AnalyticFeedConnector:
+    """Provider-agnostic half of one analytic connector instance."""
+
+    source_type: str = ""
+    default_admission_scope: str = "org:default"
+
+    def __init__(
+        self,
+        *,
+        cp: Any,
+        sdk: Any,
+        org_id: str,
+        connector_id: str,
+        expected_generation: int | None = None,
+        logical_source_key: str | None = None,
+    ) -> None:
+        self.cp = cp
+        self.sdk = sdk
+        self.org_id = org_id
+        self.connector_id = connector_id
+        self.expected_generation = expected_generation
+        self._logical_source_key = logical_source_key
+        self._store = AnalyticFeedStore(cp)
+
+    @property
+    def logical_source_key(self) -> str:
+        return _resolve_logical_source_key(
+            self.cp,
+            org_id=self.org_id,
+            connector_id=self.connector_id,
+            logical_source_key=self._logical_source_key,
+        )
+
+    def load_connector_with_secret(self) -> dict:
+        """Read the connector row INCLUDING ``credential_enc`` (still encrypted)."""
+        row = sc.connector_by_id_with_secret(
+            self.cp, self.org_id, self.connector_id)
+        if row is None:
+            raise LookupError(
+                f"connector {self.connector_id!r} not found in org "
+                f"{self.org_id!r}")
+        return row
+
+    def assert_generation_current(self) -> None:
+        """Refresh the fence from the control plane and refuse if it moved."""
+        row = sc.connector_by_id(self.cp, self.org_id, self.connector_id)
+        actual = None
+        if row is not None and row.get("config_generation") is not None:
+            actual = int(row["config_generation"])
+        self._store._refuse_stale(
+            org_id=self.org_id,
+            connector_id=self.connector_id,
+            expected=self.expected_generation,
+            actual=actual,
+        )
+        if self.expected_generation is None:
+            self.expected_generation = actual
+
+    def _generation(self) -> int:
+        self.assert_generation_current()
+        if self.expected_generation is None:
+            raise StaleConfigGenerationError(
+                f"connector {self.connector_id!r} in org {self.org_id!r} "
+                "carries no config_generation — refusing to write")
+        return int(self.expected_generation)
+
+    def admit_coordinate(self, external_coordinate: str) -> bool:
+        """Check coordinate PII shape and durable tombstones at admission."""
+        return assert_coordinate_admitted(
+            self.cp,
+            org_id=self.org_id,
+            external_coordinate=external_coordinate,
+            connector_id=self.connector_id,
+            logical_source_key=self.logical_source_key,
+        )
+
+    # -- snapshot lifecycle ---------------------------------------------
+
+    def begin_snapshot_run(
+        self,
+        *,
+        provider: str,
+        period_start: str,
+        period_end: str,
+        observed_at: str,
+        definition_version: str = "v1",
+        payload_hash: str = "",
+        watermark_cursor_snapshot: dict | None = None,
+    ) -> dict[str, Any]:
+        """Open a snapshot run; returns ``{"run_id", "config_generation"}``."""
+        if not payload_hash:
+            raise ValueError(
+                "begin_snapshot_run needs a non-empty payload_hash")
+        generation = self._generation()
+        connector = sc.connector_by_id(self.cp, self.org_id, self.connector_id)
+        if connector is None:
+            raise LookupError(
+                f"connector {self.connector_id!r} not found in org "
+                f"{self.org_id!r}")
+        graph_id = connector.get("graph_id")
+        if not graph_id:
+            raise RuntimeError(
+                f"connector {self.connector_id!r} in org {self.org_id!r} "
+                "carries no graph_id — refusing to open snapshot run")
+        run_id = self._store.begin_run(SnapshotRunSpec(
+            org_id=self.org_id,
+            graph_id=str(graph_id),
+            connector_id=self.connector_id,
+            config_generation=generation,
+            provider=provider or self.source_type,
+            period_start=period_start,
+            period_end=period_end,
+            payload_hash=payload_hash,
+            observed_at=observed_at,
+            definition_version=definition_version,
+            watermark_cursor_snapshot=watermark_cursor_snapshot,
+        ))
+        return {"run_id": run_id, "config_generation": generation}
+
+    def persist_snapshot_rows(
+        self,
+        *,
+        run_id: str,
+        rows: Sequence[SnapshotRowRecord | AnalyticSnapshotRow],
+    ) -> int:
+        """Stage rows for ``run_id`` (whole-batch PII refusal + tombstone filter)."""
+        self._generation()
+        return self._store.write_rows(
+            run_id,
+            self.org_id,
+            self.connector_id,
+            self.source_type,
+            rows,
+            logical_source_key=self.logical_source_key,
+        )
+
+    def complete_snapshot_run(
+        self,
+        *,
+        run_id: str,
+        sync_cursor: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Atomically commit ``run_id`` and advance cursor through contiguous prefix."""
+        generation = self._generation()
+        return self._store.commit_run(
+            run_id,
+            org_id=self.org_id,
+            connector_id=self.connector_id,
+            expected_config_generation=generation,
+            new_cursor=sync_cursor,
+        )
+
+    def fail_snapshot_run(self, *, run_id: str, error: str) -> None:
+        """Mark the run failed; never advance cursor or overwrite newer completion."""
+        self._store.fail_run(
+            run_id,
+            org_id=self.org_id,
+            connector_id=self.connector_id,
+            error_msg=error,
+            expected_config_generation=self.expected_generation,
+        )
+
+    # -- reading lifecycle ----------------------------------------------
+
+    def find_live_reading_for_key(self, snapshot_key: SnapshotKey) -> dict | None:
+        """The live reading Event for a snapshot coordinate, or ``None``."""
+        props = self._live_reading_props(snapshot_key.coordinate())
+        if props is None:
+            return None
+        event_id = props.get("id")
+        indicator_id = self._indicator_of(str(event_id)) if event_id else None
+        return {
+            "event_id": str(event_id) if event_id else None,
+            "indicator_id": indicator_id,
+            "revision": int(props.get("revision") or 1),
+            "value_props": {
+                k: v for k, v in props.items()
+                if k in (
+                    QUANTITY_MINOR, QUANTITY_EXPONENT, "unit",
+                    "amountMinor", "currency", "minorUnitExponent",
+                    "basisPoints", "value",
+                )
+            },
+        }
+
+    def _live_reading_props(self, coordinate: str) -> dict | None:
+        rows = self.sdk._get_proj().g.ro_query(
+            "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord "
+            "AND (e.status IS NULL OR NOT (e.status IN $terminal)) "
+            "AND (e.supersededBy IS NULL OR e.supersededBy = '') "
+            "RETURN properties(e) ORDER BY id(e) DESC LIMIT 1",
+            params={"coord": coordinate, **_terminal_params()},
+        ).result_set
+        if not rows or not rows[0]:
+            return None
+        props = rows[0][0]
+        return dict(props) if isinstance(props, Mapping) else None
+
+    def _indicator_of(self, event_id: str) -> str | None:
+        rows = self.sdk._get_proj().g.ro_query(
+            "MATCH (e:Event)-[:aboutObject]->(o) WHERE e.id = $eid "
+            "RETURN o.id LIMIT 1",
+            params={"eid": event_id},
+        ).result_set
+        return str(rows[0][0]) if rows and rows[0] and rows[0][0] else None
+
+    def _create_reading_event(
+        self,
+        *,
+        reading: AnalyticReading,
+        snapshot_run_id: str,
+        revision: int,
+        supersedes_event_id: str | None,
+        indicator_id: str,
+    ) -> str:
+        """Mint the ``:Event`` for one reading revision and verify all writes."""
+        _validate_reading_value_props(reading.value_props)
+        _require_registered_source_kind(reading.source_kind)
+        if reading.external_coordinate:
+            _refuse_person_coordinate(reading.external_coordinate)
+
+        # Upsert Source BEFORE Event so a Source write refusal leaves no orphan Event.
+        _wire_source_node(
+            self.sdk,
+            source_url=reading.source_uri,
+            source_kind=reading.source_kind,
+        )
+
+        coord = reading.snapshot_key.coordinate()
+        props: dict[str, Any] = {
+            "startedAt": reading.started_at,
+            "periodStart": reading.window_start,
+            "periodEnd": reading.window_end,
+            "observedAt": reading.observed_at,
+            "definitionVersion": reading.definition_version,
+            "snapshotCoordinate": coord,
+            "originKey": coord,
+            "snapshotRunId": snapshot_run_id,
+            "revision": revision,
+            "payloadHash": reading.payload_hash,
+            "admissionScope": reading.admission_scope,
+            "orgId": self.org_id,
+            "connectorId": self.connector_id,
+            "logicalSourceKey": self.logical_source_key,
+            "sourceUrl": reading.source_uri,
+            "sourceKind": reading.source_kind,
+            **_coordinate_prop(reading.external_coordinate),
+        }
+        if supersedes_event_id:
+            props["supersedesEventId"] = supersedes_event_id
+        props = {**props, **dict(reading.value_props)}
+
+        ws: list[Any] = []
+        rs: list[Any] = []
+        event = self.sdk._create_event(
+            f"{reading.indicator_slug} reading",
+            "measurement",
+            aboutObject=indicator_id,
+            _write_sink=ws,
+            _record_sink=rs,
+            **props,
+        )
+        event_id = event.get("id") or event.get("eventId")
+        if not event_id:
+            raise IncompleteFeedProjectionError(
+                f"failed to mint a reading Event for {reading.indicator_slug!r}")
+        event_id = str(event_id)
+        _assert_write_landed(
+            ws, rs, entity_id=event_id, operation="create_reading_event")
+        _wire_provenance_link(
+            self.sdk,
+            source_url=reading.source_uri,
+            source_kind=reading.source_kind,
+            event_id=event_id,
+        )
+        return event_id
+
+    def project_reading_event(
+        self,
+        *,
+        reading: AnalyticReading,
+        snapshot_run_id: str,
+        revision: int = 1,
+    ) -> dict[str, Any]:
+        """Project one reading revision (idempotent on logical coordinate + hash).
+
+        Re-checks the config generation fence AND durable tombstones before
+        writing. If a live reading already exists for the logical coordinate:
+        - same ``payloadHash`` → returns existing reading (``created=False``);
+        - different ``payloadHash`` → supersedes it via Ontology §3.2
+          append-and-retire (ZERO ``aboutEvent`` edges between Events).
+        """
+        _validate_reading_value_props(reading.value_props)
+        self._generation()
+        if reading.external_coordinate:
+            _refuse_person_coordinate(reading.external_coordinate)
+            if is_coordinate_tombstoned(
+                self.cp,
+                org_id=self.org_id,
+                external_coordinate=reading.external_coordinate,
+                connector_id=self.connector_id,
+                logical_source_key=self.logical_source_key,
+            ):
+                return {
+                    "event_id": None,
+                    "indicator_id": None,
+                    "revision": 0,
+                    "created": False,
+                    "tombstoned": True,
+                }
+
+        coord = reading.snapshot_key.coordinate()
+        existing = self._live_reading_props(coord)
+        if existing is not None and existing.get("id"):
+            old_event_id = str(existing["id"])
+            stored_hash = existing.get("payloadHash")
+            if stored_hash is not None and stored_hash == reading.payload_hash:
+                return {
+                    "event_id": old_event_id,
+                    "indicator_id": self._indicator_of(old_event_id),
+                    "revision": int(existing.get("revision") or 1),
+                    "created": False,
+                }
+            return self.supersede_reading_event(
+                old_event_id=old_event_id,
+                old_revision=int(existing.get("revision") or 1),
+                reading=reading,
+                snapshot_run_id=snapshot_run_id,
+            )
+
+        indicator_id = _ensure_indicator(self.sdk, ReadingSpec(
+            indicator_slug=reading.indicator_slug,
+            indicator_name=reading.indicator_name,
+            value_props=reading.value_props,
+            started_at=reading.started_at,
+            period_start=reading.window_start,
+            period_end=reading.window_end,
+            definition_version=reading.definition_version,
+            source_url=reading.source_uri,
+            source_kind=reading.source_kind,
+            origin_key=coord,
+            admission_scope=reading.admission_scope,
+            external_coordinate=reading.external_coordinate,
+            connector_id=self.connector_id,
+            logical_source_key=self.logical_source_key,
+        ))
+        event_id = self._create_reading_event(
+            reading=reading,
+            snapshot_run_id=snapshot_run_id,
+            revision=revision,
+            supersedes_event_id=None,
+            indicator_id=indicator_id,
+        )
+        return {
+            "event_id": event_id,
+            "indicator_id": indicator_id,
+            "revision": revision,
+            "created": True,
+        }
+
+    def supersede_reading_event(
+        self,
+        *,
+        old_event_id: str,
+        old_revision: int,
+        reading: AnalyticReading,
+        snapshot_run_id: str,
+    ) -> dict[str, Any]:
+        """Mint revision ``old_revision + 1`` and retire the predecessor.
+
+        Ontology §3.2 compliance: Events NEVER describe other Events, so ZERO
+        ``aboutEvent`` links are created between Events. Lineage is carried by
+        ``supersedesEventId`` on the new Event plus ``status='superseded'`` and
+        ``supersededBy=new_event_id`` on the retired predecessor.
+
+        All new-Event, Source, and provenance writes are verified BEFORE
+        retiring the predecessor; retiring the predecessor is verified as well.
+        """
+        from tortoise.sdk import _write_outcome_scope
+
+        _validate_reading_value_props(reading.value_props)
+        self._generation()
+        if reading.external_coordinate:
+            _refuse_person_coordinate(reading.external_coordinate)
+            if is_coordinate_tombstoned(
+                self.cp,
+                org_id=self.org_id,
+                external_coordinate=reading.external_coordinate,
+                connector_id=self.connector_id,
+                logical_source_key=self.logical_source_key,
+            ):
+                return {
+                    "event_id": None,
+                    "indicator_id": None,
+                    "revision": 0,
+                    "created": False,
+                    "tombstoned": True,
+                }
+
+        indicator_id = self._indicator_of(old_event_id)
+        if indicator_id is None:
+            raise LookupError(
+                f"reading {old_event_id!r} is not wired to an indicator, so it "
+                "cannot be superseded correctly")
+
+        # Mint and verify the successor BEFORE touching the predecessor.
+        new_event_id = self._create_reading_event(
+            reading=reading,
+            snapshot_run_id=snapshot_run_id,
+            revision=old_revision + 1,
+            supersedes_event_id=old_event_id,
+            indicator_id=indicator_id,
+        )
+
+        # Retire the predecessor via update_knowledge and verify record write landed.
+        ws: list[Any] = []
+        rs: list[Any] = []
+        with _write_outcome_scope(ws, rs):
+            self.sdk.update_knowledge(
+                old_event_id,
+                status="superseded",
+                supersededBy=new_event_id,
+            )
+        _assert_write_landed(
+            ws, rs, entity_id=old_event_id, operation="retire_predecessor_reading")
+        return {
+            "event_id": new_event_id,
+            "indicator_id": indicator_id,
+            "revision": old_revision + 1,
+            "created": True,
+        }
+
+
+# ── five-surface non-resurrecting erasure ──────────────────────────────────
+
+def _erase_tokens(external_coordinate: str,
+                  scrub_tokens: Iterable[str]) -> set[str]:
+    """Every spelling of the erased coordinate that must be scrubbed."""
+    tokens = {external_coordinate}
+    _, sep, suffix = external_coordinate.rpartition(":")
+    if sep and len(suffix) >= 4:
+        tokens.add(suffix)
+    tokens |= {t for t in scrub_tokens if t}
+    return tokens
+
+
+def _scrub(value: Any, tokens: set[str]) -> Any:
+    """Recursively replace every token occurrence with :data:`ERASED_MARKER`."""
+    ordered = sorted(tokens, key=len, reverse=True)
+    if isinstance(value, str):
+        out = value
+        for token in ordered:
+            if token and token in out:
+                out = out.replace(token, ERASED_MARKER)
+        return out
+    if isinstance(value, Mapping):
+        return {k: _scrub(v, tokens) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub(v, tokens) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_scrub(v, tokens) for v in value)
+    return value
+
+
+def _contains_any(value: Any, tokens: set[str]) -> bool:
+    if isinstance(value, str):
+        return any(token and token in value for token in tokens)
+    if isinstance(value, Mapping):
+        return any(_contains_any(v, tokens) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_any(v, tokens) for v in value)
+    return False
+
+
+def _lookup_entity_scope_props(sdk: Any, entity_id: str) -> dict[str, Any] | None:
+    """Static-literal lookup of scope ownership properties for one entity id."""
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (n:Point) WHERE n.id = $eid RETURN properties(n) "
+        "UNION ALL MATCH (n:Subject) WHERE n.id = $eid RETURN properties(n) "
+        "UNION ALL MATCH (n:Object) WHERE n.id = $eid RETURN properties(n) "
+        "UNION ALL MATCH (n:Source) WHERE n.id = $eid RETURN properties(n) "
+        "UNION ALL MATCH (n:Event) WHERE n.id = $eid RETURN properties(n)",
+        params={"eid": entity_id},
+    ).result_set
+    for row in rows:
+        if row and isinstance(row[0], Mapping):
+            return dict(row[0])
+    return None
+
+
+def _sweep_coordinate_entities(sdk: Any, external_coordinate: str) -> list[tuple[str, dict[str, Any]]]:
+    """Static-literal sweep across all five canonical labels for ``externalCoordinate``."""
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (n:Point) WHERE n.externalCoordinate = $coord RETURN n.id, properties(n) "
+        "UNION ALL MATCH (n:Subject) WHERE n.externalCoordinate = $coord RETURN n.id, properties(n) "
+        "UNION ALL MATCH (n:Object) WHERE n.externalCoordinate = $coord RETURN n.id, properties(n) "
+        "UNION ALL MATCH (n:Source) WHERE n.externalCoordinate = $coord RETURN n.id, properties(n) "
+        "UNION ALL MATCH (n:Event) WHERE n.externalCoordinate = $coord RETURN n.id, properties(n)",
+        params={"coord": external_coordinate},
+    ).result_set
+    out: list[tuple[str, dict[str, Any]]] = []
+    for row in rows:
+        if row and row[0]:
+            props = dict(row[1]) if len(row) > 1 and isinstance(row[1], Mapping) else {}
+            out.append((str(row[0]), props))
+    return out
+
+
+def _entity_in_erasure_scope(
+    props: Mapping[str, Any],
+    *,
+    org_id: str,
+    connector_id: str | None,
+    logical_source_key: str,
+    external_coordinate: str,
+    admission_scope: str | None,
+) -> tuple[bool, str]:
+    """Return ``(ok, reason)`` for whether ``props`` belongs to this erasure scope."""
+    node_coord = props.get("externalCoordinate")
+    if node_coord != external_coordinate:
+        return (
+            False,
+            f"externalCoordinate mismatch (node has {node_coord!r}, "
+            f"expected {external_coordinate!r})",
+        )
+    node_org = props.get("orgId")
+    if node_org is not None and str(node_org) != str(org_id):
+        return (
+            False,
+            f"orgId mismatch (node has {node_org!r}, expected {org_id!r})",
+        )
+    node_source_key = props.get("logicalSourceKey")
+    node_conn = props.get("connectorId")
+    if node_source_key is not None and str(node_source_key) != logical_source_key:
+        return (
+            False,
+            f"logicalSourceKey mismatch (node has {node_source_key!r}, "
+            f"expected {logical_source_key!r})",
+        )
+    if (
+        node_conn is not None
+        and connector_id is not None
+        and str(node_conn) != str(connector_id)
+        and str(node_source_key or "") != logical_source_key
+    ):
+        return (
+            False,
+            f"connectorId mismatch (node has {node_conn!r}, "
+            f"expected {connector_id!r})",
+        )
+    snap_coord = props.get("snapshotCoordinate")
+    if isinstance(snap_coord, str) and snap_coord:
+        allowed_prefixes = [f"{logical_source_key}:"]
+        if connector_id:
+            allowed_prefixes.append(f"{connector_id}:")
+        if not any(snap_coord.startswith(p) for p in allowed_prefixes):
+            return (
+                False,
+                f"snapshotCoordinate {snap_coord!r} does not belong to "
+                f"{logical_source_key!r} / {connector_id!r}",
+            )
+    node_scope = props.get("admissionScope")
+    if (
+        admission_scope is not None
+        and node_scope is not None
+        and str(node_scope) != str(admission_scope)
+    ):
+        return (
+            False,
+            f"admissionScope mismatch (node has {node_scope!r}, "
+            f"expected {admission_scope!r})",
+        )
+    return True, ""
+
+
+def erase_customer_pii(
+    cp: Any,
+    *,
+    sdk: Any = None,
+    org_id: str,
+    connector_id: str,
+    external_coordinate: str,
+    logical_source_key: str | None = None,
+    graph_entity_ids: Iterable[str] = (),
+    dead_letter_buffer: list | None = None,
+    record_redact_cb: Callable[[str], None] | None = None,
+    vector_purge_cb: Callable[[str], None] | None = None,
+    scrub_tokens: Iterable[str] = (),
+    reason: str = "gdpr_erasure",
+) -> ErasureReport:
+    """Erase one customer coordinate across ALL FIVE persistence surfaces.
+
+    Ordering guarantees:
+    1. **Pre-mutation authorization check**: every caller-supplied entity in
+       ``graph_entity_ids`` MUST belong to the authorized
+       ``(org_id, connector_id / logical_source_key, external_coordinate)``
+       scope. Any mismatch raises :class:`ValueError` BEFORE writing the
+       tombstone, deleting rows, scrubbing runs/cursors, deleting entities, or
+       invoking callbacks.
+    2. **Tombstone FIRST**: persisted in ``connector_erasure_tombstones`` keyed
+       on ``(org_id, logical_source_key, external_coordinate)`` BEFORE deleting
+       rows/entities, so concurrent writers immediately observe it and
+       disconnect/reconnect under a new ``connector_id`` preserves it.
+    3. **Paged staging deletion + run watermark scrubbing**: keyset-paginated
+       across ALL rows and ALL runs (never capped at 1,000).
+    4. **Verified journaled graph deletion**: deletes validated in-scope
+       entities via ``sdk._delete_entity`` and asserts each delete mutation
+       landed in the durable record/journal.
+    5. **Cursor/error/dead-letter/vector scrub** + post-erasure staging re-sweep
+       to catch any row that raced tombstone visibility.
+    """
+    if not isinstance(org_id, str) or not org_id.strip():
+        raise ValueError("erase_customer_pii requires a non-empty org_id")
+    if not isinstance(external_coordinate, str) or not external_coordinate.strip():
+        raise ValueError(
+            "erase_customer_pii requires a non-empty external_coordinate")
+
+    connector = sc.connector_by_id(cp, org_id, connector_id) if connector_id else None
+    effective_source_key = _resolve_logical_source_key(
+        cp,
+        org_id=org_id,
+        connector_id=connector_id,
+        logical_source_key=logical_source_key,
+        connector_row=connector,
+    )
+    expected_scope = (connector or {}).get("admission_scope")
+
+    requested_ids = sorted({str(eid) for eid in graph_entity_ids if eid})
+    if requested_ids and sdk is None:
+        raise ValueError(
+            "erase_customer_pii cannot validate or erase graph_entity_ids "
+            "without sdk")
+
+    # ── pre-mutation scope validation (refuse before ANY mutation) ────────
+    validated_ids: set[str] = set()
+    if sdk is not None:
+        for eid in requested_ids:
+            props = _lookup_entity_scope_props(sdk, eid)
+            if props is None:
+                # Entity already absent (idempotent retry); do not fail retry,
+                # nothing to delete.
+                continue
+            ok, why = _entity_in_erasure_scope(
+                props,
+                org_id=org_id,
+                connector_id=connector_id,
+                logical_source_key=effective_source_key,
+                external_coordinate=external_coordinate,
+                admission_scope=expected_scope,
+            )
+            if not ok:
+                raise ValueError(
+                    f"refusing to erase graph entity {eid!r}: outside "
+                    f"authorized scope ({why})")
+            validated_ids.add(eid)
+
+        for swept_id, swept_props in _sweep_coordinate_entities(
+            sdk, external_coordinate
+        ):
+            ok, _why = _entity_in_erasure_scope(
+                swept_props,
+                org_id=org_id,
+                connector_id=connector_id,
+                logical_source_key=effective_source_key,
+                external_coordinate=external_coordinate,
+                admission_scope=expected_scope,
+            )
+            if ok:
+                validated_ids.add(swept_id)
+
+    tokens = _erase_tokens(external_coordinate, scrub_tokens)
+    report = ErasureReport(
+        external_coordinate=external_coordinate,
+        logical_source_key=effective_source_key,
+    )
+
+    # ── surface 1a: durable tombstone FIRST (blocks concurrent writers) ───
+    report.tombstone_recorded = sc.erasure_tombstone_add(
+        cp,
+        org_id=org_id,
+        connector_id=connector_id if connector is not None else None,
+        logical_source_key=effective_source_key,
+        external_coordinate=external_coordinate,
+        reason=reason,
+    )
+
+    # ── surface 1b: staging rows (keyset-paginated past 1,000) ────────────
+    report.snapshot_rows_deleted = sc.snapshot_rows_delete_by_coordinate(
+        cp,
+        org_id=org_id,
+        connector_id=connector_id,
+        external_coordinate=external_coordinate,
+    )
+
+    # ── surface 2: ALL run watermark cursors (keyset-paginated past 1,000) ─
+    for run in sc.snapshot_runs_iter_all(
+        cp, org_id=org_id, connector_id=connector_id
+    ):
+        snapshot = run.get("watermark_cursor_snapshot")
+        if not isinstance(snapshot, Mapping) or not _contains_any(snapshot, tokens):
+            continue
+        ok = sc.snapshot_run_update(
+            cp,
+            str(run["run_id"]),
+            org_id=org_id,
+            watermark_cursor_snapshot=_scrub(dict(snapshot), tokens),
+        )
+        if not ok:
+            raise RuntimeError(
+                f"failed to scrub watermark_cursor_snapshot on run "
+                f"{run.get('run_id')!r}")
+        report.runs_scrubbed += 1
+
+    # ── surface 3: graph entities (verified journaled delete) + record cb ─
+    if sdk is not None:
+        # Re-sweep after tombstone persisted to catch any concurrent writer
+        # that landed between validation and tombstone creation.
+        for swept_id, swept_props in _sweep_coordinate_entities(
+            sdk, external_coordinate
+        ):
+            ok, _why = _entity_in_erasure_scope(
+                swept_props,
+                org_id=org_id,
+                connector_id=connector_id,
+                logical_source_key=effective_source_key,
+                external_coordinate=external_coordinate,
+                admission_scope=expected_scope,
+            )
+            if ok:
+                validated_ids.add(swept_id)
+
+        for entity_id in sorted(validated_ids):
+            ws: list[Any] = []
+            rs: list[Any] = []
+            deleted = sdk._delete_entity(
+                entity_id, _write_sink=ws, _record_sink=rs)
+            _assert_write_landed(
+                ws, rs, entity_id=entity_id, operation="erase_graph_entity")
+            if deleted:
+                report.graph_entities_deleted += 1
+
+    if record_redact_cb is not None:
+        record_redact_cb(external_coordinate)
+        report.record_redacted = True
+
+    # ── surface 4: connector sync_cursor and last_error buffers ───────────
+    latest_conn = sc.connector_by_id(cp, org_id, connector_id) if connector_id else None
+    if latest_conn is not None:
+        patch_kwargs: dict[str, Any] = {}
+        cursor = latest_conn.get("sync_cursor")
+        if isinstance(cursor, Mapping) and _contains_any(cursor, tokens):
+            patch_kwargs["sync_cursor"] = _scrub(dict(cursor), tokens)
+        last_err = latest_conn.get("last_error")
+        if isinstance(last_err, str) and _contains_any(last_err, tokens):
+            patch_kwargs["last_error"] = _scrub(last_err, tokens)
+        if patch_kwargs:
+            if not sc.connector_update(cp, org_id, connector_id, **patch_kwargs):
+                raise RuntimeError(
+                    f"failed to scrub connector {connector_id!r} buffers")
+            report.cursor_scrubbed = "sync_cursor" in patch_kwargs
+            report.error_scrubbed = "last_error" in patch_kwargs
+
+    # ── surface 5: dead-letter buffer + vector index ──────────────────────
+    if dead_letter_buffer is not None:
+        kept = [
+            entry for entry in dead_letter_buffer
+            if not _contains_any(entry, tokens)
+        ]
+        report.dead_letter_scrubbed = len(dead_letter_buffer) - len(kept)
+        dead_letter_buffer[:] = kept
+    if vector_purge_cb is not None:
+        vector_purge_cb(external_coordinate)
+        report.vector_purged = True
+
+    # Defense-in-depth post-erasure staging re-sweep for concurrent writers.
+    report.snapshot_rows_deleted += sc.snapshot_rows_delete_by_coordinate(
+        cp,
+        org_id=org_id,
+        connector_id=connector_id,
+        external_coordinate=external_coordinate,
+    )
+    return report
+
+
+def reconcile_erased_after_rebuild(
+    cp: Any,
+    sdk: Any,
+    *,
+    org_id: str,
+    connector_id: str | None = None,
+    logical_source_key: str | None = None,
+) -> int:
+    """Re-enforce durable tombstones against a rebuilt graph.
+
+    Journaled ``EntityMutated(op='delete')`` records already prevent
+    resurrection on normal ``rebuild_all`` / ``rebuild_from_record`` replays;
+    this defense-in-depth sweep ensures any pre-existing or out-of-band entity
+    carrying a tombstoned ``externalCoordinate`` is removed after replay too.
+    """
+    effective_key = _resolve_logical_source_key(
+        cp,
+        org_id=org_id,
+        connector_id=connector_id,
+        logical_source_key=logical_source_key,
+    )
+    tombstones = sc.erasure_tombstones_for_connector(
+        cp,
+        org_id=org_id,
+        connector_id=connector_id,
+        logical_source_key=effective_key,
+    )
+    removed = 0
+    for row in tombstones:
+        coord = row.get("external_coordinate")
+        if not coord:
+            continue
+        for swept_id, swept_props in _sweep_coordinate_entities(sdk, str(coord)):
+            ok, _why = _entity_in_erasure_scope(
+                swept_props,
+                org_id=org_id,
+                connector_id=connector_id,
+                logical_source_key=effective_key,
+                external_coordinate=str(coord),
+                admission_scope=None,
+            )
+            if not ok:
+                continue
+            ws: list[Any] = []
+            rs: list[Any] = []
+            if sdk._delete_entity(swept_id, _write_sink=ws, _record_sink=rs):
+                _assert_write_landed(
+                    ws, rs, entity_id=swept_id, operation="reconcile_erased")
+                removed += 1
+    return removed
