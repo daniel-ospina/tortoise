@@ -1,12 +1,12 @@
 # Tortoise
 
-> An epistemic, semantic, episodic, and procedural graph memory engine for AI agents, built by Premise Labs. Claims are stored as Points, relationships as typed edges, and belief scores are computed via Evidence Propagation (EP) rather than lossy chat summaries.
+> An epistemic, semantic, episodic, and procedural graph memory engine for AI agents, built by Premise Labs. Entities, claims, events, and sources are stored in a typed graph, and confidence scores are derived via Expectation Propagation (EP) rather than lossy chat summaries.
 
 ## Overview
 
 Tortoise runs as a service — hosted (`https://api.premiselabs.co/mcp`) or self-hosted via Docker Compose (`http://localhost:8000/mcp`) — and coding/AI agent harnesses connect over MCP (Model Context Protocol, Streamable HTTP).
 
-Every claim keeps quoted source provenance and lifecycle history (current, superseded, retracted), while epistemic edges (`IMPL` / `NAND` with signed relevance modulation) propagate evidence across connected claims and decisions.
+Knowledge is structured across five core entity types (`Subject`, `Object`, `Point`, `Event`, and `Source`, with documents modeled as `Source`), organized by hierarchical domain kinds and topics (W3C SKOS), and extensible via declarative YAML expansion packs. Every claim keeps quoted source provenance (credibility tiers `T0`–`T4`) and lifecycle history (`draft`, `live`, `deprecated`, `superseded`), while epistemic relationships (`IMPL` support, `NAND` contradiction, and `coherence` dependency with signed relevance modulation) propagate evidence across connected claims and decisions. Graphs export cleanly in native JSON, JSON-LD, and Turtle formats, carrying the W3C SKOS concept hierarchies.
 
 ## When to use Tortoise
 
@@ -30,8 +30,8 @@ Every claim keeps quoted source provenance and lifecycle history (current, super
 ## Discovery & Documentation
 
 - [Setup Guide for Agent Harnesses](https://premiselabs.co/setup.md): Step-by-step MCP-only (OAuth-first) and optional local setup for Antigravity, Claude Code, Codex, Cursor, Pi, Hermes, Claude Desktop/Web, ChatGPT, and self-hosted Docker Compose.
-- [Full Reference for LLMs](https://premiselabs.co/llms-full.txt): Ontology model, Evidence Propagation overview, and all 29 registered MCP tools.
+- [Full Reference for LLMs](https://premiselabs.co/llms-full.txt): Ontology model, Expectation Propagation overview, and all 29 registered MCP tools.
 - [Machine-Readable MCP Discovery](https://premiselabs.co/.well-known/mcp.json): Endpoint, transport, OAuth 2.1 metadata URLs, and credential-safety metadata.
 - [Product Documentation](https://premiselabs.co/tortoise/docs): Full documentation on Premise Labs.
-- [Hosted Dashboard](https://app.premiselabs.co): Sign in, manage organizations, API keys, and memory sources.
+- [Hosted Dashboard](https://app.premiselabs.co): Sign in, manage organizations, graphs, expansion packs, API keys, and memory sources.
 - [Source Repository](https://github.com/daniel-ospina/tortoise): Engine (BSL-1.1), thin client (Apache-2.0), and Docker Compose self-hosting.

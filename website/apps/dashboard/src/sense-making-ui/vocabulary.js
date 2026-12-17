@@ -2,13 +2,33 @@ const CANONICAL_PREDICATE_LABELS = {
   measuredBy: 'Measured by',
   hasTarget: 'Success target',
   hasPart: 'Includes',
+  contains: 'Includes',
+  decomposesInto: 'Decomposes into',
+  partOf: 'Part of',
+  partOfSprint: 'In sprint',
   addresses: 'Addresses goal',
   dependsOn: 'Depends on',
+  gatedBy: 'Gated by',
   consideredIn: 'Option in decision',
   selectedIn: 'Chosen option',
   ownedBy: 'Accountable owner',
-  serves: 'Serves',
-  realises: 'Delivers capability',
+  managedBy: 'Managed by',
+  assignedTo: 'Assigned to',
+  holds: 'Holds stake in',
+  serves: 'Provides to',
+  realises: 'Implements',
+  implements: 'Implements',
+  access: 'Accesses',
+  produces: 'Produces',
+  producedBy: 'Produced by',
+  causes: 'Causes',
+  transacts: 'Transacts with',
+  funds: 'Funds',
+  fixes: 'Fixes',
+  manifests: 'Manifests',
+  blocks: 'Blocks',
+  protects: 'Protects',
+  belongsTo: 'Belongs to',
   supports: 'Supports',
   refutes: 'Refutes',
   mutuallySupportive: 'Mutually supportive',
@@ -19,6 +39,14 @@ const CANONICAL_PREDICATE_LABELS = {
   NAND: 'Refutes',
   Nand: 'Refutes',
   coherence: 'Necessary condition',
+}
+
+const MODEL_FAMILY_LABELS = {
+  actor: 'Actors & teams',
+  offering: 'Model & assets',
+  execution: 'Work & delivery',
+  governance: 'Goals & rules',
+  problem: 'Risks & bugs',
 }
 
 const BANNED_UI_LABEL_TOKENS = new Set([
@@ -74,9 +102,20 @@ export function sanitizeDisplayText(text, fallback = 'Related link') {
     .replace(/\bopposes\b/gi, 'refutes')
 }
 
+export function familyLabelForKey(family) {
+  return MODEL_FAMILY_LABELS[family] || 'Model & assets'
+}
+
 export function displayPredicateLabel(candidateOrEdge) {
   if (!candidateOrEdge) return 'Related link'
   const rawPred = candidateOrEdge.predicate || candidateOrEdge.semantics || ''
+  if (rawPred === 'access' || candidateOrEdge.semantics === 'access') {
+    const q = String(candidateOrEdge.qualifier || '').trim().toLowerCase()
+    if (q === 'read') return 'Reads'
+    if (q === 'write') return 'Writes'
+    if (q === 'read-write') return 'Reads & writes'
+    return 'Accesses'
+  }
   const canonicalFallback = CANONICAL_PREDICATE_LABELS[rawPred] || 'Related link'
   const explicitLabel = candidateOrEdge.prefLabel || candidateOrEdge.display_label
   if (typeof explicitLabel === 'string' && explicitLabel.trim()) {

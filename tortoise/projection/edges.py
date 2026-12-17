@@ -2145,7 +2145,6 @@ class _EdgeHandlers:
             if isinstance(hints_map, dict) and isinstance(tags, (list, tuple)):
                 pt_hints = hints_map.get(point_id)
                 if pt_hints:
-                    cur_seq = getattr(self, "_replay_seq", -1)
                     derived: dict = {}
                     for tag in tags:
                         if not isinstance(tag, (str, int, float, bool)):
@@ -2161,12 +2160,18 @@ class _EdgeHandlers:
                         ]
                         if not matches:
                             continue
-                        chosen = None
+                        # Entries are seq-sorted. Whenever a replay seq is in
+                        # force, resolve to the LATEST hint AT OR BEFORE that
+                        # seq — a later snapshot must not leak backwards. This
+                        # applies to rebuild_all's pass 2 as well: the
+                        # point_tags timeline entry performs the final-snapshot
+                        # sync at the point's last tag seq.
+                        cur_seq = getattr(self, "_replay_seq", -1)
                         if isinstance(cur_seq, int) and cur_seq >= 0:
-                            after = [m for m in matches if m[0] >= cur_seq]
-                            chosen = after[0][1] if after else matches[-1][1]
+                            upto = [m for m in matches if m[0] <= cur_seq]
+                            chosen = upto[-1][1] if upto else matches[0][1]
                         else:
-                            chosen = matches[0][1]
+                            chosen = matches[-1][1]
                         derived[tag] = chosen
                         derived[lbl] = chosen
                     if derived:
@@ -2838,7 +2843,8 @@ class _EdgeHandlers:
         return wrote
 
     def create_about_edge(self, source_id: str, target_id: str, edge_type: str, *,
-                          target_label: str | None = None) -> bool:
+                          target_label: str | None = None,
+                          emit_record: bool = True) -> bool:
         """Create a specific about* edge by source/target IDs. Validates edge type.
         
         Args:
@@ -2901,7 +2907,7 @@ class _EdgeHandlers:
         # `create_direct_edge` discipline — a crash between the write and the
         # emission is recovered by the retry's idempotent MERGE + emission, so
         # there is no created-only gate).
-        if created:
+        if created and emit_record:
             self._record_structural_edges(edge_type, sources, targets)
         return created
 
@@ -3981,6 +3987,8 @@ class _EdgeHandlers:
                     src_match
                     + "MATCH (e)-[r:TAGGED]->(det:Concept {id:$det_cid}) "
                     + "WHERE coalesce(det.origin, 'runtime') = 'runtime' "
+                    + "AND coalesce(det.status, 'live') = 'live' "
+                    + "AND coalesce(det.supersededBy, '') = '' "
                     + "AND coalesce(det.definition, '') = '' "
                     + "AND coalesce(det.scopeNote, '') = '' "
                     + "AND size(coalesce(det.altLabels, [])) = 0 "

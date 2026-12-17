@@ -796,10 +796,14 @@ def compute_operator_weights_batch(proj, op_ids, *,
     # 3. Live mitigations, grouped per operator and resolved by the SAME
     # ``_modulator_from_values`` the single form's ``_mitigation_modulators``
     # uses, so a live/retracted split cannot drift between the two paths.
+    # #16586: WITH * barrier keeps o:Point anchored on Node By Index Scan
+    # (without it FalkorDB plans Node By Label Scan over every m:Point).
     mods_by_op: dict[str, list[float]] = {}
     for row in g.ro_query(
-        "MATCH (o:Point)-[:mitigated_by]->(m:Point) "
-        f"WHERE o.id IN $ids AND {_live_only('m.status')} "
+        "MATCH (o:Point) WHERE o.id IN $ids "
+        "WITH * "
+        "MATCH (o)-[:mitigated_by]->(m:Point) "
+        f"WHERE {_live_only('m.status')} "
         "RETURN o.id, m.mitigation_strength, m.mitigation_charge, "
         "m.mitigation_magnitude, m.confidence",
         params={"ids": uniq},

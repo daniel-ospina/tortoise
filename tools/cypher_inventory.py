@@ -186,8 +186,9 @@ MODIFIERS = ("--all-surface",)
 #: readily as a six-cell generated one, so a source whose first table column held
 #: a site address was refused by `--render` (exit 2, "Delete the rows") and read by
 #: `--check` as DRIFT (exit 1) — with correct pins. The remedy the first message
-#: prescribes is then to delete CORRECT PROSE, and `cypher-diff.yml` reads that 1 as
-#: "the doc's numbers are wrong" (#13098 review, P2). The appended table's own
+#: prescribes is then to delete CORRECT PROSE. `cypher-diff.yml` read that 1 as
+#: "the doc's numbers are wrong" (#13098 review, P2) until `#16609` retired the
+#: CI `--check` step; `--check` survives as an on-demand comparator. The appended table's own
 #: first five cells (`markdown_table`) are the shape nothing but the generator
 #: emits, and they still match a pasted appendix — measured against the tracked
 #: document on `main` BEFORE this split, at `a29b5f24ce` (`git show

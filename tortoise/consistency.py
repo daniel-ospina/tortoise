@@ -133,6 +133,7 @@ from .projection.nonfolded import (  # #3585 — R8/R9 fail-closed set
     collect_identity_skips,
     collect_malformed_envelopes,
     collect_non_folded,
+    record_malformed_envelope,
     record_non_folded,
     refusal_remedy,
     refused_events,
@@ -1380,7 +1381,15 @@ _PROJECTION_STATE_SUFFIX = ".projection-state.json"
 # ``EXACT_MATCH``) joined ``_graph_fingerprint`` so unrecorded SKOS graph writes
 # move ``db_hash``. Append format 7 so existing healthy v6 sidecars auto-migrate
 # cleanly as ``state_superseded_format=6`` rather than false ``unrecorded-mutation``.
-_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7)
+# v7 → v8 (#16580): ``optional_shipped_skos`` in the fingerprint is derived from
+# the GRAPH (a graph that holds only the shipped SKOS baseline) instead of from
+# the journal's ``optional_shipped_skos`` flag, so a healthy graph whose
+# journal fold says False and whose graph holds only the baseline (or the
+# reverse) moves its digest on BOTH sides of the comparison. Append format 8
+# so a v7 sidecar is a KNOWN predecessor and re-baselines once instead of
+# reading a healthy graph as ``unrecorded-mutation`` (which is sticky because
+# `record_projection_state` is gated on `ok`).
+_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
 _PROJECTION_STATE_FORMAT: int = _PROJECTION_STATE_FORMAT_HISTORY[-1]
 _PROJECTION_STATE_SUPERSEDED_FORMATS: frozenset[int] = frozenset(
     _PROJECTION_STATE_FORMAT_HISTORY[:-1])
@@ -3509,6 +3518,40 @@ def _fold_journal_skos(
         del_seq = entry.get(label)
         return isinstance(del_seq, int) and del_seq >= seq
 
+    # Chronological Point existence: (seq, alive) transitions from create /
+    # promote and from deletes / merges, so a snapshot folds only when the
+    # Point was materialised at-or-before its seq and not deleted before it
+    # (matching the graph engines' alive tracking; a later delete still lets a
+    # created Point's own snapshot mint its placeholder).
+    _point_alive_transitions: dict[str, list[tuple[int, bool]]] = {}
+    for _aseq, _araw in enumerate(events):
+        if not isinstance(_araw, dict):
+            continue
+        _aev = _norm(_araw)
+        _at = _aev.get("type")
+        if _at in ("PointAdded", "PointPromoted", "OperatorAdded", "OperatorPromoted"):
+            _ap = _aev.get("point") if isinstance(_aev.get("point"), Mapping) else _aev
+            _apid = _ap.get("id") or _aev.get("id")
+            if isinstance(_apid, str) and _apid:
+                _point_alive_transitions.setdefault(_apid, []).append((_aseq, True))
+        elif _at == "EntityMutated" and _aev.get("op") == "delete":
+            _dlbl = _aev.get("label")
+            _did = _aev.get("id")
+            if _dlbl in (None, "Point") and isinstance(_did, str) and _did:
+                _point_alive_transitions.setdefault(_did, []).append((_aseq, False))
+        elif _at == "PointsMerged":
+            for _mid in _aev.get("merge_ids") or []:
+                if isinstance(_mid, str) and _mid:
+                    _point_alive_transitions.setdefault(_mid, []).append((_aseq, False))
+
+    def _point_alive_at(pid: str, seq: int) -> bool:
+        _alive = False
+        for _tseq, _state in _point_alive_transitions.get(pid, ()):
+            if _tseq > seq:
+                break
+            _alive = _state
+        return _alive
+
     # Build ConceptCache including shipped vocabulary so kind resolution mirrors
     # the live/replay writers, while deciding separately whether shipped nodes
     # are materialized in the graph (matching `only_if_entities=True`).
@@ -3528,6 +3571,11 @@ def _fold_journal_skos(
     # assignments (including EntityMutated state ops, re-upserts, EntityKindSet,
     # PointAdded/PointPromoted/PointRevised, and URL-only SourceCreated).
     modeled_entities: set[tuple[str, str]] = set()
+    # First seq each Point was MATERIALISED at (create/promote, not suppressed):
+    # a snapshot folds only when the Point existed at its own seq, so a
+    # `PointRevised` for a never-created Point (even one that is deleted later)
+    # mints nothing.
+    _point_first_created: dict[str, int] = {}
     entity_kind_ids: dict[tuple[str, str], str] = {}
     pinned_kinds: dict[tuple[str, str], str] = {}
     source_genre_ids: dict[str, str] = {}
@@ -3728,10 +3776,16 @@ def _fold_journal_skos(
             elif is_new and sid not in source_raw_genres:
                 source_raw_genres[sid] = ""
 
-        elif t in ("PointAdded", "PointPromoted"):
+        elif t in ("PointAdded", "PointPromoted", "OperatorAdded", "OperatorPromoted"):
             p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
             pid = p.get("id") or ev.get("id")
-            if not isinstance(pid, str) or not pid or _is_suppressed("Point", pid, seq):
+            if not isinstance(pid, str) or not pid:
+                continue
+            # Record the materialisation seq BEFORE the suppression filter: a
+            # Point that is later hard-deleted was still materialised here, so
+            # its own tag snapshot folds (mints its placeholder).
+            _point_first_created.setdefault(pid, seq)
+            if _is_suppressed("Point", pid, seq):
                 continue
             modeled_entities.add(("Point", pid))
             explicit_kcid = explicit_type_ids(p, ev.get("_skos_inferred")).get("kind")
@@ -3745,7 +3799,7 @@ def _fold_journal_skos(
             pid = p.get("id") or ev.get("id")
             if not isinstance(pid, str) or not pid or _is_suppressed("Point", pid, seq):
                 continue
-            if ("Point", pid) not in modeled_entities:
+            if not _point_alive_at(pid, seq):
                 continue
             explicit_kcid = explicit_type_ids(ev, ev.get("_skos_inferred")).get("kind")
             raw_kind = ev.get("pointKind")
@@ -3949,6 +4003,108 @@ def _fold_journal_skos(
         candidates.sort()
         return _resolve_superseded_concept_id(concepts, candidates[0][2])
 
+    def _fold_entity_tagged_ev(seq: int, ev: dict) -> bool:
+        """Fold one ``EntityTagged``; False means DEFER (its Concept is not yet in
+        the folded vocabulary — it is created LATER in the journal, the same
+        forward-reference contract ``ConceptLinked`` gets)."""
+        elbl = ev.get("entity_label") or ev.get("entityLabel")
+        eid = ev.get("entity_id") or ev.get("entityId")
+        cid = ev.get("concept_id") or ev.get("conceptId")
+        if (
+            not isinstance(elbl, str) or elbl not in TOPIC_ENTITY_LABELS
+            or not isinstance(eid, str) or not _writable_id(eid)
+            or not isinstance(cid, str) or not _writable_id(cid)
+        ):
+            return True
+        if elbl == "Event" and eid in event_id_aliases:
+            eid = event_id_aliases[eid]
+        elif elbl == "Source" and eid in source_url_to_id:
+            eid = source_url_to_id[eid]
+        if not _is_suppressed(elbl, eid, seq) and (elbl, eid) not in modeled_entities:
+            return True
+        resolved_cid = _resolve_superseded_concept_id(concepts, cid)
+        if resolved_cid not in concepts:
+            return False
+        edges[skos_edge_key("TAGGED", elbl, eid, "Concept", resolved_cid)] = {}
+        # Reconcile speculative deterministic placeholder Concept minted by PointAdded/Revised.
+        raw_labels = ev.get("tag_labels") or ev.get("tagLabels") or ev.get("tag_label") or ev.get("tagLabel")
+        labels_list: list[str] = []
+        if isinstance(raw_labels, str) and raw_labels.strip():
+            labels_list = [raw_labels.strip()]
+        elif isinstance(raw_labels, (list, tuple)):
+            labels_list = [str(x).strip() for x in raw_labels if isinstance(x, str) and x.strip()]
+        for lbl in labels_list:
+            norm_lbl = normalize_tag_name(lbl)
+            if not norm_lbl:
+                continue
+            det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_lbl)
+            if not det_cid or det_cid == resolved_cid:
+                continue
+            det_c = concepts.get(det_cid)
+            if not det_c:
+                continue
+            if (
+                (det_c.get("origin") or "runtime") == "runtime"
+                and (det_c.get("status") or "live") == "live"
+                and not det_c.get("supersededBy")
+                and not det_c.get("definition")
+                and not det_c.get("scopeNote")
+                and not det_c.get("altLabels")
+                and not any(
+                    ek.startswith(("BROADER:", "RELATED:", "EXACT_MATCH:"))
+                    and (f":Concept:{det_cid}->" in ek or ek.endswith(f"->Concept:{det_cid}"))
+                    for ek in edges
+                )
+            ):
+                _det_edge_key = skos_edge_key(
+                    "TAGGED", elbl, eid, "Concept", det_cid)
+                if _det_edge_key in edges:
+                    edges.pop(_det_edge_key, None)
+                    still_tagged = any(
+                        ek.startswith("TAGGED:")
+                        and ek.endswith(f"->Concept:{det_cid}")
+                        for ek in edges
+                    )
+                    if not still_tagged:
+                        concepts.pop(det_cid, None)
+        return True
+
+    def _entity_tag_key(ev: dict) -> tuple | None:
+        elbl = ev.get("entity_label") or ev.get("entityLabel")
+        eid = ev.get("entity_id") or ev.get("entityId")
+        if not (isinstance(elbl, str) and isinstance(eid, str)
+                and _writable_id(eid)):
+            return None
+        if elbl == "Event" and eid in event_id_aliases:
+            eid = event_id_aliases[eid]
+        elif elbl == "Source" and eid in source_url_to_id:
+            eid = source_url_to_id[eid]
+        return (elbl, eid)
+
+    def _fold_entity_untagged_ev(seq: int, ev: dict) -> None:
+        elbl = ev.get("entity_label") or ev.get("entityLabel")
+        eid = ev.get("entity_id") or ev.get("entityId")
+        cid = ev.get("concept_id") or ev.get("conceptId")
+        if (
+            not isinstance(elbl, str) or elbl not in TOPIC_ENTITY_LABELS
+            or not isinstance(eid, str) or not _writable_id(eid)
+            or not isinstance(cid, str) or not _writable_id(cid)
+        ):
+            return
+        if elbl == "Event" and eid in event_id_aliases:
+            eid = event_id_aliases[eid]
+        elif elbl == "Source" and eid in source_url_to_id:
+            eid = source_url_to_id[eid]
+        if _is_suppressed(elbl, eid, seq):
+            return
+        edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", cid), None)
+
+    # ONE seq-ordered deferred-op list for ConceptLinked + EntityTagged +
+    # EntityUntagged, retried after the pass — the same single sorted list
+    # recover_from_log / rebuild(log) use, so retry order cannot differ
+    # across the replay engines.
+    deferred_ops: list[tuple[int, str, object]] = []
+    pending_tag_entities: set[tuple] = set()
     for seq, raw in enumerate(events):
         if not isinstance(raw, dict):
             continue
@@ -3961,23 +4117,55 @@ def _fold_journal_skos(
             _apply_skos_concept_node_event(ev, schemes, concepts)
             _apply_skos_superseded_repoint(ev, concepts, edges)
         elif t == "ConceptLinked":
-            _apply_skos_concept_linked(raw, ev, concepts, edges)
-        elif t in ("PointAdded", "PointRevised", "PointPromoted"):
+            _lsrc = ev.get("src_id") or ev.get("srcId") or ev.get("src")
+            _ltgt = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
+            if (
+                not isinstance(_lsrc, str) or _lsrc not in concepts
+                or not isinstance(_ltgt, str) or _ltgt not in concepts
+            ):
+                deferred_ops.append((seq, "link", (raw, ev)))
+            else:
+                _apply_skos_concept_linked(raw, ev, concepts, edges)
+        elif t == "PointsMerged":
+            for _mid in ev.get("merge_ids") or []:
+                if isinstance(_mid, str) and _mid:
+                    _m_prefix = f"TAGGED:Point:{_mid}->Concept:"
+                    for _ek in [k for k in edges
+                                if k.startswith(_m_prefix)]:
+                        edges.pop(_ek, None)
+        elif t == "EntityMutated":
+            if ev.get("op") == "delete":
+                _d_id = ev.get("id")
+                _d_lbl = ev.get("label")
+                if isinstance(_d_id, str) and _d_id:
+                    _d_labels = (
+                        [_d_lbl] if isinstance(_d_lbl, str)
+                        and _d_lbl in SKOS_ENTITY_LABELS
+                        else list(SKOS_ENTITY_LABELS)
+                    )
+                    for _dl in _d_labels:
+                        _d_prefix = f"TAGGED:{_dl}:{_d_id}->Concept:"
+                        for _ek in [k for k in edges
+                                    if k.startswith(_d_prefix)]:
+                            edges.pop(_ek, None)
+        elif t in (
+            "PointAdded", "PointRevised", "PointPromoted",
+            "OperatorAdded", "OperatorPromoted",
+        ):
             p = ev.get("point") if isinstance(ev.get("point"), Mapping) else ev
             pid = p.get("id") or ev.get("id")
-            if (
-                not isinstance(pid, str)
-                or not pid
-                or _is_suppressed("Point", pid, seq)
-                or ("Point", pid) not in modeled_entities
-            ):
+            if not isinstance(pid, str) or not pid:
+                continue
+            if not _point_alive_at(pid, seq):
                 continue
             tag_payload = p if "tags" in p else ev
             wrote_tags, stated_tags = entities._stated_tags(tag_payload)
             tags_to_sync: list | None = None
             if wrote_tags and isinstance(stated_tags, (list, tuple)):
-                if stated_tags or t == "PointRevised":
-                    tags_to_sync = list(stated_tags)
+                # An explicit empty list is a CLEAR on any of these snapshot
+                # events (the live writer syncs `tags or []` and deletes stale
+                # TAGGED edges).
+                tags_to_sync = list(stated_tags)
             elif t == "PointRevised" and "tags" in tag_payload and not tag_payload["tags"]:
                 tags_to_sync = []
             if tags_to_sync is None:
@@ -4021,61 +4209,27 @@ def _fold_journal_skos(
                     tgt_cid = ek[len(prefix):]
                     if tgt_cid not in wanted_cids:
                         edges.pop(ek, None)
+            # A later snapshot's stated tags supersede earlier deferred
+            # EntityTagged/Untagged ops for this Point (journal order).
+            _pkey = ("Point", pid)
+            if _pkey in pending_tag_entities:
+                deferred_ops[:] = [
+                    _d for _d in deferred_ops
+                    if not (_d[1] != "link"
+                            and _entity_tag_key(_d[2]) == _pkey)
+                ]
+                if not any(_d[1] != "link"
+                           and _entity_tag_key(_d[2]) == _pkey
+                           for _d in deferred_ops):
+                    pending_tag_entities.discard(_pkey)
         elif t == "EntityTagged":
-            elbl = ev.get("entity_label") or ev.get("entityLabel")
-            eid = ev.get("entity_id") or ev.get("entityId")
-            cid = ev.get("concept_id") or ev.get("conceptId")
-            if (
-                not isinstance(elbl, str) or elbl not in TOPIC_ENTITY_LABELS
-                or not isinstance(eid, str) or not _writable_id(eid)
-                or not isinstance(cid, str) or not _writable_id(cid)
-            ):
-                continue
-            if elbl == "Event" and eid in event_id_aliases:
-                eid = event_id_aliases[eid]
-            elif elbl == "Source" and eid in source_url_to_id:
-                eid = source_url_to_id[eid]
-            if _is_suppressed(elbl, eid, seq) or (elbl, eid) not in modeled_entities:
-                continue
-            resolved_cid = _resolve_superseded_concept_id(concepts, cid)
-            if resolved_cid not in concepts:
-                continue
-            edges[skos_edge_key("TAGGED", elbl, eid, "Concept", resolved_cid)] = {}
-            # Reconcile speculative deterministic placeholder Concept minted by PointAdded/Revised.
-            raw_labels = ev.get("tag_labels") or ev.get("tagLabels") or ev.get("tag_label") or ev.get("tagLabel")
-            labels_list: list[str] = []
-            if isinstance(raw_labels, str) and raw_labels.strip():
-                labels_list = [raw_labels.strip()]
-            elif isinstance(raw_labels, (list, tuple)):
-                labels_list = [str(x).strip() for x in raw_labels if isinstance(x, str) and x.strip()]
-            for lbl in labels_list:
-                norm_lbl = normalize_tag_name(lbl)
-                if not norm_lbl:
-                    continue
-                det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_lbl)
-                if not det_cid or det_cid == resolved_cid:
-                    continue
-                det_c = concepts.get(det_cid)
-                if not det_c:
-                    continue
-                if (
-                    (det_c.get("origin") or "runtime") == "runtime"
-                    and not det_c.get("definition")
-                    and not det_c.get("scopeNote")
-                    and not det_c.get("altLabels")
-                    and not any(
-                        ek.startswith(("BROADER:", "RELATED:", "EXACT_MATCH:"))
-                        and (f":Concept:{det_cid}->" in ek or ek.endswith(f"->Concept:{det_cid}"))
-                        for ek in edges
-                    )
-                ):
-                    edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", det_cid), None)
-                    still_tagged = any(
-                        ek.startswith("TAGGED:") and ek.endswith(f"->Concept:{det_cid}")
-                        for ek in edges
-                    )
-                    if not still_tagged:
-                        concepts.pop(det_cid, None)
+            _tag_key = _entity_tag_key(ev)
+            if _tag_key is not None and _tag_key in pending_tag_entities:
+                deferred_ops.append((seq, "tag", ev))
+            elif not _fold_entity_tagged_ev(seq, ev):
+                deferred_ops.append((seq, "tag", ev))
+                if _tag_key is not None:
+                    pending_tag_entities.add(_tag_key)
         elif t == "EntityUntagged":
             elbl = ev.get("entity_label") or ev.get("entityLabel")
             eid = ev.get("entity_id") or ev.get("entityId")
@@ -4086,13 +4240,27 @@ def _fold_journal_skos(
                 or not isinstance(cid, str) or not _writable_id(cid)
             ):
                 continue
-            if elbl == "Event" and eid in event_id_aliases:
-                eid = event_id_aliases[eid]
-            elif elbl == "Source" and eid in source_url_to_id:
-                eid = source_url_to_id[eid]
-            if _is_suppressed(elbl, eid, seq):
+            _tag_key = _entity_tag_key(ev)
+            if _tag_key is not None and _tag_key in pending_tag_entities:
+                deferred_ops.append((seq, "untag", ev))
                 continue
-            edges.pop(skos_edge_key("TAGGED", elbl, eid, "Concept", cid), None)
+            _fold_entity_untagged_ev(seq, ev)
+
+    # Forward-referenced / order-coupled ConceptLinked + EntityTagged +
+    # EntityUntagged ops retry in ONE seq-ordered pass (matching
+    # recover_from_log / rebuild(log) / rebuild_all's forward-reference
+    # contract, #16499/#16580).
+    for _dseq, _dkind, _dobj in sorted(deferred_ops, key=lambda item: item[0]):
+        if _dkind == "link":
+            _lpair: tuple[Any, Any] = _dobj
+            _apply_skos_concept_linked(_lpair[0], _lpair[1], concepts, edges)
+        elif _dkind == "tag":
+            _d_key = _entity_tag_key(_dobj)
+            if _d_key is not None and _d_key not in modeled_entities:
+                continue
+            _fold_entity_tagged_ev(_dseq, _dobj)
+        else:
+            _fold_entity_untagged_ev(_dseq, _dobj)
 
     # Materialize HAS_KIND and HAS_GENRE for surviving modeled entities whose
     # target Concept exists in the final folded vocabulary.
@@ -4475,6 +4643,23 @@ def check_consistency(log_path: str, projection, *,
         journal_entities=journal_entities,
         has_graph_skos_schemes=has_shipped_type_schemes,
     )
+    # #15783: a pre-#15783 graph node may carry a raw `pointKind` with no
+    # stored `kindConceptId` / `HAS_KIND` edge. `_compare_views` already treats
+    # the journal's derived `kindConceptId` as a legal one-sided field for
+    # those nodes; drop the matching derived HAS_KIND expectation here so the
+    # SKOS leg applies the same exclusion instead of reporting a false
+    # divergence.
+    if derived_kcid_ids:
+        graph_edges = graph_skos.get("edges", {})
+        for _pid in derived_kcid_ids:
+            _gprops = graph_by_id.get(_pid)
+            if not isinstance(_gprops, Mapping) or _gprops.get("kindConceptId"):
+                continue
+            _prefix = f"HAS_KIND:Point:{_pid}->Concept:"
+            if any(_ek.startswith(_prefix) for _ek in graph_edges):
+                continue
+            for _ek in [_k for _k in journal_skos.get("edges", {}) if _k.startswith(_prefix)]:
+                journal_skos["edges"].pop(_ek, None)
     skos_mismatches, skos_divergent_count = _compare_skos(
         journal_skos, graph_skos, modeled_skos_entities,
     )
@@ -4494,10 +4679,20 @@ def check_consistency(log_path: str, projection, *,
     # cannot hide under `hash_match`).
     # Being graph-only, it is storable and comparable across runs; the verdict
     # itself is the field-aware comparison above, never a digest equality.
+    _base_s, _base_c, _base_e = _shipped_skos_baseline()
+
+    def _only_shipped_baseline(gmap: Mapping, base: Mapping) -> bool:
+        return all(k in base and base[k] == v for k, v in (gmap or {}).items())
+
+    _graph_optional_shipped = (
+        _only_shipped_baseline(graph_skos.get("schemes") or {}, _base_s)
+        and _only_shipped_baseline(graph_skos.get("concepts") or {}, _base_c)
+        and _only_shipped_baseline(graph_skos.get("edges") or {}, _base_e)
+    )
     db_hash = _digest(_graph_fingerprint(
         graph_view, uncarried, retracted,
         skos_view=graph_skos,
-        optional_shipped_skos=bool(journal_skos.get("optional_shipped_skos")),
+        optional_shipped_skos=_graph_optional_shipped,
     ))
 
     stored, state_error, state_superseded_format = (
@@ -5593,27 +5788,97 @@ def recover_from_log(events_dir: str, projection) -> dict:
         from tortoise.skos_type_seeder import journal_needs_shipped_type_schemes
 
         _needs_shipped = journal_needs_shipped_type_schemes(events)
-        if _has_concept_events and callable(getattr(projection, "_fold_concept_linked", None)):
-            with _replay_write_scope():
-                if _needs_shipped:
-                    from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+        # SKOS node events are replayed CHRONOLOGICALLY by the main loop below
+        # (matching live `apply()`), so a PointAdded/EntityTagged resolves
+        # against the concepts that existed at that seq — not against the
+        # journal's final vocabulary. Only shipped Type Schemes are seeded
+        # upfront (the same seed live writes perform). A `ConceptLinked` is
+        # folded at its own seq and retried ONCE after the loop when — and
+        # only when — that fold returned `absent` (its endpoints were not both
+        # materialised yet). Preserves #16499's forward-reference contract
+        # without pre-exposing future topic aliases.
+        #
+        # The deferral is an OBSERVATION of the fold, not a prediction of the
+        # journal's vocabulary: a timeline of "what will exist at seq N" cannot
+        # know what the replay actually materialised (a forward-referenced
+        # PointRevised mints no tag placeholder, a tag resolves to an existing
+        # Concept instead of the deterministic one, a shipped seed materialises
+        # only under `only_if_entities`), and every prediction error either
+        # dropped the edge or folded it twice (a supersede in between repoints
+        # the early edge and the retry re-creates it on the superseded node).
+        deferred_concept_links: list[tuple[int, str, dict]] = []
+        pending_skos_entities: set[tuple] = set()
+        _skos_fold_names = {
+            "ConceptLinked": "_fold_concept_linked",
+            "EntityTagged": "_fold_entity_tagged",
+            "EntityUntagged": "_fold_entity_untagged",
+        }
 
-                    ensure_graph_type_schemes_seeded(projection)
-                for _cev in events:
-                    if not isinstance(_cev, dict):
-                        continue
-                    _ct = _cev.get("type")
-                    if _ct == "ConceptSchemeUpserted" and callable(getattr(projection, "_upsert_concept_scheme", None)):
-                        projection._upsert_concept_scheme(_cev)
-                    elif _ct == "ConceptCreated" and callable(getattr(projection, "_upsert_concept", None)):
-                        projection._upsert_concept(_cev)
-                    elif _ct == "ConceptUpdated" and callable(getattr(projection, "_update_concept", None)):
-                        projection._update_concept(_cev)
-                    elif _ct == "ConceptSuperseded" and callable(getattr(projection, "_fold_concept_superseded", None)):
-                        projection._fold_concept_superseded(_cev)
-                for _cev in events:
-                    if isinstance(_cev, dict) and _cev.get("type") == "ConceptLinked":
-                        projection._fold_concept_linked(_cev)
+        def _pending_skos_key(_dev: dict):
+            _devn = _norm(_dev)
+            return (
+                _devn.get("entity_label") or _devn.get("entityLabel"),
+                _devn.get("entity_id") or _devn.get("entityId"),
+            )
+
+        def _flush_pending_skos(entity_key: tuple) -> None:
+            nonlocal applied, malformed_skipped, torn
+            if not deferred_concept_links:
+                return
+            _keep: list[tuple[int, str, dict]] = []
+            for _dseq, _dkind, _dev in deferred_concept_links:
+                if _pending_skos_key(_dev) != entity_key:
+                    _keep.append((_dseq, _dkind, _dev))
+                    continue
+                _dfold = getattr(projection, _skos_fold_names[_dkind], None)
+                if not callable(_dfold):
+                    _keep.append((_dseq, _dkind, _dev))
+                    continue
+                try:
+                    with _replay_write_scope():
+                        _dm, _dr = _dfold(_norm(_dev))
+                except Exception:
+                    logger.exception(
+                        "recover_from_log: pending %s fold failed", _dkind)
+                    torn += 1
+                    continue
+                if _dr == "malformed":
+                    malformed_skipped += 1
+                    record_malformed_envelope(
+                        _dkind,
+                        "SKOS edge fold reported a malformed envelope",
+                        event_id=(
+                            _dev.get("event_id")
+                            if isinstance(_dev, dict)
+                            and isinstance(_dev.get("event_id"), str)
+                            else None
+                        ),
+                    )
+                elif _dm == 0 and _dr == "absent":
+                    if _dkind == "EntityUntagged":
+                        if any(
+                            _k[1] == "EntityTagged" and _k[0] < _dseq
+                            and _pending_skos_key(_k[2]) == entity_key
+                            for _k in _keep
+                        ):
+                            _keep.append((_dseq, _dkind, _dev))
+                    else:
+                        _keep.append((_dseq, _dkind, _dev))
+                else:
+                    applied += 1
+            deferred_concept_links[:] = _keep
+            if not any(
+                _pending_skos_key(_dev) == entity_key
+                for _dseq, _dkind, _dev in deferred_concept_links
+            ):
+                pending_skos_entities.discard(entity_key)
+
+        _fold_concept_linked_callable = callable(getattr(projection, "_fold_concept_linked", None))
+        if _has_concept_events and _needs_shipped and _fold_concept_linked_callable:
+            from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(projection)
         # #3305: the Point lifecycle terminalizers are folded by the SHARED
         # whole-journal plan, not by ``apply()``'s inline branch — that branch
         # folds every terminalizer, while ``rebuild_all`` deliberately drops the
@@ -5658,6 +5923,62 @@ def recover_from_log(events_dir: str, projection) -> dict:
             if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
                 entity_link_events.append((seq, ev))
                 continue
+            if (isinstance(ev, dict) and ev.get("type") in (
+                    "ConceptLinked", "EntityTagged", "EntityUntagged")):
+                # Fold the SKOS edge record AT ITS OWN SEQ; defer it to the
+                # post-loop sweep ONLY when its fold reports `absent` (an
+                # endpoint is not materialised yet) AND no earlier tag/untag
+                # for the same entity is already pending. Every other outcome —
+                # folded, malformed, cycle — is final and must not be folded a
+                # second time. Later tag/untag events for a pending entity are
+                # deferred too and retried in seq order, so the retry cannot
+                # invert against an event that already ran inline.
+                _evt_kind = ev.get("type")
+                _skos_entity_key = None
+                if _evt_kind in ("EntityTagged", "EntityUntagged"):
+                    _sk_elbl = ev.get("entity_label") or ev.get("entityLabel")
+                    _sk_eid = ev.get("entity_id") or ev.get("entityId")
+                    if (isinstance(_sk_elbl, str) and isinstance(_sk_eid, str)
+                            and _writable_id(_sk_eid)):
+                        _skos_entity_key = (_sk_elbl, _sk_eid)
+                    if (_skos_entity_key is not None
+                            and _skos_entity_key in pending_skos_entities):
+                        deferred_concept_links.append((seq, _evt_kind, ev))
+                        continue
+                _skos_folder = getattr(projection, {
+                    "ConceptLinked": "_fold_concept_linked",
+                    "EntityTagged": "_fold_entity_tagged",
+                    "EntityUntagged": "_fold_entity_untagged",
+                }[_evt_kind], None)
+                if callable(_skos_folder):
+                    try:
+                        with _replay_write_scope():
+                            _tmatched, _treason = _skos_folder(_norm(ev))
+                    except UnrepresentableNumberError as exc:
+                        refused += 1
+                        if not first_refusal:
+                            first_refusal = str(exc)
+                    except Exception:
+                        torn += 1
+                    else:
+                        if _treason == "malformed":
+                            malformed_skipped += 1
+                            record_malformed_envelope(
+                                _evt_kind,
+                                "SKOS edge fold reported a malformed envelope",
+                                event_id=(
+                                    ev.get("event_id")
+                                    if isinstance(ev.get("event_id"), str) else None
+                                ),
+                            )
+                        elif (_evt_kind != "EntityUntagged"
+                                and _tmatched == 0 and _treason == "absent"):
+                            deferred_concept_links.append((seq, _evt_kind, ev))
+                            if _skos_entity_key is not None:
+                                pending_skos_entities.add(_skos_entity_key)
+                        else:
+                            applied += 1
+                    continue
             try:
                 # Keyed on the PLAN, not the raw envelope type — the plan selects
                 # by the NORMALIZED type (``_norm`` splices a nested payload), so a
@@ -5736,6 +6057,49 @@ def recover_from_log(events_dir: str, projection) -> dict:
                     identity_skipped += 1
                 else:
                     applied += 1
+                _nev = _norm(ev)
+                if (isinstance(_nev, dict) and _nev.get("type") in (
+                        "PointAdded", "PointRevised", "PointPromoted",
+                        "OperatorAdded", "OperatorPromoted")):
+                    _np = (_nev.get("point")
+                           if isinstance(_nev.get("point"), dict) else _nev)
+                    _npid = _np.get("id") or _nev.get("id")
+                    if (isinstance(_npid, str) and _npid
+                            and ("Point", _npid) in pending_skos_entities):
+                        _flush_pending_skos(("Point", _npid))
+                        _npayload = _np if "tags" in _np else _nev
+                        _nwrote, _nstated = entities._stated_tags(_npayload)
+                        _nsync = None
+                        if _nwrote and isinstance(_nstated, (list, tuple)):
+                            _nsync = list(_nstated)
+                        elif (_nev.get("type") == "PointRevised"
+                                and "tags" in _npayload
+                                and not _npayload["tags"]):
+                            _nsync = []
+                        if _nsync is not None:
+                            # This snapshot states the Point's tags later in the
+                            # journal; drop any still-pending earlier tag ops
+                            # for the entity instead of letting the post-loop
+                            # retry resurrect an edge it cleared.
+                            _pkey = ("Point", _npid)
+                            deferred_concept_links[:] = [
+                                _d for _d in deferred_concept_links
+                                if not (_d[0] < seq and _pending_skos_key(_d[2]) == _pkey)
+                            ]
+                            if not any(
+                                _pending_skos_key(_d[2]) == _pkey
+                                for _d in deferred_concept_links
+                            ):
+                                pending_skos_entities.discard(_pkey)
+                        if (_nsync is not None
+                                and callable(getattr(projection, "_sync_tags", None))):
+                            _prev_seq = getattr(projection, "_replay_seq", -1)
+                            projection._replay_seq = seq
+                            try:
+                                with _replay_write_scope():
+                                    projection._sync_tags(_npid, _nsync)
+                            finally:
+                                projection._replay_seq = _prev_seq
         if deferred_corrects:
             try:
                 projection.fold_deferred_corrects_edges(
@@ -5750,6 +6114,34 @@ def recover_from_log(events_dir: str, projection) -> dict:
                     entity_link_events, hard_delete_seqs)
             except Exception:
                 torn += len(entity_link_events)
+        if deferred_concept_links:
+            with _replay_write_scope():
+                for _dseq, _dkind, _dev in sorted(
+                        deferred_concept_links, key=lambda item: item[0]):
+                    _dfold = getattr(projection, _skos_fold_names[_dkind], None)
+                    if not callable(_dfold):
+                        continue
+                    try:
+                        _dm, _dr = _dfold(_norm(_dev))
+                    except Exception:
+                        logger.exception(
+                            "recover_from_log: deferred %s fold failed", _dkind)
+                        torn += 1
+                    else:
+                        if _dr == "malformed":
+                            malformed_skipped += 1
+                            record_malformed_envelope(
+                                _dkind,
+                                "SKOS edge fold reported a malformed envelope",
+                                event_id=(
+                                    _dev.get("event_id")
+                                    if isinstance(_dev, dict)
+                                    and isinstance(_dev.get("event_id"), str)
+                                    else None
+                                ),
+                            )
+                        else:
+                            applied += 1
     # #4125: re-derive the migrated session-Source identity from the journal
     # just replayed. The pre-#4005 basename node is re-materialised by the
     # replay (its `SourceCreated` line, and `_link_source`'s stub mint from any

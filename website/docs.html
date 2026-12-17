@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Docs — Tortoise</title>
-  <meta name="description" content="Tortoise documentation: what it is, how your data is stored and searched, quickstart, and API reference.">
+  <meta name="description" content="Tortoise documentation: data model, reasoning and confidence, expansion packs, storage and search, quickstart, MCP setup, and REST API reference.">
   <meta name="theme-color" content="#060b14">
   <link rel="canonical" href="https://premiselabs.co/tortoise/docs">
   <link rel="icon" href="/favicon.ico?v=62885cadb6d1" sizes="32x32 48x48">
@@ -38,8 +38,6 @@
 
     body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.7; -webkit-font-smoothing: antialiased; }
 
-    /* Deep links must clear the sticky topbar: the onboarding notes send a
-       ChatGPT user straight to /docs#chatgpt (#4836). */
     h2[id], h3[id], h4[id] { scroll-margin-top: 5rem; }
 
     /* Top bar */
@@ -51,15 +49,9 @@
     .topbar nav a:hover, .topbar nav a.active { color: var(--accent); }
     .topbar .login { background: var(--accent); color: #04121a; padding: 6px 16px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 14px; }
     .topbar .login:hover { background: var(--accent-hover); }
-    /* The Blog link (#3950) makes this a 4-item nav plus Login. On a 375px viewport
-       the row no longer fit and overflowed by 9px (scrollWidth 384 > 375, caught by
-       test_legal_pages.py::test_mobile_render_no_horizontal_scroll). Wrap the row
-       instead of letting it scroll sideways, and tighten the gaps so it still reads
-       as a single bar. */
     @media (max-width: 560px) {
       .topbar { flex-wrap: wrap; gap: 12px; padding: 12px 16px; }
       .topbar nav { flex-wrap: wrap; gap: 12px; }
-      /* the wrapped topbar is ~2 rows tall, so 5rem no longer clears it */
       h2[id], h3[id], h4[id] { scroll-margin-top: 7rem; }
     }
 
@@ -70,12 +62,12 @@
     h3 { font-size: 1rem; margin: 24px 0 8px; }
     h4 { font-size: .9rem; font-weight: 600; margin: 20px 0 6px; color: var(--text-dim); }
     p { margin-bottom: 12px; }
+    ul, ol { margin: 8px 0 14px 20px; }
+    li { margin-bottom: 6px; }
     a { color: var(--accent); }
     .lead { color: var(--text-dim); font-size: 1.1rem; margin-bottom: 32px; }
 
     code, pre { font-family: var(--mono); font-size: 13px; }
-    /* `overflow-wrap: anywhere` so an unbreakable inline <code> URL cannot push the
-       document past the viewport at 320px (review finding, #3962). */
     code { background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; }
     pre { background: #04080f; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow-x: auto; margin: 12px 0 20px; line-height: 1.6; }
     pre code { background: none; padding: 0; }
@@ -89,6 +81,7 @@
     .method { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 4px; margin-right: 8px; }
     .get { background: rgba(74, 222, 128, 0.15); color: var(--green); }
     .post { background: rgba(6, 182, 212, 0.15); color: var(--accent); }
+    .put { background: rgba(245, 158, 11, 0.15); color: var(--gold); }
     .del { background: rgba(248, 113, 113, 0.15); color: #f87171; }
 
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 20px; }
@@ -114,11 +107,12 @@
 
   <div class="wrap">
     <h1>Tortoise Documentation</h1>
-    <p class="lead">A graph database for agent memory: claims are Points, relationships are edges, and belief scores are computed by propagating evidence through the graph.</p>
+    <p class="lead">Shared memory and reasoning infrastructure for AI agents: store entities, claims, events, and sources in a graph, and derive confidence scores across them as evidence evolves.</p>
 
     <div class="toc">
       <a href="#what">What is Tortoise?</a>
       <a href="#how">How it works</a>
+      <a href="#packs">Expansion packs &amp; portable export</a>
       <a href="#storage">How your data is stored and searched</a>
       <a href="#quickstart">Quickstart (5 minutes)</a>
       <a href="#mcp">Connect your agent (MCP)</a>
@@ -129,83 +123,71 @@
     </div>
 
     <h2 id="what">What is Tortoise?</h2>
-    <p>Tortoise is a graph database for agent memory. Data is stored as <strong>Points</strong> (nodes) connected by labeled <strong>edges</strong> that express how beliefs relate. It keeps the <em>structure</em> of what an agent learned — which claims support which, and which contradict each other — and computes a belief score for every Point by propagating evidence through the graph.</p>
-    <p>It is used via a REST API or an MCP server (see below). An organization account gets an isolated graph; all writes carry provenance back to the source session.</p>
+    <p>Tortoise is a graph memory and reasoning engine for AI agents. Instead of flattening knowledge into static chat summaries, it records what exists, what happened, what is claimed, where each claim came from, and how claims support, contradict, or depend on one another.</p>
+    <p>Connect your agent over MCP, integrate via the REST API, or use the Python SDK. Each organization account gets isolated graphs, with every claim carrying provenance back to its source.</p>
 
     <h2 id="how">How it works</h2>
-    <!-- Maintainer note: this page is the full technical account. The canonical
-         sources are docs/ONTOLOGY.md (kinds, statuses, edges) and the EP engine
-         in tortoise/ep.py (how `confidence` is computed — sdk.get_confidence()
-         reads it back). The FAQ page (/faq) answers objections only and defers
-         here for mechanism, so update this page first and let /faq follow.
-         ⛔ The page-copy checks described below were DELETED by #14948 (wave 2) with
-         tests/test_website_docs_consistency.py, so THEY NO LONGER RUN — this comment is
-         the record of what a human editing this page must still get right, not a
-         promise that something reds. What that guard did: it checked each page against
-         its canonical source independently (not against the other page) —
-         docs.html must list all four lifecycle statuses from
-         POINT_STATUS_VALUES in tortoise/sdk.py, while /faq may list none; and it
-         failed if either page
-         pins an ontology version inline, drops the docs/ONTOLOGY.md link, omits
-         expectation propagation, or revives the retired linear-system
-         description of confidence (that test held the forbidden-strings list,
-         which is why this note does not spell them out). -->
     <div class="card">
       <h3>The data model</h3>
-      <p>Everything is a <code>Point</code>: an atomic claim with an <code>id</code>, <code>content</code> (text), <code>pointKind</code>, and a <code>status</code>. The kind vocabulary is <code>statement</code> — the asserted belief — plus the write kinds <code>decision</code>, <code>vision</code>, <code>strategy</code>, <code>plan</code>, <code>goal</code>, <code>target</code>, <code>observation</code>, <code>hypothesis</code>, <code>humanApproval</code>, and any domain kinds registered by expansion packs. Canonical vocabulary: <a href="https://github.com/daniel-ospina/tortoise/blob/main/docs/ONTOLOGY.md">docs/ONTOLOGY.md</a> §4.1 and §5. (<code>evidence</code> is an additional kind the SDK registers for decision records. <code>event</code> exists only internally, as the kind on captured episodic turns — it is not a supported write kind: the REST point-create endpoint and the SDK's bundle validator reject it, while <code>create_point</code> only warns.)</p>
-      <p class="callout">The hosted API, the SDK and the graph draw on the same kind vocabulary, plus whatever your expansion packs register.</p>
+      <p>Every piece of knowledge in Tortoise is one of five core entity types (full specification in <a href="https://github.com/daniel-ospina/tortoise/blob/main/docs/ONTOLOGY.md">docs/ONTOLOGY.md</a>):</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Entity type</th><th>What it represents</th><th>Examples</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Subject</strong></td><td>Who acts</td><td>People, teams, roles, organizations, AI agents</td></tr>
+          <tr><td><strong>Object</strong></td><td>What persists</td><td>Projects, work items, problems, goals, plans, strategies, targets, indicators, outcomes, rules, standards, tools</td></tr>
+          <tr><td><strong>Point</strong></td><td>What we believe</td><td>Atomic <code>statement</code> claims that argue for, against, or about other entities</td></tr>
+          <tr><td><strong>Event</strong></td><td>What happened</td><td>Decisions (<code>eventKind: decision</code>), meetings, deployments, milestones, captured agent sessions</td></tr>
+          <tr><td><strong>Source</strong></td><td>Where it came from</td><td>Documents, web pages, conversations, issues, pull requests, and transcripts</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p><strong>Documents are Sources.</strong> A document (such as a research memo, specification, brief, or meeting note) is stored as a <code>Source</code> carrying a <code>sourceKind</code> of <code>document</code> and a <code>documentKind</code> genre — not as an Object. Claims extracted from a document link back to it via <code>extractedFrom</code>.</p>
+      <p><strong>Hierarchical domain kinds &amp; topics.</strong> Entity kinds and topics are organized into SKOS hierarchies (broader/narrower trees and cross-pack equivalences). For example, <code>dev:issue</code> specializes <code>WorkItem</code>, and querying a parent kind or topic automatically includes matching narrower kinds and topics.</p>
+      <p><strong>Source credibility tiers (<code>T0</code>–<code>T4</code>).</strong> Sources can carry a credibility tier from <code>T0</code> (meta-analysis / primary direct evidence) and <code>T1</code> (peer-reviewed) through <code>T2</code> (expert), <code>T3</code> (anecdotal), and <code>T4</code> (unverified). Unsourced claims start at a neutral 50% baseline; source-backed claims inherit strength from their sources with diminishing returns across multiple sources so quality outweighs quantity.</p>
+      <p><strong>Lifecycle status.</strong> Entities carry a four-state lifecycle (newly created entities default to <code>live</code>):</p>
       <ul>
-        <li><code>status: draft</code> — created but not yet connected (not counted in confidence)</li>
-        <li><code>status: live</code> — promoted when its first edge is created; participates in confidence computation</li>
-        <li><code>status: deprecated</code> — ended, and nothing replaced it (retired, withdrawn, rejected). <code>retracted</code> and <code>archived</code> are accepted as synonyms on write and are stored as <code>deprecated</code></li>
-        <li><code>status: superseded</code> — replaced by a newer Point, which is linked to it, so the old claim is kept rather than deleted</li>
+        <li><code>draft</code> — staged without participating in confidence computation (opt-in)</li>
+        <li><code>live</code> — active and participating in confidence computation (default)</li>
+        <li><code>deprecated</code> — ended with nothing replacing it</li>
+        <li><code>superseded</code> — replaced by a newer entity, keeping history intact</li>
       </ul>
-      <p>Those four are the lifecycle vocabulary a <em>write</em> may use. <em>Reading</em> stays wider, deliberately: rows written before the vocabulary closed keep <code>retracted</code>, <code>archived</code> or <code>outdated</code>, and every read surface still treats them as ended. <code>outdated</code> is refused as a <em>status</em> — it says "ended" without saying whether anything replaced it — with a repair naming <code>deprecated</code> and <code>superseded</code>. The <code>outdated</code> <strong>property</strong> is a different thing: the server stamps it when a Point is superseded, invalidated, or replaced by a newer assessment <em>of the same source</em> from the same assessor (an agent that scored it). It is not a legacy status word — the row's status may still read <code>live</code> — but the flag <em>is</em> a dead marker: every read surface treats it as ended, and the default query surfaces drop it, while an addressed read (<code>get_point</code>) still returns any such row by address, flag included, and the belief history (<code>belief_timeline</code>) still shows a superseded <em>decision</em> — as its own <code>status</code> word, not as the <code>outdated</code> flag, because that history reads concluded decision <em>events</em> and an event records its own replacement. It reads concluded decision events only: a decision still open, one that ended without an outcome, an <code>assessment</code> row stamped by <code>manage_source_trust</code>, or any other kind of point is outside what it reads. And the <em>word</em> <code>retracted</code> is normalised to <code>deprecated</code> on a status write, while <code>retract_point</code>'s own write still stores the literal <code>retracted</code> — a stated residual recorded in <a href="https://github.com/daniel-ospina/tortoise/blob/main/docs/ONTOLOGY.md">docs/ONTOLOGY.md</a>.</p>
-      <p>A content hash (SHA-256 of <code>content</code>) is stored on every Point. With <code>dedup</code> enabled — the default over MCP — creating the same content twice returns the existing Point instead of duplicating it; the REST endpoint defaults <code>dedup</code> to false and will create a second Point.</p>
-    </div>
-    <div class="card">
-      <h3>Edges (operators)</h3>
-      <p>Points are connected by operators. The two epistemic edge types are:</p>
-      <ul>
-        <li><strong>IMPL</strong> — <em>source implies target</em>. If you believe A and A implies B, that supports B.</li>
-        <li><strong>NAND</strong> — <em>source contradicts target</em>. Recorded explicitly rather than deleting either belief, so the graph keeps the tension and confidence reflects it.</li>
-      </ul>
-      <p>Part/whole edges (<code>composedOf</code>, <code>decomposesInto</code>, <code>contains</code>, <code>wraps</code>) and provenance edges (<code>wasDerivedFrom</code>, <code>aboutSubject</code>, …) also exist and are transferred on supersede.</p>
-    </div>
-    <div class="card">
-      <h3>Confidence (EP)</h3>
-      <p>Each live Point carries a belief score. Tortoise computes it with <strong>expectation propagation</strong> (<code>tortoise/ep.py</code>, read back via <code>sdk.get_confidence()</code>): evidence is passed back and forth along the IMPL/NAND edges until the values settle. Support pulls a Point's belief toward its source's level; a NAND edge penalises believing both at once, so it pulls the pair's joint belief down. Both remain in the graph, so the disagreement stays visible instead of being resolved by deleting one side.</p>
-      <p>The two edge types are different constraints rather than one signed weight (<code>tortoise/quadrature.py</code>). A <strong>NAND</strong> is a joint-truth penalty — <code>exp(-w&middot;c<sub>a</sub>&middot;c<sub>b</sub>)</code> — so it is strongly penalised when both claims are held at once and relaxes as either side's belief falls toward zero; the weight <code>w</code> sets how hard the contradiction bites. An <strong>IMPL</strong> is a difference coupling — <code>exp(-w&middot;(c<sub>a</sub>&minus;c<sub>b</sub>)<sup>2</sup>)</code> — which pulls its target toward the source's <em>level</em> rather than lifting it regardless of the source, carries its own weight and direction, and means a strong source weakening weakens what it supports.</p>
-      <p>The result is a <em>distribution</em>, not a single number — a mean and a variance. A tight spread means the evidence has settled; a wide spread means the posterior is weakly determined — thin evidence, or evidence pulling in opposite directions — which is how a Point gets flagged as <strong>contested</strong>. The hosted API exposes the mean as <code>confidence</code> on search and read results.</p>
-      <p>Confidence is <em>derived</em>, never a stored verdict. Change the evidence — add a claim, supersede one, record a contradiction — and the affected scores recompute.</p>
-    </div>
-    <div class="card">
-      <h3>Sessions &amp; provenance</h3>
-      <p>Agent conversations are captured as <code>Session</code> nodes (with turn counts and metadata). Points created from a session are linked to it, so every insight traces back to the conversation that produced it. Listing sessions and their linked Points is a first-class API operation.</p>
-      <p class="callout">The episodic model underneath is richer than a session record: an <code>Event</code> carries eventKind, startedAt/endedAt and produces/uses edges. A capture commit on the hosted path writes an <code>AgentSession</code> Event carrying the capture timestamp and the session summary alongside its <code>:Session</code> node, so the same occurrence is queryable as both a session and a first-class event.</p>
-    </div>
-    <div class="card">
-      <h3>Search</h3>
-      <p>Search fuses three strategies with RRF (Reciprocal Rank Fusion): full-text search (FTS) on content/title/name, vector similarity (embeddings, when available), and structural matches. Results are ranked by fused relevance, not recency.</p>
+      <p>Every Point also stores a content hash. Over MCP, deduplication is enabled by default so writing identical text returns the existing Point instead of duplicating it; on <code>POST /v1/points</code>, <code>dedup</code> defaults to <code>false</code>.</p>
     </div>
 
-    <!-- Maintainer note (#14013): the two capacity notices of #13998 link to
-         https://premiselabs.co/tortoise/docs#storage — this section is their
-         destination, and it is pinned by the notice's own module docstring.
-         ⛔ Keep it in the same non-technical voice as the notices: no internal
-         vocabulary (allowance, eviction, tier, FalkorDB, working set), no rate or
-         limit the email does not itself carry, and nothing that is untrue either
-         before or after the #13989 strands land. The durable promise is the one
-         the notices make: nothing is lost, and items outside the fast layer are
-         fetched when searched, so they can take a moment longer.
-         ⛔ `tests/test_website_docs_consistency.py` pinned the plain-language rule and
-         the "nothing is lost" statement against this block, and its own anchor check;
-         `#14948` (wave 2) deleted that suite, so the WORDING is ungraded and this record
-         is the only thing holding it. ⛔ Two things here are still graded, and neither is
-         prose: the `#storage` ANCHOR — the notice URL #13998 ships resolves it
-         (`tests/test_own_site_fragment_targets.py`) — and the `#mcp` / `#api` section
-         anchors (`tests/test_harness_mcp_config.py`). Renaming any of them is a red, not
-         a review decision. -->
+    <div class="card">
+      <h3>Reasoning &amp; confidence</h3>
+      <p>Tortoise connects claims and entities with three epistemic relationships:</p>
+      <ul>
+        <li><strong>Support (<code>IMPL</code>)</strong> — positive evidence. A credible supporter lifts its target's confidence; weakening a supporter removes its lift without pulling the target below its baseline.</li>
+        <li><strong>Contradiction (<code>NAND</code>)</strong> — negative evidence. A one-way refutation lowers the target's confidence, while a two-way contradiction marks mutually exclusive options. Both sides remain in the graph so disagreements stay visible.</li>
+        <li><strong>Dependency (<code>coherence</code>)</strong> — necessary conditions and part/whole or shared-fate dependencies (<code>dependsOn</code>, <code>hasPart</code>). Neutral while prerequisites hold at baseline, and pulls dependents down whenever a prerequisite weakens.</li>
+      </ul>
+      <p>Relationships can also carry <strong>relevance modifiers</strong> that increase or decrease how strongly a link bears on its target (from slight to decisive), without altering the truth of either claim. Plain structural links — such as <code>ownedBy</code>, <code>authoredBy</code>, <code>performs</code>, <code>produces</code>, <code>consideredIn</code>, and <code>selectedIn</code> — capture who did what and which options a decision weighed without moving belief scores on their own.</p>
+      <p>Tortoise computes confidence using <strong>Expectation Propagation (EP)</strong>. Evidence flows along the connected relationships until scores settle, yielding both a confidence level and a spread (uncertainty). A tight spread means the evidence agrees; a wide spread or active opposing arguments flag a claim as <strong>contested</strong>.</p>
+      <p>Confidence is always <em>derived</em>, never a frozen label. Add new evidence, attach a higher-credibility source, record a contradiction, or supersede a claim, and the affected scores recompute automatically.</p>
+    </div>
+
+    <div class="card">
+      <h3>Sessions, provenance &amp; search</h3>
+      <p>Agent conversations can be captured as sessions linked to the claims and entities extracted from them, so every insight traces back to the conversation or document that produced it.</p>
+      <p>Search combines three strategies with Reciprocal Rank Fusion (RRF): full-text matching, vector similarity, and structural graph matches — ranked by fused relevance rather than recency alone.</p>
+    </div>
+
+    <h2 id="packs">Expansion packs &amp; portable export</h2>
+    <div class="card">
+      <h3>Domain expansion packs</h3>
+      <p>Expansion packs extend Tortoise's core model with domain-specific kinds, document genres, topics, relationships, and extraction rules — all declared in YAML with no executable code. Built-in packs include <code>dev</code>, <code>marketing</code>, <code>product-strategy</code>, <code>pm</code>, <code>agent-ops</code>, <code>venture</code>, and <code>portfolio</code>.</p>
+      <ul>
+        <li><strong>Configure per graph:</strong> enable or disable packs for each graph in the Dashboard (<strong>Settings → Configured packs</strong>) or via <code>GET</code> / <code>PUT /v1/graphs/{id}/packs?org_id=&lt;org_id&gt;</code>.</li>
+        <li><strong>Upload custom packs:</strong> define your own domain vocabulary in a YAML manifest and register it with <code>POST /v1/packs/manifests</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Portable export (JSON, JSON-LD &amp; Turtle)</h3>
+      <p>Your knowledge graph is never locked in. Export any graph in native Tortoise JSON or in W3C-standard <strong>JSON-LD</strong> and <strong>Turtle</strong> formats — complete with W3C SKOS concept hierarchies and provenance links — using the Dashboard, the CLI (<code>tortoise export</code>), or <code>GET /v1/graphs/{id}/export?org_id=&lt;org_id&gt;&amp;format=jsonld</code> (or <code>format=turtle</code>; requires an owner session).</p>
+    </div>
+
     <h2 id="storage">How your data is stored and searched</h2>
     <p>If you arrived here from a note about your search layer filling up, this is the full explanation behind it — no architecture required.</p>
     <div class="card">
@@ -236,7 +218,7 @@
     <h2 id="quickstart">Quickstart (5 minutes)</h2>
     <div class="card">
       <h3>1. Create an account</h3>
-      <p>Sign up at <a href="/auth">app.premiselabs.co/auth</a>. You'll get an API key in the in-app welcome card — copy it (it's shown once), then export it in your shell:</p>
+      <p>Sign up at <a href="/auth">app.premiselabs.co/auth</a>. You'll get an API key in the in-app welcome card — copy it (it's shown once). If your agent supports OAuth 2.1 (Claude Desktop, Claude Web, ChatGPT, Claude Code, Cursor, Antigravity, Hermes, or Pi), you can connect directly in the browser without creating an API key. For REST API calls or keyed harnesses, store the key in your password manager or secret store and expose it as <code>TORTOISE_API_KEY</code>:</p>
       <pre><code>export TORTOISE_API_KEY=YOUR_KEY</code></pre>
     </div>
     <div class="card">
@@ -245,28 +227,30 @@
   -H "Authorization: Bearer $TORTOISE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"content": "the production port is 16379", "kind": "statement"}'</code></pre>
-      <p>Response includes the Point's <code>id</code>.</p>
+      <p>The response includes the new Point's <code>id</code>.</p>
     </div>
     <div class="card">
       <h3>3. Search</h3>
       <pre><code>curl "https://api.premiselabs.co/v1/search?q=port" \
   -H "Authorization: Bearer $TORTOISE_API_KEY"</code></pre>
-      <p>Returns ranked results (FTS + vector + structural, RRF-fused).</p>
+      <p>Returns hybrid results fused across full-text, vector, and structural matches.</p>
     </div>
     <div class="card">
       <h3>4. Manage in the dashboard</h3>
-      <p>Open <a href="https://app.premiselabs.co">app.premiselabs.co</a>, paste your key, and you can create/revoke API keys and view sessions.</p>
+      <p>Sign in at <a href="https://app.premiselabs.co">app.premiselabs.co</a> to manage graphs, expansion packs, connectors, API keys, and captured sessions.</p>
     </div>
 
     <h2 id="mcp">Connect your agent (MCP)</h2>
-    <p>The fastest way to give an agent Tortoise memory is the <strong>MCP server</strong> — no code required. Your agent (Claude Code, Cursor, Codex, Pi, <a href="#antigravity">Antigravity</a>, Claude Desktop, Claude Web, or <a href="#chatgpt">ChatGPT</a> — or any other MCP client) reads and writes your Tortoise graph automatically. (Antigravity and ChatGPT connect key-less over OAuth — their steps are below.)</p>
+    <p>The fastest way to give an agent Tortoise memory is the <strong>MCP server</strong> — no code required. Connect Claude Code, Cursor, Pi, Codex, <a href="#antigravity">Antigravity</a>, Claude Desktop, Claude Web, <a href="#chatgpt">ChatGPT</a>, or any MCP client over Streamable HTTP. Prefer OAuth 2.1 wherever your client supports it; never paste API keys or secrets into chat or committed project files. Full harness-by-harness instructions also live at <a href="https://premiselabs.co/setup.md">premiselabs.co/setup.md</a>.</p>
+
     <div class="card">
       <h3>Setup — hosted (no install)</h3>
-      <p>The hosted server speaks Streamable HTTP at <code>https://api.premiselabs.co/mcp/</code> — the slashed form the keyed config-file rows below use. Keep your API key in an environment variable — never paste a literal <code>tt_…</code> key into a file that can be committed. In client JSON config the transport value is <code>"http"</code> (the protocol's spec name is Streamable HTTP): Claude Code accepts <code>"streamable-http"</code> as an alias and Cursor's IDE may tolerate it, but Cursor's CLI can drop the whole config file and Pi ignores <code>type</code> — so <code>"http"</code> is the only universally safe value.</p>
+      <p>The hosted MCP server runs at <code>https://api.premiselabs.co/mcp</code> (Streamable HTTP) with OAuth 2.1 discovery. For harnesses using a static API key in a config file, keep your key in an environment variable — never commit a literal key — and use <code>"type": "http"</code> whenever a config requires a transport type.</p>
 
       <h4>Claude Code</h4>
-      <p>Export <code>TORTOISE_API_KEY</code> in the shell you run this in — and in your profile for later sessions (if your profile is version-controlled, use a non-committed include instead). <strong>Prefer the one-liner</strong> — it writes <strong>local</strong> scope into <code>~/.claude.json</code>, under this project's entry: private to you, this project only, never committed, and it skips the project-scope server approval below. (No scope is approval-free, though — Claude Code asks permission the first time it calls each tool.) <code>claude mcp add --transport http tortoise https://api.premiselabs.co/mcp/ --header "Authorization: Bearer $TORTOISE_API_KEY"</code></p>
-      <p><strong>Sharing the config with the repo instead?</strong> Add to a <strong>committable</strong> <code>.mcp.json</code> at the project root (keep the key as the env reference shown). ⛔ Re-using the one-liner's <code>--header</code> there? <strong>Single-quote it</strong> so the shell writes the reference, not your key, into a file you are about to commit. Claude Code <strong>requires</strong> <code>"type": "http"</code> — a <code>url</code> entry with no <code>type</code> is read as a stdio server and skipped. A project-scope server stays <strong>⏸ Pending approval</strong> until you approve it once — start <code>claude</code> in the project and allow the prompt, or run <code>/mcp</code> and approve it there (<code>claude mcp reset-project-choices</code> resets the choice).</p>
+      <p>Connect over OAuth (no API key needed):</p>
+      <pre><code>claude mcp add --transport http tortoise https://api.premiselabs.co/mcp</code></pre>
+      <p>Prefer a static API key in a committable project <code>.mcp.json</code>? Keep the key as an environment variable reference (if passing <code>--header</code> to <code>claude mcp add --scope project</code>, single-quote it so your shell does not expand the key). Claude Code requires <code>"type": "http"</code> for remote servers, and asks you to approve project-scoped servers once via the startup prompt or <code>/mcp</code>.</p>
       <pre><code>{
   "mcpServers": {
     "tortoise": {
@@ -278,7 +262,7 @@
 }</code></pre>
 
       <h4>Cursor — <code>.cursor/mcp.json</code></h4>
-      <p>Cursor expands <code>${env:…}</code> and infers the transport from <code>url</code>, so the entry carries <strong>no</strong> <code>type</code>. The file is <strong>committable</strong> (project scope), so it carries the env reference, never the key.</p>
+      <p>Cursor discovers OAuth 2.1 automatically when you omit <code>headers</code>, or expands <code>${env:TORTOISE_API_KEY}</code> when using a static API key. Cursor infers HTTP transport from <code>url</code>, so omit <code>type</code>:</p>
       <pre><code>{
   "mcpServers": {
     "tortoise": {
@@ -289,7 +273,7 @@
 }</code></pre>
 
       <h4>Pi — <code>.mcp.json</code></h4>
-      <p>Add to, or merge into, a <strong>committable</strong> <code>.mcp.json</code> in your project (project scope — it carries the env reference, never the key). Pi's <code>mcp-client</code> expands plain <code>${…}</code> — no <code>env:</code> prefix — and infers the transport from <code>url</code>, so <code>type</code> is not needed (and is ignored if present).</p>
+      <p>Pi supports OAuth 2.1 (<code>pi mcp login tortoise</code> with just <code>url</code>) or a static API key via <code>${TORTOISE_API_KEY}</code>. Pi infers transport from <code>url</code>, so omit <code>type</code>:</p>
       <pre><code>{
   "mcpServers": {
     "tortoise": {
@@ -300,15 +284,15 @@
 }</code></pre>
 
       <h4>Codex CLI</h4>
-      <p>Codex manages its own config — run this in your terminal:</p>
+      <p>Store your key in your password manager or secret store, expose <code>TORTOISE_API_KEY</code> in your environment, and register the server:</p>
       <pre><code>export TORTOISE_API_KEY=YOUR_KEY
 codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-var TORTOISE_API_KEY</code></pre>
 
       <h4>Codex Desktop (no terminal)</h4>
-      <p>Codex Desktop shares <code>~/.codex/config.toml</code> with the CLI but does <em>not</em> read shell exports. Add an <code>[mcp_servers.tortoise]</code> block with <code>url = "https://api.premiselabs.co/mcp/"</code> and <code>bearer_token_env_var = "TORTOISE_API_KEY"</code>, and put that variable into the app's environment (<code>launchctl setenv</code> on macOS, <code>setx</code> on Windows) — or use the literal <code>http_headers</code> form on a shell-less machine (private file — never commit it).</p>
+      <p>Codex Desktop shares <code>~/.codex/config.toml</code> with the CLI but does <em>not</em> read shell exports. Add an <code>[mcp_servers.tortoise]</code> block with <code>url = "https://api.premiselabs.co/mcp/"</code> and <code>bearer_token_env_var = "TORTOISE_API_KEY"</code>, and expose that variable to the app environment (<code>launchctl setenv</code> on macOS, <code>setx</code> on Windows).</p>
 
       <h4 id="antigravity">Google Antigravity — <code>~/.gemini/config/mcp_config.json</code></h4>
-      <p>Antigravity connects to Tortoise over <strong>OAuth</strong> — no API key is needed for MCP. Global configuration lives at <code>~/.gemini/config/mcp_config.json</code> across Antigravity App, IDE, and CLI (a workspace-scoped <code>.agents/mcp_config.json</code> is named for the CLI and the IDE on Antigravity's MCP page, and its customization-discovery page defines both scopes with the same layout; the App's Customizations UI surfaces the global file and plugin configs). Open the file directly or locate it from the UI: in <strong>Antigravity App</strong> go to <strong>Customizations → Installed → MCP Servers</strong> (click <strong>Copy Config File Path</strong>); in <strong>Antigravity IDE</strong> click <strong>…</strong> at the top of the agent side panel → <strong>MCP Servers → Manage MCP Servers → View raw config</strong>; in <strong>Antigravity CLI</strong> run <code>/mcp</code> or <code>agy mcp add --type http tortoise https://api.premiselabs.co/mcp</code>.</p>
+      <p>Antigravity connects over <strong>OAuth 2.1</strong> with no API key needed. Add the server to <code>~/.gemini/config/mcp_config.json</code> (or run <code>agy mcp add --type http tortoise https://api.premiselabs.co/mcp</code> in Antigravity CLI):</p>
       <pre><code>{
   "mcpServers": {
     "tortoise": {
@@ -316,13 +300,13 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
     }
   }
 }</code></pre>
-      <p>Restart Antigravity (or start a new conversation) to complete OAuth sign-in. Antigravity lazy-loads MCP tools by default — reach them via <code>call_mcp_tool</code> with <code>ServerName: "tortoise"</code> (schemas cache under <code>~/.gemini/antigravity/mcp/tortoise/</code> in the App and IDE, or <code>~/.gemini/antigravity-cli/mcp/tortoise/</code> in the CLI).</p>
+      <p>Restart Antigravity (or start a new conversation) and complete OAuth in <strong>Customizations → Installed → MCP Servers → Authenticate</strong> (or <code>/mcp</code> in the CLI). Antigravity lazy-loads MCP tools by default; invoke them via <code>call_mcp_tool</code> with <code>ServerName: "tortoise"</code>.</p>
 
       <h4>Claude Desktop</h4>
-      <p>Add the server from <strong>Settings → Connectors → Add custom connector</strong>: Server URL <code>https://api.premiselabs.co/mcp/</code>, request header <code>Authorization: Bearer YOUR_KEY</code>. Do <em>not</em> use <code>claude_desktop_config.json</code> — it only accepts local stdio servers, so a remote HTTP server placed there is silently ignored.</p>
+      <p>Claude Desktop connects key-less over <strong>OAuth 2.1</strong> — no API key to copy or paste. Open <strong>Settings → Connectors → Add custom connector</strong>, name it <code>Tortoise</code>, enter Server URL <code>https://api.premiselabs.co/mcp</code>, leave request headers empty, sign in to Tortoise, pick your Organization, and click <strong>Authorize</strong>. Do <em>not</em> put a remote HTTP server in <code>claude_desktop_config.json</code> (that file accepts local stdio servers only).</p>
 
       <h4>Claude Web</h4>
-      <p>In claude.ai go to <strong>Settings → Connectors → Add custom connector</strong>, name it <code>Tortoise</code>, and use the Server URL above. Claude Web has no environment to read a variable from, so its request header holds the key literally: <code>Authorization: Bearer YOUR_KEY</code>. The key is held by Anthropic in your account — keep it private and revoke it from the dashboard if it leaks.</p>
+      <p>In claude.ai, open <strong>Settings → Connectors → Add custom connector</strong>, name it <code>Tortoise</code>, enter Server URL <code>https://api.premiselabs.co/mcp</code>, select <strong>OAuth</strong>, sign in to Tortoise, pick your Organization, and click <strong>Authorize</strong>. No API key is needed.</p>
 
       <h4 id="chatgpt">ChatGPT</h4>
       <p>Connect it once — ChatGPT is key-less, so there is no config file to edit and no key to store. Custom connectors need a paid ChatGPT plan (<strong>Plus</strong> or higher).</p>
@@ -342,24 +326,25 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
         <li>Open <code>chatgpt.com/settings/plugins-settings</code> → <strong>Tortoise</strong> → <strong>View details</strong> → <strong>Connect</strong> → confirm <strong>Connect Tortoise</strong> in the dialog it opens. Sign in to Tortoise, pick the Organization you are onboarding — the page names it, or asks you to choose when your account can use more than one — then click <strong>Authorize</strong>. That Organization is the one the connector writes to.</li>
         <li><strong>Install the Tortoise skills</strong> — once, and they apply to every chat:
           <ul>
-            <li><a href="/skills/how-to-use-tortoise.skill" download>how-to-use-tortoise</a> — the full method for writing to the graph: points, operators, mitigations and NAND edges, superseding, annotating, and which to use when</li>
+            <li><a href="/skills/how-to-use-tortoise.skill" download>how-to-use-tortoise</a> — how to store claims, link relationships, adjust relevance, and supersede outdated beliefs</li>
             <li><a href="/skills/tortoise-decide.skill" download>tortoise-decide</a> — running a decision end to end</li>
-            <li><a href="/skills/tortoise-file-finding.skill" download>tortoise-file-finding</a> — filing a research finding</li>
+            <li><a href="/skills/tortoise-file-finding.skill" download>tortoise-file-finding</a> — filing a research finding with source provenance</li>
           </ul>
-          Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select all three files together. The Tortoise setup document is deliberately <em>not</em> one of them: onboarding is a one-time flow you read, not a reusable skill, and installing it would leave setup steps in every chat — read it at <a href="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md">the Tortoise onboarding document</a>. To update one later, upload that file again and choose <strong>Replace existing</strong> — packs and taxonomy need no update, because the agent reads those from Tortoise.
+          Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select all three files together. The Tortoise setup document is deliberately <em>not</em> one of them: onboarding is a one-time flow you read, not a reusable skill — read it at <a href="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md">the Tortoise onboarding document</a>. To update a skill later, upload the file again and choose <strong>Replace existing</strong>.
         </li>
-        <li>Start a new chat and ask it to set up Tortoise: it verifies the connection and files your first memory — that first <strong>write</strong> is what the dashboard reads as connected. Once it has landed, ask the same chat to call <code>tortoise_graph_overview(section="graphs")</code> to see which graph the write went into — and check the pack set in the dashboard's <strong>Settings → Configured packs</strong> (or <code>GET /v1/packs</code>), since those packs are the vocabulary its extractions use; the MCP pack-listing tool was removed in #11609, so there is no tool call for it. Which <code>tortoise_*</code> tools appear can be plan-dependent — if none do, re-open <code>chatgpt.com/settings/plugins-settings</code> and check <strong>Tortoise</strong> shows as connected. A grant of read tools only can read your graph but cannot finish connecting: write tools may not be granted on your OpenAI plan, so if no write tools were granted, connect a keyed harness (Claude Code, Cursor, Pi, or Codex) to the same Organization to complete onboarding.</li>
+        <li>Start a new chat and ask it to set up Tortoise: it verifies the connection and files your first memory — that first <strong>write</strong> is what the dashboard reads as connected. Once it has landed, ask the same chat to call <code>tortoise_graph_overview(section="graphs")</code> to see which graph the write went into — and check the pack set in the dashboard's <strong>Settings → Configured packs</strong> (or <code>GET /v1/packs</code>), since those packs are the vocabulary its extractions use. Which <code>tortoise_*</code> tools appear can be plan-dependent — if none do, re-open <code>chatgpt.com/settings/plugins-settings</code> and check <strong>Tortoise</strong> shows as connected. A grant of read tools only can read your graph but cannot finish connecting: write tools may not be granted on your OpenAI plan, so if no write tools were granted, connect a keyed harness (Claude Code, Cursor, Pi, or Codex) to the same Organization to complete onboarding.</li>
       </ol>
-      <p><strong>What it writes to.</strong> The connector carries no graph of its own — a call that names no graph writes to the <strong>default graph</strong> of the Organization you authorized. A call can be pointed at another graph of the same Organization with the <code>graph</code> argument (a graph id, or a name that is unique in the workspace); <code>tortoise_graph_overview(section="graphs")</code> lists them. <strong>On ChatGPT, naming a graph on a write does not work:</strong> a write carrying <code>graph</code> was refused by ChatGPT's own safety check before it reached Tortoise, while the same write without the argument succeeded (measured 2026-10-26). Reads are unaffected — the argument reaches Tortoise and is resolved against your workspace there. Do not retry a refused write and do not look for a way around it: to write to a graph other than the default, connect a keyed harness to that graph (Claude Code, Cursor, Pi, or Codex) and write from there.</p>
-      <p><strong>What ChatGPT will not do.</strong> ChatGPT refuses deletions: ask it to delete a point and its safety check blocks the call, even after you allow it in the dialog. Creating a point, searching and computing confidence all work, and a scheduled task can call the connector while you are away. Where a deletion is genuinely needed, connect a keyed harness (Claude Code, Cursor, Pi, or Codex) to the same Organization and delete the point there. To remove a graph you created, open <a href="https://app.premiselabs.co">the Tortoise dashboard</a> and delete it from its row; the Organization's default graph cannot be deleted.</p>
-      <p><strong>Which packs it understands.</strong> A graph recognises the kinds of the packs it holds, so it is worth knowing the default before odd extraction shows up. The default graph holds the five starter packs (<code>dev</code>, <code>marketing</code>, <code>product-strategy</code>, <code>pm</code>, <code>agent-ops</code>). To change them, open <code>app.premiselabs.co</code> → <strong>Settings</strong> → <strong>Configured packs</strong> and pick the graph — the dashboard's create form does not choose packs, so configuring them is a separate act (and turning a pack off stops new classifications only into packs this graph holds no memories from yet — kinds already here stay searchable and writable). A graph with no pack records <em>and</em> no pack set of its own is the one case that recognises the entire catalog — reading its set (in Settings, or by asking for it) seeds the five starters into it.</p>
-      <p>If ChatGPT asks for a key (they start <code>tt_…</code> or <code>tk_…</code>) or an <code>Authorization</code> header, you have left the OAuth path — refuse it. The onboarding document also carries keyed recipes for the other harnesses; they do not apply to ChatGPT.</p>
-      <p class="callout">The hosted MCP server runs on our infrastructure — no Python or <code>tortoise</code> install needed — so your client just needs network access to it.</p>
-      <p>After editing a config file, restart that client (Claude Code, Cursor, Pi, and both Codex surfaces). The Claude Desktop, Claude Web, and ChatGPT connectors are live immediately.</p>
+      <p><strong>What it writes to.</strong> The connector carries no graph of its own — a call that names no graph writes to the <strong>default graph</strong> of the Organization you authorized. A call can be pointed at another graph of the same Organization with the <code>graph</code> argument (a graph id, or a name that is unique in the workspace); <code>tortoise_graph_overview(section="graphs")</code> lists them. <strong>On ChatGPT, naming a graph on a write does not work:</strong> ChatGPT's safety check blocks writes carrying <code>graph</code> before they reach Tortoise, while reads with <code>graph</code> work normally. Do not retry a refused write: to write to a graph other than the default, connect a keyed harness (Claude Code, Cursor, Pi, or Codex) to that graph and write from there.</p>
+      <p><strong>What ChatGPT will not do.</strong> ChatGPT blocks deletions via its safety check. Creating claims, searching, and checking confidence all work, and scheduled tasks can call the connector while you are away. Where a deletion is needed, connect a keyed harness (Claude Code, Cursor, Pi, or Codex) to the same Organization and delete it there. To remove a graph you created, open <a href="https://app.premiselabs.co">the Tortoise dashboard</a> and delete it from its row; the Organization's default graph cannot be deleted.</p>
+      <p><strong>Which packs it understands.</strong> A graph recognises the kinds of the packs it holds. The default graph holds the five starter packs (<code>dev</code>, <code>marketing</code>, <code>product-strategy</code>, <code>pm</code>, <code>agent-ops</code>). To change them, open <code>app.premiselabs.co</code> → <strong>Settings</strong> → <strong>Configured packs</strong> and pick the graph — the dashboard's create form does not choose packs, so configuring them is a separate step (and turning a pack off stops new classifications only into packs this graph holds no memories from yet — kinds already here stay searchable and writable). A graph with no pack records <em>and</em> no pack set of its own recognises the entire catalog until its set is read, which seeds the five starters into it.</p>
+      <p>If ChatGPT asks for a key (<code>tt_…</code> or <code>tk_…</code>) or an <code>Authorization</code> header, you have left the OAuth path — refuse it. Keyed recipes for other harnesses do not apply to ChatGPT.</p>
+      <p class="callout">The hosted MCP server runs on Premise Labs infrastructure — no local Python or package install required.</p>
+      <p>After editing a config file, restart that client (Claude Code, Cursor, Pi, and Codex). Claude Desktop, Claude Web, and ChatGPT connectors are live immediately.</p>
     </div>
+
     <div class="card">
       <h3>Setup — self-hosted (stdio)</h3>
-      <p>Running Tortoise on your own infrastructure? Point the MCP client at a local process over stdio instead (see the <a href="/tortoise/self-hosted">self-hosted guide</a>). A stdio server gets its database from <code>TORTOISE_DB_URI</code> — do <em>not</em> set <code>TORTOISE_API_KEY</code> here: the stdio transport cannot carry auth tokens, and setting it disables every tool:</p>
+      <p>Running Tortoise on your own infrastructure? Point your MCP client at a local stdio process against the Docker Compose FalkorDB sidecar (see the <a href="/tortoise/self-hosted">self-hosted guide</a>). Pass <code>TORTOISE_DB_URI</code> — do <em>not</em> set <code>TORTOISE_API_KEY</code> on stdio:</p>
       <pre><code>{
   "mcpServers": {
     "tortoise": {
@@ -371,22 +356,28 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
     }
   }
 }</code></pre>
-      <p>Cursor requires <code>"type": "stdio"</code> on stdio entries; Claude Code and Pi infer stdio from <code>command</code>. The block above is the durable sidecar path — replace <code>&lt;generated-password&gt;</code> with the password the compose stack generates on first boot (<code>docker compose exec falkordb cat /secrets/falkordb_password</code>; see the self-hosted guide); stdio against an embedded database (with <code>TORTOISE_DB_URI</code> unset) is a single-writer, eval-only fallback — never a durable team setup.</p>
-      <p class="callout">Need <code>python3</code> and <code>tortoise</code> installed where the client runs? <code>pip install tortoise-graph</code> — the MCP server ships with the package.</p>
+      <p>Cursor requires <code>"type": "stdio"</code> on stdio entries; Claude Code and Pi infer stdio from <code>command</code>. Retrieve the generated password with <code>docker compose exec falkordb cat /secrets/falkordb_password</code>. Embedded mode (<code>TORTOISE_DB_URI</code> unset) is single-writer, evaluation-only.</p>
+      <p class="callout">Install the CLI and MCP server locally with <code>pip install tortoise-graph</code> (or <code>uv tool install tortoise-graph</code>).</p>
     </div>
+
     <div class="card">
       <h3>What your agent can do</h3>
+      <p>Tortoise exposes 29 MCP tools (26 over hosted HTTP plus 3 local stdio-only tools). Equivalent methods are available on the Python SDK (such as <code>sdk.create_entity()</code>, <code>sdk.search_knowledge()</code>, <code>sdk.check_confidence()</code>, <code>sdk.link_entities()</code>, and <code>sdk.supersede_knowledge()</code>).</p>
       <ul>
-        <li><strong>Remember:</strong> <code>tortoise_create_point</code> — store a decision, observation, or claim</li>
-        <li><strong>Recall:</strong> <code>tortoise_search</code> — query the past with hybrid search</li>
-        <li><strong>Reason:</strong> <code>tortoise_compute_confidence</code> — see how evidence propagates</li>
-        <li><strong>Structure:</strong> <code>tortoise_create_operator</code>, <code>tortoise_traverse</code>, <code>tortoise_entity_profile</code>, and more</li>
+        <li><strong>Orient &amp; verify:</strong> <code>tortoise_check_connection</code>, <code>tortoise_graph_overview</code>, <code>tortoise_poll_events</code></li>
+        <li><strong>Search, browse &amp; explore:</strong> <code>tortoise_search_knowledge</code>, <code>tortoise_list_knowledge</code>, <code>tortoise_get_entity</code>, <code>tortoise_get_historical_knowledge</code>, <code>tortoise_explore_connections</code>, <code>tortoise_review_link_candidates</code></li>
+        <li><strong>Confidence &amp; decisions:</strong> <code>tortoise_check_confidence</code>, <code>tortoise_choices</code>, <code>tortoise_write_question</code>, <code>tortoise_rank_options</code>, <code>tortoise_record_decision</code></li>
+        <li><strong>Write, link &amp; evolve:</strong> <code>tortoise_create_entity</code>, <code>tortoise_link_entities</code>, <code>tortoise_adjust_relationship</code>, <code>tortoise_update_knowledge</code>, <code>tortoise_supersede_knowledge</code>, <code>tortoise_delete_knowledge</code>, <code>tortoise_approve_merge</code></li>
+        <li><strong>Sources &amp; ingestion:</strong> <code>tortoise_register_source</code>, <code>tortoise_manage_source_trust</code>, <code>tortoise_ingest_knowledge</code></li>
+        <li><strong>Organization &amp; recording controls:</strong> <code>tortoise_manage_sources</code>, <code>tortoise_graph_set_recording</code></li>
+        <li><strong>Self-hosted / stdio-only:</strong> <code>tortoise_refresh_confidence</code>, <code>tortoise_index_sources_from_directory</code>, <code>tortoise_mine_knowledge_from_directory</code></li>
       </ul>
-      <p>For the keyed harnesses (Claude Code, Cursor, Pi, and both Codex surfaces) the in-app welcome flow includes a ready-to-copy setup with your key pre-filled.</p>
+      <p>Full tool reference for agents: <a href="https://premiselabs.co/llms-full.txt">premiselabs.co/llms-full.txt</a>.</p>
     </div>
+
     <div class="card">
       <h3 id="auto-inject">Automatic memory injection</h3>
-      <p>Installing a harness seam (<code>tortoise install &lt;harness&gt;</code>, <code>tortoise onboard --harness &lt;harness&gt;</code>, or the Claude Code plugin) wires automatic memory injection on by default — decoupled from session capture (<code>tortoise record</code>).</p>
+      <p>Installing a harness seam (<code>tortoise install &lt;harness&gt;</code>, <code>tortoise onboard --harness &lt;harness&gt;</code>, or the Claude Code plugin) enables automatic memory injection by default — independent of session capture (<code>tortoise record</code>).</p>
       <ul>
         <li><strong>Local per-harness controls:</strong> <code>tortoise inject status</code>, <code>tortoise inject on|off --harness &lt;h&gt;</code>, or <code>tortoise inject set --mode off|session-start|per-turn|both --sensitivity quiet|balanced --visibility silent|marker</code> (stored in <code>~/.tortoise/settings.json</code>).</li>
         <li><strong>Project &amp; session overrides:</strong> add a restrict-only <code>.tortoise-settings.json</code> at a repository root, or set <code>TORTOISE_INJECT=0</code> for a single shell session.</li>
@@ -395,27 +386,43 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
     </div>
 
     <h2 id="api">API reference</h2>
-    <p>Base URL: <code>https://api.premiselabs.co</code>. All endpoints require <code>Authorization: Bearer tt_&lt;key&gt;</code>.</p>
+    <p>Base URL: <code>https://api.premiselabs.co</code>. Authenticate with <code>Authorization: Bearer $TORTOISE_API_KEY</code> (or an OAuth 2.1 access token).</p>
     <div class="table-wrap">
     <table>
       <thead><tr><th>Endpoint</th><th>Method</th><th>Purpose</th></tr></thead>
       <tbody>
-        <tr><td><code>/v1/team</code></td><td><span class="method get">GET</span></td><td>Team info: tier, limits, point count</td></tr>
-        <tr><td><code>/v1/points</code></td><td><span class="method post">POST</span></td><td>Create a Point</td></tr>
+        <tr><td><code>/v1/points</code></td><td><span class="method post">POST</span></td><td>Create a Point (claim)</td></tr>
         <tr><td><code>/v1/points</code></td><td><span class="method get">GET</span></td><td>List Points</td></tr>
         <tr><td><code>/v1/points/{id}</code></td><td><span class="method get">GET</span></td><td>Get one Point</td></tr>
+        <tr><td><code>/v1/objects</code></td><td><span class="method post">POST</span></td><td>Create an Object</td></tr>
+        <tr><td><code>/v1/objects</code></td><td><span class="method get">GET</span></td><td>List Objects</td></tr>
+        <tr><td><code>/v1/objects/{id}</code></td><td><span class="method get">GET</span></td><td>Get one Object</td></tr>
+        <tr><td><code>/v1/subjects</code></td><td><span class="method post">POST</span></td><td>Create a Subject</td></tr>
+        <tr><td><code>/v1/subjects</code></td><td><span class="method get">GET</span></td><td>List Subjects</td></tr>
+        <tr><td><code>/v1/subjects/{id}</code></td><td><span class="method get">GET</span></td><td>Get one Subject</td></tr>
+        <tr><td><code>/v1/events</code></td><td><span class="method get">GET</span></td><td>Poll graph and claim events (cursor-based)</td></tr>
+        <tr><td><code>/v1/sources</code></td><td><span class="method get">GET</span></td><td>List provenance Sources</td></tr>
+        <tr><td><code>/v1/sources/{id}</code></td><td><span class="method get">GET</span></td><td>Get one Source</td></tr>
+        <tr><td><code>/v1/entities/{id}/relations</code></td><td><span class="method get">GET</span></td><td>List directed relationships touching an entity</td></tr>
+        <tr><td><code>/v1/entities/{id}/belief</code></td><td><span class="method get">GET</span></td><td>Get an entity's current derived confidence and evidence chain</td></tr>
         <tr><td><code>/v1/search</code></td><td><span class="method get">GET</span></td><td>Hybrid search (query param <code>q</code>)</td></tr>
-        <tr><td><code>/v1/team/keys</code></td><td><span class="method get">GET</span></td><td>List API keys</td></tr>
-        <tr><td><code>/v1/team/keys</code></td><td><span class="method post">POST</span></td><td>Create API key (plaintext shown once)</td></tr>
-        <tr><td><code>/v1/team/keys/{id}</code></td><td><span class="method del">DELETE</span></td><td>Revoke API key</td></tr>
+        <tr><td><code>/v1/topics/{topic}/summary</code></td><td><span class="method get">GET</span></td><td>Topic summary across claims and entities</td></tr>
+        <tr><td><code>/v1/packs</code></td><td><span class="method get">GET</span></td><td>List available and active expansion packs</td></tr>
+        <tr><td><code>/v1/packs/manifests</code></td><td><span class="method post">POST</span></td><td>Upload a custom YAML expansion pack manifest</td></tr>
+        <tr><td><code>/v1/graphs</code></td><td><span class="method get">GET</span></td><td>List graphs in your organization (query param <code>org_id</code>; signed-in session — API keys are refused)</td></tr>
+        <tr><td><code>/v1/graphs</code></td><td><span class="method post">POST</span></td><td>Create a graph (signed-in session — API keys are refused; key-driven provisioning uses <code>POST /v1/organizations/{org_id}/graphs</code> with a <code>graphs:create</code> key)</td></tr>
+        <tr><td><code>/v1/graphs/{id}/packs</code></td><td><span class="method get">GET</span></td><td>Read a graph's configured expansion packs (query param <code>org_id</code>)</td></tr>
+        <tr><td><code>/v1/graphs/{id}/packs</code></td><td><span class="method put">PUT</span></td><td>Replace a graph's configured expansion packs (query param <code>org_id</code>)</td></tr>
+        <tr><td><code>/v1/graphs/{id}/ingest</code></td><td><span class="method post">POST</span></td><td>Ingest a structured knowledge bundle into a graph</td></tr>
+        <tr><td><code>/v1/graphs/{id}/export</code></td><td><span class="method get">GET</span></td><td>Export a graph (<code>org_id</code> + <code>format=tortoise|jsonld|turtle</code>; owner session)</td></tr>
         <tr><td><code>/v1/sessions</code></td><td><span class="method get">GET</span></td><td>List captured sessions</td></tr>
         <tr><td><code>/v1/sessions</code></td><td><span class="method post">POST</span></td><td>Record a session</td></tr>
+        <tr><td><code>/v1/team</code></td><td><span class="method get">GET</span></td><td>Organization info: plan, limits, and usage</td></tr>
+        <tr><td><code>/v1/team/keys</code></td><td><span class="method get">GET</span></td><td>List API keys</td></tr>
+        <tr><td><code>/v1/team/keys</code></td><td><span class="method post">POST</span></td><td>Create an API key (shown once)</td></tr>
+        <tr><td><code>/v1/team/keys/{id}</code></td><td><span class="method del">DELETE</span></td><td>Revoke an API key</td></tr>
       </tbody>
     </table>
-    </div>
-
-    <div class="callout">
-      <strong>Note:</strong> The <code>context</code> field is deprecated (removed from Point metadata). Use <code>kind</code> to classify content.
     </div>
 
     <h2 id="appeal">Suspended account — how to appeal</h2>
@@ -424,7 +431,7 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
 
     <h2 id="next">Next steps</h2>
     <ul>
-      <li>Explore the <a href="https://app.premiselabs.co">dashboard</a> — manage keys and sessions</li>
+      <li>Explore the <a href="https://app.premiselabs.co">dashboard</a> — manage graphs, expansion packs, keys, and sessions</li>
       <li>Read the <a href="/tortoise/faq">FAQ</a> — why the graph stores relationships, how confidence is computed, and what happens when the graph is wrong</li>
       <li>Read the <a href="https://premiselabs.co/tortoise">product story</a></li>
       <li>Questions? <a href="/contact">Send us a message</a> or email <a href="mailto:hello@premiselabs.co">hello@premiselabs.co</a></li>

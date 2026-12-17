@@ -1140,9 +1140,12 @@ def run_l4(work_dir: Path, db_uri: str | None = None) -> dict:
         g2 = sdk._create_object("g2 [l4]", objectKind="goal", goalState="active")
         g3 = sdk._create_object("g3 [l4]", objectKind="goal", goalState="active")
         g4 = sdk._create_object("g4 [l4]", objectKind="goal", goalState="active")
-        sdk._create_operator("IMPL", goal["id"], [g2["id"]], direction="->")
-        sdk._create_operator("IMPL", g2["id"], [g3["id"]], direction="->")
-        sdk._create_operator("IMPL", g3["id"], [g4["id"]], direction="->")
+        # Under ONTOLOGY v3.47 (P5/P13c), support (IMPL) only lifts while
+        # mutual dependency (coherence <->) propagates both met (> 0.5) and
+        # unmet (< 0.5) shifts neutrally from 50%.
+        sdk._create_operator("coherence", goal["id"], [g2["id"]], direction="<->")
+        sdk._create_operator("coherence", g2["id"], [g3["id"]], direction="<->")
+        sdk._create_operator("coherence", g3["id"], [g4["id"]], direction="<->")
         _reading(sdk, indicator, 9.0, at=_READING_AT_1)
         judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator["id"],
                          target=Target.from_node(target_node))

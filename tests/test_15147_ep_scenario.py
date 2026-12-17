@@ -1892,3 +1892,45 @@ def test_an_in_scope_driver_feeds_the_same_belief_a_clamped_one_does(sdk_factory
         assert both["nodes"]["drv-t"]["confidence"] > 0.6, both
     finally:
         sdk.close()
+
+
+def test_an_overlay_only_scenario_participant_keeps_its_label_for_factor_sweeps(
+        sdk_factory, monkeypatch):
+    """Overlay-only interior participants must reach `_affected_factors`' label set.
+
+    `_scenario_participants` hydrated overlay-only ids AFTER capturing
+    `_participant_labels`, so a scope whose participating interior is entirely
+    overlay-only yielded `present_labels=[]` and pruned every Batch 1/3 factor
+    sweep (#16586 review P3). The fix records the overlay participant's own
+    label once hydrated and keeps the list in EPISTEMIC_LABELS order.
+    """
+    sdk, _proj, ep, _ids = _open(sdk_factory)
+    try:
+        ov_id = "scn-overlay-only"
+        overlay = {
+            "nodes": {ov_id: {"id": ov_id, "status": "live",
+                              "ep_alpha": 1.0, "ep_beta": 1.0}},
+            "labels": {ov_id: "Subject"},
+            "operators": {},
+            "direct_edges": [],
+        }
+        ep._record_overlay_provider = lambda _interior: overlay
+        seen: list[list[str] | None] = []
+        orig = TortoiseEP._affected_factors
+
+        def _capture(self, affected_claims, include_draft=False,
+                     skipped=None, present_labels=None):
+            seen.append(list(present_labels)
+                        if present_labels is not None else None)
+            return orig(self, affected_claims, include_draft=include_draft,
+                        skipped=skipped, present_labels=present_labels)
+
+        monkeypatch.setattr(TortoiseEP, "_affected_factors", _capture)
+        result = ep.scenario([ov_id])
+        assert seen, "scenario did not call _affected_factors"
+        assert seen[-1] == ["Subject"], (
+            "overlay-only participant label was dropped from present_labels: "
+            f"{seen[-1]!r}")
+        assert ov_id in result["nodes"], result["nodes"]
+    finally:
+        sdk.close()

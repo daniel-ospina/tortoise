@@ -394,7 +394,7 @@ def test_nli_confirm_enforces_time_update_veto_and_syncs_neutral_criteria():
         transport=_capture_nli_transport,
     )
     assert chosen == {"nli:0": "neutral"}
-    assert nli_stats["prompt"] == s2_decision_seam.NLI_PROMPT == "nli-v2"
+    assert nli_stats["prompt"] == s2_decision_seam.NLI_PROMPT == "nli-v3"
     assert len(seen_nli) == 1
     q_criteria = next(iter(seen_nli[0]["questions"].values()))["criteria"]
     assert q_criteria["contradiction"] and q_criteria["neutral"]

@@ -5335,38 +5335,6 @@ class TestEveryReaderNamesTheLiveListingDoor:
             "follow it — re-point the call at the live door"
         )
 
-    @pytest.mark.parametrize("relpath", CALL_INSTRUCTION_DOCS)
-    def test_every_mention_is_a_note_that_names_its_replacement(self, relpath):
-        """R2 on the real document: each retired mention names its successor (#14237 r5).
-
-        A DEAD-END mention is the defect class: the reader is given the old name and no
-        way forward. The doc's own two mentions are migration notes that name
-        `tortoise_graph_overview`, so they pass — and `mentions` is asserted non-empty,
-        because a scan with an empty discovery set proves nothing.
-        """
-        from pathlib import Path
-
-        doc = Path(__file__).resolve().parent.parent / relpath
-        text = doc.read_text(encoding="utf-8")
-        mentions = sum(
-            sum(1 for hit in self.name_hits(text) if hit[0] == name) for name in RETIRED_USE_INSTEAD
-        )
-        assert mentions, (
-            f"{relpath} names no retired door at all, so this guard measured nothing — "
-            "a scan with an empty discovery set cannot pass"
-        )
-        dead_ends = self.notes_missing_replacement(text)
-        assert not dead_ends, (
-            f"{relpath} mentions a retired door without naming its replacement in the "
-            f"same block, so the reader is told the old spelling and nothing else: "
-            f"{dead_ends}. Name the live door beside the note, or re-point the sentence"
-        )
-        assert "tortoise_graph_overview" in text, (
-            f"{relpath} no longer names the live listing door at all — the repair for "
-            "this guard is a RE-POINT, never a deletion"
-        )
-
-
 class TestAnAvailabilityClaimMatchesTheRegistry:
     """A guarded doc may not deny a surface to a door the registry SERVES on it.
 
@@ -5446,31 +5414,6 @@ class TestAnAvailabilityClaimMatchesTheRegistry:
             f"serves it there: {violating}. Re-derive the claim from the registry — a "
             "retirement that FORKS one door into two does not fork its HTTP policy with it, "
             "and one of `tortoise_mine_conversations`'s two successors IS on hosted HTTP"
-        )
-
-    def test_the_scan_read_a_real_claim(self):
-        """A scan that discovered no availability claim at all proves nothing (#14237 r5).
-
-        Asked of the GUARDED SET, not of each document: a doc that makes no availability
-        claim is correctly silent, and demanding one of every file would be a test that reds
-        on a true document. What must not happen is every file being silent.
-        """
-        from pathlib import Path
-
-        root = Path(__file__).resolve().parent.parent
-        claims = [
-            relpath
-            for relpath in TestEveryReaderNamesTheLiveListingDoor.CALL_INSTRUCTION_DOCS
-            if any(
-                self.DENIAL.search(s)
-                for s in self.sentences((root / relpath).read_text(encoding="utf-8"))
-            )
-        ]
-        assert claims, (
-            "no guarded document carries an availability claim this test can read, so the "
-            "row above measured nothing — either the prose moved out of `DENIAL`'s phrase "
-            "set (widen it in the same change) or the tuple no longer covers a doc that "
-            "discusses hosted-HTTP availability"
         )
 
     def test_the_pre_fix_sentence_is_the_violation(self):

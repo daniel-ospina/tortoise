@@ -4,17 +4,19 @@
 
 ## Core Model: The Graph Is the Memory
 
-Tortoise stores **STATE** (entities and lifecycle status), **Points** (claims and arguments that move confidence), **Events** (decisions, meetings, deployments on a queryable timeline), and **Sources** (authoritative provenance with credibility tiers `T0`–`T4`). Summaries are derived projections, never the authoritative record.
+Tortoise stores **STATE** (entities and lifecycle status), **Points** (atomic `statement` claims that move confidence), **Events** (decisions, meetings, deployments, sessions on a queryable timeline), and **Sources** (documents, URLs, and conversations with credibility tiers `T0`–`T4`). Summaries are derived projections, never the authoritative record.
 
 ### Ontology Primitives
 
-- **Point:** An atomic claim, statement, mitigation, or observation. Carries Beta-posterior belief parameters (`alpha`, `beta`, `mean`, `variance`) and explicit `ep_state` (`measured` | `baseline` | `absent`).
-- **Subject:** An actor, person, team, or organization.
-- **Object:** An artifact, system, product, feature, or candidate option.
-- **Event:** A dated occurrence (`decision`, `meeting`, `deployment`, etc.). Decisions are modeled as `Event` nodes (`eventKind: decision`) linked to candidate options via `consideredIn` and chosen outcomes via `selectedIn`.
-- **Source:** A URL-identified document, file, or conversation providing provenance (`extractedFrom`) and credibility tier (`T0`–`T4`).
-- **Epistemic Edges:** `IMPL` (support) and `NAND` (conflict / mutual exclusion), connected through operator nodes whose signed relevance can be modulated (`decrease` / `increase` / `neutral`) and annotated for epistemic quality (`bias`, `precision`, `consistency`, `directness`).
-- **Evidence Propagation (EP):** Computes belief posteriors across linked Points so new evidence updates downstream conclusions and surfaces contradictions or gaps.
+- **Subject:** An actor — person, team, role, organization, or AI agent.
+- **Object:** A persistent thing — project, work item, problem, goal, plan, strategy, target, indicator, outcome, rule, standard, tool, or candidate option.
+- **Point:** An atomic `statement` claim in the belief graph. Carries derived confidence (a centre and uncertainty spread) and lifecycle status (`draft`, `live`, `deprecated`, `superseded`; newly created entities default to `live`).
+- **Event:** A dated occurrence (`decision`, `meeting`, `deployment`, `milestone`, `AgentSession`, etc.). Decisions are modeled as `Event` nodes (`eventKind: decision`) linked to candidate options via `consideredIn` and chosen outcomes via `selectedIn`.
+- **Source:** A URL-identified provenance anchor — documents (`sourceKind: document` with a `documentKind` genre such as `research`, `spec`, `brief`, or `meetingNotes`), conversations, issues, or pull requests — providing quoted provenance (`extractedFrom`) and credibility tiers (`T0`–`T4`).
+- **Hierarchical Domain Kinds & Topics (W3C SKOS):** Entity kinds, document genres, and topic tags live in broader/narrower SKOS concept hierarchies with cross-pack equivalences, so filtering by a parent kind or topic automatically includes narrower matches.
+- **Expansion Packs & Portable Export:** Declarative YAML expansion packs extend core kinds, genres, topics, relationships, and extraction rules per graph (built-in packs include `dev`, `marketing`, `product-strategy`, `pm`, `agent-ops`, `venture`, and `portfolio`; custom packs can be uploaded via the API). Graphs export in native JSON, JSON-LD, and Turtle formats, carrying the W3C SKOS concept hierarchies.
+- **Epistemic Relationships:** Three closed mechanisms — `IMPL` (support), `NAND` (contradiction / mutual exclusion), and `coherence` (necessary-condition, prerequisite, or part/whole dependency such as `dependsOn` and `hasPart`) — whose signed relevance can be modulated (`decrease` / `increase`; unmodified links remain neutral) and annotated for epistemic quality (`bias`, `precision`, `consistency`, `directness`).
+- **Expectation Propagation (EP):** Computes derived confidence distributions across linked claims and entities so new evidence, source credibility, contradictions, and dependencies update downstream conclusions and surface contested claims or knowledge gaps.
 
 ## When to Use Tortoise
 
@@ -43,18 +45,18 @@ Tortoise stores **STATE** (entities and lifecycle status), **Points** (claims an
 
 ## Registered MCP Tools (29 registered — 26 served over hosted HTTP)
 
-Every tool below is part of the canonical registered MCP surface (`config/surface-manifest.yml`). Three tools are **stdio-only** (available via the self-hosted server / local stdio bridge, not the hosted HTTP endpoint) and are marked below; the hosted endpoint at `https://api.premiselabs.co/mcp` serves the other 26.
+Every tool below is part of Tortoise's active MCP surface. Three tools are **stdio-only** (available via the self-hosted server / local stdio bridge, not the hosted HTTP endpoint) and are marked below; the hosted endpoint at `https://api.premiselabs.co/mcp` serves the other 26.
 
 ### Orientation & Connectivity
 
 - `tortoise_check_connection` — Read-only connectivity check returning the resolved graph, namespace, and caller account reach (or inspecting one key's declared reach by `key_id`).
-- `tortoise_graph_overview` — Single orientation call over the active graph (`section`: `health`, `taxonomy`, `structure`, `choices`, `graphs`, etc.).
+- `tortoise_graph_overview` — Single orientation call over the active graph (`section`: `health`, `taxonomy`, `structure`, `choices`, `graphs`, `audit`, `sources`, etc.).
 - `tortoise_poll_events` — Cursor-based at-least-once event feed of graph and claim events (`{events, next_cursor}`).
 
 ### Search, Read & Traversal
 
 - `tortoise_search_knowledge` — Unified text and semantic search (`mode`: `hybrid`, `full_text`, `tag`, `sessions`, `entry_points`, `issue_insight`; `scope`: `current`, `history`, `all`).
-- `tortoise_list_knowledge` — Browse and filter collections without a text query (`kind`: `claim`, etc.).
+- `tortoise_list_knowledge` — Browse and filter collections without a text query (`kind`: `claim`, `source`, `source_reliability`, `batch`, `namespace`, `topic`, `diary`).
 - `tortoise_get_entity` — Fetch a node by ID, `eventId`, or `url` (`type`: `point`, `entity`, `operator`, `event`, `session`, `governance`, etc.).
 - `tortoise_get_historical_knowledge` — Point-in-time read (`at_date`) walking the `CORRECTS` supersession chain from a `point_id`.
 - `tortoise_explore_connections` — Walk outward from a node (`node_id` or `query`) across epistemic, structural, containment, and provenance links.
@@ -62,8 +64,8 @@ Every tool below is part of the canonical registered MCP surface (`config/surfac
 
 ### Beliefs & Decisions
 
-- `tortoise_check_confidence` — Inspect EP posterior (`claim_id`), dated belief chain (`topic`), session confidence deltas (`session`), calibration audit, EP recompute (`recompute=True`), or confidence-gated recall (`recall=True`, `mode`: `state`, `gaps`, `subgraph`, `custom`).
-- `tortoise_refresh_confidence` — **stdio-only** (not served over hosted HTTP): Recompute dirty subgraph (`scope="dirty"`), stabilize whole graph (`scope="full"`), promote draft claims (`scope="promote"`), or seed a Beta prior (`scope="baseline"`).
+- `tortoise_check_confidence` — Inspect derived confidence (`claim_id`), dated belief chain (`topic`), session confidence deltas (`session`), calibration audit, EP recompute (`recompute=True`), or confidence-gated recall (`recall=True`, `mode`: `state`, `gaps`, `subgraph`, `custom`).
+- `tortoise_refresh_confidence` — **stdio-only** (not served over hosted HTTP): Recompute affected subgraph (`scope="dirty"`), stabilize whole graph (`scope="full"`), promote draft claims (`scope="promote"`), or seed a baseline (`scope="baseline"`).
 - `tortoise_rank_options` — Read-only decision-scoped ranking of candidate options with scores and supporting basis.
 - `tortoise_choices` — Record or edit sets (`mutuallyExclusive` rivals/options, `hasPart`, `hasMember`) via `operation`: `add`, `retire`, `merge`.
 - `tortoise_write_question` — File a structured question with candidate options, evidence, and outcome.
@@ -72,9 +74,9 @@ Every tool below is part of the canonical registered MCP surface (`config/surfac
 ### Write, Link & Evolve Knowledge
 
 - `tortoise_create_entity` — Create a `point`, `subject`, `object`, `event`, `document`, or `diary` node.
-- `tortoise_link_entities` — Create epistemic (`IMPL`/`NAND`) or structural (`aboutSubject`, `aboutObject`, `consideredIn`, `selectedIn`, `wasDerivedFrom`, `ownedBy`, etc.) links between nodes.
-- `tortoise_adjust_relationship` — Modulate the signed relevance of an epistemic link (`decrease` / `increase` / `neutral`) or annotate its four epistemic quality dimensions (`bias`, `precision`, `consistency`, `directness`).
-- `tortoise_update_knowledge` — Update properties on a Point/entity, annotate a link, or retract/invalidate with temporal fields (`invalid_at` / `valid_until`).
+- `tortoise_link_entities` — Create epistemic (`IMPL`/`NAND`/`coherence`) or structural (`aboutSubject`, `aboutObject`, `consideredIn`, `selectedIn`, `wasDerivedFrom`, `ownedBy`, etc.) links between nodes.
+- `tortoise_adjust_relationship` — Modulate the signed relevance of an epistemic link (`charge`: `decrease` | `increase` with `magnitude`: `slight` | `moderate` | `strong` | `decisive`; `increase` does not take `decisive`) or annotate its four epistemic quality dimensions (`bias`, `precision`, `consistency`, `directness`).
+- `tortoise_update_knowledge` — Update properties on a Point/entity, annotate a link, or deprecate/invalidate with temporal fields (`invalid_at` / `valid_until`).
 - `tortoise_supersede_knowledge` — Replace an outdated Point (`CORRECTS` chain + edge transfer) or Object/Subject with a successor while preserving history (supports `dry_run=True`).
 - `tortoise_delete_knowledge` — Preview-then-confirm deletion of one item by ID (first call previews and returns a short-lived confirmation token; second call confirms).
 - `tortoise_approve_merge` — Resolve a deduplication or temporal merge candidate (`action`: `merge` | `reject`).
@@ -83,7 +85,7 @@ Every tool below is part of the canonical registered MCP surface (`config/surfac
 
 - `tortoise_register_source` — Declare a URL-identified Source with optional credibility tier (`T0`–`T4`) and `sourceDate`.
 - `tortoise_manage_source_trust` — Configure source credibility tier (`T0`–`T4`) or trust scope.
-- `tortoise_ingest_knowledge` — Ingest and extract structured knowledge from `text` or base64-encoded documents (`content_base64` + `filename`).
+- `tortoise_ingest_knowledge` — Ingest and extract structured knowledge from `text`, `url`, or base64-encoded documents (`content_base64` + `filename`).
 - `tortoise_index_sources_from_directory` — **stdio-only** (not served over hosted HTTP): Register files in a directory as Sources without extracting claims.
 - `tortoise_mine_knowledge_from_directory` — **stdio-only** (not served over hosted HTTP): Batch-ingest and extract knowledge across a directory of files.
 

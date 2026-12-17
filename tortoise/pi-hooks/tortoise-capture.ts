@@ -2171,6 +2171,21 @@ export interface CaptureStatus {
  *  `capture_spool._SOURCE_IDENTITY_KEYS` and `extractor_v2._PROVENANCE_KEYS`. */
 const SOURCE_IDENTITY_KEYS = ["doc_id", "source_id", "source_ref"] as const;
 
+/** #16006: true when any turn carries a source-identity key. Matches
+ *  `canonicalTurn`'s inclusion rule: absent/`undefined`/`null`/`""` stay
+ *  plain-chat-equivalent while any stated non-empty value fails closed so a
+ *  text-only GET read never confirms origin durability. */
+function hasSourceIdentity(turns: readonly Turn[]): boolean {
+  return turns.some((turn) => {
+    if (!turn || typeof turn !== "object" || Array.isArray(turn)) return false;
+    const rawTurn = turn as unknown as Record<string, unknown>;
+    return SOURCE_IDENTITY_KEYS.some((key) => {
+      const value = rawTurn[key];
+      return value !== undefined && value !== null && value !== "";
+    });
+  });
+}
+
 /** The canonical wire form of one turn: `role`, `content`, then any stated
  *  source identity, in a fixed key order. The fixed order is what makes
  *  `contentDigest`/`captureKey` byte-identical to `serialiseTurn` (the log
@@ -5504,7 +5519,9 @@ async function refusalOutcomeVerdict(
   // `normaliseSessionId(...)`, so that is the id the server keyed the session
   // and its deterministic turn ids on.
   const wireId = normaliseSessionId(sessionId);
-  if (!wireId || turns.length === 0) return "inconclusive";
+  if (!wireId || turns.length === 0 || hasSourceIdentity(turns)) {
+    return "inconclusive";
+  }
   const detail = await getSessionDetail(cfg, wireId, fetchImpl);
   if (!servedTurnsAreOurCapture(detail, wireId, turns)) return "inconclusive";
   // `_extraction_verdict`'s FIRST arm — see the precedence note above. The clause

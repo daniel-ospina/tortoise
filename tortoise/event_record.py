@@ -1067,7 +1067,8 @@ def record_latest_for_node(conn: Any, *, org_id: str, graph_id: str,
 
 def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
                         types: Sequence[str],
-                        page: int = MAX_PAGE) -> list[dict[str, Any]]:
+                        page: int = MAX_PAGE,
+                        cur: Any = None) -> list[dict[str, Any]]:
     """EVERY row of ``types`` in journal order — `choice_sets.read_journal`'s twin.
 
     ⛔ KEYSET-PAGED BY ``(seq, event_id)``, NOT OFFSET-PAGED. ``seq`` is an
@@ -1103,28 +1104,43 @@ def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
     if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= MAX_PAGE:
         raise ValueError(
             f"page must be a whole number in 1..{MAX_PAGE}, got {page!r}")
-    out: list[dict[str, Any]] = []
-    last_seq = -1
-    last_id = ""
-    while True:
-        with _scoped_read(conn, org_id), conn.cursor() as cur:
-            cur.execute(
-                f"SELECT seq, event_id, type, payload FROM public.{GRAPH_EVENT_TABLE} "
-                "WHERE org_id = %s AND graph_id = %s AND type = ANY(%s) "
-                "AND (seq, event_id) > (%s, %s) "
-                "ORDER BY seq ASC, event_id ASC LIMIT %s",
-                (org_id, graph_id, wanted, last_seq, last_id, page),
-            )
-            batch = cur.fetchall()
-        if not batch:
-            return out
-        for seq, event_id, row_type, payload in batch:
-            out.append({"seq": seq, "event_id": event_id, "type": row_type,
-                        "payload": _feed_payload(payload)})
-        last_seq = batch[-1][0]
-        last_id = batch[-1][1]
-        if len(batch) < page:
-            return out
+    sql = (
+        f"SELECT seq, event_id, type, payload FROM public.{GRAPH_EVENT_TABLE} "
+        "WHERE org_id = %s AND graph_id = %s AND type = ANY(%s) "
+        "AND (seq, event_id) > (%s, %s) "
+        "ORDER BY seq ASC, event_id ASC LIMIT %s"
+    )
+
+    def _drain(_cur: Any) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        last_seq = -1
+        last_id = ""
+        while True:
+            params = (org_id, graph_id, wanted, last_seq, last_id, page)
+            _cur.execute(sql, params)
+            batch = _cur.fetchall()
+            if not batch:
+                return out
+            for seq, event_id, row_type, payload in batch:
+                out.append({"seq": seq, "event_id": event_id,
+                            "type": row_type,
+                            "payload": _feed_payload(payload)})
+            last_seq = batch[-1][0]
+            last_id = batch[-1][1]
+            if len(batch) < page:
+                return out
+
+    # ⛔ ONE `_scoped_read` around the whole keyset walk, INCLUDING the
+    # caller-supplied cursor (#16586 review P3): a read on a borrowed
+    # `(conn, cur)` must take the same SAVEPOINT as the owned-connection arm,
+    # or a failed statement poisons the caller's shared transaction (25P02)
+    # instead of rolling back to the read's own savepoint. The scope is
+    # installed once for the whole walk rather than once per page.
+    with _scoped_read(conn, org_id):
+        if cur is not None:
+            return _drain(cur)
+        with conn.cursor() as _cur:
+            return _drain(_cur)
 
 
 def record_coverage_rows_iter(conn: Any, *, org_id: str, graph_id: str,

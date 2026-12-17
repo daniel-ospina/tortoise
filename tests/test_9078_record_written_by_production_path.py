@@ -522,6 +522,17 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # retry durability). Re-apply safe like the source binding table.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261217000000_record_session_delivery_binding.sql", "public.session_delivery_binding"),
+    # #16614 — hardened SECURITY DEFINER lexical search RPCs for all five FTS
+    # GIN-indexed record tables. Re-apply safe (`CREATE OR REPLACE FUNCTION` +
+    # `REVOKE`/`GRANT`), creates no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261217010000_record_lexical_rls_search_rpc.sql", None),
+    # #16656 — partial `targetObjectId` index + hardened SECURITY DEFINER
+    # `record_lifecycle_events_for_batch` RPC. Re-apply safe (`CREATE INDEX IF
+    # NOT EXISTS` + `CREATE OR REPLACE FUNCTION` + `REVOKE`/`GRANT`), creates
+    # no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261217030000_record_lifecycle_events_rls_rpc.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

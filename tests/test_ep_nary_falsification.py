@@ -276,7 +276,8 @@ class _RecordingEP(TortoiseEP):
     def _affected_claims(self, operator_ids, max_hops=2, include_draft=False):
         return set(self._affected)
 
-    def _affected_factors(self, affected_claims, include_draft=False, skipped=None):
+    def _affected_factors(self, affected_claims, include_draft=False, skipped=None,
+                          present_labels=None):
         # #6105: run() forwards its dropped-factor sink
         # (``skipped=self._last_skipped_factors``); a stale override without
         # this parameter makes every stubbed run() raise TypeError.
@@ -322,6 +323,9 @@ def test_recording_ep_affected_factors_tracks_base_signature():
     sink: list = []
     assert ep._affected_factors({"a", "b"}, include_draft=False, skipped=sink) == \
         [("op", "NAND", ["a", "b"], 1.0, None, "bidirectional")]
+    assert ep._affected_factors(
+        {"a", "b"}, include_draft=False, skipped=sink, present_labels=["Point"]
+    ) == [("op", "NAND", ["a", "b"], 1.0, None, "bidirectional")]
 
 
 def test_run_empty_affected_claims_early_returns():

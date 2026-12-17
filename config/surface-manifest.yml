@@ -301,7 +301,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: b1435ddfb93473efa25ed33cbddf52390ab14ce3
+cut_at_commit: e80be94f75f8386165b01270aedcc20feea47b54
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform

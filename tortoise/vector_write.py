@@ -1538,9 +1538,10 @@ def clear_embedding(store, match_pattern: str, alias: str, params: dict,
 def _embedding_door(store, statement: str, params: dict):
     """The ONE ``store.query(`` site in this module — the embedding write door.
 
-    This module's door calls are counted by two ratchets that both refuse
-    growth — `tools/sdk_privatise.py`'s untyped-receiver count
-    (`surface-guard`) and `tools/cypher_inventory.py`'s pins (`differential`).
+    This module's door calls are counted by `tools/sdk_privatise.py`'s
+    untyped-receiver count (`surface-guard`); `tools/cypher_inventory.py`
+    also counts them on demand (its `differential` CI count-pin gate was
+    retired by `#16609`).
     A second `store.query(` here, even behind an `if`, grows BOTH and forces
     two generated artifacts to be re-cut for a spelling change. The statement
     is built by the callers below (and by the #16529 deferred writer

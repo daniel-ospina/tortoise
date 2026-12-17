@@ -15633,6 +15633,13 @@ ROWED_BY_THIS_FOLD = (
     # row in the same commit. Listed here because the ENTRY-RULE pin iterates
     # this EXPLICIT tuple, so a file nobody lists is invisible to it.
     "test_15905_compare_and_query_caps.py",
+    # #16631 — goal-reading unit/freshness/rebuild hardening + D3-D EphemeralCache.
+    # Registered on `core` with its flat-default `durations:` row in the same commit.
+    "test_16631_readings_and_ephemeral_cache.py",
+    # #16586 — rank_options perf regression suite. A file this PR ADDS on `core`
+    # with its flat-default `durations:` row in the same commit; listed here so
+    # the entry-rule pin sees it and a later edit cannot drop its row silently.
+    "test_16586_rank_options_perf.py",
 )
 
 
@@ -26639,8 +26646,9 @@ def test_the_cypher_inventory_tool_selects_its_write_safety_guard():
     # `CYPHER-INVENTORY.md` and `tools/cypher_diff_harness.py`, and each of those needed its
     # own CORE_ALSO entry or its diff selected NO surface. No surviving test reads any of
     # them, so the entries went with the suite rather than pulling all of `core` (~879
-    # files) for a diff nothing grades. The document is still graded — by
-    # `tools/cypher_inventory.py --check`, a TOOL step in `cypher-diff.yml`.
+    # files) for a diff nothing grades. `#16609` retired the `tools/cypher_inventory.py
+    # --check` count-pin gate in `cypher-diff.yml` (artifact measurement, per #14948), so
+    # the document is now an on-demand snapshot graded by nothing in CI.
     #
     # ⛔ AND THE HARNESS IS A SEPARATE SUBJECT with its own survivor
     # (`tests/test_cypher_diff_harness_safety.py`): it was dropped from `CORE_ALSO` in this

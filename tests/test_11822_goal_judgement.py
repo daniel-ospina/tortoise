@@ -100,13 +100,18 @@ def _r(value, at=None):
 
 def test_decision_table_is_total_over_its_declared_input_space():
     """Exactly ONE row matches every cell of (comparable × candidate × previous
-    × dwell). This is the completeness property §5 chose a table for: a missing
-    case in a hand-written ``if`` chain is invisible, and here it is a red test."""
+    × dwell × unit_ok × fresh). This is the completeness property §5 chose a
+    table for: a missing case in a hand-written ``if`` chain is invisible, and
+    here it is a red test. #16631 added the two fail-closed gates
+    (``unit_mismatch`` before ``stale_reading``) as declared rows, so the proof
+    covers them and their precedence."""
     cells = 0
-    for comparable, candidate, previous, dwell in itertools.product(
-        (True, False), (None, "met", "unmet"), JUDGEMENT_STATES, (True, False)
+    for comparable, candidate, previous, dwell, unit_ok, fresh in itertools.product(
+        (True, False), (None, "met", "unmet"), JUDGEMENT_STATES, (True, False),
+        (True, False), (True, False),
     ):
-        inputs = _inputs(comparable, candidate, previous, dwell)
+        inputs = _inputs(comparable, candidate, previous, dwell,
+                         unit_ok=unit_ok, fresh=fresh)
         matches = [row for row in DECISION_TABLE if row.applies(inputs)]
         assert len(matches) == 1, (
             f"{len(matches)} rows matched {inputs!r} — the table is not total "
@@ -115,17 +120,24 @@ def test_decision_table_is_total_over_its_declared_input_space():
         state, flipped = matches[0].outcome(inputs)
         assert state in JUDGEMENT_STATES
         assert isinstance(flipped, bool)
+        if not unit_ok:
+            assert (state, matches[0].reason) == ("unknown", "unit_mismatch")
+        elif not fresh:
+            assert (state, matches[0].reason) == ("unknown", "stale_reading")
+        else:
+            assert matches[0].reason not in ("unit_mismatch", "stale_reading")
         cells += 1
-    # The FULL product — 2 × 3 × 3 × 2 — including the malformed cells (a reading
-    # with a candidate it cannot have). No subset, no "declared space" caveat.
-    assert cells == 2 * 3 * 3 * 2
+    # The FULL product — 2 × 3 × 3 × 2 × 2 × 2 — including the malformed cells (a
+    # reading with a candidate it cannot have). No subset, no caveat.
+    assert cells == 2 * 3 * 3 * 2 * 2 * 2
 
 
-def _inputs(comparable, candidate, previous, dwell):
+def _inputs(comparable, candidate, previous, dwell, *, unit_ok=True, fresh=True):
     from tortoise.goal_judgement import _Inputs
 
     return _Inputs(comparable=comparable, candidate=candidate,
-                   previous=previous, dwell_satisfied=dwell)
+                   previous=previous, dwell_satisfied=dwell,
+                   unit_compatible=unit_ok, fresh=fresh)
 
 
 def test_every_declared_comparator_has_exactly_one_meaning():
@@ -345,7 +357,7 @@ def test_THE_TRAP_confidence_alone_leaves_both_nodes_at_0500(sdk):
                              goalState="active")
     point = sdk._create_point("statement", "judgement: CI met (confidence=)",
                              claim_class="derived", confidence=0.95)
-    sdk._create_operator("IMPL", point["id"], [goal["id"]], direction="->")
+    sdk._create_operator("coherence", point["id"], [goal["id"]], direction="<->")
 
     result = sdk._compute_confidence(require_calibration=False)
     assert result["confidences"][point["id"]]["mean"] == pytest.approx(0.5)
@@ -374,7 +386,7 @@ def test_with_a_baseline_the_belief_moves_and_the_flip_moves_it_back(sdk):
     # not a passing test.
     assert j_met > 0.5, f"the judgement's prior did not take effect ({j_met})"
     assert g_met > 0.5, f"the judgement did not reach the goal ({g_met})"
-    assert (j_met, round(g_met, 3)) == (pytest.approx(0.9), pytest.approx(0.65, abs=0.02))
+    assert (j_met, round(g_met, 3)) == (pytest.approx(0.9), pytest.approx(0.628, abs=0.02))
 
     # the flip
     _reading(sdk, indicator, 12.0, at="2026-11-11T11:00:00Z")
@@ -392,7 +404,7 @@ def test_with_a_baseline_the_belief_moves_and_the_flip_moves_it_back(sdk):
         f"the goal did not fall after the flip: {g_met} -> {g_unmet} "
         "(a symmetric prior transmits NOTHING — measured 0.650 -> 0.650)"
     )
-    assert round(g_unmet, 3) == pytest.approx(0.350, abs=0.02)
+    assert round(g_unmet, 3) == pytest.approx(0.372, abs=0.02)
 
 
 def test_a_symmetric_prior_is_the_wrong_sign_and_is_pinned(sdk):

@@ -1,0 +1,2614 @@
+"""Coarse behavioral tests for the provider-neutral analytic-feed base (#16575).
+
+Covers:
+1. Runtime provider registration, built-in slug refusal, per-app router mount
+   isolation in both orders, and atomic collision refusal.
+2. Whole-batch PII refusal across nested payloads, cursor strings, non-JSON
+   containers, delimited coordinates, and pre-tombstone whole-batch validation.
+3. Atomic fenced snapshot commit (running & failed gaps, simultaneous retries,
+   generation rotation, late fail_run non-clobber), Hosted API PATCH forgery
+   guard (unregistered providers, rotation+progress mixing, regression, nullable
+   clears, rotation resets), R3 visibility scoping, and atomic OAuth renewal.
+4. Ontology §3.2 append-and-retire (ZERO aboutEvent links between Events),
+   Money/Percent/Scalar + conflicting shape refusal across both entry points,
+   3-revision chains & tampering non-resurrection, 2**53 vs 2**53+1 precision,
+   and No False Freshness across both goal_judgement and sense_making_routes.
+5. Checked durable writes across Indicator, Source, Event, aboutObject, and
+   predecessor retirement for RecordWriteOutcome.REFUSED (dual + record-only)
+   and LiveWrite(deferred=True, unprojected=1) with zero partial visibility and
+   clean 1-revision retry convergence.
+6. Real Postgres (PGlite / TORTOISE_RECORD_DSN) record_projection.replay ->
+   cache_projection.read_record_view -> rebuild_from_record parity (JSONL
+   absent), reconcile_erased_after_rebuild, and SQL mutation discrepancy proof.
+7. Five-surface non-resurrecting erasure: fail-closed scope guard, cust_1 vs
+   cust_10 boundary-safe + dict-key scrub, >1,000 paged rows/runs, post-
+   disconnect empty connector_id erasure, unrelated-source control, and
+   bidirectional Barrier races (no masking second erase call) across staging,
+   publication, and checkpoint.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import threading
+import uuid
+from collections.abc import Iterable
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+
+from cryptography.fernet import Fernet
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("TORTOISE_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
+
+from tests._http_fixtures import patched_tortoise_sdk
+from tests.fake_control_plane import FakeControlPlane
+from tortoise import cache_projection as cp_proj
+from tortoise import derived_invalidation as di
+from tortoise import goal_judgement as gj
+from tortoise import record_projection as rp
+from tortoise import sense_making_routes as smr
+from tortoise import supabase_control as sc
+from tortoise.api import EventAPI
+from tortoise.connectors.analytic_base import (
+    ERASED_MARKER,
+    AnalyticFeedConnector,
+    AnalyticFeedStore,
+    AnalyticReading,
+    AnalyticSnapshotRow,
+    IncompleteFeedProjectionError,
+    PiiInSnapshotError,
+    ReadingSpec,
+    SnapshotKey,
+    SnapshotRowRecord,
+    SnapshotRunSpec,
+    StaleConfigGenerationError,
+    erase_customer_pii,
+    get_analytic_provider,
+    mount_analytic_routers,
+    project_indicator_reading,
+    reconcile_erased_after_rebuild,
+    register_analytic_provider,
+    registered_analytic_providers,
+    temporary_analytic_provider,
+    unregister_analytic_provider,
+)
+from tortoise.exceptions import WriteNotLandedError
+from tortoise.live_write import LiveWrite
+from tortoise.money import money_props
+from tortoise.percent import percent_props
+from tortoise.quantity import quantity_props
+from tortoise.record_writer import RecordWrite, RecordWriteOutcome
+from tortoise.sense_making import ReadVisibilityPolicy
+from tortoise.source_credibility import SOURCE_KIND_DEFAULTS
+
+pytestmark = pytest.mark.usefixtures("force_sparse_tfidf")
+
+ORG_A = "org-analytic-a"
+GRAPH_A = "graph-analytic-a"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _make_journaled_sdk(sdk_factory, journal_path: Path):
+    """Build a fast embedded SDK bound to ``journal_path`` before graph boot."""
+    sdk = sdk_factory()
+    assert sdk._proj is None
+    sdk._event_log_path = str(journal_path)
+    return sdk
+
+
+class _AllowSetVisibility:
+    """Real ``ReadVisibilityPolicy`` admitting an explicit set of entity IDs."""
+
+    def __init__(self, allowed_ids: Iterable[str]) -> None:
+        self.allowed_ids: frozenset[str] = frozenset(allowed_ids)
+
+    def allows_node(self, entity_id: str) -> bool:
+        return entity_id in self.allowed_ids
+
+
+class _SyntheticConnector(AnalyticFeedConnector):
+    source_type = "synthetic_feed"
+
+
+def _seed_connector(
+    cp: FakeControlPlane,
+    *,
+    org_id: str = ORG_A,
+    source_type: str = "synthetic_feed",
+    graph_id: str = GRAPH_A,
+    admission_scope: str = "org:default",
+    logical_source_key: str = "synthetic_feed:acct_1",
+    config_generation: int = 1,
+) -> dict:
+    row = sc.connector_create(
+        cp,
+        org_id=org_id,
+        source_type=source_type,
+        graph_id=graph_id,
+        admission_scope=admission_scope,
+        config_generation=config_generation,
+        logical_source_key=logical_source_key,
+    )
+    assert row is not None
+    return row
+
+
+def _make_reading(
+    connector_id: str,
+    *,
+    metric_key: str = "active_workspaces",
+    indicator_slug: str = "active_workspaces",
+    indicator_name: str = "Active Workspaces",
+    value_props: dict | None = None,
+    window_start: str = "2026-12-01T00:00:00Z",
+    window_end: str = "2026-12-02T00:00:00Z",
+    started_at: str | None = None,
+    definition_version: str = "v1",
+    payload_hash: str = "hash-v1",
+    config_generation: int = 1,
+    logical_source_key: str | None = "synthetic_feed:acct_1",
+    external_coordinate: str | None = None,
+    source_kind: str = "analytic_snapshot",
+    source_uri: str = "https://feed.example.test/snapshots/1",
+) -> AnalyticReading:
+    key = SnapshotKey(
+        connector_id=connector_id,
+        metric_key=metric_key,
+        window_start=window_start,
+        window_end=window_end,
+        definition_version=definition_version,
+        logical_source_key=logical_source_key,
+        config_generation=config_generation,
+    )
+    return AnalyticReading(
+        snapshot_key=key,
+        indicator_slug=indicator_slug,
+        indicator_name=indicator_name,
+        value_props=value_props or quantity_props(42, unit="workspaces", quantity_exponent=0),
+        started_at=started_at or window_end,
+        window_start=window_start,
+        window_end=window_end,
+        observed_at="2026-12-02T00:05:00Z",
+        definition_version=definition_version,
+        source_kind=source_kind,
+        source_uri=source_uri,
+        payload_hash=payload_hash,
+        external_coordinate=external_coordinate,
+    )
+
+
+def _translate_psycopg_to_pg(sql: str) -> str:
+    """Convert unquoted ``%s`` placeholders and ``%%`` escapes into ``$1..$n``."""
+    out: list[str] = []
+    idx = 0
+    param_num = 0
+    in_quote = False
+    n = len(sql)
+    while idx < n:
+        ch = sql[idx]
+        if ch == "'":
+            out.append(ch)
+            if in_quote and idx + 1 < n and sql[idx + 1] == "'":
+                out.append("'")
+                idx += 2
+                continue
+            in_quote = not in_quote
+            idx += 1
+            continue
+        if not in_quote and idx + 1 < n and sql[idx:idx + 2] == "%s":
+            param_num += 1
+            out.append(f"${param_num}")
+            idx += 2
+            continue
+        if not in_quote and idx + 1 < n and sql[idx:idx + 2] == "%%":
+            out.append("%")
+            idx += 2
+            continue
+        out.append(ch)
+        idx += 1
+    return "".join(out)
+
+
+class _PGliteCursor:
+    def __init__(self, conn: _PGliteRecordConnection) -> None:
+        self._conn = conn
+        self.description: list[tuple[str]] | None = None
+        self.rowcount: int = -1
+        self._rows: list[dict] = []
+        self._pos = 0
+
+    def __enter__(self) -> _PGliteCursor:
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def execute(self, sql: str, params=None) -> _PGliteCursor:
+        pg_sql = _translate_psycopg_to_pg(sql)
+
+        def _adapt(val):
+            if hasattr(val, "obj"):
+                return json.dumps(val.obj)
+            if isinstance(val, dict):
+                return json.dumps(val)
+            return val
+
+        param_list = [_adapt(p) for p in (params or ())]
+        res = self._conn._rpc("query", {"sql": pg_sql, "params": param_list})
+        fields = res.get("fields") or []
+        self.description = [(f["name"],) for f in fields] if fields else None
+        date_fields = {f["name"]: f.get("dataTypeID") for f in fields if f.get("dataTypeID") in (1082, 1114, 1184)}
+        rows = res.get("rows") or []
+        if date_fields:
+            for row in rows:
+                for col, oid in date_fields.items():
+                    val = row.get(col)
+                    if isinstance(val, str):
+                        if oid == 1082:
+                            row[col] = date.fromisoformat(val[:10])
+                        else:
+                            row[col] = datetime.fromisoformat(val)
+        self._rows = rows
+        affected = res.get("affectedRows")
+        self.rowcount = int(affected) if affected is not None else len(self._rows)
+        self._pos = 0
+        return self
+
+    def fetchall(self) -> list[dict]:
+        out = self._rows[self._pos:]
+        self._pos = len(self._rows)
+        return out
+
+    def fetchone(self) -> dict | None:
+        if self._pos >= len(self._rows):
+            return None
+        row = self._rows[self._pos]
+        self._pos += 1
+        return row
+
+
+class _PGliteRecordConnection:
+    """Real PGlite Postgres connection enforcing migrations + RLS for tests."""
+
+    def __init__(self) -> None:
+        driver = r"""
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const db = new PGlite();
+await db.exec(`
+  CREATE ROLE anon NOLOGIN;
+  CREATE ROLE authenticated NOLOGIN;
+  CREATE ROLE service_role NOLOGIN BYPASSRLS;
+  GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
+  CREATE SCHEMA auth;
+  CREATE TABLE auth.users (instance_id uuid, id uuid PRIMARY KEY, aud varchar(255), role varchar(255), email varchar(255) UNIQUE, encrypted_password varchar(255), email_confirmed_at timestamptz, last_sign_in_at timestamptz, raw_app_meta_data jsonb DEFAULT '{}', raw_user_meta_data jsonb DEFAULT '{}');
+  CREATE TABLE auth.identities (id uuid PRIMARY KEY, user_id uuid NOT NULL, provider text NOT NULL, provider_id text NOT NULL, identity_data jsonb, email text, created_at timestamptz NOT NULL DEFAULT now(), last_sign_in_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now());
+  CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''), '00000000-0000-0000-0000-000000000000')::uuid $$;
+  CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
+  CREATE SCHEMA storage;
+  CREATE TABLE storage.buckets (id text PRIMARY KEY, name text NOT NULL, public boolean NOT NULL DEFAULT false);
+  CREATE TABLE storage.objects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text NOT NULL, name text NOT NULL, owner uuid, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+  GRANT USAGE ON SCHEMA storage TO anon, authenticated, service_role;
+  GRANT ALL ON storage.buckets, storage.objects TO anon, authenticated, service_role;
+`);
+
+function stripSqlComments(sql) {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === "'") {
+      out += ch;
+      i += 1;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") { out += sql[i + 1]; i += 2; continue; }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      while (i < sql.length && sql[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      i += 2;
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1;
+      i += 2;
+      out += '\n';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+const migDir = process.env.MIG_DIR;
+const versionOf = (f) => (f.match(/^([0-9]+)_/) || [, f])[1];
+const files = readdirSync(migDir)
+  .filter((f) => f.endsWith('.sql'))
+  .sort((a, b) => (versionOf(a) < versionOf(b) ? -1 : versionOf(a) > versionOf(b) ? 1 : 0));
+for (const f of files) {
+  const sql = readFileSync(`${migDir}/${f}`, 'utf8');
+  const executable = stripSqlComments(sql);
+  if (/CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?["']?vector\b/i.test(executable)) {
+    continue;
+  }
+  if (f === '20260813000002_metering_nodes_written.sql') {
+    await db.exec('DROP FUNCTION IF EXISTS public.metering_increment(text, text, integer);');
+  }
+  await db.exec(sql);
+}
+
+process.stdout.write(JSON.stringify({ ready: true }) + '\n');
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of rl) {
+  if (!line.trim()) continue;
+  const req = JSON.parse(line);
+  try {
+    if (req.op === 'exec') {
+      await db.exec(req.sql);
+      process.stdout.write(JSON.stringify({ ok: true }) + '\n');
+    } else if (req.op === 'query') {
+      const res = await db.query(req.sql, req.params || []);
+      process.stdout.write(
+        JSON.stringify({
+          ok: true,
+          fields: res.fields || [],
+          rows: res.rows || [],
+          affectedRows: res.affectedRows ?? 0,
+        }, (k, v) => (typeof v === 'bigint' ? Number(v) : v)) + '\n'
+      );
+    } else if (req.op === 'close') {
+      await db.close();
+      process.stdout.write(JSON.stringify({ ok: true }) + '\n');
+      process.exit(0);
+    }
+  } catch (err) {
+    process.stdout.write(JSON.stringify({ ok: false, error: String(err && err.message || err) }) + '\n');
+  }
+}
+"""
+        env = dict(os.environ)
+        env["MIG_DIR"] = str(REPO_ROOT / "supabase" / "migrations")
+        self._proc = subprocess.Popen(
+            ["node", "--input-type=module", "-e", driver],
+            cwd=str(REPO_ROOT / "supabase" / "tests" / "pglite"),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert self._proc.stdout is not None
+        ready_line = self._proc.stdout.readline()
+        if not ready_line:
+            err = self._proc.stderr.read() if self._proc.stderr else ""
+            raise RuntimeError(f"PGlite helper failed to boot: {err}")
+        ready = json.loads(ready_line)
+        if not ready.get("ready"):
+            raise RuntimeError(f"PGlite helper failed readiness: {ready}")
+
+    def _rpc(self, op: str, payload: dict) -> dict:
+        assert self._proc.stdin is not None and self._proc.stdout is not None
+        self._proc.stdin.write(json.dumps({"op": op, **payload}) + "\n")
+        self._proc.stdin.flush()
+        line = self._proc.stdout.readline()
+        if not line:
+            err = self._proc.stderr.read() if self._proc.stderr else ""
+            raise RuntimeError(f"PGlite EOF on {op}: {err}")
+        res = json.loads(line)
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or f"PGlite error on {op}")
+        return res
+
+    def exec_raw(self, sql: str) -> None:
+        self._rpc("exec", {"sql": sql})
+
+    def cursor(self) -> _PGliteCursor:
+        return _PGliteCursor(self)
+
+    def close(self) -> None:
+        if self._proc.poll() is None:
+            try:
+                self._rpc("close", {})
+            except Exception:
+                self._proc.kill()
+            self._proc.wait(timeout=5)
+
+
+def _open_real_record_conn(org_id: str, graph_id: str):
+    """Open a real Postgres/PGlite record connection seeded with one tenant."""
+    dsn = os.environ.get("TORTOISE_RECORD_DSN")
+    if dsn:
+        import psycopg
+
+        conn = psycopg.connect(dsn)
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO public.organizations (id, name, graph_name) "
+                "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                (org_id, org_id, f"org_{org_id}"),
+            )
+            cur.execute(
+                "INSERT INTO public.graphs (id, org_id, name, namespace) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                (graph_id, org_id, graph_id, f"org_{org_id}_{graph_id}"),
+            )
+        conn.commit()
+        return conn, True
+
+    pg = _PGliteRecordConnection()
+    pg.exec_raw(
+        f"INSERT INTO public.organizations (id, name, graph_name) "
+        f"VALUES ('{org_id}', '{org_id}', 'org_{org_id}') ON CONFLICT DO NOTHING;\n"
+        f"INSERT INTO public.graphs (id, org_id, name, namespace) "
+        f"VALUES ('{graph_id}', '{org_id}', '{graph_id}', 'org_{org_id}_{graph_id}') "
+        f"ON CONFLICT DO NOTHING;"
+    )
+    return pg, False
+
+
+# ── 1. Runtime registration, mount isolation & atomic collision refusal ─────
+
+
+def test_runtime_provider_registration_and_per_app_router_mounting() -> None:
+    """Slug validation, built-in slug refusal, per-app mount isolation in both orders, and atomic collision refusal."""
+    for bad in ("", "BadSlug", "1feed", "has-hyphen", "a"):
+        with pytest.raises(ValueError, match="invalid analytic provider"):
+            register_analytic_provider(bad)
+
+    for builtin in ("github", "slack", "linear", "google_drive", "confluence", "notion", "asana"):
+        with pytest.raises(ValueError, match="built-in connector slug"):
+            register_analytic_provider(builtin)
+
+    mount_calls: list[int] = []
+
+    def _make_router_alpha() -> APIRouter:
+        instance_id = len(mount_calls) + 1
+        mount_calls.append(instance_id)
+        calls = {"n": 0}
+        router = APIRouter()
+
+        @router.get("/health")
+        def _health() -> dict:
+            calls["n"] += 1
+            return {"ok": True, "instance": instance_id, "calls": calls["n"]}
+
+        return router
+
+    def _make_router_beta() -> APIRouter:
+        router = APIRouter()
+
+        @router.get("/status")
+        def _status() -> dict:
+            return {"provider": "beta_feed"}
+
+        return router
+
+    with (
+        temporary_analytic_provider(
+            "synthetic_feed",
+            connector_cls=_SyntheticConnector,
+            router_factory=_make_router_alpha,
+            source_kinds=("synthetic_metric",),
+        ),
+        temporary_analytic_provider(
+            "beta_feed",
+            connector_cls=_SyntheticConnector,
+            router_factory=_make_router_beta,
+            source_kinds=("beta_metric",),
+        ),
+    ):
+        assert "synthetic_feed" in registered_analytic_providers()
+        assert SOURCE_KIND_DEFAULTS["synthetic_metric"] is None
+        info = get_analytic_provider("synthetic_feed")
+        assert info is not None and info["connector_cls"] is _SyntheticConnector
+
+        with pytest.raises(ValueError, match="already registered"):
+            register_analytic_provider("synthetic_feed")
+
+        # Separate FastAPI instances mounted in BOTH orders keep independent router state & counters
+        app1 = FastAPI()
+        app2 = FastAPI()
+        assert mount_analytic_routers(app1) == ["/v1/connectors/beta_feed", "/v1/connectors/synthetic_feed"]
+        assert mount_analytic_routers(app1) == ["/v1/connectors/beta_feed", "/v1/connectors/synthetic_feed"]
+        assert mount_analytic_routers(app2) == ["/v1/connectors/beta_feed", "/v1/connectors/synthetic_feed"]
+
+        app3 = FastAPI()
+        app4 = FastAPI()
+        assert mount_analytic_routers(app4) == ["/v1/connectors/beta_feed", "/v1/connectors/synthetic_feed"]
+        assert mount_analytic_routers(app3) == ["/v1/connectors/beta_feed", "/v1/connectors/synthetic_feed"]
+
+        r1a = TestClient(app1).get("/v1/connectors/synthetic_feed/health").json()
+        r1b = TestClient(app1).get("/v1/connectors/synthetic_feed/health").json()
+        r2a = TestClient(app2).get("/v1/connectors/synthetic_feed/health").json()
+        r4a = TestClient(app4).get("/v1/connectors/synthetic_feed/health").json()
+        assert r1a["calls"] == 1 and r1b["calls"] == 2
+        assert r2a["calls"] == 1 and r4a["calls"] == 1
+        assert len({r1a["instance"], r2a["instance"], r4a["instance"]}) == 3
+
+        # Atomic multi-provider collision refusal: beta_feed collides -> NEITHER synthetic_feed nor beta_feed mounts!
+        app_collide = FastAPI()
+
+        @app_collide.get("/v1/connectors/beta_feed/status")
+        def _existing_route() -> dict:
+            return {"ok": True}
+
+        before_paths = {getattr(r, "path", None) for r in app_collide.routes}
+        with pytest.raises(ValueError, match="duplicate"):
+            mount_analytic_routers(app_collide)
+        after_paths = {getattr(r, "path", None) for r in app_collide.routes}
+        assert after_paths == before_paths
+        assert "/v1/connectors/synthetic_feed/health" not in after_paths
+        assert not hasattr(app_collide.state, "analytic_router_prefixes")
+
+    assert "synthetic_feed" not in registered_analytic_providers()
+    assert "synthetic_metric" not in SOURCE_KIND_DEFAULTS
+    assert unregister_analytic_provider("synthetic_feed") is False
+
+
+# ── 2. Whole-batch PII refusal across payloads, coordinates, and cursors ────
+
+
+def test_whole_batch_pii_refusal_payloads_coordinates_and_cursors() -> None:
+    """Any PII key, raw email/phone string, delimited coordinate, or non-JSON type rejects the ENTIRE batch."""
+    cp = FakeControlPlane(tables={"connectors": []})
+    conn = _seed_connector(cp)
+    store = AnalyticFeedStore(cp)
+
+    for bad_cursor in (
+        {"last": {"customerEmail": "x@y.z"}},
+        {"after_token": "alice@example.com"},
+        {"note": "dial +1-415-555-0199 next"},
+        {"bad_container": {"nested_set_item"}},
+    ):
+        with pytest.raises(PiiInSnapshotError):
+            store.begin_run(SnapshotRunSpec(
+                org_id=ORG_A,
+                graph_id=GRAPH_A,
+                connector_id=conn["id"],
+                config_generation=1,
+                provider="synthetic_feed",
+                period_start="2026-12-01T00:00:00Z",
+                period_end="2026-12-02T00:00:00Z",
+                payload_hash="h-cursor",
+                watermark_cursor_snapshot=bad_cursor,
+            ))
+    assert cp.tables.get("connector_snapshot_runs", []) == []
+
+    run_id = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A,
+        graph_id=GRAPH_A,
+        connector_id=conn["id"],
+        config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-01T00:00:00Z",
+        period_end="2026-12-02T00:00:00Z",
+        payload_hash="h-1",
+    ))
+
+    # Each PII key and string/container class tested in its own clean-first batch
+    for bad_payload in (
+        {"nested": {"ADDRESS": "hidden"}},
+        {"deep": {"shipping": {"city": "NYC"}}},
+        {"meta": {"customer_address": "1 Main St"}},
+        {"meta": {"customer-phone": "+1-555-0100"}},
+        {"nested": [{"billingAddress": "123 Main St"}]},
+        {"nested": [{"billing_phone": "+1-555-0199"}]},
+        {"raw_webhook": {"body": "..."}},
+        {"invoicePDF": "base64..."},
+        {"cardNumber": "4111"},
+        {"summary": "reach user at alice@example.com"},
+        {"summary": "call +1-415-555-0199"},
+        {"non_json_set": {"x", "y"}},
+        {"non_json_bytes": b"raw"},
+    ):
+        batch = [
+            SnapshotRowRecord("account", "acct_clean_1", "2026-12-01T00:00:00Z", {"mrr_minor": 1000}),
+            SnapshotRowRecord("account", "acct_dirty_2", "2026-12-01T00:00:00Z", bad_payload),
+        ]
+        with pytest.raises(PiiInSnapshotError):
+            store.write_rows(run_id, ORG_A, conn["id"], "synthetic_feed", batch)
+        assert cp.tables.get("connector_snapshot_rows", []) == []
+
+    # Whole-batch PII check MUST execute BEFORE tombstone skipping
+    sc.erasure_tombstone_add(
+        cp, org_id=ORG_A, connector_id=conn["id"],
+        logical_source_key="synthetic_feed:acct_1", external_coordinate="acct_tomb_dirty",
+    )
+    with pytest.raises(PiiInSnapshotError):
+        store.write_rows(run_id, ORG_A, conn["id"], "synthetic_feed", [
+            SnapshotRowRecord("account", "acct_clean_pre", "2026-12-01T00:00:00Z", {"count": 1}),
+            SnapshotRowRecord("account", "acct_tomb_dirty", "2026-12-01T00:00:00Z", {"billing_phone": "+1-555-0100"}),
+        ])
+    assert cp.tables.get("connector_snapshot_rows", []) == []
+
+    # Delimited person coordinates refused
+    for bad_coord in (
+        "jane@example.com",
+        "synthetic_feed:jane@example.com",
+        "cust/jane@example.com",
+        "cust;+1-555-123-4567",
+        "acct|5551234567",
+    ):
+        with pytest.raises(PiiInSnapshotError):
+            store.write_rows(run_id, ORG_A, conn["id"], "synthetic_feed", [
+                AnalyticSnapshotRow("account", bad_coord, "2026-12-01T00:00:00Z", {"count": 1}),
+            ])
+    assert cp.tables.get("connector_snapshot_rows", []) == []
+
+    # Legitimate ISO dates, UUIDs, and non-PII metrics succeed
+    ok_rows = [
+        AnalyticSnapshotRow("daily_rollup", "2026-12-17", "2026-12-17T00:00:00Z",
+                            {"metrics": {"emails_sent_count": 42, "uuid": str(uuid.uuid4())}}),
+        AnalyticSnapshotRow("daily_rollup", "2026-12-01T12:00:00+00:00", "2026-12-01T12:00:00Z",
+                            {"metrics": {"active_seats": 10, "ratio": "0.12345678"}}),
+    ]
+    assert store.write_rows(run_id, ORG_A, conn["id"], "synthetic_feed", ok_rows) == 2
+
+    # FakeControlPlane enforces idx_snapshot_rows_run_coord (23505),
+    # trg_snapshot_rows_refuse_tombstoned (P0001), and logical_source_key <> '' (23514).
+    with pytest.raises(RuntimeError) as dup_exc:
+        sc.snapshot_row_insert(
+            cp,
+            run_id=run_id,
+            org_id=ORG_A,
+            connector_id=conn["id"],
+            provider="synthetic_feed",
+            entity_kind="daily_rollup",
+            external_coordinate="2026-12-17",
+            effective_at="2026-12-17T00:00:00Z",
+            normalized_payload_jsonb={"count": 99},
+        )
+    assert getattr(dup_exc.value, "pg_code", None) == "23505"
+
+    with pytest.raises(RuntimeError, match="erased_coordinate_tombstoned") as trig_exc:
+        sc.snapshot_row_insert(
+            cp,
+            run_id=run_id,
+            org_id=ORG_A,
+            connector_id=conn["id"],
+            provider="synthetic_feed",
+            entity_kind="account",
+            external_coordinate="acct_tomb_dirty",
+            effective_at="2026-12-17T00:00:00Z",
+            normalized_payload_jsonb={"count": 1},
+        )
+    assert getattr(trig_exc.value, "pg_code", None) == "P0001"
+
+    with pytest.raises(RuntimeError) as chk_exc:
+        cp.query_with_total(
+            "connector_erasure_tombstones",
+            method="POST",
+            json_body={
+                "org_id": ORG_A,
+                "connector_id": conn["id"],
+                "logical_source_key": "",
+                "external_coordinate": "acct_bad_empty_lsk",
+            },
+        )
+    assert getattr(chk_exc.value, "pg_code", None) == "23514"
+
+    for bad_commit_cursor in (
+        {"customer_shipping": "123 Main"},
+        {"last": "bob@example.com"},
+        {"last": "+1 (415) 555-0199"},
+    ):
+        with pytest.raises(PiiInSnapshotError):
+            store.commit_run(
+                run_id,
+                org_id=ORG_A,
+                connector_id=conn["id"],
+                expected_config_generation=1,
+                new_cursor=bad_commit_cursor,
+            )
+
+
+# ── 3. Atomic prefix/gen commit, late fail_run, PATCH guard, R3, OAuth ──────
+
+
+def test_atomic_prefix_generation_commit_and_late_fail_non_clobber() -> None:
+    """Running & failed gaps block cursor advance; simultaneous retries do not stall; stale gen & late fail_run refused."""
+    cp = FakeControlPlane(tables={"connectors": []})
+    conn = _seed_connector(cp)
+    store = AnalyticFeedStore(cp)
+
+    r1_fail = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-01T00:00:00Z", period_end="2026-12-02T00:00:00Z",
+        payload_hash="h1-fail",
+    ))
+    r2 = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-02T00:00:00Z", period_end="2026-12-03T00:00:00Z",
+        payload_hash="h2",
+    ))
+
+    # Window 1 fails, Window 2 commits -> failed earlier window blocks cursor advance!
+    fail_res = store.fail_run(
+        r1_fail, org_id=ORG_A, connector_id=conn["id"],
+        error_msg="upstream 503", expected_config_generation=1,
+    )
+    assert fail_res["failed"] is True and fail_res["connector_marked_error"] is True
+
+    res2 = store.commit_run(
+        r2, org_id=ORG_A, connector_id=conn["id"],
+        expected_config_generation=1, new_cursor={"window": 2},
+    )
+    assert res2["committed"] is True and res2["cursor_advanced"] is False
+    c_after_r2 = sc.connector_by_id(cp, ORG_A, conn["id"])
+    assert c_after_r2["sync_cursor"] is None and c_after_r2["sync_status"] != "completed"
+
+    # Committing an already-failed run must fail cleanly
+    with pytest.raises(RuntimeError, match="invalid_run_status"):
+        store.commit_run(
+            r1_fail, org_id=ORG_A, connector_id=conn["id"],
+            expected_config_generation=1, new_cursor={"window": 1},
+        )
+
+    # Late fail_run against already-committed r2 must NOT clobber it
+    late_fail_r2 = store.fail_run(
+        r2, org_id=ORG_A, connector_id=conn["id"],
+        error_msg="forged fail", expected_config_generation=1,
+    )
+    assert late_fail_r2["failed"] is False and late_fail_r2["reason"] == "invalid_run_status"
+
+    # Simultaneous retries for Window 1: one commits while duplicate stays 'running' -> cursor advances to Window 2!
+    r1_retry = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-01T00:00:00Z", period_end="2026-12-02T00:00:00Z",
+        payload_hash="h1-retry",
+    ))
+    store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-01T00:00:00Z", period_end="2026-12-02T00:00:00Z",
+        payload_hash="h1-dup",
+    ))
+    res1 = store.commit_run(
+        r1_retry, org_id=ORG_A, connector_id=conn["id"],
+        expected_config_generation=1, new_cursor={"window": 1},
+    )
+    assert res1["committed"] is True and res1["cursor_advanced"] is True
+    c_after_r1 = sc.connector_by_id(cp, ORG_A, conn["id"])
+    assert c_after_r1["sync_status"] == "completed"
+    assert c_after_r1["sync_cursor"] == {"window": 2}
+    assert c_after_r1["last_error"] is None
+
+    # Generation bump mid-run fences stale workers on BOTH commit_run and fail_run
+    # for BOTH old (1) and new (2) expected_config_generation!
+    # Also test a pending 'running' earlier window blocking cursor advance, late fail_run
+    # non-clobber after newer commit, and mixed 'Z' / '+00:00' _ts(...) normalization.
+    r_run_early = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-03T00:00:00Z", period_end="2026-12-04T00:00:00Z",
+        payload_hash="h3-run-early",
+    ))
+    r_run_later = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-04T00:00:00Z", period_end="2026-12-05T00:00:00Z",
+        payload_hash="h4-run-later",
+    ))
+    res_run_gap = store.commit_run(
+        r_run_later, org_id=ORG_A, connector_id=conn["id"],
+        expected_config_generation=1, new_cursor={"window": 4},
+    )
+    assert res_run_gap["committed"] is True and res_run_gap["cursor_advanced"] is False
+    assert res_run_gap["reason"] == "earlier_incomplete_run"
+    assert sc.connector_by_id(cp, ORG_A, conn["id"])["sync_cursor"] == {"window": 2}
+
+    late_fail_early = store.fail_run(
+        r_run_early, org_id=ORG_A, connector_id=conn["id"],
+        error_msg="late error after window 4 committed", expected_config_generation=1,
+    )
+    assert late_fail_early["failed"] is True and late_fail_early["connector_marked_error"] is False
+    c_after_late_fail = sc.connector_by_id(cp, ORG_A, conn["id"])
+    assert c_after_late_fail["sync_status"] != "error" and c_after_late_fail["last_error"] is None
+
+    # Mixed Z vs +00:00 period timestamps match the same window and close the gap
+    r_run_early_retry = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-03T00:00:00+00:00", period_end="2026-12-04T00:00:00+00:00",
+        payload_hash="h3-run-early-retry",
+    ))
+    res_mixed_tz = store.commit_run(
+        r_run_early_retry, org_id=ORG_A, connector_id=conn["id"],
+        expected_config_generation=1, new_cursor={"window": 3},
+    )
+    assert res_mixed_tz["committed"] is True and res_mixed_tz["cursor_advanced"] is True
+    assert res_mixed_tz["sync_cursor"] == {"window": 4}
+
+    r3_gen1 = store.begin_run(SnapshotRunSpec(
+        org_id=ORG_A, graph_id=GRAPH_A, connector_id=conn["id"], config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-12-05T00:00:00Z", period_end="2026-12-06T00:00:00Z",
+        payload_hash="h5-gen1",
+    ))
+    assert sc.connector_update(cp, ORG_A, conn["id"], config_generation=2, expected_config_generation=1)
+    for bad_gen in (1, 2):
+        with pytest.raises(StaleConfigGenerationError):
+            store.commit_run(
+                r3_gen1, org_id=ORG_A, connector_id=conn["id"],
+                expected_config_generation=bad_gen, new_cursor={"window": 5},
+            )
+        with pytest.raises(StaleConfigGenerationError):
+            store.fail_run(
+                r3_gen1, org_id=ORG_A, connector_id=conn["id"],
+                error_msg="stale", expected_config_generation=bad_gen,
+            )
+
+
+def test_hosted_api_connector_patch_forgery_guard_and_oauth_rollback(tmp_path, monkeypatch) -> None:
+    """PATCH guard (incl. unregistered provider, combined rotation+progress, regression, nullable clear), R3 scoping, & atomic OAuth."""
+    cp = FakeControlPlane(tables={"connectors": []})
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: cp)
+
+    import tortoise.hosted_api as ha
+    from tortoise.hosted_api import app, get_current_org_session_ungated
+
+    caller_org: dict = {"org_id": ORG_A}
+    app.dependency_overrides[get_current_org_session_ungated] = lambda: dict(caller_org)
+
+    with patched_tortoise_sdk(str(tmp_path / "hosted-analytic.db")):
+        try:
+            with TestClient(app) as tc:
+                with temporary_analytic_provider(
+                    "acme_feed",
+                    supports_oauth=True,
+                    oauth_handler=lambda *, org_id, source_type: {
+                        "auth_url": f"https://auth.example/{source_type}?org={org_id}"
+                    },
+                ):
+                    created = tc.post("/v1/connectors", json={
+                        "source_type": "acme_feed",
+                        "graph_id": GRAPH_A,
+                        "logical_source_key": "acme_feed:acct_9",
+                    })
+                    assert created.status_code == 200, created.text
+                    cid = created.json()["connector"]["id"]
+                    assert created.json()["connector"]["config_generation"] == 1
+
+                    auth_r = tc.post("/v1/connectors/acme_feed/auth")
+                    assert auth_r.status_code == 200 and "acme_feed" in auth_r.json()["auth_url"]
+
+                # Even AFTER unregistering acme_feed, non-builtin connectors STILL enforce PATCH progress checks!
+                assert tc.patch(f"/v1/connectors/{cid}", json={"config_generation": 99}).status_code == 422
+                assert tc.patch(f"/v1/connectors/{cid}", json={"sync_cursor": {"forged": True}}).status_code == 422
+                assert tc.patch(f"/v1/connectors/{cid}", json={"sync_status": "completed"}).status_code == 422
+                assert tc.patch(f"/v1/connectors/{cid}", json={"sync_status": "error"}).status_code == 422
+                assert tc.patch(f"/v1/connectors/{cid}", json={"last_error": None}).status_code == 422
+                assert tc.patch(f"/v1/connectors/{cid}", json={"last_error": "forged"}).status_code == 422
+
+                # Combined valid rotation + forged progress MUST be rejected atomically with 0 gen bump & 0 mutation
+                mixed = tc.patch(
+                    f"/v1/connectors/{cid}",
+                    json={"config": {"plan": "ent"}, "sync_cursor": {"forged": True}},
+                )
+                assert mixed.status_code == 422
+                mixed_null = tc.patch(
+                    f"/v1/connectors/{cid}",
+                    json={"config": {"plan": "ent"}, "last_error": None},
+                )
+                assert mixed_null.status_code == 422
+                assert sc.connector_by_id(cp, ORG_A, cid)["config_generation"] == 1
+                assert sc.connector_by_id(cp, ORG_A, cid)["config"] == {}
+
+                # Rotation bumps config_generation and clears sync_cursor / last_error / sync_status
+                sc.connector_update(
+                    cp, ORG_A, cid,
+                    sync_cursor={"old": 1}, last_error="old err", sync_status="error",
+                )
+                rot = tc.patch(f"/v1/connectors/{cid}", json={"admission_scope": "org:restricted"})
+                assert rot.status_code == 200
+                conn_gen2 = sc.connector_by_id(cp, ORG_A, cid)
+                assert conn_gen2["config_generation"] == 2
+                assert conn_gen2["sync_cursor"] is None
+                assert conn_gen2["last_error"] is None
+                assert conn_gen2["sync_status"] == "idle"
+
+                # Commit two windows (w1, w2) under gen 2 + verify frontier-only cursor & null last_error clear
+                store = AnalyticFeedStore(cp)
+                r_w1 = store.begin_run(SnapshotRunSpec(
+                    org_id=ORG_A, graph_id=GRAPH_A, connector_id=cid, config_generation=2,
+                    provider="acme_feed",
+                    period_start="2026-12-01T00:00:00Z", period_end="2026-12-02T00:00:00Z",
+                    payload_hash="h-w1",
+                ))
+                r_w2 = store.begin_run(SnapshotRunSpec(
+                    org_id=ORG_A, graph_id=GRAPH_A, connector_id=cid, config_generation=2,
+                    provider="acme_feed",
+                    period_start="2026-12-02T00:00:00Z", period_end="2026-12-03T00:00:00Z",
+                    payload_hash="h-w2",
+                ))
+                store.commit_run(
+                    r_w1, org_id=ORG_A, connector_id=cid,
+                    expected_config_generation=2, new_cursor={"cursor": "c1"},
+                )
+                # Explicit last_error=null refused while r_w2 is still running
+                assert tc.patch(f"/v1/connectors/{cid}", json={"last_error": None}).status_code == 422
+
+                store.commit_run(
+                    r_w2, org_id=ORG_A, connector_id=cid,
+                    expected_config_generation=2, new_cursor={"cursor": "c2"},
+                )
+                # Cursor regression to w1 refused (422); latest frontier cursor w2 + last_error=null accepted!
+                assert tc.patch(f"/v1/connectors/{cid}", json={"sync_cursor": {"cursor": "c1"}}).status_code == 422
+                ok_patch = tc.patch(
+                    f"/v1/connectors/{cid}",
+                    json={"sync_cursor": {"cursor": "c2"}, "sync_status": "completed", "last_error": None},
+                )
+                assert ok_patch.status_code == 200, ok_patch.text
+
+                # R3 visibility scoping: seed org:default on GRAPH_A + org:restricted on GRAPH_A + other graph connector
+                c_default = _seed_connector(
+                    cp, source_type="github", graph_id=GRAPH_A, admission_scope="org:default",
+                    logical_source_key="github:a",
+                )
+                c_other_graph = _seed_connector(
+                    cp, source_type="slack", graph_id="graph-other", admission_scope="org:default",
+                    logical_source_key="slack:other",
+                )
+
+                # Restricted member (via real JWT session key `membership_role="member"`)
+                # cannot see, mutate, create, or escalate into non-default admission_scope connectors.
+                caller_org.clear()
+                caller_org["org_id"] = ORG_A
+                caller_org["membership_role"] = "member"
+                mem_ids = {r["id"] for r in tc.get("/v1/connectors").json()["connectors"]}
+                assert c_default["id"] in mem_ids and cid not in mem_ids
+                assert tc.get(f"/v1/connectors/{cid}").status_code == 404
+                assert tc.patch(f"/v1/connectors/{cid}", json={"config": {"x": 1}}).status_code == 404
+                assert tc.request("DELETE", f"/v1/connectors/{cid}").status_code == 404
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "notion",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "org:restricted",
+                }).status_code == 403
+                assert tc.patch(
+                    f"/v1/connectors/{c_default['id']}",
+                    json={"admission_scope": "org:restricted"},
+                ).status_code == 403
+
+                # Graph-bound key (bound to graph-other) cannot see, create, or retarget GRAPH_A connectors
+                caller_org.clear()
+                caller_org["org_id"] = ORG_A
+                caller_org["graph_id"] = "graph-other"
+                gb_ids = {r["id"] for r in tc.get("/v1/connectors").json()["connectors"]}
+                assert gb_ids == {c_other_graph["id"]}
+                assert tc.get(f"/v1/connectors/{cid}").status_code == 404
+                assert tc.get(f"/v1/connectors/{c_default['id']}").status_code == 404
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "asana",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "org:default",
+                }).status_code == 403
+                assert tc.patch(
+                    f"/v1/connectors/{c_other_graph['id']}",
+                    json={"graph_id": GRAPH_A},
+                ).status_code == 403
+
+                # Entitled admin sees all org connectors
+                caller_org.clear()
+                caller_org["org_id"] = ORG_A
+                caller_org["role"] = "admin"
+                adm_ids = {r["id"] for r in tc.get("/v1/connectors").json()["connectors"]}
+                assert {cid, c_default["id"], c_other_graph["id"]} <= adm_ids
+
+                # Scope-pinned roleless caller (team:alpha) is denied on team:beta across list/get/post/patch
+                c_team_alpha = _seed_connector(
+                    cp, source_type="confluence", graph_id=GRAPH_A, admission_scope="team:alpha",
+                    logical_source_key="confluence:alpha",
+                )
+                c_team_beta = _seed_connector(
+                    cp, source_type="linear", graph_id=GRAPH_A, admission_scope="team:beta",
+                    logical_source_key="linear:beta",
+                )
+                caller_org.clear()
+                caller_org["org_id"] = ORG_A
+                caller_org["admission_scope"] = "team:alpha"
+                pinned_ids = {r["id"] for r in tc.get("/v1/connectors").json()["connectors"]}
+                assert c_team_alpha["id"] in pinned_ids and c_default["id"] in pinned_ids
+                assert c_team_beta["id"] not in pinned_ids
+                assert tc.get(f"/v1/connectors/{c_team_beta['id']}").status_code == 404
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "google_drive",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "team:beta",
+                }).status_code == 403
+                assert tc.patch(
+                    f"/v1/connectors/{c_team_alpha['id']}",
+                    json={"admission_scope": "team:beta"},
+                ).status_code == 403
+
+                # Session-lane caller missing membership_role fails closed on non-default scopes
+                caller_org.clear()
+                caller_org["org_id"] = ORG_A
+                caller_org["auth_lane"] = "session"
+                sess_ids = {r["id"] for r in tc.get("/v1/connectors").json()["connectors"]}
+                assert c_default["id"] in sess_ids
+                assert c_team_beta["id"] not in sess_ids and cid not in sess_ids
+                assert tc.get(f"/v1/connectors/{cid}").status_code == 404
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "google_drive",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "team:finance",
+                }).status_code == 403
+                assert tc.patch(
+                    f"/v1/connectors/{c_default['id']}",
+                    json={"admission_scope": "team:finance"},
+                ).status_code == 403
+
+                # Blank / whitespace-only admission_scope is refused with HTTP 422 on POST & PATCH
+                caller_org["membership_role"] = "owner"
+                assert tc.post("/v1/connectors", json={
+                    "source_type": "google_drive",
+                    "graph_id": GRAPH_A,
+                    "admission_scope": "   ",
+                }).status_code == 422
+                assert tc.patch(
+                    f"/v1/connectors/{c_default['id']}",
+                    json={"admission_scope": ""},
+                ).status_code == 422
+        finally:
+            app.dependency_overrides.clear()
+
+    # Atomic OAuth renewal tests: CAS conflict (409), RPC failure (no partial commit), success, onboarding isolation
+    cp_oauth = FakeControlPlane(tables={"connectors": [], "organizations": [
+        {"id": ORG_A, "name": "Org A", "graph_name": "org_a", "github_token_enc": "old-org-enc", "github_org": "old-gh"},
+    ]})
+    monkeypatch.setattr(sc, "get_control_plane", lambda: cp_oauth)
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "cid")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "csec")
+    gh_conn = sc.connector_create(
+        cp_oauth, org_id=ORG_A, source_type="github",
+        credential_enc="old-conn-enc", config_generation=1,
+    )
+    assert gh_conn is not None
+
+    async def _fake_exchange(_code: str) -> str:
+        return "gho-new-token"
+
+    from tortoise.indexer.github_indexer import GitHubIndexer
+
+    async def _fake_login(self) -> str | None:
+        return None
+
+    monkeypatch.setattr(GitHubIndexer, "current_login", _fake_login)
+    monkeypatch.setattr(ha, "_exchange_github_token", _fake_exchange)
+    monkeypatch.setattr(ha, "_update_onboarding_state", lambda *a, **k: None)
+    monkeypatch.setattr(ha, "_start_index_job", lambda tid, kind="github": ("job-1", False))
+
+    # 1. CAS conflict -> HTTP 409 and ZERO mutation to organizations or connectors
+    real_renew = sc.oauth_org_and_connector_renew
+    monkeypatch.setattr(
+        sc,
+        "oauth_org_and_connector_renew",
+        lambda cp_, **kw: real_renew(cp_, **{**kw, "expected_config_generation": 99}),
+    )
+    ha._GITHUB_STATES["st-cas"] = {"org_id": ORG_A, "org": "acme", "created_at": 10**12, "connector_source_type": "github"}
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(ha.github_callback(code="abc", state="st-cas"))
+    assert exc_info.value.status_code == 409
+    assert cp_oauth.tables["organizations"][0]["github_token_enc"] == "old-org-enc"
+    after_cas = sc.connector_by_id_with_secret(cp_oauth, ORG_A, gh_conn["id"])
+    assert after_cas["credential_enc"] == "old-conn-enc" and after_cas["config_generation"] == 1
+
+    # 2. Mid-RPC failure leaves zero partial commit on both created and rotated paths
+    monkeypatch.setattr(sc, "oauth_org_and_connector_renew", real_renew)
+    real_rpc_value = cp_oauth.rpc_value
+
+    def _boom_rpc(fn, body=None):
+        if fn == "renew_oauth_org_and_connector":
+            raise RuntimeError("transient rpc outage")
+        return real_rpc_value(fn, body)
+
+    monkeypatch.setattr(cp_oauth, "rpc_value", _boom_rpc)
+    ha._GITHUB_STATES["st-fail"] = {"org_id": ORG_A, "org": "acme", "created_at": 10**12, "connector_source_type": "github"}
+    with pytest.raises(RuntimeError, match="transient rpc outage"):
+        asyncio.run(ha.github_callback(code="abc", state="st-fail"))
+    assert cp_oauth.tables["organizations"][0]["github_token_enc"] == "old-org-enc"
+    assert sc.connector_by_id_with_secret(cp_oauth, ORG_A, gh_conn["id"])["config_generation"] == 1
+
+    # 3. Successful atomic OAuth rotation updates both tables together
+    monkeypatch.setattr(cp_oauth, "rpc_value", real_rpc_value)
+    ha._GITHUB_STATES["st-ok"] = {"org_id": ORG_A, "org": "new-acme", "created_at": 10**12, "connector_source_type": "github"}
+    resp = asyncio.run(ha.github_callback(code="abc", state="st-ok"))
+    assert resp.status_code == 302
+    assert cp_oauth.tables["organizations"][0]["github_org"] == "new-acme"
+    assert cp_oauth.tables["organizations"][0]["github_token_enc"] != "old-org-enc"
+    after_ok = sc.connector_by_id_with_secret(cp_oauth, ORG_A, gh_conn["id"])
+    assert after_ok["config_generation"] == 2 and after_ok["credential_enc"] != "old-conn-enc"
+
+    # 4. Onboarding OAuth WITHOUT connector_source_type updates org without creating any connector
+    conn_count_before = len(cp_oauth.tables["connectors"])
+    ha._GITHUB_STATES["st-onboard"] = {"org_id": ORG_A, "org": "onboard-gh", "created_at": 10**12}
+    resp_onboard = asyncio.run(ha.github_callback(code="abc", state="st-onboard"))
+    assert resp_onboard.status_code == 302
+    assert cp_oauth.tables["organizations"][0]["github_org"] == "onboard-gh"
+    assert len(cp_oauth.tables["connectors"]) == conn_count_before
+
+    # 5. Mid-RPC failure on created path (org with NO pre-existing connector) leaves zero partial commit
+    org_create = "org-oauth-create"
+    cp_oauth.tables["organizations"].append({
+        "id": org_create, "name": "Org Create", "graph_name": "org_create",
+        "github_token_enc": None, "github_org": None,
+    })
+    monkeypatch.setattr(cp_oauth, "rpc_value", _boom_rpc)
+    ha._GITHUB_STATES["st-create-fail"] = {
+        "org_id": org_create, "org": "create-gh", "created_at": 10**12, "connector_source_type": "github",
+    }
+    with pytest.raises(RuntimeError, match="transient rpc outage"):
+        asyncio.run(ha.github_callback(code="abc", state="st-create-fail"))
+    org_create_row = next(r for r in cp_oauth.tables["organizations"] if r["id"] == org_create)
+    assert org_create_row["github_token_enc"] is None and org_create_row["github_org"] is None
+    assert sc.connector_by_org_source(cp_oauth, org_create, "github") is None
+
+    monkeypatch.setattr(cp_oauth, "rpc_value", real_rpc_value)
+    ha._GITHUB_STATES["st-create-ok"] = {
+        "org_id": org_create, "org": "create-gh", "created_at": 10**12, "connector_source_type": "github",
+    }
+    resp_create = asyncio.run(ha.github_callback(code="abc", state="st-create-ok"))
+    assert resp_create.status_code == 302
+    assert org_create_row["github_token_enc"] is not None and org_create_row["github_org"] == "create-gh"
+    created_conn = sc.connector_by_org_source(cp_oauth, org_create, "github")
+    assert created_conn is not None and created_conn["config_generation"] == 1
+
+
+# ── 4. Ontology §3.2, shapes, chains, Decimal >2**53, No False Freshness ────
+
+
+def test_ontology_supersession_rotation_precision_and_dwell_invalidation(sdk_factory, tmp_path, monkeypatch) -> None:
+    """Money/Percent/Scalar, shape conflicts, 3-rev + tamper non-resurrection, 2**53->2**53+1 e2e, and No False Freshness on ALL readers."""
+    events_dir = tmp_path / "events_ontology"
+    events_dir.mkdir()
+    sdk = _make_journaled_sdk(sdk_factory, events_dir / "events.jsonl")
+    try:
+        cp = FakeControlPlane(tables={"connectors": []})
+        conn = _seed_connector(cp)
+        feed = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=1)
+
+        # Conflicting structured shapes refused through BOTH entry points on new keys
+        conflict_money_qty = {**money_props(100, currency="USD", minor_unit_exponent=2), **quantity_props(10, unit="usd")}
+        conflict_pct_money = {**percent_props(5000), **money_props(50, currency="USD", minor_unit_exponent=2)}
+        for bad_vp in (conflict_money_qty, conflict_pct_money):
+            with pytest.raises(ValueError, match="conflicting value shapes"):
+                project_indicator_reading(
+                    sdk,
+                    ReadingSpec(
+                        indicator_slug="ind_bad", indicator_name="Ind Bad", value_props=bad_vp,
+                        started_at="2026-12-01T00:00:00Z", period_start="2026-12-01T00:00:00Z",
+                        period_end="2026-12-02T00:00:00Z", definition_version="v1",
+                        source_url="https://feed.example.test/1", source_kind="analytic_snapshot",
+                        origin_key="k1",
+                    ),
+                )
+            with pytest.raises(ValueError, match="conflicting value shapes"):
+                feed.project_reading_event(
+                    reading=_make_reading(conn["id"], value_props=bad_vp),
+                    snapshot_run_id="run-bad",
+                )
+
+        # Positive Money, Percent, & Scalar end-to-end projection + supersession + judgement + rebuild
+        shape_goals: list[tuple[str, str, str, int, str]] = []
+        for kind_slug, vp1, vp2, threshold, exp_unit in (
+            ("mrr_money", money_props(10000, currency="USD", minor_unit_exponent=2),
+             money_props(25000, currency="USD", minor_unit_exponent=2), 200, "USD"),
+            ("activation_pct", percent_props(4500), percent_props(8500), 80, "percent"),
+            ("scalar_metric", {"value": 5, "unit": "seats"}, {"value": 12, "unit": "seats"}, 10, "seats"),
+        ):
+            res1 = feed.project_reading_event(
+                reading=_make_reading(
+                    conn["id"], metric_key=kind_slug, indicator_slug=kind_slug,
+                    indicator_name=kind_slug, value_props=vp1, payload_hash=f"h1-{kind_slug}",
+                ),
+                snapshot_run_id=f"run-1-{kind_slug}",
+            )
+            res2 = feed.project_reading_event(
+                reading=_make_reading(
+                    conn["id"], metric_key=kind_slug, indicator_slug=kind_slug,
+                    indicator_name=kind_slug, value_props=vp2, payload_hash=f"h2-{kind_slug}",
+                ),
+                snapshot_run_id=f"run-2-{kind_slug}",
+            )
+            assert res2["created"] is True and res2["revision"] == 2
+            g_k = sdk._create_object(f"Goal {kind_slug}", objectKind="goal")
+            j_k = gj.judge_and_record(
+                sdk, goal_id=g_k["id"], indicator_id=res1["indicator_id"],
+                target=gj.Target(comparator=">=", threshold=threshold, dwell=1, target_id=f"tgt-{kind_slug}"),
+            )
+            assert j_k["written"] is True and j_k["goalState"] == "met"
+            assert gj.latest_readings(sdk, res1["indicator_id"])[0].unit == exp_unit
+            shape_goals.append((kind_slug, res1["indicator_id"], g_k["id"], threshold, exp_unit))
+
+        # Conflicting structured shapes ALSO refused on existing projected keys via BOTH entry points
+        for bad_vp in (conflict_money_qty, conflict_pct_money):
+            with pytest.raises(ValueError, match="conflicting value shapes"):
+                project_indicator_reading(
+                    sdk,
+                    ReadingSpec(
+                        indicator_slug="mrr_money", indicator_name="mrr_money", value_props=bad_vp,
+                        started_at="2026-12-01T00:00:00Z", period_start="2026-12-01T00:00:00Z",
+                        period_end="2026-12-02T00:00:00Z", definition_version="v1",
+                        source_url="https://feed.example.test/1", source_kind="analytic_snapshot",
+                        origin_key="mrr_money:existing",
+                    ),
+                )
+            with pytest.raises(ValueError, match="conflicting value shapes"):
+                feed.project_reading_event(
+                    reading=_make_reading(
+                        conn["id"], metric_key="mrr_money", indicator_slug="mrr_money",
+                        indicator_name="mrr_money", value_props=bad_vp, payload_hash="h-bad-existing",
+                    ),
+                    snapshot_run_id="run-bad-existing",
+                )
+
+        # 3-revision chain r1 -> r2 -> r3 + status='live' / supersededBy=None tampering + EventAPI EntityMutated + tip withdrawal
+        c1 = feed.project_reading_event(
+            reading=_make_reading(conn["id"], metric_key="chain_m", indicator_slug="chain_m",
+                                  indicator_name="Chain", value_props=quantity_props(10, unit="u"), payload_hash="c1"),
+            snapshot_run_id="r-c1",
+        )
+        c2 = feed.project_reading_event(
+            reading=_make_reading(conn["id"], metric_key="chain_m", indicator_slug="chain_m",
+                                  indicator_name="Chain", value_props=quantity_props(20, unit="u"), payload_hash="c2"),
+            snapshot_run_id="r-c2",
+        )
+        c3 = feed.project_reading_event(
+            reading=_make_reading(conn["id"], metric_key="chain_m", indicator_slug="chain_m",
+                                  indicator_name="Chain", value_props=quantity_props(30, unit="u"), payload_hash="c3"),
+            snapshot_run_id="r-c3",
+        )
+        # Clear supersededBy on c1 and retract c2 -> c1 MUST stay excluded via c2.supersedesEventId
+        sdk.update_knowledge(c1["event_id"], status="live", supersededBy=None)
+        c1_tampered = sdk.get_entity(c1["event_id"], cache_only=True)
+        assert c1_tampered.get("status") == "live" and not c1_tampered.get("supersededBy")
+        sdk.update_knowledge(c2["event_id"], status="retracted")
+        live_chain_ids = [rd.reading_id for rd in gj.latest_readings(sdk, c1["indicator_id"])]
+        assert live_chain_ids == [c3["event_id"]]
+
+        # EventAPI EntityMutated restoring c2 to status='live' + supersededBy=None MUST STILL keep c2 excluded via c3.supersedesEventId
+        ev_api = EventAPI(sdk._get_event_log(), initiated_by="user", projection=sdk._get_proj())
+        ev_api._emit(
+            "EntityMutated",
+            id=c2["event_id"],
+            label="Event",
+            op="restatus",
+            state={"status": "live", "supersededBy": None},
+        )
+        c2_tampered = sdk.get_entity(c2["event_id"], cache_only=True)
+        assert c2_tampered.get("status") == "live" and not c2_tampered.get("supersededBy")
+        assert [rd.reading_id for rd in gj.latest_readings(sdk, c1["indicator_id"])] == [c3["event_id"]]
+
+        # Supersession sweep truncation guard (RESULTSET_SIZE < _READINGS_PAGE_SIZE):
+        # 1) Server returning 1 row per page (< batch=2) still pages cleanly to [c3]
+        # 2) Server dropping supersession rows short of count(s) raises RuntimeError
+        real_g = sdk._get_proj().g
+        with monkeypatch.context() as mp:
+            mp.setattr(gj, "_READINGS_PAGE_SIZE", 2)
+
+            class _FakeResult:
+                def __init__(self, rows: list) -> None:
+                    self.result_set = rows
+
+            class _CapSweepGraph:
+                def ro_query(self, cypher, **kwargs):
+                    res = real_g.ro_query(cypher, **kwargs)
+                    if "$sup_batch" in cypher:
+                        return _FakeResult(list(res.result_set[:1]))
+                    return res
+
+            mp.setattr(sdk._get_proj(), "g", _CapSweepGraph(), raising=False)
+            assert [rd.reading_id for rd in gj.latest_readings(sdk, c1["indicator_id"])] == [c3["event_id"]]
+
+            sup_calls = {"n": 0}
+
+            class _DropSweepGraph:
+                def ro_query(self, cypher, **kwargs):
+                    res = real_g.ro_query(cypher, **kwargs)
+                    if "$sup_batch" in cypher:
+                        sup_calls["n"] += 1
+                        return _FakeResult(list(res.result_set[:1]) if sup_calls["n"] == 1 else [])
+                    return res
+
+            mp.setattr(sdk._get_proj(), "g", _DropSweepGraph(), raising=False)
+            with pytest.raises(RuntimeError, match="supersession sweep read"):
+                gj.latest_readings(sdk, c1["indicator_id"])
+
+        # Single observation against dwell=2 MUST NOT flip goal to met
+        g_single = sdk._create_object("Dwell 2 Single", objectKind="goal")
+        t_single = gj.Target(comparator=">=", threshold=20, dwell=2, target_id="tgt-s")
+        j_single = gj.judge(sdk, indicator_id=c1["indicator_id"], goal_id=g_single["id"], target=t_single)
+        assert j_single.state == "unknown" and j_single.reason == "dwell-holding"
+
+        # Withdrawing TIP c3 must leave ZERO live readings (neither tampered c1 nor c2 resurrects!)
+        sdk.update_knowledge(c3["event_id"], status="retracted")
+        assert gj.latest_readings(sdk, c1["indicator_id"]) == []
+
+        # Dwell=2 + No False Freshness across BOTH gj.judge AND sense_making_routes._prepare_visible_judgement
+        ind_key = "active_workspaces"
+        r1 = feed.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=ind_key, indicator_slug=ind_key,
+                value_props=quantity_props(110, unit="workspaces", quantity_exponent=0),
+                window_start="2026-12-01T00:00:00Z", window_end="2026-12-02T00:00:00Z",
+                payload_hash="h-w1-110",
+            ),
+            snapshot_run_id="run-w1",
+        )
+        r2 = feed.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=ind_key, indicator_slug=ind_key,
+                value_props=quantity_props(120, unit="workspaces", quantity_exponent=0),
+                window_start="2026-12-02T00:00:00Z", window_end="2026-12-03T00:00:00Z",
+                payload_hash="h-w2-120",
+            ),
+            snapshot_run_id="run-w2",
+        )
+        indicator_id = r1["indicator_id"]
+
+        # find_live_reading_for_key normalizes default logical_source_key=None to this connector's binding
+        looked_up_r2 = feed.find_live_reading_for_key(
+            SnapshotKey(
+                connector_id=conn["id"],
+                metric_key=ind_key,
+                window_start="2026-12-02T00:00:00Z",
+                window_end="2026-12-03T00:00:00Z",
+            )
+        )
+        assert looked_up_r2 is not None and looked_up_r2["event_id"] == r2["event_id"]
+
+        # Rotation gen 1 -> gen 2 MUST NOT duplicate live reading or inflate dwell
+        assert sc.connector_update(cp, ORG_A, conn["id"], config_generation=2, expected_config_generation=1)
+        feed_gen2 = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=2)
+        r2_rot = feed_gen2.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=ind_key, indicator_slug=ind_key,
+                value_props=quantity_props(120, unit="workspaces", quantity_exponent=0),
+                window_start="2026-12-02T00:00:00Z", window_end="2026-12-03T00:00:00Z",
+                payload_hash="h-w2-120", config_generation=2,
+            ),
+            snapshot_run_id="run-w2-rot",
+        )
+        assert r2_rot["created"] is False and r2_rot["event_id"] == r2["event_id"]
+        assert len(gj.latest_readings(sdk, indicator_id)) == 2
+
+        goal = sdk._create_object("Grow workspaces", objectKind="goal")
+        target = gj.Target(comparator=">=", threshold=100, dwell=2, target_id="tgt-dwell")
+        j1 = gj.judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target)
+        assert j1["written"] is True and j1["goalState"] == "met"
+
+        # Retroactively correct Window 1 (110 -> 80) -> historical j1 stays met until invalidated; later-period arrived also invalidated
+        r1_corr = feed_gen2.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=ind_key, indicator_slug=ind_key,
+                value_props=quantity_props(80, unit="workspaces", quantity_exponent=0),
+                window_start="2026-12-01T00:00:00Z", window_end="2026-12-02T00:00:00Z",
+                payload_hash="h-w1-80", config_generation=2,
+            ),
+            snapshot_run_id="run-w1-corr",
+        )
+        assert int(sdk._get_proj().g.ro_query("MATCH (:Event)-[r:aboutEvent]->(:Event) RETURN count(r)").result_set[0][0]) == 0
+        sdk.update_knowledge(r1["event_id"], status=None)
+        assert r1["event_id"] not in {rd.reading_id for rd in gj.latest_readings(sdk, indicator_id)}
+
+        # Check BOTH direct gj.judge AND sense_making_routes._prepare_visible_judgement (with REAL non-None ReadVisibilityPolicy!) agree on dwell-window-invalidated
+        j_direct = gj.judge(sdk, indicator_id=indicator_id, goal_id=goal["id"], target=target)
+        vis_1 = _AllowSetVisibility(
+            [goal["id"], indicator_id, j1["point_id"]]
+            + [rd.reading_id for rd in gj.latest_readings(sdk, indicator_id) if rd.reading_id]
+        )
+        assert isinstance(vis_1, ReadVisibilityPolicy)
+        j_route = smr._prepare_visible_judgement(
+            sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target, visibility=vis_1,
+        )
+        assert j_direct.state == "unknown" and j_direct.reason == "dwell-window-invalidated"
+        assert j_route is not None and j_route.state == "unknown" and j_route.reason == "dwell-window-invalidated"
+
+        # Retract stale j1 first, then verify reconcile_goal_state_cache failure propagation & self-healing retry
+        j2 = gj.judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target)
+        assert j2["written"] is False and j2["invalidated_id"] == j1["point_id"] and j2["goalState"] is None
+        hist_j1 = sdk.get_entity(j1["point_id"], cache_only=True)
+        assert hist_j1.get("status") == "retracted" and hist_j1.get("validTo")
+        assert gj.latest_judgement(sdk, goal_id=goal["id"], indicator_id=indicator_id, target_id=target.target_id) is None
+
+        with monkeypatch.context() as mp:
+            mp.setattr(di, "reconcile_goal_state_cache", lambda *a, **k: {"checked": False, "reason": "simulated"})
+            with pytest.raises(RuntimeError, match="reconcile_goal_state_cache failed"):
+                gj.record_judgement(sdk, goal_id=goal["id"], judgement=j_direct, target=target, indicator_id=indicator_id)
+        j_healed = gj.record_judgement(sdk, goal_id=goal["id"], judgement=j_direct, target=target, indicator_id=indicator_id)
+        assert j_healed["reconciled"]["checked"] is True and j_healed["goalState"] is None
+
+        # Retrying after invalidation does NOT flip to unmet
+        j_retry = gj.judge(sdk, indicator_id=indicator_id, goal_id=goal["id"], target=target)
+        assert j_retry.state == "unknown"
+
+        # Add qualifying Window 3 (130) & establish normal met over [130, 120]; then Day4 flapping (90) holds met!
+        feed_gen2.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=ind_key, indicator_slug=ind_key,
+                value_props=quantity_props(130, unit="workspaces", quantity_exponent=0),
+                window_start="2026-12-03T00:00:00Z", window_end="2026-12-04T00:00:00Z",
+                payload_hash="h-w3-130", config_generation=2,
+            ),
+            snapshot_run_id="run-w3",
+        )
+        # Note: readings newest first = [130, 120, 80] -> [130, 120] satisfies dwell=2 -> met!
+        j_restored = gj.judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target)
+        assert j_restored["written"] is True and j_restored["goalState"] == "met"
+
+        # Normal flapping: Day 4 = 90 arrives -> [Day4=90, Day3=130, Day2=120] keeps [Day3, Day2] satisfied -> dwell-holding!
+        r4_flap = feed_gen2.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=ind_key, indicator_slug=ind_key,
+                value_props=quantity_props(90, unit="workspaces", quantity_exponent=0),
+                window_start="2026-12-04T00:00:00Z", window_end="2026-12-05T00:00:00Z",
+                payload_hash="h-w4-90", config_generation=2,
+            ),
+            snapshot_run_id="run-w4",
+        )
+        j_flap = gj.judge(sdk, indicator_id=indicator_id, goal_id=goal["id"], target=target)
+        assert j_flap.state == "met" and j_flap.reason == "dwell-holding"
+
+        # Later-period correction AFTER Day 4 arrived + latest also superseded: retract r2 (120 -> 70) AND Day 4 (90 -> 85)
+        # Prior met was anchored at r3 (130, Day3), whose own prior window [Day3=130, Day2=70] is now invalid!
+        feed_gen2.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=ind_key, indicator_slug=ind_key,
+                value_props=quantity_props(70, unit="workspaces", quantity_exponent=0),
+                window_start="2026-12-02T00:00:00Z", window_end="2026-12-03T00:00:00Z",
+                payload_hash="h-w2-70", config_generation=2,
+            ),
+            snapshot_run_id="run-w2-corr",
+        )
+        feed_gen2.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=ind_key, indicator_slug=ind_key,
+                value_props=quantity_props(85, unit="workspaces", quantity_exponent=0),
+                window_start="2026-12-04T00:00:00Z", window_end="2026-12-05T00:00:00Z",
+                payload_hash="h-w4-85", config_generation=2,
+            ),
+            snapshot_run_id="run-w4-corr-85",
+        )
+        j_later_corr = gj.judge(sdk, indicator_id=indicator_id, goal_id=goal["id"], target=target)
+        vis_2 = _AllowSetVisibility(
+            [goal["id"], indicator_id, j_restored["point_id"]]
+            + [rd.reading_id for rd in gj.latest_readings(sdk, indicator_id) if rd.reading_id]
+        )
+        assert isinstance(vis_2, ReadVisibilityPolicy)
+        j_later_route = smr._prepare_visible_judgement(
+            sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target, visibility=vis_2,
+        )
+        assert j_later_corr.state == "unknown" and j_later_corr.reason == "dwell-window-invalidated"
+        assert j_later_route is not None and j_later_route.reason == "dwell-window-invalidated"
+        j_inv_later = gj.judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target)
+        assert j_inv_later["written"] is False and j_inv_later["invalidated_id"] == j_restored["point_id"]
+
+        # Recovery: next qualifying reading Day4=140 makes current [140, 130] satisfy dwell=2 -> met!
+        feed_gen2.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=ind_key, indicator_slug=ind_key,
+                value_props=quantity_props(140, unit="workspaces", quantity_exponent=0),
+                window_start="2026-12-04T00:00:00Z", window_end="2026-12-05T00:00:00Z",
+                payload_hash="h-w4-140", config_generation=2,
+            ),
+            snapshot_run_id="run-w4-140",
+        )
+        j_recovered = gj.judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator_id, target=target)
+        assert j_recovered["written"] is True and j_recovered["goalState"] == "met"
+        assert r4_flap["created"] is True and r1_corr["created"] is True
+
+        # Healthy dwell>=2 continuity: intervening qualifying pair [R4, R3] after anchor R2 OR sliced >100-reading anchor
+        five_readings = [
+            gj.Reading(value=80.0, reading_id="r5", started_at="2026-12-05T00:00:00Z"),
+            gj.Reading(value=130.0, reading_id="r4", started_at="2026-12-04T00:00:00Z"),
+            gj.Reading(value=120.0, reading_id="r3", started_at="2026-12-03T00:00:00Z"),
+            gj.Reading(value=110.0, reading_id="r2", started_at="2026-12-02T00:00:00Z"),
+            gj.Reading(value=70.0, reading_id="r1-corr", started_at="2026-12-01T00:00:00Z"),
+        ]
+        j_five = gj._evaluate_readings_against_previous(
+            five_readings, target,
+            previous={"judgementState": "met", "readingId": "r2", "readingAsOf": "2026-12-02T00:00:00Z"},
+        )
+        assert j_five.state == "met" and j_five.reason == "dwell-holding"
+
+        sliced_readings = [
+            gj.Reading(value=80.0, reading_id="r105", started_at="2026-12-10T00:00:00Z"),
+            gj.Reading(value=140.0, reading_id="r104", started_at="2026-12-09T00:00:00Z"),
+            gj.Reading(value=135.0, reading_id="r103", started_at="2026-12-08T00:00:00Z"),
+            gj.Reading(value=120.0, reading_id="r102", started_at="2026-12-07T00:00:00Z"),
+        ]
+        j_sliced = gj._evaluate_readings_against_previous(
+            sliced_readings, target,
+            previous={"judgementState": "met", "readingId": "r1-aged-out", "readingAsOf": "2026-12-01T00:00:00Z"},
+        )
+        assert j_sliced.state == "met" and j_sliced.reason == "dwell-holding"
+
+        # End-to-end 2**53 vs 2**53+1 judgement across real project_reading_event
+        big_lo = 2 ** 53
+        big_hi = big_lo + 1
+        big_slug = "exact_big_counter"
+        r_big = feed_gen2.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=big_slug, indicator_slug=big_slug, indicator_name="Big",
+                value_props=quantity_props(big_lo, unit="events", quantity_exponent=0),
+                window_start="2026-12-01T00:00:00Z", window_end="2026-12-02T00:00:00Z",
+                payload_hash="h-big-lo", config_generation=2,
+            ),
+            snapshot_run_id="run-big-1",
+        )
+        g_big = sdk._create_object("Reach > 2**53", objectKind="goal")
+        t_big = gj.Target(comparator=">=", threshold=big_hi, dwell=1, target_id="tgt-big")
+        j_big_lo = gj.judge_and_record(sdk, goal_id=g_big["id"], indicator_id=r_big["indicator_id"], target=t_big)
+        assert j_big_lo["written"] is True and j_big_lo["goalState"] == "unmet"
+
+        feed_gen2.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=big_slug, indicator_slug=big_slug, indicator_name="Big",
+                value_props=quantity_props(big_hi, unit="events", quantity_exponent=0),
+                window_start="2026-12-01T00:00:00Z", window_end="2026-12-02T00:00:00Z",
+                payload_hash="h-big-hi", config_generation=2,
+            ),
+            snapshot_run_id="run-big-2",
+        )
+        j_big_hi = gj.judge_and_record(sdk, goal_id=g_big["id"], indicator_id=r_big["indicator_id"], target=t_big)
+        assert j_big_hi["written"] is True and j_big_hi["goalState"] == "met"
+
+        # Rebuild parity across Money/Percent/Scalar, 3-rev chain, invalidated judgements, and 2**53+1
+        sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+        for kind_slug, ind_id_k, gid_k, threshold_k, exp_unit_k in shape_goals:
+            assert gj.latest_readings(sdk, ind_id_k)[0].unit == exp_unit_k
+            assert gj.judge(
+                sdk, indicator_id=ind_id_k, goal_id=gid_k,
+                target=gj.Target(comparator=">=", threshold=threshold_k, dwell=1, target_id=f"tgt-{kind_slug}"),
+            ).state == "met"
+        assert gj.latest_readings(sdk, c1["indicator_id"]) == []
+        for ret_id in (j1["point_id"], j_restored["point_id"]):
+            ret_ent = sdk.get_entity(ret_id, cache_only=True)
+            assert ret_ent.get("status") == "retracted" and ret_ent.get("validTo")
+        assert gj.judge(sdk, indicator_id=indicator_id, goal_id=goal["id"], target=target).state == "met"
+        assert gj.latest_readings(sdk, r_big["indicator_id"])[0].value == Decimal(big_hi)
+        assert gj.judge(sdk, indicator_id=r_big["indicator_id"], goal_id=g_big["id"], target=t_big).state == "met"
+    finally:
+        sdk.close()
+
+
+# ── 5. Checked durable writes across ALL 5 operations + modes + retries ─────
+
+
+def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, tmp_path, monkeypatch) -> None:
+    """REFUSED (dual & record-only) and deferred=True fail closed per-operation with ZERO partial visibility, edge repair, structural chain head, and rebuild convergence."""
+    import tortoise.live_write as lw_mod
+
+    events_dir = tmp_path / "events_checked"
+    events_dir.mkdir()
+    journal = events_dir / "events.jsonl"
+    sdk = _make_journaled_sdk(sdk_factory, journal)
+    cp = FakeControlPlane(tables={"connectors": []})
+    conn = _seed_connector(cp)
+    feed = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=1)
+
+    real_write = lw_mod.write
+    target_event_type = {"name": None, "mode": "refused", "appended": True}
+
+    def _faulting_write(
+        event, *, log=None, fold=False, tenant=None, record_sink=None,
+        project=None, scope_label="",
+    ):
+        if event.get("type") == target_event_type["name"]:
+            if target_event_type["mode"] == "deferred":
+                seq = log.append(event) if log is not None else 1
+                return LiveWrite(
+                    event=event, seq=seq, appended=True, record=None,
+                    folded=False, refusal=None, unprojected=1, deferred=True,
+                )
+            rec = RecordWrite(outcome=RecordWriteOutcome.REFUSED, refusal="write_failed")
+            if record_sink is not None:
+                record_sink.append(rec)
+            appended = bool(target_event_type["appended"])
+            seq = (log.append(event) if log is not None else 1) if appended else None
+            return LiveWrite(
+                event=event,
+                seq=seq,
+                appended=appended,
+                record=rec,
+                folded=False,
+                refusal="write_failed",
+                unprojected=1 if appended else 0,
+            )
+        return real_write(
+            event, log=log, fold=fold, tenant=tenant,
+            record_sink=record_sink, project=project, scope_label=scope_label,
+        )
+
+    monkeypatch.setattr(lw_mod, "write", _faulting_write)
+
+    converged_creates: list[tuple[AnalyticReading, dict]] = []
+    for ev_type, metric in (
+        ("ObjectRegistered", "m_ind"),
+        ("SourceCreated", "m_src"),
+        ("EventRecorded", "m_ev"),
+        ("DirectEdgeCreated", "m_edge"),
+    ):
+        for mode, appended in (("refused", True), ("refused", False), ("deferred", True)):
+            target_event_type["name"] = ev_type
+            target_event_type["mode"] = mode
+            target_event_type["appended"] = appended
+            slug = f"{metric}_{mode}_{int(appended)}"
+            reading = _make_reading(
+                conn["id"],
+                metric_key=slug,
+                indicator_slug=slug,
+                indicator_name=slug,
+                source_uri=f"https://feed.example.test/{slug}",
+                payload_hash=f"h-{slug}",
+            )
+            with pytest.raises(IncompleteFeedProjectionError) as exc_info:
+                feed.project_reading_event(reading=reading, snapshot_run_id="run-fail")
+            assert isinstance(exc_info.value, WriteNotLandedError)
+            assert "create_point: the Point" not in str(exc_info.value)
+
+            # ZERO partial visibility in FalkorDB for the failed operation
+            if ev_type == "ObjectRegistered":
+                assert int(sdk._get_proj().g.ro_query(
+                    "MATCH (o:Object {slug: $s}) RETURN count(o)", params={"s": slug},
+                ).result_set[0][0]) == 0
+            elif ev_type == "SourceCreated":
+                assert int(sdk._get_proj().g.ro_query(
+                    "MATCH (s:Source {url: $u}) RETURN count(s)", params={"u": reading.source_uri},
+                ).result_set[0][0]) == 0
+            elif ev_type in ("EventRecorded", "DirectEdgeCreated"):
+                assert int(sdk._get_proj().g.ro_query(
+                    "MATCH (e:Event {snapshotCoordinate: $c}) RETURN count(e)",
+                    params={"c": reading.snapshot_key.coordinate()},
+                ).result_set[0][0]) == 0
+
+            # Restore healthy write and retry EVERY failed slug -> converges to 1 complete revision!
+            target_event_type["name"] = None
+            ok_res = feed.project_reading_event(reading=reading, snapshot_run_id=f"run-ok-{slug}")
+            assert ok_res["created"] is True
+            assert int(sdk._get_proj().g.ro_query(
+                "MATCH (s:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+                params={"eid": ok_res["event_id"]},
+            ).result_set[0][0]) == 1
+            converged_creates.append((reading, ok_res))
+
+    # Existing-reading retry repairs missing aboutObject OR missing (Source)-[:references]->(Event)
+    # on both AnalyticFeedConnector.project_reading_event and project_indicator_reading.
+    repair_reading, repair_res = converged_creates[0]
+    sdk._get_proj().g._query(
+        "MATCH (e:Event {id: $eid})-[r:aboutObject]->(o:Object) DELETE r",
+        params={"eid": repair_res["event_id"]},
+    )
+    repaired_about = feed.project_reading_event(reading=repair_reading, snapshot_run_id="run-repair-about")
+    assert repaired_about["created"] is False and repaired_about["event_id"] == repair_res["event_id"]
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+        params={"eid": repair_res["event_id"]},
+    ).result_set[0][0]) == 1
+
+    repair_ref_reading, repair_ref_res = converged_creates[1]
+    sdk._get_proj().g._query(
+        "MATCH (s:Source)-[r:references]->(e:Event {id: $eid}) DELETE r",
+        params={"eid": repair_ref_res["event_id"]},
+    )
+    repaired_ref = feed.project_reading_event(reading=repair_ref_reading, snapshot_run_id="run-repair-ref")
+    assert repaired_ref["created"] is False and repaired_ref["event_id"] == repair_ref_res["event_id"]
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+        params={"eid": repair_ref_res["event_id"]},
+    ).result_set[0][0]) == 1
+
+    spec_repair = ReadingSpec(
+        indicator_slug="spec_repair_ind",
+        indicator_name="Spec Repair",
+        value_props=quantity_props(33, unit="items", quantity_exponent=0),
+        started_at="2026-12-01T00:00:00Z",
+        period_start="2026-12-01T00:00:00Z",
+        period_end="2026-12-02T00:00:00Z",
+        definition_version="v1",
+        source_url="https://feed.example.test/spec_repair",
+        source_kind="analytic_snapshot",
+        origin_key="spec_repair:origin_1",
+        connector_id=conn["id"],
+        logical_source_key="synthetic_feed:acct_1",
+    )
+    sr1 = project_indicator_reading(sdk, spec_repair)
+    assert sr1["created"] is True
+    sdk._get_proj().g._query(
+        "MATCH (e:Event {id: $eid})-[r:aboutObject|references]-() DELETE r",
+        params={"eid": sr1["event_id"]},
+    )
+    sr2 = project_indicator_reading(sdk, spec_repair)
+    assert sr2["created"] is False and sr2["event_id"] == sr1["event_id"]
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+        params={"eid": sr1["event_id"]},
+    ).result_set[0][0]) == 1
+
+    # Structural chain head in _live_reading_props ignores recycled FalkorDB id(e):
+    # force r_head to reuse a lower node id than r_pred and confirm reconcile_chain picks r_head.
+    placeholder = sdk._create_object("Placeholder Reuse", objectKind="concept")
+    chain_ind = sdk._create_object("Structural Chain Ind", objectKind="indicator", slug="struct_chain_ind")
+    chain_key = SnapshotKey(
+        connector_id=conn["id"],
+        metric_key="struct_chain_m",
+        window_start="2026-12-01T00:00:00Z",
+        window_end="2026-12-02T00:00:00Z",
+        logical_source_key="synthetic_feed:acct_1",
+    )
+    chain_coord = chain_key.coordinate()
+    r_pred = sdk._create_event(
+        "struct_chain_m reading", "measurement",
+        _server_id=chain_key.event_id(1),
+        aboutObject=chain_ind["id"],
+        snapshotCoordinate=chain_coord,
+        originKey=chain_coord,
+        revision=1,
+        payloadHash="h-sc-1",
+        admissionScope="org:default",
+        definitionVersion="v1",
+        orgId=ORG_A,
+        connectorId=conn["id"],
+        logicalSourceKey="synthetic_feed:acct_1",
+        sourceUrl="https://feed.example.test/struct_chain",
+        sourceKind="analytic_snapshot",
+        **quantity_props(10, unit="u", quantity_exponent=0),
+    )
+    sdk._delete_entity(placeholder["id"])
+    r_head = sdk._create_event(
+        "struct_chain_m reading", "measurement",
+        _server_id=chain_key.event_id(2),
+        aboutObject=chain_ind["id"],
+        snapshotCoordinate=chain_coord,
+        originKey=chain_coord,
+        supersedesEventId=r_pred["id"],
+        revision=2,
+        payloadHash="h-sc-2",
+        admissionScope="org:default",
+        definitionVersion="v1",
+        orgId=ORG_A,
+        connectorId=conn["id"],
+        logicalSourceKey="synthetic_feed:acct_1",
+        sourceUrl="https://feed.example.test/struct_chain",
+        sourceKind="analytic_snapshot",
+        **quantity_props(20, unit="u", quantity_exponent=0),
+    )
+    id_rows = dict(sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {snapshotCoordinate: $c}) RETURN e.id, id(e)",
+        params={"c": chain_coord},
+    ).result_set)
+    assert id_rows[r_head["id"]] < id_rows[r_pred["id"]]
+    resolved_head = feed._live_reading_props(chain_coord, reconcile_chain=True)
+    assert resolved_head is not None and resolved_head["id"] == r_head["id"]
+    assert sdk.get_entity(r_pred["id"], cache_only=True).get("status") == "superseded"
+
+    # Two unlinked live readings on the same coordinate refuse with ambiguous_live_readings
+    unlinked_coord = "synthetic_feed:acct_1:unlinked_m:v1:2026-12-01T00:00:00Z:2026-12-02T00:00:00Z"
+    for idx in (1, 2):
+        sdk._create_event(
+            "unlinked reading", "measurement",
+            _server_id=f"{unlinked_coord}:rev{idx}",
+            aboutObject=chain_ind["id"],
+            snapshotCoordinate=unlinked_coord,
+            originKey=unlinked_coord,
+            revision=idx,
+            payloadHash=f"h-unlinked-{idx}",
+            **quantity_props(idx, unit="u", quantity_exponent=0),
+        )
+    with pytest.raises(IncompleteFeedProjectionError, match="ambiguous live readings"):
+        feed._live_reading_props(unlinked_coord)
+
+    # 5. Interrupted predecessor retirement (EntityMutated) across ALL THREE modes:
+    #    ("refused", True), ("refused", False), AND ("deferred", True)!
+    converged_retires: list[tuple[AnalyticReading, str, dict]] = []
+    for mode, appended in (("refused", True), ("refused", False), ("deferred", True)):
+        retire_slug = f"m_retire_{mode}_{int(appended)}"
+        first = feed.project_reading_event(
+            reading=_make_reading(
+                conn["id"], metric_key=retire_slug, indicator_slug=retire_slug,
+                indicator_name=retire_slug,
+                source_uri=f"https://feed.example.test/{retire_slug}",
+                value_props=quantity_props(10, unit="orgs"), payload_hash=f"h1-{retire_slug}",
+            ),
+            snapshot_run_id=f"run-{retire_slug}-1",
+        )
+        old_id = first["event_id"]
+
+        # Failure on successor EventRecorded leaves predecessor untouched
+        target_event_type["name"] = "EventRecorded"
+        target_event_type["mode"] = mode
+        target_event_type["appended"] = appended
+        with pytest.raises((IncompleteFeedProjectionError, WriteNotLandedError)):
+            feed.supersede_reading_event(
+                old_event_id=old_id,
+                old_revision=1,
+                reading=_make_reading(
+                    conn["id"], metric_key=retire_slug, indicator_slug=retire_slug,
+                    indicator_name=retire_slug,
+                    source_uri=f"https://feed.example.test/{retire_slug}",
+                    value_props=quantity_props(20, unit="orgs"), payload_hash=f"h2-{retire_slug}",
+                ),
+                snapshot_run_id=f"run-{retire_slug}-2",
+            )
+        old_node = sdk.get_entity(old_id, cache_only=True)
+        assert old_node.get("status") != "superseded" and not old_node.get("supersededBy")
+
+        # Failure specifically on EntityMutated retirement leaves r2 landed & old_id NOT retired!
+        target_event_type["name"] = "EntityMutated"
+        target_event_type["mode"] = mode
+        target_event_type["appended"] = appended
+        r2_reading = _make_reading(
+            conn["id"], metric_key=retire_slug, indicator_slug=retire_slug,
+            indicator_name=retire_slug,
+            source_uri=f"https://feed.example.test/{retire_slug}",
+            value_props=quantity_props(20, unit="orgs"), payload_hash=f"h2-{retire_slug}",
+        )
+        with pytest.raises(IncompleteFeedProjectionError):
+            feed.project_reading_event(reading=r2_reading, snapshot_run_id=f"run-{retire_slug}-2")
+        old_after_fail = sdk.get_entity(old_id, cache_only=True)
+        assert old_after_fail.get("status") != "superseded" and not old_after_fail.get("supersededBy")
+
+        target_event_type["name"] = None
+        converged = feed.project_reading_event(reading=r2_reading, snapshot_run_id=f"run-{retire_slug}-2")
+        assert converged["created"] is False and converged["revision"] == 2
+        assert sdk.get_entity(old_id, cache_only=True).get("status") == "superseded"
+        assert sdk.get_entity(old_id, cache_only=True).get("supersededBy") == converged["event_id"]
+        assert [r.reading_id for r in gj.latest_readings(sdk, first["indicator_id"])] == [converged["event_id"]]
+        converged_retires.append((r2_reading, old_id, converged))
+
+    # Full rebuild_all convergence check after ALL create + DirectEdgeCreated + EntityMutated retries:
+    # zero duplicate Event IDs, len(latest_readings) == 1 per coordinate, and idempotent subsequent project_reading_event!
+    sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+    for reading, ok_res in converged_creates:
+        assert int(sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) WHERE o.objectKind = 'indicator' AND o.slug = $s RETURN count(o)",
+            params={"s": reading.indicator_slug},
+        ).result_set[0][0]) == 1
+        assert int(sdk._get_proj().g.ro_query(
+            "MATCH (s:Source {url: $u}) RETURN count(s)",
+            params={"u": reading.source_uri},
+        ).result_set[0][0]) == 1
+        readings = gj.latest_readings(sdk, ok_res["indicator_id"])
+        assert [r.reading_id for r in readings] == [ok_res["event_id"]]
+        assert int(sdk._get_proj().g.ro_query(
+            "MATCH (:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+            params={"eid": ok_res["event_id"]},
+        ).result_set[0][0]) >= 1
+        again = feed.project_reading_event(reading=reading, snapshot_run_id="run-post-rebuild")
+        assert again["created"] is False and again["event_id"] == ok_res["event_id"]
+    for r2_reading, old_id, converged in converged_retires:
+        assert int(sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) WHERE o.objectKind = 'indicator' AND o.slug = $s RETURN count(o)",
+            params={"s": r2_reading.indicator_slug},
+        ).result_set[0][0]) == 1
+        readings = gj.latest_readings(sdk, converged["indicator_id"])
+        assert [r.reading_id for r in readings] == [converged["event_id"]]
+        assert sdk.get_entity(old_id, cache_only=True).get("status") == "superseded"
+        again = feed.project_reading_event(reading=r2_reading, snapshot_run_id="run-post-rebuild")
+        assert again["created"] is False and again["event_id"] == converged["event_id"]
+
+    # R4 regression: caller-supplied _write_sink / _record_sink / _strict_durable must
+    # never splat-bind internal SDK outcome hooks or abort mid-write before edges land,
+    # even when each door's record write returns REFUSED (which _strict_durable=True would
+    # raise on if splat-bound), and nested props={"_server_id": ...} must raise ValueError.
+    caller_bag: list = []
+    fail_before = sdk._journal_write_failures
+    target_event_type["mode"] = "refused"
+    target_event_type["appended"] = True
+    try:
+        target_event_type["name"] = "SourceCreated"
+        sdk.register_source(
+            "https://example.com/splat-guard", "document",
+            _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
+        )
+        target_event_type["name"] = "ObjectRegistered"
+        splat_obj = sdk._create_object(
+            "splat_guard_obj", objectKind="indicator",
+            _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
+        )
+        target_event_type["name"] = "EventRecorded"
+        splat_ev = sdk._create_event(
+            "splat_guard_ev", "measurement", aboutObject=splat_obj["id"],
+            _write_sink="forged", _record_sink="forged", _strict_durable=True,
+        )
+        target_event_type["name"] = "EntityMutated"
+        sdk.update_knowledge(
+            splat_ev["id"], notes="updated-safely",
+            _write_sink=caller_bag, _record_sink="forged", _strict_durable=True,
+        )
+    finally:
+        target_event_type["name"] = None
+    assert caller_bag == []
+    assert sdk._journal_write_failures == fail_before
+    assert sdk.get_entity(splat_ev["id"], cache_only=True).get("notes") == "updated-safely"
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {id: $eid})-[:aboutObject]->(o:Object {id: $oid}) RETURN count(o)",
+        params={"eid": splat_ev["id"], "oid": splat_obj["id"]},
+    ).result_set[0][0]) == 1
+    with pytest.raises(ValueError, match="_server_id"):
+        sdk._create_object("Forged", objectKind="product", props={"_server_id": "forged-id"})
+
+    sdk.close()
+
+
+# ── 6. Real Postgres (PGlite / psycopg) rebuild parity & mutation proof ─────
+
+
+def test_rebuild_all_and_record_projection_rebuild_parity(sdk_factory, tmp_path) -> None:
+    """Replay journal -> REAL Postgres record -> read_record_view (JSONL absent) -> rebuild_from_record parity + mutation proof."""
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    journal = events_dir / "events.jsonl"
+    sdk = _make_journaled_sdk(sdk_factory, journal)
+    cp = FakeControlPlane(tables={"connectors": []})
+    conn = _seed_connector(cp)
+    feed = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=1)
+
+    r1 = feed.project_reading_event(
+        reading=_make_reading(conn["id"], value_props=quantity_props(50, unit="seats", quantity_exponent=0), payload_hash="h1"),
+        snapshot_run_id="run-1",
+    )
+    r2 = feed.project_reading_event(
+        reading=_make_reading(conn["id"], value_props=quantity_props(75, unit="seats", quantity_exponent=0), payload_hash="h2"),
+        snapshot_run_id="run-2",
+    )
+    erased_res = feed.project_reading_event(
+        reading=_make_reading(
+            conn["id"], metric_key="customer_mrr", indicator_slug="customer_mrr",
+            indicator_name="Customer MRR",
+            value_props=quantity_props(500, unit="usd", quantity_exponent=0),
+            payload_hash="h-cust", external_coordinate="synthetic_feed:acct_1:cust_gone",
+        ),
+        snapshot_run_id="run-3",
+    )
+    erase_report = erase_customer_pii(
+        cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"],
+        external_coordinate="synthetic_feed:acct_1:cust_gone",
+    )
+    assert erase_report.graph_entities_deleted == 1
+
+    # 1. rebuild_all (JSONL journal replay)
+    sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+    assert sdk.get_entity(erased_res["event_id"], cache_only=True) == {}
+    rebuilt_r2 = sdk.get_entity(r2["event_id"], cache_only=True)
+    rebuilt_r1 = sdk.get_entity(r1["event_id"], cache_only=True)
+    assert rebuilt_r2["supersedesEventId"] == r1["event_id"]
+    assert rebuilt_r1["status"] == "superseded" and rebuilt_r1["supersededBy"] == r2["event_id"]
+    assert rebuilt_r1["quantityMinor"] == 50
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (:Event)-[r:aboutEvent]->(:Event) RETURN count(r)"
+    ).result_set[0][0]) == 0
+    assert int(sdk._get_proj().g.ro_query(
+        "MATCH (:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+        params={"eid": r2["event_id"]},
+    ).result_set[0][0]) >= 1
+    readings_rebuilt = gj.latest_readings(sdk, r1["indicator_id"])
+    assert [rd.reading_id for rd in readings_rebuilt] == [r2["event_id"]]
+    assert readings_rebuilt[0].value == 75.0
+
+    # 2. Replay JSONL into REAL Postgres/PGlite SQL tables & read RecordView from real SQL rows (JSONL absent!)
+    assert journal.exists()
+    with open(journal, encoding="utf-8") as fh:
+        journal_events = [json.loads(line) for line in fh if line.strip()]
+    journal.unlink()
+    assert not journal.exists()
+
+    pg_conn, is_psycopg = _open_real_record_conn(ORG_A, GRAPH_A)
+    try:
+        if is_psycopg:
+            cur = pg_conn.cursor()
+            cur.execute("SET LOCAL ROLE tortoise_record_app")
+            rp.replay(journal_events, pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.commit()
+            cur = pg_conn.cursor()
+            cur.execute("SET LOCAL ROLE tortoise_record_app")
+            view = cp_proj.read_record_view(pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.commit()
+        else:
+            pg_conn.exec_raw("BEGIN; SET LOCAL ROLE tortoise_record_app;")
+            rp.replay(journal_events, pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.exec_raw("COMMIT;")
+            pg_conn.exec_raw("BEGIN; SET LOCAL ROLE tortoise_record_app;")
+            view = cp_proj.read_record_view(pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.exec_raw("COMMIT;")
+
+        # Real SQL RecordView carries BOTH (Source)-[:references]->(Event) AND (Event)-[:aboutObject]->(Object)!
+        ref_edges = [r for r in view.relations if r.rel_type == "references" and r.tgt_key == r2["event_id"]]
+        about_edges = [r for r in view.relations if r.rel_type == "aboutObject" and r.src_key == r2["event_id"]]
+        assert len(ref_edges) >= 1 and len(about_edges) == 1
+
+        fresh = sdk_factory()
+        fresh._get_proj().rebuild_from_record(view, confirm_destructive=True)
+        assert reconcile_erased_after_rebuild(cp, fresh, org_id=ORG_A, connector_id=conn["id"]) == 0
+        readings_after = gj.latest_readings(fresh, r1["indicator_id"])
+        assert [rd.reading_id for rd in readings_after] == [r2["event_id"]]
+        assert readings_after[0].value == 75.0
+        assert fresh.get_entity(r1["event_id"], cache_only=True)["status"] == "superseded"
+        assert fresh.get_entity(r1["event_id"], cache_only=True)["quantityMinor"] == 50
+        assert fresh.get_entity(erased_res["event_id"], cache_only=True) == {}
+        assert int(fresh._get_proj().g.ro_query(
+            "MATCH (:Source)-[:references]->(e:Event {id: $eid})-[:aboutObject]->(o:Object) RETURN count(o)",
+            params={"eid": r2["event_id"]},
+        ).result_set[0][0]) >= 1
+
+        # Reconcile sweep removes any resurrected tombstoned entity while preserving unrelated entities
+        res_ev = fresh._create_event(
+            "resurrected",
+            eventKind="measurement",
+            orgId=ORG_A,
+            connectorId=conn["id"],
+            logicalSourceKey="synthetic_feed:acct_1",
+            externalCoordinate="synthetic_feed:acct_1:cust_gone",
+        )
+        keep_obj = fresh._create_object("Keep Me", objectKind="concept")
+        assert reconcile_erased_after_rebuild(cp, fresh, org_id=ORG_A, connector_id=conn["id"]) == 1
+        assert fresh.get_entity(res_ev["id"], cache_only=True) == {}
+        assert fresh.get_entity(keep_obj["id"], cache_only=True).get("id") == keep_obj["id"]
+
+        # Mutation proof: drop ONLY the SQL `references` relation while keeping intact journal-rebuilt graph,
+        # rebuild from mutated SQL RecordView, and prove the record-vs-journal comparison catches the loss!
+        if is_psycopg:
+            cur = rp.scope_connection(pg_conn, ORG_A)
+            cur.execute(
+                "DELETE FROM public.relation WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type = 'references' AND tgt_key = %s",
+                (ORG_A, GRAPH_A, r2["event_id"]),
+            )
+            pg_conn.commit()
+            rp.scope_connection(pg_conn, ORG_A)
+            mutated_view = cp_proj.read_record_view(pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.commit()
+        else:
+            pg_conn.exec_raw(
+                f"DELETE FROM public.relation WHERE org_id = '{ORG_A}' AND graph_id = '{GRAPH_A}' "
+                f"AND rel_type = 'references' AND tgt_key = '{r2['event_id']}';"
+            )
+            pg_conn.exec_raw("BEGIN; SET LOCAL ROLE tortoise_record_app;")
+            mutated_view = cp_proj.read_record_view(pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.exec_raw("COMMIT;")
+
+        mutated_fresh = sdk_factory()
+        mutated_fresh._get_proj().rebuild_from_record(mutated_view, confirm_destructive=True)
+        intact_refs = int(sdk._get_proj().g.ro_query(
+            "MATCH (:Source)-[:references]->(e:Event {id: $eid}) RETURN count(e)",
+            params={"eid": r2["event_id"]},
+        ).result_set[0][0])
+        mutated_refs = int(mutated_fresh._get_proj().g.ro_query(
+            "MATCH (:Source)-[:references]->(e:Event {id: $eid}) RETURN count(e)",
+            params={"eid": r2["event_id"]},
+        ).result_set[0][0])
+        assert intact_refs >= 1 and mutated_refs == 0
+
+        mutated_fresh.close()
+        fresh.close()
+    finally:
+        pg_conn.close()
+        sdk.close()
+
+
+# ── 7. Five-surface erasure: scope, boundary scrub, >1k paging, barriers ────
+
+
+def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_factory, tmp_path, monkeypatch) -> None:
+    """Fail-closed scope guard (alone & paired), cust_1 vs cust_10 + dict-key scrub, >1k/partial-cap paging, interrupted erasure across disconnect/reconnect + rebuild, & genuinely overlapping races."""
+    events_dir = tmp_path / "events_erasure"
+    events_dir.mkdir()
+    journal = events_dir / "events.jsonl"
+    sdk = _make_journaled_sdk(sdk_factory, journal)
+    cp = FakeControlPlane(tables={"connectors": []})
+    conn = _seed_connector(cp, logical_source_key="synthetic_feed:acct_erasure")
+    other_conn = _seed_connector(cp, source_type="other_feed", logical_source_key="other_feed:acct_99")
+    feed = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=1)
+    coord_1 = "synthetic_feed:acct_erasure:cust_1"
+    coord_10 = "synthetic_feed:acct_erasure:cust_10"
+    coord_interrupted = "synthetic_feed:acct_erasure:cust_interrupted"
+    coord_post_disconn = "synthetic_feed:acct_erasure:cust_post_disconn"
+
+    owned = feed.project_reading_event(
+        reading=_make_reading(
+            conn["id"],
+            metric_key="cust_mrr_1",
+            logical_source_key="synthetic_feed:acct_erasure",
+            external_coordinate=coord_1,
+            payload_hash="h-owned-1",
+        ),
+        snapshot_run_id="run-owned-1",
+    )
+    sibling_10 = feed.project_reading_event(
+        reading=_make_reading(
+            conn["id"],
+            metric_key="cust_mrr_10",
+            logical_source_key="synthetic_feed:acct_erasure",
+            external_coordinate=coord_10,
+            payload_hash="h-owned-10",
+        ),
+        snapshot_run_id="run-owned-10",
+    )
+    interrupted_res = feed.project_reading_event(
+        reading=_make_reading(
+            conn["id"],
+            metric_key="cust_mrr_interrupted",
+            logical_source_key="synthetic_feed:acct_erasure",
+            external_coordinate=coord_interrupted,
+            payload_hash="h-interrupted-1",
+        ),
+        snapshot_run_id="run-interrupted-1",
+    )
+    # Unrelated source sharing the same coordinate string must stay untouched
+    unrelated_src_res = project_indicator_reading(
+        sdk,
+        ReadingSpec(
+            indicator_slug="unrelated_src_ind", indicator_name="Unrelated Src",
+            value_props=quantity_props(9, unit="u"),
+            started_at="2026-12-01T00:00:00Z", period_start="2026-12-01T00:00:00Z",
+            period_end="2026-12-02T00:00:00Z", definition_version="v1",
+            source_url="https://feed.example.test/other", source_kind="analytic_snapshot",
+            origin_key="other_feed:acct_99:u", external_coordinate=coord_1,
+            connector_id=other_conn["id"], logical_source_key="other_feed:acct_99",
+        ),
+        cp=cp, org_id=ORG_A, connector_id=other_conn["id"], logical_source_key="other_feed:acct_99",
+    )
+
+    unrelated = sdk._create_object("Unrelated customer", objectKind="indicator", slug="unrelated_ind")
+    # Colliding externalCoordinate with wrong logicalSourceKey & missing-ownership-metadata entity
+    bad_bind = sdk._create_event(
+        "bad-bind",
+        eventKind="measurement",
+        orgId=ORG_A,
+        logicalSourceKey="other_source:9",
+        externalCoordinate=coord_1,
+    )
+    bad_no_owner = sdk._create_event(
+        "bad-no-owner",
+        eventKind="measurement",
+        externalCoordinate=coord_1,
+    )
+
+    dlq = [{"payload": coord_1}, {"by_key": {"cust_1": "drop"}}, {"payload": coord_10}]
+    callbacks_called: list[str] = []
+    for bad_id in (unrelated["id"], bad_bind["id"], bad_no_owner["id"]):
+        for requested in ([owned["event_id"], bad_id], [bad_id]):
+            with pytest.raises(ValueError, match="outside authorized scope"):
+                erase_customer_pii(
+                    cp,
+                    sdk=sdk,
+                    org_id=ORG_A,
+                    connector_id=conn["id"],
+                    external_coordinate=coord_1,
+                    graph_entity_ids=requested,
+                    dead_letter_buffer=dlq,
+                    record_redact_cb=lambda c: callbacks_called.append(f"redact:{c}"),
+                    vector_purge_cb=lambda c: callbacks_called.append(f"vector:{c}"),
+                )
+    assert cp.tables.get("connector_erasure_tombstones", []) == []
+    assert sdk.get_entity(owned["event_id"], cache_only=True).get("id") == owned["event_id"]
+    assert len(dlq) == 3 and callbacks_called == []
+
+    # Seed >1,000 snapshot runs and >1,000 snapshot rows referencing coord_1 (plus cust_10 & unrelated source rows)
+    n_items = 1050
+    runs_table = cp.tables.setdefault("connector_snapshot_runs", [])
+    rows_table = cp.tables.setdefault("connector_snapshot_rows", [])
+    for i in range(n_items):
+        rid = str(uuid.uuid4())
+        runs_table.append({
+            "run_id": rid,
+            "org_id": ORG_A,
+            "graph_id": GRAPH_A,
+            "connector_id": conn["id"],
+            "config_generation": 1,
+            "provider": "synthetic_feed",
+            "period_start": "2026-12-01T00:00:00Z",
+            "period_end": "2026-12-02T00:00:00Z",
+            "observed_at": "2026-12-02T00:00:00Z",
+            "definition_version": "v1",
+            "status": "committed",
+            "watermark_cursor_snapshot": {"last_id": "cust_1", "seq": i},
+            "payload_hash": f"h-{i}",
+            "created_at": "2026-12-02T00:00:00Z",
+        })
+        rows_table.append({
+            "row_id": str(uuid.uuid4()),
+            "run_id": rid,
+            "org_id": ORG_A,
+            "connector_id": conn["id"],
+            "provider": "synthetic_feed",
+            "entity_kind": "customer",
+            "external_coordinate": coord_1,
+            "effective_at": "2026-12-01T00:00:00Z",
+            "normalized_payload_jsonb": {"tier": "pro"},
+            "created_at": "2026-12-02T00:00:00Z",
+        })
+    rows_table.append({
+        "row_id": str(uuid.uuid4()),
+        "run_id": runs_table[0]["run_id"],
+        "org_id": ORG_A,
+        "connector_id": other_conn["id"],
+        "provider": "other_feed",
+        "entity_kind": "customer",
+        "external_coordinate": coord_1,
+        "effective_at": "2026-12-01T00:00:00Z",
+        "normalized_payload_jsonb": {"keep": True},
+        "created_at": "2026-12-02T00:00:00Z",
+    })
+    sc.connector_update(
+        cp, ORG_A, conn["id"],
+        sync_cursor={"after": "cust_1", "cust_1": True, "keep": "cust_10"},
+        last_error=f"failed on {coord_1} (not cust_10)",
+    )
+
+    # Also prove _keyset_iter_all keeps paging even when server returns fewer than requested limit
+    real_impl = cp._query_impl
+    with monkeypatch.context() as mp:
+        def _capped_impl(table, **kw):
+            res = real_impl(table, **kw)
+            if table == "connector_snapshot_rows" and kw.get("limit"):
+                return res[:150]
+            return res
+        mp.setattr(cp, "_query_impl", _capped_impl)
+        report = erase_customer_pii(
+            cp,
+            sdk=sdk,
+            org_id=ORG_A,
+            connector_id=conn["id"],
+            external_coordinate=coord_1,
+            graph_entity_ids=[owned["event_id"]],
+            dead_letter_buffer=dlq,
+            record_redact_cb=lambda c: callbacks_called.append(f"redact:{c}"),
+            vector_purge_cb=lambda c: callbacks_called.append(f"vector:{c}"),
+        )
+    assert report.tombstone_recorded is True
+    assert report.snapshot_rows_deleted == n_items
+    assert report.runs_scrubbed == n_items
+    assert report.graph_entities_deleted == 1
+    assert report.cursor_scrubbed is True
+    assert report.error_scrubbed is True
+    assert report.dead_letter_scrubbed == 2
+    assert dlq == [{"payload": coord_10}]
+    assert all(not re.search(r"(?<![A-Za-z0-9_-])cust_1(?![A-Za-z0-9_-])", str(r["watermark_cursor_snapshot"])) for r in runs_table)
+    conn_after = sc.connector_by_id(cp, ORG_A, conn["id"])
+    assert conn_after["sync_cursor"]["after"] == ERASED_MARKER
+    assert ERASED_MARKER in conn_after["sync_cursor"]
+    assert conn_after["sync_cursor"]["keep"] == "cust_10"
+    assert "cust_10" in conn_after["last_error"] and coord_1 not in conn_after["last_error"]
+    assert sdk.get_entity(sibling_10["event_id"], cache_only=True).get("id") == sibling_10["event_id"]
+    assert sdk.get_entity(unrelated_src_res["event_id"], cache_only=True).get("id") == unrelated_src_res["event_id"]
+    assert any(r["connector_id"] == other_conn["id"] for r in rows_table)
+
+    # Interrupted erasure BEFORE staging/graph cleanup -> tombstone persists across disconnect/reconnect!
+    real_del_rows = sc.snapshot_rows_delete_by_coordinate
+    with monkeypatch.context() as mp:
+        def _abort_after_tombstone(*_a, **_kw):
+            raise RuntimeError("simulated crash after tombstone write")
+
+        mp.setattr(sc, "snapshot_rows_delete_by_coordinate", _abort_after_tombstone)
+        with pytest.raises(RuntimeError, match="simulated crash after tombstone"):
+            erase_customer_pii(
+                cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"],
+                external_coordinate=coord_interrupted,
+            )
+    # Tombstone IS already persisted despite crash; event still on graph prior to reconcile
+    assert any(
+        t["external_coordinate"] == coord_interrupted
+        for t in cp.tables["connector_erasure_tombstones"]
+    )
+    # Clean up remaining live graph entity via reconcile_erased_after_rebuild before disconnect
+    assert reconcile_erased_after_rebuild(
+        cp, sdk, org_id=ORG_A, connector_id=conn["id"],
+    ) == 1
+    assert sdk.get_entity(interrupted_res["event_id"], cache_only=True) == {}
+
+    # Disconnect, test post-disconnect empty connector_id erasure, reconnect, and verify late delivery stays blocked
+    assert sc.connector_delete(cp, ORG_A, conn["id"]) is True
+    assert len(cp.tables["connector_erasure_tombstones"]) == 2
+    assert all(t["connector_id"] is None for t in cp.tables["connector_erasure_tombstones"])
+    post_disconn = erase_customer_pii(
+        cp,
+        sdk=sdk,
+        org_id=ORG_A,
+        connector_id="",
+        logical_source_key="synthetic_feed:acct_erasure",
+        external_coordinate=coord_post_disconn,
+    )
+    assert post_disconn.tombstone_recorded is True
+
+    reconnected = _seed_connector(cp, logical_source_key="synthetic_feed:acct_erasure")
+    feed_new = _SyntheticConnector(
+        cp=cp, sdk=sdk, org_id=ORG_A, connector_id=reconnected["id"], expected_generation=1
+    )
+    run_after = feed_new.begin_snapshot_run(
+        provider="synthetic_feed",
+        period_start="2026-12-05T00:00:00Z",
+        period_end="2026-12-06T00:00:00Z",
+        observed_at="2026-12-06T00:01:00Z",
+        payload_hash="h-reconn",
+    )
+    for late_coord in (coord_1, coord_interrupted, coord_post_disconn):
+        assert feed_new.admit_coordinate(late_coord) is False
+        assert feed_new.persist_snapshot_rows(
+            run_id=run_after["run_id"],
+            rows=[AnalyticSnapshotRow("customer", late_coord, "2026-12-05T00:00:00Z", {"tier": "pro"})],
+        ) == 0
+        late_pub = feed_new.project_reading_event(
+            reading=_make_reading(
+                reconnected["id"],
+                metric_key=f"late_{late_coord.rsplit(':', 1)[-1]}",
+                logical_source_key="synthetic_feed:acct_erasure",
+                external_coordinate=late_coord,
+                payload_hash=f"h-late-{late_coord}",
+            ),
+            snapshot_run_id=run_after["run_id"],
+        )
+        assert late_pub["created"] is False and late_pub["tombstoned"] is True and late_pub["event_id"] is None
+
+    # 23503 FK error propagates (never swallowed as 23505 duplicate)
+    with pytest.raises(RuntimeError, match="HTTP 409"):
+        sc.erasure_tombstone_add(
+            cp, org_id=ORG_A, connector_id=str(uuid.uuid4()),
+            logical_source_key="synthetic_feed:missing", external_coordinate="cust_x",
+        )
+
+    # Genuinely overlapping deterministic concurrency races across staging (P0001),
+    # publication (_compensate_tombstoned_event), and checkpoint (erased_cursor_tombstoned
+    # with ':'-delimited suffix) WITHOUT a masking second erase_customer_pii call!
+    import tortoise.connectors.analytic_base as ab_mod
+
+    real_row_insert = sc.snapshot_row_insert
+    real_run_complete = sc.snapshot_run_complete
+    real_coord_tomb = ab_mod.is_coordinate_tombstoned
+    real_comp_fn = ab_mod._compensate_tombstoned_event
+    real_create_ev = sdk._create_event
+
+    def _run_overlapping_race(surface: str, order: str) -> None:
+        suffix = f"cust_race_{surface[:3]}_{order[:2]}"
+        race_coord = f"synthetic_feed:acct_erasure:{suffix}"
+        run_race = feed_new.begin_snapshot_run(
+            provider="synthetic_feed",
+            period_start="2026-12-06T00:00:00Z",
+            period_end="2026-12-07T00:00:00Z",
+            observed_at="2026-12-07T00:01:00Z",
+            payload_hash=f"h-{surface}-{order}",
+        )
+        ready_for_peer = threading.Event()
+        peer_finished = threading.Event()
+        observed = {"p0001": False, "compensated": False, "ckpt_refused": False}
+        thread_errors: list[BaseException] = []
+
+        with monkeypatch.context() as mp:
+            if surface == "staging" and order == "erase_first":
+                def _hook_row_insert(*a, **kw):
+                    if kw.get("external_coordinate") == race_coord:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    try:
+                        return real_row_insert(*a, **kw)
+                    except Exception as exc:
+                        if getattr(exc, "pg_code", None) == "P0001":
+                            observed["p0001"] = True
+                        raise
+
+                mp.setattr(sc, "snapshot_row_insert", _hook_row_insert)
+            elif surface == "staging" and order == "writer_first":
+                def _hook_row_insert_wf(*a, **kw):
+                    res = real_row_insert(*a, **kw)
+                    if kw.get("external_coordinate") == race_coord:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return res
+
+                mp.setattr(sc, "snapshot_row_insert", _hook_row_insert_wf)
+            elif surface == "publication" and order == "erase_first":
+                def _hook_create_ev(*a, **kw):
+                    if kw.get("externalCoordinate") == race_coord:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return real_create_ev(*a, **kw)
+
+                def _hook_comp(s, eid):
+                    observed["compensated"] = True
+                    return real_comp_fn(s, eid)
+
+                mp.setattr(sdk, "_create_event", _hook_create_ev)
+                mp.setattr(ab_mod, "_compensate_tombstoned_event", _hook_comp)
+            elif surface == "publication" and order == "writer_first":
+                def _hook_tomb(*a, **kw):
+                    # Call #1 is pre-create admission check (let writer proceed);
+                    # Call #2 is post-create tombstone check inside _create_reading_event!
+                    if kw.get("external_coordinate") == race_coord and ready_for_peer.is_set():
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return real_coord_tomb(*a, **kw)
+
+                def _hook_create_ev_wf(*a, **kw):
+                    res = real_create_ev(*a, **kw)
+                    if kw.get("externalCoordinate") == race_coord:
+                        ready_for_peer.set()
+                    return res
+
+                def _hook_comp_wf(s, eid):
+                    observed["compensated"] = True
+                    return real_comp_fn(s, eid)
+
+                mp.setattr(ab_mod, "is_coordinate_tombstoned", _hook_tomb)
+                mp.setattr(sdk, "_create_event", _hook_create_ev_wf)
+                mp.setattr(ab_mod, "_compensate_tombstoned_event", _hook_comp_wf)
+            elif surface == "checkpoint" and order == "erase_first":
+                def _hook_complete_ef(*a, **kw):
+                    if kw.get("new_cursor") == {"starting_after": suffix}:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return real_run_complete(*a, **kw)
+
+                mp.setattr(sc, "snapshot_run_complete", _hook_complete_ef)
+            elif surface == "checkpoint" and order == "writer_first":
+                def _hook_complete_wf(*a, **kw):
+                    res = real_run_complete(*a, **kw)
+                    if kw.get("new_cursor") == {"starting_after": suffix}:
+                        ready_for_peer.set()
+                        assert peer_finished.wait(timeout=15), "eraser timed out"
+                    return res
+
+                mp.setattr(sc, "snapshot_run_complete", _hook_complete_wf)
+
+            def _erase() -> None:
+                try:
+                    assert ready_for_peer.wait(timeout=15), "writer did not reach race hook"
+                    erase_customer_pii(
+                        cp, sdk=sdk, org_id=ORG_A, connector_id=reconnected["id"],
+                        external_coordinate=race_coord,
+                    )
+                except BaseException as exc:
+                    thread_errors.append(exc)
+                finally:
+                    peer_finished.set()
+
+            def _work() -> None:
+                try:
+                    if surface == "staging":
+                        written = feed_new.persist_snapshot_rows(
+                            run_id=run_race["run_id"],
+                            rows=[AnalyticSnapshotRow("customer", race_coord, "2026-12-06T00:00:00Z", {"n": 1})],
+                        )
+                        if order == "erase_first":
+                            assert written == 0
+                    elif surface == "publication":
+                        res_pub = feed_new.project_reading_event(
+                            reading=_make_reading(
+                                reconnected["id"],
+                                metric_key=f"race_m_{order}",
+                                logical_source_key="synthetic_feed:acct_erasure",
+                                external_coordinate=race_coord,
+                                payload_hash=f"h-pub-{order}",
+                            ),
+                            snapshot_run_id=run_race["run_id"],
+                        )
+                        assert res_pub["tombstoned"] is True and res_pub["created"] is False
+                    elif surface == "checkpoint":
+                        try:
+                            feed_new.complete_snapshot_run(
+                                run_id=run_race["run_id"],
+                                sync_cursor={"starting_after": suffix},
+                            )
+                        except RuntimeError as ck_exc:
+                            if "erased_cursor_tombstoned" in str(ck_exc):
+                                observed["ckpt_refused"] = True
+                            else:
+                                raise
+                except BaseException as exc:
+                    thread_errors.append(exc)
+                    ready_for_peer.set()
+                    peer_finished.set()
+
+            te = threading.Thread(target=_erase)
+            tw = threading.Thread(target=_work)
+            te.start()
+            tw.start()
+            te.join(timeout=15)
+            tw.join(timeout=15)
+            assert not te.is_alive() and not tw.is_alive()
+            assert thread_errors == [], f"race thread error(s): {thread_errors!r}"
+
+        if surface == "staging" and order == "erase_first":
+            assert observed["p0001"] is True
+        elif surface == "publication":
+            assert observed["compensated"] is True
+        elif surface == "checkpoint" and order == "erase_first":
+            assert observed["ckpt_refused"] is True
+
+        # NO masking second erase_customer_pii call!
+        surviving_rows = [
+            r for r in cp.tables.get("connector_snapshot_rows", [])
+            if r.get("external_coordinate") == race_coord
+        ]
+        assert surviving_rows == []
+        surviving_events = sdk._get_proj().g.ro_query(
+            "MATCH (e:Event {externalCoordinate: $c}) RETURN count(e)",
+            params={"c": race_coord},
+        ).result_set[0][0]
+        assert int(surviving_events) == 0
+        if surface == "checkpoint":
+            conn_chk = sc.connector_by_id(cp, ORG_A, reconnected["id"])
+            assert not (isinstance(conn_chk.get("sync_cursor"), dict) and conn_chk["sync_cursor"].get("starting_after") == suffix)
+
+    for surface, order in (
+        ("staging", "erase_first"),
+        ("staging", "writer_first"),
+        ("publication", "erase_first"),
+        ("publication", "writer_first"),
+        ("checkpoint", "erase_first"),
+        ("checkpoint", "writer_first"),
+    ):
+        _run_overlapping_race(surface, order)
+
+    # Full rebuild_all + PGlite rebuild_from_record + reconcile_erased_after_rebuild prove ZERO resurrection
+    # across coord_1, coord_interrupted, coord_post_disconn, and all race coordinates while preserving sibling/unrelated!
+    sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+    with open(journal, encoding="utf-8") as fh:
+        erasure_journal = [json.loads(line) for line in fh if line.strip()]
+    pg_conn, is_psycopg = _open_real_record_conn(ORG_A, GRAPH_A)
+    try:
+        if is_psycopg:
+            cur = pg_conn.cursor()
+            cur.execute("SET LOCAL ROLE tortoise_record_app")
+            rp.replay(erasure_journal, pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.commit()
+            cur = pg_conn.cursor()
+            cur.execute("SET LOCAL ROLE tortoise_record_app")
+            erasure_view = cp_proj.read_record_view(pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.commit()
+        else:
+            pg_conn.exec_raw("BEGIN; SET LOCAL ROLE tortoise_record_app;")
+            rp.replay(erasure_journal, pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.exec_raw("COMMIT;")
+            pg_conn.exec_raw("BEGIN; SET LOCAL ROLE tortoise_record_app;")
+            erasure_view = cp_proj.read_record_view(pg_conn, org_id=ORG_A, graph_id=GRAPH_A)
+            pg_conn.exec_raw("COMMIT;")
+
+        fresh_rec = sdk_factory()
+        fresh_rec._get_proj().rebuild_from_record(erasure_view, confirm_destructive=True)
+        for check_sdk in (sdk, fresh_rec):
+            assert reconcile_erased_after_rebuild(
+                cp, check_sdk, org_id=ORG_A, connector_id=reconnected["id"],
+            ) == 0
+            assert check_sdk.get_entity(owned["event_id"], cache_only=True) == {}
+            assert check_sdk.get_entity(interrupted_res["event_id"], cache_only=True) == {}
+            for erased_c in (coord_1, coord_interrupted, coord_post_disconn):
+                in_scope_cnt = int(check_sdk._get_proj().g.ro_query(
+                    "MATCH (e:Event {externalCoordinate: $c, logicalSourceKey: $lsk}) RETURN count(e)",
+                    params={"c": erased_c, "lsk": "synthetic_feed:acct_erasure"},
+                ).result_set[0][0])
+                assert in_scope_cnt == 0
+            assert check_sdk.get_entity(sibling_10["event_id"], cache_only=True).get("id") == sibling_10["event_id"]
+            assert check_sdk.get_entity(unrelated_src_res["event_id"], cache_only=True).get("id") == unrelated_src_res["event_id"]
+        fresh_rec.close()
+    finally:
+        pg_conn.close()
+
+    _ = real_del_rows  # keep reference clarity
+    sdk.close()

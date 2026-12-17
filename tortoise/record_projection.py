@@ -476,6 +476,20 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # contributes no COLUMN the projection reads; it is listed for the registry
     # reason this tuple's header states.
     "20261217000000_record_session_delivery_binding.sql",
+    # #16614 — hardened SECURITY DEFINER lexical search RPCs for all five
+    # FTS GIN-indexed record tables (`point`, `object`, `subject`, `event`,
+    # `source`) so `tortoise_record_app` (NOBYPASSRLS) hits the GIN indexes
+    # instead of scanning every tenant row behind the non-LEAKPROOF RLS barrier.
+    # Contributes no COLUMN or table; listed for the registry closure pinned by
+    # `tests/test_9231_record_migrations_trigger.py`.
+    "20261217010000_record_lexical_rls_search_rpc.sql",
+    # #16656 — partial `targetObjectId` index (`idx_journal_event_recorded_target_object_id`)
+    # plus hardened SECURITY DEFINER `record_lifecycle_events_for_batch` RPC so
+    # `tortoise_record_app` (NOBYPASSRLS) hits all five partial indexes on
+    # `public.journal_event` instead of full-scanning behind the non-LEAKPROOF
+    # jsonb RLS barrier. Contributes no COLUMN or table; listed for registry
+    # closure pinned by `tests/test_9231_record_migrations_trigger.py`.
+    "20261217030000_record_lifecycle_events_rls_rpc.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -953,6 +967,13 @@ JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
     "SetCreated",
     "MemberAdded",
     "MemberRetired",
+    # Provenance-tagged reversible entity merge (#16644) — entity property
+    # updates (`aliases`, `externalIds`, `resolved_from`, `merge_receipt`,
+    # `merge_history`, `dedup_rejected_targets`) project via `EntityMutated`;
+    # these records carry the merge/reversal receipt and edge-repoint replay
+    # descriptors for `rebuild_all`.
+    "EntityMerged",
+    "EntityMergeReversed",
 })
 
 
@@ -2230,6 +2251,28 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     "EntityUntagged": Mutation(
         SkosMutation("untag_entity", table="relation"),
         note="#15782 — delete Entity -[:TAGGED]-> Concept edge from public.relation",
+    ),
+    # ── Reversible entity merge provenance (#16644) ──────────────────────────
+    "EntityMerged": Mutation(
+        NoRecordEffect(
+            "#16644 — entity property updates (`aliases`, `externalIds`, "
+            "`resolved_from`, `merge_receipt`, `merge_history`) project via "
+            "`EntityMutated`; this record carries the merge provenance receipt "
+            "and incident-edge repoint descriptor in `public.journal_event` "
+            "for deterministic `rebuild_all` replay. Declared rather than "
+            "skipped so Interface A stays total (#5285)."
+        ),
+    ),
+    "EntityMergeReversed": Mutation(
+        NoRecordEffect(
+            "#16644 — entity property restorations (`status`, cleared "
+            "`resolved_from`, `dedup_rejected_targets`, survivor delta "
+            "removal, reversed receipt) project via `EntityMutated`; this "
+            "record carries the reversal receipt and edge-restoration "
+            "descriptor in `public.journal_event` for deterministic "
+            "`rebuild_all` replay. Declared rather than skipped so Interface "
+            "A stays total (#5285)."
+        ),
     ),
 }
 
@@ -3770,6 +3813,10 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # reason as `targetObjectId`: the durable payload must keep it so journal
     # replay can wire `(Source)-[:references]->(Object)`.
     "sourceObjectId",
+    # #8398 / #16575: `aboutLinks` is EventRecorded edge DATA (replayed into
+    # relations / cache edges), never Event node content; the graph fold strips
+    # it via `_EVENT_HANDLED`, so `public.event.props` must strip it too.
+    "aboutLinks",
 })
 
 
@@ -6105,6 +6152,7 @@ def _relation_upsert_statement(
     refused: Mapping[str, frozenset[str]],
     *,
     src_match: tuple[str, ...] | None = None,
+    src_provenance: bool = False,
     provenance: bool = False,
 ) -> list[Statement]:
     """One `relation` row, with both endpoints resolved from record rows.
@@ -6138,8 +6186,12 @@ def _relation_upsert_statement(
     # `FROM` join yields ZERO rows when either endpoint is absent, so the whole
     # insert is a no-op — the fold's `"absent"` verdict, not a dropped edge
     # that still materializes a key.
-    src_select, src_params = _endpoint_resolution(
-        org_id, graph_id, src_label, src, "src", match=src_match)
+    src_select, src_params = (
+        _source_reference(org_id, graph_id, src, "src")
+        if src_provenance
+        else _endpoint_resolution(
+            org_id, graph_id, src_label, src, "src", match=src_match)
+    )
     if provenance:
         tgt_select, tgt_params = _source_reference(org_id, graph_id, tgt, "tgt")
     else:
@@ -7783,6 +7835,77 @@ def _point_property_relation_statements(
                 columns=columns, refused=refused, provenance=provenance,
             ))
     return statements
+
+
+_EVENT_CONNECTOR_SOURCE_KINDS: frozenset[str] = frozenset({
+    "github_issue",
+    "github_pr",
+    "linear_card",
+    "slack_message",
+    "linear_cycle",
+})
+
+
+def _event_source_relation_statements(
+    org_id: str,
+    graph_id: str,
+    record_type: Any,
+    record: Mapping[str, Any],
+    event_key: str,
+    columns: Mapping[str, frozenset[str]],
+    refused: Mapping[str, frozenset[str]],
+) -> list[Statement]:
+    """Project durable `(Source)-[:references]->(Event)` for `EventRecorded` provenance."""
+    if record_type != "EventRecorded" or not isinstance(record, Mapping):
+        return []
+    nested = _nested_node_carrier(record, "id", label="Event")
+    has_top_source = bool(
+        (isinstance(record.get("sourceUrl"), str) and record["sourceUrl"].strip())
+        or (
+            isinstance(record.get("sourceKind"), str)
+            and record["sourceKind"].strip() in _EVENT_CONNECTOR_SOURCE_KINDS
+            and isinstance(record.get("source"), str)
+            and record["source"].strip()
+        )
+    )
+    inner: Mapping[str, Any] = (
+        nested if (nested is not None and not has_top_source) else record
+    )
+    raw_url = inner.get("sourceUrl")
+    raw_kind = inner.get("sourceKind")
+    raw_source = inner.get("source")
+    if isinstance(raw_url, str) and raw_url.strip():
+        source_ref = raw_url.strip()
+    elif (
+        isinstance(raw_kind, str)
+        and raw_kind.strip() in _EVENT_CONNECTOR_SOURCE_KINDS
+        and isinstance(raw_source, str)
+        and raw_source.strip()
+    ):
+        source_ref = raw_source.strip()
+    else:
+        return []
+    if not _writable_endpoint_id(source_ref):
+        return []
+    payload = {
+        "edge_type": "references",
+        "src": source_ref,
+        "tgt": event_key,
+        "source_label": "Source",
+        "target_label": "Event",
+    }
+    return [
+        _adopt_source_reference(org_id, graph_id, source_ref),
+        *_relation_upsert_statement(
+            org_id,
+            graph_id,
+            RelationUpsert(),
+            payload,
+            columns=columns,
+            refused=refused,
+            src_provenance=True,
+        ),
+    ]
 
 
 #: The epistemic label set, in the order the record's endpoint resolver tries it
@@ -9488,6 +9611,8 @@ def _declared_mutations(
                 org_id, graph_id, record_type,
                 snapshot if isinstance(snapshot, Mapping) else None,
                 key, columns, refused),
+            *_event_source_relation_statements(
+                org_id, graph_id, record_type, record, key, columns, refused),
             # AND the epistemic topology this record's own OPERATOR descriptor
             # derives (R5 class 3): the typed edge, its reverse INPUT, and the
             # canonical mitigated_by mirror. Same ordering rule again, and the
