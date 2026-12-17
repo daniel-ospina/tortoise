@@ -56835,23 +56835,6 @@ def _turn_id_above(turn_id: object, mark: int) -> bool:
     return match is not None and int(match.group(1)) > mark
 
 
-def _graph_covers_id_space(tids: list[str], mark: object) -> bool:
-    """Do these graph turn Points already cover every index ``0..mark``?
-
-    True ⇒ there is nothing a record read could add for this session (the
-    pre-arming population), so the pass skips the per-session record connect.
-    A mark that is not an int (a legacy session) abstains: False ⇒ read.
-    """
-    if not isinstance(mark, int) or mark < 0 or len(tids) < mark + 1:
-        return False
-    have = set()
-    for tid in tids:
-        match = _TURN_ID_INDEX_RE.search(str(tid))
-        if match is not None:
-            have.add(int(match.group(1)))
-    return all(i in have for i in range(mark + 1))
-
-
 def _relink_sessions_after_index(org_id: str) -> None:
     """#1727 Slice 2 (Task 12, T1-P15): re-run the entity-linking pass for
     the org's captured sessions after an index completes.
@@ -56928,6 +56911,21 @@ def _relink_sessions_after_index(org_id: str) -> None:
                     getattr(_link_sdk, "_event_log_path", None) is not None),
                 tenant=_record_tenant_pair,
                 consult_breaker=False))
+        # ONE record connection for the whole pass, never one per session. On
+        # an armed deployment every session's turns are read from the record
+        # (it is the store of record, §9.1/D1 — a graph turn Point a re-capture
+        # did not sweep may hold text the record has since superseded), and a
+        # connect that fails is paid ONCE here rather than once per session at
+        # the full connect bound (#10067 / #10000).
+        _record_conn = None
+        if _record_armed:
+            try:
+                _record_conn = _open_record()
+            except Exception:
+                _logger.warning(
+                    "record connection for the relink pass failed (team=%s) — "
+                    "linking from the graph turn Points only", org_id,
+                    exc_info=True)
 
         # Graph-resident turn points: the pre-arming population and any capture
         # whose record write was refused. Linked exactly as before (Session +
@@ -56949,71 +56947,85 @@ def _relink_sessions_after_index(org_id: str) -> None:
         all_sessions = proj.g.ro_query(
             "MATCH (s:Session) RETURN s.id, s.turn_max_index").result_set
 
-        for sid, mark in all_sessions:
-            texts, tids = by_session.get(sid, ([], []))
-            # ⛔ RESIDUE ON THE GRAPH SIDE TOO. `turn_max_index` is the
-            # session's inclusive live id-space end, and `merge_turn_payloads`
-            # drops a row above it from EITHER store — where the residue sits is
-            # not what makes it residue (the failed sweep leaves it in both,
-            # #10021 review P3). A graph turn id carries its index as the `_tN`
-            # suffix, the same contract the record filter reads.
-            _mark = mark if isinstance(mark, int) else None
-            if _mark is not None:
-                kept = [(t, x) for t, x in zip(texts, tids, strict=True)
-                        if not _turn_id_above(x, _mark)]
-                texts = [t for t, _ in kept]
-                tids = [x for _, x in kept]
-            # ⛔ THE TWO STORES ARE UNIONED FOR THE SESSION LINK. The writer's
-            # store decision is per TURN while this pass's is per session: a
-            # session whose earlier turns landed in the graph and whose later
-            # turns landed in the record (a refused per-turn record write, or an
-            # append after arming) is SPLIT — the serving read door serves the
-            # UNION of the two for the same session (#10000 review P0). The
-            # graph turn Points already hold the whole id-space when every
-            # index 0..mark is present, so the record is read only when they
-            # do NOT — a fully graph-resident (pre-arming) session costs no
-            # record connect, and a record-only session (zero graph Points)
-            # always reads.
-            record_texts = (
-                _relink_record_turn_texts(*_record_tenant_pair, sid, mark)
-                if _record_armed and not _graph_covers_id_space(tids, mark)
-                else [])
-            if tids:
-                # The per-Point loop still walks the graph turn ids only: a
-                # record-only turn has no Point endpoint to link, and
-                # `link_session_entities` zips the ids against the leading
-                # graph texts.
-                result = link_session_entities(
-                    proj, sid, texts + record_texts, turn_ids=tids,
-                    sdk=_link_sdk)
-            elif record_texts:
-                result = link_session_entities(proj, sid, record_texts,
-                                               turn_ids=None, sdk=_link_sdk)
-            else:
-                continue
-            if result["attempted"]:
-                proj.g.query(
-                    "MATCH (s:Session {id:$sid}) SET "
-                    "s.entity_links_attempted=$a, s.entity_links_created=$c",
-                    params={"sid": sid, "a": result["attempted"],
-                            "c": result["created"]})
+        try:
+            for sid, mark in all_sessions:
+                texts, tids = by_session.get(sid, ([], []))
+                # ⛔ RESIDUE ON THE GRAPH SIDE TOO. `turn_max_index` is the
+                # session's inclusive live id-space end, and
+                # `merge_turn_payloads` drops a row above it from EITHER store
+                # — where the residue sits is not what makes it residue (the
+                # failed sweep leaves it in both, #10021 review P3). A graph
+                # turn id carries its index as the `_tN` suffix, the same
+                # contract the record filter reads.
+                _mark = mark if isinstance(mark, int) else None
+                if _mark is not None:
+                    kept = [(t, x) for t, x in zip(texts, tids, strict=True)
+                            if not _turn_id_above(x, _mark)]
+                    texts = [t for t, _ in kept]
+                    tids = [x for _, x in kept]
+                record_turns = (
+                    _relink_record_turn_texts(
+                        _record_conn, *_record_tenant_pair, sid, mark)
+                    if _record_conn is not None else [])
+                # ⛔ THE TWO STORES ARE UNIONED FOR THE SESSION LINK, with the
+                # record winning on a shared turn id. The writer's store
+                # decision is per TURN while this pass's is per session, so a
+                # session whose turns are split across the two stores (a
+                # refused per-turn record write, an append after arming, or a
+                # re-capture whose graph rows were not swept) exists; the
+                # serving read door serves the UNION of the two for the same
+                # session, the record's row superseding the graph's for an id
+                # both hold (#10000 review P0). A record-only turn has no
+                # Point endpoint of its own, so the per-Point loop still walks
+                # the graph turn ids only (`link_session_entities` zips the
+                # ids against the leading texts).
+                _record_by_id = {turn_id: content
+                                 for turn_id, content in record_turns}
+                if tids:
+                    texts = [_record_by_id.get(tid, text)
+                             for tid, text in zip(tids, texts, strict=True)]
+                    _graph_ids = set(tids)
+                    _extra = [content for turn_id, content in record_turns
+                              if turn_id not in _graph_ids]
+                    result = link_session_entities(
+                        proj, sid, texts + _extra, turn_ids=tids,
+                        sdk=_link_sdk)
+                elif record_turns:
+                    result = link_session_entities(
+                        proj, sid, [content for _, content in record_turns],
+                        turn_ids=None, sdk=_link_sdk)
+                else:
+                    continue
+                if result["attempted"]:
+                    proj.g.query(
+                        "MATCH (s:Session {id:$sid}) SET "
+                        "s.entity_links_attempted=$a, "
+                        "s.entity_links_created=$c",
+                        params={"sid": sid, "a": result["attempted"],
+                                "c": result["created"]})
+        finally:
+            if _record_conn is not None:
+                with contextlib.suppress(Exception):
+                    _record_conn.close()
     except Exception:
         _logger.exception(
             "session re-linking after index failed (team=%s)", org_id)
 
 
-def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
-                              turn_max_index: object) -> list[str]:
+def _relink_record_turn_texts(conn, org_id: str, tenant: str,
+                              session_id: str,
+                              turn_max_index: object) -> list[tuple[str, str]]:
     """One session's turn texts, read from the record — fail-soft.
 
     #1843 Slice 1a(ii): a record-only session's turns live in Postgres, so the
     graph walk cannot supply the texts the entity linker extracts refs from.
-    ONE pooled read per session (``_open_record``), tenant-scoped by
-    ``_record_read.session_turns``; a session whose read fails is logged and
-    returns ``[]`` so it cannot break the org's pass. The returned strings are
-    the STORED framed ``"[role] body"`` contents — the same text the graph path
-    feeds the linker from ``t.content`` — so ``extract_refs`` sees identical
-    input on both lanes.
+    Reads on the pass's ONE shared connection (``conn``, opened by the caller),
+    tenant-scoped by ``_record_read.session_turns``; a session whose read
+    fails is logged and returns ``[]`` so it cannot break the org's pass. Each
+    entry is ``(turn_id, content)`` — the id lets the caller supersede a graph
+    turn Point's row on a shared id — and the content is the STORED framed
+    ``"[role] body"`` text the graph path feeds the linker from ``t.content``,
+    so ``extract_refs`` sees identical input on both lanes.
 
     Called for a session with ZERO graph turn ``:Point``s (a ``record_only``
     session, where the record rows are the ONLY evidence) and for a SPLIT
@@ -57036,13 +57048,9 @@ def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
     """
     _mark = turn_max_index if isinstance(turn_max_index, int) else None
     try:
-        conn = _open_record()
-        try:
-            answer = _record_read.session_turns(
-                conn, org_id=org_id, graph_id=tenant,
-                session_id=session_id, turn_max_index=_mark)
-        finally:
-            conn.close()
+        answer = _record_read.session_turns(
+            conn, org_id=org_id, graph_id=tenant,
+            session_id=session_id, turn_max_index=_mark)
         turns = tuple(getattr(answer, "turns", ()) or ())
         # ⛔ A ROW ABOVE THE SESSION'S LIVE ID-SPACE END IS RESIDUE — a shorter
         # re-capture whose record delete was refused. `_shortfall` reports that
@@ -57079,7 +57087,7 @@ def _relink_record_turn_texts(org_id: str, tenant: str, session_id: str,
                     "record did not answer for session %s (team=%s, kind=%s: "
                     "%s) — nothing to relink", session_id, org_id, kind,
                     reason)
-        return [turn.content for turn in turns]
+        return [(str(turn.turn_id), turn.content) for turn in turns]
     except Exception:
         _logger.warning(
             "record turn read for relink failed (session=%s, team=%s) — "

@@ -294,3 +294,39 @@ def test_split_store_session_links_from_both_stores(record_only_relink):
             f"turn and the record turn; linked={linked}")
     finally:
         _teardown(sdk, org)
+
+
+def test_record_text_supersedes_a_stale_graph_turn(record_only_relink):
+    """The record is the store of record (§9.1/D1): for a turn id BOTH stores
+    hold, the record's text wins — the precedence
+    ``record_read.merge_turn_payloads`` applies, and what the serving read door
+    serves.
+
+    The shape: a session captured before arming keeps its graph turn Point
+    ``s-rec-only_t0``, and a same-length re-capture on the armed lane wrote the
+    record without rewriting the graph (the record-first capture skips the
+    graph turn batch, and the sweep only deletes ids at or beyond the window's
+    end). The graph row's text is therefore STALE.
+
+    Mutation that reddens this: concatenating the two stores' texts with no
+    per-id merge — the stale graph turn's Object (test/repo#42) then links
+    beside the record's (test/repo#77)."""
+    org, state = record_only_relink
+    state["mark"] = 0
+    state["text"] = "[user] ship github.com/test/repo/issues/77 today"
+    sdk, proj = _record_only_session(
+        org, mark=0,
+        graph_turn0="[user] ship github.com/test/repo/issues/42 today")
+    try:
+        sdk._create_object("test/repo#77", objectKind="pm:issue")
+
+        ha._relink_sessions_after_index(org)
+
+        linked = sorted(row[0] for row in proj.g.ro_query(
+            "MATCH (s:Session {id: 's-rec-only'})-[:aboutObject]->(o:Object) "
+            "RETURN o.name").result_set)
+        assert linked == ["test/repo#77"], (
+            "the record's text for a shared turn id supersedes the stale graph "
+            f"turn (test/repo#42); linked={linked}")
+    finally:
+        _teardown(sdk, org)
