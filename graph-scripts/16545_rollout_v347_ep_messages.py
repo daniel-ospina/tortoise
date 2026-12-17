@@ -23,12 +23,12 @@ This rollout script performs the clean two-step cutover per graph:
   1. ``ep.invalidate_messages()`` — drops ``msg_alpha``, ``msg_beta``,
      ``back_msg_alpha``, ``back_msg_beta`` on all ``IMPL|NAND`` edges AND
      journals ``EdgeMessagesCleared("all")`` so journal rebuild stays in parity.
-  2. ``sdk.dream(mode="full", warm_start=False, require_calibration=False)`` —
+  2. ``sdk._dream(mode="full", warm_start=False, require_calibration=False)`` —
      recomputes whole-graph v3.47 Tilted-Beta beliefs from scratch from the
      durable baselines and operators, stamping ``lastDreamedAt`` and clearing
-     stale dirty roots. If a large graph exceeds the per-chunk operator cap
-     (``coverage < 1.0``), bounded cold ``stale-first`` passes continue until
-     coverage reaches ``1.0`` (or fail closed if convergence stalls).
+     stale dirty roots. ``mode="full"`` is complete-in-one-pass by contract
+     (it batches all live operators up to the 200,000-operator cap and returns
+     ``converged_all=False`` if truncated or any batch fails to converge).
 
 Safety & idempotency
 --------------------
@@ -147,7 +147,6 @@ def rollout_v347_ep_messages(
     dry_run: bool = True,
     max_hops: int = 2,
     budget: int | None = None,
-    max_followup_windows: int = 50,
 ) -> dict[str, Any]:
     """Clear pre-v3.47 persisted edge messages and run a cold full dream pass.
 
@@ -175,6 +174,12 @@ def rollout_v347_ep_messages(
     cleared_edges = int(ep.invalidate_messages())
 
     # Step 2: Whole-graph cold dream pass from durable baselines + operators.
+    # mode="full" is complete-in-one-pass by contract (batches all live
+    # operators and returns converged_all=False if truncated at the DoS cap or
+    # if any batch fails to converge). Note that ``coverage`` may legitimately
+    # be < 1.0 when a graph contains mitigation/terminal/passive claims counted
+    # in the reachable denominator, so ``converged_all`` (not ``coverage``) is
+    # the completion verdict.
     dream_result = sdk._dream(
         mode="full",
         max_hops=max_hops,
@@ -183,35 +188,6 @@ def rollout_v347_ep_messages(
         require_calibration=False,
     )
     converged = bool(dream_result.get("converged_all", False))
-
-    # Step 3: If a large graph hit the per-chunk operator cap during full mode
-    # (coverage < 1.0 despite converging and affecting reachable claims), drain
-    # remaining stale windows cold. Fail closed if the follow-up cap is hit.
-    followup_passes = 0
-    if (
-        converged
-        and int(dream_result.get("total_affected", 0) or 0) > 0
-        and float(dream_result.get("coverage", 1.0) or 0.0) < 1.0
-    ):
-        drained = False
-        for _ in range(max_followup_windows):
-            win = sdk._dream(
-                mode="stale-first",
-                max_hops=max_hops,
-                budget=budget,
-                warm_start=False,
-                require_calibration=False,
-            )
-            followup_passes += 1
-            if not win.get("converged", False):
-                converged = False
-                break
-            affected = win.get("affected_claims") or []
-            if not affected or float(win.get("coverage", 0.0) or 0.0) >= 1.0:
-                drained = True
-                break
-        if converged and not drained:
-            converged = False
 
     after = inspect_ep_messages(proj)
     if after["dual_positive_edges"] > 0 or after["negative_slot_edges"] > 0:
@@ -223,7 +199,7 @@ def rollout_v347_ep_messages(
         "before": before,
         "cleared_edges": cleared_edges,
         "dream": dream_result,
-        "followup_passes": followup_passes,
+        "followup_passes": 0,
         "after": after,
         "converged": converged,
     }

@@ -260,3 +260,27 @@ def test_iter_orgs_unpacks_query_all_tuple_and_checks_complete(monkeypatch):
     monkeypatch.setattr(sc, "get_control_plane", lambda: _FakeCP(False))
     with pytest.raises(RuntimeError, match="incomplete"):
         mod._iter_org_graphs()
+
+
+def test_rollout_succeeds_when_full_dream_converges_with_partial_coverage(tmp_path: Path):
+    """Graphs with mitigation/passive claims naturally report coverage < 1.0
+    even after mode='full' converges across 100% of live operators; rollout
+    must trust converged_all rather than spinning stale-first loops."""
+    mod = _load_script()
+    sdk = _make_sdk(tmp_path, "partial_cov")
+    try:
+        ids = _build_two_component_graph(sdk)
+        # Attach a modulator/mitigation point via the SDK so reachable claims > affected claims.
+        sdk._mitigate_operator(
+            ids["op1"],
+            "modulator context",
+            charge="decrease",
+            magnitude="slight",
+        )
+        report = mod.rollout_v347_ep_messages(sdk, dry_run=False)
+        assert report["converged"] is True
+        assert report["followup_passes"] == 0
+        assert report["after"]["dual_positive_edges"] == 0
+        assert report["after"]["negative_slot_edges"] == 0
+    finally:
+        sdk.close()
