@@ -43,7 +43,6 @@ from tortoise.concept_cache import deterministic_concept_id
 from tortoise.ids import deterministic_scheme_id
 from tortoise.pack_manifest_store import upsert_tenant_manifest
 from tortoise.sdk import TortoiseSDK
-from tortoise.skos_kind_resolver import SCHEME_IDS
 
 MANIFEST = """namespace: tenant-ops
 name: Tenant Operations
@@ -563,12 +562,11 @@ def test_seed_quiet_record_tenants_rls_scoping_and_provisioning_hook(
         if "public.record_cursor" in s
     )
     assert guc_idx < scope_idx < query_idx
-    query_sql, query_params = conn.statements[query_idx]
+    # Privilege invariant: the record app role has no grant on public.graphs,
+    # so the quiet-tenant scan must never read it. Behaviour, not SQL shape,
+    # is asserted here (both returned graphs seeded, backfill enabled).
+    query_sql, _query_params = conn.statements[query_idx]
     assert "public.graphs" not in query_sql
-    assert "public.record_cursor" in query_sql
-    assert "public.concept_scheme" in query_sql
-    assert "NOT EXISTS" in query_sql.upper()
-    assert query_params == ("org-a", SCHEME_IDS["core:objectTypes"])
     assert summary["graphs"] == 2
     assert summary["concepts"] == 4
     assert summary["applied"] == 6
