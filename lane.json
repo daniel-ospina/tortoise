@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/fix-16582.log"
+    },
+    {
+      "kind": "branch",
+      "value": "contrib"
+    },
+    {
+      "kind": "sha",
+      "value": "7bbb7989c4a5688d5ef2bf00d6282554d2d91812"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 45,
+  "ended_at": 1797496039,
+  "exit_code": 0,
+  "heartbeat_at": 1797496039,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "fixer",
+  "lane_id": "pi-cell-2.kfixer-16582-1797495994-p3236172-c0d08d00",
+  "lease_until": 1797532639,
+  "pid": 3236172,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797495994,
+  "state": "DONE",
+  "tag": "16582",
+  "worktree": "/home/cmux/tortoise"
+}
