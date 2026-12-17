@@ -4252,9 +4252,9 @@ def _session_binding_pins(
 
     delivery_pins: dict[str, Mapping[str, Any]] = {}
     latest: dict[str, dict[str, Any]] = {}
-    unpositioned_digests: dict[str, dict[str, str]] = {}
     refused_seqs: set[int] = set()
     unpositioned_applied: set[str] = set()
+    has_binding_latest: set[str] = set()
 
     def _prefer_pin(
         existing: Mapping[str, Any] | None, candidate: Mapping[str, Any],
@@ -4279,9 +4279,12 @@ def _session_binding_pins(
     try:
         rows = _rows(
             cur,
+            # No timestamp column exists; insertion order (xmin, then ctid
+            # within one transaction) is the delivery-order evidence, so a
+            # later unpositioned/numbered fold determines the restored digest.
             "SELECT edit_key, digest, session_id, kind, seq, applied "
             "FROM public.session_delivery_binding WHERE org_id = %s AND graph_id = %s "
-            "ORDER BY edit_key",
+            "ORDER BY xmin::text::bigint, ctid",
             (org_id, graph_id),
         )
     except Exception as exc:  # noqa: BLE001, RUF100
@@ -4318,12 +4321,11 @@ def _session_binding_pins(
         # An allocated delivery also writes a seq-NULL receipt row
         # (``edit_key == digest``) beside its positioned copy; only a genuine
         # unpositioned delivery has no positioned binding for that digest.
-        if (applied and seq is None and row.get("edit_key") == row["digest"]
-                and row["digest"] not in positioned_digests):
+        is_unpositioned_main = (
+            applied and seq is None and row.get("edit_key") == row["digest"]
+            and row["digest"] not in positioned_digests)
+        if is_unpositioned_main:
             unpositioned_applied.add(sid)
-            kind_val = row.get("kind")
-            if isinstance(kind_val, str):
-                unpositioned_digests.setdefault(sid, {})[kind_val] = row["digest"]
         for token_digest in session_delivery_binding_tokens(row["digest"]):
             token = "skos:SessionDelivery:" + token_digest
             candidate = {
@@ -4336,11 +4338,14 @@ def _session_binding_pins(
             }
             delivery_pins[token] = _prefer_pin(
                 delivery_pins.get(token), candidate)
-        if applied and seq is not None and is_main_positioned:
-            seq = int(seq)
-            if sid not in latest or seq >= latest[sid]["seq"]:
-                latest[sid] = {"seq": seq, "digest": row["digest"],
-                               "kind": row.get("kind")}
+        if applied and (is_main_positioned or is_unpositioned_main):
+            latest[sid] = {
+                "seq": int(seq) if seq is not None else None,
+                "digest": row["digest"],
+                "kind": row.get("kind"),
+                "positioned": seq is not None,
+            }
+            has_binding_latest.add(sid)
     history = _rows(
         cur,
         "SELECT seq, event_type, recorded_at, payload FROM public.journal_event "
@@ -4401,11 +4406,12 @@ def _session_binding_pins(
                 "journal_only": journal_only,
             }
             delivery_pins[token] = _prefer_pin(delivery_pins.get(token), candidate)
-        if seq is not None and (sid not in latest or int(seq) > latest[sid]["seq"]):
-            hist_digest = identity.digest
-            if seq is not None:
-                hist_digest = main_digests.get((sid, int(seq)), hist_digest)
-            latest[sid] = {"seq": int(seq), "digest": hist_digest, "kind": kind}
+        if (seq is not None and sid not in has_binding_latest
+                and (sid not in latest
+                     or int(seq) > int(latest[sid].get("seq") or 0))):
+            hist_digest = main_digests.get((sid, int(seq)), identity.digest)
+            latest[sid] = {"seq": int(seq), "digest": hist_digest,
+                           "kind": kind, "positioned": True}
     states: dict[str, Mapping[str, Any]] = {}
     for sid in set(latest) | set(unpositioned_applied) | present_sessions:
         info = latest.get(sid, {})
@@ -4417,17 +4423,12 @@ def _session_binding_pins(
         }
         if info.get("seq") is not None:
             props["seq"] = int(info["seq"]) - 1
-        digest_val = info.get("digest")
+        if info.get("digest"):
+            props["digest"] = info["digest"]
+        if info:
+            props["positioned"] = bool(info.get("positioned"))
         if sid in unpositioned_applied:
-            by_kind = unpositioned_digests.get(sid, {})
-            digest_val = by_kind.get(state_kind) or digest_val
-        if digest_val:
-            props["digest"] = digest_val
-        if sid in unpositioned_applied:
-            props["positioned"] = False
             props["unpositioned_seen"] = True
-        elif info.get("seq") is not None:
-            props["positioned"] = True
         states[token] = props
     return tuple(delivery_pins.values()), tuple(states.values())
 

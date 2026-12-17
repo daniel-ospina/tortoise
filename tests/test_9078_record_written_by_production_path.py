@@ -4530,6 +4530,15 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
         assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
         apply([dict(rm)], start=31)
         assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
+        # Restore keeps the latest numbered delivery's digest, so an old
+        # unpositioned retry still cannot mutate the newer incarnation.
+        view = read_record_view(app, org_id=org, graph_id=graph)
+        pin = next(p for p in view.session_state_pins
+                   if p["key"] == "skos:SessionState:" + sid_m)
+        assert pin["digest"] == session_edit_identity(mm).digest, pin
+        proj.rebuild_from_record(view, confirm_destructive=True)
+        apply([um], position=False)
+        assert rows(sid_m) == ([[sid_m, 9]], [[sid_m, 9]])
 
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
