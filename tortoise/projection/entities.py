@@ -4747,14 +4747,25 @@ class _EntityHandlers:
             "RETURN d.key, d.seq, d.journal_only, d.applied",
             {"keys": ["skos:SessionDelivery:" + t for t in alias_tokens]},
         ).result_set
+        alias_key = None
+        if identified and identity.instant is not None and identity.journal_alias:
+            # A dated identified retry shares the timestamped journal alias;
+            # its own digest needs that alias as evidence in the upgrade window.
+            alias_key = "skos:SessionDelivery:" + identity.journal_alias
         marker_info = self._session_marker_info(
-            markers, precise_keys, identified,
-            alias_ok_key=(
-                "skos:SessionDelivery:" + identity.undated_alias
-                if identified and identity.instant is None else None))
+            markers, precise_keys, identified, alias_ok_key=alias_key)
         if any(not applied for _, applied in marker_info):
             return False, None
         if marker_info:
+            # A fresh identified incarnation may share the timestamped alias
+            # marker with the CURRENT positioned state (same payload+ts, new
+            # event_id): the record accepts it because the earlier journal row
+            # is bound. Stale alias markers (an earlier seq) stay refusal
+            # evidence in the upgrade window.
+            if (identified and state_seq is not None
+                    and state_kind == kind
+                    and all(ms == state_seq for ms, _ in marker_info)):
+                return True, None
             # A repeated delivery of the operation the session already
             # records is idempotent (and still runs its cleanup); a retry that
             # would switch state — revive a delete or remove a replacement —

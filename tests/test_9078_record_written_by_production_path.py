@@ -4679,7 +4679,21 @@ def test_session_unpositioned_and_identified_edge_cases(tenant, tmp_path):
             cur.execute("DELETE FROM public.session_delivery_binding "
                         "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
                         (*tenant, sid_y))
-        apply([y2], position=False)
+        from tortoise.source_identity import (
+            _session_delivery,
+            _SessionDelivery,
+        )
+        refused_y = _SessionDelivery(
+            tenant, session_edit_identity(y2).digest, session_id=sid_y,
+            kind="recorded", applied=False, persisted=True, projection=proj)
+        token_y = _session_delivery.set(refused_y)
+        try:
+            record_projection.replay([dict(y2)], app, org_id=org,
+                                     graph_id=graph, position=False)
+            app.commit()
+            proj.apply(dict(y2))
+        finally:
+            _session_delivery.reset(token_y)
         assert rows(sid_y) == ([], [])
 
         # An applied receipt is authoritative over stale unpositioned markers.
