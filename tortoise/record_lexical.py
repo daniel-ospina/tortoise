@@ -1176,6 +1176,21 @@ def text_search(
             )
             if hasattr(conn, "rollback"):
                 conn.rollback()
+            # ⛔ `rollback()` ends the read transaction, and with it the
+            # transaction-local `statement_timeout` and REPEATABLE READ
+            # snapshot `open_record` installed. Re-open through the ONE door
+            # so the slow direct fallback stays bounded and (when folded)
+            # still sees the fold's snapshot — reusing the stripped handle
+            # would run it unbounded outside the fold snapshot.
+            with contextlib.suppress(Exception):
+                conn.close()
+            if timeout_ms is None:
+                conn = open_record(record_dsn, **snapshot)
+            else:
+                conn = open_record(
+                    record_dsn, **snapshot,
+                    statement_timeout_ms=max(
+                        1, min(int(timeout_ms), RECORD_STATEMENT_TIMEOUT_MS)))
             cur = scope_connection(conn, scope.org_id)
             if folded:
                 folded_props.clear()

@@ -390,6 +390,7 @@ BEGIN
       )
     ORDER BY
         3 DESC,
+        coalesce(t.created_at, '') DESC,
         coalesce(coalesce(t.id, t.node_key), '') DESC
     LIMIT p_limit;
 END $$;

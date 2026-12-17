@@ -290,7 +290,8 @@ def test_16614_live_pg16_gin_index_restored_under_rls_and_tenant_isolated() -> N
     """Live Postgres proof under tortoise_record_app (NOBYPASSRLS):
     - All 5 RPCs carry prosecdef=true, search_path=pg_catalog, public, and strict ACLs.
     - RPC uses point_text_fts_15708 under tortoise_record_app across repeated calls.
-    - Exact result/score parity with direct SQL across all 6 served entity types.
+    - Exact result/score parity with direct SQL for the live-seeded `point` leg
+      (the static audit above covers all five RPC GIN expressions).
     - Cross-tenant isolation holds (org1 cannot see org2 even with org2's graph_id).
     - Missing or empty app.current_org_id fails closed with ERRCODE 42501.
     """
