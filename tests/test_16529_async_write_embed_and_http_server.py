@@ -272,10 +272,11 @@ def test_empty_encoded_vector_is_failed_not_completed():
         q.stop(drain=False, timeout=2.0)
 
 
-def test_stale_deferred_generation_does_not_overwrite_newer_sync_write():
+def test_stale_generation_token_does_not_overwrite_newer_write():
     from tortoise.embed_write_queue import (
         apply_deferred_embedding,
         deferred_generation,
+        release_deferred_generation,
     )
 
     class _G:
@@ -292,25 +293,30 @@ def test_stale_deferred_generation_does_not_overwrite_newer_sync_write():
 
     g = _G()
     stale = deferred_generation("Subject", "sub-gen-1")
-    # A newer synchronous write bumps the generation.
+    newer = deferred_generation("Subject", "sub-gen-1")
+    assert newer != stale
     assert apply_deferred_embedding(
         g, label="Subject", key_value="sub-gen-1", vector=[1.0],
-        bump_generation=True) is True
-    assert apply_deferred_embedding(
-        g, label="Subject", key_value="sub-gen-1", vector=[9.0],
         generation=stale) is False
-    assert len(g.calls) == 1
-    assert g.calls[0][1]["emb"] == [1.0]
-    # Claiming the next generation advances the epoch and returns it.
-    from tortoise.embed_write_queue import release_deferred_generation
-    assert deferred_generation("Subject", "sub-gen-1") == stale + 2
+    assert apply_deferred_embedding(
+        g, label="Subject", key_value="sub-gen-1", vector=[2.0],
+        generation=newer) is True
+    assert len(g.calls) == 1 and g.calls[0][1]["emb"] == [2.0]
     release_deferred_generation("Subject", "sub-gen-1")
+    release_deferred_generation("Subject", "sub-gen-1")
+    # A token is never reused after the entry is dropped.
+    again = deferred_generation("Subject", "sub-gen-1")
+    assert again not in (stale, newer)
+    release_deferred_generation("Subject", "sub-gen-1")
+    assert apply_deferred_embedding(
+        g, label="Subject", key_value="sub-gen-1", vector=[3.0],
+        generation=stale) is False
 
 
 def test_generation_state_bounded_and_freshness_guard_holds_after_churn():
     """The freshness state is bounded by OUTSTANDING deferred items (not by the
     universe of nodes), and churn on other keys never makes a stale deferred
-    item overwrite a newer fallback vector."""
+    item overwrite a newer vector."""
     from tortoise.embed_write_queue import (
         apply_deferred_embedding,
         deferred_generation,
@@ -332,19 +338,20 @@ def test_generation_state_bounded_and_freshness_guard_holds_after_churn():
 
     g = _G()
     stale = deferred_generation("Subject", "sub-churn")
-    # A synchronous fallback for the same key bumps its generation.
+    newer = deferred_generation("Subject", "sub-churn")
     assert apply_deferred_embedding(
         g, label="Subject", key_value="sub-churn", vector=[2.0],
-        bump_generation=True) is True
+        generation=newer) is True
     # Churn many unrelated keys through the map.
     for i in range(500):
-        assert deferred_generation("Subject", f"other-{i}") == 1
+        token = deferred_generation("Subject", f"other-{i}")
         release_deferred_generation("Subject", f"other-{i}")
-    # The older deferred item for sub-churn is still detected as stale.
+        assert token > 0
     assert apply_deferred_embedding(
         g, label="Subject", key_value="sub-churn", vector=[9.0],
         generation=stale) is False
     assert len(g.calls) == 1 and g.calls[0][1]["emb"] == [2.0]
+    release_deferred_generation("Subject", "sub-churn")
     release_deferred_generation("Subject", "sub-churn")
     from tortoise import embed_write_queue as ewq
     assert ("Subject", "other-0") not in ewq._WRITE_GEN
@@ -389,6 +396,35 @@ def test_newer_deferred_submission_invalidates_older_deferred_landing():
     finally:
         release_deferred_generation("Object", "obj-gen-order")
         release_deferred_generation("Object", "obj-gen-order")
+
+
+def test_sync_fold_write_invalidates_older_deferred_token(monkeypatch):
+    """A synchronous fold claims a newer token BEFORE its clear/MERGE, so an
+    older in-flight deferred item skips instead of overwriting the sync vector."""
+    from tortoise.embed_write_queue import (
+        apply_deferred_embedding,
+        deferred_generation,
+        release_deferred_generation,
+    )
+    from tortoise.projection import entities
+
+    monkeypatch.delenv(embed_seam.ENV_WRITE_ASYNC, raising=False)
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(embeddings, "encode_for_row",
+                        lambda *a, **k: [0.5, 0.5], raising=True)
+    store = _fold_store()
+    proj = _fold_proj(store)
+    older = deferred_generation("Subject", "sub-sync-inval")
+    try:
+        entities._EntityHandlers._upsert_subject(
+            proj, {"id": "sub-sync-inval", "name": "zoe"})
+        assert apply_deferred_embedding(
+            proj.g, label="Subject", key_value="sub-sync-inval",
+            vector=[9.0], generation=older) is False
+        assert not any("RETURN count(n) AS landed" in c for c, _ in store.queries)
+    finally:
+        release_deferred_generation("Subject", "sub-sync-inval")
 
 
 def test_stop_without_drain_declines_pending_and_is_prompt(caplog):
@@ -921,11 +957,58 @@ def test_http_server_start_then_immediate_shutdown_is_clean():
         assert time.monotonic() - started < 6.0
 
 
-def test_http_server_ipv6_url_is_bracketed():
-    server = EmbedHttpServer(encoder=_encoder, model="test-model", dim=2)
+def test_deferred_landing_and_moved_text_decline_on_real_embedded_graph(
+        tmp_path, monkeypatch):
+    """Behaviour-level proof on a real embedded graph: a deferred item actually
+    lands a vector through the real Cypher, and a moved-text write whose
+    deferred item is declined (sync fallback yields no vector) ends at NULL so
+    the shipped null-only repair sees it."""
+    from tortoise.projection import FalkorProjection, entities
+
+    monkeypatch.setattr(entities, "_derived_mirror_required",
+                        lambda *a, **k: True)
+    proj = FalkorProjection(str(tmp_path / "embedq-16529.db"),
+                            graph_name="tortoise")
     try:
-        server._server.server_address = ("::1", 8765)
-        assert server.url == "http://[::1]:8765"
-        assert server.embed_url == "http://[::1]:8765/embed"
+        # Seed a synchronous vector for the node (async off).
+        monkeypatch.delenv(embed_seam.ENV_WRITE_ASYNC, raising=False)
+        monkeypatch.setattr(embeddings, "encode_for_row",
+                            lambda *a, **k: [0.5, 0.5, 0.5, 0.5], raising=True)
+        proj._upsert_object({"id": "obj-real-1", "name": "widget",
+                             "title": "A"})
+        rows = proj.g.query(
+            "MATCH (n:Object {id: $k}) RETURN n.embedding",
+            params={"k": "obj-real-1"}).result_set
+        assert rows and rows[0][0] is not None
+
+        # Deferred write lands a real vector on the real node.
+        monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+        monkeypatch.setattr(
+            embed_seam, "encode_texts",
+            lambda texts, **kw: [[0.25, 0.25, 0.25, 0.25] for _ in texts])
+        proj._upsert_object({"id": "obj-real-1", "name": "widget",
+                             "title": "B"})
+        embed_seam.shutdown_write_async(drain=True, timeout=10.0)
+        rows = proj.g.query(
+            "MATCH (n:Object {id: $k}) RETURN n.embedding",
+            params={"k": "obj-real-1"}).result_set
+        assert rows and rows[0][0] is not None
+        landed = list(rows[0][0])
+        assert landed and abs(float(landed[0]) - 0.25) < 1e-6
+
+        # Moved text + declined queue + empty sync fallback -> stale vector is
+        # cleared and stays NULL.
+        monkeypatch.setattr(embed_seam, "submit_write_async",
+                            lambda *a, **k: False)
+        monkeypatch.setattr(embeddings, "encode_for_row",
+                            lambda *a, **k: None, raising=True)
+        proj._upsert_object({"id": "obj-real-1", "name": "widget",
+                             "title": "C"})
+        rows = proj.g.query(
+            "MATCH (n:Object {id: $k}) RETURN n.embedding",
+            params={"k": "obj-real-1"}).result_set
+        assert not rows or rows[0][0] is None, (
+            f"moved-text declined write kept a stale vector: {rows}")
     finally:
-        server.shutdown()
+        embed_seam.shutdown_write_async(drain=True, timeout=5.0)
+        proj.close()

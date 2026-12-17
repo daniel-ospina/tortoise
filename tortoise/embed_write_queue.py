@@ -43,6 +43,7 @@ import collections
 import contextlib
 import contextvars
 import dataclasses
+import itertools
 import logging
 import os
 import threading
@@ -88,10 +89,12 @@ def _fresh_key_locks() -> list[threading.Lock]:
 def _reset_locks_after_fork() -> None:
     """Replace inherited module locks in a forked child (may be held elsewhere)."""
     global _REPAIR_HINT_LOCK, _FORK_LOCK, _WRITE_GEN_LOCK, _KEY_LOCKS
+    global _GEN_SEQ
     _REPAIR_HINT_LOCK = threading.Lock()
     _FORK_LOCK = threading.Lock()
     _WRITE_GEN_LOCK = threading.Lock()
     _KEY_LOCKS = _fresh_key_locks()
+    _GEN_SEQ = itertools.count(1)
     _WRITE_GEN.clear()
 
 
@@ -101,6 +104,10 @@ if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
 _WRITE_GEN_LOCK = threading.Lock()
 _WRITE_GEN: dict[tuple[str, str], list[int]] = {}
 _KEY_LOCKS: list[threading.Lock] = _fresh_key_locks()
+#: Globally unique write tokens (never reused when an entry is dropped):
+#: deleting an entry at zero refs must not let a later claim alias an older
+#: token and be mistaken for the newest write.
+_GEN_SEQ = itertools.count(1)
 
 
 def _key_lock(key: tuple[str, str]) -> threading.Lock:
@@ -108,26 +115,29 @@ def _key_lock(key: tuple[str, str]) -> threading.Lock:
 
 
 def deferred_generation(label: str, key_value: str) -> int:
-    """Claim the NEXT write generation for one node (call before submitting).
+    """Claim the next write token for one node (call BEFORE clear/MERGE).
 
-    Advances the per-key epoch on every claim, so a NEWER deferred submission
-    invalidates any older in-flight deferred landing: two accepted writes to the
-    same node cannot both match the epoch, and the older one skips instead of
-    overwriting the newer write's text/vector with a stale vector.
+    The token is globally unique and becomes this key's latest token under the
+    SAME per-key lock :func:`apply_deferred_embedding` holds across its
+    check+write, so a newer write's claim serializes against an older landing:
+    the older landing sees a mismatched token and skips instead of overwriting
+    the newer write with a stale vector. Callers must claim BEFORE their
+    clear/MERGE (not after) so an older landing cannot slip between the two.
 
     Takes one reference on the key's entry; the matching
-    :func:`release_deferred_generation` MUST run when the item lands or is
-    declined, or the entry would outlive its item.
+    :func:`release_deferred_generation` MUST run when the item lands, is
+    declined, or the synchronous write completes, or the entry would outlive it.
     """
     key = (label, key_value)
-    with _WRITE_GEN_LOCK:
+    with _key_lock(key), _WRITE_GEN_LOCK:
         entry = _WRITE_GEN.get(key)
         if entry is None:
             entry = [0, 0]
             _WRITE_GEN[key] = entry
-        entry[0] += 1
+        token = next(_GEN_SEQ)
+        entry[0] = token
         entry[1] += 1
-        return entry[0]
+        return token
 
 
 def release_deferred_generation(label: str, key_value: str) -> None:
@@ -568,7 +578,6 @@ def _drain_at_exit(instance: WriteEmbedQueue) -> None:
 def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
                              vector: Sequence[float],
                              generation: int | None = None,
-                             bump_generation: bool = False,
                              scope_reason: str | None = None) -> bool:
     """Write a deferred derived vector onto a ``:Subject`` or ``:Object`` node.
 
@@ -583,15 +592,13 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
     ContextVar the §17.1 handle guard reads is thread-local, so a deferred write
     declares its own lane rather than arriving unauthorized at ``proj.g``.
 
-    FRESHNESS: ``generation`` is the value :func:`deferred_generation` returned
-    when the item was submitted; that call ADVANCES the per-key epoch, so a
-    newer deferred submission (and a queue-declined synchronous FALLBACK write,
-    which bumps with ``bump_generation=True``) makes an older item observe a
-    mismatch and SKIP the overwrite (returns False) instead of clobbering the
-    newer vector. Other writers (another process, or an in-process
-    synchronous fold outside the deferred path) do not bump this process-local
-    counter — the guard covers deferred-vs-deferred and deferred-vs-fallback
-    ordering, not cross-process writes. Returns True when the write ran.
+    FRESHNESS: ``generation`` is the unique token :func:`deferred_generation`
+    returned when this write was claimed (BEFORE its clear/MERGE). The claim
+    replaced the key's latest token under the same per-key lock held here across
+    the check+write, so any newer write (deferred or synchronous, which both
+    claim a token) makes an older landing observe a mismatch and SKIP the
+    overwrite (returns False). The guard is process-local; cross-process writes
+    are not ordered by it. Returns True when the write ran.
     """
     if not vector or not list(vector):
         raise ValueError(
@@ -629,11 +636,11 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
             f"Subject/Object are declared (#16529)")
     params: dict[str, Any] = {"key": key_value, "emb": emb}
     with _key_lock(key):
-        if generation is not None and not bump_generation:
+        if generation is not None:
             with _WRITE_GEN_LOCK:
                 entry = _WRITE_GEN.get(key)
-                current = entry[0] if entry is not None else 0
-            if generation != current:
+                current = entry[0] if entry is not None else None
+            if current is None or generation != current:
                 return False
         with _live_write_scope(scope_reason or "embed-write-queue"):
             result = _embedding_door(store, cypher, params)
@@ -648,12 +655,4 @@ def apply_deferred_embedding(store: Any, *, label: str, key_value: str,
             raise RuntimeError(
                 f"apply_deferred_embedding landed on 0 {label} node(s) for "
                 f"{key_value!r} — the deferred vector was NOT written (#16529)")
-        if bump_generation:
-            # Only an entry that already exists (an outstanding deferred item
-            # captured an older generation) needs the bump recorded; with no
-            # outstanding item, a future one captures the post-bump baseline.
-            with _WRITE_GEN_LOCK:
-                entry = _WRITE_GEN.get(key)
-                if entry is not None:
-                    entry[0] = entry[0] + 1
         return True

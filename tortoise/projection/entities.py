@@ -122,21 +122,26 @@ def _defer_derived_embedding_allowed(text: object) -> bool:
 
 def _submit_deferred_entity_embedding(
         proj: object, *, label: str, key_value: str, text: str,
-        width: int | None, label_kind: str) -> bool:
+        width: int | None, label_kind: str, generation: int) -> bool:
     """#16529: queue a derived entity vector AFTER the node's MERGE.
 
     Submits only after the node exists, so the deferred ``MATCH (n:Label ...)``
-    the worker runs finds it. The callback lands the vector through the
-    canonical writer under the caller's write scope, captures the node's write
-    GENERATION so a newer synchronous write is never clobbered, and RAISES on an
-    empty or width-dropped vector so the queue counts it as ``failed`` (with the
-    repair hint) instead of ``completed``. Returns ``True`` only when the queue
-    accepted the item (a ``False`` lets the fold fall back to a sync encode).
+    the worker runs finds it. ``generation`` is the write token the fold claimed
+    BEFORE its clear/MERGE (via :func:`deferred_generation`), so a newer write
+    makes this item skip at landing. The callback lands the vector through the
+    canonical writer under the caller's write scope, and RAISES on an empty or
+    width-dropped vector so the queue counts it as ``failed`` (with the repair
+    hint) instead of ``completed``.
+
+    Returns ``True`` only when the queue accepted the item (its callbacks then
+    own releasing the generation ref). On ``False`` the ref is KEPT: the fold's
+    synchronous fallback uses the same token and releases it. A submit-time
+    ``on_decline`` (queue full/stopped) also keeps the ref for that fallback; an
+    ACCEPTED item's later decline releases it.
     """
     from tortoise import embed_seam
     from tortoise.embed_write_queue import (
         apply_deferred_embedding,
-        deferred_generation,
         release_deferred_generation,
     )
     from tortoise.embeddings import _degrade_to_width
@@ -146,10 +151,11 @@ def _submit_deferred_entity_embedding(
     if graph is None:
         return False
     scope_reason = _CACHE_WRITE_AUTHORIZED.get() or "derived-entity-fold"
-    generation = deferred_generation(label, key_value)
-    # The generation ref is released exactly once: when the deferred landing
-    # runs, or when the queue declines the item (on_decline), whichever first.
+    # The generation ref is released exactly once: when the accepted deferred
+    # landing runs, or when an accepted item is later declined. A submit-time
+    # decline is answered by the fold's synchronous fallback, which owns it.
     released: list[bool] = [False]
+    state: dict[str, bool | None] = {"accepted": None}
 
     def _release_once() -> None:
         if released[0]:
@@ -174,20 +180,15 @@ def _submit_deferred_entity_embedding(
             _release_once()
 
     def _on_decline(_reason: str) -> None:
-        _release_once()
+        # A decline raised DURING submit is answered by the fold fallback; only
+        # an accepted item's later decline owns the release.
+        if state["accepted"] is True:
+            _release_once()
 
-    try:
-        accepted = embed_seam.submit_write_async(
-            [text], on_vectors=_on_vectors, on_decline=_on_decline,
-            label=label_kind)
-    except BaseException:
-        _release_once()
-        raise
-    if not accepted:
-        # `submit_write_async` returns False without calling `on_decline` when
-        # the lever turned off between the gate check and the submit — release
-        # the generation ref here so the bounded state cannot leak.
-        _release_once()
+    accepted = embed_seam.submit_write_async(
+        [text], on_vectors=_on_vectors, on_decline=_on_decline,
+        label=label_kind)
+    state["accepted"] = accepted
     return accepted
 
 
@@ -5930,7 +5931,9 @@ class _EntityHandlers:
         # node's vector is untouched (this issue deletes nothing).
         embedding = None
         _deferred_text: str | None = None
+        _encode_attempted = False
         if _derived_mirror_required("subject"):
+            _encode_attempted = True
             try:
                 # ⛔ THE SEAM (#13447), not `embeddings.encode_for_row` directly:
                 # `derived_embedding.encode` IS that call — same #5008 gate, same
@@ -6019,14 +6022,22 @@ class _EntityHandlers:
         # part of the identity to survive replay.
         merge_key = "id"
         merge_value = sid
+        _embed_generation: int | None = None
+        if _encode_attempted:
+            # Claim the write token BEFORE the clear/MERGE: any older deferred
+            # landing then sees a newer token and skips, and the claim and the
+            # landing's check+write are serialized on the same per-key lock.
+            from tortoise.embed_write_queue import deferred_generation
+
+            _embed_generation = deferred_generation("Subject", sid)
         clear_embedding(self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
                         {"key": merge_value}, embedding)
-        if _deferred_text is not None:
-            # #16529: the deferred encode is NOT a vector write yet — if this
-            # write moves the encoded text, clear the old vector now so a
+        if _encode_attempted:
+            # #16529/#13451: if this write moves the encoded text (or the encode
+            # declines/is deferred), clear the old vector now so a
             # failed/abandoned deferred item leaves the node at NULL (the
             # population the shipped repair reads) instead of holding a stale
-            # vector for the old text (#13451's false-PASS shape).
+            # vector for the old text.
             clear_stale_embedding(
                 self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
                 {"key": merge_value, "name": name}, embedding,
@@ -6120,6 +6131,7 @@ class _EntityHandlers:
                     "embedding": embedding},
         )
         if _deferred_text is not None:
+            _deferred_accepted = False
             try:
                 from tortoise import derived_embedding
                 from tortoise.embed_write_queue import (
@@ -6133,7 +6145,8 @@ class _EntityHandlers:
                         self, label="Subject", key_value=sid,
                         text=_deferred_text,
                         width=self.required_embedding_dim,
-                        label_kind="subject"):
+                        label_kind="subject",
+                        generation=_embed_generation):
                     # Queue declined (full/stopped): fall back to the synchronous
                     # encode now that the node exists — never leave it unembedded.
                     _vec = derived_embedding.encode(
@@ -6145,7 +6158,8 @@ class _EntityHandlers:
                     if _vec:
                         apply_deferred_embedding(
                             self.g, label="Subject", key_value=sid,
-                            vector=list(_vec), bump_generation=True,
+                            vector=list(_vec),
+                            generation=_embed_generation,
                             scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
                                           or "derived-entity-fold"))
                     else:
@@ -6153,6 +6167,8 @@ class _EntityHandlers:
                             "Subject",
                             "synchronous fallback encode produced no vector",
                             hint_key="sync_fallback_empty")
+                else:
+                    _deferred_accepted = True
             except Exception as exc:
                 logger.warning(
                     "#16529: async Subject embedding deferral failed for %s "
@@ -6165,6 +6181,22 @@ class _EntityHandlers:
                         "Subject",
                         f"synchronous fallback raised {type(exc).__name__}",
                         hint_key="sync_fallback_failed")
+            finally:
+                if not _deferred_accepted and _embed_generation is not None:
+                    with contextlib.suppress(Exception):
+                        from tortoise.embed_write_queue import (
+                            release_deferred_generation,
+                        )
+
+                        release_deferred_generation("Subject", sid)
+        elif _embed_generation is not None:
+            # A synchronous fold write claimed the token; once its MERGE is done
+            # its ref can be released (the entry survives while any older
+            # deferred item still holds a ref).
+            with contextlib.suppress(Exception):
+                from tortoise.embed_write_queue import release_deferred_generation
+
+                release_deferred_generation("Subject", sid)
         _subj_rows = getattr(_subj_res, "result_set", None) or ()
         _eff_sk_cid = _subj_rows[0][0] if _subj_rows and _subj_rows[0] else _sk_cid
         self._sync_entity_kind_concept_edges(
@@ -6231,7 +6263,9 @@ class _EntityHandlers:
         # vector, and the pre-REMOVE is emitted only for one that will be written).
         embedding = None
         _deferred_text_obj: str | None = None
+        _encode_attempted = False
         if _derived_mirror_required("object"):
+            _encode_attempted = True
             try:
                 # ⛔ THE SEAM (#13447) — see `_upsert_subject` for the scope and
                 # for why the record's identical encode is free rather than a
@@ -6298,10 +6332,15 @@ class _EntityHandlers:
         # #3590: the MERGE key is the id — ONE node per id, always.
         merge_key = "id"
         merge_value = oid
+        _embed_generation: int | None = None
+        if _encode_attempted:
+            from tortoise.embed_write_queue import deferred_generation
+
+            _embed_generation = deferred_generation("Object", oid)
         clear_embedding(self.g, f"(o:Object {{{merge_key}:$key}})", "o",
                         {"key": merge_value}, embedding)
-        if _deferred_text_obj is not None:
-            # #16529: the Object twin of the Subject deferred-move clear — a
+        if _encode_attempted:
+            # #16529/#13451: the Object twin of the Subject move-clear — a
             # re-write can move `title` (`o.title=coalesce($title, o.title)`),
             # so clear the old vector before the deferred item is queued.
             clear_stale_embedding(
@@ -6368,6 +6407,7 @@ class _EntityHandlers:
                     "embedding": embedding},
         )
         if _deferred_text_obj is not None:
+            _deferred_accepted = False
             try:
                 from tortoise import derived_embedding
                 from tortoise.embed_write_queue import (
@@ -6381,7 +6421,8 @@ class _EntityHandlers:
                         self, label="Object", key_value=oid,
                         text=_deferred_text_obj,
                         width=self.required_embedding_dim,
-                        label_kind="object"):
+                        label_kind="object",
+                        generation=_embed_generation):
                     _vec = derived_embedding.encode(
                         _deferred_text_obj, self.required_embedding_dim,
                         bounded=True)
@@ -6391,7 +6432,8 @@ class _EntityHandlers:
                     if _vec:
                         apply_deferred_embedding(
                             self.g, label="Object", key_value=oid,
-                            vector=list(_vec), bump_generation=True,
+                            vector=list(_vec),
+                            generation=_embed_generation,
                             scope_reason=(_CACHE_WRITE_AUTHORIZED.get()
                                           or "derived-entity-fold"))
                     else:
@@ -6399,6 +6441,8 @@ class _EntityHandlers:
                             "Object",
                             "synchronous fallback encode produced no vector",
                             hint_key="sync_fallback_empty")
+                else:
+                    _deferred_accepted = True
             except Exception as exc:
                 logger.warning(
                     "#16529: async Object embedding deferral failed for %s "
@@ -6411,6 +6455,19 @@ class _EntityHandlers:
                         "Object",
                         f"synchronous fallback raised {type(exc).__name__}",
                         hint_key="sync_fallback_failed")
+            finally:
+                if not _deferred_accepted and _embed_generation is not None:
+                    with contextlib.suppress(Exception):
+                        from tortoise.embed_write_queue import (
+                            release_deferred_generation,
+                        )
+
+                        release_deferred_generation("Object", oid)
+        elif _embed_generation is not None:
+            with contextlib.suppress(Exception):
+                from tortoise.embed_write_queue import release_deferred_generation
+
+                release_deferred_generation("Object", oid)
         _obj_rows = getattr(_obj_res, "result_set", None) or ()
         _eff_ok_cid = _obj_rows[0][0] if _obj_rows and _obj_rows[0] else _ok_cid
         self._sync_entity_kind_concept_edges(
