@@ -3166,3 +3166,127 @@ def test_consistency_skos_pending_untag_kept_with_pending_tag(tmp_path):
         _assert_parity("rebuild")
     finally:
         proj.close()
+
+
+def test_consistency_skos_promoted_only_snapshot_tags_feed_hints(tmp_path):
+    """#16580 re-review round 16: a tags-bearing PointPromoted snapshot with no
+    prior PointAdded is alive and its tag hint must feed the supersede/link
+    vocabulary in rebuild_all."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "promoted-only-snapshot")
+
+    det = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "foo")
+    survivor = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "fresh")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "PointPromoted", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement",
+            "status": "live", "tags": ["foo"]}},
+        {"type": "ConceptCreated", "id": survivor, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "fresh",
+         "pref_label": "Fresh", "origin": "runtime", "status": "live"},
+        {"type": "ConceptSuperseded", "id": det, "merged_into": survivor},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        row = proj.g.query(
+            "MATCH (c:Concept {id:$cid}) RETURN c.status",
+            params={"cid": det},
+        ).result_set
+        assert row and row[0][0] == "superseded", (label, row)
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
+            params={"cid": survivor},
+        ).result_set == [[1]], label
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()
+
+
+def test_consistency_skos_dead_point_snapshots_mint_no_phantom_concepts(tmp_path):
+    """#16580 re-review round 16: tag snapshots for Points that are dead via
+    unlabeled/nested deletes or PointsMerged mint no phantom Concepts in any
+    engine."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "dead-point-snapshots")
+
+    ghosts = [deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, f"dead{i}")
+              for i in (1, 2, 3)]
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement", "status": "live"}},
+        {"type": "PointAdded", "point": {
+            "id": "p2", "content": "b", "pointKind": "statement", "status": "live"}},
+        {"type": "PointAdded", "point": {
+            "id": "p3", "content": "c", "pointKind": "statement", "status": "live"}},
+        {"type": "EntityMutated", "op": "delete", "id": "p1"},
+        {"type": "EntityMutated", "point": {
+            "id": "p2", "op": "delete", "label": "Point"}},
+        {"type": "PointsMerged", "merge_ids": ["p3"]},
+        {"type": "PointRevised", "point": {
+            "id": "p1", "content": "a2", "pointKind": "statement",
+            "status": "live", "tags": ["dead1"]}},
+        {"type": "PointRevised", "point": {
+            "id": "p2", "content": "b2", "pointKind": "statement",
+            "status": "live", "tags": ["dead2"]}},
+        {"type": "PointRevised", "point": {
+            "id": "p3", "content": "c2", "pointKind": "statement",
+            "status": "live", "tags": ["dead3"]}},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        for cid in ghosts:
+            assert proj.g.query(
+                "MATCH (c:Concept {id:$cid}) RETURN count(*)",
+                params={"cid": cid},
+            ).result_set == [[0]], (label, cid)
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()

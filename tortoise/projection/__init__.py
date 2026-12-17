@@ -12821,12 +12821,29 @@ class FalkorProjection(
             if not isinstance(raw_ev, dict):
                 continue
             _raw_t = raw_ev.get("type")
-            if _raw_t == "EntityMutated" and raw_ev.get("op") == "delete":
-                _del_lbl = raw_ev.get("label")
-                _del_id = raw_ev.get("id")
-                if _del_lbl == "Point" and isinstance(_del_id, str):
-                    _alive_points.discard(_del_id)
-                continue
+            _raw_pt = raw_ev.get("point")
+            if (_raw_t in ("EntityMutated", "PointsMerged")
+                    or (isinstance(_raw_pt, dict)
+                        and _raw_pt.get("type") in (
+                            "EntityMutated", "PointsMerged"))):
+                _dev = self._norm(raw_ev)
+                _dt = _dev.get("type")
+                if _dt == "EntityMutated" and _dev.get("op") == "delete":
+                    _del_lbl = _dev.get("label")
+                    _del_id = _dev.get("id")
+                    _known_del_lbl = (
+                        _del_lbl if isinstance(_del_lbl, str)
+                        and _del_lbl in _CANONICAL_ENTITY_LABELS else None
+                    )
+                    if (isinstance(_del_id, str) and _del_id
+                            and _known_del_lbl in (None, "Point")):
+                        _alive_points.discard(_del_id)
+                    continue
+                if _dt == "PointsMerged":
+                    for _mid in _dev.get("merge_ids") or []:
+                        if isinstance(_mid, str) and _mid:
+                            _alive_points.discard(_mid)
+                    continue
             if _raw_t not in _hint_types:
                 pt = raw_ev.get("point")
                 if not isinstance(pt, dict) or pt.get("type") not in _hint_types:
@@ -13032,7 +13049,10 @@ class FalkorProjection(
                 pid = p.get("id") or ev.get("id")
                 if not isinstance(pid, str) or not pid:
                     continue
-                if t in ("PointAdded", "OperatorAdded"):
+                if t in (
+                    "PointAdded", "OperatorAdded",
+                    "PointPromoted", "OperatorPromoted",
+                ):
                     _alive_points.add(pid)
                 elif pid not in _alive_points:
                     # A tag snapshot for a Point that does not exist at this
