@@ -34,8 +34,14 @@ Consumers:
     transmission; that method (and its consent-first refusal) was deleted by
     #4282, so the primitive's own re-check is now the ONLY enforcement point
     on this path — kept so a future caller cannot bypass consent by calling it
-    directly. Two ENFORCEMENT points, one predicate — the verdict string comes
-    from ``capture_declined_reason`` below.
+    directly. The SDK's client-side session-CAPTURE lane
+    (``TortoiseSDK.ingest_knowledge(conversation=...)`` → the private
+    ``_capture_session``) is gated the same way (#8547): its public door refuses
+    FIRST and the primitive re-checks, because it runs where the host's switch
+    IS readable and egresses each turn to the configured BYOK extractor
+    provider (as well as writing the graph backend). Two ENFORCEMENT points
+    on each path, one predicate — the verdict string comes from
+    ``capture_declined_reason`` below.
 
 NOT gated by the client env var alone — the hosted MCP door carries its own
 consent signal, and this is NOT the complete list (the two Pi surfaces are
@@ -65,10 +71,9 @@ ungated too; every enumeration lives in the docs' seam lists, #3662 / #8547):
     test-only ``TORTOISE_INDEX_NO_NETWORK``, which forces metadata extraction off
     at the SDK boundary (``sdk.py`` honors it at both ``index_file`` and
     ``index_directory``).
-    All three seams can transmit, and this one egresses AMBIENTLY — with no user
-    action at all — so an absolute "no transcript leaves the machine" promise is
-    wrong for more than one surface, and only "on the consent-gated paths" is
-    true.
+    This seam egresses AMBIENTLY — with no user action at all — so an absolute
+    "no transcript leaves the machine" promise is wrong for more than one
+    surface, and only "on the consent-gated paths" is true.
 
 The truthy vocabulary is NOT declared here: it delegates to the tree's single
 declared contract, `tortoise/env_truthy.py` (#4097), so this module cannot drift

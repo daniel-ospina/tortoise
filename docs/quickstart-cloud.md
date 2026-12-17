@@ -172,6 +172,7 @@ Notes on other surfaces:
   stdio bridge sends that header automatically when `TORTOISE_CAPTURE=1` is set in its own
   environment — add `"TORTOISE_CAPTURE": "1"` to the `env` block of the bridge config above to
   opt in. Direct HTTP MCP clients must send the header in their connection config.
+- The client-side SDK capture lane `TortoiseSDK.ingest_knowledge(conversation=...)` requires the same `TORTOISE_CAPTURE=1` opt-in: it runs where your setting is readable and sends each turn to the configured extractor provider as well as writing the graph.
 - Installing the Pi capture extension (`tortoise install pi`) acts as an explicit opt-in for Pi session shutdown capture.
 - You can check your current capture consent state anytime with `tortoise doctor`.
 

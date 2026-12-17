@@ -602,32 +602,6 @@ def test_mcp_capture_gate_refuses_unbound_or_declined_and_clears_on_yes():
         assert mcp_capture_declined_reason() is None
 
 
-def test_sdk_capture_refuses_without_consent_before_any_provider_egress(
-        tmp_path, monkeypatch):
-    """#8547: the client-side capture body (reachable via the public
-    `ingest_knowledge(conversation=...)`) used to send each turn to the
-    configured BYOK extractor with no consent check. It must now refuse BEFORE
-    the extractor is built or any turn leaves the machine."""
-    import tortoise.sdk as sdk_mod
-    from tortoise.sdk import TortoiseSDK
-
-    extractor_calls: list[int] = []
-
-    def _must_not_build_extractor():
-        extractor_calls.append(1)
-        raise AssertionError("extractor built for an unconsented capture")
-
-    monkeypatch.setattr(sdk_mod, "_build_session_llm_extractor",
-                        _must_not_build_extractor)
-    sdk = TortoiseSDK(db_path=str(tmp_path / "unconsented.db"))
-    out = sdk._capture_session(
-        [{"role": "user", "content": "a secret the user never agreed to send"}])
-    assert out["ok"] is False, out
-    assert out["extracted"] == 0, out
-    assert CAPTURE_OPT_IN_ENV in out["errors"][0], out
-    assert extractor_calls == [], "provider extractor was built before consent"
-
-
 def test_mcp_bridge_forwards_host_consent_header(monkeypatch):
     """The stdio bridge IS the host seam: with `TORTOISE_CAPTURE=1` in its
     environment (user config) it carries the consent assertion on the wire;
@@ -646,3 +620,43 @@ def test_mcp_bridge_forwards_host_consent_header(monkeypatch):
     monkeypatch.setenv(CAPTURE_OPT_IN_ENV, "1")
     hdrs = _headers(conn, state, payload)
     assert hdrs.get(CAPTURE_CONSENT_HEADER) == "1", hdrs
+
+
+# ── #8547: the client-side SDK session CAPTURE lane is consent-gated ──────
+
+def test_sdk_capture_requires_consent_before_extraction_or_provider(tmp_path, monkeypatch):
+    """#8547: the surviving client-side SDK capture lane refuses unconsented.
+
+    `TortoiseSDK.ingest_knowledge(conversation=...)` -> private `_capture_session`
+    runs on the client, where `TORTOISE_CAPTURE` IS readable, and sends every
+    turn to the configured BYOK provider as well as writing the graph backend.
+    Both the public door and the primitive refuse BEFORE `_build_session_llm_
+    extractor`, so no provider call is spent; the consented control proves the
+    gate is not a blanket refusal."""
+    import tortoise.sdk as sdk_mod
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    conv = [{"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"}]
+    built: list = []
+    real_builder = sdk_mod._build_session_llm_extractor
+
+    def _spy():
+        built.append(1)
+        return real_builder()
+
+    monkeypatch.setattr(sdk_mod, "_build_session_llm_extractor", _spy)
+    sdk = TortoiseSDK(db_path=str(tmp_path / "capture.db"))
+
+    with pytest.raises(PermissionError) as excinfo:
+        sdk.ingest_knowledge(conversation=conv)
+    assert CAPTURE_OPT_IN_ENV in str(excinfo.value), excinfo.value
+    with pytest.raises(PermissionError):
+        sdk._capture_session(conv)
+    assert built == [], "an unconsented capture must not build the provider extractor"
+
+    monkeypatch.setenv(CAPTURE_OPT_IN_ENV, "1")
+    out = sdk.ingest_knowledge(conversation=conv, session_id="s-consent")
+    assert out["turns"] == 2
+    assert built, "consented capture must reach the extractor seam"
