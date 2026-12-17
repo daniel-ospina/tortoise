@@ -158,6 +158,16 @@ _NON_ALNUM = re.compile(r"[^\w]+", re.UNICODE)
 #: first token (#12047 round-4 finding 5).
 _LEADING_ARTICLE = re.compile(r"^(?:the|an|a)(?=[\s_])", re.IGNORECASE)
 
+#: Inter-word spelling separators that carry no distinct entity identity
+#: (spaces, underscores, hyphens/dashes between word characters). Trailing or
+#: leading symbols like ``C++``, ``C#``, ``A-``, ``.NET``, ``50%`` are NOT
+#: matched here, so destructive fold collisions stay distinct (#16607).
+_SPELLING_SEP = re.compile(r"(?<=\w)[\s_\-\u2013\u2014]+(?=\w)")
+#: Abbreviation periods (``Inc.``, ``Dr.``) and clause commas (``Acme, Inc.``)
+#: following a letter before whitespace or end-of-string (#16607).
+_SPELLING_SOFT_PUNCT = re.compile(r"(?<=[^\W\d_])[.,](?=\s|$)")
+_WHITESPACE = re.compile(r"\s+")
+
 
 class EntityScanUnavailable(RuntimeError):
     """The entity scan could not run — never reported as "no duplicates".
@@ -219,6 +229,49 @@ def normalize_entity_name(name: object) -> str:
     # Everything was punctuation. Keep a stable, non-empty key rather than a
     # value that would collide with every other punctuation-only name.
     return " ".join(t for t in re.split(r"\s+", folded.strip()) if t) or folded.strip()
+
+
+def _spelling_equivalence_key(name: object) -> str:
+    """Lossless spelling-variant key for disambiguating tied clusters (#16607).
+
+    Collapses only benign cross-tool spelling differences (NFKC, case, leading
+    article, whitespace, inter-word ``_``/``-``/dash separators, and trailing
+    abbreviation periods / clause commas like ``Acme, Inc.`` vs ``Acme Inc``)
+    while preserving identity-bearing punctuation (``C++`` vs ``C#`` vs ``C``,
+    ``.NET`` vs ``NET``, ``A+`` vs ``A-``, ``50%`` vs ``50``).
+    """
+    raw = "" if name is None else str(name)
+    s = unicodedata.normalize("NFKC", raw).casefold().strip()
+    stripped = _LEADING_ARTICLE.sub("", s, count=1)
+    if stripped != s:
+        s = stripped.lstrip(" \t\n\r_")
+    s = _SPELLING_SOFT_PUNCT.sub("", s)
+    s = _SPELLING_SEP.sub(" ", s)
+    return _WHITESPACE.sub(" ", s).strip()
+
+
+def _mutually_equivalent_spellings(a: dict, b: dict) -> bool:
+    """True when ``a`` and ``b`` are benign spelling variants of ONE entity (#16607).
+
+    Distinguishes a 3+ spelling cluster (``plan_doc`` / ``plan-doc`` /
+    ``the plan doc`` — where tied targets are themselves duplicates of one
+    entity) from genuinely competing entities (fuzzy/semantic rivals such as
+    ``Acme Hardware`` vs ``Acme Software``, destructive fold collisions like
+    ``C++`` vs ``C#``, conflicting declared kinds, or pairs a reviewer already
+    rejected).
+    """
+    if a["id"] == b["id"]:
+        return True
+    if a.get("label") != b.get("label"):
+        return False
+    if not a.get("folded") or a["folded"] != b.get("folded"):
+        return False
+    if a.get("kind") and b.get("kind") and a["kind"] != b["kind"]:
+        return False
+    if _pair_reviewed(a, b) or _pair_reviewed(b, a):
+        return False
+    key_a = _spelling_equivalence_key(a.get("name"))
+    return bool(key_a) and key_a == _spelling_equivalence_key(b.get("name"))
 
 
 def block_key(folded: str) -> str:
@@ -463,39 +516,15 @@ def entity_candidates(graph, *, limit: int | None = 50,
         #: (up to ~12: ``E``, ``B``, ``P``, one ``T`` per token, 8 ``S`` bands), and
         #: a pair's ROW is identical in every one of them — `fuzzy_sim`, `sem_sim`,
         #: `kind_mismatch` and the survivor/candidate assignment are pure functions
-        #: of the pair. So the row is unchanged; the SET of rows is not quite, and
-        #: the difference is deliberate: ``settled`` is per block, so a pair emitted
-        #: in one block no longer re-populates a later block's ``settled``, and a
-        #: candidate that is an exact twin of two carriers can surface as
-        #: ``ambiguous``/``tied_with`` where the old order hid it. That is
-        #: fail-CLOSED — ``approve_merge`` refuses an ``ambiguous`` row rather than
-        #: merging it. ⛔ The one arm that is NOT purely additive is the per-candidate
-        #: reduction below (``best``: ONE row per candidate, sorted by
-        #: ``-similarity``): when the extra blocks hand a candidate a
-        #: HIGHER-scoring survivor, that better pair displaces the one ``main``
-        #: offered instead of being emitted beside it, and the read surface
-        #: re-derives its own best from the rows it is given. So do not read this
-        #: key as a strict superset of ``main``'s PAIRS — it is a superset of the
-        #: blocks (nothing is blocked less), and its reduction shows a strictly
-        #: better match where it differs.
-        #: ⛔ AND ONE ARM CAN MAKE A ROW UNMERGEABLE, not merely undecided. The
-        #: ``settled`` skip below is PER BLOCK, so a pair one block suppressed is
-        #: re-compared in a later block that the union adds. With three or more
-        #: spellings of ONE entity (``plan_doc`` / ``plan-doc`` / ``the plan doc``,
-        #: all folding to ``plan doc``) the newest candidate can gain a second 1.0
-        #: row against a SIBLING DUPLICATE, become ``ambiguous``/``tied_with``, and
-        #: ``entity_pair_for`` then raises on it — so ``approve_merge`` can never
-        #: merge it, where ``main`` merged it cleanly, and the queue reports
-        #: "matches 2 survivors" when both survivors are the same entity. The
-        #: mechanism is determined by the code above (``settled`` is per block, and
-        #: the ``best`` reduction keys on the candidate), NOT by a rate quoted here:
-        #: a count that no committed artifact or test holds cannot be re-run, and
-        #: this one is the sole evidence for a decision to leave the scan alone.
-        #: It bites on populations that carry several spellings of ONE entity.
-        #: That is deliberate and it is the SAFE direction (#2730 §6.7: a false
-        #: merge is invisible, a false split is cheap), but it is a real loss of
-        #: mergeability on duplicate-heavy data, so it is stated rather than
-        #: implied by the word "fail-CLOSED".
+        #: of the pair. ``settled`` stays per block so a candidate that collides
+        #: with TWO genuinely distinct carriers (e.g. the ``E``-fold residual
+        #: ``C++`` / ``C#`` / ``C``) still sees both carriers across blocks and
+        #: surfaces as ``ambiguous`` / ``tied_with`` rather than silently merging
+        #: (#2730 §6.7). Meanwhile, the ``best`` reduction below collapses tied
+        #: survivors that are *mutually equivalent spelling variants* of ONE entity
+        #: (``plan_doc`` / ``plan-doc`` / ``the plan doc``) to their deterministic
+        #: canonical survivor (oldest ``createdAt``, then ``id``) so 3+ spelling
+        #: clusters no longer trigger permanent ``approve_merge`` lockout (#16607).
         #: ⛔ The dedupe is checked at the TOP of the pair loop, before the vector
         #: lookup, the length prune and ``similarity``: a dedupe placed after them
         #: skips only the append, and the repeated comparison it was added to avoid
@@ -621,20 +650,59 @@ def entity_candidates(graph, *, limit: int | None = 50,
         # One row per duplicate: a node with several plausible twins is reviewed
         # against its best match only, so a merge cannot silently fold two
         # different entities into one (the transitive-closure failure).
+        def _survivor_order(pair: dict) -> tuple[str, str]:
+            ent = by_id.get(pair["existing_id"])
+            return (str((ent or {}).get("createdAt") or ""), pair["existing_id"])
+
         grouped: dict[str, list[dict]] = {}
         for pair in pairs:
             grouped.setdefault(pair["candidate_id"], []).append(pair)
         best: dict[str, dict] = {}
         for cid, group in grouped.items():
-            group.sort(key=lambda p: (-p["similarity"], p["existing_id"]))
-            top = dict(group[0])
-            tied = [p["existing_id"] for p in group[1:]
-                    if abs(p["similarity"] - top["similarity"]) < 1e-9
-                    and p["existing_id"] != top["existing_id"]]
-            # A candidate with two equally-good survivors is NOT resolved here.
-            # The queue shows the tie so a reviewer sees it, and `approve_merge`
-            # refuses on it (route-then-refuse, #3590 R8) — the read surface must
-            # not pick a survivor on the reviewer's behalf.
+            group.sort(key=lambda p: (-p["similarity"], *_survivor_order(p)))
+            top_sim = group[0]["similarity"]
+            # Deduplicate top-scoring rows by survivor id while preserving
+            # deterministic canonical survivor order (oldest createdAt, then id).
+            tied_rows: list[dict] = []
+            seen_survivors: set[str] = set()
+            for p in group:
+                if abs(p["similarity"] - top_sim) >= 1e-9:
+                    break
+                sid = p["existing_id"]
+                if sid in seen_survivors:
+                    continue
+                seen_survivors.add(sid)
+                tied_rows.append(p)
+
+            # Collapse tied survivors that are mutually equivalent spelling
+            # variants of ONE entity (#16607) onto their canonical survivor
+            # (oldest createdAt, then id), while preserving `ambiguous` /
+            # `tied_with` whenever two tied survivors are genuinely distinct
+            # entities (fuzzy/semantic rivals, destructive fold collisions such
+            # as C++/C#/C, conflicting declared kinds, or rejected pairs).
+            clusters: list[list[dict]] = []
+            for p in tied_rows:
+                p_ent = by_id.get(p["existing_id"])
+                placed = False
+                if p_ent is not None:
+                    for cluster in clusters:
+                        if all(
+                            (m_ent := by_id.get(m["existing_id"])) is not None
+                            and _mutually_equivalent_spellings(p_ent, m_ent)
+                            for m in cluster
+                        ):
+                            cluster.append(p)
+                            placed = True
+                            break
+                if not placed:
+                    clusters.append([p])
+
+            top = dict(clusters[0][0])
+            tied = [c[0]["existing_id"] for c in clusters[1:]]
+            # A candidate with two genuinely distinct equally-good survivors is
+            # NOT resolved here. The queue shows the tie so a reviewer sees it,
+            # and `approve_merge` refuses on it (route-then-refuse, #3590 R8) —
+            # the read surface must not pick a survivor on the reviewer's behalf.
             top["ambiguous"] = bool(tied)
             if tied:
                 top["tied_with"] = tied

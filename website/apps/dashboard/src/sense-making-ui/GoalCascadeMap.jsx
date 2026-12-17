@@ -4,6 +4,7 @@ import { isEpistemicEdge, isMitigableEdge } from './SpatialEdges.jsx'
 import {
   computeLineage,
   layoutGoalCascade,
+  layoutGoalsOverview,
 } from './layoutEngine.js'
 import {
   confidenceBadgeForNode,
@@ -66,11 +67,14 @@ function cardToneClass(node, isRelated = false) {
 
 export function GoalCascadeMap({
   cascade = null,
+  overview = null,
+  totalGoalCount = 0,
   canWrite = true,
   feeds = null,
   externalInspector = null,
   pickMode = null,
   onZoom = null,
+  onShowAllGoals = null,
   onOpenDecision = null,
   onOpenHistory = null,
   onOpenConnect = null,
@@ -105,13 +109,27 @@ export function GoalCascadeMap({
 
   const root = cascade?.root || null
   const rootId = root?.id || ''
+  const isOverview = Boolean(overview && (!cascade || !root))
+  const overviewKey = isOverview ? 'overview' : rootId
 
   useEffect(() => {
     setInspectorTarget(null)
     setEditingId(null)
     setTargetFormOpen(false)
     setConfirmRetractId(null)
-  }, [rootId])
+  }, [overviewKey])
+  const overviewGoals = useMemo(
+    () => (Array.isArray(overview?.goals) ? overview.goals : []),
+    [overview?.goals],
+  )
+  const overviewEdges = useMemo(
+    () => (Array.isArray(overview?.edges) ? overview.edges : []),
+    [overview?.edges],
+  )
+  const visibleOverviewGoals = useMemo(
+    () => overviewGoals.filter((g) => showDrafts || (!g.is_draft && g.status !== 'draft')),
+    [overviewGoals, showDrafts],
+  )
   const parentContexts = Array.isArray(cascade?.parent_contexts) ? cascade.parent_contexts : []
   const indicators = Array.isArray(cascade?.indicators) ? cascade.indicators : []
   const orphanTargets = Array.isArray(cascade?.targets) ? cascade.targets : []
@@ -128,20 +146,27 @@ export function GoalCascadeMap({
 
   const keepNodeId = inspectorTarget?.type === 'node' ? inspectorTarget.id : null
   const layout = useMemo(
-    () =>
-      layoutGoalCascade({
-        root,
-        nodes: visibleRawNodes,
-        edges: rawEdges,
-        relatedNeighbors,
-        showRelated,
-        collapsedIds,
-        expandedFoldGroups,
-        keepId: keepNodeId,
-        zoomMode,
-        indicators,
-      }),
-    [root, visibleRawNodes, rawEdges, relatedNeighbors, showRelated, collapsedIds, expandedFoldGroups, keepNodeId, zoomMode, indicators],
+    () => (
+      isOverview
+        ? layoutGoalsOverview({
+            goals: visibleOverviewGoals,
+            edges: overviewEdges,
+            zoomMode,
+          })
+        : layoutGoalCascade({
+            root,
+            nodes: visibleRawNodes,
+            edges: rawEdges,
+            relatedNeighbors,
+            showRelated,
+            collapsedIds,
+            expandedFoldGroups,
+            keepId: keepNodeId,
+            zoomMode,
+            indicators,
+          })
+    ),
+    [isOverview, visibleOverviewGoals, overviewEdges, root, visibleRawNodes, rawEdges, relatedNeighbors, showRelated, collapsedIds, expandedFoldGroups, keepNodeId, zoomMode, indicators],
   )
 
   const focusLineage = useMemo(() => {
@@ -158,7 +183,7 @@ export function GoalCascadeMap({
     return null
   }, [pickMode?.active, hoveredNodeId, inspectorTarget, layout.edges])
 
-  if (!cascade || !root) {
+  if (!isOverview && (!cascade || !root)) {
     return (
       <div className="sm-root">
         <p className="sm-dim">Select a goal to view its cascade map.</p>
@@ -166,10 +191,17 @@ export function GoalCascadeMap({
     )
   }
 
-  const allNodesById = new Map([[root.id, { ...root, isRoot: true }]])
-  for (const n of rawNodes) allNodesById.set(n.id, n)
-  for (const rel of relatedNeighbors) {
-    if (!allNodesById.has(rel.id)) allNodesById.set(rel.id, { ...rel, isRelated: true })
+  const allNodesById = new Map()
+  if (isOverview) {
+    for (const g of overviewGoals) {
+      if (g?.id) allNodesById.set(g.id, { ...g, isOverviewGoal: true })
+    }
+  } else if (root) {
+    allNodesById.set(root.id, { ...root, isRoot: true })
+    for (const n of rawNodes) allNodesById.set(n.id, n)
+    for (const rel of relatedNeighbors) {
+      if (!allNodesById.has(rel.id)) allNodesById.set(rel.id, { ...rel, isRelated: true })
+    }
   }
 
   const connectedFeeds = Array.isArray(feeds?.connected) ? feeds.connected : []
@@ -272,7 +304,7 @@ export function GoalCascadeMap({
   const hasFocusDimming = Boolean(focusLineage && focusLineage.nodeIds.size > 0)
 
   function renderSpatialNode(node) {
-    const isRoot = Boolean(node.isRoot)
+    const isRoot = Boolean(!isOverview && node.isRoot)
     const isRelated = Boolean(node.isRelated)
     const st = statusBadgeForNode(node)
     const ms =
@@ -280,7 +312,7 @@ export function GoalCascadeMap({
         ? measurementBadgeForNode({
             ...node,
             measurement_status: isRoot
-              ? cascade.measurement_status || node.measurement_status
+              ? cascade?.measurement_status || node.measurement_status
               : node.measurement_status,
           })
         : null
@@ -457,7 +489,7 @@ export function GoalCascadeMap({
   }
 
   function renderNodeInspector(node) {
-    const isRoot = node.id === root.id
+    const isRoot = Boolean(!isOverview && root && node.id === root.id)
     const st = statusBadgeForNode(node)
     const cf = confidenceBadgeForNode(node)
     const ms =
@@ -465,7 +497,7 @@ export function GoalCascadeMap({
         ? measurementBadgeForNode({
             ...node,
             measurement_status: isRoot
-              ? cascade.measurement_status || node.measurement_status
+              ? cascade?.measurement_status || node.measurement_status
               : node.measurement_status,
           })
         : null
@@ -523,7 +555,7 @@ export function GoalCascadeMap({
         </div>
 
         <div className="sm-pill-group">
-          {canWrite && node.isRelated && typeof onOpenConnect === 'function' && (
+          {canWrite && node.isRelated && root && typeof onOpenConnect === 'function' && (
             <button
               type="button"
               className="sm-btn primary"
@@ -750,7 +782,7 @@ export function GoalCascadeMap({
     const isRelated = Boolean(edge.isRelated || edge.predicate === 'related')
     const mitigations = Array.isArray(edge.mitigations) ? edge.mitigations : []
     const canAdjust = canWrite && isEpistemicEdge(edge) && isMitigableEdge(edge) && typeof onMitigateEdge === 'function'
-    const relTarget = toNode?.id === root.id ? fromNode : toNode
+    const relTarget = toNode?.id === rootId ? fromNode : toNode
 
     return (
       <div className="sm-root" aria-label="Selected connection details">
@@ -780,10 +812,10 @@ export function GoalCascadeMap({
         {isRelated ? (
           <div className="sm-inspector-section">
             <p className="sm-dim">
-              Contextual link only — does not roll up confidence into {root.title}.
+              Contextual link only — does not roll up confidence into {root?.title || 'the focal goal'}.
             </p>
             <div className="sm-pill-group">
-              {canWrite && relTarget && typeof onOpenConnect === 'function' && (
+              {canWrite && relTarget && root && typeof onOpenConnect === 'function' && (
                 <button
                   type="button"
                   className="sm-btn primary"
@@ -869,9 +901,27 @@ export function GoalCascadeMap({
 
       <div className="sm-toolbar">
         <div className="sm-breadcrumbs">
-          <span className="sm-dim">Goal Cascade Map</span>
-          {parentContexts.length > 0 && (
-            <span className="sm-dim">· {root.title}</span>
+          {isOverview ? (
+            <>
+              <span className="sm-kicker">All Goals ({visibleOverviewGoals.length})</span>
+              <span className="sm-dim">Click a card to inspect or Zoom ↗ into its cascade</span>
+            </>
+          ) : (
+            <>
+              {typeof onShowAllGoals === 'function' && totalGoalCount > 1 && (
+                <button
+                  type="button"
+                  className="sm-chip-btn sm-btn-xs"
+                  onClick={onShowAllGoals}
+                >
+                  ← All goals ({totalGoalCount})
+                </button>
+              )}
+              <span className="sm-dim">Goal Cascade Map</span>
+              {parentContexts.length > 0 && root && (
+                <span className="sm-dim">· {root.title}</span>
+              )}
+            </>
           )}
         </div>
 
@@ -896,14 +946,16 @@ export function GoalCascadeMap({
           >
             Drafts
           </button>
-          <button
-            type="button"
-            aria-pressed={showRelated}
-            className={`sm-chip-btn ${showRelated ? 'active' : ''}`}
-            onClick={() => setShowRelated((v) => !v)}
-          >
-            Related ({relatedNeighbors.length})
-          </button>
+          {!isOverview && (
+            <button
+              type="button"
+              aria-pressed={showRelated}
+              className={`sm-chip-btn ${showRelated ? 'active' : ''}`}
+              onClick={() => setShowRelated((v) => !v)}
+            >
+              Related ({relatedNeighbors.length})
+            </button>
+          )}
         </div>
       </div>
 
@@ -928,7 +980,7 @@ export function GoalCascadeMap({
       <div className={`sm-workspace ${inspectorOpen ? 'has-inspector' : ''}`}>
         <SpatialCanvas
           layout={layout}
-          focalKey={`${rootId}:${zoomMode}`}
+          focalKey={isOverview ? `overview:${visibleOverviewGoals.map((g) => g.id).join(',')}:${zoomMode}` : `${rootId}:${zoomMode}`}
           focusLineage={focusLineage}
           selectedEdgeId={inspectedEdge?.id || inspectedEdge?._key || null}
           pickMode={pickMode}
@@ -938,7 +990,7 @@ export function GoalCascadeMap({
           onBackgroundClick={() => {
             if (!pickMode?.active && !externalInspector) setInspectorTarget(null)
           }}
-          ariaLabel="Goal cascade spatial map"
+          ariaLabel={isOverview ? 'All goals overview map' : 'Goal cascade spatial map'}
         >
           {layout.nodes.map((node) => renderSpatialNode(node))}
 
@@ -975,8 +1027,11 @@ export function GoalCascadeMap({
         )}
       </div>
 
-      {visibleRawNodes.length === 0 && (
+      {!isOverview && visibleRawNodes.length === 0 && (
         <p className="sm-dim">No child initiatives or sub-goals linked at this zoom level yet.</p>
+      )}
+      {isOverview && visibleOverviewGoals.length === 0 && (
+        <p className="sm-dim">All goals are currently hidden by the Drafts filter.</p>
       )}
 
       {relatedDecisions.length > 0 && (

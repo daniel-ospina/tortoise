@@ -476,6 +476,13 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # contributes no COLUMN the projection reads; it is listed for the registry
     # reason this tuple's header states.
     "20261217000000_record_session_delivery_binding.sql",
+    # #16614 — hardened SECURITY DEFINER lexical search RPCs for all five
+    # FTS GIN-indexed record tables (`point`, `object`, `subject`, `event`,
+    # `source`) so `tortoise_record_app` (NOBYPASSRLS) hits the GIN indexes
+    # instead of scanning every tenant row behind the non-LEAKPROOF RLS barrier.
+    # Contributes no COLUMN or table; listed for the registry closure pinned by
+    # `tests/test_9231_record_migrations_trigger.py`.
+    "20261217010000_record_lexical_rls_search_rpc.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

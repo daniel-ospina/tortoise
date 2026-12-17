@@ -8,7 +8,11 @@ import {
   computeTransitiveImplied,
   foldCompletedNodes,
   layoutDecisionGraph,
+  layoutEntityNeighborhood,
   layoutGoalCascade,
+  layoutGoalsOverview,
+  layoutModelBlueprint,
+  layoutModelInstances,
 } from './sense-making-ui/layoutEngine.js'
 
 test('layoutGoalCascade places multi-tier cascades cleanly with zero arrows behind cards', () => {
@@ -212,4 +216,168 @@ test('computeInitialViewport enforces READABLE_ZOOM floor on large canvases', ()
   }
   const vp = computeInitialViewport({ layout: largeLayout, roomWidth: 900, roomHeight: 520 })
   assert.ok(vp.k >= READABLE_ZOOM, `expected zoom >= ${READABLE_ZOOM}, got ${vp.k}`)
+})
+
+test('layoutGoalsOverview arranges connected hierarchy above standalone rows with zero edge occlusions', () => {
+  const empty = layoutGoalsOverview({ goals: [] })
+  assert.deepEqual(empty.nodes, [])
+
+  const layout = layoutGoalsOverview({
+    goals: [
+      { id: 'g-parent', title: 'Platform Reliability', ep_state: 'measured', belief: 0.8 },
+      { id: 'g-child', title: 'Zero-downtime releases', ep_state: 'measured', belief: 0.72 },
+      { id: 'g-solo-1', title: 'Solo Objective A', ep_state: 'absent' },
+      { id: 'g-solo-2', title: 'Solo Objective B', ep_state: 'absent' },
+    ],
+    edges: [
+      { id: 'ge-1', from_id: 'g-parent', to_id: 'g-child', predicate: 'hasPart', epistemic: false },
+    ],
+  })
+
+  const parent = layout.nodes.find((n) => n.id === 'g-parent')
+  const child = layout.nodes.find((n) => n.id === 'g-child')
+  const solo1 = layout.nodes.find((n) => n.id === 'g-solo-1')
+  const solo2 = layout.nodes.find((n) => n.id === 'g-solo-2')
+  assert.ok(parent && child && solo1 && solo2)
+  assert.ok(parent.y < child.y, 'connected parent goal must sit above child goal')
+  assert.ok(solo1.y > child.y && solo2.y === solo1.y, 'standalone goals should sit in a neat row below')
+  assert.equal(computeLayoutMetrics(layout).behind, 0)
+})
+
+test('layoutDecisionGraph anchors on the Decision node when options is empty and lays out direct claims', () => {
+  const layout = layoutDecisionGraph({
+    decision: {
+      id: 'dec-0',
+      decision_id: 'dec-0',
+      title: 'Return None on invalid pagination cursor',
+      description: 'Avoid raising ValueError on malformed cursors',
+      selected: [],
+    },
+    options: [],
+    activeOption: null,
+    nodes: [
+      { id: 'cl-1', title: 'Upstream clients handle null cleanly', ep_state: 'measured', belief: 0.8 },
+    ],
+    edges: [
+      { id: 'e-dec', from_id: 'cl-1', to_id: 'dec-0', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
+    ],
+    mode: 'graph',
+  })
+
+  const decNode = layout.nodes.find((n) => n.id === 'dec-0')
+  const claimNode = layout.nodes.find((n) => n.id === 'cl-1')
+  assert.ok(decNode && claimNode)
+  assert.equal(decNode.role, 'decision')
+  assert.equal(claimNode.role, 'claim')
+  assert.ok(decNode.y < claimNode.y)
+  assert.equal(computeLayoutMetrics(layout).behind, 0)
+})
+
+test('layoutGoalsOverview orients child->parent goal edges so the parent sits above the child', () => {
+  const layout = layoutGoalsOverview({
+    goals: [
+      { id: 'g-parent', title: 'Platform Reliability', ep_state: 'measured', belief: 0.8 },
+      { id: 'g-child', title: 'Zero-downtime releases', ep_state: 'measured', belief: 0.72 },
+    ],
+    edges: [
+      { id: 'ge-1', from_id: 'g-child', to_id: 'g-parent', predicate: 'addresses', direction: '->', epistemic: true },
+    ],
+  })
+  const parent = layout.nodes.find((n) => n.id === 'g-parent')
+  const child = layout.nodes.find((n) => n.id === 'g-child')
+  assert.ok(parent && child)
+  assert.ok(parent.y < child.y, 'parent addressed by child goal must sit above the child')
+})
+
+test('layoutDecisionGraph does not promote the Decision id into a bogus claim card', () => {
+  const layout = layoutDecisionGraph({
+    decision: { id: 'dec-1', decision_id: 'dec-1', title: 'Pick option A', selected: [] },
+    options: [{ id: 'opt-1', option_id: 'opt-1', title: 'Option A', ep_state: 'measured', belief: 0.7 }],
+    activeOption: { id: 'opt-1', option_id: 'opt-1', title: 'Option A', ep_state: 'measured', belief: 0.7 },
+    nodes: [
+      { id: 'cl-1', title: 'Supporting claim', ep_state: 'measured', belief: 0.8 },
+    ],
+    edges: [
+      { id: 'e-1', from_id: 'cl-1', to_id: 'opt-1', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
+      { id: 'e-2', from_id: 'cl-1', to_id: 'dec-1', mechanism: 'NAND', display_label: 'Refutes', mitigations: [] },
+    ],
+    mode: 'graph',
+  })
+  assert.ok(layout.nodes.some((n) => n.id === 'opt-1'), 'focus option should render')
+  assert.ok(layout.nodes.some((n) => n.id === 'cl-1'), 'direct claim should render')
+  assert.ok(!layout.nodes.some((n) => n.id === 'dec-1' && n.role === 'claim'), 'decision must not become a bogus claim card')
+})
+
+test('layoutModelBlueprint ranks structural layers while keeping feedback loops non-rank and behind === 0', () => {
+  const layout = layoutModelBlueprint({
+    kinds: [
+      { canonical_kind: 'product-strategy:product', kind_label: 'Product', family: 'offering', count: 2 },
+      { canonical_kind: 'product-strategy:feature', kind_label: 'Feature', family: 'offering', count: 4 },
+      { canonical_kind: 'dev:issue', kind_label: 'Issue', family: 'execution', count: 12 },
+      { canonical_kind: 'dev:bug', kind_label: 'Bug', family: 'problem', count: 3 },
+      { canonical_kind: 'core:team', kind_label: 'Team', family: 'actor', count: 2 },
+    ],
+    edges: [
+      { from_kind: 'product-strategy:product', to_kind: 'product-strategy:feature', predicate: 'hasPart', semantics: 'hasPart', visual_role: 'containment', containment_dir: 'parent_to_child', display_label: 'Includes', edge_count: 4 },
+      { from_kind: 'dev:issue', to_kind: 'product-strategy:feature', predicate: 'realises', semantics: 'realises', visual_role: 'flow', direction: '->', display_label: 'Implements', edge_count: 5 },
+      { from_kind: 'dev:bug', to_kind: 'product-strategy:product', predicate: 'causes', semantics: 'causes', visual_role: 'feedback', is_back_edge: true, display_label: 'Causes', edge_count: 2 },
+    ],
+    showFeedback: true,
+  })
+  const product = layout.nodes.find((n) => n.id === 'product-strategy:product')
+  const feature = layout.nodes.find((n) => n.id === 'product-strategy:feature')
+  const team = layout.nodes.find((n) => n.id === 'core:team')
+  assert.ok(product && feature && team)
+  assert.ok(product.y < feature.y, 'parent kind should sit above contained child kind')
+  assert.ok(team.y > feature.y, 'standalone kind should sit in a balanced row below connected blueprint')
+  const metrics = computeLayoutMetrics(layout)
+  assert.equal(metrics.behind, 0, `expected zero behind-card arrows: ${JSON.stringify(metrics.detail.behind)}`)
+
+  const hiddenFb = layoutModelBlueprint({
+    kinds: [
+      { canonical_kind: 'product-strategy:product', kind_label: 'Product', family: 'offering', count: 2 },
+      { canonical_kind: 'dev:bug', kind_label: 'Bug', family: 'problem', count: 3 },
+    ],
+    edges: [
+      { from_kind: 'dev:bug', to_kind: 'product-strategy:product', predicate: 'causes', semantics: 'causes', visual_role: 'feedback', display_label: 'Causes', edge_count: 2 },
+    ],
+    showFeedback: false,
+  })
+  assert.equal(hiddenFb.edges.length, 0)
+})
+
+test('layoutModelInstances and layoutEntityNeighborhood orient parents above focal and children below', () => {
+  const nb = layoutEntityNeighborhood({
+    entity: { id: 'feat-1', title: 'Checkout Flow', kind_label: 'Feature', family: 'offering', owners: [{ id: 'team-1', title: 'Payments Team' }] },
+    nodes: [
+      { id: 'prod-1', title: 'Core Commerce', kind_label: 'Product', family: 'offering' },
+      { id: 'api-1', title: 'Checkout API', kind_label: 'Api', family: 'offering' },
+      { id: 'bug-1', title: 'Card retry timeout', kind_label: 'Bug', family: 'problem' },
+    ],
+    edges: [
+      { id: 'e1', from_id: 'prod-1', to_id: 'feat-1', predicate: 'hasPart', semantics: 'hasPart', visual_role: 'containment', containment_dir: 'parent_to_child', display_label: 'Includes' },
+      { id: 'e2', from_id: 'feat-1', to_id: 'api-1', predicate: 'dependsOn', semantics: 'dependsOn', visual_role: 'gate', display_label: 'Depends on' },
+      { id: 'e3', from_id: 'bug-1', to_id: 'feat-1', predicate: 'causes', semantics: 'causes', visual_role: 'feedback', display_label: 'Causes' },
+    ],
+  })
+  const prod = nb.nodes.find((n) => n.id === 'prod-1')
+  const focal = nb.nodes.find((n) => n.id === 'feat-1')
+  const api = nb.nodes.find((n) => n.id === 'api-1')
+  assert.ok(prod && focal && api)
+  assert.ok(prod.y < focal.y && focal.y < api.y)
+  assert.equal(computeLayoutMetrics(nb).behind, 0)
+
+  const inst = layoutModelInstances({
+    instances: [
+      { id: 'prog-1', title: 'Alpha Program', kind_label: 'Program', family: 'execution' },
+      { id: 'inv-1', title: 'Fund Stake Alpha', kind_label: 'Investment', family: 'offering' },
+    ],
+    edges: [
+      { id: 'e-po', from_id: 'prog-1', to_id: 'inv-1', predicate: 'partOf', semantics: 'hasPart', visual_role: 'containment', containment_dir: 'child_to_parent', display_label: 'Part of' },
+    ],
+  })
+  const inv = inst.nodes.find((n) => n.id === 'inv-1')
+  const prog = inst.nodes.find((n) => n.id === 'prog-1')
+  assert.ok(inv && prog && inv.y < prog.y, 'many_to_one partOf places parent investment above program')
+  assert.equal(computeLayoutMetrics(inst).behind, 0)
 })

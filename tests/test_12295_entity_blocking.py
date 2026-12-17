@@ -642,32 +642,24 @@ def test_the_scan_reports_its_largest_block_and_caps_NOTHING(monkeypatch):
     assert stats["max_block_size"] == n      # reported, not capped
 
 
-def test_sibling_spellings_of_ONE_entity_surface_as_a_refused_TIE(monkeypatch):
-    """Pins the DECLARED cost of the per-block settle, in the fail-CLOSED direction.
+def test_sibling_spellings_of_ONE_entity_resolve_to_one_canonical_survivor(monkeypatch):
+    """#16607: 3+ benign spellings of ONE entity resolve to one canonical survivor.
 
-    ⛔ This is the residual `entity_resolver.entity_candidates` documents twice
-    (its "the difference is deliberate" note above `emitted`, and the "AND ONE
-    ARM CAN MAKE A ROW UNMERGEABLE" block): with several spellings of ONE entity,
-    the newest candidates gain a second 1.0 row against a SIBLING duplicate and
-    come out ``ambiguous``/``tied_with``. Measured on four spellings of one entity
-    (all folding to ``plan doc``): o2 merges cleanly into o1, o3/o4 do not, and
-    ``entity_pair_for`` — the function ``approve_merge`` applies — RAISES on both.
-
-    ⛔ Why that is the right direction and not a bug to fix: a candidate that
-    folds identically to two carriers is indistinguishable at this layer from a
-    candidate that folds identically to two DIFFERENT entities, and the second
-    case is the declared `E`-fold residual (``C++``/``C#``/``C``). Merging one of
-    those is a FALSE MERGE — invisible, and the failure `#2730` §6.7 traded away
-    for cheap false splits. Reviewers saw this row and proposed hoisting
-    ``settled`` out of the block loop; measured, that collapses the two-carrier
-    tie to a clean row (``test_the_per_block_settle_is_what_keeps_a_TWO_CARRIER_tie_VISIBLE``
-    pins why it is refused). A lane that wants the mergeability back is REOPENING
-    #2730 §6.7, not fixing a regression — say so in the issue, do not flip it here.
+    Per-block ``settled`` stays in place so genuinely distinct carriers that
+    collide under ``normalize_entity_name`` (``C++`` / ``C#`` / ``C`` — see the
+    sibling test) remain visible as ``ambiguous`` / ``tied_with``. When the tied
+    survivors are *mutually equivalent spelling variants* of ONE entity
+    (``the plan doc`` / ``plan doc`` / ``plan_doc`` / ``plan-doc``), the ``best``
+    reduction collapses them onto the oldest canonical survivor (``createdAt``,
+    then ``id``) so ``entity_pair_for`` and ``approve_merge`` do not lock out.
     """
     from tortoise import entity_resolver
 
+    # Oldest entity intentionally has the lexicographically largest id (`o9`)
+    # so this pins `(createdAt, id)` canonical survivor ordering, not id order.
     ents = [
-        _entity("o1", "the plan doc", kind="core:other"),
+        _entity("o9", "the plan doc", kind="core:other",
+                created="2026-01-01T00:00:00Z"),
         _entity("o2", "plan doc", kind="core:other",
                 created="2026-01-02T00:00:00Z"),
         _entity("o3", "plan_doc", kind="core:other",
@@ -682,24 +674,14 @@ def test_sibling_spellings_of_ONE_entity_surface_as_a_refused_TIE(monkeypatch):
     rows = entity_resolver.entity_candidates(None, include_semantic=False, limit=None)
     by_id = {r["id"]: r for r in rows}
 
-    assert by_id["o2"]["ambiguous"] is False, by_id["o2"]
-    assert entity_resolver.entity_pair_for(None, "o2")["survivor_id"] == "o1"
-
-    for cid, tied in (("o3", ["o2"]), ("o4", ["o2", "o3"])):
+    assert set(by_id) == {"o2", "o3", "o4"}, by_id
+    for cid in ("o2", "o3", "o4"):
         row = by_id[cid]
-        assert row["ambiguous"] is True, (
-            f"{cid} is no longer reported as a tie: {row} — the per-block settle was "
-            "hoisted, which hides the two-CARRIER tie too (see the sibling test)")
-        assert row["tied_with"] == tied, row
-        assert row["existing_id"] == "o1", row
-        try:
-            entity_resolver.entity_pair_for(None, cid)
-        except ValueError as exc:
-            assert "refusing to guess" in str(exc), exc
-        else:  # pragma: no cover - the failure this pin exists for
-            raise AssertionError(
-                f"{cid} resolved to a single survivor — `approve_merge` would fold one "
-                "of several spellings of ONE entity on a guess")
+        assert row["ambiguous"] is False, row
+        assert "tied_with" not in row, row
+        assert row["existing_id"] == "o9", row
+        pair = entity_resolver.entity_pair_for(None, cid)
+        assert pair is not None and pair["survivor_id"] == "o9", pair
 
 
 def test_the_per_block_settle_is_what_keeps_a_TWO_CARRIER_tie_VISIBLE(monkeypatch):
@@ -711,14 +693,13 @@ def test_the_per_block_settle_is_what_keeps_a_TWO_CARRIER_tie_VISIBLE(monkeypatc
     carriers and comes out ``ambiguous`` — ``entity_pair_for`` refuses, which is
     the only safe answer.
 
-    ⛔ MEASURED, and this is why the reviewer-proposed fix is refused: hoisting
-    ``settled`` beside ``emitted`` (one line, scan scope) settles ``C`` against the
-    first carrier it meets, and the SAME fixture then reads ``o3 -> o1,
-    ambiguous False`` with ``entity_pair_for('o3') -> 'o1'`` — i.e. ``approve_merge``
-    would fold ``C`` into ``C++`` while ``C#`` exists. That is a false merge, so the
-    fix that buys back the sibling-duplicate mergeability
-    (``test_sibling_spellings_of_ONE_entity_surface_as_a_refused_TIE``) spends the
-    declared residual to get it. This test reds if anyone hoists it.
+    ⛔ MEASURED, and this is why hoisting ``settled`` out of the block loop is
+    still refused under `#16607`: scan-scope ``settled`` collapses ``C`` against
+    the first carrier it meets, letting ``approve_merge`` fold ``C`` into
+    ``C++`` while ``C#`` exists. Collapsing only *mutually equivalent spelling
+    variants* in the ``best`` reduction keeps ``C++`` / ``C#`` / ``C`` visible
+    as a refused tie while unblocking benign 3+ spelling clusters
+    (``test_sibling_spellings_of_ONE_entity_resolve_to_one_canonical_survivor``).
     """
     from tortoise import entity_resolver
 
