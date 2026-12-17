@@ -416,6 +416,9 @@ def _tokens(value: object) -> list[str]:
     return _TOKEN_RE.findall(_norm_grounding_text(value))
 
 
+_SIBILANT_ES_ENDINGS: tuple[str, ...] = ("s", "x", "z", "ch", "sh")
+
+
 def _light_stem(token: str) -> str:
     """A deliberately tiny stemmer — enough for `tests`/`tested`/`testing`, and
     nothing clever enough to invent a match (`#15710` plan §6: a light suffix
@@ -428,7 +431,10 @@ def _light_stem(token: str) -> str:
     for suffix, repl in (("ies", "y"), ("sses", "ss"), ("ing", ""),
                          ("ed", ""), ("es", ""), ("s", "")):
         if token.endswith(suffix) and len(token) - len(suffix) >= 3:
-            return token[: -len(suffix)] + repl
+            stem = token[: -len(suffix)]
+            if suffix == "es" and not stem.endswith(_SIBILANT_ES_ENDINGS):
+                continue
+            return stem + repl
     return token
 
 
@@ -662,8 +668,11 @@ _WRAPPER_HEADS: frozenset[str] = frozenset({
     "team", "service", "group", "department", "division", "org",
     "organization", "squad", "committee", "board", "system", "platform",
     "engine", "module", "pipeline", "layer", "tier", "unit", "center",
-    "office",
+    "office", "rule", "policy", "guideline", "protocol", "procedure",
 })
+_WRAPPER_HEAD_STEMS: frozenset[str] = frozenset(
+    _light_stem(word) for word in _WRAPPER_HEADS
+)
 
 _NUMBER_WORDS: Mapping[str, str] = {
     "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
@@ -755,7 +764,7 @@ def _surface_grounded(surface: str, index: RawSourceIndex) -> tuple[bool, str]:
         content_tokens = [t for t in tokens if t not in _STOPWORDS] or tokens
     if len(content_tokens) >= 2:
         head = content_tokens[-1]
-        if (head in _WRAPPER_HEADS
+        if ((head in _WRAPPER_HEADS or _light_stem(head) in _WRAPPER_HEAD_STEMS)
                 and head not in index["token_set"]
                 and _light_stem(head) not in index["stem_set"]):
             # ⛔ The wrapper head never appears: `Checkout Reliability Team`

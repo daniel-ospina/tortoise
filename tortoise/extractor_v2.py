@@ -2621,14 +2621,25 @@ TYPED BUCKET ROUTING (CRITICAL — MATCH EACH ITEM TO ITS DECLARED BUCKET IN THE
   policy, target, goal, plan, risk, bug, workflow, component, actor, or pack-defined
   object kind in `entities[]` using its exact kind from OBJECTS / PACK KINDS /
   SUBJECTS. Give each a concise descriptive `name` AND preserve its full substantive
-  rule/specification in `note`.
+  rule/specification in `note`. Prefer specific declared kinds from the MASTER LIST
+  (`core:role` for named or unnamed roles such as shift coordinator or treasurer,
+  `core:agreement` for contracts/agreements, `core:rule`, `core:standard`,
+  `core:workflow`, `core:tool`, `core:organization`, `core:team`,
+  plus any declared pack kind listed below) over `core:other` — never invent an undeclared kind or
+  use layer names. Emit every entity referenced as a governing agreement, policy,
+  signatory, owner, or participant in `entities[]`, and never invent synthetic
+  wrapper nouns like `"<topic> rule"` when `"rule"` does not appear in the source
+  (name the stated workflow/mechanism directly, e.g. `"office supplies purchasing"`).
 - `events[]` (Events): Emit deliberate commitments/choices with reasons
   (`core:decision`), occurrences, deployments, experiments, reviews, meetings, and
   friction events in `events[]` using their exact kind from EVENTS.
 - `points[]` (`statement`): Reserve `points[]` ONLY for rationales, justifications,
   supporting/opposing arguments, caveats, or epistemic evidence bearing on another
   entity, event, or claim — NOT as a catch-all bucket for rules, targets, risks, or
-  decisions that already have a declared kind in the MASTER LIST.
+  decisions that already have a declared kind in the MASTER LIST. Keep each `Point`
+  atomic (one concrete proposition per point) and emit explicit `IMPL`/`NAND`/
+  `MITIGATES` edges in `operators[]` when the text states a premise -> conclusion
+  argument bearing on a claim or decision.
   EXCEPTION — the record Points this SAME template requires are Points BY
   CONTRACT: a TIER-A user-personal-state value, the ONE statement point that
   records a supersession, and an asserted claim/hypothesis that steers what gets
@@ -2863,6 +2874,9 @@ S2_TMPL_CORE_ONLY = S2_TMPL.replace(
     # to the sentinel this render actually teaches.
     "exact kind from OBJECTS / PACK KINDS /\n  SUBJECTS.",
     "exact kind from OBJECTS / SUBJECTS —\n  pack-domain content is `unclassified`.",
+).replace(
+    ",\n  plus any declared pack kind listed below",
+    "",
 )
 
 
