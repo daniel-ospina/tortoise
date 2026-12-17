@@ -1000,6 +1000,23 @@ def _discard_path(root: Path) -> Path:
 _SOURCE_IDENTITY_KEYS = ("doc_id", "source_id", "source_ref")
 
 
+def _has_source_identity(turns: Iterable[object]) -> bool:
+    """True when any turn carries a source-identity key (#16006).
+
+    Matches ``_canonical_turn``'s inclusion rule: absent, ``None``, and empty
+    ``""`` stay plain-chat-equivalent, while any stated non-empty value
+    (including malformed non-string/whitespace values, fail-closed) counts as
+    carrying source identity so text-only confirmation refuses to prove durability.
+    """
+    if isinstance(turns, (str, bytes)) or not isinstance(turns, Iterable):
+        return False
+    return any(
+        isinstance(turn, Mapping)
+        and any(turn.get(key) not in (None, "") for key in _SOURCE_IDENTITY_KEYS)
+        for turn in turns
+    )
+
+
 def _canonical_turn(turn: dict) -> dict:
     """The canonical wire form of one turn: `role`, `content`, then any stated
     source identity, in a fixed key order.

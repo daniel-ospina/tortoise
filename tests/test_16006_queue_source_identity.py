@@ -274,3 +274,69 @@ def test_recording_disabled_standing_refusal_outranks_transient_quota_and_capaci
         conflict_record={"code": "capture_state_conflict", "status": 409},
     ))
     assert read_capture_status(dir_momentary)["reason"] == "quota_exceeded"
+
+
+def test_text_only_confirm_read_skips_labelled_turns_and_confirms_plain_turns(monkeypatch):
+    """#16006 Part 2: `GET /v1/sessions/<id>` serves only turn ids, roles, and
+    text — never per-turn `doc_id` / `source_id` / `source_ref`. After a 504
+    refusal, `confirm_capture` / `_session_post` must issue zero confirmation
+    reads and return UNKNOWN/refusal for any turn carrying source identity,
+    while still confirming plain turns (including empty/None keys).
+    """
+    import io
+    import urllib.error
+    import urllib.request
+
+    from tortoise import __main__ as main
+    from tortoise.session_confirm import FILED, UNKNOWN, confirm_capture, expected_turns
+
+    read_calls: list[str] = []
+    post_calls: list[str] = []
+
+    def _fake_urlopen(req, timeout=None):
+        post_calls.append(getattr(req, "full_url", ""))
+        raise urllib.error.HTTPError(
+            "https://api.example/v1/sessions",
+            504,
+            "Gateway Timeout",
+            {"Content-Type": "application/json"},
+            io.BytesIO(b'{"detail":"wait bound exceeded"}'),
+        )
+
+    def _fake_session_detail(api_url, api_key, session_id, *, timeout=None):
+        read_calls.append(session_id)
+        turns = [{"role": "user", "content": "plain"}, {"role": "assistant", "content": "ok"}]
+        rows = [
+            {"id": tid, "role": role, "content": body}
+            for tid, (role, body) in expected_turns(session_id, turns).items()
+        ]
+        return {"id": session_id, "turns": len(turns), "extracted": 2, "turn_points": rows}
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr("tortoise.session_verify.session_detail", _fake_session_detail)
+    post = main._session_post("tt_key", "https://api.example")
+
+    for idx, turn in enumerate([
+        {"role": "user", "content": "claim", "doc_id": "doc-1"},
+        {"role": "user", "content": "claim", "source_id": "src-1"},
+        {"role": "user", "content": "claim", "source_ref": "https://example.com/a.md"},
+        {"role": "user", "content": "claim", "doc_id": "   "},
+        {"role": "user", "content": "claim", "source_id": 123},
+    ]):
+        read_calls.clear()
+        sid = f"s-labelled-{idx}"
+        out = post({"session_id": sid, "conversation": [turn]})
+        assert out.ok is False and out.status == 504
+        assert read_calls == [], f"labelled turn must skip text-only GET read: {turn!r}"
+        assert confirm_capture(_fake_session_detail, "u", "k", sid, [turn]) == UNKNOWN
+        assert read_calls == []
+
+    plain_turns = [
+        {"role": "user", "content": "plain", "doc_id": ""},
+        {"role": "assistant", "content": "ok", "source_id": None},
+    ]
+    read_calls.clear()
+    out_plain = post({"session_id": "s-plain", "conversation": plain_turns})
+    assert out_plain.ok is True and out_plain.status == 200
+    assert read_calls == ["s-plain"]
+    assert confirm_capture(_fake_session_detail, "u", "k", "s-plain", plain_turns) == FILED
