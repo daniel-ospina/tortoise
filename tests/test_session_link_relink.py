@@ -451,9 +451,12 @@ def test_a_failed_record_read_does_not_poison_the_rest_of_the_pass(
     removes).
 
     Mutation that reddens this: dropping the SAVEPOINT / ROLLBACK TO SAVEPOINT
-    around `session_turns` (or rolling back with `conn.rollback()`, which drops
-    `open_record`'s transaction-local statement_timeout bound) — the second
-    session's record turn (test/repo#42) then never links."""
+    around `session_turns` — the handle stays ABORTED (25P02) and the second
+    session's record turn (test/repo#42) then never links. ⚠️ The fake does
+    NOT model the other half of the production choice (that a plain
+    `conn.rollback()` would drop `open_record`'s transaction-local
+    statement_timeout bound) — a rollback-based recovery would still let the
+    second session link here, so that bound loss is not asserted by this test."""
     org, state = record_only_relink
     state["mark"] = 0
     state["text"] = "[user] ship github.com/test/repo/issues/42 today"
