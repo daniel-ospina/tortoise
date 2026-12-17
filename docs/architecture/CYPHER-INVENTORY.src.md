@@ -34,21 +34,21 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **365** files scanned |
-| files carrying at least one statement site | **114** |
-| **statement sites (this census)** | **1524** |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **366** files scanned |
+| files carrying at least one statement site | **115** |
+| **statement sites (this census)** | **1526** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **986** (679 read, 307 write) |
 | **`plain` READS — the migration candidates** | **679** |
-| `adjacency` (edge pattern, fixed length) | 373 |
+| `adjacency` (edge pattern, fixed length) | 374 |
 | `ep` (the epistemic scalars) | 31 |
 | `traversal` (variable length) | 6 |
 | `fulltext` | 2 |
 | `ddl` | 17 |
-| `unresolved` (statement not statically resolvable) | 109 |
+| `unresolved` (statement not statically resolvable) | 110 |
 | non-Cypher door calls (excluded from every shape total) | 340 |
-| **AST door calls** = census + non-Cypher | **1864** |
+| **AST door calls** = census + non-Cypher | **1866** |
 
-> **The finding, with its count: 679 of 1524 product statements (44.6 %) need none of the
+> **The finding, with its count: 679 of 1526 product statements (44.5 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
 > and they are served from a store that costs ~584× as much per GB as the record (`#13082`). That is
 > not an adjective; it is 679 statements.
@@ -248,12 +248,12 @@ placement table — or, for a shape §3 names explicitly, a reopen argued on `#4
 | shape | total | roles |
 |---|---|---|
 | `plain` | **986** | read=679, write=307 |
-| `adjacency` | **373** | read=250, write=123 |
+| `adjacency` | **374** | read=251, write=123 |
 | `ep` | **31** | read=20, write=11 |
 | `ddl` | **17** | ddl=17 |
 | `traversal` | **6** | read=6 |
 | `fulltext` | **2** | read=2 |
-| `unresolved` | **109** | unresolved=109 |
+| `unresolved` | **110** | unresolved=110 |
 
 ⛔ **RE-CUT AT THIS HEAD, because the row had drifted TWICE: it read `875` / `read=589`
 at an earlier base (a table summing to 1,327 against that base's `sites` pin of `1,332`),
@@ -365,7 +365,7 @@ The order a campaign should take, derived from §3 rather than chosen:
 | 2 | `plain` reads by id-list (`WHERE n.id IN $ids`) | same simplicity, one predicate more; needs an IN-list corpus | a large share of the 679 |
 | 3 | `plain` aggregates / counts | no traversal, but a fan-out difference is easy to get wrong → needs a larger corpus and a variance check | a subset of the 679 |
 | 4 | `plain` writes | **not a Cypher→SQL move** — these disappear with the node when `#13083` makes the shape `record_only` | 307 |
-| — | `adjacency` / `traversal` / `ep` / `fulltext` | **do not flip without a reopen on `#4051`** | 412 |
+| — | `adjacency` / `traversal` / `ep` / `fulltext` | **do not flip without a reopen on `#4051`** | 413 |
 
 ### The first candidate, measured
 
