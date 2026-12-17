@@ -13016,7 +13016,6 @@ class FalkorProjection(
                         _rt_sup = _rt_meta.get("superseded_by")
                         if (_rt_meta.get("status") == "superseded"
                                 and isinstance(_rt_sup, str) and _rt_sup
-                                and _rt_sup in concepts_meta
                                 and _rt_sup not in _rt_seen):
                             _rt_seen.add(_rt_sup)
                             _rt_cid = _rt_sup
@@ -21408,7 +21407,10 @@ class FalkorProjection(
                     or "absorbed_alt_labels" in _tev
                     or "absorbedAltLabels" in _tev
                 )
-                if _sup_by and _has_merge and isinstance(_tev.get("id"), str):
+                if (_sup_by and _has_merge
+                        and isinstance(_tev.get("id"), str)
+                        and _concept_present_from.get(
+                            str(_sup_by), -1) <= _seq):
                     self._repoint_superseded_concept_tags(
                         _tev["id"],
                         str(_sup_by),

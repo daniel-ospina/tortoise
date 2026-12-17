@@ -3808,3 +3808,62 @@ def test_consistency_skos_hint_resolves_supersede_for_non_point_entities(tmp_pat
         _assert_parity("rebuild")
     finally:
         proj.close()
+
+
+def test_consistency_skos_supersede_repoint_requires_target_present_at_seq(tmp_path):
+    """#16580 re-review round 22: rebuild_all must not repoint a supersede to a
+    target Concept that is only created LATER in the journal."""
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    log_path = str(events_dir / "events.jsonl")
+    log = EventLog(log_path)
+    proj = _make_proj(tmp_path, "supersede-target-later")
+
+    r_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "r-r22")
+    z_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "z-r22")
+    events = [
+        {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic",
+         "governance_mode": "open", "title": "Topics"},
+        {"type": "ConceptCreated", "id": r_cid, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "r-r22",
+         "pref_label": "R", "origin": "runtime", "status": "live"},
+        {"type": "PointAdded", "point": {
+            "id": "p1", "content": "a", "pointKind": "statement",
+            "status": "live", "tags": ["R"]}},
+        {"type": "ConceptSuperseded", "id": r_cid, "merged_into": z_cid},
+        {"type": "ConceptCreated", "id": z_cid, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG, "slug": "z-r22",
+         "pref_label": "Z", "origin": "runtime", "status": "live"},
+    ]
+
+    def _assert_parity(label: str) -> None:
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
+            params={"cid": r_cid},
+        ).result_set == [[1]], label
+        assert proj.g.query(
+            "MATCH (:Point {id:'p1'})-[:TAGGED]->(:Concept {id:$cid}) RETURN count(*)",
+            params={"cid": z_cid},
+        ).result_set == [[0]], label
+        verdict = consistency.check_consistency(log_path, proj)
+        assert verdict["ok"] is True, (label, verdict)
+        assert verdict["skos_ok"] is True, (label, verdict)
+
+    try:
+        for ev in events:
+            log.append(ev)
+        proj.query("MATCH (n) DETACH DELETE n")
+        rec = consistency.recover_from_log(str(events_dir), proj)
+        assert rec["recovered"] is True, rec
+        _assert_parity("recover_from_log")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild_all(str(events_dir), confirm_destructive=True)
+        _assert_parity("rebuild_all")
+        proj.query("MATCH (n) DETACH DELETE n")
+        proj.rebuild(log, confirm_destructive=True)
+        _assert_parity("rebuild")
+    finally:
+        proj.close()
