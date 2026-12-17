@@ -71405,8 +71405,18 @@ class TortoiseSDK:
         ``("Object", target_id, "aboutObject")`` triples (ONTOLOGY §3.2 also
         forbids Event→Event), ``idless_object_probes`` are live-only
         ``(where_clause, params)`` probes for legacy id-less ``:Object`` stubs,
-        and ``record_targets`` names the triples resolved solely from the
-        truth-store record (absent from FalkorDB).
+        and ``record_targets`` names triples resolved from the authoritative
+        truth store when Postgres or unprojected JSONL writes are active (so
+        targets absent from FalkorDB still receive ``EntityLinked``).
+
+        Merged carriers collapse onto their survivor with status-aware live
+        filtering (``_collapse_resolved_holders`` on the live path and
+        ``_collapse_record_ids`` on the truth-store path — matching hosted
+        ``_exact_rows`` per ``#13724``): a terminal/closed/deleted/cross-label
+        survivor is dropped rather than linked. When Postgres or unprojected
+        JSONL writes are active, the truth store takes precedence over FalkorDB
+        so stale cache state cannot shadow authoritative mutations or
+        multi-Object names.
 
         Liveness is the canonical ``live._terminal_excluded`` predicate on BOTH
         axes — the label's own status vocabulary plus the position axis
@@ -71420,7 +71430,7 @@ class TortoiseSDK:
         Event is about.
         """
         from .entity_identity import (
-            attachment_target_ids,
+            _collapse_resolved_holders,
             name_key_space_same_entity,
         )
         from .projection import _writable_id
@@ -71445,10 +71455,9 @@ class TortoiseSDK:
         if not entries:
             return [], [], set()
 
-        use_record = (
-            scope_denial is not None
+        record_authoritative = (
+            self._pg_record_scope() is not None
             or self._has_unprojected_jsonl_writes()
-            or self._pg_record_scope() is not None
         )
         resolved: list[tuple[str, str, str]] = []
         seen_resolved: set[tuple[str, str, str]] = set()
@@ -71465,11 +71474,12 @@ class TortoiseSDK:
             elif not from_record:
                 record_targets.discard(key)
 
-        def _collapse_ids(label: str, raw_ids) -> list[str]:
-            try:
-                return list(attachment_target_ids(proj.g, label, raw_ids))
-            except Exception:  # noqa: BLE001, RUF100
-                return [h for h in raw_ids if isinstance(h, str) and h]
+        def _collapse_live_ids(label: str, raw_ids) -> list[str]:
+            return [
+                str(tid)
+                for tid in _collapse_resolved_holders(proj.g, label, raw_ids)
+                if isinstance(tid, str) and tid
+            ]
 
         subj_live = _terminal_excluded(
             "s.status", _SUBJECT_TERMINAL_STATUSES,
@@ -71491,24 +71501,133 @@ class TortoiseSDK:
                 is_closed=props.get("isClosed"),
                 stage_slot=props.get("pipelineSlot"))
 
+        def _collapse_record_ids(
+            label: str,
+            raw_ids: list[str],
+            known_props: dict[str, dict] | None = None,
+        ) -> list[str]:
+            props_cache = known_props or {}
+            out: list[str] = []
+            seen_out: set[str] = set()
+            for raw_id in raw_ids:
+                if not isinstance(raw_id, str) or not raw_id:
+                    continue
+                cur = raw_id
+                visited = {cur}
+                while True:
+                    props = props_cache.get(cur)
+                    if props is None:
+                        props = self._lookup_nodes_by_label_in_record(
+                            [cur], labels=(label,),
+                        ).get((label, cur))
+                    if props is None:
+                        cur = ""
+                        break
+                    nxt = props.get("resolved_from")
+                    if isinstance(nxt, str) and nxt and nxt not in visited:
+                        visited.add(nxt)
+                        cur = nxt
+                        continue
+                    if not _hit_is_live({"label": label, "properties": props}):
+                        cur = ""
+                    break
+                if cur and cur not in seen_out:
+                    seen_out.add(cur)
+                    out.append(cur)
+            return out
+
         for entry in entries:
+            if record_authoritative:
+                # Truth-store authoritative path (Postgres armed or unprojected
+                # JSONL writes / active denial scope) — never shadowed by stale
+                # FalkorDB rows.
+                # Step A — direct id lookup (Object only; Subject skipped per #1370-D1).
+                rec_by_lbl = self._lookup_nodes_by_label_in_record(
+                    [entry], labels=("Subject", "Object"))
+                if rec_by_lbl:
+                    raw_obj_ids: list[str] = []
+                    known_props: dict[str, dict] = {}
+                    for (lbl, nid), props in rec_by_lbl.items():
+                        if lbl != "Object" or not _hit_is_live(
+                                {"label": lbl, "properties": props}):
+                            continue
+                        tid = props.get("id") or nid
+                        if isinstance(tid, str) and tid:
+                            raw_obj_ids.append(tid)
+                            known_props[tid] = props
+                    if raw_obj_ids:
+                        for oid in _collapse_record_ids(
+                                "Object", raw_obj_ids, known_props):
+                            _add_obj(oid, from_record=True)
+                    continue
+                if _is_entity_id(entry):
+                    # #3586: a handle-shaped unresolvable reference never falls
+                    # through to name resolution or stubbing.
+                    continue
+
+                # Step C — authoritative truth-store name resolution (R1–R4),
+                # matching Step B's #1370-D1 F5/F6 rules, multi-Object attach,
+                # and status-aware merge collapse.
+                rec_sids = self._lookup_entity_ids_by_name_in_record(
+                    "Subject", entry)
+                rec_sub_by_id = (
+                    self._lookup_nodes_by_label_in_record(
+                        rec_sids, labels=("Subject",))
+                    if rec_sids else {}
+                )
+                live_rec_subs = [
+                    props for props in rec_sub_by_id.values()
+                    if _hit_is_live({"label": "Subject", "properties": props})
+                ]
+                # R1: F5 exact live :Subject guard.
+                if any(props.get("name") == entry for props in live_rec_subs):
+                    continue
+                rec_oids = self._lookup_entity_ids_by_name_in_record(
+                    "Object", entry)
+                rec_obj_by_id = (
+                    self._lookup_nodes_by_label_in_record(
+                        rec_oids, labels=("Object",))
+                    if rec_oids else {}
+                )
+                live_rec_objs: list[tuple[str, dict]] = []
+                obj_props_map: dict[str, dict] = {}
+                for oid in rec_oids:
+                    props = rec_obj_by_id.get(("Object", oid))
+                    if props and _hit_is_live(
+                            {"label": "Object", "properties": props}):
+                        live_rec_objs.append((oid, props))
+                        obj_props_map[oid] = props
+                # R2: F6 exact live :Object — beats folded Subject.
+                exact_rec_oids = [
+                    oid for oid, props in live_rec_objs
+                    if props.get("name") == entry
+                ]
+                if exact_rec_oids:
+                    for oid in _collapse_record_ids(
+                            "Object", exact_rec_oids, obj_props_map):
+                        _add_obj(oid, from_record=True)
+                    continue
+                # R3: F5 folded live :Subject guard — blocks folded Object fallback.
+                if live_rec_subs:
+                    continue
+                # R4: folded live :Object (all live matching carriers).
+                folded_rec_oids = [oid for oid, _props in live_rec_objs]
+                if folded_rec_oids:
+                    for oid in _collapse_record_ids(
+                            "Object", folded_rec_oids, obj_props_map):
+                        _add_obj(oid, from_record=True)
+                    continue
+                continue
+
+            # Live-graph path (no authoritative PG scope or unprojected JSONL
+            # writes).
             # Step A — direct id lookup (Object only; Subject is skipped per
             # #1370-D1). Liveness uses the same canonical predicate as B1-B4,
             # and live hits collapse merged carriers onto their survivor.
-            id_hits: list[dict] = []
-            from_record = False
-            if scope_denial is None:
-                id_hits = [
-                    h for h in proj._resolve_entity(entry, by_id=True)
-                    if h.get("label") in ("Subject", "Object")
-                ]
-            if not id_hits and use_record:
-                id_hits = [
-                    h for h in self._resolve_entity_in_record(entry)
-                    if h.get("label") in ("Subject", "Object")
-                ]
-                if id_hits:
-                    from_record = True
+            id_hits = [
+                h for h in proj._resolve_entity(entry, by_id=True)
+                if h.get("label") in ("Subject", "Object")
+            ]
             if id_hits:
                 raw_obj_ids: list[str] = []
                 for h in id_hits:
@@ -71519,13 +71638,8 @@ class TortoiseSDK:
                     if isinstance(tid, str) and tid:
                         raw_obj_ids.append(tid)
                 if raw_obj_ids:
-                    collapsed = (
-                        _collapse_ids("Object", raw_obj_ids)
-                        if not from_record and scope_denial is None
-                        else raw_obj_ids
-                    )
-                    for oid in collapsed:
-                        _add_obj(oid, from_record=from_record)
+                    for oid in _collapse_live_ids("Object", raw_obj_ids):
+                        _add_obj(oid)
                 continue
             if _is_entity_id(entry):
                 # #3586: a handle-shaped unresolvable reference never falls
@@ -71533,93 +71647,62 @@ class TortoiseSDK:
                 continue
 
             # Step B — live-graph name resolution (resolve-only; never mint).
-            if scope_denial is None:
-                # B1: F5 exact live :Subject guard — drop so we never emit
-                # un-gated aboutSubject or leak onto a legacy same-named Object.
+            # B1: F5 exact live :Subject guard — drop so we never emit
+            # un-gated aboutSubject or leak onto a legacy same-named Object.
+            rows = proj.g.ro_query(
+                "MATCH (s:Subject {name: $name}) "
+                f"WHERE {subj_live} "
+                "RETURN s.id LIMIT 1",
+                params={"name": entry},
+            ).result_set
+            if rows:
+                continue
+            # B2: exact live :Object (F6 — beats folded Subject).
+            rows = proj.g.ro_query(
+                "MATCH (o:Object {name: $name}) "
+                f"WHERE {obj_live} "
+                "RETURN o.id",
+                params={"name": entry},
+            ).result_set
+            holder_ids = [r[0] if r else None for r in rows]
+            for oid in _collapse_live_ids("Object", holder_ids):
+                _add_obj(oid)
+            if rows:
+                if any(not (isinstance(h, str) and h)
+                       for h in holder_ids):
+                    idless_object_probes.append((
+                        f"o.name = $name AND {obj_live}",
+                        {"name": entry}))
+                continue
+            # B3: F5 folded/alias live :Subject guard — blocks folded Object fallback.
+            s_space, s_params = name_key_space_same_entity("s", entry)
+            if s_space:
                 rows = proj.g.ro_query(
-                    "MATCH (s:Subject {name: $name}) "
-                    f"WHERE {subj_live} "
+                    f"MATCH (s:Subject) WHERE ({s_space}) "
+                    f"AND {subj_live} "
                     "RETURN s.id LIMIT 1",
-                    params={"name": entry},
+                    params=s_params,
                 ).result_set
                 if rows:
                     continue
-                # B2: exact live :Object (F6 — beats folded Subject).
+            # B4: folded/alias live :Object
+            o_space, o_params = name_key_space_same_entity("o", entry)
+            if o_space:
                 rows = proj.g.ro_query(
-                    "MATCH (o:Object {name: $name}) "
-                    f"WHERE {obj_live} "
+                    f"MATCH (o:Object) WHERE ({o_space}) "
+                    f"AND {obj_live} "
                     "RETURN o.id",
-                    params={"name": entry},
+                    params=o_params,
                 ).result_set
                 holder_ids = [r[0] if r else None for r in rows]
-                for oid in _collapse_ids("Object", holder_ids):
+                for oid in _collapse_live_ids("Object", holder_ids):
                     _add_obj(oid)
                 if rows:
                     if any(not (isinstance(h, str) and h)
                            for h in holder_ids):
                         idless_object_probes.append((
-                            f"o.name = $name AND {obj_live}",
-                            {"name": entry}))
-                    continue
-                # B3: F5 folded/alias live :Subject guard — blocks folded Object fallback.
-                s_space, s_params = name_key_space_same_entity("s", entry)
-                if s_space:
-                    rows = proj.g.ro_query(
-                        f"MATCH (s:Subject) WHERE ({s_space}) "
-                        f"AND {subj_live} "
-                        "RETURN s.id LIMIT 1",
-                        params=s_params,
-                    ).result_set
-                    if rows:
-                        continue
-                # B4: folded/alias live :Object
-                o_space, o_params = name_key_space_same_entity("o", entry)
-                if o_space:
-                    rows = proj.g.ro_query(
-                        f"MATCH (o:Object) WHERE ({o_space}) "
-                        f"AND {obj_live} "
-                        "RETURN o.id",
-                        params=o_params,
-                    ).result_set
-                    holder_ids = [r[0] if r else None for r in rows]
-                    for oid in _collapse_ids("Object", holder_ids):
-                        _add_obj(oid)
-                    if rows:
-                        if any(not (isinstance(h, str) and h)
-                               for h in holder_ids):
-                            idless_object_probes.append((
-                                f"({o_space}) AND {obj_live}",
-                                o_params))
-                        continue
-            # Step C — truth-store record fallback (only when B missed),
-            # enforcing the same #1370-D1 F5/F6 Subject skip as Step B.
-            if use_record:
-                rec_sids = self._lookup_entity_ids_by_name_in_record(
-                    "Subject", entry)
-                rec_sub_hits = [
-                    h for sid in rec_sids
-                    for h in self._resolve_entity_in_record(sid)
-                    if h.get("label") == "Subject" and _hit_is_live(h)
-                ]
-                if any((h.get("properties") or {}).get("name") == entry
-                       for h in rec_sub_hits):
-                    continue
-                rec_oid = self._lookup_entity_id_by_name_in_record(
-                    "Object", entry)
-                if rec_oid:
-                    rec_obj_hit = None
-                    for h in self._resolve_entity_in_record(rec_oid):
-                        if h.get("label") == "Object" and _hit_is_live(h):
-                            rec_obj_hit = h
-                            break
-                    if rec_obj_hit is not None:
-                        if (rec_sub_hits
-                                and (rec_obj_hit.get("properties") or {}).get("name")
-                                != entry):
-                            continue
-                        _add_obj(rec_oid, from_record=True)
-                        continue
-                if rec_sub_hits:
+                            f"({o_space}) AND {obj_live}",
+                            o_params))
                     continue
             # Step D — unresolved: do nothing (never mint, never raise).
         return resolved, idless_object_probes, record_targets
@@ -71632,10 +71715,11 @@ class TortoiseSDK:
         """Write resolved Event ``about_entities`` ``aboutObject`` edges via EntityLinked (#8653).
 
         Each id-bearing ``:Object`` target goes through the shared journaled
-        writer (``session_link.link_entity``, or ``emit_entity_linked`` when the
-        published cache fold is denied OR the target was resolved solely from
-        the truth-store record and is absent from FalkorDB) so the edge is
-        live AND durable across JSONL rebuild and Postgres ``public.relation``
+        writer (``session_link.link_entity`` when live-writing, or
+        ``emit_entity_linked`` when the published cache fold is denied OR when
+        a truth-store-resolved endpoint is absent from FalkorDB so
+        ``link_entity`` cannot attach live) so every edge is live where present
+        AND durable across JSONL rebuild and Postgres ``public.relation``
         projection. Subject targets are omitted upstream per ``#1370-D1``; the
         legacy id-less ``:Object`` fallback writes a live-only ``MERGE``
         because ``EntityLinked`` requires a target id.
@@ -71651,14 +71735,22 @@ class TortoiseSDK:
             # `_create_entity`; declare the live-edge writes that follow it.
             with _live_write_scope("create_entity"):
                 for tlabel, tid, rel in resolved:
-                    if (tlabel, tid, rel) in rec_only:
+                    created = link_entity(
+                        proj, "Event", eid, tid, edge_type=rel,
+                        target_label=tlabel, sdk=self)
+                    if (not created
+                            and (tlabel, tid, rel) in rec_only
+                            and not (
+                                any(h.get("label") == "Event"
+                                    for h in proj._resolve_entity(
+                                        eid, by_id=True))
+                                and any(h.get("label") == tlabel
+                                        for h in proj._resolve_entity(
+                                            tid, by_id=True))
+                            )):
                         emit_entity_linked(
                             self, source_label="Event", source_id=eid,
                             target_id=tid, target_label=tlabel, edge_type=rel)
-                    else:
-                        link_entity(
-                            proj, "Event", eid, tid, edge_type=rel,
-                            target_label=tlabel, sdk=self)
                 for where_clause, where_params in idless_object_probes:
                     proj.g._query(
                         "MATCH (e:Event {id:$eid}), (o:Object) "

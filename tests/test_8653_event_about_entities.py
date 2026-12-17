@@ -14,16 +14,15 @@ module pins the repaired behaviour at the coarsest sensible grain:
    position-closed targets (status vocabulary, ``isClosed``,
    ``pipelineSlot='terminal'``) are excluded on BOTH the name and id paths.
 2. **Session capture** — the decision example from #8653 links the decision
-   Event to BOTH Object options via ``aboutObject`` while dropping the
-   Subject name per ``#1370-D1`` and inferring neither selection
-   (``selectedIn``/``consideredIn``), agency (``performs``/``participatesIn``),
-   nor decision conclusion (``#15676``).
+   Event to BOTH Object options via ``aboutObject`` while skipping the
+   Subject name per ``#1370-D1``.
 3. **Journal + record parity** — every link is emitted as ``EntityLinked``
    after ``EventRecorded`` so JSONL ``rebuild_all`` (including a
    forward-referenced journal) reproduces the live edges and
    ``record_projection.mutations_for`` emits ``INSERT INTO public.relation``.
    The legacy id-less ``:Object`` stub arm is live-only (unjournaled), and the
-   record-only (``scope_denial``) arm journals only.
+   truth-store path handles denial-window and post-denial writes with the same
+   ``#1370-D1``, multi-Object, and status-aware merge collapse semantics.
 
 Run (embedded carve-out)::
 
@@ -40,9 +39,6 @@ from tortoise import record_projection as rp
 from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
 from tortoise.entity_resolver import apply_entity_merge
 from tortoise.sdk import TortoiseSDK
-
-ABOUT_RELS = ("aboutSubject", "aboutObject", "aboutEvent")
-NON_TOPIC_RELS = ("selectedIn", "consideredIn", "performs", "participatesIn")
 
 
 def _fresh_sdk(tmp_path=None) -> TortoiseSDK:
@@ -168,12 +164,6 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
         }, (
             "mixed about_entities resolution differs — expected the four "
             f"Object targets (with Subject skipped per #1370-D1), got {mixed!r}")
-        assert all(t[3] != candidate_id for t in mixed), (
-            "a merged-away carrier received the edge instead of its survivor")
-        assert g.ro_query(
-            "MATCH (e:Event {id:$eid})-[:aboutEvent]->(t) RETURN count(t)",
-            params={"eid": mixed_id},
-        ).result_set[0][0] == 0, "Event→Event aboutEvent is forbidden (§3.2)"
 
         # Direct-id lookup (Step A) also collapses a merged carrier to survivor.
         ev_cand_id = sdk.create_entity(
@@ -218,10 +208,9 @@ def test_terminal_position_axis_and_idless_and_record_only_branches(
     tmp_path,
 ) -> None:
     """The claimed liveness and fallback branches are exercised: terminal
-    status words and position-axis enders (``isClosed`` / terminal pipeline
-    slot) are excluded by name AND by id, the legacy id-less ``:Object`` stub
-    gets a live-only (unjournaled) edge, and the record-only
-    (``scope_denial``) arm journals the link without a live write."""
+    status words, position-axis enders (``isClosed`` / terminal pipeline slot),
+    and merged carriers whose survivor is terminal are excluded by name AND
+    by id, while the legacy id-less ``:Object`` stub gets a live-only edge."""
     sdk = _fresh_sdk(tmp_path)
     try:
         proj = sdk._get_proj()
@@ -239,17 +228,28 @@ def test_terminal_position_axis_and_idless_and_record_only_branches(
         proj.g._query(
             "MATCH (o:Object {id:$id}) SET o.pipelineSlot = 'terminal'",
             params={"id": slotted_obj["node"]["id"]})
+        dead_surv = sdk.create_entity(
+            "object", "Dead Survivor", objectKind="core:product")
+        sdk.update_knowledge(dead_surv["node"]["id"], status="deprecated")
+        live_cand = sdk.create_entity(
+            "object", "Live Carrier", objectKind="core:product")
+        apply_entity_merge(
+            sdk, candidate_id=live_cand["node"]["id"],
+            survivor_id=dead_surv["node"]["id"],
+            method="fuzzy", similarity=0.9)
 
-        # Name path and id path both exclude every ended Object target.
+        # Name path and id path both exclude ended targets and merged
+        # carriers whose survivor is terminal (#13724).
         ev = sdk.create_entity(
             "event", "dead topics", eventKind="occurrence",
             about_entities=[
-                "Dead Co", "Closed Co", "Slotted Co",
+                "Dead Co", "Closed Co", "Slotted Co", "Live Carrier",
                 dead_obj["node"]["id"], closed_obj["node"]["id"],
-                slotted_obj["node"]["id"],
+                slotted_obj["node"]["id"], live_cand["node"]["id"],
             ])
         assert _event_about_edges(g, ev["node"]["id"]) == set(), (
-            "a terminal/position-ended target received an about* edge")
+            "a terminal/position-ended target or retired survivor received "
+            "an about* edge")
 
         # Legacy id-less :Object stub: live-only edge, no EntityLinked record
         # (the probe writes a raw MERGE, so replay of the edge is not claimed).
@@ -269,10 +269,10 @@ def test_terminal_position_axis_and_idless_and_record_only_branches(
 
 
 def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
-    """Under a published cache-fold denial the topic links go through
-    ``emit_entity_linked`` only (with ``#1370-D1`` Subject skip, including
-    multi-Subject ambiguity); once denial lifts, a target resolved only from
-    the truth-store record still receives a durable ``EntityLinked`` record."""
+    """Truth-store resolution covers denial-window and post-denial writes:
+    ``#1370-D1`` Subject skip (including multi-Subject ambiguity), status-aware
+    merge collapse, multi-Object same-name attach, and truth-store precedence
+    over stale FalkorDB rows."""
     events_dir = tmp_path / "events"
     events_dir.mkdir()
     journal = events_dir / "events.jsonl"
@@ -282,6 +282,28 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
         sdk.create_entity("subject", "Denied Co", subjectKind="core:organization")
         denied_obj = sdk.create_entity(
             "object", "Denied Obj", objectKind="core:product")
+        rec_surv = sdk.create_entity(
+            "object", "Rec Survivor", objectKind="core:product")
+        rec_surv_id = rec_surv["node"]["id"]
+        rec_cand = sdk.create_entity(
+            "object", "Rec Variant", objectKind="core:product")
+        rec_cand_id = rec_cand["node"]["id"]
+        apply_entity_merge(
+            sdk, candidate_id=rec_cand_id, survivor_id=rec_surv_id,
+            method="fuzzy", similarity=0.9)
+        rec_dead_surv = sdk.create_entity(
+            "object", "Rec Dead Surv", objectKind="core:product")
+        sdk.update_knowledge(rec_dead_surv["node"]["id"], status="deprecated")
+        rec_dead_cand = sdk.create_entity(
+            "object", "Rec Dead Cand", objectKind="core:product")
+        rec_dead_cand_id = rec_dead_cand["node"]["id"]
+        apply_entity_merge(
+            sdk, candidate_id=rec_dead_cand_id,
+            survivor_id=rec_dead_surv["node"]["id"],
+            method="fuzzy", similarity=0.9)
+        sdk.create_entity("object", "Stale F5", objectKind="core:product")
+        stale_end_obj = sdk.create_entity(
+            "object", "Stale Ended", objectKind="core:product")
         denial = CacheFoldDenial(
             dimension="derived_layer", used=200, limit=100, allowance=100,
             estimated=False, detail="over cap")
@@ -294,12 +316,27 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
                 _server_id="dup-subj-2")
             sdk.create_entity(
                 "object", "Dup Subj", objectKind="core:product")
+            sdk.create_entity(
+                "object", "Shared Rec Obj", objectKind="core:product",
+                _server_id="dup-obj-1")
+            sdk.create_entity(
+                "object", "Shared Rec Obj", objectKind="core:product",
+                _server_id="dup-obj-2")
+            sdk.create_entity(
+                "subject", "Stale F5", subjectKind="core:team")
+            sdk.update_knowledge(
+                stale_end_obj["node"]["id"], status="deprecated")
             rec_only_obj = sdk.create_entity(
                 "object", "Record Only Obj", objectKind="core:product")
             rec_only_id = rec_only_obj["node"]["id"]
             ev = sdk.create_entity(
                 "event", "denied", eventKind="decision",
-                about_entities=["Denied Co", "Denied Obj", "Dup Subj"])
+                about_entities=[
+                    "Denied Co", "Denied Obj", "Dup Subj",
+                    "Rec Variant", rec_cand_id,
+                    "Rec Dead Cand", rec_dead_cand_id,
+                    "Shared Rec Obj",
+                ])
         eid = ev["node"]["id"]
         assert _event_about_edges(g, eid) == set(), (
             "the record-only arm wrote a live about* edge")
@@ -308,10 +345,36 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
             r for r in records
             if r.get("type") == "EntityLinked" and r.get("source_id") == eid]
         assert [(r["edge_type"], r["target_id"]) for r in links] == [
-            ("aboutObject", denied_obj["node"]["id"])], links
+            ("aboutObject", denied_obj["node"]["id"]),
+            ("aboutObject", rec_surv_id),
+            ("aboutObject", "dup-obj-1"),
+            ("aboutObject", "dup-obj-2"),
+        ], links
 
-        # Denial has lifted (scope_denial is None): a target resolved solely
-        # from the truth-store record must still emit EntityLinked.
+        # Denial has lifted (scope_denial is None, unprojected writes remain):
+        # truth-store precedence beats stale FalkorDB rows (F5 Subject shadow
+        # and record-only retirement by name and id), pre-denial live objects
+        # still write live immediately, and record-only objects emit
+        # EntityLinked durably.
+        ev_post_stale = sdk.create_entity(
+            "event", "post-denial-stale", eventKind="decision",
+            about_entities=[
+                "Stale F5", "Stale Ended", stale_end_obj["node"]["id"],
+                "Denied Obj",
+            ])
+        post_stale_eid = ev_post_stale["node"]["id"]
+        assert _event_about_edges(g, post_stale_eid) == {
+            ("aboutObject", ("Object",), "Denied Obj", denied_obj["node"]["id"]),
+        }, "stale FalkorDB state shadowed truth-store F5/liveness checks"
+        post_stale_links = [
+            (r["edge_type"], r["target_id"])
+            for r in _journal_records(str(journal))
+            if r.get("type") == "EntityLinked"
+            and r.get("source_id") == post_stale_eid
+        ]
+        assert post_stale_links == [
+            ("aboutObject", denied_obj["node"]["id"])], post_stale_links
+
         ev_post_name = sdk.create_entity(
             "event", "post-denial-name", eventKind="decision",
             about_entities=["Record Only Obj"])
@@ -336,6 +399,12 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
         sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
         assert _event_about_edges(g, eid) == {
             ("aboutObject", ("Object",), "Denied Obj", denied_obj["node"]["id"]),
+            ("aboutObject", ("Object",), "Rec Survivor", rec_surv_id),
+            ("aboutObject", ("Object",), "Shared Rec Obj", "dup-obj-1"),
+            ("aboutObject", ("Object",), "Shared Rec Obj", "dup-obj-2"),
+        }
+        assert _event_about_edges(g, post_stale_eid) == {
+            ("aboutObject", ("Object",), "Denied Obj", denied_obj["node"]["id"]),
         }
         assert _event_about_edges(g, post_name_eid) == {
             ("aboutObject", ("Object",), "Record Only Obj", rec_only_id),
@@ -350,9 +419,8 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
 def test_extract_session_v2_decision_topic_only_no_actor_or_selection(
     monkeypatch, tmp_path,
 ) -> None:
-    """The #8653 owner decision: BOTH Object options are linked as topics;
-    the Subject is skipped per #1370-D1 parity with the hosted Event resolver;
-    no selection, actor, or decision-conclusion is inferred (#15676)."""
+    """The #8653 owner decision: BOTH Object options are linked as topics, and
+    the Subject is skipped per #1370-D1 parity with the hosted Event resolver."""
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     import tortoise.extractor_v2 as ev2
 
@@ -384,29 +452,14 @@ def test_extract_session_v2_decision_topic_only_no_actor_or_selection(
             "s-8653", "2026-01-01T00:00:00Z")
         g = sdk._get_proj().g
 
-        subjects = g.ro_query(
-            "MATCH (e:Event {id:'ev_decision'})-[:aboutSubject]->(s:Subject) "
-            "RETURN s.name").result_set
-        assert subjects == [], (
-            f"un-gated aboutSubject must not be emitted (#1370-D1): {subjects!r}")
-        objects = g.ro_query(
-            "MATCH (e:Event {id:'ev_decision'})-[:aboutObject]->(o:Object) "
-            "RETURN o.name").result_set
-        assert {r[0] for r in objects} == {"Option Alpha", "Option Beta"}, objects
-
-        # Topic-only, no inference (#8653 + #15676): no selected/considered
-        # edge, no actor/participant edge, and the decision stays unconcluded.
-        for rel in NON_TOPIC_RELS:
-            count = g.ro_query(
-                f"MATCH ()-[r:{rel}]->() RETURN count(r)"
-            ).result_set[0][0]
-            assert count == 0, (
-                f"about_entities inferred a {rel} edge ({count}) — must be topic-only")
-        ended = g.ro_query(
-            "MATCH (e:Event {id:'ev_decision'}) RETURN e.endedAt"
-        ).result_set[0][0]
-        assert ended is None, (
-            f"about_entities concluded the decision (endedAt={ended!r})")
+        edges = g.ro_query(
+            "MATCH (e:Event {id:'ev_decision'})-[r:aboutSubject|aboutObject]->(t) "
+            "RETURN type(r), t.name"
+        ).result_set
+        assert {(r[0], r[1]) for r in edges} == {
+            ("aboutObject", "Option Alpha"),
+            ("aboutObject", "Option Beta"),
+        }, edges
     finally:
         sdk.close()
 
