@@ -1500,7 +1500,7 @@ module altogether, `_embed_seam_health` publishes every key as `null`, `injected
 | `TORTOISE_EMBED_WRITE_HOST_BACKPRESSURE` | on | Yield the write lane under host CPU starvation (`cpu-steal`, `cgroup-throttled`, `load-above-cpus`); never throttles queries. Monitoring errors fail open. |
 | `TORTOISE_EMBED_WRITE_YIELD_MS` | `250` | Bounded per-chunk host-overload yield; an arriving query wakes it immediately. |
 | `TORTOISE_EMBED_WRITE_ASYNC` | off | `1` arms the bounded async write-embedding queue (#16529); unset/falsy preserves the synchronous write default. Only derived `:Subject`/`:Object` folds defer; record-truth vectors are never deferred. |
-| `TORTOISE_EMBED_WRITE_QUEUE_MAX` | `1024` | Bounded queue depth for the async write-embedding queue; a full queue declines non-silently (`dropped_full`, `on_decline`, repair hint). |
+| `TORTOISE_EMBED_WRITE_QUEUE_MAX` | `1024` | Bounded queue depth for the async write-embedding queue; a full queue declines non-silently (`dropped_full`, `on_decline`) and the fold answers with a synchronous encode (no repair hint for that submit-time decline — §4.1.1e). |
 
 All of them are re-read **per call**, so a test or an in-process bulk job can retarget the seam
 without a restart — except `TORTOISE_EMBED_WRITE_QUEUE_MAX`, which is read when the process-wide

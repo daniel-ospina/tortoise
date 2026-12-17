@@ -212,6 +212,26 @@ def test_backing_failure_declines_and_names_the_repair(caplog):
         q.stop(drain=False, timeout=2.0)
 
 
+def test_queue_callbacks_run_in_the_submitters_context():
+    """The worker runs `on_vectors` in the submitter's ContextVar context, so a
+    deferred write inherits the fold's §17.1 write lane and the record tenant
+    the #13610 mirror gate resolves through."""
+    import contextvars
+
+    carrier = contextvars.ContextVar("carrier", default=None)
+    q = WriteEmbedQueue(
+        max_queue=4, embed_fn=lambda texts: [[1.0] for _ in texts])
+    seen: list[str | None] = []
+    carrier.set("tenant-ctx")
+    try:
+        assert q.submit(["a"], on_vectors=lambda rows: seen.append(carrier.get()),
+                        label="ctx")
+        assert q.wait_for_drain(10.0)
+        assert seen == ["tenant-ctx"]
+    finally:
+        assert q.stop(drain=True)
+
+
 def test_shutdown_drains_accepted_items_before_exiting():
     def _slow(texts):
         time.sleep(0.05)

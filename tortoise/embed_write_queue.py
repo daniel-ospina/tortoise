@@ -38,6 +38,7 @@ from __future__ import annotations
 import atexit
 import collections
 import contextlib
+import contextvars
 import dataclasses
 import logging
 import os
@@ -156,13 +157,24 @@ def _note_repair_hint(label: str, reason: str, *,
 
 @dataclasses.dataclass(frozen=True)
 class PendingWriteEmbed:
-    """One queued batch of texts waiting for its vectors."""
+    """One queued batch of texts waiting for its vectors.
+
+    ``context`` is a snapshot of the SUBMITTER's ``contextvars.Context``. The
+    worker runs ``on_vectors`` inside it, so the deferred write inherits the
+    fold's ambient carriers — the §17.1 ``_CACHE_WRITE_AUTHORIZED`` lane AND
+    the record tenant ContextVar (``record_writer.use_record_tenant``) the
+    #13610 mirror gate resolves through. A fresh worker thread has no
+    ContextVar state of its own, so without the snapshot the gate would answer
+    "no tenant" and keep the graph mirror even after coverage retired it
+    (#16529 review).
+    """
 
     texts: tuple[str, ...]
     on_vectors: Callable[[list[list[float]]], None]
     on_decline: Callable[[str], None] | None
     label: str
     enqueued_at: float
+    context: contextvars.Context | None = None
 
     def age_seconds(self, *, now: float | None = None) -> float:
         return max(0.0, (time.monotonic() if now is None else now)
@@ -215,9 +227,13 @@ class WriteEmbedQueue:
             except Exception:
                 return False
             return True
+        try:
+            context = contextvars.copy_context()
+        except Exception:
+            context = None
         item = PendingWriteEmbed(
             texts=incoming, on_vectors=on_vectors, on_decline=on_decline,
-            label=label, enqueued_at=time.monotonic())
+            label=label, enqueued_at=time.monotonic(), context=context)
         try:
             self._ensure_started()
         except Exception as exc:      # thread exhaustion, etc.
@@ -416,7 +432,10 @@ class WriteEmbedQueue:
                 hint_key="encode_empty_vector")
             return
         try:
-            item.on_vectors(normalised)
+            if item.context is not None:
+                item.context.run(item.on_vectors, normalised)
+            else:
+                item.on_vectors(normalised)
         except BaseException as exc:
             self._record_decline(
                 item,
