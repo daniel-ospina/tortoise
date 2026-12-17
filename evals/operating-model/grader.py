@@ -46,6 +46,8 @@ _INFRA_REL_TYPES = frozenset({
 })
 _PROSE_KEYS = frozenset({"relations", "edges", "links", "relation", "edge", "link"})
 
+_DASHBOARD_ORIGIN = "https://app.premiselabs.co"
+
 _WEIGHTS = {
     "coverage": 0.22,
     "noise_purity": 0.13,
@@ -261,6 +263,27 @@ def _is_spine_kind(kind: str, spine_kinds: set[str]) -> bool:
     return _bare_kind(kind) in spine_kinds
 
 
+def _direction_flows(direction: Any) -> tuple[bool, bool]:
+    """(source->target, target->source) via the product's direction normalizer."""
+    try:
+        from tortoise.live import direction_flows
+
+        fwd, bwd = direction_flows(direction)
+        return bool(fwd), bool(bwd)
+    except Exception:
+        token = str(direction or "").strip()
+        if token == "<-":
+            return False, True
+        if token == "-":
+            return False, False
+        return True, True
+
+
+def _direction_flows_forward(direction: Any) -> bool:
+    """True when a stored edge's relation flows from its stored source to target."""
+    return _direction_flows(direction)[0]
+
+
 def _relation_declarations() -> tuple[list[dict[str, Any]], set[str]]:
     from tortoise.domain_loader import _get_registry
     from tortoise.pack_registry import declared_relation_predicates
@@ -434,17 +457,10 @@ def grade_positive(
                 entry["reason"] = "edge_missing_or_reversed"
                 bridge_results.append(entry)
                 continue
-            # A stored `<-` direction contradicts a declaration that says `->`;
-            # where the pack itself declares `<-` (e.g. contains/decomposesInto)
-            # the stored endpoint orientation is authoritative.
-            if str(found.get("direction") or "").strip() == "<-":
-                from tortoise.pack_registry import declared_directions
-
-                declared_dirs = declared_directions(label=req["predicate"]) or []
-                if any(d == "->" for d, _ in declared_dirs):
-                    entry["reason"] = "edge_reversed"
-                    bridge_results.append(entry)
-                    continue
+            if not _direction_flows_forward(found.get("direction")):
+                entry["reason"] = "edge_reversed"
+                bridge_results.append(entry)
+                continue
             if req["predicate"].casefold() not in allowed_predicates:
                 entry["reason"] = "predicate_undeclared"
                 bridge_results.append(entry)
@@ -485,10 +501,11 @@ def grade_positive(
             # undeclared edge must not stand in for the semantic chain.
             if str(edge.get("predicate") or "").casefold() not in allowed_predicates:
                 continue
-            if edge.get("direction") == "<-":
-                forward[edge["to_id"]].add(edge["from_id"])
-            else:
+            src_flows, tgt_flows = _direction_flows(edge.get("direction"))
+            if src_flows:
                 forward[edge["from_id"]].add(edge["to_id"])
+            if tgt_flows:
+                forward[edge["to_id"]].add(edge["from_id"])
         queue = deque([start["id"]])
         reachable.add(start["id"])
         while queue:
@@ -614,6 +631,11 @@ def _validate_workspace_url(
     parts = urlsplit(url.strip())
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return False, "not_http_url"
+    expected = urlsplit(_DASHBOARD_ORIGIN)
+    if (parts.scheme.lower(), parts.netloc.lower()) != (
+        expected.scheme.lower(), expected.netloc.lower()
+    ):
+        return False, f"wrong_origin:{parts.scheme}://{parts.netloc}"
     fragment = parts.fragment or ""
     path = fragment.split("?", 1)[0]
     segments = [seg for seg in path.split("/") if seg]

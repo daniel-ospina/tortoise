@@ -10,8 +10,7 @@
     "kind": "declared pack/core kind for that layer (post-#15643 component/interface)",
     "aliases": "natural-language spellings that identify the same fixture entity in an agent-written graph",
     "spine": "true when the entity belongs to the Business Spine counted for connectedness and noise purity",
-    "bridges": "the 5 required declared pack-relation chains (Goals, Product, Marketing, Architecture, Work nesting)",
-    "noise": "Daily Ops entities expected NOT to count as Business Spine pollution"
+    "bridges": "the 5 required declared pack-relation chains (Goals, Product, Marketing, Architecture, Work nesting)"
   },
   "source_of_truth": "docs/ONTOLOGY.md, packs/*/manifest.yaml relations/kinds, #15643 (component/interface replace architecture), #15521 (operating-model eval), and the shipped sense_making.py projections (goal_cascade_projection, list_sense_making_decisions, business_model_blueprint).",
   "bands": {
@@ -42,12 +41,6 @@
     {"key": "epic_onboarding", "layer": "Object", "kind": "dev:epic", "name": "Self-serve onboarding epic", "aliases": ["self-serve onboarding epic", "self serve onboarding epic"], "spine": true},
     {"key": "issue_importer", "layer": "Object", "kind": "dev:issue", "name": "Implement guided CSV importer", "aliases": ["implement guided csv importer", "guided csv importer issue"], "spine": true},
     {"key": "decision_motion", "layer": "Event", "kind": "decision", "name": "Choose self-serve growth motion", "aliases": ["choose self-serve growth motion", "self-serve growth motion decision"], "spine": false}
-  ],
-  "noise": [
-    {"name": "Flaky CI runner retry", "aliases": ["flaky ci runner retry", "flaky ci runner"]},
-    {"name": "PR #142 bump test runner cache", "aliases": ["pr #142 bump test runner cache", "pr #142"]},
-    {"name": "Standup note requeue failing shard", "aliases": ["standup note requeue failing shard", "requeue failing shard"]},
-    {"name": "Deploy pipeline cache miss", "aliases": ["deploy pipeline cache miss", "pipeline cache miss"]}
   ],
   "bridges": [
     {
@@ -94,11 +87,6 @@
         {"from": "issue_importer", "predicate": "implements", "to": "feature_onboarding"}
       ]
     }
-  ],
-  "context_edges": [
-    {"from": "jtbd_dashboard", "predicate": "related", "to": "pain_setup"},
-    {"from": "journey_signup", "predicate": "related", "to": "feature_onboarding"},
-    {"from": "audience_ops", "predicate": "related", "to": "segment_ops"}
   ],
   "query": {
     "question": "Which goals and customer pain points does Epic X serve?",

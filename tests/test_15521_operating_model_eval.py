@@ -232,6 +232,25 @@ def test_tier0_grader_scores_a_connected_map_high_and_reddens_broken_writes(sdk_
     assert reversed_edge["passed"] is False
     assert any(b.get("reason") == "edge_reversed" for b in reversed_edge["details"]["bridges"])
 
+    # A workspace_url on a different origin must not count as valid.
+    wrong_host = sdk_factory()
+    try:
+        run_eval.seed_scripted(wrong_host, positive_script)
+        matched = grader.match_entities(grader.read_graph(wrong_host)["nodes"], spec)
+        observations = run_eval.collect_mcp_observations(wrong_host, spec, matched)
+        for obs in observations:
+            assert obs["workspace_url"]
+            obs["workspace_url"] = obs["workspace_url"].replace(
+                "app.premiselabs.co", "wrong.example"
+            )
+        wrong_origin = grader.grade_positive(
+            wrong_host, spec, mcp_observations=observations
+        )
+    finally:
+        wrong_host.close()
+    assert wrong_origin["scores"]["workspace_url"] == 0.0
+    assert wrong_origin["passed"] is False
+
 
 def test_tier2_refuses_without_a_provider_key(monkeypatch):
     for key in run_eval._MANAGED_KEYS:
@@ -271,15 +290,19 @@ def test_tier2_mcp_agent_targets_and_grades_the_child_graph(monkeypatch, tmp_pat
         "assert os.path.isabs(db)\n"
         "assert os.environ['TORTOISE_DB_URI'] == ''\n"
         "assert os.environ['TORTOISE_API_KEY'] == ''\n"
-        "agent_dir = os.environ['PI_CODING_AGENT_DIR']\n"
-        "assert agent_dir != str(Path.home() / '.pi' / 'agent')\n"
-        "raw = Path(agent_dir, 'mcp.json').read_text()\n"
-        "agent_cfg = json.loads(raw)\n"
-        "assert 'mcp_bridge' not in raw\n"
+        "agent_dir = Path(os.environ['PI_CODING_AGENT_DIR'])\n"
+        "home = Path(os.environ['HOME'])\n"
+        "assert agent_dir == home / '.pi' / 'agent'\n"
         "assert not Path('.mcp.json').exists()\n"
-        "cfg = json.loads(raw)['mcpServers']['tortoise']\n"
-        "assert cfg['env']['TORTOISE_DB_PATH'] == db\n"
-        "assert cfg['env']['TORTOISE_DB_URI'] == ''\n"
+        "assert not (agent_dir / '.mcp.json').exists()\n"
+        "assert not (home / 'keys.env').exists()\n"
+        "assert not (agent_dir / 'gh-cred').exists()\n"
+        "assert not (agent_dir / 'state').exists()\n"
+        "assert not (agent_dir / 'extensions' / 'mcp-client').exists()\n"
+        "agent_cfg = json.loads((agent_dir / 'mcp.json').read_text())\n"
+        "assert 'mcp_bridge' not in json.dumps(agent_cfg)\n"
+        "assert agent_cfg['mcpServers']['tortoise']['env']['TORTOISE_DB_PATH'] == db\n"
+        "assert agent_cfg['mcpServers']['tortoise']['env']['TORTOISE_DB_URI'] == ''\n"
         "if 'Northwind' in prompt:\n"
         f"    sdk = TortoiseSDK(db)\n"
         f"    run_eval.seed_scripted(sdk, json.loads(Path({str(script_path)!r}).read_text()))\n"

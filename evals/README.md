@@ -55,7 +55,7 @@ Two conventions are not optional:
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
-`claim-relations/` is the narrow one this issue is about.
+`claim-relations/` is the narrow one: given two statements, is it a conflict, a replacement, or nothing?
 `operating-model/` is the behavioural graph-level eval: it grades a populated
 Tortoise graph plus the shipped `sense_making.py` read projections and MCP
 `workspace_url` enrichment, with deterministic Tier 0 (0 LLM calls) and live

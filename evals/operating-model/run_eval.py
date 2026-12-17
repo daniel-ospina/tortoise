@@ -130,33 +130,34 @@ def collect_mcp_observations(
     """
     saved_env = {name: os.environ.get(name) for name in _HOSTED_CREDENTIAL_VARS}
     saved_dashboard = os.environ.get("TORTOISE_DASHBOARD_URL")
-    saved_telemetry = None
-    saved_sdk = None
-    saved_cached = None
-    mcp_server = None
+    saved_sdk = saved_cached = saved_telemetry = None
     tokens: list[tuple[Any, Any]] = []
-    observations: list[dict[str, Any]] = []
+    mcp_server = None
+    for name in _HOSTED_CREDENTIAL_VARS:
+        os.environ[name] = ""
     try:
-        for name in _HOSTED_CREDENTIAL_VARS:
-            os.environ[name] = ""
-        from tortoise import mcp_auth, mcp_server
+        from tortoise import mcp_auth
+        from tortoise import mcp_server as _mcp_server
 
+        mcp_server = _mcp_server
         saved_sdk = getattr(mcp_server, "sdk", None)
         saved_cached = getattr(mcp_server, "_sdk", None)
-        # Tier 0 must emit no analytics/network: neutralize the dispatch
-        # telemetry seam for the duration of the observation calls.
+        # Tier 0 must emit no analytics/network: neutralize the dispatch telemetry
+        # seam for the duration of the observation calls.
         saved_telemetry = getattr(mcp_server, "_emit_mcp_tool_call_telemetry", None)
         if saved_telemetry is not None:
             mcp_server._emit_mcp_tool_call_telemetry = lambda *a, **k: None
-        tokens = [
-            (mcp_auth._transport_mode, mcp_auth._transport_mode.set("stdio")),
-            (mcp_auth._current_org_id, mcp_auth._current_org_id.set(None)),
-            (mcp_auth._current_graph_id, mcp_auth._current_graph_id.set(None)),
-            (mcp_auth._current_graph_namespace, mcp_auth._current_graph_namespace.set(None)),
-        ]
+        tokens.append((mcp_auth._transport_mode, mcp_auth._transport_mode.set("stdio")))
+        tokens.append((mcp_auth._current_org_id, mcp_auth._current_org_id.set(None)))
+        tokens.append((mcp_auth._current_graph_id, mcp_auth._current_graph_id.set(None)))
+        tokens.append((
+            mcp_auth._current_graph_namespace,
+            mcp_auth._current_graph_namespace.set(None),
+        ))
         mcp_server.sdk = sdk
         mcp_server._sdk = sdk
         os.environ["TORTOISE_DASHBOARD_URL"] = _DASHBOARD_URL_DEFAULT
+        observations: list[dict[str, Any]] = []
 
         async def _call(tool: str, arguments: dict[str, Any]) -> Any:
             return await mcp_server._wrapped_call_tool(tool, arguments)
@@ -191,6 +192,7 @@ def collect_mcp_observations(
                 "expected_entity_id": node["id"],
                 "workspace_url": workspace_url,
             })
+        return observations
     finally:
         for var, token in reversed(tokens):
             with contextlib.suppress(Exception):
@@ -209,7 +211,6 @@ def collect_mcp_observations(
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-    return observations
 
 
 def _evaluate_positive(sdk: Any, spec: dict[str, Any]) -> dict[str, Any]:
@@ -367,9 +368,14 @@ def run_tier2_mcp_agent(
     parent opens the same path for grading. ``--db`` is used as a per-run stem
     (a unique suffix is appended) so runs never contaminate each other.
     The live agent is pointed at its own local stdio tortoise MCP server (a
-    per-run `.mcp.json` in the run directory) bound to that same DB path, with
-    every ambient hosted credential/URL stripped from the child environment so
-    it cannot write to a hosted tenant.
+    per-run ``mcp.json`` in an isolated pi agent dir) bound to that same DB
+    path. The child also gets an isolated ``HOME`` with only the pi config files
+    it needs (no fleet extensions, state, credentials or sessions), and every
+    ambient hosted credential/URL is blanked from its environment.
+
+    This isolates the child from ambient Tortoise config/credentials and hosted
+    tenants; it is NOT a filesystem sandbox — the child still runs as the
+    runner's OS user and can read files that user can read.
     """
     _refuse_unkeyed_tier2(_MANAGED_KEYS)
     cmd = agent_cmd or os.environ.get("OPERATING_MODEL_MCP_AGENT_CMD") or "pi -p --no-session"
@@ -408,20 +414,30 @@ def run_tier2_mcp_agent(
                 tmpdir, f"run-{label}-{rep}-{uuid.uuid4().hex[:8]}"
             )
             os.makedirs(rundir, exist_ok=True)
-            # Isolate pi's agent dir for this run: symlink the box's config
-            # (settings/models/extensions) but replace its MCP config with a
-            # LOCAL stdio tortoise server bound to this run's DB, so neither the
-            # built-in loader nor the mcp-client extension can reach a hosted
-            # or other-graph tortoise entry.
-            agent_dir = Path(rundir) / "agent"
-            agent_dir.mkdir(exist_ok=True)
+            # Isolate the child's HOME and pi agent dir for this run: a fresh
+            # HOME (so ~/keys.env, ~/.tortoise/*, ~/.pi/agent/state, gh-cred,
+            # sessions are not reachable at their usual paths), containing only
+            # the pi config files the agent needs to reach the model provider
+            # plus a LOCAL stdio tortoise MCP server bound to this run's DB.
+            # Fleet extensions are NOT loaded (in particular the mcp-client
+            # extension, which reads an ambient ~/.pi/agent/.mcp.json anchored to
+            # homedir() and would race the built-in MCP loader on the same
+            # server name); only the custom provider extensions resolve the
+            # configured provider endpoints.
+            run_home = Path(rundir) / "home"
+            agent_dir = run_home / ".pi" / "agent"
+            agent_dir.mkdir(parents=True, exist_ok=True)
             home_agent = Path.home() / ".pi" / "agent"
-            if home_agent.is_dir():
-                for entry in home_agent.iterdir():
-                    if entry.name in {"sessions", "mcp.json", ".mcp.json"}:
-                        continue
-                    with contextlib.suppress(OSError):
-                        os.symlink(entry, agent_dir / entry.name)
+            for name in ("settings.json", "models.json", "auth.json"):
+                src = home_agent / name
+                if src.is_file():
+                    shutil.copy2(src, agent_dir / name)
+            for name in ("custom-provider-openrouter", "custom-provider-qwen"):
+                src = home_agent / "extensions" / name
+                if src.exists():
+                    ext_dir = agent_dir / "extensions"
+                    ext_dir.mkdir(exist_ok=True)
+                    os.symlink(src, ext_dir / name)
             mcp_config = json.dumps(
                 {
                     "mcpServers": {
@@ -444,6 +460,7 @@ def run_tier2_mcp_agent(
             for name in _HOSTED_CREDENTIAL_VARS:
                 env[name] = ""
             env["TORTOISE_DB_PATH"] = target_path
+            env["HOME"] = str(run_home)
             env["PI_CODING_AGENT_DIR"] = str(agent_dir)
             env.pop("PI_MCP_SERVERS", None)
             try:
