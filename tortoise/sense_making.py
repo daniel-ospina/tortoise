@@ -585,7 +585,7 @@ def _mitigations_for_operators(
             "magnitude": eff_magnitude,
             "multiplier": declared_mult,
             "effective_factor": round(eff_factor, 4),
-            "action_label": "Boosts relevance" if eff_charge == "increase" else "Mitigates relevance",
+            "action_label": "Raises relevance" if eff_charge == "increase" else "Lowers relevance",
             "ep_state": ep_info["ep_state"],
             "belief": ep_info["belief"],
             "belief_label": ep_info["belief_label"],

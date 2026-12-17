@@ -418,7 +418,7 @@ export function DecisionArgumentGraph({
       >
         <div className="sm-node-top">
           <span className="sm-kicker" style={{ color: 'var(--sm-amber)' }}>
-            ⚡ {mit.action_label || 'Mitigates relevance'}
+            ⚡ {mit.action_label || 'Lowers relevance'}
           </span>
           {mit.magnitude && <span className="sm-pill warn">{mit.magnitude}</span>}
         </div>
@@ -577,14 +577,14 @@ export function DecisionArgumentGraph({
         </div>
 
         <div className="sm-inspector-section">
-          <span className="sm-kicker">Relevance notes ({mitigations.length})</span>
+          <span className="sm-kicker">Relevance modifiers ({mitigations.length})</span>
           {mitigations.length === 0 ? (
-            <p className="sm-dim">No relevance adjustments added yet — add one to weaken or boost this claim&apos;s impact.</p>
+            <p className="sm-dim">No relevance modifiers added yet — add one to lower or raise this claim&apos;s relevance.</p>
           ) : (
             mitigations.map((mit, mIdx) => (
               <div key={mit.id || mIdx} className="sm-arg-box warn">
                 <div className="sm-pill-group">
-                  <span className="sm-pill warn">{mit.action_label || 'Mitigates relevance'}</span>
+                  <span className="sm-pill warn">{mit.action_label || 'Lowers relevance'}</span>
                   {mit.magnitude && <span className="sm-dim">{mit.magnitude}</span>}
                 </div>
                 <div>{mit.content || mit.reason}</div>
@@ -742,7 +742,7 @@ export function DecisionArgumentGraph({
           </span>
           <span className="sm-leg-item">
             <span className="sm-leg-dash" />
-            Mitigates / boosts relevance (on the line)
+            Relevance modifier (on the line)
           </span>
         </div>
         <span>Hover any card for Support / Refute · Click + on any line pill to adjust relevance</span>
