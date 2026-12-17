@@ -14852,7 +14852,63 @@ _UI_ENRICHED_TOOLS = frozenset({
     "tortoise_get_entity",
     "tortoise_write_question",
     "tortoise_create_entity",
+    "tortoise_record_decision",
+    "tortoise_search_knowledge",
+    "tortoise_graph_overview",
 })
+
+_MCP_WORK_BARE_KINDS = frozenset({
+    "workitem",
+    "project",
+    "initiative",
+    "epic",
+    "issue",
+    "card",
+    "sprint",
+    "actionitem",
+    "campaign",
+    "program",
+    "theme",
+})
+
+
+def _classify_workspace_route_kind(
+    raw_kind: str | None,
+    *,
+    layer: str | None = None,
+    raw_props: dict[str, Any] | None = None,
+    registry: Any = None,
+) -> Literal["goals", "work", "decisions", "entity"]:
+    """Classify an entity into its Phase-1 canonical Web Map route kind."""
+    from tortoise import sense_making
+
+    props = raw_props or {}
+    evt_kind = props.get("eventKind") or (raw_kind if layer == "Event" else None)
+    if (layer == "Event" or props.get("eventKind")) and sense_making.names_a_decision(evt_kind):
+        return "decisions"
+
+    pt_kind = str(props.get("pointKind") or "").strip().lower()
+    if pt_kind in ("goal", "core:goal"):
+        return "goals"
+
+    kind_str = str(raw_kind or props.get("objectKind") or props.get("pointKind") or "").strip()
+    if kind_str:
+        low = kind_str.lower()
+        bare = low.rsplit(":", 1)[-1]
+        if low in ("goal", "core:goal") or bare == "goal":
+            return "goals"
+        if bare in _MCP_WORK_BARE_KINDS:
+            return "work"
+        if registry is not None:
+            try:
+                expanded = set(registry.expand_kind(kind_str))
+            except Exception:
+                expanded = set()
+            if "core:goal" in expanded:
+                return "goals"
+            if expanded & {"core:WorkItem", "core:Project"}:
+                return "work"
+    return "entity"
 
 
 def _workspace_origin(ws_url: str | None) -> str | None:
@@ -14949,7 +15005,7 @@ def _build_ui_enrichment_sync(
         if not isinstance(dec_id, str) or not dec_id:
             return None, None
         ws_url = sense_making.build_workspace_url(
-            "decision", dec_id, graph_id=graph_id, hosted=hosted
+            "decisions", dec_id, graph_id=graph_id, hosted=hosted
         )
         arg_graph = sense_making.decision_argument_graph(
             _get_org_sdk(), dec_id, visibility=visibility
@@ -14985,18 +15041,15 @@ def _build_ui_enrichment_sync(
         projected = sense_making._project_node(raw_props, labels, registry=reg)
         if visibility is not None and not sense_making._admit_node(visibility, projected["id"]):
             return None, None
-        raw_kind = projected["kind"]
-        goal_kinds = {"goal", "core:goal", "initiative", "project", "core:Project", "WorkItem", "core:WorkItem"}
-        is_cascade = raw_kind in goal_kinds
-        if not is_cascade and reg is not None and raw_kind:
-            try:
-                expanded = set(reg.expand_kind(raw_kind))
-                is_cascade = bool(expanded & {"core:goal", "core:Project", "core:WorkItem"})
-            except Exception:
-                is_cascade = False
-        if is_cascade:
+        route_kind = _classify_workspace_route_kind(
+            projected["kind"],
+            layer=projected["layer"],
+            raw_props=raw_props,
+            registry=reg,
+        )
+        if route_kind in ("goals", "work"):
             ws_url = sense_making.build_workspace_url(
-                "goal", eid, graph_id=graph_id, hosted=hosted
+                route_kind, eid, graph_id=graph_id, hosted=hosted
             )
             cascade = sense_making.goal_cascade_projection(
                 s, eid, depth=2, visibility=visibility
@@ -15006,11 +15059,6 @@ def _build_ui_enrichment_sync(
                 "kind": "goal_cascade",
                 "workspaceUrl": ws_url,
             }, ws_url
-        route_kind: Any = (
-            "decision"
-            if projected["layer"] == "Event" and raw_props.get("eventKind") == "decision"
-            else "entity"
-        )
         ws_url = sense_making.build_workspace_url(
             route_kind, eid, graph_id=graph_id, hosted=hosted
         )
@@ -15025,7 +15073,7 @@ def _build_ui_enrichment_sync(
         if not isinstance(dec_id, str) or not dec_id:
             return None, None
         ws_url = sense_making.build_workspace_url(
-            "decision", dec_id, graph_id=graph_id, hosted=hosted
+            "decisions", dec_id, graph_id=graph_id, hosted=hosted
         )
         return None, ws_url
 
@@ -15034,19 +15082,132 @@ def _build_ui_enrichment_sync(
         eid = node.get("id") or node.get("eventId")
         if not isinstance(eid, str) or not eid:
             return None, None
-        obj_kind = str(node.get("objectKind") or "")
-        pt_kind = str(node.get("pointKind") or "")
-        evt_kind = str(node.get("eventKind") or "")
-        if "goal" in obj_kind.lower() or "project" in obj_kind.lower() or pt_kind == "goal":
-            r_kind: Any = "goal"
-        elif evt_kind == "decision":
-            r_kind = "decision"
-        else:
-            r_kind = "entity"
+        reg = sense_making._safe_registry()
+        raw_kind = node.get("objectKind") or node.get("pointKind") or node.get("eventKind")
+        layer = "Event" if node.get("eventKind") else None
+        r_kind = _classify_workspace_route_kind(
+            str(raw_kind) if raw_kind else None,
+            layer=layer,
+            raw_props=node,
+            registry=reg,
+        )
         ws_url = sense_making.build_workspace_url(
             r_kind, eid, graph_id=graph_id, hosted=hosted
         )
         return None, ws_url
+
+    if name == "tortoise_record_decision":
+        dec_id = payload.get("decision_id")
+        evt_id = payload.get("event_id")
+        target_id = dec_id if isinstance(dec_id, str) and dec_id else (
+            evt_id if isinstance(evt_id, str) and evt_id else None
+        )
+        if not target_id:
+            return None, None
+        if visibility is not None and not sense_making._admit_node(visibility, target_id):
+            return None, None
+        rec_route: Literal["decisions", "entity"] = "decisions" if (isinstance(dec_id, str) and dec_id) else "entity"
+        if rec_route == "entity":
+            try:
+                resolved = sense_making._ro_resolve_entity(_get_org_sdk()._get_proj().g, target_id)
+                if resolved is not None and sense_making.names_a_decision((resolved[1] or {}).get("eventKind")):
+                    rec_route = "decisions"
+            except Exception:
+                pass
+        ws_url = sense_making.build_workspace_url(
+            rec_route, target_id, graph_id=graph_id, hosted=hosted
+        )
+        return None, ws_url
+
+    if name == "tortoise_search_knowledge":
+        rows_raw: Any = None
+        for key in ("result", "results", "items", "points"):
+            val = payload.get(key)
+            if isinstance(val, list):
+                rows_raw = val
+                break
+        reg = sense_making._safe_registry()
+        if isinstance(rows_raw, list):
+            for row in rows_raw:
+                if not isinstance(row, dict):
+                    continue
+                cand_id = (
+                    row.get("id")
+                    or row.get("eventId")
+                    or row.get("point_id")
+                    or row.get("entity_id")
+                )
+                if not isinstance(cand_id, str) or not cand_id:
+                    continue
+                if visibility is not None and not sense_making._admit_node(visibility, cand_id):
+                    continue
+                raw_kind = (
+                    row.get("objectKind")
+                    or row.get("pointKind")
+                    or row.get("eventKind")
+                    or row.get("kind")
+                )
+                row_layer = "Event" if row.get("eventKind") else None
+                if not raw_kind:
+                    try:
+                        resolved = sense_making._ro_resolve_entity(_get_org_sdk()._get_proj().g, cand_id)
+                        if resolved is not None:
+                            r_lbls, r_props = resolved
+                            proj_row = sense_making._project_node(r_props, r_lbls, registry=reg)
+                            raw_kind = proj_row["kind"]
+                            row_layer = proj_row["layer"]
+                            row = r_props
+                    except Exception:
+                        pass
+                s_route = _classify_workspace_route_kind(
+                    str(raw_kind) if raw_kind else None,
+                    layer=row_layer,
+                    raw_props=row,
+                    registry=reg,
+                )
+                ws_url = sense_making.build_workspace_url(
+                    s_route, cand_id, graph_id=graph_id, hosted=hosted
+                )
+                return None, ws_url
+        arg_kind = (arguments or {}).get("kind")
+        if isinstance(arg_kind, str) and arg_kind.strip():
+            lens_route = _classify_workspace_route_kind(arg_kind.strip(), registry=reg)
+            if lens_route in ("goals", "work", "decisions"):
+                ws_url = sense_making.build_workspace_url(
+                    lens_route, None, graph_id=graph_id, hosted=hosted
+                )
+                return None, ws_url
+        return None, None
+
+    if name == "tortoise_graph_overview":
+        if payload.get("ok") is False:
+            return None, None
+        raw_sec = (arguments or {}).get("section")
+        sec = raw_sec.strip().lower() if isinstance(raw_sec, str) else ""
+        if sec == "choices":
+            dec_ref = (
+                payload.get("decision_id")
+                or payload.get("decision")
+                or (arguments or {}).get("decision")
+            )
+            if isinstance(dec_ref, str) and dec_ref.strip():
+                dec_clean = dec_ref.strip()
+                if visibility is not None and not sense_making._admit_node(visibility, dec_clean):
+                    return None, None
+                ws_url = sense_making.build_workspace_url(
+                    "decisions", dec_clean, graph_id=graph_id, hosted=hosted
+                )
+                return None, ws_url
+            ws_url = sense_making.build_workspace_url(
+                "decisions", None, graph_id=graph_id, hosted=hosted
+            )
+            return None, ws_url
+        if sec == "structure":
+            ws_url = sense_making.build_workspace_url(
+                "data-model", None, graph_id=graph_id, hosted=hosted
+            )
+            return None, ws_url
+        return None, None
 
     return None, None
 

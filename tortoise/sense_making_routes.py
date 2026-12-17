@@ -42,11 +42,13 @@ from .sense_making import (
     decision_argument_graph,
     entity_history_and_sources,
     entity_neighborhood_projection,
+    focus_bar_options,
     goal_cascade_projection,
     list_sense_making_decisions,
     list_sense_making_goals,
     model_kind_instances,
     search_entities,
+    work_cascade_projection,
 )
 from .weights import ANNOTATION_TERM_NEUTRAL, MITIGATION_MODULATOR_LADDER, mitigation_multiplier
 
@@ -900,6 +902,11 @@ async def get_sense_making_search(
 @router.get("/sense-making/goals")
 async def get_sense_making_goals(
     include_drafts: bool = Query(default=False),
+    include_completed: bool = Query(default=False),
+    product: str | None = Query(default=None),
+    segment: str | None = Query(default=None),
+    owner: str | None = Query(default=None),
+    lifecycle: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     graph_id: str | None = Query(default=None),
     org: dict = Depends(_session_org_dep),  # noqa: B008
@@ -910,7 +917,15 @@ async def get_sense_making_goals(
     res = await _run_read(
         scoped_org,
         lambda sdk: list_sense_making_goals(
-            sdk, include_drafts=include_drafts, limit=limit, visibility=visibility
+            sdk,
+            include_drafts=include_drafts,
+            include_completed=include_completed,
+            product=product,
+            segment=segment,
+            owner=owner,
+            lifecycle=lifecycle,
+            limit=limit,
+            visibility=visibility,
         ),
         op="sense_making.goals",
     )
@@ -944,7 +959,7 @@ async def get_sense_making_goal_cascade(
     )
     res["capabilities"] = capabilities
     res["workspace_url"] = build_workspace_url(
-        "goal", entity_id, graph_id=scoped_org.get("graph_id"), hosted=True
+        "goals", entity_id, graph_id=scoped_org.get("graph_id"), hosted=True
     )
     return res
 
@@ -983,7 +998,7 @@ async def post_sense_making_goal(
                 "status": "live",
                 "goal_state": "active",
                 "workspace_url": build_workspace_url(
-                    "goal", gid, graph_id=scoped_org.get("graph_id"), hosted=True
+                    "goals", gid, graph_id=scoped_org.get("graph_id"), hosted=True
                 ),
             },
             1,
@@ -1002,9 +1017,89 @@ async def post_sense_making_goal(
     )
 
 
+@router.get("/sense-making/work")
+async def get_sense_making_work(
+    group_by: Literal["goal", "feature"] = Query(default="goal"),
+    parent_id: str | None = Query(default=None),
+    product: str | None = Query(default=None),
+    segment: str | None = Query(default=None),
+    owner: str | None = Query(default=None),
+    lifecycle: str | None = Query(default=None),
+    include_drafts: bool = Query(default=False),
+    include_completed: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    unlinked_limit: int = Query(default=25, ge=1, le=100),
+    unlinked_offset: int = Query(default=0, ge=0),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.work", graph_id=graph_id
+    )
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: work_cascade_projection(
+            sdk,
+            group_by=group_by,
+            parent_id=parent_id,
+            product=product,
+            segment=segment,
+            owner=owner,
+            lifecycle=lifecycle,
+            include_drafts=include_drafts,
+            include_completed=include_completed,
+            limit=limit,
+            offset=offset,
+            unlinked_limit=unlinked_limit,
+            unlinked_offset=unlinked_offset,
+            visibility=visibility,
+        ),
+        op="sense_making.work",
+    )
+    res["capabilities"] = capabilities
+    res["workspace_url"] = build_workspace_url(
+        "work",
+        parent_id,
+        graph_id=scoped_org.get("graph_id"),
+        product=product,
+        segment=segment,
+        owner=owner,
+        lifecycle=lifecycle,
+        hosted=True,
+    )
+    return res
+
+
+@router.get("/sense-making/focus-options")
+async def get_sense_making_focus_options(
+    include_drafts: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=200),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.focus_options", graph_id=graph_id
+    )
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: focus_bar_options(
+            sdk, include_drafts=include_drafts, limit=limit, visibility=visibility
+        ),
+        op="sense_making.focus_options",
+    )
+    res["capabilities"] = capabilities
+    return res
+
+
 @router.get("/sense-making/decisions")
 async def get_sense_making_decisions(
     include_closed: bool = Query(default=True),
+    include_logged_notes: bool = Query(default=False),
+    product: str | None = Query(default=None),
+    segment: str | None = Query(default=None),
+    owner: str | None = Query(default=None),
+    lifecycle: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     graph_id: str | None = Query(default=None),
     org: dict = Depends(_session_org_dep),  # noqa: B008
@@ -1015,7 +1110,15 @@ async def get_sense_making_decisions(
     res = await _run_read(
         scoped_org,
         lambda sdk: list_sense_making_decisions(
-            sdk, include_closed=include_closed, limit=limit, visibility=visibility
+            sdk,
+            include_closed=include_closed,
+            include_logged_notes=include_logged_notes,
+            product=product,
+            segment=segment,
+            owner=owner,
+            lifecycle=lifecycle,
+            limit=limit,
+            visibility=visibility,
         ),
         op="sense_making.decisions",
     )
@@ -1039,7 +1142,7 @@ async def get_sense_making_decision_graph(
     )
     res["capabilities"] = capabilities
     res["workspace_url"] = build_workspace_url(
-        "decision", decision_id, graph_id=scoped_org.get("graph_id"), hosted=True
+        "decisions", decision_id, graph_id=scoped_org.get("graph_id"), hosted=True
     )
     return res
 
@@ -1088,7 +1191,7 @@ async def get_sense_making_model_blueprint(
     )
     res["capabilities"] = capabilities
     res["workspace_url"] = build_workspace_url(
-        "model", None, graph_id=scoped_org.get("graph_id"), hosted=True
+        "data-model", None, graph_id=scoped_org.get("graph_id"), hosted=True
     )
     return res
 
@@ -1119,7 +1222,7 @@ async def get_sense_making_model_kind_instances(
     )
     res["capabilities"] = capabilities
     res["workspace_url"] = build_workspace_url(
-        "model",
+        "data-model",
         None if kind_slug.lower() == "all" else kind_slug,
         graph_id=scoped_org.get("graph_id"),
         hosted=True,
@@ -2600,7 +2703,7 @@ async def post_promote_decision_option(
             raise
 
         close_written = _close_written_count(link_res.get("close_readings") if isinstance(link_res, Mapping) else None)
-        target_route_kind: Literal["goal", "entity"] = "goal" if goal_id else "entity"
+        target_route_kind: Literal["goals", "work"] = "goals" if goal_id else "work"
         target_route_id = goal_id or initiative_id
         return (
             {

@@ -11,7 +11,23 @@ import {
 } from './sense-making-ui/index.js'
 import { createWorkspaceApi } from './workspaceApi.js'
 import { graphLabel, selectorGraphs } from './packs.js'
-import { buildMapHash } from './workspaceRoute.js'
+import { buildMapHash, normalizeMapKind } from './workspaceRoute.js'
+
+function isStructuredDecision(d) {
+  if (!d) return false
+  if (typeof d.structured === 'boolean') return d.structured
+  if (typeof d.option_count === 'number') return d.option_count > 0
+  return true
+}
+
+function modeForInitialRoute(route) {
+  const norm = normalizeMapKind(route?.kind)
+  if (norm === 'decisions') return 'decision'
+  if (norm === 'data-model') return 'model'
+  if (norm === 'entity') return 'entity'
+  if (norm === 'work' && route?.id) return 'entity'
+  return 'goal'
+}
 
 function isDefaultGraphRow(graph) {
   return Boolean(graph && (graph.kind === 'default' || graph.is_default === true))
@@ -34,6 +50,8 @@ function targetKey(
   modelViewPref,
   modelIncludeEmpty,
   neighborFilterKey,
+  includeLoggedNotes,
+  routeQueryKey,
 ) {
   return [
     orgId || '',
@@ -46,6 +64,8 @@ function targetKey(
     modelViewPref || '',
     modelIncludeEmpty ? '1' : '0',
     neighborFilterKey || '',
+    includeLoggedNotes ? '1' : '0',
+    routeQueryKey || '',
   ].join('|')
 }
 
@@ -76,31 +96,33 @@ export function MapView({
       return da - db
     })
   }, [graphs])
+  const initialNormKind = normalizeMapKind(initialRoute?.kind)
   const [graphId, setGraphId] = useState(initialRoute?.graphId || 'default')
+  const [routeQuery, setRouteQuery] = useState(() => ({
+    product: initialRoute?.product || null,
+    segment: initialRoute?.segment || null,
+    owner: initialRoute?.owner || null,
+    lifecycle: initialRoute?.lifecycle || null,
+    drawer: initialRoute?.drawer || null,
+  }))
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [mode, setMode] = useState(
-    initialRoute?.kind === 'decision'
-      ? 'decision'
-      : initialRoute?.kind === 'model'
-        ? 'model'
-        : initialRoute?.kind === 'entity'
-          ? 'entity'
-          : 'goal',
-  )
+  const [mode, setMode] = useState(() => modeForInitialRoute(initialRoute))
   const [selectedGoalId, setSelectedGoalId] = useState(
-    initialRoute?.kind === 'goal' ? initialRoute.id : null,
+    initialNormKind === 'goals' ? initialRoute.id : null,
   )
   const [selectedDecisionId, setSelectedDecisionId] = useState(
-    initialRoute?.kind === 'decision' ? initialRoute.id : null,
+    initialNormKind === 'decisions' ? initialRoute.id : null,
   )
   const [selectedEntityId, setSelectedEntityId] = useState(
-    initialRoute?.kind === 'entity' ? initialRoute.id : null,
+    initialNormKind === 'entity' || (initialNormKind === 'work' && initialRoute?.id)
+      ? initialRoute.id
+      : null,
   )
   const [selectedModelKind, setSelectedModelKind] = useState(
-    initialRoute?.kind === 'model' ? (initialRoute.id || null) : null,
+    initialNormKind === 'data-model' ? (initialRoute.id || null) : null,
   )
   const [modelViewPref, setModelViewPref] = useState(
-    initialRoute?.kind === 'model' && initialRoute.id ? 'instances' : 'auto',
+    initialNormKind === 'data-model' && initialRoute.id ? 'instances' : 'auto',
   )
   const [modelIncludeEmpty, setModelIncludeEmpty] = useState(false)
   const [neighborhoodFilters, setNeighborhoodFilters] = useState({
@@ -111,6 +133,9 @@ export function MapView({
   const [goals, setGoals] = useState([])
   const [goalEdges, setGoalEdges] = useState([])
   const [decisions, setDecisions] = useState([])
+  const [structuredDecisionCount, setStructuredDecisionCount] = useState(0)
+  const [loggedNotesCount, setLoggedNotesCount] = useState(0)
+  const [includeLoggedNotes, setIncludeLoggedNotes] = useState(false)
   const [feeds, setFeeds] = useState(null)
   const [cascade, setCascade] = useState(null)
   const [decisionGraph, setDecisionGraph] = useState(null)
@@ -196,18 +221,36 @@ export function MapView({
     }
   }, [connectState])
 
-  const initialKind = initialRoute?.kind || null
+  const initialKind = normalizeMapKind(initialRoute?.kind)
   const initialId = initialRoute?.id || null
   const initialGraphId = initialRoute?.graphId || null
+  const initialProduct = initialRoute?.product || null
+  const initialSegment = initialRoute?.segment || null
+  const initialOwner = initialRoute?.owner || null
+  const initialLifecycle = initialRoute?.lifecycle || null
+  const initialDrawer = initialRoute?.drawer || null
 
   useEffect(() => {
     if (!initialKind) return
-    const routeHash = buildMapHash({ kind: initialKind, id: initialId, graphId: initialGraphId })
+    const nextQuery = {
+      product: initialProduct,
+      segment: initialSegment,
+      owner: initialOwner,
+      lifecycle: initialLifecycle,
+      drawer: initialDrawer,
+    }
+    const routeHash = buildMapHash({
+      kind: initialKind,
+      id: initialId,
+      graphId: initialGraphId,
+      ...nextQuery,
+    })
     if (lastSyncedHashRef.current === routeHash) {
       lastSyncedHashRef.current = null
       return
     }
     lastSyncedHashRef.current = null
+    setRouteQuery(nextQuery)
     const nextGraphId = initialGraphId || 'default'
     if (nextGraphId !== graphId) {
       clearGraphView()
@@ -215,26 +258,26 @@ export function MapView({
       setReloadNonce((n) => n + 1)
     }
     setGraphId(nextGraphId)
-    if (initialKind === 'decision' && initialId) {
+    if (initialKind === 'decisions') {
       setMode('decision')
-      setSelectedDecisionId(initialId)
+      setSelectedDecisionId(initialId || null)
       setSelectedGoalId(null)
       setSelectedEntityId(null)
       setSelectedModelKind(null)
-    } else if (initialKind === 'goal' && initialId) {
+    } else if (initialKind === 'goals') {
       setMode('goal')
-      setSelectedGoalId(initialId)
+      setSelectedGoalId(initialId || null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
       setSelectedModelKind(null)
-    } else if (initialKind === 'model') {
+    } else if (initialKind === 'data-model') {
       setMode('model')
       setSelectedModelKind(initialId || null)
       setModelViewPref(initialId ? 'instances' : 'auto')
       setSelectedGoalId(null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
-    } else if (initialKind === 'entity' && initialId) {
+    } else if ((initialKind === 'entity' || initialKind === 'work') && initialId) {
       setMode('entity')
       setSelectedEntityId(initialId)
       setNeighborhoodFilters({ limit: 36, neighborKinds: null })
@@ -249,7 +292,16 @@ export function MapView({
       setSelectedModelKind(null)
       setModelViewPref('auto')
     }
-  }, [initialKind, initialId, initialGraphId])
+  }, [
+    initialKind,
+    initialId,
+    initialGraphId,
+    initialProduct,
+    initialSegment,
+    initialOwner,
+    initialLifecycle,
+    initialDrawer,
+  ])
 
   const api = useMemo(
     () => createWorkspaceApi({ orgId, graphId: resolvedGraphId, fetchImpl }),
@@ -259,6 +311,23 @@ export function MapView({
   const neighborFilterKey = useMemo(
     () => `${neighborhoodFilters.limit}:${(neighborhoodFilters.neighborKinds || []).join(',')}`,
     [neighborhoodFilters.limit, neighborhoodFilters.neighborKinds],
+  )
+
+  const routeQueryKey = useMemo(
+    () => [
+      routeQuery.product || '',
+      routeQuery.segment || '',
+      routeQuery.owner || '',
+      routeQuery.lifecycle || '',
+      routeQuery.drawer || '',
+    ].join('|'),
+    [
+      routeQuery.product,
+      routeQuery.segment,
+      routeQuery.owner,
+      routeQuery.lifecycle,
+      routeQuery.drawer,
+    ],
   )
 
   const reloadWorkspace = useCallback(async () => {
@@ -274,6 +343,8 @@ export function MapView({
       modelViewPref,
       modelIncludeEmpty,
       neighborFilterKey,
+      includeLoggedNotes,
+      routeQueryKey,
     )
     const seq = ++loadSeqRef.current
     setLoading(true)
@@ -302,6 +373,8 @@ export function MapView({
             modelViewPref,
             modelIncludeEmpty,
             neighborFilterKey,
+            includeLoggedNotes,
+            routeQueryKey,
           )
           lastRequestedKeyRef.current = autoSelectedTargetRef.current
           setMode('decision')
@@ -344,6 +417,8 @@ export function MapView({
             modelViewPref,
             modelIncludeEmpty,
             neighborFilterKey,
+            includeLoggedNotes,
+            routeQueryKey,
           )
           lastRequestedKeyRef.current = autoSelectedTargetRef.current
           setMode('goal')
@@ -406,6 +481,8 @@ export function MapView({
           modelViewPref,
           modelIncludeEmpty,
           neighborFilterKey,
+          includeLoggedNotes,
+          routeQueryKey,
         )
         lastRequestedKeyRef.current = autoSelectedTargetRef.current
         setMode('model')
@@ -420,9 +497,15 @@ export function MapView({
       const blueprintKey = `${orgId}:${resolvedGraphId}:${modelIncludeEmpty}:${reloadNonce}`
       const shouldFetchBlueprint =
         mode === 'model' || blueprintFetchKeyRef.current !== blueprintKey
+      const focusParams = {
+        product: routeQuery.product,
+        segment: routeQuery.segment,
+        owner: routeQuery.owner,
+        lifecycle: routeQuery.lifecycle,
+      }
       const [gRes, dRes, fRes, bpRes] = await Promise.all([
-        api.listGoals(),
-        api.listDecisions(),
+        api.listGoals(focusParams),
+        api.listDecisions({ includeLoggedNotes, ...focusParams }),
         api.getFeeds().catch(() => ({ connected: [], catalog: [] })),
         shouldFetchBlueprint
           ? api.getModelBlueprint({ includeEmpty: modelIncludeEmpty, includeDrafts: true }).catch(() => null)
@@ -430,10 +513,22 @@ export function MapView({
       ])
       if (loadSeqRef.current !== seq) return
       const gList = Array.isArray(gRes?.goals) ? gRes.goals : []
-      const dList = Array.isArray(dRes?.decisions) ? dRes.decisions : []
+      const rawDecisions = Array.isArray(dRes?.decisions) ? dRes.decisions : []
+      const structuredDecisions = rawDecisions.filter(isStructuredDecision)
+      const nextStructuredCount =
+        typeof dRes?.structured_count === 'number'
+          ? dRes.structured_count
+          : structuredDecisions.length
+      const nextLoggedNotesCount =
+        typeof dRes?.logged_notes_count === 'number'
+          ? dRes.logged_notes_count
+          : rawDecisions.filter((d) => !isStructuredDecision(d)).length
+      const visibleDecisions = includeLoggedNotes ? rawDecisions : structuredDecisions
       setGoals(gList)
       setGoalEdges(Array.isArray(gRes?.edges) ? gRes.edges : [])
-      setDecisions(dList)
+      setDecisions(visibleDecisions)
+      setStructuredDecisionCount(nextStructuredCount)
+      setLoggedNotesCount(nextLoggedNotesCount)
       setFeeds(fRes)
       if (bpRes !== null) {
         setBlueprint(bpRes)
@@ -446,34 +541,19 @@ export function MapView({
       }
 
       if (mode === 'decision') {
-        const targetDid = selectedDecisionId || dList[0]?.decision_id || dList[0]?.id || null
+        const autoCandidate =
+          structuredDecisions[0]?.decision_id ||
+          structuredDecisions[0]?.id ||
+          (includeLoggedNotes ? (visibleDecisions[0]?.decision_id || visibleDecisions[0]?.id || null) : null)
+        const targetDid = selectedDecisionId || autoCandidate
         if (targetDid) {
           await loadDecisionDetail(targetDid, { autoSelected: !selectedDecisionId })
-        } else if (!selectedDecisionId && gList.length > 1) {
-          autoSelectedTargetRef.current = targetKey(
-            orgId,
-            resolvedGraphId,
-            'goal',
-            null,
-            null,
-            null,
-            null,
-            modelViewPref,
-            modelIncludeEmpty,
-            neighborFilterKey,
-          )
-          lastRequestedKeyRef.current = autoSelectedTargetRef.current
-          setMode('goal')
-          setSelectedGoalId(null)
-          setSelectedDecisionId(null)
-          setSelectedEntityId(null)
-          setSelectedModelKind(null)
+        } else {
+          // Stay on Decisions lens and render the honest 0-structured-decisions empty state
           setCascade(null)
           setDecisionGraph(null)
-        } else if (!selectedDecisionId && gList.length > 0 && gList[0]?.id) {
-          await loadGoalDetail(gList[0].id, { autoSelected: true })
-        } else {
-          setDecisionGraph(null)
+          setModelInstances(null)
+          setEntityNeighborhood(null)
         }
       } else if (mode === 'model') {
         await loadModelDetail(bpRes, { autoSelected: false })
@@ -527,8 +607,8 @@ export function MapView({
         setEntityNeighborhood(null)
       } else if (gList.length === 1 && gList[0]?.id) {
         await loadGoalDetail(gList[0].id, { autoSelected: true })
-      } else if (dList.length > 0) {
-        const fallbackDid = dList[0]?.decision_id || dList[0]?.id || null
+      } else if (structuredDecisions.length > 0) {
+        const fallbackDid = structuredDecisions[0]?.decision_id || structuredDecisions[0]?.id || null
         if (fallbackDid) {
           await loadDecisionDetail(fallbackDid, { autoSelected: true })
         } else {
@@ -566,6 +646,12 @@ export function MapView({
     neighborhoodFilters.limit,
     neighborhoodFilters.neighborKinds,
     neighborFilterKey,
+    includeLoggedNotes,
+    routeQuery.product,
+    routeQuery.segment,
+    routeQuery.owner,
+    routeQuery.lifecycle,
+    routeQueryKey,
     reloadNonce,
   ])
 
@@ -582,6 +668,8 @@ export function MapView({
       modelViewPref,
       modelIncludeEmpty,
       neighborFilterKey,
+      includeLoggedNotes,
+      routeQueryKey,
     )
     if (autoSelectedTargetRef.current && autoSelectedTargetRef.current === currentKey) {
       autoSelectedTargetRef.current = null
@@ -608,6 +696,8 @@ export function MapView({
     modelViewPref,
     modelIncludeEmpty,
     neighborFilterKey,
+    includeLoggedNotes,
+    routeQueryKey,
     graphsPending,
     reloadNonce,
   ])
@@ -626,6 +716,9 @@ export function MapView({
     setGoals([])
     setGoalEdges([])
     setDecisions([])
+    setStructuredDecisionCount(0)
+    setLoggedNotesCount(0)
+    setIncludeLoggedNotes(false)
     setFeeds(null)
     setBlueprint(null)
     blueprintFetchKeyRef.current = null
@@ -640,10 +733,15 @@ export function MapView({
 
   const syncRoute = useCallback((nextKind, nextId, nextGraph = resolvedGraphId) => {
     if (typeof onNavigateHash !== 'function') return
-    const nextHash = buildMapHash({ kind: nextKind, id: nextId, graphId: nextGraph })
+    const nextHash = buildMapHash({
+      kind: nextKind,
+      id: nextId,
+      graphId: nextGraph,
+      ...routeQuery,
+    })
     lastSyncedHashRef.current = nextHash
     onNavigateHash(nextHash)
-  }, [onNavigateHash, resolvedGraphId])
+  }, [onNavigateHash, resolvedGraphId, routeQuery])
 
   function clearGraphView() {
     autoSelectedTargetRef.current = null
@@ -654,6 +752,9 @@ export function MapView({
     setGoals([])
     setGoalEdges([])
     setDecisions([])
+    setStructuredDecisionCount(0)
+    setLoggedNotesCount(0)
+    setIncludeLoggedNotes(false)
     setFeeds(null)
     setCascade(null)
     setDecisionGraph(null)
@@ -733,7 +834,7 @@ export function MapView({
     setSelectedGoalId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
-    syncRoute('model', null)
+    syncRoute('data-model', null)
   }, [syncRoute])
 
   const handleOpenKind = useCallback((slug) => {
@@ -744,7 +845,7 @@ export function MapView({
     setSelectedGoalId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
-    syncRoute('model', slug || 'all')
+    syncRoute('data-model', slug || 'all')
   }, [syncRoute])
 
   const handleOpenAllEntities = useCallback(() => {
@@ -755,7 +856,7 @@ export function MapView({
     setSelectedGoalId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
-    syncRoute('model', 'all')
+    syncRoute('data-model', 'all')
   }, [syncRoute])
 
   const handleOpenEntity = useCallback((entityId) => {
@@ -778,7 +879,7 @@ export function MapView({
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     setSelectedModelKind(null)
-    syncRoute('goal', goalId)
+    syncRoute('goals', goalId)
   }, [syncRoute])
 
   const handleOpenDecision = useCallback((decisionId) => {
@@ -789,7 +890,7 @@ export function MapView({
     setSelectedGoalId(null)
     setSelectedEntityId(null)
     setSelectedModelKind(null)
-    syncRoute('decision', decisionId)
+    syncRoute('decisions', decisionId)
   }, [syncRoute])
 
   const handleSelectSearchResult = useCallback(
@@ -886,20 +987,20 @@ export function MapView({
       setCreateGoalOpen(false)
       setMode('goal')
       setSelectedGoalId(newId)
-      syncRoute('goal', newId)
+      syncRoute('goals', newId)
     }
   }
 
   async function handleCopyShareLink() {
     const activeKind =
       mode === 'decision'
-        ? 'decision'
+        ? 'decisions'
         : mode === 'entity'
           ? 'entity'
           : mode === 'model'
-            ? 'model'
+            ? 'data-model'
             : cascade
-              ? 'goal'
+              ? 'goals'
               : 'index'
     const activeId =
       mode === 'decision'
@@ -909,7 +1010,12 @@ export function MapView({
           : mode === 'model'
             ? selectedModelKind
             : selectedGoalId
-    const hash = buildMapHash({ kind: activeKind, id: activeId, graphId: resolvedGraphId })
+    const hash = buildMapHash({
+      kind: activeKind,
+      id: activeId,
+      graphId: resolvedGraphId,
+      ...routeQuery,
+    })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
     const fullUrl =
       typeof window !== 'undefined'
@@ -950,7 +1056,8 @@ export function MapView({
     !loading &&
     !graphsPending &&
     goals.length === 0 &&
-    decisions.length === 0 &&
+    structuredDecisionCount === 0 &&
+    loggedNotesCount === 0 &&
     totalModelEntities === 0 &&
     !unavailableError &&
     !actionError
@@ -1109,7 +1216,7 @@ export function MapView({
             </button>
           )}
 
-          {(goals.length > 0 || decisions.length > 0 || totalModelEntities > 0) && (
+          {(goals.length > 0 || structuredDecisionCount > 0 || loggedNotesCount > 0 || totalModelEntities > 0) && (
             <>
               <div className="sm-seg" role="group" aria-label="Map view">
                 <button
@@ -1138,7 +1245,7 @@ export function MapView({
                     setSelectedGoalId(null)
                     setSelectedDecisionId(null)
                     setSelectedEntityId(null)
-                    syncRoute('model', null)
+                    syncRoute('data-model', null)
                   }}
                 >
                   Model ({totalModelEntities})
@@ -1146,13 +1253,29 @@ export function MapView({
                 <button
                   type="button"
                   className={`sm-seg-btn ${mode === 'decision' ? 'active' : ''}`}
-                  disabled={decisions.length === 0}
+                  disabled={structuredDecisionCount === 0 && loggedNotesCount === 0}
                   onClick={() => {
-                    const targetDid = selectedDecisionId || decisions[0]?.decision_id || decisions[0]?.id
-                    if (targetDid) handleOpenDecision(targetDid)
+                    const structuredList = decisions.filter(isStructuredDecision)
+                    const targetDid =
+                      selectedDecisionId ||
+                      structuredList[0]?.decision_id ||
+                      structuredList[0]?.id ||
+                      (includeLoggedNotes ? (decisions[0]?.decision_id || decisions[0]?.id || null) : null)
+                    if (targetDid) {
+                      handleOpenDecision(targetDid)
+                    } else {
+                      autoSelectedTargetRef.current = null
+                      setMode('decision')
+                      setSelectedDecisionId(null)
+                      setSelectedGoalId(null)
+                      setSelectedEntityId(null)
+                      setSelectedModelKind(null)
+                      setDecisionGraph(null)
+                      syncRoute('decisions', null)
+                    }
                   }}
                 >
-                  Decisions ({decisions.length})
+                  Decisions ({structuredDecisionCount})
                 </button>
               </div>
 
@@ -1170,6 +1293,25 @@ export function MapView({
         </div>
 
         <div className="sm-toolbar-actions">
+          {mode === 'decision' && loggedNotesCount > 0 && (
+            <button
+              type="button"
+              className={`sm-chip-btn ${includeLoggedNotes ? 'active' : ''}`}
+              aria-pressed={includeLoggedNotes}
+              onClick={() => {
+                setIncludeLoggedNotes((prev) => {
+                  const next = !prev
+                  if (!next && selectedDecisionObj && !isStructuredDecision(selectedDecisionObj)) {
+                    setSelectedDecisionId(null)
+                    setDecisionGraph(null)
+                  }
+                  return next
+                })
+              }}
+            >
+              Include logged notes ({loggedNotesCount})
+            </button>
+          )}
           <button type="button" className="sm-chip-btn" onClick={handleCopyShareLink}>
             {copiedNotice || 'Copy link'}
           </button>
@@ -1344,13 +1486,13 @@ export function MapView({
             setSelectedGoalId(id)
             setSelectedDecisionId(null)
             setSelectedEntityId(null)
-            syncRoute('goal', id)
+            syncRoute('goals', id)
           }}
           onShowAllGoals={goals.length > 1 ? handleShowAllGoals : null}
           onOpenDecision={(did) => {
             setMode('decision')
             setSelectedDecisionId(did)
-            syncRoute('decision', did)
+            syncRoute('decisions', did)
           }}
           onOpenHistory={handleOpenHistory}
           onOpenConnect={(fromEntity, opts = {}) => {
@@ -1368,6 +1510,28 @@ export function MapView({
           onRetractEntity={(eid) => runWrite(() => api.retractEntity(eid))}
           onOpenDataSources={onOpenDataSources}
         />
+      )}
+
+      {mode === 'decision' && !decisionGraph && !isLoadingCanvas && !unavailableError && !isEmptyGraph && (
+        <div className="sm-card" role="region" aria-label="Decisions empty state">
+          <h3 className="sm-card-title">No decisions with compared options yet</h3>
+          <p className="sm-dim">
+            {loggedNotesCount > 0
+              ? `This graph has ${loggedNotesCount} logged ${loggedNotesCount === 1 ? 'note' : 'notes'} without compared options.`
+              : 'Record a decision with compared options to weigh arguments and confidence here.'}
+          </p>
+          {loggedNotesCount > 0 && !includeLoggedNotes && (
+            <div className="sm-pill-group">
+              <button
+                type="button"
+                className="sm-btn"
+                onClick={() => setIncludeLoggedNotes(true)}
+              >
+                View {loggedNotesCount} logged {loggedNotesCount === 1 ? 'note' : 'notes'}
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       {mode === 'decision' && decisionGraph && (
@@ -1391,7 +1555,7 @@ export function MapView({
             if (res && gid) {
               setMode('goal')
               setSelectedGoalId(gid)
-              syncRoute('goal', gid)
+              syncRoute('goals', gid)
             }
           }}
           onMitigateEdge={(edge) => {

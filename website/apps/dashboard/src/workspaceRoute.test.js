@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   parseMapHash,
   buildMapHash,
+  normalizeMapKind,
   savePendingMapHash,
   consumePendingMapHash,
   resolveInitialMapRoute,
@@ -17,53 +18,139 @@ function makeMemoryStorage() {
   }
 }
 
-test('parseMapHash handles #/map, #/workspace alias, RFC 3986 IDs, and ?graph= without throwing on invalid %', () => {
-  assert.deepEqual(parseMapHash('#/map'), { kind: 'index', id: null, graphId: null })
-  assert.deepEqual(parseMapHash('#/workspace'), { kind: 'index', id: null, graphId: null })
-  assert.deepEqual(parseMapHash('#/map/goal/obj-123_~.:%2B%2F'), {
-    kind: 'goal',
+const EMPTY_QUERY = {
+  graphId: null,
+  product: null,
+  segment: null,
+  owner: null,
+  lifecycle: null,
+  drawer: null,
+}
+
+test('parseMapHash handles Phase-1 canonical routes, legacy aliases, RFC 3986 IDs, and query params without throwing on invalid %', () => {
+  assert.deepEqual(parseMapHash('#/map'), { kind: 'index', id: null, ...EMPTY_QUERY })
+  assert.deepEqual(parseMapHash('#/workspace'), { kind: 'index', id: null, ...EMPTY_QUERY })
+
+  // Canonical Phase-1 routes (optional :id on goals/work/decisions/data-model)
+  assert.deepEqual(parseMapHash('#/map/goals'), { kind: 'goals', id: null, ...EMPTY_QUERY })
+  assert.deepEqual(parseMapHash('#/map/goals/obj-123_~.:%2B%2F'), {
+    kind: 'goals',
     id: 'obj-123_~.:+/',
-    graphId: null,
+    ...EMPTY_QUERY,
   })
-  assert.deepEqual(parseMapHash('#/map/decision/evt:abc-1?graph=eng_prod'), {
-    kind: 'decision',
-    id: 'evt:abc-1',
+  assert.deepEqual(parseMapHash('#/map/work'), { kind: 'work', id: null, ...EMPTY_QUERY })
+  assert.deepEqual(parseMapHash('#/map/work/epic-42?graph=eng_prod&lifecycle=active&owner=team_1'), {
+    kind: 'work',
+    id: 'epic-42',
+    ...EMPTY_QUERY,
     graphId: 'eng_prod',
+    lifecycle: 'active',
+    owner: 'team_1',
   })
-  assert.deepEqual(parseMapHash('#/workspace/entity/pt-7?graph=team_2'), {
-    kind: 'entity',
-    id: 'pt-7',
-    graphId: 'team_2',
-  })
-  assert.deepEqual(parseMapHash('#/map/model'), { kind: 'model', id: null, graphId: null })
-  assert.deepEqual(parseMapHash('#/map/model/product-strategy%3Aproduct?graph=g9'), {
-    kind: 'model',
+  assert.deepEqual(parseMapHash('#/map/decisions'), { kind: 'decisions', id: null, ...EMPTY_QUERY })
+  assert.deepEqual(
+    parseMapHash('#/map/decisions/evt:abc-1?graph=eng_prod&product=Core%20API&segment=Enterprise&drawer=clarify'),
+    {
+      kind: 'decisions',
+      id: 'evt:abc-1',
+      graphId: 'eng_prod',
+      product: 'Core API',
+      segment: 'Enterprise',
+      owner: null,
+      lifecycle: null,
+      drawer: 'clarify',
+    },
+  )
+  assert.deepEqual(parseMapHash('#/map/data-model'), { kind: 'data-model', id: null, ...EMPTY_QUERY })
+  assert.deepEqual(parseMapHash('#/map/data-model/product-strategy%3Aproduct?graph=g9'), {
+    kind: 'data-model',
     id: 'product-strategy:product',
+    ...EMPTY_QUERY,
     graphId: 'g9',
   })
+  assert.deepEqual(parseMapHash('#/workspace/entity/pt-7?graph=team_2&drawer=supersession'), {
+    kind: 'entity',
+    id: 'pt-7',
+    ...EMPTY_QUERY,
+    graphId: 'team_2',
+    drawer: 'supersession',
+  })
+
+  // Legacy route normalization (#/map/goal/:id -> goals, #/map/decision/:id -> decisions, #/map/model -> data-model)
+  assert.deepEqual(parseMapHash('#/map/goal/obj-123_~.:%2B%2F'), {
+    kind: 'goals',
+    id: 'obj-123_~.:+/',
+    ...EMPTY_QUERY,
+  })
+  assert.deepEqual(parseMapHash('#/map/decision/evt:abc-1?graph=eng_prod'), {
+    kind: 'decisions',
+    id: 'evt:abc-1',
+    ...EMPTY_QUERY,
+    graphId: 'eng_prod',
+  })
+  assert.deepEqual(parseMapHash('#/map/model'), { kind: 'data-model', id: null, ...EMPTY_QUERY })
+  assert.deepEqual(parseMapHash('#/map/model/product-strategy%3Aproduct?graph=g9'), {
+    kind: 'data-model',
+    id: 'product-strategy:product',
+    ...EMPTY_QUERY,
+    graphId: 'g9',
+  })
+
+  // Unknown drawer ignored safely; invalid percent encodings / non-map hashes rejected
+  assert.deepEqual(parseMapHash('#/map/goals/g1?drawer=invalid_drawer'), {
+    kind: 'goals',
+    id: 'g1',
+    ...EMPTY_QUERY,
+  })
+  assert.equal(parseMapHash('#/map/entity'), null)
   assert.equal(parseMapHash('#/map/goal/%ZZ'), null)
+  assert.equal(parseMapHash('#/map/goals/g1?product=%ZZ'), null)
   assert.equal(parseMapHash('#/overview'), null)
   assert.equal(parseMapHash('#access_token=secret'), null)
   assert.equal(parseMapHash(''), null)
 })
 
-test('buildMapHash constructs canonical #/map/... routes and omits default graph param', () => {
+test('buildMapHash constructs canonical Phase-1 #/map/... routes, normalizes legacy aliases, preserves query params, and omits default graph', () => {
+  assert.equal(normalizeMapKind('goal'), 'goals')
+  assert.equal(normalizeMapKind('decision'), 'decisions')
+  assert.equal(normalizeMapKind('model'), 'data-model')
+  assert.equal(normalizeMapKind('work'), 'work')
+
   assert.equal(buildMapHash({ kind: 'index' }), '#/map')
-  assert.equal(buildMapHash({ kind: 'model' }), '#/map/model')
-  assert.equal(buildMapHash({ kind: 'model', id: 'dev:issue', graphId: 'eng' }), '#/map/model/dev%3Aissue?graph=eng')
-  assert.equal(buildMapHash({ kind: 'goal', id: 'g 1' }), '#/map/goal/g%201')
-  assert.equal(buildMapHash({ kind: 'goal', id: 'g1', graphId: 'default' }), '#/map/goal/g1')
-  assert.equal(buildMapHash({ kind: 'decision', id: 'dec:1', graphId: 'eng' }), '#/map/decision/dec%3A1?graph=eng')
+  assert.equal(buildMapHash({ kind: 'model' }), '#/map/data-model')
+  assert.equal(buildMapHash({ kind: 'data-model' }), '#/map/data-model')
+  assert.equal(
+    buildMapHash({ kind: 'model', id: 'dev:issue', graphId: 'eng' }),
+    '#/map/data-model/dev%3Aissue?graph=eng',
+  )
+  assert.equal(buildMapHash({ kind: 'goal', id: 'g 1' }), '#/map/goals/g%201')
+  assert.equal(buildMapHash({ kind: 'goals', id: 'g1', graphId: 'default' }), '#/map/goals/g1')
+  assert.equal(buildMapHash({ kind: 'work', id: 'w-1' }), '#/map/work/w-1')
+  assert.equal(buildMapHash({ kind: 'work' }), '#/map/work')
+  assert.equal(
+    buildMapHash({
+      kind: 'decision',
+      id: 'dec:1',
+      graphId: 'eng',
+      product: 'Core API',
+      segment: 'SMB',
+      owner: 'team_a',
+      lifecycle: 'include_drafts',
+      drawer: 'drift',
+    }),
+    '#/map/decisions/dec%3A1?graph=eng&product=Core%20API&segment=SMB&owner=team_a&lifecycle=include_drafts&drawer=drift',
+  )
+  assert.equal(buildMapHash({ kind: 'decisions', drawer: 'unknown' }), '#/map/decisions')
 })
 
-test('savePendingMapHash and consumePendingMapHash round-trip valid map routes once through storage', () => {
+test('savePendingMapHash and consumePendingMapHash round-trip and normalize valid map routes once through storage', () => {
   const storage = makeMemoryStorage()
   savePendingMapHash('#/overview', storage)
   assert.equal(consumePendingMapHash(storage), null)
 
-  savePendingMapHash('#/workspace/decision/dec-9?graph=g2', storage)
+  savePendingMapHash('#/workspace/decision/dec-9?graph=g2&owner=squad-1&drawer=clarify', storage)
   const consumed = consumePendingMapHash(storage)
-  assert.equal(consumed, '#/map/decision/dec-9?graph=g2')
+  assert.equal(consumed, '#/map/decisions/dec-9?graph=g2&owner=squad-1&drawer=clarify')
   assert.equal(consumePendingMapHash(storage), null)
 })
 
@@ -79,9 +166,9 @@ test('resolveInitialMapRoute consumes the pending hash even when the landing has
   const storage = makeMemoryStorage()
   savePendingMapHash('#/map/goal/stale?graph=old', storage)
   assert.deepEqual(resolveInitialMapRoute('#/map/goal/landing', storage), {
-    kind: 'goal',
+    kind: 'goals',
     id: 'landing',
-    graphId: null,
+    ...EMPTY_QUERY,
   })
   assert.equal(storage.getItem('tortoise.pendingMapHash'), null)
   assert.equal(resolveInitialMapRoute('#/overview', storage), null)
@@ -91,8 +178,9 @@ test('resolveInitialMapRoute falls back to the pending map hash on a non-map lan
   const storage = makeMemoryStorage()
   savePendingMapHash('#/workspace/decision/dec-9?graph=g2', storage)
   assert.deepEqual(resolveInitialMapRoute('#/overview', storage), {
-    kind: 'decision',
+    kind: 'decisions',
     id: 'dec-9',
+    ...EMPTY_QUERY,
     graphId: 'g2',
   })
   assert.equal(storage.getItem('tortoise.pendingMapHash'), null)

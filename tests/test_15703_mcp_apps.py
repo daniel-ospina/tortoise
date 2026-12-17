@@ -209,7 +209,7 @@ async def test_mcp_dispatch_enrichment_deep_links_polymorphism_and_errors(tmp_pa
             hosted_rank = await mcp_server._wrapped_call_tool("tortoise_rank_options", {"decision": dec_id})
             rank_payload = hosted_rank.structured_content
             assert "workspace_url" in rank_payload
-            assert "#/map/decision/" in rank_payload["workspace_url"]
+            assert "#/map/decisions/" in rank_payload["workspace_url"]
             assert "?graph=eng-roadmap" in rank_payload["workspace_url"]
             assert "ns_secret_internal_123" not in rank_payload["workspace_url"]
             assert json.loads(hosted_rank.content[0].text)["workspace_url"] == rank_payload["workspace_url"]
@@ -223,14 +223,18 @@ async def test_mcp_dispatch_enrichment_deep_links_polymorphism_and_errors(tmp_pa
             # Custom / self-host dashboard origin is emitted verbatim in the deep link
             monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com/team")
             custom_rank = await mcp_server._wrapped_call_tool("tortoise_rank_options", {"decision": dec_id})
-            assert custom_rank.structured_content["workspace_url"].startswith("https://dash.example.com/team/#/map/decision/")
+            assert custom_rank.structured_content["workspace_url"].startswith("https://dash.example.com/team/#/map/decisions/")
             assert "workspace_origin" not in custom_rank.structured_content
             monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://tortoise.premiselabs.co/team")
 
-            # Polymorphic tortoise_get_entity: Goal -> goal_cascade
+            # Polymorphic tortoise_get_entity: Goal -> goal_cascade (#/map/goals/)
             goal_res = await mcp_server._wrapped_call_tool("tortoise_get_entity", {"id": goal_id, "type": "entity"})
             assert goal_res.meta["ui"]["kind"] == "goal_cascade"
-            assert "#/map/goal/" in goal_res.structured_content["workspace_url"]
+            assert "#/map/goals/" in goal_res.structured_content["workspace_url"]
+
+            # Polymorphic tortoise_get_entity: Project / WorkItem -> #/map/work/
+            proj_res = await mcp_server._wrapped_call_tool("tortoise_get_entity", {"id": opt_id, "type": "entity"})
+            assert "#/map/work/" in proj_res.structured_content["workspace_url"]
 
             # Polymorphic tortoise_get_entity: Plain Claim -> entity_summary
             claim_res = await mcp_server._wrapped_call_tool("tortoise_get_entity", {"id": claim_id, "type": "point"})
@@ -247,12 +251,17 @@ async def test_mcp_dispatch_enrichment_deep_links_polymorphism_and_errors(tmp_pa
                 "tortoise_write_question",
                 {"options": ["EU Edge", "US Edge"], "evidence": ["70% of traffic is EU"], "choice": 0},
             )
-            assert "#/map/decision/" in (wq_res.structured_content or {}).get("workspace_url", "")
+            assert "#/map/decisions/" in (wq_res.structured_content or {}).get("workspace_url", "")
             ce_res = await mcp_server._wrapped_call_tool(
                 "tortoise_create_entity",
                 {"type": "object", "name": "Edge POP expansion", "props": {"objectKind": "core:goal"}},
             )
-            assert "#/map/goal/" in (ce_res.structured_content or {}).get("workspace_url", "")
+            assert "#/map/goals/" in (ce_res.structured_content or {}).get("workspace_url", "")
+            ce_work = await mcp_server._wrapped_call_tool(
+                "tortoise_create_entity",
+                {"type": "object", "name": "Edge POP task", "props": {"objectKind": "core:WorkItem"}},
+            )
+            assert "#/map/work/" in (ce_work.structured_content or {}).get("workspace_url", "")
 
             # Error/refusal result attaches ZERO meta.ui and zero workspace_url
             err_res = await mcp_server._wrapped_call_tool("tortoise_rank_options", {"decision": "nonexistent-dec-999"})

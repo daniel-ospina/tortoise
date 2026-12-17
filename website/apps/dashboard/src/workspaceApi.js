@@ -59,14 +59,81 @@ export function createWorkspaceApi({ orgId, graphId = null, fetchImpl = null } =
   }
 
   return {
-    listGoals: () =>
-      requestJson('/sense-making/goals', { params: { include_drafts: 'true' } }),
+    listGoals: ({
+      includeDrafts = true,
+      includeCompleted = false,
+      product = null,
+      segment = null,
+      owner = null,
+      lifecycle = null,
+    } = {}) =>
+      requestJson('/sense-making/goals', {
+        params: {
+          include_drafts: includeDrafts ? 'true' : 'false',
+          include_completed: includeCompleted ? 'true' : undefined,
+          product,
+          segment,
+          owner,
+          lifecycle,
+        },
+      }),
     createGoal: (body) => requestJson('/sense-making/goals', { method: 'POST', body }),
     getGoalCascade: (goalId, depth = 2) =>
       requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}`, {
         params: { depth, include_drafts: 'true' },
       }),
-    listDecisions: () => requestJson('/sense-making/decisions'),
+    getWorkCascade: ({
+      groupBy = 'goal',
+      parentId = null,
+      product = null,
+      segment = null,
+      owner = null,
+      lifecycle = null,
+      includeDrafts = false,
+      includeCompleted = false,
+      limit = 50,
+      offset = 0,
+      unlinkedLimit = 25,
+      unlinkedOffset = 0,
+    } = {}) =>
+      requestJson('/sense-making/work', {
+        params: {
+          group_by: groupBy,
+          parent_id: parentId,
+          product,
+          segment,
+          owner,
+          lifecycle,
+          include_drafts: includeDrafts ? 'true' : undefined,
+          include_completed: includeCompleted ? 'true' : undefined,
+          limit,
+          offset,
+          unlinked_limit: unlinkedLimit,
+          unlinked_offset: unlinkedOffset,
+        },
+      }),
+    getFocusOptions: ({ includeDrafts = false } = {}) =>
+      requestJson('/sense-making/focus-options', {
+        params: {
+          include_drafts: includeDrafts ? 'true' : 'false',
+        },
+      }),
+    listDecisions: ({
+      includeLoggedNotes = false,
+      product = null,
+      segment = null,
+      owner = null,
+      lifecycle = null,
+    } = {}) =>
+      requestJson('/sense-making/decisions', {
+        params: {
+          include_logged_notes: includeLoggedNotes ? 'true' : 'false',
+          product,
+          segment,
+          owner,
+          lifecycle,
+        },
+      }),
     getDecisionGraph: (decisionId) =>
       requestJson(`/sense-making/decisions/${encodeURIComponent(decisionId)}`),
     getEntityHistory: (entityId) =>

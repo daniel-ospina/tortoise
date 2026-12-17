@@ -854,8 +854,11 @@ describe('MapView', () => {
     fireEvent.click(screen.getByRole('button', { name: '← All goals (2)' }))
     await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
 
-    // Switch via Decisions (1) to a 0-option recorded decision -> renders Decision card + direct claim (never empty canvas)
-    fireEvent.click(screen.getByRole('button', { name: 'Decisions (1)' }))
+    // Switch via Decisions (0) when only a 0-option logged note exists -> honest empty state, then opt-in reveals the logged note
+    fireEvent.click(screen.getByRole('button', { name: 'Decisions (0)' }))
+    await waitFor(() => expect(screen.getByText(/No decisions with compared options yet/i)).toBeTruthy())
+    expect(screen.getByText(/This graph has 1 logged note/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /View 1 logged note/i }))
     await waitFor(() => expect(screen.getByRole('region', { name: 'Decision overview node' })).toBeTruthy())
     expect(screen.getByText('Details explain why the guard was kept minimal.')).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Downstream tests need explicit null check' })).toBeTruthy()
@@ -864,7 +867,7 @@ describe('MapView', () => {
 
   test('truncates long Goal and Decision labels inside search popover options while preserving full tooltip text', async () => {
     const longGoalTitle = 'Achieve sub-150ms p99 API latency across every regional PoP before Q4 general availability'
-    const longDecTitle = 'The lane job prefix name repair was applied across workers and orchestrators to prevent collisions'
+    const longDecTitle = 'Choose multi-region failover strategy across edge PoPs and regional orchestrators to prevent collisions'
     const fetchMock = vi.fn(async (url) => {
       const s = String(url)
       if (s.includes('/sense-making/goals?')) {
@@ -879,7 +882,9 @@ describe('MapView', () => {
       }
       if (s.includes('/sense-making/decisions?')) {
         return jsonResponse({
-          decisions: [{ decision_id: 'd-long', id: 'd-long', title: longDecTitle, option_count: 0 }],
+          decisions: [{ decision_id: 'd-long', id: 'd-long', title: longDecTitle, option_count: 2, structured: true }],
+          structured_count: 1,
+          logged_notes_count: 0,
           capabilities: { can_write: true },
         })
       }
@@ -901,7 +906,7 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByRole('listbox', { name: 'Search map results' })).toBeTruthy())
 
     const goalOption = screen.getByRole('option', { name: /Achieve sub-150ms p99 API latency/i })
-    const decOption = screen.getByRole('option', { name: /The lane job prefix name repair/i })
+    const decOption = screen.getByRole('option', { name: /Choose multi-region failover strategy/i })
     const goalText = goalOption.querySelector('.sm-search-opt-title').textContent
     const decText = decOption.querySelector('.sm-search-opt-title').textContent
     expect(goalText.endsWith('…')).toBe(true)
@@ -1161,6 +1166,85 @@ describe('MapView', () => {
     // Click Goal bridge in Inspector -> switches cleanly to Goal Cascade Map
     fireEvent.click(screen.getByRole('button', { name: /Zero-defect Checkout →/i }))
     await waitFor(() => expect(screen.getByRole('region', { name: 'Focal goal' })).toBeTruthy())
-    expect(navigated.at(-1)).toBe('#/map/goal/g-1')
+    expect(navigated.at(-1)).toBe('#/map/goals/g-1')
+  })
+
+  test('splits structured decisions from 0-option logged notes and preserves Phase-1 URL query params on Copy link', async () => {
+    const navigated = []
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        const includeNotes = s.includes('include_logged_notes=true')
+        return jsonResponse({
+          decisions: includeNotes
+            ? [
+                {
+                  decision_id: 'note-1',
+                  id: 'note-1',
+                  title: 'The lane job prefix name repair',
+                  option_count: 0,
+                  structured: false,
+                  decision_class: 'logged_note',
+                },
+              ]
+            : [],
+          structured_count: 0,
+          logged_notes_count: 1,
+          include_logged_notes: includeNotes,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/note-1')) {
+        return jsonResponse({
+          decision: { id: 'note-1', decision_id: 'note-1', title: 'The lane job prefix name repair', status: 'live' },
+          options: [],
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return jsonResponse({ connected: [], catalog: [] })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-split"
+        graphs={[{ graph_id: 'g-live', name: 'Live Graph' }]}
+        initialRoute={{
+          kind: 'decisions',
+          id: null,
+          graphId: 'g-live',
+          product: 'Core',
+          segment: 'Enterprise',
+          owner: 'team-1',
+          lifecycle: 'active',
+          drawer: 'clarify',
+        }}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+
+    // Badge shows 0 structured decisions, NEVER auto-selecting the 0-option logged note
+    await waitFor(() => expect(screen.getByText(/No decisions with compared options yet/i)).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Decisions (0)' })).toBeTruthy()
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/decisions/note-1'))).toBe(false)
+
+    // Copy link preserves canonical #/map/decisions + ?graph=&product=&segment=&owner=&lifecycle=&drawer=
+    fireEvent.click(screen.getByRole('button', { name: 'Copy link' }))
+    expect(navigated.at(-1)).toBe(
+      '#/map/decisions?graph=g-live&product=Core&segment=Enterprise&owner=team-1&lifecycle=active&drawer=clarify',
+    )
+
+    // Toggle "Include logged notes (1)" loads the logged note on demand
+    fireEvent.click(screen.getByRole('button', { name: 'Include logged notes (1)' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Decision overview node' })).toBeTruthy())
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('include_logged_notes=true'))).toBe(true)
   })
 })
