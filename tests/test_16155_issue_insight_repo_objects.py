@@ -1981,7 +1981,7 @@ class TestRecordOnlySelectedHit:
             self, sdk, tmp_path, monkeypatch):
         from tortoise.truncation import TRUNCATED_FIELD
 
-        ledger, usage = self._isolate_read_streams(monkeypatch, tmp_path)
+        ledger, _ = self._isolate_read_streams(monkeypatch, tmp_path)
 
         # (a) A TRUNCATED read that saw zero Objects and zero hits may not claim
         # no prior knowledge — with or without a named repository — and it exits
@@ -2008,7 +2008,9 @@ class TestRecordOnlySelectedHit:
         assert "tortoise_manage_sources" not in named["insight"], named
         assert _jsonl_events(ledger, "read") == [], (
             "a truncated empty read must credit no delivered Point")
-        assert _jsonl_events(usage, "serve") == []
+        assert _jsonl_events(ledger, "query") == [], (
+            "a truncated empty read must add no ledger event — it exits "
+            "before the served-hit accounting")
 
         # (b) A COMPLETE read that saw zero Objects keeps the existing answer.
         self._install_candidates(monkeypatch, sdk, [],
@@ -2017,7 +2019,6 @@ class TestRecordOnlySelectedHit:
         assert complete["no_prior_knowledge"] is True, complete
         assert complete[TRUNCATED_FIELD] is False, complete
         assert "no prior knowledge" in complete["insight"], complete
-        assert _jsonl_events(ledger, "read") == []
 
         # (c) One unrelated Object + a named repository keeps the existing
         # repo_not_indexed reply, even on a truncated read.

@@ -55714,7 +55714,10 @@ class TortoiseSDK:
             `repo_not_indexed`.
         Fail-closed: a graph with NO Points and NO Objects -> no_prior_knowledge,
         unless a semantic hit was already selected — that hit is returned with
-        the ordinary positive summary and neutral repository fields (#16155);
+        the ordinary positive summary and neutral repository fields (#16155) —
+        or unless the read was TRUNCATED (`truncated=true`), in which case
+        absence is NOT proven and the reply returns `no_prior_knowledge=False`
+        with the truncated no-match insight (never the setup prompt);
         a proven-empty repo (a complete `count()` of 0) -> repo_not_indexed. An
         out-of-domain `limit` (not a positive int) is REFUSED with `ValueError`
         before any work — the ONE input this method refuses ITSELF. The optional
